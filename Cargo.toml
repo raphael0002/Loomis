@@ -10,12 +10,18 @@ license = "LicenseRef-Proprietary"
 publish = false
 
 [workspace.dependencies]
+axum = "=0.8.9"
 domain = { path = "crates/domain" }
 insta = "=1.49.0"
 proptest = "=1.12.0"
+protocol = { path = "crates/protocol" }
 rmp-serde = "=1.3.1"
 serde = { version = "=1.0.230", features = ["derive"] }
+sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "macros", "migrate"] }
 thiserror = "=2.0.21"
+tokio = "=1.54.1"
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "env-filter", "ansi"] }
 uuid = { version = "=1.29.3", default-features = false, features = ["std", "serde"] }
 
 [workspace.lints.rust]

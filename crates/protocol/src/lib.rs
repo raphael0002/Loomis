@@ -9,7 +9,7 @@ mod message;
 mod mutation;
 mod row;
 
-pub use codec::{MAX_DEPTH, MAX_FRAME, ProtocolError, decode, encode};
+pub use codec::{MAX_DEPTH, MAX_FRAME, ProtocolError, decode, decode_row, encode, encode_row};
 pub use envelope::{Envelope, PROTOCOL_VERSION, accepts};
 pub use message::{Change, ClientMessage, RejectCode, ServerMessage};
 pub use mutation::{Assignee, IssuePatch, Mutation, Op};

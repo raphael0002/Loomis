@@ -10,5 +10,19 @@ publish.workspace = true
 name = "loomis-server"
 path = "src/main.rs"
 
+[dependencies]
+axum.workspace = true
+domain.workspace = true
+protocol.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid = { workspace = true, features = ["v7"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "sync"] }
+
 [lints]
 workspace = true

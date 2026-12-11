@@ -5,7 +5,7 @@
 use serde::{Serialize, de::DeserializeOwned, de::IgnoredAny};
 use uuid::Uuid;
 
-use crate::{Envelope, accepts};
+use crate::{Envelope, Row, accepts};
 
 /// Largest frame either side sends or accepts (1 MiB); snapshots are chunked below it.
 pub const MAX_FRAME: usize = 1 << 20;
@@ -32,7 +32,25 @@ pub enum ProtocolError {
 }
 
 pub fn encode<T: Serialize>(envelope: &Envelope<T>) -> Result<Vec<u8>, ProtocolError> {
-    let bytes = rmp_serde::to_vec_named(envelope).map_err(|e| ProtocolError::Encode(e.into()))?;
+    encode_value(envelope)
+}
+
+/// One row on its own: the `change_log` payload the server stores and streams.
+pub fn encode_row(row: &Row) -> Result<Vec<u8>, ProtocolError> {
+    encode_value(row)
+}
+
+/// Decodes a stored row with the same size and structure checks as a frame.
+pub fn decode_row(bytes: &[u8]) -> Result<Row, ProtocolError> {
+    if bytes.len() > MAX_FRAME {
+        return Err(ProtocolError::TooLarge);
+    }
+    check_structure(bytes)?;
+    deserialize(bytes)
+}
+
+fn encode_value<T: Serialize>(value: &T) -> Result<Vec<u8>, ProtocolError> {
+    let bytes = rmp_serde::to_vec_named(value).map_err(|e| ProtocolError::Encode(e.into()))?;
     if bytes.len() > MAX_FRAME {
         return Err(ProtocolError::TooLarge);
     }
