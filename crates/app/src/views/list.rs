@@ -7,15 +7,16 @@ use domain::{IssueId, IssueType, Priority, ProjectId, SortKey, StatusCategory, W
 use gpui_kit::{
     AnyElement, Entity, FocusHandle, FontWeight, Role, ScrollStrategy, SharedString, Subscription,
     UniformListScrollHandle, Window,
+    assets::IconName,
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
-    px, uniform_list,
+    px, svg, uniform_list,
 };
 use protocol::Op;
 use uuid::Uuid;
 
-use super::{CreateIssue, Workspace, sidebar::control};
+use super::{CreateIssue, Layout, Workspace, board, sidebar::control};
 use crate::theme;
 
 const ROW: f32 = 32.;
@@ -71,7 +72,7 @@ impl IssueList {
     }
 
     /// Rebuilds the rows when the model or the project changed since the last frame.
-    fn refresh(&mut self, engine: &Engine, project: ProjectId, key: &str) {
+    pub(super) fn refresh(&mut self, engine: &Engine, project: ProjectId, key: &str) {
         let version = engine.watch().borrow().version;
         if self.built == Some((version, project)) {
             return;
@@ -123,11 +124,14 @@ impl IssueList {
                 }
             }));
         }
-        // The selected issue moved (a new status, say): keep its row on screen and focusable.
-        if let Some(after) = self.active_index()
-            && Some(after) != before
-        {
-            self.scroll.scroll_to_item(after, ScrollStrategy::Nearest);
+        match self.active_index() {
+            // Gone (archived, another project): the list's Tab stop goes back to its first row.
+            None => self.active = None,
+            // The selected issue moved (a new status, say): keep its row on screen and focusable.
+            Some(after) if Some(after) != before => {
+                self.scroll.scroll_to_item(after, ScrollStrategy::Nearest);
+            }
+            Some(_) => {}
         }
         self.first = self.entries.iter().find_map(|entry| match entry {
             Entry::Issue { id, .. } => Some(*id),
@@ -170,9 +174,9 @@ impl IssueList {
         self.input.take().is_some()
     }
 
-    /// The selected issue, if its row is in the shown list.
-    pub(super) fn active(&self) -> Option<IssueId> {
-        self.active.filter(|_| self.active_index().is_some())
+    /// The selected issue; `refresh` clears it when its row leaves the list.
+    pub(super) const fn active(&self) -> Option<IssueId> {
+        self.active
     }
 
     fn active_index(&self) -> Option<usize> {
@@ -342,6 +346,8 @@ pub(super) fn render(
     let card = div()
         .id("main")
         .flex_1()
+        // Lets the board scroll sideways inside the card instead of widening it.
+        .min_w_0()
         .flex()
         .flex_col()
         .min_h_0()
@@ -364,9 +370,122 @@ pub(super) fn render(
             .child("Your projects and their issues show here.");
     };
     this.list.refresh(&this.engine, project, &key);
+    if this.layout == Layout::Board {
+        this.board.refresh(&this.engine, project, &key);
+    }
+    let header = header(this, name, &p, cx);
     let list = &this.list;
     let count = list.entries.len();
-    let header = div()
+    let input = list.input.as_ref().map(|(input, _)| input.clone());
+    let has_target = list.target.is_some();
+    let card = card.child(header).when_some(input, |card, input| {
+        card.child(
+            div()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(p.border)
+                .child(Input::new(&input).aria_label("Issue title")),
+        )
+    });
+    if this.layout == Layout::Board {
+        return card.child(board::body(this, cx));
+    }
+    card.when(count == 0 && has_target, |card| {
+        let text = "No issues yet. Press C to create one.";
+        card.child(
+            div()
+                .id("no-issues")
+                .role(Role::Label)
+                .aria_label(text)
+                .p_6()
+                .text_color(p.text_muted)
+                .child(text),
+        )
+    })
+    .child(
+        div()
+            .id("issue-list")
+            .role(Role::List)
+            .aria_label("Issues")
+            .flex_1()
+            .min_h_0()
+            .child(
+                uniform_list(
+                    "issues",
+                    count,
+                    cx.processor(|this, range: Range<usize>, _, cx| {
+                        range.map(|index| this.list.row(index, cx)).collect()
+                    }),
+                )
+                .track_scroll(&list.scroll)
+                .size_full(),
+            ),
+    )
+}
+
+/// List · Board: two tabs; Ctrl+B switches.
+fn layout_switch(
+    this: &Workspace,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement + use<> {
+    let tab = |layout: Layout, name: &'static str, icon: IconName, focus: &FocusHandle| {
+        let selected = this.layout == layout;
+        control(
+            SharedString::from(format!("layout-{name}")),
+            Role::Tab,
+            name,
+            focus,
+            p,
+        )
+        .aria_selected(selected)
+        .aria_keyshortcuts("Control+B")
+        .px_2()
+        .py_1()
+        .flex()
+        .items_center()
+        .gap_1()
+        .text_color(if selected { p.text } else { p.text_muted })
+        .when(selected, |tab| tab.bg(p.raised))
+        .on_click(cx.listener(move |this, _, window, cx| this.set_layout(layout, window, cx)))
+        .child(
+            svg()
+                .path(icon.path())
+                .size(px(14.))
+                .text_color(p.text_muted),
+        )
+        .child(name)
+    };
+    div()
+        .id("layout")
+        .role(Role::TabList)
+        .aria_label("Layout")
+        .flex()
+        .gap_1()
+        .child(tab(
+            Layout::List,
+            "List",
+            IconName::List,
+            &this.layout_tabs[0],
+        ))
+        .child(tab(
+            Layout::Board,
+            "Board",
+            IconName::SquareKanban,
+            &this.layout_tabs[1],
+        ))
+}
+
+/// Project name on the left; the layout switch and New issue on the right.
+fn header(
+    this: &Workspace,
+    name: SharedString,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement + use<> {
+    let list = &this.list;
+    div()
         .h(px(44.))
         .px_3()
         .flex()
@@ -382,58 +501,26 @@ pub(super) fn render(
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(name),
         )
-        .when(list.target.is_some(), |header| {
-            header.child(
-                control("new-issue", Role::Button, "New issue", &list.new_issue, &p)
-                    .aria_keyshortcuts("C")
-                    .px_2()
-                    .py_1()
-                    .bg(p.accent)
-                    .text_color(p.on_accent)
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
-                    .child("New issue"),
-            )
-        });
-    card.child(header)
-        .when_some(list.input.as_ref(), |card, (input, _)| {
-            card.child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(p.border)
-                    .child(Input::new(input).aria_label("Issue title")),
-            )
-        })
-        .when(count == 0 && list.target.is_some(), |card| {
-            let text = "No issues yet. Press C to create one.";
-            card.child(
-                div()
-                    .id("no-issues")
-                    .role(Role::Label)
-                    .aria_label(text)
-                    .p_6()
-                    .text_color(p.text_muted)
-                    .child(text),
-            )
-        })
         .child(
             div()
-                .id("issue-list")
-                .role(Role::List)
-                .aria_label("Issues")
-                .flex_1()
-                .min_h_0()
-                .child(
-                    uniform_list(
-                        "issues",
-                        count,
-                        cx.processor(|this, range: Range<usize>, _, cx| {
-                            range.map(|index| this.list.row(index, cx)).collect()
-                        }),
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(layout_switch(this, p, cx))
+                .when(list.target.is_some(), |actions| {
+                    actions.child(
+                        control("new-issue", Role::Button, "New issue", &list.new_issue, p)
+                            .debug_selector(|| "new-issue".to_owned())
+                            .aria_keyshortcuts("C")
+                            .px_2()
+                            .py_1()
+                            .bg(p.accent)
+                            .text_color(p.on_accent)
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(CreateIssue), cx);
+                            })
+                            .child("New issue"),
                     )
-                    .track_scroll(&list.scroll)
-                    .size_full(),
-                ),
+                }),
         )
 }

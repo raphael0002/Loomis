@@ -1,6 +1,6 @@
 //! DESIGN.md tokens for dark and light, computed from their OKLCH values. The palette is a GPUI
 //! global that follows the Windows light/dark setting unless `--theme` overrides it.
-use domain::StatusCategory;
+use domain::{Priority, StatusCategory};
 use std::borrow::Cow;
 
 use gpui_kit::{
@@ -244,21 +244,34 @@ pub(crate) fn hex(color: &str, fallback: Rgba) -> Rgba {
         .map_or(fallback, rgb)
 }
 
-gpui_kit::assets::icon_assets!(StatusIcons, [CircleDashed, Circle, CircleDot]);
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [
+        CircleDashed,
+        Circle,
+        CircleDot,
+        Signal,
+        SignalLow,
+        SignalMedium,
+        OctagonAlert,
+        List,
+        SquareKanban
+    ]
+);
 
-/// The component library's icons plus the status icons it does not bundle.
+/// The component library's icons plus the status, priority and layout icons it does not bundle.
 pub(crate) struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
-        match StatusIcons.load(path)? {
+        match ExtraIcons.load(path)? {
             Some(bytes) => Ok(Some(bytes)),
             None => gpui_kit::assets::Assets.load(path),
         }
     }
 
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
-        let mut paths = StatusIcons.list(path)?;
+        let mut paths = ExtraIcons.list(path)?;
         paths.extend(gpui_kit::assets::Assets.list(path)?);
         Ok(paths)
     }
@@ -309,3 +322,36 @@ pub(crate) fn logo(size: Pixels, cx: &App) -> Svg {
 
 #[cfg(test)]
 mod tests;
+
+/// Priority as an icon labelled for screen readers; no icon for "No priority".
+pub(crate) fn priority_icon(
+    id: impl Into<gpui_kit::ElementId>,
+    priority: Priority,
+    cx: &App,
+) -> Option<impl IntoElement> {
+    let p = palette(cx);
+    let (icon, label, color) = match priority {
+        Priority::None => return None,
+        Priority::Urgent => (IconName::OctagonAlert, "Urgent priority", p.danger),
+        Priority::High => (IconName::Signal, "High priority", p.text_muted),
+        Priority::Medium => (IconName::SignalMedium, "Medium priority", p.text_muted),
+        Priority::Low => (IconName::SignalLow, "Low priority", p.text_muted),
+    };
+    Some(
+        div()
+            .id(id)
+            .role(Role::Image)
+            .aria_label(label)
+            .flex_none()
+            .child(svg().path(icon.path()).size(px(16.)).text_color(color)),
+    )
+}
+
+/// Up to two initials: "Ada Lovelace" is "AL", "ada" is "A".
+pub(crate) fn initials(name: &str) -> String {
+    name.split_whitespace()
+        .filter_map(|word| word.chars().next())
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .collect()
+}

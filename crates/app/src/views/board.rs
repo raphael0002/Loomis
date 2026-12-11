@@ -1,0 +1,685 @@
+//! Board view: one column per workflow state, cards in `sort_key` order. Cards move by drag or
+//! by Ctrl+arrows; either way one `MoveIssue` with one new sort key is written.
+use std::{collections::HashMap, ops::Range};
+
+use client::Engine;
+use domain::{IssueId, Priority, ProjectId, SortKey, StatusCategory, WorkflowStateId};
+use gpui_kit::{
+    AnyElement, DragMoveEvent, FocusHandle, FontWeight, Role, ScrollStrategy, SharedString,
+    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+};
+use protocol::Op;
+
+use super::{Workspace, sidebar::control};
+use crate::theme;
+
+/// A card is 80 px tall with an 8 px gap below it; every slot in a column has this height.
+const SLOT: f32 = 88.;
+const CARD: f32 = 80.;
+const COLUMN: f32 = 280.;
+
+struct Card {
+    id: IssueId,
+    sort_key: SortKey,
+    label: SharedString,
+    number: SharedString,
+    title: SharedString,
+    priority: Priority,
+    /// (initials, name) of the assignee.
+    assignee: Option<(SharedString, SharedString)>,
+}
+
+struct Column {
+    state: WorkflowStateId,
+    name: SharedString,
+    category: StatusCategory,
+    cards: Vec<Card>,
+}
+
+/// What is being dragged: enough to draw the lifted card.
+#[derive(Clone)]
+struct DraggedCard {
+    id: IssueId,
+    number: SharedString,
+    title: SharedString,
+}
+
+impl Render for DraggedCard {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = theme::palette(cx);
+        div()
+            .w(px(COLUMN - 16.))
+            .h(px(CARD))
+            .p(px(10.))
+            .rounded(px(8.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.accent_text)
+            .shadow_lg()
+            .text_color(p.text)
+            .text_size(px(13.))
+            .font_family(theme::FONT)
+            .child(
+                div()
+                    .font_features(theme::tabular())
+                    .text_color(p.text_muted)
+                    .text_size(px(12.))
+                    .child(self.number.clone()),
+            )
+            .child(div().line_clamp(2).child(self.title.clone()))
+    }
+}
+
+pub(super) struct Board {
+    /// (model version, project) the columns were built for.
+    built: Option<(u64, ProjectId)>,
+    columns: Vec<Column>,
+    /// Kept by state across rebuilds, so a column keeps its scroll position.
+    scrolls: HashMap<WorkflowStateId, UniformListScrollHandle>,
+    cards: HashMap<IssueId, FocusHandle>,
+    active: Option<IssueId>,
+    /// First card on the board: the Tab stop while none is active.
+    first: Option<IssueId>,
+    /// While a card is dragged over a column: that column and the slot it would land in.
+    hover: Option<(WorkflowStateId, usize)>,
+    dragging: Option<IssueId>,
+}
+
+impl Board {
+    pub(super) fn new() -> Self {
+        Self {
+            built: None,
+            columns: Vec::new(),
+            scrolls: HashMap::new(),
+            cards: HashMap::new(),
+            active: None,
+            first: None,
+            hover: None,
+            dragging: None,
+        }
+    }
+
+    /// Rebuilds the columns when the model or the project changed since the last frame.
+    pub(super) fn refresh(&mut self, engine: &Engine, project: ProjectId, key: &str) {
+        let version = engine.watch().borrow().version;
+        if self.built == Some((version, project)) {
+            return;
+        }
+        self.built = Some((version, project));
+        let before = self.active.and_then(|id| self.position(id));
+        let model = engine.model();
+        let mut states: Vec<_> = model.states().filter(|s| s.project == project).collect();
+        states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+        let mut issues: Vec<_> = model
+            .issues()
+            .filter(|i| i.project == project && !i.archived)
+            .collect();
+        // Equal keys (two clients appending at once) fall back to the id, so every window agrees.
+        issues.sort_by(|a, b| (&a.sort_key, a.id).cmp(&(&b.sort_key, b.id)));
+        let names: HashMap<_, _> = model.members().map(|m| (m.user, m.name.as_str())).collect();
+        self.columns = states
+            .iter()
+            .map(|state| Column {
+                state: state.id,
+                name: state.name.clone().into(),
+                category: state.category,
+                cards: Vec::new(),
+            })
+            .collect();
+        let column_of: HashMap<_, _> = states
+            .iter()
+            .enumerate()
+            .map(|(index, state)| (state.id, index))
+            .collect();
+        for issue in issues {
+            let Some(&column) = column_of.get(&issue.state) else {
+                continue;
+            };
+            // Number 0 means the server has not confirmed the issue yet.
+            let (number, label) = if issue.number == 0 {
+                (format!("{key}-…"), format!("{} (saving)", issue.title))
+            } else {
+                let number = format!("{key}-{}", issue.number);
+                let label = format!("{number} {}", issue.title);
+                (number, label)
+            };
+            let assignee = issue.assignee.map(|user| {
+                let name = names.get(&user).copied().unwrap_or("Former member");
+                (theme::initials(name).into(), name.to_owned().into())
+            });
+            self.columns[column].cards.push(Card {
+                id: issue.id,
+                sort_key: issue.sort_key.clone(),
+                label: label.into(),
+                number: number.into(),
+                title: issue.title.clone().into(),
+                priority: issue.priority,
+                assignee,
+            });
+        }
+        drop(model);
+        let shown: std::collections::HashSet<_> = self
+            .columns
+            .iter()
+            .flat_map(|c| c.cards.iter().map(|card| card.id))
+            .collect();
+        self.cards.retain(|id, _| shown.contains(id));
+        for column in &self.columns {
+            self.scrolls.entry(column.state).or_default();
+        }
+        self.first = self
+            .columns
+            .iter()
+            .find_map(|c| c.cards.first().map(|card| card.id));
+        match self.active.and_then(|id| self.position(id)) {
+            // Gone (archived, another project): the board's Tab stop goes back to its first card.
+            None => self.active = None,
+            // The selected card moved (a drop, a new status elsewhere): keep it on screen.
+            Some(after) if Some(after) != before => self.scroll_to(after),
+            Some(_) => {}
+        }
+    }
+
+    /// The selected issue; `refresh` clears it when its card leaves the board.
+    pub(super) const fn active(&self) -> Option<IssueId> {
+        self.active
+    }
+
+    /// (column, row) of `id`'s card.
+    fn position(&self, id: IssueId) -> Option<(usize, usize)> {
+        self.columns.iter().enumerate().find_map(|(column, c)| {
+            c.cards
+                .iter()
+                .position(|card| card.id == id)
+                .map(|row| (column, row))
+        })
+    }
+
+    fn scroll_to(&self, (column, row): (usize, usize)) {
+        if let Some(scroll) = self
+            .columns
+            .get(column)
+            .and_then(|c| self.scrolls.get(&c.state))
+        {
+            scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+    }
+
+    /// Selects and focuses `id`'s card. A card not on the board takes no focus: the window
+    /// falls back to the workspace rather than to a handle nothing draws.
+    pub(super) fn focus_card(
+        &mut self,
+        id: IssueId,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let Some(at) = self.position(id) else {
+            return;
+        };
+        self.active = Some(id);
+        self.scroll_to(at);
+        self.cards
+            .entry(id)
+            .or_insert_with(|| cx.focus_handle())
+            .focus(window, cx);
+        cx.notify();
+    }
+
+    /// J/K and the arrows: `delta` cards down the selected card's column.
+    pub(super) fn step_row(
+        &mut self,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let next = match self.active.and_then(|id| self.position(id)) {
+            None => self.first,
+            Some((column, row)) => {
+                let cards = &self.columns[column].cards;
+                let row = row
+                    .saturating_add_signed(delta)
+                    .min(cards.len().saturating_sub(1));
+                cards.get(row).map(|card| card.id)
+            }
+        };
+        if let Some(id) = next {
+            self.focus_card(id, window, cx);
+        }
+    }
+
+    /// H/L and the arrows: to the next column with cards, in the same row where it can be.
+    pub(super) fn step_column(
+        &mut self,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let Some((column, row)) = self.active.and_then(|id| self.position(id)) else {
+            if let Some(id) = self.first {
+                self.focus_card(id, window, cx);
+            }
+            return;
+        };
+        let mut at = column;
+        let next = loop {
+            match at.checked_add_signed(delta) {
+                Some(next) if next < self.columns.len() => at = next,
+                _ => break None,
+            }
+            let cards = &self.columns[at].cards;
+            if let Some(card) = cards.get(row.min(cards.len().saturating_sub(1))) {
+                break Some(card.id);
+            }
+        };
+        if let Some(id) = next {
+            self.focus_card(id, window, cx);
+        }
+    }
+
+    /// The write that moves `id` into column `to` at `slot`; `None` when nothing changes.
+    fn move_to(&self, id: IssueId, to: usize, slot: usize) -> Option<Op> {
+        let column = self.columns.get(to)?;
+        let keys: Vec<_> = column
+            .cards
+            .iter()
+            .map(|card| (card.id, &card.sort_key))
+            .collect();
+        let sort_key = place(&keys, id, slot)?;
+        Some(Op::MoveIssue {
+            id,
+            state: column.state,
+            sort_key,
+        })
+    }
+
+    /// Ctrl+arrows: the selected card one row up or down, or into the neighbour column.
+    fn keyboard_move(&self, rows: isize, columns: isize) -> Option<(IssueId, Op)> {
+        let id = self.active?;
+        let (column, row) = self.position(id)?;
+        let op = if columns == 0 {
+            // Slots count the card itself: one down is the slot below the next card.
+            let slot = if rows > 0 {
+                row + 2
+            } else {
+                row.checked_sub(1)?
+            };
+            self.move_to(id, column, slot)?
+        } else {
+            let to = column.checked_add_signed(columns)?;
+            let len = self.columns.get(to)?.cards.len();
+            self.move_to(id, to, row.min(len))?
+        };
+        Some((id, op))
+    }
+
+    /// Tracks the slot under a dragged card; redraws only when it changes.
+    fn drag_over(
+        &mut self,
+        column: usize,
+        event: &DragMoveEvent<DraggedCard>,
+        cx: &mut Context<Workspace>,
+    ) {
+        let Some(state) = self.columns.get(column).map(|c| c.state) else {
+            return;
+        };
+        self.dragging = Some(event.drag(cx).id);
+        let position = event.event.position;
+        let hovered_here = self.hover.is_some_and(|(hovered, _)| hovered == state);
+        if !event.bounds.contains(&position) && !hovered_here {
+            // Every column hears every move; only the one under the pointer, or the one that
+            // just lost it, has anything to do.
+            return;
+        }
+        let mut hover = None;
+        if event.bounds.contains(&position) {
+            let scrolled = self.scrolls.get(&state).map_or(0., |scroll| {
+                f32::from(scroll.0.borrow().base_handle.offset().y)
+            });
+            let y = f32::from(position.y - event.bounds.top()) - scrolled;
+            // The slot boundary is the middle of a card; the gap already drawn counts as a slot.
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "floored and clamped to 0 or more; a column holds far fewer slots than usize::MAX"
+            )]
+            let raw = (y / SLOT + 0.5).floor().max(0.) as usize;
+            let slot = match self.hover {
+                Some((hovered, gap)) if hovered == state && raw > gap => raw - 1,
+                _ => raw,
+            };
+            hover = Some((state, slot.min(self.columns[column].cards.len())));
+        }
+        if hover != self.hover {
+            self.hover = hover;
+            cx.notify();
+        }
+    }
+
+    /// The drawn slots of a column: its cards plus, while a card hovers, the gap it would fill.
+    fn slots(
+        &mut self,
+        column: usize,
+        range: Range<usize>,
+        cx: &mut Context<Workspace>,
+    ) -> Vec<AnyElement> {
+        let p = theme::palette(cx);
+        let gap = self.gap(column);
+        let dragging = self.dragging.filter(|_| cx.has_active_drag());
+        range
+            .map(|slot| {
+                let row = match gap {
+                    Some(gap) if slot == gap => {
+                        return div()
+                            .h(px(SLOT))
+                            .px_2()
+                            .pb_2()
+                            .child(
+                                div()
+                                    .h(px(CARD))
+                                    .rounded(px(8.))
+                                    .border_1()
+                                    .border_dashed()
+                                    .border_color(p.accent_text),
+                            )
+                            .into_any_element();
+                    }
+                    Some(gap) if slot > gap => slot - 1,
+                    _ => slot,
+                };
+                let dimmed = dragging.is_some_and(|id| {
+                    self.columns[column]
+                        .cards
+                        .get(row)
+                        .is_some_and(|c| c.id == id)
+                });
+                div()
+                    .h(px(SLOT))
+                    .px_2()
+                    .pb_2()
+                    .when(dimmed, |slot| slot.opacity(0.4))
+                    .child(self.card(column, row, &p, cx))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// The hover slot in `column`, while a drag is on.
+    fn gap(&self, column: usize) -> Option<usize> {
+        let state = self.columns.get(column)?.state;
+        self.hover
+            .filter(|(hovered, _)| *hovered == state)
+            .map(|(_, slot)| slot)
+    }
+
+    fn card(
+        &mut self,
+        column: usize,
+        row: usize,
+        p: &theme::Palette,
+        cx: &mut Context<Workspace>,
+    ) -> AnyElement {
+        let total = self.columns[column].cards.len();
+        let card = &self.columns[column].cards[row];
+        let id = card.id;
+        let focus = self
+            .cards
+            .entry(id)
+            .or_insert_with(|| cx.focus_handle())
+            .clone()
+            // One Tab stop for the whole board: the arrows and J/K/H/L move within it.
+            .tab_stop(self.active.map_or(self.first == Some(id), |active| active == id));
+        let dragged = DraggedCard {
+            id,
+            number: card.number.clone(),
+            title: card.title.clone(),
+        };
+        let number = card.number.clone();
+        control(
+            id.as_uuid(),
+            Role::ListItem,
+            card.label.clone(),
+            &focus,
+            p,
+        )
+        .debug_selector(move || format!("card-{number}"))
+        .aria_selected(self.active == Some(id))
+        .aria_position_in_set(row + 1)
+        .aria_size_of_set(total)
+        .h(px(CARD))
+        .p(px(10.))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .bg(p.surface)
+        .border_color(p.border)
+        .rounded(px(8.))
+        // Enter on a focused card arrives here too, as a keyboard click.
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.board.active = Some(id);
+            focus.focus(window, cx);
+            this.open_panel(id, window, cx);
+        }))
+        .on_drag(dragged, |card, _, _, cx| cx.new(|_| card.clone()))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .font_features(theme::tabular())
+                        .text_color(p.text_muted)
+                        .text_size(px(12.))
+                        .child(card.number.clone()),
+                )
+                .children(theme::priority_icon(("priority", row), card.priority, cx))
+                .when_some(card.assignee.clone(), |line, (initials, name)| {
+                    line.child(
+                        div()
+                            .id(("assignee", row))
+                            .role(Role::Image)
+                            .aria_label(format!("Assigned to {name}"))
+                            .size(px(20.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(p.raised)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(initials),
+                    )
+                }),
+        )
+        .child(div().line_clamp(2).child(card.title.clone()))
+        .into_any_element()
+    }
+}
+
+/// The sort key that puts `moving` at `slot` of `column` (slots count `moving` itself when it
+/// is in this column, as drawn). `None` when that is where it already is.
+fn place(column: &[(IssueId, &SortKey)], moving: IssueId, slot: usize) -> Option<SortKey> {
+    let mut slot = slot.min(column.len());
+    if let Some(at) = column.iter().position(|(id, _)| *id == moving) {
+        if slot == at || slot == at + 1 {
+            return None;
+        }
+        if slot > at {
+            slot -= 1;
+        }
+    }
+    let others: Vec<&SortKey> = column
+        .iter()
+        .filter(|(id, _)| *id != moving)
+        .map(|(_, key)| *key)
+        .collect();
+    let low = slot.checked_sub(1).map(|at| others[at]);
+    // Equal keys (two clients appending at once) cannot take a key between them: skip past
+    // the tie so the card lands right after it.
+    let high = others[slot..]
+        .iter()
+        .copied()
+        .find(|key| low.is_none_or(|low| *key > low));
+    SortKey::between(low, high).ok()
+}
+
+impl Workspace {
+    /// Ctrl+arrows: moves the selected card and keeps the keyboard on it.
+    pub(super) fn move_card(
+        &mut self,
+        rows: isize,
+        columns: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((id, op)) = self.board.keyboard_move(rows, columns) else {
+            return;
+        };
+        if self.can_write(cx) && self.mutate(op, cx) {
+            self.board.focus_card(id, window, cx);
+        }
+    }
+
+    fn drop_card(
+        &mut self,
+        card: &DraggedCard,
+        column: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The slot comes from the last move over this column; a drop without one lands nowhere.
+        let slot = self.board.gap(column);
+        self.board.hover = None;
+        self.board.dragging = None;
+        cx.notify();
+        let Some(slot) = slot else {
+            return;
+        };
+        // The card must still be live and in the project on screen (the user may have switched
+        // projects mid-drag): its column is one of this project's states.
+        let shown = self
+            .engine
+            .model()
+            .issue(card.id)
+            .is_some_and(|issue| !issue.archived && Some(issue.project) == self.selected);
+        if !shown {
+            return;
+        }
+        let Some(op) = self.board.move_to(card.id, column, slot) else {
+            return;
+        };
+        if self.can_write(cx) && self.mutate(op, cx) {
+            self.board.focus_card(card.id, window, cx);
+        }
+    }
+}
+
+/// The columns, side by side; the board scrolls sideways when they do not fit.
+pub(super) fn body(this: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElement {
+    let p = theme::palette(cx);
+    // A drag that ended outside every column leaves no gap behind.
+    if !cx.has_active_drag() {
+        this.board.hover = None;
+        this.board.dragging = None;
+    }
+    let columns: Vec<_> = (0..this.board.columns.len())
+        .map(|index| column(this, index, &p, cx))
+        .collect();
+    div()
+        .id("board")
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .flex()
+        .gap_2()
+        .p_2()
+        .overflow_x_scroll()
+        .children(columns)
+        .into_any_element()
+}
+
+fn column(
+    this: &mut Workspace,
+    index: usize,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let board = &this.board;
+    let column = &board.columns[index];
+    let count = column.cards.len();
+    let slots = count + usize::from(board.gap(index).is_some());
+    let name = column.name.clone();
+    let scroll = board
+        .scrolls
+        .get(&column.state)
+        .cloned()
+        .unwrap_or_default();
+    let hover_bg = p.raised;
+    let body = div()
+        .id(("column-body", index))
+        .debug_selector(|| format!("column-{name}"))
+        .role(Role::List)
+        .aria_label(format!("{}, {count}", column.name))
+        .flex_1()
+        .min_h_0()
+        .rounded(px(8.))
+        .drag_over::<DraggedCard>(move |style, _, _, _| style.bg(hover_bg))
+        .on_drag_move::<DraggedCard>(cx.listener(move |this, event, _, cx| {
+            this.board.drag_over(index, event, cx);
+        }))
+        .on_drop::<DraggedCard>(cx.listener(move |this, card, window, cx| {
+            this.drop_card(card, index, window, cx);
+        }));
+    let body = if slots == 0 {
+        body.flex().justify_center().pt_6().child(
+            div()
+                .id(("no-issues", index))
+                .role(Role::Label)
+                .aria_label("No issues")
+                .text_color(p.text_faint)
+                .child("No issues"),
+        )
+    } else {
+        body.child(
+            uniform_list(
+                ("cards", index),
+                slots,
+                cx.processor(move |this, range: Range<usize>, _, cx| {
+                    this.board.slots(index, range, cx)
+                }),
+            )
+            .track_scroll(&scroll)
+            .size_full(),
+        )
+    };
+    div()
+        .w(px(COLUMN))
+        .flex_none()
+        .h_full()
+        .flex()
+        .flex_col()
+        .rounded(px(8.))
+        .bg(p.canvas)
+        .child(
+            div()
+                .h(px(36.))
+                .px_3()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(theme::status_icon(
+                    ("column-status", index),
+                    column.category,
+                    cx,
+                ))
+                .child(column.name.clone())
+                .child(div().text_color(p.text_muted).child(count.to_string())),
+        )
+        .child(body)
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests;

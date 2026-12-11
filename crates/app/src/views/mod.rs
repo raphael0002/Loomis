@@ -1,5 +1,6 @@
 //! The signed-in window: sidebar, issue list, offline banner and toasts. Views and view state
 //! only; rules come from `domain`, every write goes through the engine.
+mod board;
 mod list;
 mod new_project;
 mod panel;
@@ -33,7 +34,14 @@ actions!(
         PickStatus,
         PickPriority,
         PickAssignee,
-        EditDescription
+        EditDescription,
+        ToggleLayout,
+        ColumnLeft,
+        ColumnRight,
+        MoveUp,
+        MoveDown,
+        MoveLeft,
+        MoveRight
     ]
 );
 
@@ -57,6 +65,15 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("p", PickPriority, free),
         KeyBinding::new("a", PickAssignee, free),
         KeyBinding::new("e", EditDescription, free),
+        KeyBinding::new("ctrl-b", ToggleLayout, free),
+        KeyBinding::new("h", ColumnLeft, free),
+        KeyBinding::new("left", ColumnLeft, free),
+        KeyBinding::new("l", ColumnRight, free),
+        KeyBinding::new("right", ColumnRight, free),
+        KeyBinding::new("ctrl-up", MoveUp, free),
+        KeyBinding::new("ctrl-down", MoveDown, free),
+        KeyBinding::new("ctrl-left", MoveLeft, free),
+        KeyBinding::new("ctrl-right", MoveRight, free),
         // The filter field would otherwise take the arrows for its own cursor.
         KeyBinding::new("up", picker::Up, Some("Picker > Input")),
         KeyBinding::new("down", picker::Down, Some("Picker > Input")),
@@ -80,6 +97,10 @@ pub(crate) struct Workspace {
     sidebar: sidebar::Focus,
     dialog: Option<Entity<NewProject>>,
     list: IssueList,
+    board: board::Board,
+    layout: Layout,
+    /// The List and Board tabs.
+    layout_tabs: [FocusHandle; 2],
     panel: Option<panel::Panel>,
     picker: Option<panel::OpenPicker>,
     /// Oldest first; at most `TOASTS` show at once.
@@ -88,6 +109,13 @@ pub(crate) struct Workspace {
     /// Last connection state seen, so `NeedsAuth` is reported once per refusal.
     connection: Connection,
     _bridge: Task<()>,
+}
+
+/// How the main view shows a project's issues.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Layout {
+    List,
+    Board,
 }
 
 struct Toast {
@@ -132,6 +160,9 @@ impl Workspace {
             sidebar: sidebar::Focus::new(cx),
             dialog: None,
             list: IssueList::new(cx),
+            board: board::Board::new(),
+            layout: Layout::List,
+            layout_tabs: [cx.focus_handle(), cx.focus_handle()],
             panel: None,
             picker: None,
             toasts: VecDeque::new(),
@@ -257,6 +288,56 @@ impl Workspace {
         }
     }
 
+    /// The selected issue in the current layout, if it is shown.
+    fn selection(&self) -> Option<domain::IssueId> {
+        match self.layout {
+            Layout::List => self.list.active(),
+            Layout::Board => self.board.active(),
+        }
+    }
+
+    /// Selects and focuses `id` in the current layout.
+    fn focus_issue(&mut self, id: domain::IssueId, window: &mut Window, cx: &mut Context<Self>) {
+        match self.layout {
+            Layout::List => self.list.focus_row(id, window, cx),
+            Layout::Board => self.board.focus_card(id, window, cx),
+        }
+    }
+
+    /// J/K, H/L and the arrows; the list has rows only, so sideways does nothing there.
+    fn step(&mut self, rows: isize, columns: isize, window: &mut Window, cx: &mut Context<Self>) {
+        match self.layout {
+            Layout::List if columns == 0 => self.list.step(rows, window, cx),
+            Layout::List => return,
+            Layout::Board if columns == 0 => self.board.step_row(rows, window, cx),
+            Layout::Board => self.board.step_column(columns, window, cx),
+        }
+        self.follow_selection(window, cx);
+    }
+
+    /// Switches layout and carries the selection over.
+    fn set_layout(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layout == layout {
+            return;
+        }
+        let selected = self.selection();
+        self.layout = layout;
+        let project = self.selected.and_then(|id| {
+            let model = self.engine.model();
+            model.project(id).map(|p| (p.id, p.key.clone()))
+        });
+        // Build the new layout now, so the selected item can be scrolled to and focused.
+        if let Some((project, key)) = project {
+            self.list.refresh(&self.engine, project, &key);
+            self.board.refresh(&self.engine, project, &key);
+        }
+        match selected {
+            Some(id) => self.focus_issue(id, window, cx),
+            None => self.focus.focus(window, cx),
+        }
+        cx.notify();
+    }
+
     /// Esc closes the innermost thing first: picker, dialog, inline input, description edit,
     /// title edit, panel, then the newest toast.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
@@ -305,14 +386,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::create_project))
             .on_action(cx.listener(Self::create_issue))
             .on_action(cx.listener(Self::dismiss))
-            .on_action(cx.listener(|this, _: &NextIssue, window, cx| {
-                this.list.step(1, window, cx);
-                this.follow_selection(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &PreviousIssue, window, cx| {
-                this.list.step(-1, window, cx);
-                this.follow_selection(window, cx);
-            }))
+            .map(|root| navigation(root, cx))
             .on_action(cx.listener(|this, _: &PickStatus, window, cx| {
                 this.open_picker(panel::Property::Status, window, cx);
             }))
@@ -338,6 +412,7 @@ impl Render for Workspace {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .h_full()
                     .p_2()
                     .pl_0()
@@ -351,6 +426,7 @@ impl Render for Workspace {
                         div()
                             .flex_1()
                             .min_h_0()
+                            .min_w_0()
                             .flex()
                             .gap_2()
                             .child(list::render(self, window, cx))
@@ -386,6 +462,30 @@ impl Render for Workspace {
                 )
             })
     }
+}
+
+/// Moving the selection and the selected card, and switching layout.
+fn navigation(
+    root: gpui_kit::Stateful<gpui_kit::Div>,
+    cx: &mut Context<Workspace>,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    root.on_action(cx.listener(|this, _: &NextIssue, window, cx| this.step(1, 0, window, cx)))
+        .on_action(cx.listener(|this, _: &PreviousIssue, window, cx| {
+            this.step(-1, 0, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ColumnLeft, window, cx| this.step(0, -1, window, cx)))
+        .on_action(cx.listener(|this, _: &ColumnRight, window, cx| this.step(0, 1, window, cx)))
+        .on_action(cx.listener(|this, _: &MoveUp, window, cx| this.move_card(-1, 0, window, cx)))
+        .on_action(cx.listener(|this, _: &MoveDown, window, cx| this.move_card(1, 0, window, cx)))
+        .on_action(cx.listener(|this, _: &MoveLeft, window, cx| this.move_card(0, -1, window, cx)))
+        .on_action(cx.listener(|this, _: &MoveRight, window, cx| this.move_card(0, 1, window, cx)))
+        .on_action(cx.listener(|this, _: &ToggleLayout, window, cx| {
+            let other = match this.layout {
+                Layout::List => Layout::Board,
+                Layout::Board => Layout::List,
+            };
+            this.set_layout(other, window, cx);
+        }))
 }
 
 fn banner(p: &theme::Palette) -> impl IntoElement {

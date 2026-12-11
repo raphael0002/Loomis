@@ -102,7 +102,7 @@ impl Workspace {
         self.panel
             .as_ref()
             .map(|panel| panel.issue)
-            .or(self.list.active())
+            .or(self.selection())
     }
 
     /// Shows `issue` in the panel, opening it if needed.
@@ -176,7 +176,7 @@ impl Workspace {
 
     /// The panel follows the keyboard selection while it is open.
     pub(super) fn follow_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let (Some(_), Some(active)) = (&self.panel, self.list.active()) {
+        if let (Some(_), Some(active)) = (&self.panel, self.selection()) {
             self.open_panel(active, window, cx);
         }
     }
@@ -186,7 +186,7 @@ impl Workspace {
         let Some(panel) = self.panel.take() else {
             return false;
         };
-        self.list.focus_row(panel.issue, window, cx);
+        self.focus_issue(panel.issue, window, cx);
         cx.notify();
         true
     }
@@ -278,7 +278,7 @@ impl Workspace {
         if let Some(current) = current {
             self.show_title(current, window, cx);
         }
-        self.list.focus_row(issue, window, cx);
+        self.focus_issue(issue, window, cx);
         true
     }
 
