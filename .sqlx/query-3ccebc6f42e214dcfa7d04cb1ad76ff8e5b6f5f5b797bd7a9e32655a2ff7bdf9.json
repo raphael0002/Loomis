@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE sessions SET access_hash = $2, refresh_hash = $3, previous_refresh_hash = refresh_hash, access_expires_at = now() + make_interval(secs => $4::int), refresh_expires_at = now() + make_interval(secs => $5::int), last_used_at = now() WHERE refresh_hash = $1 AND revoked_at IS NULL AND refresh_expires_at > now() RETURNING user_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Bytea",
+        "Bytea",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3ccebc6f42e214dcfa7d04cb1ad76ff8e5b6f5f5b797bd7a9e32655a2ff7bdf9"
+}

@@ -6,5 +6,29 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+base64.workspace = true
+getrandom.workspace = true
+keyring-core.workspace = true
+protocol.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
+
+[dev-dependencies]
+axum.workspace = true
+serde_json.workspace = true
+server.workspace = true
+sqlx.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-native-keyring-store.workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["axum", "serde_json", "server", "sqlx", "windows-native-keyring-store"]
+
 [lints]
 workspace = true

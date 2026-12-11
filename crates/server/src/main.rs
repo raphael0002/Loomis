@@ -1,4 +1,5 @@
-//! Loomis server binary: `loomis-server` serves; `loomis-server migrate` applies migrations.
+//! Loomis server binary: `loomis-server` serves, `migrate` applies migrations, `bootstrap`
+//! creates a workspace and its first owner.
 use std::{process::ExitCode, time::Duration};
 
 use tokio::{net::TcpListener, sync::oneshot};
@@ -7,6 +8,8 @@ use tracing_subscriber::EnvFilter;
 type BoxError = Box<dyn std::error::Error>;
 
 const DRAIN_DEADLINE: Duration = Duration::from_secs(10);
+const USAGE: &str =
+    "usage: loomis-server [migrate | bootstrap <owner-email> <slug> <workspace-name>]";
 
 fn main() -> ExitCode {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
@@ -21,26 +24,32 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), BoxError> {
-    let migrate_only = match std::env::args().nth(1).as_deref() {
-        None => false,
-        Some("migrate") => true,
-        Some(other) => return Err(format!("unknown command {other:?}").into()),
-    };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let config = server::Config::from_env()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
         let pool = server::connect(&config.database_url).await?;
-        if migrate_only {
-            server::migrate(&pool).await?;
-            tracing::info!("migrations applied");
-            return Ok(());
+        match args.as_slice() {
+            [] => {}
+            ["migrate"] => {
+                server::migrate(&pool).await?;
+                tracing::info!("migrations applied");
+                return Ok(());
+            }
+            ["bootstrap", email, slug, name] => {
+                let (workspace, user) = server::bootstrap(&pool, email, slug, name).await?;
+                tracing::info!(%workspace, %user, "workspace created; the owner can sign in");
+                return Ok(());
+            }
+            _ => return Err(USAGE.into()),
         }
         let listener = TcpListener::bind(config.listen).await?;
         tracing::info!(address = %config.listen, "listening");
         let (stopping, stopped) = oneshot::channel();
-        let serving = server::serve(listener, pool.clone(), async move {
+        let serving = server::serve(listener, pool.clone(), config.google, async move {
             shutdown_signal().await;
             let _ = stopping.send(());
         });

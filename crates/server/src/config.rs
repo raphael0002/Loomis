@@ -1,9 +1,14 @@
-//! Configuration from environment variables. Never logged: the database URL holds a password.
+//! Configuration from environment variables. Never logged: it holds the database password and
+//! the Google client secret.
 use std::net::SocketAddr;
+
+use crate::auth::OidcProvider;
 
 pub struct Config {
     pub database_url: String,
     pub listen: SocketAddr,
+    /// Google sign-in; off unless both `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set.
+    pub google: Option<OidcProvider>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -28,9 +33,16 @@ impl Config {
             .unwrap_or(DEFAULT_LISTEN)
             .parse()
             .map_err(|_| ConfigError::Invalid("LOOMIS_LISTEN"))?;
+        let google = match (get("GOOGLE_CLIENT_ID"), get("GOOGLE_CLIENT_SECRET")) {
+            (Some(id), Some(secret)) => Some(OidcProvider::google(id, secret)),
+            (None, None) => None,
+            (Some(_), None) => return Err(ConfigError::Missing("GOOGLE_CLIENT_SECRET")),
+            (None, Some(_)) => return Err(ConfigError::Missing("GOOGLE_CLIENT_ID")),
+        };
         Ok(Self {
             database_url,
             listen,
+            google,
         })
     }
 }

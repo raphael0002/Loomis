@@ -3,13 +3,17 @@
 use std::time::Duration;
 
 use domain::{
-    IssueId, IssueType, Priority, ProjectId, SortKey, UserId, WorkflowStateId, WorkspaceId,
+    IssueId, IssueType, MembershipStatus, Priority, ProjectId, SortKey, UserId, WorkflowStateId,
+    WorkspaceId, WorkspaceRole,
 };
-use protocol::{IssueRow, Row, encode_row};
+use protocol::{IssueRow, MemberRow, Row, encode_row};
 use sqlx::{PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
+use uuid::Uuid;
 
 const POOL_SIZE: u32 = 20;
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+/// `users.name` limit in the schema.
+const MAX_NAME: usize = 100;
 
 /// Client-caused failures get their own variants so callers can reject instead of failing.
 #[derive(Debug, thiserror::Error)]
@@ -153,6 +157,65 @@ pub async fn create_issue(
     Ok(CreatedIssue { number, sync_id })
 }
 
+/// Creates a workspace with its first owner, who can then sign in with that email. Run once per
+/// workspace from the server binary.
+pub async fn bootstrap(
+    pool: &PgPool,
+    email: &str,
+    slug: &str,
+    workspace_name: &str,
+) -> Result<(WorkspaceId, UserId), DbError> {
+    let email = email.trim().to_lowercase();
+    let local_part = email.split('@').next().unwrap_or_default();
+    let name: String = local_part.chars().take(MAX_NAME).collect();
+    let workspace = WorkspaceId::from_uuid(Uuid::now_v7());
+    let mut tx = begin_write(pool, workspace).await?;
+    sqlx::query!(
+        "INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3)",
+        workspace.as_uuid(),
+        workspace_name,
+        slug
+    )
+    .execute(&mut *tx)
+    .await?;
+    // The same person may own several workspaces: an existing user is reused, not duplicated.
+    let user = sqlx::query_scalar!(
+        "INSERT INTO users (id, email, name) VALUES ($1, $2, $3) \
+         ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id",
+        Uuid::now_v7(),
+        email,
+        name
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let user = UserId::from_uuid(user);
+    sqlx::query!(
+        "INSERT INTO memberships (workspace_id, user_id, role) VALUES ($1, $2, 'owner')",
+        workspace.as_uuid(),
+        user.as_uuid()
+    )
+    .execute(&mut *tx)
+    .await?;
+    let row = Row::Member(MemberRow {
+        user,
+        name,
+        role: WorkspaceRole::Owner,
+        status: MembershipStatus::Active,
+    });
+    log_change(
+        &mut tx,
+        workspace,
+        None,
+        user,
+        &row,
+        user.as_uuid(),
+        "insert",
+    )
+    .await?;
+    tx.commit().await?;
+    Ok((workspace, user))
+}
+
 /// Scopes RLS to `workspace` and serializes its writers, so `sync_id` order is commit order.
 /// Every write must start here. Timeouts stop one stuck writer from parking the whole pool.
 async fn begin_write(
@@ -180,7 +243,7 @@ async fn log_change(
     project: Option<ProjectId>,
     actor: UserId,
     row: &Row,
-    entity_id: uuid::Uuid,
+    entity_id: Uuid,
     op: &str,
 ) -> Result<i64, DbError> {
     let entity = match row {

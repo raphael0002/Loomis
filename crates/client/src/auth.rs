@@ -1,0 +1,274 @@
+//! Desktop sign-in (ADR 0004, RFC 8252): PKCE S256, the system browser and a loopback redirect.
+//! The server exchanges the code, so this side never holds the provider's tokens or secret.
+use std::{collections::HashMap, io, time::Duration};
+
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use protocol::{AuthConfig, RefreshRequest, SignInRequest, Tokens};
+use reqwest::Url;
+use serde::{Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::mpsc,
+};
+
+const CALLBACK_TIMEOUT: Duration = Duration::from_mins(5);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_REQUEST: usize = 8 * 1024;
+
+const SIGNED_IN_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Loomis</title>\
+<body style=\"font:16px system-ui;margin:4rem auto;max-width:28rem;text-align:center\">\
+<h1>Signed in to Loomis</h1><p>You can close this tab and return to the app.</p>";
+const FAILED_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Loomis</title>\
+<body style=\"font:16px system-ui;margin:4rem auto;max-width:28rem;text-align:center\">\
+<h1>Sign-in failed</h1><p>Return to Loomis and try again.</p>";
+
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum AuthError {
+    #[error("cannot reach the server: {0}")]
+    Http(#[from] reqwest::Error),
+    #[error("the server answered {0}")]
+    Server(u16),
+    #[error("sign-in was cancelled ({0})")]
+    Denied(String),
+    #[error("sign-in timed out")]
+    Timeout,
+    #[error("the server address must be https (plain http only for this machine)")]
+    BadUrl,
+    #[error("browser or loopback listener: {0}")]
+    Io(#[from] io::Error),
+    #[error("system random source failed")]
+    Random,
+}
+
+/// Sign-in calls against one Loomis server.
+pub struct Auth {
+    http: reqwest::Client,
+    server: Url,
+}
+
+impl Auth {
+    /// Tokens travel in request bodies and headers, so the server must be https; plain http is
+    /// allowed only for a server on this machine. Redirects are refused so a token is never
+    /// replayed to another host.
+    pub fn new(server: &str) -> Result<Self, AuthError> {
+        let mut server = Url::parse(server).map_err(|_| AuthError::BadUrl)?;
+        let local = matches!(server.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+        if !(server.scheme() == "https" || server.scheme() == "http" && local) {
+            return Err(AuthError::BadUrl);
+        }
+        // `join` replaces the last path segment unless the base ends in a slash.
+        if !server.path().ends_with('/') {
+            let path = format!("{}/", server.path());
+            server.set_path(&path);
+        }
+        let http = reqwest::Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        Ok(Self { http, server })
+    }
+
+    /// Opens the provider's page with `open_browser` and waits up to five minutes for the user.
+    pub async fn sign_in(
+        &self,
+        device_name: &str,
+        open_browser: impl FnOnce(&str) -> io::Result<()>,
+    ) -> Result<Tokens, AuthError> {
+        let config: AuthConfig = check(self.http.get(self.url("auth/config")?).send().await?)?
+            .json()
+            .await?;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let redirect_uri = format!(
+            "http://127.0.0.1:{}/callback",
+            listener.local_addr()?.port()
+        );
+        let (verifier, state, nonce) = (random_secret()?, random_secret()?, random_secret()?);
+        let url = authorize_url(
+            &config,
+            &redirect_uri,
+            &challenge(&verifier),
+            &state,
+            &nonce,
+        )?;
+        open_browser(url.as_str())?;
+        let code = wait_for_callback(&listener, &state, CALLBACK_TIMEOUT).await?;
+        let request = SignInRequest {
+            provider: config.provider,
+            code,
+            code_verifier: verifier,
+            redirect_uri,
+            nonce,
+            device_name: device_name.into(),
+        };
+        self.post("auth/sign-in", &request).await
+    }
+
+    /// Trades the refresh token for a new pair; the old refresh token stops working.
+    pub async fn refresh(&self, refresh_token: &str) -> Result<Tokens, AuthError> {
+        self.post(
+            "auth/refresh",
+            &RefreshRequest {
+                refresh_token: refresh_token.into(),
+            },
+        )
+        .await
+    }
+
+    pub async fn sign_out(&self, access_token: &str) -> Result<(), AuthError> {
+        let response = self
+            .http
+            .post(self.url("auth/sign-out")?)
+            .bearer_auth(access_token)
+            .send()
+            .await?;
+        check(response).map(drop)
+    }
+
+    async fn post<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<T, AuthError> {
+        let response = self.http.post(self.url(path)?).json(body).send().await?;
+        Ok(check(response)?.json().await?)
+    }
+
+    fn url(&self, path: &str) -> Result<Url, AuthError> {
+        self.server.join(path).map_err(|_| AuthError::BadUrl)
+    }
+}
+
+fn check(response: reqwest::Response) -> Result<reqwest::Response, AuthError> {
+    let status = response.status();
+    if status.is_success() {
+        Ok(response)
+    } else {
+        Err(AuthError::Server(status.as_u16()))
+    }
+}
+
+pub(crate) fn random_secret() -> Result<String, AuthError> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|_| AuthError::Random)?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+/// PKCE S256: base64url(SHA-256(verifier)).
+pub(crate) fn challenge(verifier: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+pub(crate) fn authorize_url(
+    config: &AuthConfig,
+    redirect_uri: &str,
+    challenge: &str,
+    state: &str,
+    nonce: &str,
+) -> Result<Url, AuthError> {
+    let mut url = Url::parse(&config.authorize_url).map_err(|_| AuthError::BadUrl)?;
+    url.query_pairs_mut()
+        .append_pair("client_id", &config.client_id)
+        .append_pair("redirect_uri", redirect_uri)
+        .append_pair("response_type", "code")
+        .append_pair("scope", "openid email profile")
+        .append_pair("code_challenge", challenge)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("state", state)
+        .append_pair("nonce", nonce)
+        .append_pair("prompt", "select_account");
+    Ok(url)
+}
+
+/// Waits for the browser to deliver the code. Each connection is served on its own task with a
+/// short read deadline, so an idle preconnect socket cannot hold up the real callback. Requests
+/// that are not the callback, or carry another state, are answered and ignored: only a callback
+/// with this sign-in's state ends the wait.
+pub(crate) async fn wait_for_callback(
+    listener: &TcpListener,
+    state: &str,
+    timeout: Duration,
+) -> Result<String, AuthError> {
+    let (found, mut outcome) = mpsc::channel(1);
+    let accept = async {
+        loop {
+            let (stream, _) = listener.accept().await?;
+            tokio::spawn(serve_browser(stream, state.to_owned(), found.clone()));
+        }
+    };
+    let wait = async {
+        tokio::select! {
+            result = accept => result,
+            Some(result) = outcome.recv() => result,
+        }
+    };
+    tokio::time::timeout(timeout, wait)
+        .await
+        .map_err(|_| AuthError::Timeout)?
+}
+
+async fn serve_browser(
+    mut stream: TcpStream,
+    state: String,
+    found: mpsc::Sender<Result<String, AuthError>>,
+) {
+    let Ok(Some(url)) = tokio::time::timeout(READ_TIMEOUT, read_request(&mut stream)).await else {
+        respond(&mut stream, "400 Bad Request", "").await;
+        return;
+    };
+    if url.path() != "/callback" {
+        respond(&mut stream, "404 Not Found", "").await;
+        return;
+    }
+    let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    if query.get("state") != Some(&state) {
+        respond(&mut stream, "400 Bad Request", FAILED_PAGE).await;
+        return;
+    }
+    let outcome = match (query.get("error"), query.get("code")) {
+        (Some(error), _) => Err(AuthError::Denied(error.clone())),
+        (None, Some(code)) => Ok(code.clone()),
+        (None, None) => Err(AuthError::Denied("no code".into())),
+    };
+    let page = if outcome.is_ok() {
+        SIGNED_IN_PAGE
+    } else {
+        FAILED_PAGE
+    };
+    respond(&mut stream, "200 OK", page).await;
+    // The receiver is gone only when sign-in already finished; nothing is left to tell.
+    let _ = found.send(outcome).await;
+}
+
+/// The request target of one HTTP request, or `None` when it is not a readable `GET`.
+async fn read_request(stream: &mut TcpStream) -> Option<Url> {
+    let mut buffer = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    while !buffer.windows(4).any(|w| w == b"\r\n\r\n") && buffer.len() < MAX_REQUEST {
+        let read = stream.read(&mut chunk).await.ok()?;
+        if read == 0 {
+            break;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+    let head = std::str::from_utf8(&buffer).ok()?;
+    let target = head.strip_prefix("GET ")?.split(' ').next()?;
+    Url::parse(&format!("http://127.0.0.1{target}")).ok()
+}
+
+/// Best effort: the outcome is already decided, a browser that went away changes nothing.
+async fn respond(stream: &mut TcpStream, status: &str, page: &str) {
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
+         Content-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\
+         Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n\r\n{page}",
+        page.len()
+    );
+    let _ = stream.write_all(response.as_bytes()).await;
+}
+
+#[cfg(test)]
+mod tests;

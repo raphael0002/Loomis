@@ -1,36 +1,53 @@
-//! HTTP surface: health and metrics. `/metrics` is for the VM's monitoring only; Caddy does not
-//! expose it publicly.
-use std::{future::Future, time::Instant};
+//! HTTP surface: health, metrics and sign-in. `/metrics` is for the VM's monitoring only; Caddy
+//! does not expose it publicly.
+use std::{future::Future, sync::Arc, time::Instant};
 
 use axum::{
-    Router,
-    extract::State,
-    http::{StatusCode, header},
-    response::IntoResponse,
-    routing::get,
+    Json, Router,
+    extract::{FromRequestParts, State},
+    http::{StatusCode, header, request::Parts},
+    response::{IntoResponse, Response},
+    routing::{get, post},
 };
+use domain::UserId;
+use protocol::{AuthConfig, Me, Provider, RefreshRequest, SignInRequest, Tokens};
 use sqlx::PgPool;
 use tokio::net::TcpListener;
+use uuid::Uuid;
+
+use crate::auth::{self, AuthError, OidcProvider};
 
 #[derive(Clone)]
 struct AppState {
     pool: PgPool,
     started: Instant,
+    google: Option<Arc<OidcProvider>>,
+    http: reqwest::Client,
 }
 
-/// Serves until `shutdown` resolves, then drains in-flight requests.
+/// Serves until `shutdown` resolves, then drains in-flight requests. Sign-in is off when
+/// `google` is `None`.
 pub async fn serve(
     listener: TcpListener,
     pool: PgPool,
+    google: Option<OidcProvider>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    let state = AppState {
+        pool,
+        started: Instant::now(),
+        google: google.map(Arc::new),
+        http: auth::http_client().map_err(std::io::Error::other)?,
+    };
     let app = Router::new()
         .route("/healthz", get(healthz))
         .route("/metrics", get(metrics))
-        .with_state(AppState {
-            pool,
-            started: Instant::now(),
-        });
+        .route("/auth/config", get(auth_config))
+        .route("/auth/sign-in", post(sign_in))
+        .route("/auth/refresh", post(refresh))
+        .route("/auth/sign-out", post(sign_out))
+        .route("/auth/me", get(me))
+        .with_state(state);
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .await
@@ -61,4 +78,94 @@ async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
         state.pool.size(),
     );
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body)
+}
+
+async fn auth_config(State(state): State<AppState>) -> Result<Json<AuthConfig>, AuthError> {
+    let google = state.google.as_deref().ok_or(AuthError::NotConfigured)?;
+    Ok(Json(AuthConfig {
+        provider: Provider::Google,
+        authorize_url: google.authorize_url.clone(),
+        client_id: google.client_id.clone(),
+    }))
+}
+
+async fn sign_in(
+    State(state): State<AppState>,
+    Json(request): Json<SignInRequest>,
+) -> Result<Json<Tokens>, AuthError> {
+    let google = state.google.as_deref().ok_or(AuthError::NotConfigured)?;
+    Ok(Json(
+        auth::sign_in(&state.pool, &state.http, google, request).await?,
+    ))
+}
+
+async fn refresh(
+    State(state): State<AppState>,
+    Json(request): Json<RefreshRequest>,
+) -> Result<Json<Tokens>, AuthError> {
+    Ok(Json(
+        auth::refresh(&state.pool, &request.refresh_token).await?,
+    ))
+}
+
+async fn sign_out(
+    State(state): State<AppState>,
+    session: Authenticated,
+) -> Result<StatusCode, AuthError> {
+    auth::sign_out(&state.pool, session.id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn me(State(state): State<AppState>, session: Authenticated) -> Result<Json<Me>, AuthError> {
+    Ok(Json(auth::me(&state.pool, session.user).await?))
+}
+
+/// A request carrying a live `Authorization: Bearer <access token>`.
+struct Authenticated {
+    id: Uuid,
+    user: UserId,
+}
+
+impl FromRequestParts<AppState> for Authenticated {
+    type Rejection = AuthError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AuthError> {
+        let token = parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .ok_or(AuthError::Unauthorized)?;
+        let (id, user) = auth::authenticate(&state.pool, token).await?;
+        Ok(Self { id, user })
+    }
+}
+
+impl IntoResponse for AuthError {
+    fn into_response(self) -> Response {
+        let status = match &self {
+            Self::NotConfigured => StatusCode::SERVICE_UNAVAILABLE,
+            Self::BadRequest(_) => StatusCode::BAD_REQUEST,
+            Self::InvalidIdToken(_) | Self::CodeRejected | Self::Unauthorized => {
+                StatusCode::UNAUTHORIZED
+            }
+            Self::NotInvited => StatusCode::FORBIDDEN,
+            Self::Provider => StatusCode::BAD_GATEWAY,
+            Self::Random | Self::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        // Callers learn the class of failure, never which check failed: details go to the log.
+        match status {
+            StatusCode::INTERNAL_SERVER_ERROR => {
+                tracing::error!(error = %self, "auth request failed");
+                (status, "internal error").into_response()
+            }
+            StatusCode::UNAUTHORIZED => {
+                if !matches!(self, Self::Unauthorized) {
+                    tracing::warn!(error = %self, "sign-in refused");
+                }
+                (status, "unauthorized").into_response()
+            }
+            _ => (status, self.to_string()).into_response(),
+        }
+    }
 }
