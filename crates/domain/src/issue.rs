@@ -1,8 +1,10 @@
 //! Issue status categories, priority, type and the default workflow.
+use serde::{Deserialize, Serialize};
+
 use crate::DomainError;
 
 /// Fixed categories every project status maps to, in workflow order (PLAN principle 2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum StatusCategory {
     Backlog,
     Todo,
@@ -12,7 +14,7 @@ pub enum StatusCategory {
 }
 
 /// Stored as 0–4. `None` sorts last in lists, so there is deliberately no `Ord`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Priority {
     None,
     Urgent,
@@ -48,7 +50,7 @@ impl TryFrom<u8> for Priority {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum IssueType {
     Task,
     Bug,

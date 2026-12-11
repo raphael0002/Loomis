@@ -21,7 +21,10 @@ const MAX_LEN: usize = 64;
 /// above `MAX_LEN`, so keys awaiting a rebalance still parse.
 const MAX_PARSE_LEN: usize = 256;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(try_from = "String", into = "String")]
 pub struct SortKey(String);
 
 impl SortKey {
@@ -59,6 +62,21 @@ impl SortKey {
 
     fn as_bytes(&self) -> &[u8] {
         self.0.as_bytes()
+    }
+}
+
+impl TryFrom<String> for SortKey {
+    type Error = DomainError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        validate(value.as_bytes())?;
+        Ok(Self(value))
+    }
+}
+
+impl From<SortKey> for String {
+    fn from(key: SortKey) -> Self {
+        key.0
     }
 }
 
