@@ -10,7 +10,11 @@ use gpui_kit::{
 };
 use protocol::Op;
 
-use super::{Workspace, sidebar::control};
+use super::{
+    Workspace,
+    sidebar::control,
+    view_bar::{ViewState, facets},
+};
 use crate::theme;
 
 /// A card is 80 px tall with an 8 px gap below it; every slot in a column has this height.
@@ -72,7 +76,7 @@ impl Render for DraggedCard {
 
 pub(super) struct Board {
     /// (model version, project) the columns were built for.
-    built: Option<(u64, ProjectId)>,
+    built: Option<(u64, ProjectId, u64)>,
     columns: Vec<Column>,
     /// Kept by state across rebuilds, so a column keeps its scroll position.
     scrolls: HashMap<WorkflowStateId, UniformListScrollHandle>,
@@ -100,20 +104,27 @@ impl Board {
     }
 
     /// Rebuilds the columns when the model or the project changed since the last frame.
-    pub(super) fn refresh(&mut self, engine: &Engine, project: ProjectId, key: &str) {
+    pub(super) fn refresh(
+        &mut self,
+        engine: &Engine,
+        project: ProjectId,
+        key: &str,
+        view: &ViewState,
+    ) {
         let version = engine.watch().borrow().version;
-        if self.built == Some((version, project)) {
+        if self.built == Some((version, project, view.rev)) {
             return;
         }
-        self.built = Some((version, project));
+        self.built = Some((version, project, view.rev));
         let before = self.active.and_then(|id| self.position(id));
         let model = engine.model();
         let mut states: Vec<_> = model.states().filter(|s| s.project == project).collect();
         states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
         let mut issues: Vec<_> = model
             .issues()
-            .filter(|i| i.project == project && !i.archived)
+            .filter(|i| i.project == project && !i.archived && view.filter.matches(&facets(i)))
             .collect();
+        // The board keeps the hand-made order whatever the view's order: dragging sets it.
         // Equal keys (two clients appending at once) fall back to the id, so every window agrees.
         issues.sort_by(|a, b| (&a.sort_key, a.id).cmp(&(&b.sort_key, b.id)));
         let names: HashMap<_, _> = model.members().map(|m| (m.user, m.name.as_str())).collect();

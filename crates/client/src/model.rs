@@ -3,8 +3,10 @@
 //! returns to exactly what it showed before.
 use std::collections::HashMap;
 
-use domain::{IssueId, ProjectId, UserId, WorkflowStateId};
-use protocol::{Assignee, Change, IssueRow, MemberRow, Mutation, Op, ProjectRow, Row, StateRow};
+use domain::{IssueId, ProjectId, UserId, ViewId, WorkflowStateId};
+use protocol::{
+    Assignee, Change, IssueRow, MemberRow, Mutation, Op, ProjectRow, Row, StateRow, ViewRow,
+};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Default)]
@@ -13,6 +15,7 @@ struct Rows {
     states: HashMap<WorkflowStateId, StateRow>,
     issues: HashMap<IssueId, IssueRow>,
     members: HashMap<UserId, MemberRow>,
+    views: HashMap<ViewId, ViewRow>,
 }
 
 impl Rows {
@@ -44,6 +47,11 @@ impl Rows {
                 self.members.insert(member.user, member);
                 None
             }
+            Row::View(view) => {
+                let id = view.id;
+                self.views.insert(id, view);
+                Some(Entity::View(id))
+            }
             Row::Unknown => None,
         }
     }
@@ -54,6 +62,7 @@ impl Rows {
 enum Entity {
     Project(ProjectId),
     Issue(IssueId),
+    View(ViewId),
 }
 
 fn entity(op: &Op) -> Option<Entity> {
@@ -62,6 +71,7 @@ fn entity(op: &Op) -> Option<Entity> {
         Op::CreateIssue { id, .. } | Op::UpdateIssue { id, .. } | Op::MoveIssue { id, .. } => {
             Some(Entity::Issue(*id))
         }
+        Op::SaveView { id, .. } | Op::ArchiveView { id, .. } => Some(Entity::View(*id)),
         Op::Unknown => None,
     }
 }
@@ -117,6 +127,15 @@ impl Model {
 
     pub fn issue(&self, id: IssueId) -> Option<&IssueRow> {
         self.shown.issues.get(&id)
+    }
+
+    /// This user's saved views, archived ones included (Undo restores them).
+    pub fn views(&self) -> impl Iterator<Item = &ViewRow> {
+        self.shown.views.values()
+    }
+
+    pub fn view(&self, id: ViewId) -> Option<&ViewRow> {
+        self.shown.views.get(&id)
     }
 
     /// The last server change these rows include.
@@ -225,6 +244,10 @@ impl Model {
                 let confirmed = self.confirmed.issues.get(&id).cloned();
                 restore(&mut self.shown.issues, id, confirmed);
             }
+            Entity::View(id) => {
+                let confirmed = self.confirmed.views.get(&id).cloned();
+                restore(&mut self.shown.views, id, confirmed);
+            }
         }
         for pending in &self.pending {
             if self::entity(&pending.mutation.op) == Some(entity) {
@@ -322,7 +345,49 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
                 issue.sort_key = sort_key.clone();
             }
         }
+        Op::SaveView { .. } | Op::ArchiveView { .. } => apply_view_op(me, rows, op),
         Op::Unknown => {}
+    }
+}
+
+/// A save replaces the whole view but leaves its archived state alone, as the server does.
+fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
+    match op {
+        Op::SaveView {
+            id,
+            project,
+            name,
+            filter,
+            grouping,
+            order,
+            layout,
+        } => {
+            let archived = rows.views.get(id).is_some_and(|view| view.archived);
+            rows.views.insert(
+                *id,
+                ViewRow {
+                    id: *id,
+                    project: *project,
+                    owner: me,
+                    name: name.trim().to_owned(),
+                    filter: filter.clone(),
+                    grouping: *grouping,
+                    order: *order,
+                    layout: *layout,
+                    archived,
+                },
+            );
+        }
+        Op::ArchiveView { id, archived } => {
+            if let Some(view) = rows.views.get_mut(id) {
+                view.archived = *archived;
+            }
+        }
+        Op::CreateProject { .. }
+        | Op::CreateIssue { .. }
+        | Op::UpdateIssue { .. }
+        | Op::MoveIssue { .. }
+        | Op::Unknown => {}
     }
 }
 

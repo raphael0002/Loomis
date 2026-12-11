@@ -41,7 +41,14 @@ macro_rules! ids {
     )+};
 }
 
-ids!(WorkspaceId, UserId, ProjectId, IssueId, WorkflowStateId);
+ids!(
+    WorkspaceId,
+    UserId,
+    ProjectId,
+    IssueId,
+    WorkflowStateId,
+    ViewId
+);
 
 #[cfg(test)]
 mod tests;

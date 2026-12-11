@@ -55,12 +55,18 @@ impl View {
         Ok(Some(Self { actor, projects }))
     }
 
+    pub(crate) const fn user(&self) -> UserId {
+        self.actor.user
+    }
+
     pub(crate) fn sees(&self, row: &Row) -> bool {
         match row {
             Row::Member(_) => can_view_members(&self.actor),
             Row::Project(project) => self.sees_project(project.id),
             Row::State(state) => self.sees_project(state.project),
             Row::Issue(issue) => self.sees_project(issue.project),
+            // A saved view is private to its owner, and only while they can see its project.
+            Row::View(view) => view.owner == self.actor.user && self.sees_project(view.project),
             Row::Unknown => false,
         }
     }
@@ -70,7 +76,7 @@ impl View {
         changes.iter().any(|change| match &change.row {
             Row::Project(_) => true,
             Row::Member(member) => member.user == self.actor.user,
-            Row::State(_) | Row::Issue(_) | Row::Unknown => false,
+            Row::State(_) | Row::Issue(_) | Row::View(_) | Row::Unknown => false,
         })
     }
 

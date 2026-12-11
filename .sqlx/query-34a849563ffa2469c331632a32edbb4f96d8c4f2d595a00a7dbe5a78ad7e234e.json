@@ -1,0 +1,122 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO saved_views (id, workspace_id, project_id, owner_id, name, filter,\n                   grouping, ordering, layout)\n               VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, $7, $8, $9)\n               ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, filter = EXCLUDED.filter,\n                   grouping = EXCLUDED.grouping, ordering = EXCLUDED.ordering,\n                   layout = EXCLUDED.layout, updated_at = now()\n               WHERE saved_views.owner_id = EXCLUDED.owner_id\n               RETURNING id, project_id, owner_id, name, filter::text AS \"filter!\", grouping,\n                   ordering, layout, archived_at IS NOT NULL AS \"archived!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "saved_views",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "project_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "saved_views",
+            "name": "project_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "owner_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "saved_views",
+            "name": "owner_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "saved_views",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "filter!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "grouping",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "saved_views",
+            "name": "grouping"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "ordering",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "saved_views",
+            "name": "ordering"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "layout",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "saved_views",
+            "name": "layout"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "archived!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "34a849563ffa2469c331632a32edbb4f96d8c4f2d595a00a7dbe5a78ad7e234e"
+}

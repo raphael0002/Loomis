@@ -23,4 +23,12 @@ pub enum DomainError {
     EmptyTitle,
     #[error("issue title is too long")]
     TitleTooLong,
+    #[error("a view needs a name")]
+    EmptyViewName,
+    #[error("the view name is too long")]
+    ViewNameTooLong,
+    #[error("a filter has too many options")]
+    FilterTooLarge,
+    #[error("too many saved views")]
+    TooManyViews,
 }

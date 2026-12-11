@@ -1,12 +1,13 @@
 //! Popover pickers for an issue's status, priority, assignee and type: type to filter, ↑/↓ to
 //! move, Enter to pick, Esc or a click outside to close.
-use domain::{IssueType, Priority, StatusCategory, UserId, WorkflowStateId};
+use domain::{Grouping, IssueType, Order, Priority, StatusCategory, UserId, WorkflowStateId};
 use gpui_kit::{
-    Entity, EventEmitter, Role, SharedString, Subscription, Window, actions,
+    Entity, EventEmitter, Role, SharedString, Subscription, Toggled, Window, actions,
+    assets::IconName,
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
-    px,
+    px, svg,
 };
 
 use crate::theme;
@@ -16,12 +17,14 @@ actions!(picker, [Up, Down]);
 /// Bound as "Picker > Input" so ↑/↓ reach the list while the filter field has focus.
 pub(super) const CONTEXT: &str = "Picker";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Value {
     State(WorkflowStateId),
     Priority(Priority),
     Assignee(Option<UserId>),
     Type(IssueType),
+    Grouping(Grouping),
+    Order(Order),
 }
 
 pub(super) struct Choice {
@@ -29,6 +32,8 @@ pub(super) struct Choice {
     pub(super) value: Value,
     /// Status pickers show each state's icon.
     pub(super) icon: Option<StatusCategory>,
+    /// What kind of option this is, where one picker mixes kinds (the filter).
+    pub(super) detail: Option<&'static str>,
 }
 
 pub(super) enum PickerEvent {
@@ -46,6 +51,8 @@ pub(super) struct Picker {
     shown: Vec<usize>,
     /// Position in `shown`.
     active: usize,
+    /// Set for a picker that toggles options and stays open (the filter).
+    checked: Option<Vec<Value>>,
     query: Entity<InputState>,
     _events: Subscription,
 }
@@ -71,9 +78,30 @@ impl Picker {
             shown: (0..choices.len()).collect(),
             choices,
             active,
+            checked: None,
             query,
             _events: events,
         }
+    }
+
+    /// Options toggle on Enter or a click, and the picker stays open.
+    pub(super) fn multi(mut self, checked: Vec<Value>) -> Self {
+        self.checked = Some(checked);
+        self
+    }
+
+    fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
+        let value = self.choices[index].value;
+        if let Some(checked) = &mut self.checked {
+            match checked.iter().position(|v| *v == value) {
+                Some(at) => {
+                    checked.remove(at);
+                }
+                None => checked.push(value),
+            }
+            cx.notify();
+        }
+        cx.emit(PickerEvent::Picked(value));
     }
 
     fn query_event(
@@ -86,14 +114,22 @@ impl Picker {
         match event {
             InputEvent::Change => {
                 let text = query.read(cx).value();
-                let labels: Vec<&str> = self.choices.iter().map(|c| c.label.as_ref()).collect();
+                let labels: Vec<String> = self
+                    .choices
+                    .iter()
+                    .map(|c| match c.detail {
+                        Some(detail) => format!("{} {detail}", c.label),
+                        None => c.label.to_string(),
+                    })
+                    .collect();
+                let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
                 self.shown = matches(&labels, &text);
                 self.active = 0;
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => {
                 if let Some(&index) = self.shown.get(self.active) {
-                    cx.emit(PickerEvent::Picked(self.choices[index].value));
+                    self.choose(index, cx);
                 }
             }
             InputEvent::Focus | InputEvent::Blur => {}
@@ -136,11 +172,26 @@ impl Render for Picker {
             .map(|(row, &index)| {
                 let choice = &self.choices[index];
                 let selected = row == self.active;
+                let checked = self
+                    .checked
+                    .as_ref()
+                    .map(|checked| checked.contains(&choice.value));
+                let label = match choice.detail {
+                    Some(detail) => SharedString::from(format!("{}, {detail}", choice.label)),
+                    None => choice.label.clone(),
+                };
                 div()
                     .id(("option", index))
                     .role(Role::ListBoxOption)
-                    .aria_label(choice.label.clone())
+                    .aria_label(label)
                     .aria_selected(selected)
+                    .when_some(checked, |option, checked| {
+                        option.aria_toggled(if checked {
+                            Toggled::True
+                        } else {
+                            Toggled::False
+                        })
+                    })
                     .h(px(32.))
                     .mx_1()
                     .px_2()
@@ -150,13 +201,15 @@ impl Render for Picker {
                     .rounded(px(6.))
                     .when(selected, |option| option.bg(p.border))
                     .hover(move |option| option.bg(p.border))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.emit(PickerEvent::Picked(this.choices[index].value));
-                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.choose(index, cx)))
+                    .when_some(checked, |option, checked| option.child(tick(checked, &p)))
                     .when_some(choice.icon, |option, category| {
                         option.child(theme::status_icon(("icon", index), category, cx))
                     })
-                    .child(choice.label.clone())
+                    .child(div().flex_1().truncate().child(choice.label.clone()))
+                    .when_some(choice.detail, |option, detail| {
+                        option.child(div().text_color(p.text_muted).child(detail))
+                    })
             })
             .collect();
         div()
@@ -200,6 +253,27 @@ impl Render for Picker {
                     }),
             )
     }
+}
+
+/// A box that fills with a tick: the checked state is not colour alone.
+fn tick(checked: bool, p: &theme::Palette) -> gpui_kit::Div {
+    div()
+        .size(px(14.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(3.))
+        .border_1()
+        .border_color(if checked { p.accent } else { p.text_muted })
+        .when(checked, |tick| {
+            tick.bg(p.accent).child(
+                svg()
+                    .path(IconName::Check.path())
+                    .size(px(10.))
+                    .text_color(p.on_accent),
+            )
+        })
 }
 
 #[cfg(test)]

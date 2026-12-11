@@ -9,9 +9,10 @@ mod permission;
 mod project;
 mod role;
 mod sort_key;
+mod view;
 
 pub use error::DomainError;
-pub use id::{IssueId, ProjectId, UserId, WorkflowStateId, WorkspaceId};
+pub use id::{IssueId, ProjectId, UserId, ViewId, WorkflowStateId, WorkspaceId};
 pub use issue::{
     DEFAULT_STATES, DefaultState, IssueType, Lifecycle, Priority, Stamp, StatusCategory, TITLE_MAX,
     issue_title,
@@ -24,3 +25,7 @@ pub use permission::{
 pub use project::{Visibility, suggest_key, valid_key};
 pub use role::{MembershipStatus, ProjectRole, WorkspaceRole};
 pub use sort_key::SortKey;
+pub use view::{
+    FILTER_MAX, Facets, Filter, Grouping, Layout, Order, Ranked, VIEW_NAME_MAX, VIEWS_MAX,
+    priority_rank, view_name,
+};

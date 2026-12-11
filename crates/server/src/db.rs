@@ -3,10 +3,11 @@
 use std::time::Duration;
 
 use domain::{
-    IssueId, IssueType, MembershipStatus, Priority, ProjectId, ProjectRole, SortKey,
-    StatusCategory, UserId, Visibility, WorkflowStateId, WorkspaceId, WorkspaceRole,
+    Filter, Grouping, IssueId, IssueType, Layout, MembershipStatus, Order, Priority, ProjectId,
+    ProjectRole, SortKey, StatusCategory, UserId, ViewId, Visibility, WorkflowStateId, WorkspaceId,
+    WorkspaceRole,
 };
-use protocol::{IssueRow, MemberRow, Row, encode_row};
+use protocol::{IssueRow, MemberRow, Row, ViewRow, encode_row};
 use sqlx::{PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
 use uuid::Uuid;
 
@@ -163,6 +164,7 @@ pub(crate) async fn log_change(
         Row::State(_) => "workflow_state",
         Row::Issue(_) => "issue",
         Row::Member(_) => "member",
+        Row::View(_) => "view",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
     let sync_id = sqlx::query_scalar!(
@@ -302,5 +304,80 @@ pub(crate) const fn issue_type_sql(issue_type: IssueType) -> &'static str {
         IssueType::Bug => "bug",
         IssueType::Feature => "feature",
         IssueType::Improvement => "improvement",
+    }
+}
+
+/// A `saved_views` row as selected by the sync paths (`filter::text`, archived as a flag).
+pub(crate) struct ViewRecord {
+    pub(crate) id: Uuid,
+    pub(crate) project_id: Uuid,
+    pub(crate) owner_id: Uuid,
+    pub(crate) name: String,
+    pub(crate) filter: String,
+    pub(crate) grouping: String,
+    pub(crate) ordering: String,
+    pub(crate) layout: String,
+    pub(crate) archived: bool,
+}
+
+impl TryFrom<ViewRecord> for ViewRow {
+    type Error = DbError;
+
+    fn try_from(record: ViewRecord) -> Result<Self, DbError> {
+        Ok(Self {
+            id: ViewId::from_uuid(record.id),
+            project: ProjectId::from_uuid(record.project_id),
+            owner: UserId::from_uuid(record.owner_id),
+            name: record.name,
+            filter: serde_json::from_str(&record.filter)
+                .map_err(|_| DbError::Stored("view filter"))?,
+            grouping: match record.grouping.as_str() {
+                "status" => Grouping::Status,
+                "assignee" => Grouping::Assignee,
+                "priority" => Grouping::Priority,
+                "none" => Grouping::None,
+                _ => return Err(DbError::Stored("view grouping")),
+            },
+            order: match record.ordering.as_str() {
+                "manual" => Order::Manual,
+                "priority" => Order::Priority,
+                "newest" => Order::Newest,
+                _ => return Err(DbError::Stored("view order")),
+            },
+            layout: match record.layout.as_str() {
+                "list" => Layout::List,
+                "board" => Layout::Board,
+                _ => return Err(DbError::Stored("view layout")),
+            },
+            archived: record.archived,
+        })
+    }
+}
+
+pub(crate) fn filter_sql(filter: &Filter) -> Result<String, DbError> {
+    serde_json::to_string(filter).map_err(|_| DbError::Invalid)
+}
+
+pub(crate) const fn grouping_sql(grouping: Grouping) -> &'static str {
+    match grouping {
+        Grouping::Status => "status",
+        Grouping::Assignee => "assignee",
+        Grouping::Priority => "priority",
+        Grouping::None => "none",
+    }
+}
+
+pub(crate) const fn order_sql(order: Order) -> &'static str {
+    match order {
+        Order::Manual => "manual",
+        Order::Priority => "priority",
+        Order::Newest => "newest",
+    }
+}
+
+pub(crate) const fn layout_sql(layout: Layout) -> &'static str {
+    match layout {
+        Layout::List => "list",
+        Layout::Board => "board",
     }
 }

@@ -1,10 +1,10 @@
 //! Sidebar v0: workspace name, projects, new project, sign out.
 use std::collections::HashMap;
 
-use domain::ProjectId;
+use domain::{ProjectId, ViewId};
 use gpui_kit::{
-    Div, ElementId, FocusHandle, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*,
-    px, transparent_black,
+    Div, ElementId, FocusHandle, FontWeight, Role, SharedString, Stateful, Window,
+    assets::IconName, div, prelude::*, px, svg, transparent_black,
 };
 
 use super::{CreateProject, Workspace, WorkspaceEvent};
@@ -14,6 +14,7 @@ pub(super) struct Focus {
     new_project: FocusHandle,
     sign_out: FocusHandle,
     projects: HashMap<ProjectId, FocusHandle>,
+    views: HashMap<ViewId, FocusHandle>,
 }
 
 impl Focus {
@@ -22,6 +23,7 @@ impl Focus {
             new_project: cx.focus_handle().tab_stop(true),
             sign_out: cx.focus_handle().tab_stop(true),
             projects: HashMap::new(),
+            views: HashMap::new(),
         }
     }
 }
@@ -104,6 +106,7 @@ pub(super) fn render(
         })
         .collect();
     let empty = rows.is_empty();
+    let views = saved_views(this, cx);
 
     div()
         .w(px(240.))
@@ -113,21 +116,7 @@ pub(super) fn render(
         .flex_col()
         .gap_1()
         .p_2()
-        .child(
-            div()
-                .id("workspace-name")
-                .role(Role::Heading)
-                .aria_label(this.title.clone())
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .py_1()
-                .text_size(px(14.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(theme::logo(px(18.), cx))
-                .child(this.title.clone()),
-        )
+        .child(workspace_name(this, cx))
         .child(projects_heading(&this.sidebar.new_project, &p))
         .child(
             div()
@@ -139,6 +128,7 @@ pub(super) fn render(
                 .gap_0p5()
                 .children(rows),
         )
+        .when_some(views, ParentElement::child)
         .when(empty, |sidebar| {
             let text = "No projects yet. Press Ctrl+Shift+N to create one.";
             sidebar.child(
@@ -153,6 +143,94 @@ pub(super) fn render(
         })
         .child(div().flex_1())
         .child(footer(this, cx))
+}
+
+/// The selected project's saved views, by name; opening one restores its filter, grouping,
+/// order and layout.
+fn saved_views(
+    this: &mut Workspace,
+    cx: &mut Context<Workspace>,
+) -> Option<impl IntoElement + use<>> {
+    let p = theme::palette(cx);
+    let project = this.selected?;
+    let mut views: Vec<(ViewId, SharedString)> = this
+        .engine
+        .model()
+        .views()
+        .filter(|v| v.project == project && !v.archived)
+        .map(|v| (v.id, v.name.clone().into()))
+        .collect();
+    if views.is_empty() {
+        return None;
+    }
+    views.sort_by(|a, b| a.1.cmp(&b.1));
+    let open_id = this.open_view().map(|(id, _)| id);
+    let total = views.len();
+    let rows: Vec<_> = views
+        .into_iter()
+        .enumerate()
+        .map(|(position, (id, name))| {
+            let focus = this
+                .sidebar
+                .views
+                .entry(id)
+                .or_insert_with(|| cx.focus_handle().tab_stop(true))
+                .clone();
+            let open = open_id == Some(id);
+            control(id.as_uuid(), Role::ListItem, name.clone(), &focus, &p)
+                .debug_selector({
+                    let name = name.clone();
+                    move || format!("view-{name}")
+                })
+                .aria_selected(open)
+                .aria_position_in_set(position + 1)
+                .aria_size_of_set(total)
+                .h(px(28.))
+                .pl_6()
+                .pr_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .when(open, |row| row.bg(p.raised))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_saved_view(id, window, cx);
+                }))
+                .child(
+                    svg()
+                        .path(IconName::Bookmark.path())
+                        .size(px(14.))
+                        .flex_none()
+                        .text_color(p.text_muted),
+                )
+                .child(div().truncate().child(name))
+        })
+        .collect();
+    Some(
+        div()
+            .id("views")
+            .role(Role::List)
+            .aria_label("Saved views")
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .children(rows),
+    )
+}
+
+fn workspace_name(this: &Workspace, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
+    div()
+        .id("workspace-name")
+        .role(Role::Heading)
+        .aria_label(this.title.clone())
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_1()
+        .text_size(px(14.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(theme::logo(px(18.), cx))
+        .child(this.title.clone())
 }
 
 fn projects_heading(new_project: &FocusHandle, p: &theme::Palette) -> impl IntoElement {

@@ -255,7 +255,13 @@ gpui_kit::assets::icon_assets!(
         SignalMedium,
         OctagonAlert,
         List,
-        SquareKanban
+        SquareKanban,
+        ListFilter,
+        Layers,
+        ArrowUpDown,
+        X,
+        Bookmark,
+        Trash
     ]
 );
 

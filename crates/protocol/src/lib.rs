@@ -15,4 +15,4 @@ pub use codec::{MAX_DEPTH, MAX_FRAME, ProtocolError, decode, decode_row, encode,
 pub use envelope::{Envelope, PROTOCOL_VERSION, accepts};
 pub use message::{Change, ClientMessage, RejectCode, ServerMessage};
 pub use mutation::{Assignee, IssuePatch, Mutation, Op};
-pub use row::{IssueRow, MemberRow, ProjectRow, Row, StateRow};
+pub use row::{IssueRow, MemberRow, ProjectRow, Row, StateRow, ViewRow};

@@ -1,31 +1,43 @@
-//! Issue list v0: the selected project's issues grouped by state in 32 px rows, plus an inline
-//! input for new issues.
-use std::{collections::HashMap, ops::Range};
+//! Issue list: the selected project's issues in 32 px rows, filtered, grouped and ordered by
+//! the current view, plus an inline input for new issues.
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use client::Engine;
-use domain::{IssueId, IssueType, Priority, ProjectId, SortKey, StatusCategory, WorkflowStateId};
+use domain::{
+    Grouping, IssueId, IssueType, MembershipStatus, Priority, ProjectId, Ranked, SortKey,
+    StatusCategory, UserId, WorkflowStateId, priority_rank,
+};
 use gpui_kit::{
-    AnyElement, Entity, FocusHandle, FontWeight, Role, ScrollStrategy, SharedString, Subscription,
-    UniformListScrollHandle, Window,
+    AnyElement, Div, Entity, FocusHandle, FontWeight, Role, ScrollStrategy, SharedString, Stateful,
+    Subscription, Toggled, UniformListScrollHandle, Window,
     assets::IconName,
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
     px, svg, uniform_list,
 };
-use protocol::Op;
+use protocol::{IssueRow, Op, StateRow};
 use uuid::Uuid;
 
-use super::{CreateIssue, Layout, Workspace, board, sidebar::control};
+use super::{
+    CreateIssue, Layout, Workspace, board,
+    panel::{PRIORITIES, Property, priority_label},
+    sidebar::control,
+    view_bar::{self, ViewState, facets},
+};
 use crate::theme;
 
 const ROW: f32 = 32.;
 
 #[derive(Clone)]
 enum Entry {
-    State {
+    /// A group's heading; status groups show the status icon.
+    Group {
         name: SharedString,
-        category: StatusCategory,
+        icon: Option<StatusCategory>,
         count: usize,
     },
     Issue {
@@ -33,7 +45,100 @@ enum Entry {
         label: SharedString,
         number: SharedString,
         title: SharedString,
+        category: Option<StatusCategory>,
+        priority: Priority,
+        /// (initials, name)
+        assignee: Option<(SharedString, SharedString)>,
     },
+}
+
+/// Which group an issue falls in.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum GroupKey {
+    State(WorkflowStateId),
+    Priority(Priority),
+    Assignee(Option<UserId>),
+    All,
+}
+
+/// A group's name and, for status groups, its icon; `None` when the list is not grouped.
+type Header = Option<(SharedString, Option<StatusCategory>)>;
+
+/// Groups in display order, each with its heading.
+struct Groups {
+    headers: Vec<Header>,
+    index: HashMap<GroupKey, usize>,
+}
+
+fn group_key(grouping: Grouping, issue: &IssueRow) -> GroupKey {
+    match grouping {
+        Grouping::Status => GroupKey::State(issue.state),
+        Grouping::Priority => GroupKey::Priority(issue.priority),
+        Grouping::Assignee => GroupKey::Assignee(issue.assignee),
+        Grouping::None => GroupKey::All,
+    }
+}
+
+/// Status groups follow the workflow; priority groups go Urgent to Low, then no priority;
+/// assignee groups start with "No assignee", then members by name, then former members.
+fn groups(grouping: Grouping, states: &[&StateRow], model: &client::Model) -> Groups {
+    let keyed: Vec<(GroupKey, Header)> = match grouping {
+        Grouping::Status => states
+            .iter()
+            .map(|s| {
+                let header = (s.name.clone().into(), Some(s.category));
+                (GroupKey::State(s.id), Some(header))
+            })
+            .collect(),
+        Grouping::Priority => {
+            let mut order = PRIORITIES;
+            order.sort_by_key(|p| priority_rank(*p));
+            order
+                .iter()
+                .map(|&p| {
+                    (
+                        GroupKey::Priority(p),
+                        Some((priority_label(p).into(), None)),
+                    )
+                })
+                .collect()
+        }
+        Grouping::Assignee => {
+            let mut members: Vec<_> = model.members().collect();
+            members.sort_by(|a, b| {
+                (a.status != MembershipStatus::Active, &a.name)
+                    .cmp(&(b.status != MembershipStatus::Active, &b.name))
+            });
+            let mut keyed = vec![(GroupKey::Assignee(None), Some(("No assignee".into(), None)))];
+            keyed.extend(members.iter().map(|m| {
+                let name = match m.status {
+                    MembershipStatus::Active => m.name.clone(),
+                    MembershipStatus::Archived => format!("{} (former member)", m.name),
+                };
+                (GroupKey::Assignee(Some(m.user)), Some((name.into(), None)))
+            }));
+            keyed
+        }
+        Grouping::None => vec![(GroupKey::All, None)],
+    };
+    let index = keyed
+        .iter()
+        .enumerate()
+        .map(|(at, (key, _))| (*key, at))
+        .collect();
+    Groups {
+        headers: keyed.into_iter().map(|(_, header)| header).collect(),
+        index,
+    }
+}
+
+fn ranked(issue: &IssueRow) -> Ranked<'_> {
+    Ranked {
+        id: issue.id,
+        sort_key: &issue.sort_key,
+        priority: issue.priority,
+        number: issue.number,
+    }
 }
 
 /// Where a new issue goes: the project's first "to do" state, after its last issue.
@@ -43,8 +148,10 @@ struct Target {
 }
 
 pub(super) struct IssueList {
-    /// (model version, project) the entries were built for.
-    built: Option<(u64, ProjectId)>,
+    /// (model version, project, view revision) the entries were built for.
+    built: Option<(u64, ProjectId, u64)>,
+    /// Issues picked with X, in the order they were picked; S, P and A change them all.
+    pub(super) chosen: Vec<IssueId>,
     entries: Vec<Entry>,
     target: Option<Target>,
     rows: HashMap<IssueId, FocusHandle>,
@@ -60,6 +167,7 @@ impl IssueList {
     pub(super) fn new(cx: &mut Context<Workspace>) -> Self {
         Self {
             built: None,
+            chosen: Vec::new(),
             entries: Vec::new(),
             target: None,
             rows: HashMap::new(),
@@ -71,42 +179,60 @@ impl IssueList {
         }
     }
 
-    /// Rebuilds the rows when the model or the project changed since the last frame.
-    pub(super) fn refresh(&mut self, engine: &Engine, project: ProjectId, key: &str) {
+    /// Rebuilds the rows when the model, the project or the view changed since the last frame.
+    pub(super) fn refresh(
+        &mut self,
+        engine: &Engine,
+        project: ProjectId,
+        key: &str,
+        view: &ViewState,
+    ) {
         let version = engine.watch().borrow().version;
-        if self.built == Some((version, project)) {
+        if self.built == Some((version, project, view.rev)) {
             return;
         }
-        self.built = Some((version, project));
+        self.built = Some((version, project, view.rev));
         let before = self.active_index();
         let model = engine.model();
         let mut states: Vec<_> = model.states().filter(|s| s.project == project).collect();
         states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
-        let mut issues: Vec<_> = model
+        let all: Vec<_> = model
             .issues()
             .filter(|i| i.project == project && !i.archived)
             .collect();
-        // Equal keys (two clients appending at once) fall back to the id, so every window agrees.
-        issues.sort_by(|a, b| (&a.sort_key, a.id).cmp(&(&b.sort_key, b.id)));
-        let mut by_state: HashMap<WorkflowStateId, Vec<_>> = HashMap::new();
+        // Filter first: only the shown issues are sorted.
+        let mut issues: Vec<_> = all
+            .iter()
+            .copied()
+            .filter(|i| view.filter.matches(&facets(i)))
+            .collect();
+        issues.sort_by(|a, b| view.order.compare(&ranked(a), &ranked(b)));
+        let groups = groups(view.grouping, &states, &model);
+        let mut grouped: Vec<Vec<&IssueRow>> = vec![Vec::new(); groups.headers.len()];
         for issue in &issues {
-            by_state.entry(issue.state).or_default().push(*issue);
+            if let Some(&at) = groups.index.get(&group_key(view.grouping, issue)) {
+                grouped[at].push(issue);
+            }
         }
         self.rows.retain(|id, _| {
             model
                 .issue(*id)
                 .is_some_and(|i| i.project == project && !i.archived)
         });
+        let names: HashMap<_, _> = model.members().map(|m| (m.user, m.name.as_str())).collect();
+        let category: HashMap<_, _> = states.iter().map(|s| (s.id, s.category)).collect();
         self.entries.clear();
-        for state in &states {
-            let Some(mine) = by_state.get(&state.id) else {
+        for (header, mine) in groups.headers.iter().zip(&grouped) {
+            if mine.is_empty() {
                 continue;
-            };
-            self.entries.push(Entry::State {
-                name: state.name.clone().into(),
-                category: state.category,
-                count: mine.len(),
-            });
+            }
+            if let Some((name, icon)) = header {
+                self.entries.push(Entry::Group {
+                    name: name.clone(),
+                    icon: *icon,
+                    count: mine.len(),
+                });
+            }
             self.entries.extend(mine.iter().map(|issue| {
                 // Number 0 means the server has not confirmed the issue yet.
                 let (number, label) = if issue.number == 0 {
@@ -116,13 +242,30 @@ impl IssueList {
                     let label = format!("{number} {}", issue.title);
                     (number, label)
                 };
+                let assignee = issue.assignee.map(|user| {
+                    let name = names.get(&user).copied().unwrap_or("Former member");
+                    (theme::initials(name).into(), name.to_owned().into())
+                });
                 Entry::Issue {
                     id: issue.id,
                     label: label.into(),
                     number: number.into(),
                     title: issue.title.clone().into(),
+                    category: category.get(&issue.state).copied(),
+                    priority: issue.priority,
+                    assignee,
                 }
             }));
+        }
+        let shown: HashSet<IssueId> = self.issue_ids().collect();
+        self.chosen.retain(|id| shown.contains(id));
+        // New issues go at the end of the "to do" state, whatever the filter shows.
+        let mut by_state: HashMap<WorkflowStateId, &SortKey> = HashMap::new();
+        for issue in &all {
+            let last = by_state.entry(issue.state).or_insert(&issue.sort_key);
+            if issue.sort_key > **last {
+                *last = &issue.sort_key;
+            }
         }
         match self.active_index() {
             // Gone (archived, another project): the list's Tab stop goes back to its first row.
@@ -133,20 +276,15 @@ impl IssueList {
             }
             Some(_) => {}
         }
-        self.first = self.entries.iter().find_map(|entry| match entry {
-            Entry::Issue { id, .. } => Some(*id),
-            Entry::State { .. } => None,
-        });
+        let first = self.issue_ids().next();
+        self.first = first;
         let todo = states
             .iter()
             .find(|s| s.category == StatusCategory::Todo)
             .or(states.first());
         self.target = todo.map(|state| Target {
             state: state.id,
-            sort_key: by_state
-                .get(&state.id)
-                .and_then(|mine| mine.last())
-                .map(|i| i.sort_key.clone()),
+            sort_key: by_state.get(&state.id).map(|&key| key.clone()),
         });
     }
 
@@ -179,6 +317,26 @@ impl IssueList {
         self.active
     }
 
+    fn issue_ids(&self) -> impl Iterator<Item = IssueId> + use<'_> {
+        self.entries.iter().filter_map(|entry| match entry {
+            Entry::Issue { id, .. } => Some(*id),
+            Entry::Group { .. } => None,
+        })
+    }
+
+    /// X: adds the selected row to the multi-selection, or takes it out.
+    pub(super) fn toggle_chosen(&mut self) {
+        let Some(active) = self.active else {
+            return;
+        };
+        match self.chosen.iter().position(|id| *id == active) {
+            Some(at) => {
+                self.chosen.remove(at);
+            }
+            None => self.chosen.push(active),
+        }
+    }
+
     fn active_index(&self) -> Option<usize> {
         let active = self.active?;
         self.entries
@@ -209,7 +367,7 @@ impl IssueList {
             .enumerate()
             .filter_map(|(index, entry)| match entry {
                 Entry::Issue { id, .. } => Some((index, *id)),
-                Entry::State { .. } => None,
+                Entry::Group { .. } => None,
             })
             .collect();
         if issues.is_empty() {
@@ -230,12 +388,8 @@ impl IssueList {
     fn row(&mut self, index: usize, cx: &mut Context<Workspace>) -> AnyElement {
         let p = theme::palette(cx);
         match &self.entries[index] {
-            Entry::State {
-                name,
-                category,
-                count,
-            } => div()
-                .id(("state", index))
+            Entry::Group { name, icon, count } => div()
+                .id(("group", index))
                 .role(Role::Heading)
                 .aria_label(format!("{name}, {count}"))
                 .h(px(ROW))
@@ -245,7 +399,9 @@ impl IssueList {
                 .items_center()
                 .gap_2()
                 .bg(p.raised)
-                .child(theme::status_icon(("status", index), *category, cx))
+                .when_some(*icon, |heading, category| {
+                    heading.child(theme::status_icon(("status", index), category, cx))
+                })
                 .child(name.clone())
                 .child(div().text_color(p.text_muted).child(count.to_string()))
                 .into_any_element(),
@@ -254,8 +410,12 @@ impl IssueList {
                 label,
                 number,
                 title,
+                category,
+                priority,
+                assignee,
             } => {
                 let id = *id;
+                let chosen = self.chosen.contains(&id);
                 let focus = self
                     .rows
                     .entry(id)
@@ -263,39 +423,140 @@ impl IssueList {
                     .clone()
                     // One Tab stop for the whole list; J/K and the arrows move within it.
                     .tab_stop(self.active.map_or(self.first == Some(id), |active| active == id));
-                control(
-                    SharedString::from(format!("issue-{id}")),
-                    Role::ListItem,
-                    label.clone(),
-                    &focus,
-                    &p,
-                )
-                .aria_selected(self.active == Some(id))
-                .h(px(ROW))
-                .w_full()
-                .px_3()
-                .flex()
-                .items_center()
-                .gap_3()
-                // Enter on a focused row arrives here too, as a keyboard click.
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.list.active = Some(id);
-                    focus.focus(window, cx);
-                    this.open_panel(id, window, cx);
-                }))
-                .child(
-                    div()
-                        .w(px(72.))
-                        .flex_none()
-                        .font_features(theme::tabular())
-                        .text_color(p.text_muted)
-                        .child(number.clone()),
-                )
-                .child(div().truncate().child(title.clone()))
-                .into_any_element()
+                let status = category.map(|category| {
+                    cell(id, number, "status", Property::Status, "Change status", cx)
+                        .child(theme::status_icon(("row-status", index), category, cx))
+                });
+                let priority_icon = priority_badge(index, *priority, cx);
+                let assignee_icon = assignee_badge(index, assignee.as_ref(), &p);
+                control(id.as_uuid(), Role::ListItem, label.clone(), &focus, &p)
+                    .debug_selector({
+                        let number = number.clone();
+                        move || format!("row-{number}")
+                    })
+                    .aria_selected(self.active == Some(id))
+                    .when(!self.chosen.is_empty(), |row| {
+                        row.aria_toggled(if chosen {
+                            Toggled::True
+                        } else {
+                            Toggled::False
+                        })
+                    })
+                    .h(px(ROW))
+                    .w_full()
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .when(chosen, |row| row.bg(p.raised).border_color(p.accent))
+                    // Enter on a focused row arrives here too, as a keyboard click.
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.list.active = Some(id);
+                        focus.focus(window, cx);
+                        this.open_panel(id, window, cx);
+                    }))
+                    .child(
+                        cell(id, number, "priority", Property::Priority, "Change priority", cx)
+                            .child(priority_icon),
+                    )
+                    .child(
+                        div()
+                            .w(px(72.))
+                            .flex_none()
+                            .font_features(theme::tabular())
+                            .text_color(p.text_muted)
+                            .child(number.clone()),
+                    )
+                    .children(status)
+                    .child(div().flex_1().truncate().child(title.clone()))
+                    .child(
+                        cell(id, number, "assignee", Property::Assignee, "Change assignee", cx)
+                            .child(assignee_icon),
+                    )
+                    .into_any_element()
             }
         }
     }
+}
+
+/// The priority icon, or a dash for none.
+fn priority_badge(index: usize, priority: Priority, cx: &mut Context<Workspace>) -> AnyElement {
+    match theme::priority_icon(("row-priority", index), priority, cx) {
+        Some(icon) => icon.into_any_element(),
+        None => div()
+            .id(("row-no-priority", index))
+            .role(Role::Image)
+            .aria_label("No priority")
+            .text_color(theme::palette(cx).text_muted)
+            .child("–")
+            .into_any_element(),
+    }
+}
+
+/// The assignee's initials, or a dashed circle for nobody.
+fn assignee_badge(
+    index: usize,
+    assignee: Option<&(SharedString, SharedString)>,
+    p: &theme::Palette,
+) -> AnyElement {
+    match assignee {
+        Some((initials, name)) => div()
+            .id(("row-assignee", index))
+            .role(Role::Image)
+            .aria_label(format!("Assigned to {name}"))
+            .size(px(20.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(p.raised)
+            .text_size(px(10.))
+            .child(initials.clone())
+            .into_any_element(),
+        None => div()
+            .id(("row-unassigned", index))
+            .role(Role::Image)
+            .aria_label("No assignee")
+            .size(px(20.))
+            .rounded_full()
+            .border_1()
+            .border_dashed()
+            .border_color(p.text_muted)
+            .into_any_element(),
+    }
+}
+
+/// A row's status, priority or assignee: a click opens that picker for the row's issue. Not a
+/// Tab stop: from the keyboard, S, P and A do the same for the selected row.
+fn cell(
+    id: IssueId,
+    number: &SharedString,
+    name: &'static str,
+    property: Property,
+    label: &'static str,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let p = theme::palette(cx);
+    let number = number.clone();
+    div()
+        .id(name)
+        .debug_selector(move || format!("{name}-{number}"))
+        .role(Role::Button)
+        .aria_label(label)
+        .size(px(24.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .hover(move |style| style.bg(p.border))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            // The row underneath would open the panel too.
+            cx.stop_propagation();
+            this.list.active = Some(id);
+            this.open_picker_on(vec![id], property, window, cx);
+        }))
 }
 
 impl Workspace {
@@ -369,30 +630,39 @@ pub(super) fn render(
             .text_color(p.text_muted)
             .child("Your projects and their issues show here.");
     };
-    this.list.refresh(&this.engine, project, &key);
+    this.list.refresh(&this.engine, project, &key, &this.view);
     if this.layout == Layout::Board {
-        this.board.refresh(&this.engine, project, &key);
+        this.board.refresh(&this.engine, project, &key, &this.view);
     }
     let header = header(this, name, &p, cx);
+    let bar = view_bar::render(this, cx);
+    let filtered = !this.view.filter.is_empty();
     let list = &this.list;
     let count = list.entries.len();
     let input = list.input.as_ref().map(|(input, _)| input.clone());
     let has_target = list.target.is_some();
-    let card = card.child(header).when_some(input, |card, input| {
-        card.child(
-            div()
-                .px_3()
-                .py_2()
-                .border_b_1()
-                .border_color(p.border)
-                .child(Input::new(&input).aria_label("Issue title")),
-        )
-    });
+    let card = card
+        .child(header)
+        .child(bar)
+        .when_some(input, |card, input| {
+            card.child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(p.border)
+                    .child(Input::new(&input).aria_label("Issue title")),
+            )
+        });
     if this.layout == Layout::Board {
         return card.child(board::body(this, cx));
     }
     card.when(count == 0 && has_target, |card| {
-        let text = "No issues yet. Press C to create one.";
+        let text = if filtered {
+            "No issues match these filters. Press Shift+F to clear them."
+        } else {
+            "No issues yet. Press C to create one."
+        };
         card.child(
             div()
                 .id("no-issues")

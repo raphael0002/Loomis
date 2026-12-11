@@ -26,7 +26,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    db::{self, DbError, IssueRecord, Tx},
+    db::{self, DbError, IssueRecord, Tx, ViewRecord},
     mutate::{self, MutationError},
     view::View,
 };
@@ -548,6 +548,18 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     .await?;
     for issue in issues {
         rows.push(Row::Issue(issue.try_into()?));
+    }
+    let views = sqlx::query_as!(
+        ViewRecord,
+        r#"SELECT id, project_id, owner_id, name, filter::text AS "filter!", grouping, ordering,
+               layout, false AS "archived!"
+           FROM saved_views WHERE owner_id = $1 AND archived_at IS NULL ORDER BY created_at"#,
+        view.user().as_uuid()
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for saved in views {
+        rows.push(Row::View(saved.try_into()?));
     }
     rows.retain(|row| view.sees(row));
     Ok(rows)

@@ -18,7 +18,7 @@ use gpui_kit::{
 use protocol::{Assignee, IssuePatch, Op};
 
 use super::{
-    Workspace,
+    Layout, Workspace,
     picker::{Choice, Picker, PickerEvent, Value},
     sidebar::control,
 };
@@ -41,9 +41,18 @@ struct Editing {
     back: Option<FocusHandle>,
 }
 
+/// What an open picker changes.
+pub(super) enum Aim {
+    /// These issues' status, priority, assignee or type: one write each.
+    Issues(Vec<IssueId>),
+    Filter,
+    Grouping,
+    Order,
+}
+
 pub(super) struct OpenPicker {
     view: Entity<Picker>,
-    issue: IssueId,
+    aim: Aim,
     back: Option<FocusHandle>,
 }
 
@@ -62,7 +71,7 @@ pub(super) enum Property {
 }
 
 /// Picker order.
-const PRIORITIES: [Priority; 5] = [
+pub(super) const PRIORITIES: [Priority; 5] = [
     Priority::None,
     Priority::Urgent,
     Priority::High,
@@ -70,14 +79,14 @@ const PRIORITIES: [Priority; 5] = [
     Priority::Low,
 ];
 
-const TYPES: [IssueType; 4] = [
+pub(super) const TYPES: [IssueType; 4] = [
     IssueType::Task,
     IssueType::Bug,
     IssueType::Feature,
     IssueType::Improvement,
 ];
 
-const fn priority_label(priority: Priority) -> &'static str {
+pub(super) const fn priority_label(priority: Priority) -> &'static str {
     match priority {
         Priority::None => "No priority",
         Priority::Urgent => "Urgent",
@@ -87,7 +96,7 @@ const fn priority_label(priority: Priority) -> &'static str {
     }
 }
 
-const fn type_label(kind: IssueType) -> &'static str {
+pub(super) const fn type_label(kind: IssueType) -> &'static str {
     match kind {
         IssueType::Task => "Task",
         IssueType::Bug => "Bug",
@@ -155,6 +164,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let changed = self.selected != Some(project);
         self.selected = Some(project);
         let elsewhere = |issue: IssueId, model: &client::Model| {
             model.issue(issue).is_none_or(|i| i.project != project)
@@ -166,10 +176,20 @@ impl Workspace {
             self.save_description(false, window, cx);
             self.panel = None;
         }
-        if let Some(picker) = &self.picker
-            && elsewhere(picker.issue, &self.engine.model())
-        {
-            self.picker = None;
+        if let Some(picker) = &self.picker {
+            let model = self.engine.model();
+            let stale = match &picker.aim {
+                Aim::Issues(ids) => ids.iter().any(|id| elsewhere(*id, &model)),
+                // The filter offers the old project's statuses.
+                Aim::Filter | Aim::Grouping | Aim::Order => true,
+            };
+            drop(model);
+            if stale {
+                self.picker = None;
+            }
+        }
+        if changed {
+            self.reset_view();
         }
         cx.notify();
     }
@@ -202,11 +222,9 @@ impl Workspace {
             .issue(panel.issue)
             .is_none_or(|issue| issue.archived);
         if gone {
-            if self
-                .picker
-                .as_ref()
-                .is_some_and(|picker| picker.issue == panel.issue)
-            {
+            if self.picker.as_ref().is_some_and(
+                |picker| matches!(&picker.aim, Aim::Issues(ids) if ids.contains(&panel.issue)),
+            ) {
                 self.picker = None;
             }
             self.panel = None;
@@ -294,27 +312,57 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(id) = self.target() else {
+        // An open panel edits its own issue; otherwise issues picked with X go together.
+        let batch = self.panel.is_none() && self.layout == Layout::List;
+        let ids = if batch && !self.list.chosen.is_empty() {
+            self.list.chosen.clone()
+        } else {
+            match self.target() {
+                Some(id) => vec![id],
+                None => return,
+            }
+        };
+        self.open_picker_on(ids, property, window, cx);
+    }
+
+    /// A picker for `property` of `ids`; it shows the first issue's value.
+    pub(super) fn open_picker_on(
+        &mut self,
+        ids: Vec<IssueId>,
+        property: Property,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((title, choices, current)) =
+            ids.first().and_then(|&id| self.choices(id, property))
+        else {
             return;
         };
-        let Some((title, choices, current)) = self.choices(id, property) else {
-            return;
-        };
+        self.show_picker(Aim::Issues(ids), window, cx, |window, cx| {
+            Picker::new(title, choices, current, window, cx)
+        });
+    }
+
+    /// Opens `build`'s picker for `aim`, replacing any open one.
+    pub(super) fn show_picker(
+        &mut self,
+        aim: Aim,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        build: impl FnOnce(&mut Window, &mut Context<Picker>) -> Picker,
+    ) {
         // A picker replacing another sends focus back where the first one came from.
         let back = match self.picker.take() {
             Some(open) => open.back,
             None => window.focused(cx),
         };
-        let view = cx.new(|cx| Picker::new(title, choices, current, window, cx));
-        cx.subscribe_in(&view, window, move |this, view, event, window, cx| {
+        let view = cx.new(|cx| build(window, cx));
+        cx.subscribe_in(&view, window, |this, view, event, window, cx| {
             if this.picker.as_ref().is_none_or(|open| open.view != *view) {
                 return;
             }
             match event {
-                PickerEvent::Picked(value) => {
-                    this.pick(id, *value, cx);
-                    this.close_picker(window, cx);
-                }
+                PickerEvent::Picked(value) => this.picked(*value, window, cx),
                 PickerEvent::ClickedAway => {
                     this.picker = None;
                     cx.notify();
@@ -322,12 +370,25 @@ impl Workspace {
             }
         })
         .detach();
-        self.picker = Some(OpenPicker {
-            view,
-            issue: id,
-            back,
-        });
+        self.picker = Some(OpenPicker { view, aim, back });
         cx.notify();
+    }
+
+    fn picked(&mut self, value: Value, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.picker else {
+            return;
+        };
+        match &open.aim {
+            Aim::Issues(ids) => {
+                for id in ids.clone() {
+                    self.pick(id, value, cx);
+                }
+            }
+            // The filter stays open so several options can be toggled in a row.
+            Aim::Filter => return self.toggle_filter(value, cx),
+            Aim::Grouping | Aim::Order => self.set_arrangement(value, cx),
+        }
+        self.close_picker(window, cx);
     }
 
     /// The picker's title, options and current value for `property` of issue `id`.
@@ -345,6 +406,7 @@ impl Workspace {
                     label: (*name).into(),
                     value: *value,
                     icon: None,
+                    detail: None,
                 })
                 .collect()
         };
@@ -361,6 +423,7 @@ impl Workspace {
                         label: state.name.clone().into(),
                         value: Value::State(state.id),
                         icon: Some(state.category),
+                        detail: None,
                     })
                     .collect();
                 ("Status", choices, Value::State(issue.state))
@@ -384,6 +447,7 @@ impl Workspace {
                     label: member.name.clone().into(),
                     value: Value::Assignee(Some(member.user)),
                     icon: None,
+                    detail: None,
                 }));
                 ("Assignee", choices, Value::Assignee(issue.assignee))
             }
@@ -436,9 +500,12 @@ impl Workspace {
                     issue_type: Some(kind),
                     ..IssuePatch::default()
                 }),
-                Value::State(_) | Value::Priority(_) | Value::Assignee(_) | Value::Type(_) => {
-                    return;
-                }
+                Value::State(_)
+                | Value::Priority(_)
+                | Value::Assignee(_)
+                | Value::Type(_)
+                | Value::Grouping(_)
+                | Value::Order(_) => return,
             }
         };
         if self.can_write(cx) {

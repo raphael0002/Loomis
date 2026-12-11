@@ -6,11 +6,12 @@ mod new_project;
 mod panel;
 mod picker;
 mod sidebar;
+mod view_bar;
 
 use std::{collections::VecDeque, time::Duration};
 
 use client::{Connection, Engine, EngineError};
-use domain::ProjectId;
+use domain::{Layout, ProjectId};
 use gpui_kit::{
     App, Entity, EventEmitter, FocusHandle, KeyBinding, Role, SharedString, Task, Window, actions,
     div, prelude::*, px,
@@ -41,7 +42,11 @@ actions!(
         MoveUp,
         MoveDown,
         MoveLeft,
-        MoveRight
+        MoveRight,
+        OpenFilter,
+        ClearFilters,
+        ToggleChosen,
+        Undo
     ]
 );
 
@@ -74,6 +79,10 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-down", MoveDown, free),
         KeyBinding::new("ctrl-left", MoveLeft, free),
         KeyBinding::new("ctrl-right", MoveRight, free),
+        KeyBinding::new("f", OpenFilter, free),
+        KeyBinding::new("shift-f", ClearFilters, free),
+        KeyBinding::new("x", ToggleChosen, free),
+        KeyBinding::new("ctrl-z", Undo, free),
         // The filter field would otherwise take the arrows for its own cursor.
         KeyBinding::new("up", picker::Up, Some("Picker > Input")),
         KeyBinding::new("down", picker::Down, Some("Picker > Input")),
@@ -99,6 +108,8 @@ pub(crate) struct Workspace {
     list: IssueList,
     board: board::Board,
     layout: Layout,
+    view: view_bar::ViewState,
+    bar: view_bar::Bar,
     /// The List and Board tabs.
     layout_tabs: [FocusHandle; 2],
     panel: Option<panel::Panel>,
@@ -111,16 +122,11 @@ pub(crate) struct Workspace {
     _bridge: Task<()>,
 }
 
-/// How the main view shows a project's issues.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Layout {
-    List,
-    Board,
-}
-
 struct Toast {
     id: u64,
     text: SharedString,
+    /// What Ctrl+Z or the Undo button sends.
+    undo: Option<Op>,
     _expire: Task<()>,
 }
 
@@ -162,6 +168,8 @@ impl Workspace {
             list: IssueList::new(cx),
             board: board::Board::new(),
             layout: Layout::List,
+            view: view_bar::ViewState::default(),
+            bar: view_bar::Bar::new(cx),
             layout_tabs: [cx.focus_handle(), cx.focus_handle()],
             panel: None,
             picker: None,
@@ -210,7 +218,42 @@ impl Workspace {
     }
 
     pub(crate) fn show_toast(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        let text = text.into();
+        self.push_toast(text.into(), None, cx);
+    }
+
+    /// A toast whose Undo button, or Ctrl+Z, sends `undo`.
+    fn show_undo(&mut self, text: impl Into<SharedString>, undo: Op, cx: &mut Context<Self>) {
+        self.push_toast(text.into(), Some(undo), cx);
+    }
+
+    /// Ctrl+Z: the newest toast's undo.
+    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self
+            .toasts
+            .iter()
+            .rev()
+            .find(|toast| toast.undo.is_some())
+            .map(|toast| toast.id)
+        else {
+            return;
+        };
+        self.undo_toast(id, cx);
+    }
+
+    /// By id: the toast may have moved or expired since it was drawn.
+    fn undo_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+        if !self.can_write(cx) {
+            return;
+        }
+        let Some(at) = self.toasts.iter().position(|toast| toast.id == id) else {
+            return;
+        };
+        if let Some(op) = self.toasts.remove(at).and_then(|toast| toast.undo) {
+            self.mutate(op, cx);
+        }
+    }
+
+    fn push_toast(&mut self, text: SharedString, undo: Option<Op>, cx: &mut Context<Self>) {
         // A repeat moves to the end with a fresh timer instead of stacking.
         self.toasts.retain(|toast| toast.text != text);
         let id = self.next_toast;
@@ -229,6 +272,7 @@ impl Workspace {
         self.toasts.push_back(Toast {
             id,
             text,
+            undo,
             _expire: expire,
         });
         cx.notify();
@@ -328,8 +372,8 @@ impl Workspace {
         });
         // Build the new layout now, so the selected item can be scrolled to and focused.
         if let Some((project, key)) = project {
-            self.list.refresh(&self.engine, project, &key);
-            self.board.refresh(&self.engine, project, &key);
+            self.list.refresh(&self.engine, project, &key, &self.view);
+            self.board.refresh(&self.engine, project, &key, &self.view);
         }
         match selected {
             Some(id) => self.focus_issue(id, window, cx),
@@ -338,19 +382,20 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Esc closes the innermost thing first: picker, dialog, inline input, description edit,
-    /// title edit, panel, then the newest toast.
+    /// Esc closes the innermost thing first: picker, dialog, inline input or view name,
+    /// description edit, title edit, the X selection, panel, then the newest toast.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         if self.close_picker(window, cx) {
             return;
         }
-        if self.dialog.take().is_some() || self.list.close_input() {
+        if self.dialog.take().is_some() || self.list.close_input() || self.bar.close_naming() {
             self.focus.focus(window, cx);
             return;
         }
         let closed = self.cancel_description(window, cx)
             || self.revert_title(window, cx)
+            || !std::mem::take(&mut self.list.chosen).is_empty()
             || self.close_panel(window, cx)
             || self.toasts.pop_back().is_some();
         if !closed {
@@ -387,6 +432,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::create_issue))
             .on_action(cx.listener(Self::dismiss))
             .map(|root| navigation(root, cx))
+            .map(|root| view_actions(root, cx))
             .on_action(cx.listener(|this, _: &PickStatus, window, cx| {
                 this.open_picker(panel::Property::Status, window, cx);
             }))
@@ -458,7 +504,7 @@ impl Render for Workspace {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .children(self.toasts.iter().map(|toast| toast_view(toast, &p))),
+                        .children(self.toasts.iter().map(|toast| toast_view(toast, &p, cx))),
                 )
             })
     }
@@ -488,6 +534,17 @@ fn navigation(
         }))
 }
 
+/// Filters, the X selection and Undo.
+fn view_actions(
+    root: gpui_kit::Stateful<gpui_kit::Div>,
+    cx: &mut Context<Workspace>,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    root.on_action(cx.listener(|this, _: &OpenFilter, window, cx| this.open_filter(window, cx)))
+        .on_action(cx.listener(|this, _: &ClearFilters, _, cx| this.clear_filters(cx)))
+        .on_action(cx.listener(|this, _: &ToggleChosen, _, cx| this.toggle_chosen(cx)))
+        .on_action(cx.listener(Workspace::undo))
+}
+
 fn banner(p: &theme::Palette) -> impl IntoElement {
     let text = "Offline. Changes wait until Loomis reconnects.";
     div()
@@ -504,7 +561,11 @@ fn banner(p: &theme::Palette) -> impl IntoElement {
         .child(text)
 }
 
-fn toast_view(toast: &Toast, p: &theme::Palette) -> impl IntoElement {
+fn toast_view(
+    toast: &Toast,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement + use<> {
     div()
         .id(("toast", toast.id))
         .role(Role::Alert)
@@ -512,12 +573,33 @@ fn toast_view(toast: &Toast, p: &theme::Palette) -> impl IntoElement {
         .max_w(px(420.))
         .px_3()
         .py_2()
+        .flex()
+        .items_center()
+        .gap_3()
         .rounded(px(8.))
         .bg(p.raised)
         .border_1()
         .border_color(p.border)
         .shadow_lg()
         .child(toast.text.clone())
+        .when(toast.undo.is_some(), |row| {
+            let id = toast.id;
+            // Ctrl+Z does the same from the keyboard, so this is not a Tab stop.
+            row.child(
+                div()
+                    .id("undo")
+                    .role(Role::Button)
+                    .aria_label("Undo")
+                    .aria_keyshortcuts("Control+Z")
+                    .cursor_pointer()
+                    .px_2()
+                    .rounded(px(4.))
+                    .text_color(p.accent_text)
+                    .hover(move |style| style.bg(p.border))
+                    .on_click(cx.listener(move |this, _, _, cx| this.undo_toast(id, cx)))
+                    .child("Undo"),
+            )
+        })
 }
 
 #[cfg(test)]

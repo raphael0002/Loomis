@@ -2,16 +2,17 @@
 //! written in one transaction; a mutation id is applied at most once.
 use domain::{
     Action, Actor, DEFAULT_STATES, IssueId, IssueType, MembershipStatus, Priority, ProjectId,
-    SortKey, Stamp, StatusCategory, Target, UserId, Visibility, WorkflowStateId, WorkspaceId, can,
-    can_create_project,
+    SortKey, Stamp, StatusCategory, Target, UserId, VIEWS_MAX, ViewId, Visibility, WorkflowStateId,
+    WorkspaceId, can, can_create_project, view_name,
 };
 use protocol::{
     Assignee, Change, IssuePatch, IssueRow, Mutation, Op, ProjectRow, RejectCode, Row, StateRow,
+    ViewRow,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::db::{self, DbError, IssueRecord, Tx};
+use crate::db::{self, DbError, IssueRecord, Tx, ViewRecord};
 
 /// What a mutation produced. A replay carries its original `sync_id` and no changes.
 #[derive(Debug)]
@@ -193,6 +194,29 @@ impl Write {
                 state,
                 sort_key,
             } => self.move_issue(id, state, sort_key).await,
+            Op::SaveView {
+                id,
+                project,
+                name,
+                filter,
+                grouping,
+                order,
+                layout,
+            } => {
+                self.save_view(ViewRow {
+                    id,
+                    project,
+                    owner: self.actor.user,
+                    name,
+                    filter,
+                    grouping,
+                    order,
+                    layout,
+                    archived: false,
+                })
+                .await
+            }
+            Op::ArchiveView { id, archived } => self.archive_view(id, archived).await,
             Op::Unknown => Err(reject(RejectCode::Invalid)),
         }
     }
@@ -523,6 +547,117 @@ impl Write {
         .await?;
         let row = IssueRow::try_from(record)?;
         self.log(project, Row::Issue(row), id.as_uuid(), "update")
+            .await
+    }
+
+    /// The actor's view `id`, locked: its project and whether it is archived. Another member's
+    /// view is Forbidden; a view in a project the actor no longer sees is `NotFound`.
+    async fn own_view(&mut self, id: ViewId) -> Result<Option<(ProjectId, bool)>, MutationError> {
+        let Some(found) = sqlx::query!(
+            r#"SELECT owner_id, project_id, archived_at IS NOT NULL AS "archived!"
+               FROM saved_views WHERE id = $1 FOR UPDATE"#,
+            id.as_uuid()
+        )
+        .fetch_optional(&mut *self.tx)
+        .await?
+        else {
+            return Ok(None);
+        };
+        if found.owner_id != self.actor.user.as_uuid() {
+            return Err(reject(RejectCode::Forbidden));
+        }
+        let project = ProjectId::from_uuid(found.project_id);
+        self.in_project(project).await?;
+        Ok(Some((project, found.archived)))
+    }
+
+    /// Refuses one more live view when the owner already keeps `VIEWS_MAX` in `project`.
+    async fn room_for_view(&mut self, project: ProjectId) -> Result<(), MutationError> {
+        let live = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "live!" FROM saved_views
+               WHERE owner_id = $1 AND project_id = $2 AND archived_at IS NULL"#,
+            self.actor.user.as_uuid(),
+            project.as_uuid()
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        if live >= i64::from(VIEWS_MAX) {
+            return Err(reject(RejectCode::Invalid));
+        }
+        Ok(())
+    }
+
+    /// Creates the actor's view, or replaces all of it (the last save wins).
+    async fn save_view(&mut self, view: ViewRow) -> Result<(), MutationError> {
+        let name = view_name(&view.name).map_err(|_| reject(RejectCode::Invalid))?;
+        view.filter
+            .validate()
+            .map_err(|_| reject(RejectCode::Invalid))?;
+        let op = match self.own_view(view.id).await? {
+            Some((project, _)) if project != view.project => {
+                return Err(reject(RejectCode::Invalid));
+            }
+            // A deleted view comes back only through its Undo, which re-checks the limit.
+            Some((_, true)) => return Err(reject(RejectCode::NotFound)),
+            Some((_, false)) => "update",
+            None => {
+                self.in_project(view.project).await?;
+                self.room_for_view(view.project).await?;
+                "insert"
+            }
+        };
+        let record = sqlx::query_as!(
+            ViewRecord,
+            r#"INSERT INTO saved_views (id, workspace_id, project_id, owner_id, name, filter,
+                   grouping, ordering, layout)
+               VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, $7, $8, $9)
+               ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, filter = EXCLUDED.filter,
+                   grouping = EXCLUDED.grouping, ordering = EXCLUDED.ordering,
+                   layout = EXCLUDED.layout, updated_at = now()
+               WHERE saved_views.owner_id = EXCLUDED.owner_id
+               RETURNING id, project_id, owner_id, name, filter::text AS "filter!", grouping,
+                   ordering, layout, archived_at IS NOT NULL AS "archived!""#,
+            view.id.as_uuid(),
+            self.workspace.as_uuid(),
+            view.project.as_uuid(),
+            self.actor.user.as_uuid(),
+            name,
+            db::filter_sql(&view.filter)?,
+            db::grouping_sql(view.grouping),
+            db::order_sql(view.order),
+            db::layout_sql(view.layout),
+        )
+        .fetch_optional(&mut *self.tx)
+        .await?
+        .ok_or(reject(RejectCode::Forbidden))?;
+        let row = ViewRow::try_from(record)?;
+        self.log(view.project, Row::View(row), view.id.as_uuid(), op)
+            .await
+    }
+
+    /// Deleting a view archives it; `archived: false` is its Undo.
+    async fn archive_view(&mut self, id: ViewId, archived: bool) -> Result<(), MutationError> {
+        let (project, was_archived) = self
+            .own_view(id)
+            .await?
+            .ok_or(reject(RejectCode::NotFound))?;
+        if was_archived && !archived {
+            self.room_for_view(project).await?;
+        }
+        let record = sqlx::query_as!(
+            ViewRecord,
+            r#"UPDATE saved_views SET updated_at = now(),
+                   archived_at = CASE WHEN $2 THEN COALESCE(archived_at, now()) END
+               WHERE id = $1
+               RETURNING id, project_id, owner_id, name, filter::text AS "filter!", grouping,
+                   ordering, layout, archived_at IS NOT NULL AS "archived!""#,
+            id.as_uuid(),
+            archived,
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        let row = ViewRow::try_from(record)?;
+        self.log(project, Row::View(row), id.as_uuid(), "update")
             .await
     }
 }

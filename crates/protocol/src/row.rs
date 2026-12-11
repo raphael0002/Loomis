@@ -1,7 +1,7 @@
 //! Entity rows streamed to clients. Archive is a field: rows are never deleted.
 use domain::{
-    IssueId, IssueType, MembershipStatus, Priority, ProjectId, SortKey, StatusCategory, UserId,
-    Visibility, WorkflowStateId, WorkspaceRole,
+    Filter, Grouping, IssueId, IssueType, Layout, MembershipStatus, Order, Priority, ProjectId,
+    SortKey, StatusCategory, UserId, ViewId, Visibility, WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +12,8 @@ pub enum Row {
     State(StateRow),
     Issue(IssueRow),
     Member(MemberRow),
+    /// A saved view; only its owner receives it.
+    View(ViewRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -60,4 +62,18 @@ pub struct MemberRow {
     pub name: String,
     pub role: WorkspaceRole,
     pub status: MembershipStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewRow {
+    pub id: ViewId,
+    pub project: ProjectId,
+    pub owner: UserId,
+    pub name: String,
+    pub filter: Filter,
+    pub grouping: Grouping,
+    pub order: Order,
+    pub layout: Layout,
+    #[serde(default)]
+    pub archived: bool,
 }

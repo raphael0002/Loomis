@@ -1,6 +1,7 @@
 //! Client write requests. The server validates, applies and acknowledges each one.
 use domain::{
-    IssueId, IssueType, Priority, ProjectId, SortKey, UserId, Visibility, WorkflowStateId,
+    Filter, Grouping, IssueId, IssueType, Layout, Order, Priority, ProjectId, SortKey, UserId,
+    ViewId, Visibility, WorkflowStateId,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -42,6 +43,21 @@ pub enum Op {
         id: IssueId,
         state: WorkflowStateId,
         sort_key: SortKey,
+    },
+    /// Creates the caller's view or replaces it whole (last writer wins).
+    SaveView {
+        id: ViewId,
+        project: ProjectId,
+        name: String,
+        filter: Filter,
+        grouping: Grouping,
+        order: Order,
+        layout: Layout,
+    },
+    /// Deleting a view archives it, so Undo can bring it back.
+    ArchiveView {
+        id: ViewId,
+        archived: bool,
     },
     /// An operation from a newer client; the server rejects it.
     #[serde(other)]
