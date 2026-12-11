@@ -31,6 +31,8 @@ jobs:
             echo "$bad"
             exit 1
           fi
+      - name: Shell scripts
+        run: shellcheck deploy/*.sh
       - name: No TODO markers
         run: |
           if git grep -nE '\b(TODO|FIXME|XXX|HACK)\b' -- '*.rs' '*.toml' '*.sql' '*.yml' ':!.github/workflows/ci.yml'; then

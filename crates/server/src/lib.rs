@@ -4,11 +4,12 @@ mod auth;
 mod config;
 mod db;
 mod http;
+mod limit;
 mod mutate;
 mod sync;
 mod view;
 
-pub use auth::OidcProvider;
+pub use auth::{OidcProvider, purge_sessions};
 pub use config::{Config, ConfigError};
 pub use db::{DbError, bootstrap, connect, migrate};
 pub use http::serve;

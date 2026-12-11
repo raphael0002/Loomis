@@ -18,6 +18,10 @@ use crate::{
 
 const ACCESS_SECONDS: i32 = 15 * 60;
 const REFRESH_SECONDS: i32 = 30 * 24 * 60 * 60;
+/// Refreshing slides the 30 days, but a session never outlives this, counted from sign-in.
+const SESSION_DAYS: i32 = 90;
+/// Dead sessions stay this long, so a late reuse of a stolen token is still logged as one.
+const PURGE_AFTER_DAYS: i32 = 7;
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_DEVICE_NAME: usize = 100;
 
@@ -42,6 +46,29 @@ impl OidcProvider {
             client_id,
             client_secret,
         }
+    }
+
+    /// A stand-in identity provider on this machine, for development without a Google client.
+    /// `None` unless `base` is plain http on a loopback address.
+    #[cfg(feature = "dev-oidc")]
+    pub(crate) fn dev(base: &str) -> Option<Self> {
+        let url = reqwest::Url::parse(base).ok()?;
+        let loopback = matches!(url.host_str(), Some("127.0.0.1" | "[::1]"));
+        if url.scheme() != "http"
+            || !loopback
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return None;
+        }
+        let base = base.trim_end_matches('/');
+        Some(Self {
+            authorize_url: format!("{base}/authorize"),
+            token_url: format!("{base}/token"),
+            issuers: vec![base.to_owned()],
+            client_id: "loomis-dev".into(),
+            client_secret: "loomis-dev".into(),
+        })
     }
 }
 
@@ -332,14 +359,18 @@ pub(crate) async fn refresh(
         "UPDATE sessions SET access_hash = $2, refresh_hash = $3, \
          previous_refresh_hash = refresh_hash, \
          access_expires_at = now() + make_interval(secs => $4::int), \
-         refresh_expires_at = now() + make_interval(secs => $5::int), last_used_at = now() \
+         refresh_expires_at = least(now() + make_interval(secs => $5::int), \
+                                    created_at + make_interval(days => $6::int)), \
+         last_used_at = now() \
          WHERE refresh_hash = $1 AND revoked_at IS NULL AND refresh_expires_at > now() \
+         AND created_at > now() - make_interval(days => $6::int) \
          RETURNING user_id",
         presented,
         hash_token(&access),
         hash_token(&refresh),
         ACCESS_SECONDS,
-        REFRESH_SECONDS
+        REFRESH_SECONDS,
+        SESSION_DAYS
     )
     .fetch_optional(pool)
     .await?;
@@ -385,6 +416,20 @@ pub(crate) async fn sign_out(pool: &PgPool, hub: &Hub, session: Uuid) -> Result<
     .await?;
     hub.revoke(session);
     Ok(())
+}
+
+/// Deletes sessions that expired or were revoked over a week ago; returns how many.
+pub async fn purge_sessions(pool: &PgPool) -> Result<u64, DbError> {
+    let purged = sqlx::query!(
+        "DELETE FROM sessions \
+         WHERE refresh_expires_at < now() - make_interval(days => $1::int) \
+         OR revoked_at < now() - make_interval(days => $1::int)",
+        PURGE_AFTER_DAYS
+    )
+    .execute(pool)
+    .await
+    .map_err(DbError::from)?;
+    Ok(purged.rows_affected())
 }
 
 pub(crate) async fn me(pool: &PgPool, user: UserId) -> Result<Me, AuthError> {

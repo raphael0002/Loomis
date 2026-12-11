@@ -1,0 +1,13 @@
+# LOOMIS_DOMAIN comes from /etc/loomis/caddy.env. A public name gets a Let's Encrypt
+# certificate; until the real subdomain exists, a local name with `tls internal` stands in.
+{$LOOMIS_DOMAIN} {
+	{$LOOMIS_TLS:}
+
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	header -Server
+
+	# Monitoring reads /metrics on 127.0.0.1:8080 directly; it is never public.
+	respond /metrics 404
+
+	reverse_proxy 127.0.0.1:8080
+}

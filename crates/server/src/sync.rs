@@ -1,8 +1,11 @@
 //! WebSocket sync (ADR 0002). Each connection catches up from its cursor (or gets a snapshot),
 //! then streams every committed change its member may read, in `sync_id` order.
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, PoisonError},
+    collections::{HashMap, VecDeque},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -14,7 +17,10 @@ use protocol::{
 };
 use sqlx::PgPool;
 use tokio::{
-    sync::broadcast::{self, error::RecvError},
+    sync::{
+        Notify,
+        broadcast::{self, error::RecvError},
+    },
     time::{Instant, MissedTickBehavior},
 };
 use uuid::Uuid;
@@ -38,6 +44,8 @@ const HEARTBEAT: Duration = Duration::from_secs(30);
 const IDLE_LIMIT: Duration = Duration::from_secs(75);
 /// A peer that stops reading is dropped instead of parking its task.
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+/// Open sockets per user; one more closes their oldest, which is most likely a dead one.
+const SOCKETS_PER_USER: usize = 10;
 
 /// Live fan-out within this process. The server runs as one process (systemd), so publishing
 /// under a per-workspace mutex makes delivery order equal commit order.
@@ -46,6 +54,36 @@ pub(crate) struct Hub {
     // the thousands.
     workspaces: Mutex<HashMap<WorkspaceId, Arc<Channel>>>,
     revoked: broadcast::Sender<Uuid>,
+    sockets: Mutex<HashMap<UserId, VecDeque<OpenSocket>>>,
+    next_socket: AtomicU64,
+}
+
+/// An admitted socket's id and the signal that pushes it out.
+type OpenSocket = (u64, Arc<Notify>);
+
+/// One admitted socket; dropping it frees the place. `evicted` fires when a newer socket of the
+/// same user pushed this one out.
+pub(crate) struct Slot {
+    hub: Arc<Hub>,
+    user: UserId,
+    id: u64,
+    evicted: Arc<Notify>,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut sockets = self
+            .hub
+            .sockets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(open) = sockets.get_mut(&self.user) {
+            open.retain(|(id, _)| *id != self.id);
+            if open.is_empty() {
+                sockets.remove(&self.user);
+            }
+        }
+    }
 }
 
 struct Channel {
@@ -58,6 +96,30 @@ impl Hub {
         Self {
             workspaces: Mutex::new(HashMap::new()),
             revoked: broadcast::channel(LIVE_BUFFER).0,
+            sockets: Mutex::new(HashMap::new()),
+            next_socket: AtomicU64::new(0),
+        }
+    }
+
+    /// Admits one more socket for `user`, pushing out their oldest past `SOCKETS_PER_USER`.
+    pub(crate) fn admit(self: &Arc<Self>, user: UserId) -> Slot {
+        let (id, evicted) = (
+            self.next_socket.fetch_add(1, Ordering::Relaxed),
+            Arc::new(Notify::new()),
+        );
+        let mut sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
+        let open = sockets.entry(user).or_default();
+        open.push_back((id, Arc::clone(&evicted)));
+        if open.len() > SOCKETS_PER_USER
+            && let Some((_, oldest)) = open.pop_front()
+        {
+            oldest.notify_one();
+        }
+        Slot {
+            hub: Arc::clone(self),
+            user,
+            id,
+            evicted,
         }
     }
 
@@ -112,6 +174,8 @@ const CLOSE_PROTOCOL: u16 = 1002;
 const CLOSE_INTERNAL: u16 = 1011;
 const CLOSE_TRY_AGAIN: u16 = 1013;
 const CLOSE_GOING_AWAY: u16 = 1001;
+/// Application range (4000-4999): the client backs off and retries, as for any unknown code.
+const CLOSE_TOO_MANY: u16 = 4029;
 
 pub(crate) struct Connection {
     pool: PgPool,
@@ -122,6 +186,7 @@ pub(crate) struct Connection {
     view: View,
     /// Highest `sync_id` the client has been brought up to; `None` until its `Hello`.
     cursor: Option<i64>,
+    slot: Slot,
 }
 
 impl Connection {
@@ -134,6 +199,7 @@ impl Connection {
         view: View,
     ) -> Self {
         Self {
+            slot: hub.admit(user),
             pool,
             hub,
             workspace,
@@ -176,6 +242,7 @@ impl Connection {
         let mut heartbeat = tokio::time::interval_at(Instant::now() + HEARTBEAT, HEARTBEAT);
         heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut heard = Instant::now();
+        let evicted = Arc::clone(&self.slot.evicted);
         loop {
             let end = tokio::select! {
                 incoming = socket.recv() => match incoming {
@@ -196,6 +263,7 @@ impl Connection {
                     Err(RecvError::Lagged(_)) if self.session_live().await? => None,
                     Ok(_) | Err(_) => Some(End::Close(CLOSE_POLICY, "signed out")),
                 },
+                () = evicted.notified() => Some(End::Close(CLOSE_TOO_MANY, "too many connections")),
             };
             if let Some(end) = end {
                 return Ok(end);

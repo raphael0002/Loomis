@@ -1,0 +1,13 @@
+[Unit]
+Description=Loomis restore test (newest backup into throwaway clusters)
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=postgres
+Environment=PATH=/usr/lib/postgresql/18/bin:/usr/bin:/bin
+Environment=LOOMIS_SERVER=/opt/loomis/current/loomis-server
+ExecStart=/opt/loomis/deploy/restore-test.sh
+PrivateTmp=true
+Nice=10
+IOSchedulingClass=idle

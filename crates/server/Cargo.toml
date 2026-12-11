@@ -32,5 +32,9 @@ futures-util.workspace = true
 tokio-tungstenite.workspace = true
 tokio = { workspace = true, features = ["io-util", "sync"] }
 
+[features]
+# A local stand-in for Google sign-in (DEV_OIDC_URL); loopback only, never in release builds.
+dev-oidc = []
+
 [lints]
 workspace = true

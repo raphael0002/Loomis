@@ -1,11 +1,17 @@
 //! HTTP surface: health, metrics, sign-in and the sync socket. `/metrics` is for the VM's
 //! monitoring only; Caddy does not expose it publicly.
-use std::{future::Future, sync::Arc, time::Instant};
+use std::{
+    future::Future,
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use axum::{
     Json, Router,
-    extract::{FromRequestParts, Query, State, WebSocketUpgrade},
+    extract::{ConnectInfo, FromRequestParts, Query, Request, State, WebSocketUpgrade},
     http::{StatusCode, header, request::Parts},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
     serve::ListenerExt,
@@ -20,6 +26,7 @@ use uuid::Uuid;
 use crate::{
     auth::{self, AuthError, OidcProvider},
     db,
+    limit::{self, Limiter},
     sync::{Connection, Hub},
     view::View,
 };
@@ -48,15 +55,30 @@ pub async fn serve(
         http: auth::http_client().map_err(std::io::Error::other)?,
         hub: Arc::new(Hub::new()),
     };
-    let app = Router::new()
-        .route("/healthz", get(healthz))
-        .route("/metrics", get(metrics))
+    let (auth_limit, sync_limit) = (Arc::new(per_client()), Arc::new(per_client()));
+    let auth = Router::new()
         .route("/auth/config", get(auth_config))
         .route("/auth/sign-in", post(sign_in))
         .route("/auth/refresh", post(refresh))
         .route("/auth/sign-out", post(sign_out))
         .route("/auth/me", get(me))
-        .route("/sync", get(sync))
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&auth_limit),
+            limited,
+        ));
+    let sockets =
+        Router::new()
+            .route("/sync", get(sync))
+            .route_layer(middleware::from_fn_with_state(
+                Arc::clone(&sync_limit),
+                limited,
+            ));
+    let housekeeping = housekeeping(state.pool.clone(), [auth_limit, sync_limit]);
+    let app = Router::new()
+        .route("/healthz", get(healthz))
+        .route("/metrics", get(metrics))
+        .merge(auth)
+        .merge(sockets)
         .with_state(state);
     // Sync frames are small and latency-bound: never let Nagle hold one back.
     let listener = listener.tap_io(|stream| {
@@ -64,9 +86,63 @@ pub async fn serve(
             tracing::debug!(%error, "could not set TCP_NODELAY");
         }
     });
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await
+    let serving = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown);
+    // Housekeeping lives in this future, so it stops with the server however the server stops.
+    tokio::select! {
+        served = serving => served,
+        never = housekeeping => match never {},
+    }
+}
+
+/// Sized for an office of about 40 people behind one address all starting the app at once.
+fn per_client() -> Limiter {
+    Limiter::new(120, 2)
+}
+
+async fn limited(
+    State(limiter): State<Arc<Limiter>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if let Some(client) = limit::client_key(peer, request.headers())
+        && let Err(wait) = limiter.check(client, Instant::now())
+    {
+        let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, seconds.to_string())],
+            "too many requests",
+        )
+            .into_response();
+    }
+    next.run(request).await
+}
+
+/// Every minute: forget refilled rate-limit buckets. Every hour: purge dead sessions.
+async fn housekeeping(pool: PgPool, limiters: [Arc<Limiter>; 2]) -> std::convert::Infallible {
+    const SWEEP: Duration = Duration::from_secs(60);
+    const SWEEPS_PER_PURGE: u32 = 60;
+    let mut ticks = tokio::time::interval(SWEEP);
+    let mut sweep = 0_u32;
+    loop {
+        sweep = (sweep + 1) % SWEEPS_PER_PURGE;
+        ticks.tick().await;
+        for limiter in &limiters {
+            limiter.sweep(Instant::now());
+        }
+        if sweep == 1 {
+            match auth::purge_sessions(&pool).await {
+                Ok(0) => {}
+                Ok(purged) => tracing::info!(purged, "dead sessions purged"),
+                Err(error) => tracing::warn!(%error, "session purge failed"),
+            }
+        }
+    }
 }
 
 async fn healthz(State(state): State<AppState>) -> (StatusCode, &'static str) {

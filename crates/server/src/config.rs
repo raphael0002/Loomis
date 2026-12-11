@@ -26,9 +26,11 @@ impl Config {
         Self::from_lookup(|key| std::env::var(key).ok())
     }
 
-    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+    fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        // systemd env files list every key; a blank one means "not set", not "set to nothing".
+        let get = |key: &str| lookup(key).filter(|value| !value.is_empty());
         let database_url = get("DATABASE_URL").ok_or(ConfigError::Missing("DATABASE_URL"))?;
-        let listen = get("LOOMIS_LISTEN")
+        let listen: SocketAddr = get("LOOMIS_LISTEN")
             .as_deref()
             .unwrap_or(DEFAULT_LISTEN)
             .parse()
@@ -38,6 +40,17 @@ impl Config {
             (None, None) => None,
             (Some(_), None) => return Err(ConfigError::Missing("GOOGLE_CLIENT_SECRET")),
             (None, Some(_)) => return Err(ConfigError::Missing("GOOGLE_CLIENT_ID")),
+        };
+        #[cfg(feature = "dev-oidc")]
+        let google = match get("DEV_OIDC_URL") {
+            Some(url) if google.is_none() && listen.ip().is_loopback() => {
+                let provider =
+                    OidcProvider::dev(&url).ok_or(ConfigError::Invalid("DEV_OIDC_URL"))?;
+                tracing::warn!(%url, "dev sign-in is on: whoever the local provider names signs in");
+                Some(provider)
+            }
+            Some(_) => return Err(ConfigError::Invalid("DEV_OIDC_URL")),
+            None => google,
         };
         Ok(Self {
             database_url,

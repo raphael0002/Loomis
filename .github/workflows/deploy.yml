@@ -1,0 +1,61 @@
+name: deploy
+
+# Ships the ARM64 server that CI built on main. Dormant until the VM exists: set the repository
+# variables DEPLOY_HOST, DEPLOY_USER and DEPLOY_KNOWN_HOSTS and the secret DEPLOY_SSH_KEY.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # Only pushes to this repository's main: a pull request from a fork can have a branch named
+    # main too, and its CI run uploads an artifact just the same.
+    if: >-
+      vars.DEPLOY_HOST != '' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - name: Skip builds that main has moved past
+        id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$tip" = "$BUILT" ]; then echo "ship=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Fetch the build CI made
+        if: steps.tip.outputs.ship == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name loomis-server-aarch64-linux
+      - name: Upload and release
+        if: steps.tip.outputs.ship == 'true'
+        env:
+          HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy
+          chmod 600 ~/.ssh/deploy
+          # Pinned host key: no trust on first use.
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh_opts=(-i ~/.ssh/deploy -o StrictHostKeyChecking=yes -o BatchMode=yes)
+          sum=$(sha256sum loomis-server | cut -d' ' -f1)
+          scp "${ssh_opts[@]}" loomis-server "$DEPLOY_USER@$HOST:incoming/loomis-server"
+          ssh "${ssh_opts[@]}" "$DEPLOY_USER@$HOST" sudo /opt/loomis/deploy/release.sh "$sum"
