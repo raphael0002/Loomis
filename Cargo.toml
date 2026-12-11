@@ -12,9 +12,12 @@ publish = false
 [workspace.dependencies]
 axum = "=0.8.9"
 base64 = "=0.23.1"
+client = { path = "crates/client" }
 domain = { path = "crates/domain" }
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink"] }
 getrandom = "=0.4.4"
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui-kit = "=0.13.0"
 insta = "=1.49.0"
 keyring-core = "=1.1.0"
 proptest = "=1.12.0"

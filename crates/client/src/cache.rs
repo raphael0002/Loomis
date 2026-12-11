@@ -47,6 +47,20 @@ impl Cache {
         Ok(Self { conn })
     }
 
+    /// Deletes the cache at `path` with its WAL files (sign-out). Close it first. A missing file
+    /// is not an error.
+    pub fn remove(path: &Path) -> std::io::Result<()> {
+        for suffix in ["", "-wal", "-shm"] {
+            let mut file = path.as_os_str().to_owned();
+            file.push(suffix);
+            match std::fs::remove_file(file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Rows belong to one user: a cache last used by someone else is emptied first.
     pub(crate) fn claim(&mut self, user: UserId) -> Result<(), CacheError> {
         let owner: Option<Vec<u8>> = self

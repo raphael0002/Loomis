@@ -10,5 +10,29 @@ publish.workspace = true
 name = "loomis"
 path = "src/main.rs"
 
+[dependencies]
+client.workspace = true
+domain.workspace = true
+gpui-kit.workspace = true
+keyring-core.workspace = true
+protocol.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+uuid = { workspace = true, features = ["v7"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-native-keyring-store.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true
+server.workspace = true
+sqlx.workspace = true
+tokio = { workspace = true, features = ["macros", "test-util"] }
+
+[package.metadata.cargo-machete]
+ignored = ["axum", "gpui", "serde_json", "server", "sqlx"]
+
 [lints]
 workspace = true

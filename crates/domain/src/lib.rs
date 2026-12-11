@@ -20,6 +20,6 @@ pub use permission::{
     Action, Actor, MEMBERS_CREATE_PROJECTS_BY_DEFAULT, Target, can, can_create_project,
     can_view_members,
 };
-pub use project::Visibility;
+pub use project::{Visibility, suggest_key, valid_key};
 pub use role::{MembershipStatus, ProjectRole, WorkspaceRole};
 pub use sort_key::SortKey;

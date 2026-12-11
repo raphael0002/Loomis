@@ -1,0 +1,484 @@
+//! The window's top level: the sign-in screen or the workspace. Owns the session: silent start
+//! from the cache, token refresh, sign-out.
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use client::{Auth, AuthError, Cache, Config, Engine, TokenStore};
+use domain::{UserId, WorkspaceId};
+use gpui_kit::{
+    Entity, FocusHandle, FontWeight, Role, SharedString, Subscription, Task, Window, div,
+    prelude::*, px,
+};
+use protocol::{Me, Tokens};
+use tokio::{
+    runtime::Handle,
+    sync::{Notify, mpsc},
+    task::AbortHandle,
+};
+use uuid::Uuid;
+
+use crate::{
+    paths::cache_path,
+    session::{Ended, forget, keep_fresh},
+    theme,
+    views::{Workspace, WorkspaceEvent},
+};
+
+/// Everything the session needs that outlives one sign-in.
+pub(crate) struct Profile {
+    pub(crate) server: String,
+    pub(crate) dir: PathBuf,
+    pub(crate) auth: Auth,
+    pub(crate) tokens: TokenStore,
+    pub(crate) runtime: Handle,
+}
+
+/// Who signed in last on this profile, so the next start opens the cache before the network.
+pub(crate) struct LastSession {
+    pub(crate) workspace: WorkspaceId,
+    pub(crate) user: UserId,
+    pub(crate) workspace_name: String,
+    pub(crate) user_name: String,
+}
+
+impl LastSession {
+    pub(crate) fn path(dir: &Path) -> PathBuf {
+        dir.join("last")
+    }
+
+    fn load(dir: &Path) -> Option<Self> {
+        let text = std::fs::read_to_string(Self::path(dir)).ok()?;
+        let mut lines = text.lines();
+        Some(Self {
+            workspace: WorkspaceId::from_uuid(lines.next()?.parse::<Uuid>().ok()?),
+            user: UserId::from_uuid(lines.next()?.parse::<Uuid>().ok()?),
+            workspace_name: lines.next()?.to_owned(),
+            user_name: lines.next()?.to_owned(),
+        })
+    }
+
+    pub(crate) fn save(&self, dir: &Path) -> std::io::Result<()> {
+        let one_line = |s: &str| s.replace(['\r', '\n'], " ");
+        std::fs::write(
+            Self::path(dir),
+            format!(
+                "{}\n{}\n{}\n{}\n",
+                self.workspace.as_uuid(),
+                self.user.as_uuid(),
+                one_line(&self.workspace_name),
+                one_line(&self.user_name)
+            ),
+        )
+    }
+}
+
+enum Screen {
+    SignIn {
+        busy: bool,
+        error: Option<SharedString>,
+    },
+    Ready {
+        workspace: Entity<Workspace>,
+        cache: PathBuf,
+        _events: Subscription,
+    },
+}
+
+/// The refresh loop of one sign-in. Dropping it stops the loop, so a signed-out session can
+/// never write a refresh token back.
+struct Session {
+    refresh: AbortHandle,
+    wake: Arc<Notify>,
+    _bridge: Task<()>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.refresh.abort();
+    }
+}
+
+pub(crate) struct Shell {
+    profile: Arc<Profile>,
+    screen: Screen,
+    /// The latest access token, for sign-out.
+    access: Option<String>,
+    sign_in: FocusHandle,
+    session: Option<Session>,
+}
+
+const SAVE_FAILED: &str =
+    "Loomis could not remember this sign-in on this computer. You will sign in again next time.";
+
+impl Shell {
+    pub(crate) fn new(profile: Profile, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut shell = Self {
+            profile: Arc::new(profile),
+            screen: Screen::SignIn {
+                busy: false,
+                error: None,
+            },
+            access: None,
+            sign_in: cx.focus_handle().tab_stop(true),
+            session: None,
+        };
+        let refresh = shell.profile.tokens.load().ok().flatten();
+        match (LastSession::load(&shell.profile.dir), refresh) {
+            // Show the cache at once; the engine connects once the refresh brings a token.
+            (Some(last), Some(refresh)) if shell.open(&last, String::new(), window, cx) => {
+                shell.start_refresh(refresh, 0, window, cx);
+            }
+            _ => shell.sign_in.focus(window, cx),
+        }
+        shell
+    }
+
+    /// Shows the workspace from its cache; false (with the reason on screen) when it cannot.
+    fn open(
+        &mut self,
+        last: &LastSession,
+        access: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let cache = cache_path(
+            &self.profile.dir,
+            &self.profile.server,
+            last.workspace,
+            last.user,
+        );
+        let started = Cache::open(&cache)
+            .map_err(client::EngineError::from)
+            .and_then(|store| {
+                Engine::start(
+                    Config {
+                        server: self.profile.server.clone(),
+                        workspace: last.workspace,
+                        user: last.user,
+                        token: access,
+                    },
+                    store,
+                )
+            });
+        let engine = match started {
+            Ok(engine) => engine,
+            Err(error) => {
+                self.screen = Screen::SignIn {
+                    busy: false,
+                    error: Some(format!("Cannot open the local cache: {error}").into()),
+                };
+                self.sign_in.focus(window, cx);
+                return false;
+            }
+        };
+        let (workspace_name, user_name) = (last.workspace_name.clone(), last.user_name.clone());
+        let workspace = cx
+            .new(|cx| Workspace::new(engine, workspace_name.into(), user_name.into(), window, cx));
+        let events = cx.subscribe_in(
+            &workspace,
+            window,
+            |this, _, event, window, cx| match event {
+                WorkspaceEvent::SignOut => this.sign_out(None, window, cx),
+                WorkspaceEvent::NeedsAuth => {
+                    if let Some(session) = &this.session {
+                        session.wake.notify_one();
+                    }
+                }
+            },
+        );
+        self.screen = Screen::Ready {
+            workspace,
+            cache,
+            _events: events,
+        };
+        cx.notify();
+        true
+    }
+
+    /// Refreshes in the background and hands each new access token to the engine.
+    fn start_refresh(
+        &mut self,
+        refresh: String,
+        expires_in: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (fresh, mut tokens) = mpsc::unbounded_channel();
+        let wake = Arc::new(Notify::new());
+        let profile = Arc::clone(&self.profile);
+        let woken = Arc::clone(&wake);
+        let refreshing = self.profile.runtime.spawn(async move {
+            let (auth, store) = (&profile.auth, &profile.tokens);
+            keep_fresh(auth, store, refresh, expires_in, &fresh, &woken).await
+        });
+        let abort = refreshing.abort_handle();
+        let bridge = cx.spawn_in(window, async move |this, cx| {
+            while let Some(token) = tokens.recv().await {
+                let handed = this.update(cx, |this, cx| {
+                    if let Screen::Ready { workspace, .. } = &this.screen {
+                        workspace.read(cx).engine().set_token(token.clone());
+                    }
+                    this.access = Some(token);
+                });
+                if handed.is_err() {
+                    return;
+                }
+            }
+            if let Ok(Ended::SignedOut) = refreshing.await {
+                // The window may be closing; then there is nobody to tell.
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let reason = "Your session ended. Sign in again.";
+                    this.sign_out(Some(reason.into()), window, cx);
+                });
+            }
+        });
+        self.session = Some(Session {
+            refresh: abort,
+            wake,
+            _bridge: bridge,
+        });
+    }
+
+    fn start_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.screen, Screen::SignIn { busy: true, .. }) {
+            return;
+        }
+        self.screen = Screen::SignIn {
+            busy: true,
+            error: None,
+        };
+        cx.notify();
+        let profile = Arc::clone(&self.profile);
+        let signing_in = self.profile.runtime.spawn(async move {
+            let device = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Desktop".into());
+            let tokens = profile.auth.sign_in(&device, open_browser).await?;
+            let me = profile.auth.me(&tokens.access_token).await?;
+            Ok::<_, AuthError>((tokens, me))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = match signing_in.await {
+                Ok(result) => result.map_err(|error| sign_in_error(&error)),
+                Err(_) => Err("Sign-in stopped unexpectedly. Try again.".into()),
+            };
+            // The window may have closed meanwhile.
+            let _ = this.update_in(cx, |this, window, cx| this.signed_in(result, window, cx));
+        })
+        .detach();
+    }
+
+    fn signed_in(
+        &mut self,
+        result: Result<(Tokens, Me), SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (tokens, me) = match result {
+            Ok(signed) => signed,
+            Err(error) => return self.show_sign_in(Some(error), window, cx),
+        };
+        // The workspace switcher is P3-M03; until then the first workspace opens.
+        let Some(workspace) = me.workspaces.first() else {
+            self.revoke(tokens.access_token);
+            let reason = "Your account is not in a workspace yet. Ask an admin to invite you.";
+            return self.show_sign_in(Some(reason.into()), window, cx);
+        };
+        let last = LastSession {
+            workspace: workspace.id,
+            user: me.user,
+            workspace_name: workspace.name.clone(),
+            user_name: me.name.clone(),
+        };
+        // Without these the session still works now; the next start asks to sign in again.
+        let saved = self.profile.tokens.save(&tokens.refresh_token).is_ok()
+            && last.save(&self.profile.dir).is_ok();
+        self.access = Some(tokens.access_token.clone());
+        if !self.open(&last, tokens.access_token, window, cx) {
+            return;
+        }
+        self.start_refresh(tokens.refresh_token, tokens.access_expires_in, window, cx);
+        if let (false, Screen::Ready { workspace, .. }) = (saved, &self.screen) {
+            workspace.update(cx, |workspace, cx| workspace.show_toast(SAVE_FAILED, cx));
+        }
+    }
+
+    /// Ends the server session; best effort, it also ends when its refresh token expires.
+    fn revoke(&self, access: String) {
+        let profile = Arc::clone(&self.profile);
+        self.profile
+            .runtime
+            .spawn(async move { profile.auth.sign_out(&access).await });
+    }
+
+    fn show_sign_in(
+        &mut self,
+        error: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.screen = Screen::SignIn { busy: false, error };
+        self.sign_in.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Sign-out, or a session the server ended: nothing of it stays on this computer.
+    fn sign_out(
+        &mut self,
+        reason: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.session = None;
+        if let Some(access) = self.access.take() {
+            self.revoke(access);
+        }
+        let cache = match std::mem::replace(
+            &mut self.screen,
+            Screen::SignIn {
+                busy: false,
+                error: None,
+            },
+        ) {
+            Screen::Ready { cache, .. } => Some(cache),
+            Screen::SignIn { .. } => None,
+        };
+        // A missing file is the goal; any other failure leaves only names behind, no data.
+        let _ = std::fs::remove_file(LastSession::path(&self.profile.dir));
+        let profile = Arc::clone(&self.profile);
+        // The engine closes the cache when the workspace view is released; retry until then.
+        cx.spawn(async move |_, cx| {
+            for _ in 0..40 {
+                if forget(&profile.tokens, cache.as_deref()).is_ok() {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+            }
+        })
+        .detach();
+        self.show_sign_in(reason, window, cx);
+    }
+}
+
+fn sign_in_error(error: &AuthError) -> SharedString {
+    match error {
+        AuthError::Server(403) => "This account is not invited to Loomis yet.".into(),
+        AuthError::Server(503) => "Sign-in is not set up on this server yet.".into(),
+        AuthError::Timeout => "Sign-in timed out. Try again.".into(),
+        other => other.to_string().into(),
+    }
+}
+
+/// True for the only URLs sign-in may open: HTTPS, or plain HTTP on this machine.
+pub(crate) fn browsable(url: &str) -> bool {
+    let local = [
+        "http://127.0.0.1:",
+        "http://127.0.0.1/",
+        "http://[::1]:",
+        "http://[::1]/",
+    ];
+    url.starts_with("https://") || local.iter().any(|prefix| url.starts_with(prefix))
+}
+
+/// Opens `url` in the default browser.
+fn open_browser(url: &str) -> std::io::Result<()> {
+    if !browsable(url) || url.chars().any(char::is_whitespace) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing to open a sign-in address that is not HTTPS",
+        ));
+    }
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = std::process::Command::new("rundll32");
+        command.args(["url.dll,FileProtocolHandler", url]);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = std::process::Command::new("open");
+        command.arg(url);
+        command
+    };
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let mut command = {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(url);
+        command
+    };
+    command.spawn().map(drop)
+}
+
+impl Render for Shell {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = theme::palette(cx);
+        let (busy, error) = match &self.screen {
+            Screen::Ready { workspace, .. } => return workspace.clone().into_any_element(),
+            Screen::SignIn { busy, error } => (*busy, error.clone()),
+        };
+        let label = if busy {
+            "Waiting for the browser…"
+        } else {
+            "Continue with Google"
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_4()
+            .bg(p.canvas)
+            .text_color(p.text)
+            .text_size(px(13.))
+            .font_family(theme::FONT)
+            .child(theme::logo(px(56.), cx))
+            .child(
+                div()
+                    .id("title")
+                    .role(Role::Heading)
+                    .aria_label("Sign in to Loomis")
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Sign in to Loomis"),
+            )
+            .child(
+                div()
+                    .id("sign-in")
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .track_focus(&self.sign_in)
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .px_4()
+                    .py_2()
+                    .rounded(px(6.))
+                    .bg(p.accent)
+                    .text_color(p.on_accent)
+                    .border_1()
+                    .border_color(p.accent)
+                    .focus_visible(|style| style.border_color(p.accent_text))
+                    .when(busy, |button| button.opacity(0.6))
+                    .on_click(cx.listener(|this, _, window, cx| this.start_sign_in(window, cx)))
+                    .child(label),
+            )
+            .when_some(error, |screen, error| {
+                screen.child(
+                    div()
+                        .id("sign-in-error")
+                        .role(Role::Alert)
+                        .aria_label(error.clone())
+                        .max_w(px(420.))
+                        .text_color(p.danger)
+                        .child(error),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests;

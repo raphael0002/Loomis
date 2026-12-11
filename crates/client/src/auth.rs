@@ -3,7 +3,7 @@
 use std::{collections::HashMap, io, time::Duration};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use protocol::{AuthConfig, RefreshRequest, SignInRequest, Tokens};
+use protocol::{AuthConfig, Me, RefreshRequest, SignInRequest, Tokens};
 use reqwest::Url;
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -126,6 +126,17 @@ impl Auth {
             .send()
             .await?;
         check(response).map(drop)
+    }
+
+    /// Who the token belongs to and which workspaces they may open.
+    pub async fn me(&self, access_token: &str) -> Result<Me, AuthError> {
+        let response = self
+            .http
+            .get(self.url("auth/me")?)
+            .bearer_auth(access_token)
+            .send()
+            .await?;
+        Ok(check(response)?.json().await?)
     }
 
     async fn post<T: DeserializeOwned>(

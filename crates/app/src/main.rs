@@ -1,4 +1,246 @@
 //! Loomis desktop app (views and view state only).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-fn main() {}
+mod paths;
+mod session;
+mod shell;
+mod theme;
+mod views;
+
+use std::{fs::File, path::PathBuf, sync::Arc};
+
+use client::{Auth, TokenStore};
+use gpui_kit::{
+    AppContext as _, Context, Global, IntoElement, ParentElement as _, Render, Role, SharedString,
+    Styled as _, TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, application,
+    div, init, open_window, prelude::*, px, size,
+};
+
+use crate::shell::{Profile, Shell};
+
+const DEFAULT_SERVER: &str = "http://127.0.0.1:8080";
+
+/// Keeps the tokio runtime (sign-in, refresh) alive as long as the app.
+struct Runtime(
+    #[expect(dead_code, reason = "held only to keep the runtime alive")] tokio::runtime::Runtime,
+);
+
+impl Global for Runtime {}
+
+struct Args {
+    profile: String,
+    server: String,
+    theme: Option<theme::Mode>,
+}
+
+/// `--profile <name>` keeps a separate sign-in and cache (two windows side by side);
+/// `--server <url>` picks the Loomis server; `--theme light|dark` overrides Windows' choice.
+fn args() -> Result<Args, String> {
+    let mut profile = "default".to_owned();
+    let mut server = DEFAULT_SERVER.to_owned();
+    let mut theme = String::new();
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let slot = match arg.as_str() {
+            "--profile" => &mut profile,
+            "--server" => &mut server,
+            "--theme" => &mut theme,
+            other => {
+                return Err(format!(
+                    "Loomis does not know the option \"{other}\". It takes --profile, --server \
+                     and --theme."
+                ));
+            }
+        };
+        match args.next() {
+            Some(value) if !value.starts_with("--") => *slot = value,
+            _ => return Err(format!("{arg} needs a value.")),
+        }
+    }
+    let theme = match theme.as_str() {
+        "" => None,
+        "light" => Some(theme::Mode::Light),
+        "dark" => Some(theme::Mode::Dark),
+        other => return Err(format!("--theme must be light or dark, not \"{other}\".")),
+    };
+    let server = server.trim_end_matches('/').to_owned();
+    Ok(Args {
+        profile,
+        server,
+        theme,
+    })
+}
+
+fn credential_store() -> Result<Arc<keyring_core::CredentialStore>, String> {
+    #[cfg(windows)]
+    if let Ok(store) = windows_native_keyring_store::Store::new() {
+        return Ok(store);
+    }
+    // The macOS Keychain store comes with P3-M01; elsewhere the sign-in lasts one run.
+    let store = keyring_core::mock::Store::new()
+        .map_err(|error| format!("Loomis could not set up a place for sign-ins: {error}"))?;
+    Ok(store)
+}
+
+struct Ready {
+    profile: Profile,
+    lock: File,
+    runtime: tokio::runtime::Runtime,
+}
+
+/// Everything checked before a window opens; an `Err` is shown to the user as is.
+fn prepare(args: &Args) -> Result<Ready, String> {
+    let local = std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .ok_or("Loomis could not find a folder for its data (LOCALAPPDATA is not set).")?;
+    let dir = paths::profile_dir(&local, &args.profile).map_err(|_| {
+        format!(
+            "\"{}\" cannot be a profile name. Use letters, digits, - or _.",
+            args.profile
+        )
+    })?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("Loomis could not create {}: {error}", dir.display()))?;
+    // One window per profile: two would share a cache and rotate each other's refresh token.
+    // Never truncate: the file may belong to the window that already holds the lock.
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(dir.join("lock"))
+        .map_err(|error| format!("Loomis could not open its profile folder: {error}"))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            return Err(format!(
+                "Loomis is already open with the \"{}\" profile. Switch to that window, or start \
+                 another with --profile <name>.",
+                args.profile
+            ));
+        }
+        Err(std::fs::TryLockError::Error(error)) => {
+            return Err(format!("Loomis could not lock its profile folder: {error}"));
+        }
+    }
+    let auth = Auth::new(&args.server).map_err(|_| {
+        format!(
+            "\"{}\" is not a server Loomis can use. It must start with https://, or http:// \
+             on this computer.",
+            args.server
+        )
+    })?;
+    let tokens = TokenStore::new(
+        &credential_store()?,
+        &format!("{}@{}", args.profile, args.server),
+    )
+    .map_err(|error| format!("Loomis could not reach the Windows credential store: {error}"))?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .map_err(|error| format!("Loomis could not start: {error}"))?;
+    let profile = Profile {
+        server: args.server.clone(),
+        dir,
+        auth,
+        tokens,
+        runtime: runtime.handle().clone(),
+    };
+    Ok(Ready {
+        profile,
+        lock,
+        runtime,
+    })
+}
+
+/// Shown instead of the app when it cannot start.
+struct Failure(SharedString);
+
+impl Render for Failure {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = theme::palette(cx);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_6()
+            .bg(p.canvas)
+            .text_color(p.text)
+            .text_size(px(13.))
+            .font_family(theme::FONT)
+            .child(theme::logo(px(32.), cx))
+            .child(
+                div()
+                    .id("failure")
+                    .role(Role::Alert)
+                    .aria_label(self.0.clone())
+                    .child(self.0.clone()),
+            )
+    }
+}
+
+/// Opens the one app window; `build` makes its root view.
+fn open<V: Render>(
+    cx: &mut gpui_kit::App,
+    title: String,
+    (width, height): (f32, f32),
+    build: impl FnOnce(&mut Window, &mut gpui_kit::App) -> gpui_kit::Entity<V> + 'static,
+) {
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(
+            None,
+            size(px(width), px(height)),
+            cx,
+        )),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            ..TitlebarOptions::default()
+        }),
+        ..WindowOptions::default()
+    };
+    open_window(options, cx, |window, cx| {
+        theme::follow(window, cx);
+        build(window, cx)
+    })
+    .detach_and_log_err(cx);
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "startup: a bundled asset that fails to load is a broken build"
+)]
+fn main() {
+    let ready = args().and_then(|args| prepare(&args).map(|ready| (args, ready)));
+    // Held until the app quits: one window per profile.
+    let (lock, ready) = match ready {
+        Ok((args, ready)) => (Some(ready.lock), Ok((args, ready.profile, ready.runtime))),
+        Err(message) => (None, Err(message)),
+    };
+    application().with_assets(theme::Assets).run(move |cx| {
+        init(cx);
+        views::bind_keys(cx);
+        theme::load_fonts(cx).expect("bundled font");
+        match ready {
+            Ok((args, profile, runtime)) => {
+                if let Some(mode) = args.theme {
+                    cx.set_global(theme::Forced(mode));
+                }
+                cx.set_global(Runtime(runtime));
+                let title = format!("Loomis ({})", args.profile);
+                open(cx, title, (1280., 800.), move |window, cx| {
+                    cx.new(|cx| Shell::new(profile, window, cx))
+                });
+            }
+            Err(message) => open(cx, "Loomis".to_owned(), (520., 220.), move |_, cx| {
+                cx.new(|_| Failure(message.into()))
+            }),
+        }
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+    });
+    drop(lock);
+}
+
+#[cfg(test)]
+mod tests;
