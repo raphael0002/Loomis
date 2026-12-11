@@ -1,0 +1,564 @@
+//! Keeps the model in step with the server. One OS thread runs a small tokio runtime that owns the
+//! socket and the cache, so the UI thread never waits on disk or network. Writes show at once and
+//! are sent with a stable id; after a reconnect, unacknowledged writes are sent again and the
+//! server applies each id once (ADR 0002).
+use std::{
+    sync::{Arc, PoisonError, RwLock, RwLockReadGuard},
+    thread::JoinHandle,
+    time::Duration,
+};
+
+use domain::{UserId, WorkspaceId};
+use futures_util::{SinkExt, StreamExt};
+use protocol::{
+    ClientMessage, Envelope, MAX_FRAME, Mutation, Op, PROTOCOL_VERSION, RejectCode, Row,
+    ServerMessage, decode, encode,
+};
+use reqwest::Url;
+use tokio::{
+    net::TcpStream,
+    runtime::Runtime,
+    sync::{mpsc, oneshot, watch},
+    time::{Instant, sleep_until, timeout},
+};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async_with_config,
+    tungstenite::{
+        self, Message,
+        client::IntoClientRequest,
+        http::{HeaderValue, StatusCode, header::AUTHORIZATION},
+        protocol::WebSocketConfig,
+    },
+};
+use uuid::Uuid;
+
+use crate::{
+    cache::{Cache, CacheError},
+    model::Model,
+};
+
+const FIRST_RETRY: Duration = Duration::from_millis(250);
+const LAST_RETRY: Duration = Duration::from_secs(30);
+/// The server pings every 30 s; silence this long means the link is dead.
+const IDLE_LIMIT: Duration = Duration::from_secs(75);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+const CLOSE_READ_TIMEOUT: Duration = Duration::from_secs(1);
+const CLOSE_GOING_AWAY: u16 = 1001;
+const CLOSE_POLICY: u16 = 1008;
+const CLOSE_TRY_AGAIN: u16 = 1013;
+
+pub struct Config {
+    /// Base URL of the Loomis server; https, or http for this machine only.
+    pub server: String,
+    pub workspace: WorkspaceId,
+    pub user: UserId,
+    pub token: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Connection {
+    Connecting,
+    Online,
+    /// Waiting to retry; writes are refused until back online.
+    Offline,
+    /// The session ended or the token was refused; waits for `set_token`.
+    NeedsAuth,
+}
+
+/// `version` changes whenever the model does, so the UI knows to redraw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Status {
+    pub connection: Connection,
+    pub version: u64,
+}
+
+/// A write the server refused; the model already shows the state before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rejection {
+    pub mutation: Uuid,
+    pub code: RejectCode,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum EngineError {
+    #[error("not connected; try again when back online")]
+    Offline,
+    #[error("the server address must be https (plain http only for this machine)")]
+    BadUrl,
+    #[error(transparent)]
+    Cache(#[from] CacheError),
+    #[error("cannot start the sync thread: {0}")]
+    Thread(#[from] std::io::Error),
+}
+
+struct Shared {
+    model: RwLock<Model>,
+    status: watch::Sender<Status>,
+}
+
+impl Shared {
+    fn model(&self) -> std::sync::RwLockWriteGuard<'_, Model> {
+        self.model.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn changed(&self) {
+        self.status.send_modify(|status| status.version += 1);
+    }
+
+    fn connection(&self, connection: Connection) {
+        self.status.send_if_modified(|status| {
+            let modified = status.connection != connection;
+            status.connection = connection;
+            modified
+        });
+    }
+}
+
+enum Command {
+    Send(Mutation),
+    Token(String),
+}
+
+pub struct Engine {
+    shared: Arc<Shared>,
+    commands: Option<mpsc::UnboundedSender<Command>>,
+    rejections: mpsc::UnboundedReceiver<Rejection>,
+    stop: Option<oneshot::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Engine {
+    /// Loads the cache into memory, then connects in the background.
+    pub fn start(config: Config, mut cache: Cache) -> Result<Self, EngineError> {
+        let url = sync_url(&config.server, config.workspace)?;
+        cache.claim(config.user)?;
+        // A cache this build cannot read is refilled by a snapshot instead of blocking startup.
+        let (rows, cursor) = if let Ok(loaded) = cache.load() {
+            loaded
+        } else {
+            cache.replace(&[], 0)?;
+            (Vec::new(), 0)
+        };
+        let (status, _) = watch::channel(Status {
+            connection: Connection::Connecting,
+            version: 0,
+        });
+        let shared = Arc::new(Shared {
+            model: RwLock::new(Model::new(config.user, rows, cursor)),
+            status,
+        });
+        let (commands, inbox) = mpsc::unbounded_channel();
+        let (rejected, rejections) = mpsc::unbounded_channel();
+        let (stop, stopped) = oneshot::channel();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let mut task = SyncTask {
+            shared: Arc::clone(&shared),
+            cache,
+            url,
+            token: config.token,
+            inbox,
+            rejected,
+        };
+        let thread = std::thread::Builder::new()
+            .name("loomis-sync".into())
+            .spawn(move || run(&runtime, &mut task, stopped))?;
+        Ok(Self {
+            shared,
+            commands: Some(commands),
+            rejections,
+            stop: Some(stop),
+            thread: Some(thread),
+        })
+    }
+
+    /// Read access for rendering. Drop the guard before the frame ends: the sync thread waits
+    /// for it to apply server changes.
+    pub fn model(&self) -> RwLockReadGuard<'_, Model> {
+        self.shared
+            .model
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn watch(&self) -> watch::Receiver<Status> {
+        self.shared.status.subscribe()
+    }
+
+    pub fn rejections(&mut self) -> &mut mpsc::UnboundedReceiver<Rejection> {
+        &mut self.rejections
+    }
+
+    /// Shows `op` at once and sends it; returns the mutation id `Rejection`s refer to.
+    pub fn mutate(&self, op: Op) -> Result<Uuid, EngineError> {
+        if self.shared.status.borrow().connection != Connection::Online {
+            return Err(EngineError::Offline);
+        }
+        let mutation = Mutation {
+            id: Uuid::now_v7(),
+            op,
+        };
+        let id = mutation.id;
+        self.shared.model().push(mutation.clone());
+        self.shared.changed();
+        let sent = self
+            .commands
+            .as_ref()
+            .is_some_and(|commands| commands.send(Command::Send(mutation)).is_ok());
+        if !sent {
+            self.shared.model().reject(id);
+            self.shared.changed();
+            return Err(EngineError::Offline);
+        }
+        Ok(id)
+    }
+
+    /// A fresh access token after `NeedsAuth` or a refresh; used from the next connection on.
+    pub fn set_token(&self, token: String) {
+        if let Some(commands) = &self.commands {
+            // A closed channel means the thread is gone; there is nothing left to tell.
+            let _ = commands.send(Command::Token(token));
+        }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.commands = None;
+        self.stop = None;
+        if let Some(thread) = self.thread.take() {
+            // The task is cancelled at its next await, so this returns promptly and releases the
+            // cache. A panicked thread has nothing left to clean up.
+            let _ = thread.join();
+        }
+    }
+}
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// Why a connection ended.
+enum Ended {
+    Stop,
+    Closed(Option<u16>),
+    Unauthorized,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Next {
+    Now,
+    Backoff,
+    NeedsAuth,
+}
+
+pub(crate) fn after_close(code: Option<u16>) -> Next {
+    match code {
+        Some(CLOSE_TRY_AGAIN | CLOSE_GOING_AWAY) => Next::Now,
+        Some(CLOSE_POLICY) => Next::NeedsAuth,
+        _ => Next::Backoff,
+    }
+}
+
+/// Full jitter: a uniform delay in `0..=min(30 s, 250 ms × 2^attempt)`.
+pub(crate) fn backoff(attempt: u32, random: u64) -> Duration {
+    let cap = FIRST_RETRY
+        .checked_mul(1 << attempt.min(16))
+        .map_or(LAST_RETRY, |cap| cap.min(LAST_RETRY));
+    let millis = u128::from(random) * cap.as_millis() / u128::from(u64::MAX);
+    Duration::from_millis(u64::try_from(millis).unwrap_or(u64::MAX))
+}
+
+pub(crate) fn sync_url(server: &str, workspace: WorkspaceId) -> Result<Url, EngineError> {
+    let mut url = Url::parse(server).map_err(|_| EngineError::BadUrl)?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(EngineError::BadUrl);
+    }
+    let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    let scheme = match url.scheme() {
+        "https" => "wss",
+        "http" if local => "ws",
+        _ => return Err(EngineError::BadUrl),
+    };
+    url.set_scheme(scheme).map_err(|()| EngineError::BadUrl)?;
+    if !url.path().ends_with('/') {
+        let path = format!("{}/", url.path());
+        url.set_path(&path);
+    }
+    let mut url = url.join("sync").map_err(|_| EngineError::BadUrl)?;
+    url.query_pairs_mut()
+        .append_pair("workspace", &workspace.to_string());
+    Ok(url)
+}
+
+fn random() -> u64 {
+    let mut bytes = [0; 8];
+    match getrandom::fill(&mut bytes) {
+        Ok(()) => u64::from_le_bytes(bytes),
+        // Without OS randomness, wait the longest delay rather than retrying at once.
+        Err(_) => u64::MAX,
+    }
+}
+
+struct SyncTask {
+    shared: Arc<Shared>,
+    cache: Cache,
+    url: Url,
+    token: String,
+    inbox: mpsc::UnboundedReceiver<Command>,
+    rejected: mpsc::UnboundedSender<Rejection>,
+}
+
+/// Runs until the engine is dropped; dropping `stop` cancels whatever the task is awaiting.
+fn run(runtime: &Runtime, task: &mut SyncTask, stop: oneshot::Receiver<()>) {
+    runtime.block_on(async {
+        tokio::select! {
+            () = task.run() => {}
+            _ = stop => {}
+        }
+    });
+}
+
+impl SyncTask {
+    async fn run(&mut self) {
+        let mut attempt = 0;
+        loop {
+            // Once retries back off, stay Offline until one gets through: a refused connect
+            // can take seconds, and the state should not flicker on every attempt.
+            if attempt == 0 {
+                self.shared.connection(Connection::Connecting);
+            }
+            let tried = self.token.clone();
+            let (ended, reached) = self.connect().await;
+            if reached {
+                attempt = 0;
+            }
+            let next = match ended {
+                Ended::Stop => return,
+                // A newer token came in while that attempt was refused: try it at once.
+                Ended::Unauthorized if self.token != tried => Next::Now,
+                Ended::Unauthorized => Next::NeedsAuth,
+                Ended::Closed(code) => after_close(code),
+            };
+            let carry_on = match next {
+                // Retry at once, with a little jitter so a restarting server is not stampeded.
+                Next::Now => self.wait(Some(backoff(0, random()))).await,
+                Next::Backoff => {
+                    self.shared.connection(Connection::Offline);
+                    let delay = backoff(attempt, random());
+                    attempt = attempt.saturating_add(1);
+                    self.wait(Some(delay)).await
+                }
+                Next::NeedsAuth => {
+                    self.shared.connection(Connection::NeedsAuth);
+                    self.wait(None).await
+                }
+            };
+            if !carry_on {
+                return;
+            }
+        }
+    }
+
+    /// Sleeps for `delay`, or until a new token when `None`. False when the engine is dropped.
+    async fn wait(&mut self, delay: Option<Duration>) -> bool {
+        let deadline = delay.map(|delay| Instant::now() + delay);
+        loop {
+            let sleeping = async {
+                match deadline {
+                    Some(deadline) => sleep_until(deadline).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = sleeping => return true,
+                command = self.inbox.recv() => match command {
+                    None => return false,
+                    Some(Command::Token(token)) => {
+                        self.token = token;
+                        return true;
+                    }
+                    // Already pending in the model; sent again once connected.
+                    Some(Command::Send(_)) => {}
+                },
+            }
+        }
+    }
+
+    /// One connection, start to end; the flag is true once the server answered, which resets
+    /// the backoff.
+    async fn connect(&mut self) -> (Ended, bool) {
+        let (url, token) = (self.url.clone(), self.token.clone());
+        let socket = tokio::select! {
+            socket = Self::open(&url, &token) => socket,
+            stop = self.hold_commands() => return (stop, false),
+        };
+        let mut socket = match socket {
+            Ok(socket) => socket,
+            Err(ended) => return (ended, false),
+        };
+        let hello = ClientMessage::Hello {
+            last_sync_id: self.shared.model().cursor(),
+        };
+        let unacked: Vec<Mutation> = self.shared.model().unacked().cloned().collect();
+        let mut greeting = vec![hello];
+        greeting.extend(unacked.into_iter().map(ClientMessage::Mutate));
+        for message in greeting {
+            if send(&mut socket, message).await.is_err() {
+                return (Ended::Closed(close_code(&mut socket).await), false);
+            }
+        }
+        self.shared.connection(Connection::Online);
+        self.serve(&mut socket).await
+    }
+
+    async fn open(url: &Url, token: &str) -> Result<Socket, Ended> {
+        let Ok(mut request) = url.as_str().into_client_request() else {
+            return Err(Ended::Closed(None));
+        };
+        let Ok(mut bearer) = HeaderValue::from_str(&format!("Bearer {token}")) else {
+            return Err(Ended::Unauthorized);
+        };
+        bearer.set_sensitive(true);
+        request.headers_mut().insert(AUTHORIZATION, bearer);
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(MAX_FRAME))
+            .max_frame_size(Some(MAX_FRAME));
+        match timeout(
+            CONNECT_TIMEOUT,
+            connect_async_with_config(request, Some(config), true),
+        )
+        .await
+        {
+            Ok(Ok((socket, _))) => Ok(socket),
+            Ok(Err(tungstenite::Error::Http(response)))
+                if matches!(
+                    response.status(),
+                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+                ) =>
+            {
+                Err(Ended::Unauthorized)
+            }
+            Ok(Err(_)) | Err(_) => Err(Ended::Closed(None)),
+        }
+    }
+
+    /// While connecting: keeps new tokens, leaves writes to the resend, stops when dropped.
+    async fn hold_commands(&mut self) -> Ended {
+        loop {
+            match self.inbox.recv().await {
+                None => return Ended::Stop,
+                Some(Command::Token(token)) => self.token = token,
+                Some(Command::Send(_)) => {}
+            }
+        }
+    }
+
+    async fn serve(&mut self, socket: &mut Socket) -> (Ended, bool) {
+        let mut answered = false;
+        let ended = self.exchange(socket, &mut answered).await;
+        (ended, answered)
+    }
+
+    /// Handles traffic until the connection ends; sets `answered` on the first server message.
+    async fn exchange(&mut self, socket: &mut Socket, answered: &mut bool) -> Ended {
+        let mut snapshot: Vec<Row> = Vec::new();
+        let mut heard = Instant::now();
+        loop {
+            tokio::select! {
+                frame = socket.next() => {
+                    heard = Instant::now();
+                    let message = match frame {
+                        Some(Ok(Message::Binary(bytes))) => bytes,
+                        Some(Ok(Message::Close(frame))) => {
+                            return Ended::Closed(frame.map(|frame| u16::from(frame.code)));
+                        }
+                        Some(Ok(_)) => continue,
+                        Some(Err(_)) | None => return Ended::Closed(None),
+                    };
+                    let Ok(envelope) = decode::<ServerMessage>(&message) else {
+                        return Ended::Closed(None);
+                    };
+                    *answered = true;
+                    if self.receive(envelope.body, &mut snapshot).is_err() {
+                        return Ended::Closed(None);
+                    }
+                }
+                command = self.inbox.recv() => match command {
+                    None => return Ended::Stop,
+                    Some(Command::Token(token)) => self.token = token,
+                    Some(Command::Send(mutation)) => {
+                        if send(socket, ClientMessage::Mutate(mutation)).await.is_err() {
+                            return Ended::Closed(close_code(socket).await);
+                        }
+                    }
+                },
+                () = sleep_until(heard + IDLE_LIMIT) => return Ended::Closed(None),
+            }
+        }
+    }
+
+    fn receive(
+        &mut self,
+        message: ServerMessage,
+        snapshot: &mut Vec<Row>,
+    ) -> Result<(), CacheError> {
+        match message {
+            ServerMessage::Ack { mutation, sync_id } => self.shared.model().ack(mutation, sync_id),
+            ServerMessage::Reject { mutation, code } => {
+                if self.shared.model().reject(mutation) {
+                    // The UI may have stopped listening; the model is already rolled back.
+                    let _ = self.rejected.send(Rejection { mutation, code });
+                }
+            }
+            ServerMessage::Delta { changes, up_to } => {
+                let cursor = self.shared.model().cursor();
+                let fresh: Vec<_> = changes.into_iter().filter(|c| c.sync_id > cursor).collect();
+                self.cache.apply(&fresh, up_to)?;
+                self.shared.model().apply(&fresh, up_to);
+            }
+            ServerMessage::Snapshot { rows, up_to, last } => {
+                snapshot.extend(rows);
+                if !last {
+                    return Ok(());
+                }
+                let rows = std::mem::take(snapshot);
+                self.cache.replace(&rows, up_to)?;
+                self.shared.model().replace(rows, up_to);
+            }
+            ServerMessage::Presence { .. } | ServerMessage::Unknown => return Ok(()),
+        }
+        self.shared.changed();
+        Ok(())
+    }
+}
+
+/// After a failed send: the close frame the server sent first, if any, says why it ended.
+async fn close_code(socket: &mut Socket) -> Option<u16> {
+    let read = async {
+        while let Some(Ok(message)) = socket.next().await {
+            if let Message::Close(frame) = message {
+                return frame.map(|frame| u16::from(frame.code));
+            }
+        }
+        None
+    };
+    timeout(CLOSE_READ_TIMEOUT, read).await.ok().flatten()
+}
+
+async fn send(socket: &mut Socket, body: ClientMessage) -> Result<(), ()> {
+    let frame = encode(&Envelope {
+        v: PROTOCOL_VERSION,
+        id: Uuid::now_v7(),
+        body,
+    })
+    .map_err(|_| ())?;
+    match timeout(SEND_TIMEOUT, socket.send(Message::Binary(frame.into()))).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) | Err(_) => Err(()),
+    }
+}
+
+#[cfg(test)]
+mod tests;

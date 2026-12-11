@@ -7,17 +7,23 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+futures-util.workspace = true
 base64.workspace = true
 getrandom.workspace = true
 keyring-core.workspace = true
+domain.workspace = true
 protocol.workspace = true
 reqwest.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-tungstenite.workspace = true
+uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+proptest.workspace = true
 axum.workspace = true
 serde_json.workspace = true
 server.workspace = true
@@ -28,7 +34,7 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 windows-native-keyring-store.workspace = true
 
 [package.metadata.cargo-machete]
-ignored = ["axum", "serde_json", "server", "sqlx", "windows-native-keyring-store"]
+ignored = ["axum", "proptest", "serde_json", "server", "sqlx", "windows-native-keyring-store"]
 
 [lints]
 workspace = true
