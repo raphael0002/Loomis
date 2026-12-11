@@ -127,5 +127,20 @@ pub const DEFAULT_STATES: [DefaultState; 6] = [
     },
 ];
 
+/// Longest issue title, in characters; the database checks the same limit.
+pub const TITLE_MAX: usize = 500;
+
+/// `raw` without surrounding space, if it can be an issue title.
+pub fn issue_title(raw: &str) -> Result<&str, DomainError> {
+    let title = raw.trim();
+    if title.is_empty() {
+        Err(DomainError::EmptyTitle)
+    } else if title.chars().count() > TITLE_MAX {
+        Err(DomainError::TitleTooLong)
+    } else {
+        Ok(title)
+    }
+}
+
 #[cfg(test)]
 mod tests;

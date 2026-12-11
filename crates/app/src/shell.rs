@@ -372,20 +372,42 @@ fn sign_in_error(error: &AuthError) -> SharedString {
     }
 }
 
-/// True for the only URLs sign-in may open: HTTPS, or plain HTTP on this machine.
+/// True for the only URLs Loomis opens in the browser: HTTPS, or plain HTTP on this machine.
+/// No user info (`user@host` hides the real host) and no spaces or control characters.
 pub(crate) fn browsable(url: &str) -> bool {
-    let local = [
-        "http://127.0.0.1:",
-        "http://127.0.0.1/",
-        "http://[::1]:",
-        "http://[::1]/",
-    ];
-    url.starts_with("https://") || local.iter().any(|prefix| url.starts_with(prefix))
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    // Browsers end the authority at `\` too, so it ends here as well.
+    let authority = |rest: &str| {
+        rest.split(['/', '?', '#', '\\'])
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    if let Some(rest) = url.strip_prefix("https://") {
+        let host = authority(rest);
+        return !host.is_empty() && !host.contains('@');
+    }
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let host = authority(rest);
+    let port = host
+        .strip_prefix("127.0.0.1")
+        .or_else(|| host.strip_prefix("[::1]"));
+    match port {
+        Some("") => true,
+        Some(port) => port.strip_prefix(':').is_some_and(|digits| {
+            (1..=5).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+        }),
+        None => false,
+    }
 }
 
 /// Opens `url` in the default browser.
 fn open_browser(url: &str) -> std::io::Result<()> {
-    if !browsable(url) || url.chars().any(char::is_whitespace) {
+    if !browsable(url) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "refusing to open a sign-in address that is not HTTPS",

@@ -1,3 +1,8 @@
 # Static CRT: the Windows app runs without the VC++ redistributable.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+[env]
+# Each app view test runs a GPUI window, a server and a sync client. With one test thread per
+# CPU on a many-core machine they starve each other until sqlx's test pools time out.
+RUST_TEST_THREADS = "8"

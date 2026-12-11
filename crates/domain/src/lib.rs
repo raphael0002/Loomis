@@ -13,7 +13,8 @@ mod sort_key;
 pub use error::DomainError;
 pub use id::{IssueId, ProjectId, UserId, WorkflowStateId, WorkspaceId};
 pub use issue::{
-    DEFAULT_STATES, DefaultState, IssueType, Lifecycle, Priority, Stamp, StatusCategory,
+    DEFAULT_STATES, DefaultState, IssueType, Lifecycle, Priority, Stamp, StatusCategory, TITLE_MAX,
+    issue_title,
 };
 pub use money::{Currency, Money};
 pub use permission::{

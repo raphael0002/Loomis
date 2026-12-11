@@ -19,4 +19,8 @@ pub enum DomainError {
     SortKeyExhausted,
     #[error("invalid priority")]
     InvalidPriority,
+    #[error("an issue needs a title")]
+    EmptyTitle,
+    #[error("issue title is too long")]
+    TitleTooLong,
 }

@@ -1,0 +1,772 @@
+//! The issue panel: an open issue's title, properties and description beside the list. Picks
+//! and edits show at once and are sent through the engine; a refusal rolls them back.
+use domain::{
+    DomainError, IssueId, IssueType, Priority, ProjectId, SortKey, StatusCategory, TITLE_MAX,
+    issue_title,
+};
+use gpui_kit::{
+    AnyElement, Div, Entity, FocusHandle, Focusable, FontWeight, ImageSource, Resource, Role,
+    SharedString, Window,
+    component::{
+        input::{Input, InputEvent, InputState, Textarea, TextareaState},
+        text::TextView,
+    },
+    div,
+    prelude::*,
+    px,
+};
+use protocol::{Assignee, IssuePatch, Op};
+
+use super::{
+    Workspace,
+    picker::{Choice, Picker, PickerEvent, Value},
+    sidebar::control,
+};
+use crate::{shell, theme};
+
+pub(super) struct Panel {
+    pub(super) issue: IssueId,
+    title: Entity<InputState>,
+    /// The title Loomis last put in the field; the field is edited while it differs.
+    shown: String,
+    description: Option<Editing>,
+    /// Status, priority, assignee, type.
+    properties: [FocusHandle; 4],
+    description_focus: FocusHandle,
+}
+
+struct Editing {
+    editor: Entity<TextareaState>,
+    /// Where focus goes back to after Ctrl+Enter or Esc.
+    back: Option<FocusHandle>,
+}
+
+pub(super) struct OpenPicker {
+    view: Entity<Picker>,
+    issue: IssueId,
+    back: Option<FocusHandle>,
+}
+
+impl OpenPicker {
+    pub(super) fn view(&self) -> Entity<Picker> {
+        self.view.clone()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Property {
+    Status,
+    Priority,
+    Assignee,
+    Type,
+}
+
+/// Picker order.
+const PRIORITIES: [Priority; 5] = [
+    Priority::None,
+    Priority::Urgent,
+    Priority::High,
+    Priority::Medium,
+    Priority::Low,
+];
+
+const TYPES: [IssueType; 4] = [
+    IssueType::Task,
+    IssueType::Bug,
+    IssueType::Feature,
+    IssueType::Improvement,
+];
+
+const fn priority_label(priority: Priority) -> &'static str {
+    match priority {
+        Priority::None => "No priority",
+        Priority::Urgent => "Urgent",
+        Priority::High => "High",
+        Priority::Medium => "Medium",
+        Priority::Low => "Low",
+    }
+}
+
+const fn type_label(kind: IssueType) -> &'static str {
+    match kind {
+        IssueType::Task => "Task",
+        IssueType::Bug => "Bug",
+        IssueType::Feature => "Feature",
+        IssueType::Improvement => "Improvement",
+    }
+}
+
+impl Workspace {
+    /// The issue S, P, A and E act on: the open one, else the focused row.
+    fn target(&self) -> Option<IssueId> {
+        self.panel
+            .as_ref()
+            .map(|panel| panel.issue)
+            .or(self.list.active())
+    }
+
+    /// Shows `issue` in the panel, opening it if needed.
+    pub(super) fn open_panel(
+        &mut self,
+        issue: IssueId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .panel
+            .as_ref()
+            .is_some_and(|panel| panel.issue == issue)
+        {
+            return;
+        }
+        let Some(text) = self.engine.model().issue(issue).map(|i| i.title.clone()) else {
+            return;
+        };
+        // Leaving an issue keeps what was typed for it, as leaving the field would.
+        self.save_title(window, cx);
+        self.save_description(false, window, cx);
+        let title = cx.new(|cx| InputState::new(window, cx).default_value(text.clone()));
+        cx.subscribe_in(&title, window, |this, title, event, window, cx| {
+            let ours = this
+                .panel
+                .as_ref()
+                .is_some_and(|panel| panel.title == *title);
+            if ours && matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.save_title(window, cx);
+            }
+        })
+        .detach();
+        self.panel = Some(Panel {
+            issue,
+            title,
+            shown: text,
+            description: None,
+            properties: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            description_focus: cx.focus_handle().tab_stop(true),
+        });
+        cx.notify();
+    }
+
+    /// Shows another project: an open panel or picker for an issue elsewhere closes, after
+    /// keeping what was typed in it.
+    pub(super) fn select_project(
+        &mut self,
+        project: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected = Some(project);
+        let elsewhere = |issue: IssueId, model: &client::Model| {
+            model.issue(issue).is_none_or(|i| i.project != project)
+        };
+        if let Some(panel) = &self.panel
+            && elsewhere(panel.issue, &self.engine.model())
+        {
+            self.save_title(window, cx);
+            self.save_description(false, window, cx);
+            self.panel = None;
+        }
+        if let Some(picker) = &self.picker
+            && elsewhere(picker.issue, &self.engine.model())
+        {
+            self.picker = None;
+        }
+        cx.notify();
+    }
+
+    /// The panel follows the keyboard selection while it is open.
+    pub(super) fn follow_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(_), Some(active)) = (&self.panel, self.list.active()) {
+            self.open_panel(active, window, cx);
+        }
+    }
+
+    /// True if the panel was open; focus returns to its issue's row.
+    pub(super) fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(panel) = self.panel.take() else {
+            return false;
+        };
+        self.list.focus_row(panel.issue, window, cx);
+        cx.notify();
+        true
+    }
+
+    /// Closes the panel when its issue is gone (archived or deleted elsewhere).
+    pub(super) fn drop_vanished_issue(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &self.panel else {
+            return;
+        };
+        let gone = self
+            .engine
+            .model()
+            .issue(panel.issue)
+            .is_none_or(|issue| issue.archived);
+        if gone {
+            if self
+                .picker
+                .as_ref()
+                .is_some_and(|picker| picker.issue == panel.issue)
+            {
+                self.picker = None;
+            }
+            self.panel = None;
+            self.show_toast("That issue was archived or deleted, so it was closed.", cx);
+        }
+    }
+
+    fn save_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &self.panel else {
+            return;
+        };
+        let (issue, title) = (panel.issue, panel.title.clone());
+        let typed = title.read(cx).value();
+        // Untouched text is not an edit, even if someone else renamed the issue meanwhile.
+        if typed == panel.shown {
+            return;
+        }
+        let Some(current) = self.engine.model().issue(issue).map(|i| i.title.clone()) else {
+            return;
+        };
+        let kept = match issue_title(&typed) {
+            Ok(text) => {
+                if text != current {
+                    let patch = IssuePatch {
+                        title: Some(text.to_owned()),
+                        ..IssuePatch::default()
+                    };
+                    self.patch(issue, patch, cx);
+                }
+                text.to_owned()
+            }
+            Err(error) => {
+                let reason = if error == DomainError::TitleTooLong {
+                    format!("Titles can be at most {TITLE_MAX} characters. The old one is back.")
+                } else {
+                    "An issue needs a title. The old one is back.".to_owned()
+                };
+                self.show_toast(reason, cx);
+                current
+            }
+        };
+        self.show_title(kept, window, cx);
+    }
+
+    /// Puts `text` in the title field as the unedited title.
+    fn show_title(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.panel else {
+            return;
+        };
+        if panel.title.read(cx).value() != text {
+            let value = text.clone();
+            panel
+                .title
+                .update(cx, |title, cx| title.set_value(value, window, cx));
+        }
+        panel.shown = text;
+    }
+
+    /// True if the title had focus: Esc puts the saved title back and leaves the field.
+    pub(super) fn revert_title(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(panel) = &self.panel else {
+            return false;
+        };
+        if !panel.title.focus_handle(cx).is_focused(window) {
+            return false;
+        }
+        let issue = panel.issue;
+        let current = self.engine.model().issue(issue).map(|i| i.title.clone());
+        if let Some(current) = current {
+            self.show_title(current, window, cx);
+        }
+        self.list.focus_row(issue, window, cx);
+        true
+    }
+
+    fn patch(&mut self, id: IssueId, patch: IssuePatch, cx: &mut Context<Self>) {
+        if self.can_write(cx) {
+            self.mutate(Op::UpdateIssue { id, patch }, cx);
+        }
+    }
+
+    pub(super) fn open_picker(
+        &mut self,
+        property: Property,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.target() else {
+            return;
+        };
+        let Some((title, choices, current)) = self.choices(id, property) else {
+            return;
+        };
+        // A picker replacing another sends focus back where the first one came from.
+        let back = match self.picker.take() {
+            Some(open) => open.back,
+            None => window.focused(cx),
+        };
+        let view = cx.new(|cx| Picker::new(title, choices, current, window, cx));
+        cx.subscribe_in(&view, window, move |this, view, event, window, cx| {
+            if this.picker.as_ref().is_none_or(|open| open.view != *view) {
+                return;
+            }
+            match event {
+                PickerEvent::Picked(value) => {
+                    this.pick(id, *value, cx);
+                    this.close_picker(window, cx);
+                }
+                PickerEvent::ClickedAway => {
+                    this.picker = None;
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
+        self.picker = Some(OpenPicker {
+            view,
+            issue: id,
+            back,
+        });
+        cx.notify();
+    }
+
+    /// The picker's title, options and current value for `property` of issue `id`.
+    fn choices(
+        &self,
+        id: IssueId,
+        property: Property,
+    ) -> Option<(&'static str, Vec<Choice>, Value)> {
+        let model = self.engine.model();
+        let issue = model.issue(id)?;
+        let fixed = |names: &[(Value, &'static str)]| -> Vec<Choice> {
+            names
+                .iter()
+                .map(|(value, name)| Choice {
+                    label: (*name).into(),
+                    value: *value,
+                    icon: None,
+                })
+                .collect()
+        };
+        Some(match property {
+            Property::Status => {
+                let mut states: Vec<_> = model
+                    .states()
+                    .filter(|s| s.project == issue.project)
+                    .collect();
+                states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+                let choices = states
+                    .iter()
+                    .map(|state| Choice {
+                        label: state.name.clone().into(),
+                        value: Value::State(state.id),
+                        icon: Some(state.category),
+                    })
+                    .collect();
+                ("Status", choices, Value::State(issue.state))
+            }
+            Property::Priority => {
+                let names = PRIORITIES.map(|p| (Value::Priority(p), priority_label(p)));
+                ("Priority", fixed(&names), Value::Priority(issue.priority))
+            }
+            Property::Type => {
+                let names = TYPES.map(|kind| (Value::Type(kind), type_label(kind)));
+                ("Type", fixed(&names), Value::Type(issue.issue_type))
+            }
+            Property::Assignee => {
+                let mut members: Vec<_> = model
+                    .members()
+                    .filter(|m| m.status == domain::MembershipStatus::Active)
+                    .collect();
+                members.sort_by(|a, b| a.name.cmp(&b.name));
+                let mut choices = fixed(&[(Value::Assignee(None), "Nobody")]);
+                choices.extend(members.iter().map(|member| Choice {
+                    label: member.name.clone().into(),
+                    value: Value::Assignee(Some(member.user)),
+                    icon: None,
+                }));
+                ("Assignee", choices, Value::Assignee(issue.assignee))
+            }
+        })
+    }
+
+    /// True if a picker was open; focus goes back where it was.
+    pub(super) fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(picker) = self.picker.take() else {
+            return false;
+        };
+        self.refocus(picker.back, window, cx);
+        cx.notify();
+        true
+    }
+
+    fn pick(&mut self, id: IssueId, value: Value, cx: &mut Context<Self>) {
+        let op = {
+            let model = self.engine.model();
+            let Some(issue) = model.issue(id) else {
+                return;
+            };
+            let patch = |patch: IssuePatch| Op::UpdateIssue { id, patch };
+            match value {
+                Value::State(state) if state != issue.state => {
+                    // A new status puts the issue at the bottom of that group.
+                    let last = model
+                        .issues()
+                        .filter(|i| i.state == state && !i.archived)
+                        .map(|i| &i.sort_key)
+                        .max();
+                    let Ok(sort_key) = SortKey::between(last, None) else {
+                        return;
+                    };
+                    Op::MoveIssue {
+                        id,
+                        state,
+                        sort_key,
+                    }
+                }
+                Value::Priority(priority) if priority != issue.priority => patch(IssuePatch {
+                    priority: Some(priority),
+                    ..IssuePatch::default()
+                }),
+                Value::Assignee(user) if user != issue.assignee => patch(IssuePatch {
+                    assignee: Some(user.map_or(Assignee::Nobody, Assignee::User)),
+                    ..IssuePatch::default()
+                }),
+                Value::Type(kind) if kind != issue.issue_type => patch(IssuePatch {
+                    issue_type: Some(kind),
+                    ..IssuePatch::default()
+                }),
+                Value::State(_) | Value::Priority(_) | Value::Assignee(_) | Value::Type(_) => {
+                    return;
+                }
+            }
+        };
+        if self.can_write(cx) {
+            self.mutate(op, cx);
+        }
+    }
+
+    pub(super) fn edit_description(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.target() else {
+            return;
+        };
+        self.open_panel(id, window, cx);
+        let Some(text) = self
+            .engine
+            .model()
+            .issue(id)
+            .map(|i| i.description_md.clone())
+        else {
+            return;
+        };
+        let back = window.focused(cx);
+        let editor = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(4, 16)
+                .default_value(text)
+        });
+        editor.update(cx, |editor, cx| editor.focus(window, cx));
+        cx.subscribe_in(&editor, window, |this, editor, event, window, cx| {
+            let ours = this
+                .panel
+                .as_ref()
+                .and_then(|panel| panel.description.as_ref())
+                .is_some_and(|editing| editing.editor == *editor);
+            match event {
+                InputEvent::PressEnter {
+                    secondary: true, ..
+                } if ours => this.save_description(true, window, cx),
+                InputEvent::Blur if ours => this.save_description(false, window, cx),
+                _ => {}
+            }
+        })
+        .detach();
+        if let Some(panel) = &mut self.panel {
+            panel.description = Some(Editing { editor, back });
+        }
+        cx.notify();
+    }
+
+    /// Saves the open description editor; `refocus` after Ctrl+Enter, not when focus left.
+    fn save_description(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.panel else {
+            return;
+        };
+        let Some(editing) = panel.description.take() else {
+            return;
+        };
+        let issue = panel.issue;
+        let text = editing.editor.read(cx).value().trim_end().to_owned();
+        if refocus {
+            self.refocus(editing.back, window, cx);
+        }
+        let unchanged = self
+            .engine
+            .model()
+            .issue(issue)
+            .is_none_or(|i| i.description_md == text);
+        if !unchanged {
+            let patch = IssuePatch {
+                description_md: Some(text),
+                ..IssuePatch::default()
+            };
+            self.patch(issue, patch, cx);
+        }
+        cx.notify();
+    }
+
+    /// True if the description was being edited: Esc throws the edit away.
+    pub(super) fn cancel_description(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(editing) = self
+            .panel
+            .as_mut()
+            .and_then(|panel| panel.description.take())
+        else {
+            return false;
+        };
+        self.refocus(editing.back, window, cx);
+        cx.notify();
+        true
+    }
+
+    fn refocus(&self, back: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
+        back.unwrap_or_else(|| self.focus.clone()).focus(window, cx);
+    }
+}
+
+pub(super) fn render(
+    this: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<AnyElement> {
+    let p = theme::palette(cx);
+    let selected = this.selected;
+    let panel = this.panel.as_mut()?;
+    let model = this.engine.model();
+    let issue = model.issue(panel.issue)?;
+    if Some(issue.project) != selected {
+        return None;
+    }
+    let key = model
+        .project(issue.project)
+        .map_or_else(String::new, |p| p.key.clone());
+    // Number 0 means the server has not confirmed the issue yet.
+    let number = if issue.number == 0 {
+        format!("{key}-…")
+    } else {
+        format!("{key}-{}", issue.number)
+    };
+    // A new title from the model replaces the field unless it holds an unsaved edit; that
+    // edit is saved when the user leaves the field and wins (last writer per field).
+    if issue.title != panel.shown && panel.title.read(cx).value() == panel.shown {
+        panel.shown.clone_from(&issue.title);
+        let title = issue.title.clone();
+        panel
+            .title
+            .update(cx, |input, cx| input.set_value(title, window, cx));
+    }
+    let (properties, category) = properties(&model, issue);
+    let description = issue.description_md.clone();
+    let region = format!("{number} {}", issue.title);
+    drop(model);
+    let rows: Vec<_> = properties
+        .into_iter()
+        .zip(&panel.properties)
+        .map(|((property, name, value), focus)| {
+            let icon = category.filter(|_| matches!(property, Property::Status));
+            property_row(property, name, value, icon, focus, &p, cx)
+        })
+        .collect();
+    let body = description_view(
+        panel.description.as_ref(),
+        &panel.description_focus,
+        description,
+        &p,
+        cx,
+    );
+    Some(
+        div()
+            .id("panel")
+            .role(Role::Region)
+            .aria_label(region)
+            .w(px(420.))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border)
+            .child(
+                div()
+                    .h(px(44.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(p.border)
+                    .font_features(theme::tabular())
+                    .text_color(p.text_muted)
+                    .child(number),
+            )
+            .child(
+                div()
+                    .id("panel-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(Input::new(&panel.title).aria_label("Title")),
+                    )
+                    .child(div().flex().flex_col().children(rows))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_color(p.text_muted).child("Description"))
+                            .child(body),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
+/// "Status   ◌ Todo": the name on the left, a button that opens the picker on the right.
+fn property_row(
+    property: Property,
+    name: &'static str,
+    value: String,
+    icon: Option<StatusCategory>,
+    focus: &FocusHandle,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    div()
+        .h(px(32.))
+        .flex()
+        .items_center()
+        .child(div().w(px(96.)).text_color(p.text_muted).child(name))
+        .child(
+            control(
+                SharedString::from(format!("property-{name}")),
+                Role::Button,
+                format!("{name}: {value}"),
+                focus,
+                p,
+            )
+            .flex_1()
+            .h_full()
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_picker(property, window, cx);
+            }))
+            .when_some(icon, |button, category| {
+                button.child(theme::status_icon("panel-status", category, cx))
+            })
+            .child(value),
+        )
+}
+
+/// The editor while editing, else the rendered Markdown (a button: click or E edits).
+fn description_view(
+    editing: Option<&Editing>,
+    focus: &FocusHandle,
+    text: String,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    if let Some(editing) = editing {
+        return div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(Textarea::new(&editing.editor).aria_label("Description"))
+            .child(
+                div()
+                    .text_color(p.text_faint)
+                    .text_size(px(12.))
+                    .child("Ctrl+Enter to save, Esc to cancel"),
+            )
+            .into_any_element();
+    }
+    let shown = if text.trim().is_empty() {
+        div()
+            .text_color(p.text_faint)
+            .child("Add a description… (E)")
+            .into_any_element()
+    } else {
+        TextView::markdown("description-text", text)
+            // Never fetch what a description points at: a `\\host\x.png` path would make Windows
+            // connect to that host and offer the user's credentials. Attachments come signed later.
+            .image_source(|_| ImageSource::Resource(Resource::Embedded(SharedString::default())))
+            .selectable(true)
+            .on_link_click(|url, _, _, cx| {
+                if shell::browsable(url) {
+                    cx.open_url(url);
+                }
+            })
+            .into_any_element()
+    };
+    control("description", Role::Button, "Description", focus, p)
+        .aria_keyshortcuts("E")
+        .min_h(px(64.))
+        .p_2()
+        .on_click(cx.listener(|this, _, window, cx| this.edit_description(window, cx)))
+        .child(shown)
+        .into_any_element()
+}
+
+/// Each property's name and shown value, plus the status category for its icon.
+fn properties(
+    model: &client::Model,
+    issue: &protocol::IssueRow,
+) -> (
+    [(Property, &'static str, String); 4],
+    Option<StatusCategory>,
+) {
+    let state = model.states().find(|s| s.id == issue.state);
+    let assignee = issue.assignee.map_or_else(
+        || "Nobody".to_owned(),
+        |user| {
+            model
+                .members()
+                .find(|m| m.user == user)
+                .map_or_else(|| "Former member".to_owned(), |m| m.name.clone())
+        },
+    );
+    let rows = [
+        (
+            Property::Status,
+            "Status",
+            state.map_or_else(String::new, |s| s.name.clone()),
+        ),
+        (
+            Property::Priority,
+            "Priority",
+            priority_label(issue.priority).to_owned(),
+        ),
+        (Property::Assignee, "Assignee", assignee),
+        (
+            Property::Type,
+            "Type",
+            type_label(issue.issue_type).to_owned(),
+        ),
+    ];
+    (rows, state.map(|s| s.category))
+}

@@ -77,6 +77,7 @@ impl IssueList {
             return;
         }
         self.built = Some((version, project));
+        let before = self.active_index();
         let model = engine.model();
         let mut states: Vec<_> = model.states().filter(|s| s.project == project).collect();
         states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
@@ -122,6 +123,12 @@ impl IssueList {
                 }
             }));
         }
+        // The selected issue moved (a new status, say): keep its row on screen and focusable.
+        if let Some(after) = self.active_index()
+            && Some(after) != before
+        {
+            self.scroll.scroll_to_item(after, ScrollStrategy::Nearest);
+        }
         self.first = self.entries.iter().find_map(|entry| match entry {
             Entry::Issue { id, .. } => Some(*id),
             Entry::State { .. } => None,
@@ -163,6 +170,33 @@ impl IssueList {
         self.input.take().is_some()
     }
 
+    /// The selected issue, if its row is in the shown list.
+    pub(super) fn active(&self) -> Option<IssueId> {
+        self.active.filter(|_| self.active_index().is_some())
+    }
+
+    fn active_index(&self) -> Option<usize> {
+        let active = self.active?;
+        self.entries
+            .iter()
+            .position(|entry| matches!(entry, Entry::Issue { id, .. } if *id == active))
+    }
+
+    /// Selects and focuses `id`'s row.
+    pub(super) fn focus_row(
+        &mut self,
+        id: IssueId,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        self.active = Some(id);
+        self.rows
+            .entry(id)
+            .or_insert_with(|| cx.focus_handle())
+            .focus(window, cx);
+        cx.notify();
+    }
+
     /// Moves the keyboard selection by `delta` issues and focuses that row.
     pub(super) fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Workspace>) {
         let issues: Vec<(usize, IssueId)> = self
@@ -185,13 +219,8 @@ impl IssueList {
             Some(at) => at.saturating_add_signed(delta).min(issues.len() - 1),
         };
         let (index, id) = issues[next];
-        self.active = Some(id);
         self.scroll.scroll_to_item(index, ScrollStrategy::Center);
-        self.rows
-            .entry(id)
-            .or_insert_with(|| cx.focus_handle())
-            .focus(window, cx);
-        cx.notify();
+        self.focus_row(id, window, cx);
     }
 
     fn row(&mut self, index: usize, cx: &mut Context<Workspace>) -> AnyElement {
@@ -244,10 +273,11 @@ impl IssueList {
                 .flex()
                 .items_center()
                 .gap_3()
+                // Enter on a focused row arrives here too, as a keyboard click.
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.list.active = Some(id);
                     focus.focus(window, cx);
-                    cx.notify();
+                    this.open_panel(id, window, cx);
                 }))
                 .child(
                     div()

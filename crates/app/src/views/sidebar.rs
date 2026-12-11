@@ -90,10 +90,9 @@ pub(super) fn render(
             .items_center()
             .gap_2()
             .when(selected, |row| row.bg(p.raised))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.selected = Some(id);
+            .on_click(cx.listener(move |this, _, window, cx| {
                 this.list.close_input();
-                cx.notify();
+                this.select_project(id, window, cx);
             }))
             .child(
                 div()

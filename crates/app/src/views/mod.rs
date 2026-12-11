@@ -2,6 +2,8 @@
 //! only; rules come from `domain`, every write goes through the engine.
 mod list;
 mod new_project;
+mod panel;
+mod picker;
 mod sidebar;
 
 use std::{collections::VecDeque, time::Duration};
@@ -27,7 +29,11 @@ actions!(
         NextIssue,
         PreviousIssue,
         FocusNext,
-        FocusPrevious
+        FocusPrevious,
+        PickStatus,
+        PickPriority,
+        PickAssignee,
+        EditDescription
     ]
 );
 
@@ -47,6 +53,13 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Dismiss, Some(CONTEXT)),
         KeyBinding::new("tab", FocusNext, Some(CONTEXT)),
         KeyBinding::new("shift-tab", FocusPrevious, Some(CONTEXT)),
+        KeyBinding::new("s", PickStatus, free),
+        KeyBinding::new("p", PickPriority, free),
+        KeyBinding::new("a", PickAssignee, free),
+        KeyBinding::new("e", EditDescription, free),
+        // The filter field would otherwise take the arrows for its own cursor.
+        KeyBinding::new("up", picker::Up, Some("Picker > Input")),
+        KeyBinding::new("down", picker::Down, Some("Picker > Input")),
     ]);
 }
 
@@ -67,6 +80,8 @@ pub(crate) struct Workspace {
     sidebar: sidebar::Focus,
     dialog: Option<Entity<NewProject>>,
     list: IssueList,
+    panel: Option<panel::Panel>,
+    picker: Option<panel::OpenPicker>,
     /// Oldest first; at most `TOASTS` show at once.
     toasts: VecDeque<Toast>,
     next_toast: u64,
@@ -102,6 +117,9 @@ impl Workspace {
         });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        // A focused row can scroll out of the list; the keyboard must keep working.
+        cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx))
+            .detach();
         // The cache is loaded already: show it now, not on the first network event.
         let selected = engine.model().projects().map(|p| p.id).min();
         let connection = engine.watch().borrow().connection;
@@ -114,6 +132,8 @@ impl Workspace {
             sidebar: sidebar::Focus::new(cx),
             dialog: None,
             list: IssueList::new(cx),
+            panel: None,
+            picker: None,
             toasts: VecDeque::new(),
             next_toast: 0,
             connection,
@@ -143,6 +163,7 @@ impl Workspace {
         while let Ok(rejection) = self.engine.rejections().try_recv() {
             self.show_toast(refusal(rejection.code), cx);
         }
+        self.drop_vanished_issue(cx);
         if self
             .selected
             .is_none_or(|id| self.engine.model().project(id).is_none())
@@ -212,7 +233,7 @@ impl Workspace {
         cx.subscribe_in(&dialog, window, |this, _, Submitted(op), window, cx| {
             this.dialog = None;
             if let Op::CreateProject { id, .. } = op {
-                this.selected = Some(*id);
+                this.select_project(*id, window, cx);
             }
             this.mutate(op.clone(), cx);
             this.focus.focus(window, cx);
@@ -236,13 +257,24 @@ impl Workspace {
         }
     }
 
+    /// Esc closes the innermost thing first: picker, dialog, inline input, description edit,
+    /// title edit, panel, then the newest toast.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.close_picker(window, cx) {
+            return;
+        }
         if self.dialog.take().is_some() || self.list.close_input() {
             self.focus.focus(window, cx);
-        } else if self.toasts.pop_back().is_none() {
+            return;
+        }
+        let closed = self.cancel_description(window, cx)
+            || self.revert_title(window, cx)
+            || self.close_panel(window, cx)
+            || self.toasts.pop_back().is_some();
+        if !closed {
             cx.propagate();
         }
-        cx.notify();
     }
 }
 
@@ -273,9 +305,25 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::create_project))
             .on_action(cx.listener(Self::create_issue))
             .on_action(cx.listener(Self::dismiss))
-            .on_action(cx.listener(|this, _: &NextIssue, window, cx| this.list.step(1, window, cx)))
+            .on_action(cx.listener(|this, _: &NextIssue, window, cx| {
+                this.list.step(1, window, cx);
+                this.follow_selection(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &PreviousIssue, window, cx| {
                 this.list.step(-1, window, cx);
+                this.follow_selection(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PickStatus, window, cx| {
+                this.open_picker(panel::Property::Status, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PickPriority, window, cx| {
+                this.open_picker(panel::Property::Priority, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PickAssignee, window, cx| {
+                this.open_picker(panel::Property::Assignee, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &EditDescription, window, cx| {
+                this.edit_description(window, cx);
             }))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
@@ -299,9 +347,32 @@ impl Render for Workspace {
                     .when(connection == Connection::Offline, |main| {
                         main.child(banner(&p))
                     })
-                    .child(list::render(self, window, cx)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .gap_2()
+                            .child(list::render(self, window, cx))
+                            .children(panel::render(self, window, cx)),
+                    ),
             )
             .when_some(self.dialog.clone(), ParentElement::child)
+            .when_some(
+                self.picker.as_ref().map(panel::OpenPicker::view),
+                |root, picker| {
+                    root.child(
+                        div()
+                            .absolute()
+                            .top(px(96.))
+                            .left_0()
+                            .right_0()
+                            .flex()
+                            .justify_center()
+                            .child(picker),
+                    )
+                },
+            )
             .when(!self.toasts.is_empty(), |root| {
                 root.child(
                     div()
