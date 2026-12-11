@@ -13,6 +13,7 @@ publish = false
 axum = "=0.8.9"
 base64 = "=0.23.1"
 domain = { path = "crates/domain" }
+futures-util = { version = "=0.3.34", default-features = false, features = ["sink"] }
 getrandom = "=0.4.4"
 insta = "=1.49.0"
 keyring-core = "=1.1.0"
@@ -26,6 +27,7 @@ server = { path = "crates/server" }
 sha2 = "=0.11.3"
 sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "macros", "migrate"] }
 thiserror = "=2.0.21"
+tokio-tungstenite = "=0.29.0"
 tokio = "=1.54.1"
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "env-filter", "ansi"] }

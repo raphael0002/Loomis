@@ -31,6 +31,27 @@ pub enum Action {
     ManageRates,
 }
 
+/// Workspace setting `members_can_create_projects` when unset: members may create projects.
+pub const MEMBERS_CREATE_PROJECTS_BY_DEFAULT: bool = true;
+
+/// Creating a project is a workspace right: admins always, members when the workspace setting
+/// allows it (`None` = unset, see the default above), guests never (PLAN roles).
+pub fn can_create_project(actor: &Actor, members_may_create: Option<bool>) -> bool {
+    if actor.status == MembershipStatus::Archived {
+        return false;
+    }
+    match actor.workspace_role {
+        WorkspaceRole::Guest => false,
+        WorkspaceRole::Member => members_may_create.unwrap_or(MEMBERS_CREATE_PROJECTS_BY_DEFAULT),
+        WorkspaceRole::Admin | WorkspaceRole::Owner => true,
+    }
+}
+
+/// The member directory (names and roles) is visible to every active member, guests included.
+pub fn can_view_members(actor: &Actor) -> bool {
+    actor.status == MembershipStatus::Active
+}
+
 /// Whether `actor` may perform `action` on `target`. Every rule lives here.
 pub fn can(actor: &Actor, action: Action, target: &Target) -> bool {
     if actor.status == MembershipStatus::Archived {

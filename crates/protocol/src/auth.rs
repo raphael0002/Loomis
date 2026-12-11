@@ -1,6 +1,6 @@
 //! Sign-in messages. They travel as JSON over HTTPS, outside the sync stream. Types that carry
 //! secrets do not implement `Debug`, so they cannot end up in logs.
-use domain::UserId;
+use domain::{UserId, WorkspaceId, WorkspaceRole};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,4 +45,15 @@ pub struct Me {
     pub user: UserId,
     pub name: String,
     pub email: String,
+    /// Workspaces the user is an active member of; the client picks one to sync.
+    #[serde(default)]
+    pub workspaces: Vec<MyWorkspace>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MyWorkspace {
+    pub id: WorkspaceId,
+    pub name: String,
+    pub slug: String,
+    pub role: WorkspaceRole,
 }

@@ -1,21 +1,28 @@
-//! HTTP surface: health, metrics and sign-in. `/metrics` is for the VM's monitoring only; Caddy
-//! does not expose it publicly.
+//! HTTP surface: health, metrics, sign-in and the sync socket. `/metrics` is for the VM's
+//! monitoring only; Caddy does not expose it publicly.
 use std::{future::Future, sync::Arc, time::Instant};
 
 use axum::{
     Json, Router,
-    extract::{FromRequestParts, State},
+    extract::{FromRequestParts, Query, State, WebSocketUpgrade},
     http::{StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
     routing::{get, post},
+    serve::ListenerExt,
 };
-use domain::UserId;
-use protocol::{AuthConfig, Me, Provider, RefreshRequest, SignInRequest, Tokens};
+use domain::{UserId, WorkspaceId};
+use protocol::{AuthConfig, MAX_FRAME, Me, Provider, RefreshRequest, SignInRequest, Tokens};
+use serde::Deserialize;
 use sqlx::PgPool;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
-use crate::auth::{self, AuthError, OidcProvider};
+use crate::{
+    auth::{self, AuthError, OidcProvider},
+    db,
+    sync::{Connection, Hub},
+    view::View,
+};
 
 #[derive(Clone)]
 struct AppState {
@@ -23,6 +30,7 @@ struct AppState {
     started: Instant,
     google: Option<Arc<OidcProvider>>,
     http: reqwest::Client,
+    hub: Arc<Hub>,
 }
 
 /// Serves until `shutdown` resolves, then drains in-flight requests. Sign-in is off when
@@ -38,6 +46,7 @@ pub async fn serve(
         started: Instant::now(),
         google: google.map(Arc::new),
         http: auth::http_client().map_err(std::io::Error::other)?,
+        hub: Arc::new(Hub::new()),
     };
     let app = Router::new()
         .route("/healthz", get(healthz))
@@ -47,7 +56,14 @@ pub async fn serve(
         .route("/auth/refresh", post(refresh))
         .route("/auth/sign-out", post(sign_out))
         .route("/auth/me", get(me))
+        .route("/sync", get(sync))
         .with_state(state);
+    // Sync frames are small and latency-bound: never let Nagle hold one back.
+    let listener = listener.tap_io(|stream| {
+        if let Err(error) = stream.set_nodelay(true) {
+            tracing::debug!(%error, "could not set TCP_NODELAY");
+        }
+    });
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .await
@@ -104,7 +120,7 @@ async fn refresh(
     Json(request): Json<RefreshRequest>,
 ) -> Result<Json<Tokens>, AuthError> {
     Ok(Json(
-        auth::refresh(&state.pool, &request.refresh_token).await?,
+        auth::refresh(&state.pool, &state.hub, &request.refresh_token).await?,
     ))
 }
 
@@ -112,12 +128,44 @@ async fn sign_out(
     State(state): State<AppState>,
     session: Authenticated,
 ) -> Result<StatusCode, AuthError> {
-    auth::sign_out(&state.pool, session.id).await?;
+    auth::sign_out(&state.pool, &state.hub, session.id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn me(State(state): State<AppState>, session: Authenticated) -> Result<Json<Me>, AuthError> {
     Ok(Json(auth::me(&state.pool, session.user).await?))
+}
+
+#[derive(Deserialize)]
+struct SyncQuery {
+    workspace: WorkspaceId,
+}
+
+/// Opens the sync socket for one workspace the caller is an active member of.
+async fn sync(
+    // First: a plain GET is refused before any database work.
+    upgrade: WebSocketUpgrade,
+    State(state): State<AppState>,
+    session: Authenticated,
+    Query(query): Query<SyncQuery>,
+) -> Result<Response, AuthError> {
+    let mut tx = db::begin_read(&state.pool, query.workspace).await?;
+    let view = View::load(&mut tx, session.user)
+        .await?
+        .ok_or(AuthError::NotMember)?;
+    tx.commit().await?;
+    let connection = Connection::new(
+        state.pool,
+        state.hub,
+        query.workspace,
+        session.id,
+        session.user,
+        view,
+    );
+    Ok(upgrade
+        .max_message_size(MAX_FRAME)
+        .max_frame_size(MAX_FRAME)
+        .on_upgrade(move |socket| connection.run(socket)))
 }
 
 /// A request carrying a live `Authorization: Bearer <access token>`.
@@ -149,7 +197,7 @@ impl IntoResponse for AuthError {
             Self::InvalidIdToken(_) | Self::CodeRejected | Self::Unauthorized => {
                 StatusCode::UNAUTHORIZED
             }
-            Self::NotInvited => StatusCode::FORBIDDEN,
+            Self::NotInvited | Self::NotMember => StatusCode::FORBIDDEN,
             Self::Provider => StatusCode::BAD_GATEWAY,
             Self::Random | Self::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };

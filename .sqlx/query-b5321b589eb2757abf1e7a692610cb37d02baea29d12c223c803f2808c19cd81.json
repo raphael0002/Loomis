@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO project_members (project_id, workspace_id, user_id, role) VALUES ($1, $2, $3, 'lead')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b5321b589eb2757abf1e7a692610cb37d02baea29d12c223c803f2808c19cd81"
+}

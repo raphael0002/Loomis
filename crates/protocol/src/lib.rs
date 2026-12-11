@@ -10,7 +10,7 @@ mod message;
 mod mutation;
 mod row;
 
-pub use auth::{AuthConfig, Me, Provider, RefreshRequest, SignInRequest, Tokens};
+pub use auth::{AuthConfig, Me, MyWorkspace, Provider, RefreshRequest, SignInRequest, Tokens};
 pub use codec::{MAX_DEPTH, MAX_FRAME, ProtocolError, decode, decode_row, encode, encode_row};
 pub use envelope::{Envelope, PROTOCOL_VERSION, accepts};
 pub use message::{Change, ClientMessage, RejectCode, ServerMessage};

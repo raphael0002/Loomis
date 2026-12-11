@@ -13,6 +13,41 @@ pub enum StatusCategory {
     Canceled,
 }
 
+/// What entering a category does to one lifecycle timestamp. Cycle-time metrics read them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stamp {
+    Keep,
+    SetIfEmpty,
+    Clear,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lifecycle {
+    pub started: Stamp,
+    pub completed: Stamp,
+    pub canceled: Stamp,
+}
+
+impl StatusCategory {
+    /// Started is the first time work began and survives reopening; completed and canceled hold
+    /// while the issue stays in that category, so reordering a column keeps them. Finishing
+    /// unstarted work counts it as started then.
+    pub const fn lifecycle(self) -> Lifecycle {
+        use Stamp::{Clear, Keep, SetIfEmpty};
+        let (started, completed, canceled) = match self {
+            Self::Backlog | Self::Todo => (Keep, Clear, Clear),
+            Self::InProgress => (SetIfEmpty, Clear, Clear),
+            Self::Done => (SetIfEmpty, SetIfEmpty, Clear),
+            Self::Canceled => (Keep, Clear, SetIfEmpty),
+        };
+        Lifecycle {
+            started,
+            completed,
+            canceled,
+        }
+    }
+}
+
 /// Stored as 0–4. `None` sorts last in lists, so there is deliberately no `Ord`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Priority {

@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT done.user_id AS \"done_by?\", done.sync_id AS \"done_at?\", m.role AS \"role?\",\n               m.can_view_financials AS \"finance?\", m.status AS \"status?\"\n           FROM (SELECT 1) AS one\n           LEFT JOIN mutations done ON done.id = $1\n           LEFT JOIN memberships m ON m.user_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "done_by?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "mutations",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "done_at?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "mutations",
+            "name": "sync_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "role?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "memberships",
+            "name": "role"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "finance?",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "memberships",
+            "name": "can_view_financials"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "status?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "memberships",
+            "name": "status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "ebe8df7189d19868bab0c893712001dd179e2ebbfbc43ee96e77aa13db265004"
+}

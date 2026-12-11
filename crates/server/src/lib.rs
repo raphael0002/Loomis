@@ -4,8 +4,12 @@ mod auth;
 mod config;
 mod db;
 mod http;
+mod mutate;
+mod sync;
+mod view;
 
 pub use auth::OidcProvider;
 pub use config::{Config, ConfigError};
-pub use db::{CreatedIssue, DbError, NewIssue, bootstrap, connect, create_issue, migrate};
+pub use db::{DbError, bootstrap, connect, migrate};
 pub use http::serve;
+pub use mutate::{Applied, MutationError, apply};

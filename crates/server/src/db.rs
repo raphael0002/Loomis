@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use domain::{
-    IssueId, IssueType, MembershipStatus, Priority, ProjectId, SortKey, UserId, WorkflowStateId,
-    WorkspaceId, WorkspaceRole,
+    IssueId, IssueType, MembershipStatus, Priority, ProjectId, ProjectRole, SortKey,
+    StatusCategory, UserId, Visibility, WorkflowStateId, WorkspaceId, WorkspaceRole,
 };
 use protocol::{IssueRow, MemberRow, Row, encode_row};
 use sqlx::{PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
@@ -15,20 +15,20 @@ const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 /// `users.name` limit in the schema.
 const MAX_NAME: usize = 100;
 
+pub(crate) type Tx = Transaction<'static, Postgres>;
+
 /// Client-caused failures get their own variants so callers can reject instead of failing.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum DbError {
-    #[error("project not found")]
-    ProjectNotFound,
-    #[error("workflow state not found in this project")]
-    StateNotFound,
     #[error("already exists")]
     Conflict,
     #[error("references a row outside this workspace")]
     InvalidReference,
     #[error("value out of range")]
     Invalid,
+    #[error("unexpected stored {0}")]
+    Stored(&'static str),
     #[error("database: {0}")]
     Sql(sqlx::Error),
     #[error("migration: {0}")]
@@ -63,98 +63,6 @@ pub async fn connect(url: &str) -> Result<PgPool, DbError> {
 pub async fn migrate(pool: &PgPool) -> Result<(), DbError> {
     sqlx::migrate!("../../migrations").run(pool).await?;
     Ok(())
-}
-
-/// A new issue as requested by a client; the server assigns its number.
-pub struct NewIssue {
-    pub id: IssueId,
-    pub project: ProjectId,
-    pub title: String,
-    pub description_md: String,
-    pub state: WorkflowStateId,
-    pub issue_type: IssueType,
-    pub priority: Priority,
-    pub assignee: Option<UserId>,
-    pub sort_key: SortKey,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CreatedIssue {
-    pub number: u32,
-    pub sync_id: i64,
-}
-
-/// Inserts an issue with the project's next number and logs the change, atomically.
-pub async fn create_issue(
-    pool: &PgPool,
-    workspace: WorkspaceId,
-    actor: UserId,
-    issue: NewIssue,
-) -> Result<CreatedIssue, DbError> {
-    let mut tx = begin_write(pool, workspace).await?;
-    let counter = sqlx::query_scalar!(
-        "UPDATE projects SET issue_counter = issue_counter + 1 \
-         WHERE id = $1 AND archived_at IS NULL RETURNING issue_counter",
-        issue.project.as_uuid()
-    )
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(DbError::ProjectNotFound)?;
-    // The column's CHECK keeps the counter non-negative, and it was just incremented.
-    let number = counter.unsigned_abs();
-    sqlx::query_scalar!(
-        r#"SELECT 1 AS "found!" FROM workflow_states
-           WHERE id = $1 AND project_id = $2 AND archived_at IS NULL"#,
-        issue.state.as_uuid(),
-        issue.project.as_uuid()
-    )
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(DbError::StateNotFound)?;
-    sqlx::query!(
-        "INSERT INTO issues (id, workspace_id, project_id, number, title, description_md, \
-         state_id, type, priority, assignee_id, creator_id, sort_key) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
-        issue.id.as_uuid(),
-        workspace.as_uuid(),
-        issue.project.as_uuid(),
-        counter,
-        issue.title,
-        issue.description_md,
-        issue.state.as_uuid(),
-        issue_type_sql(issue.issue_type),
-        i16::from(issue.priority.as_u8()),
-        issue.assignee.map(UserId::as_uuid),
-        actor.as_uuid(),
-        issue.sort_key.as_str(),
-    )
-    .execute(&mut *tx)
-    .await?;
-    let row = Row::Issue(IssueRow {
-        id: issue.id,
-        project: issue.project,
-        number,
-        title: issue.title,
-        description_md: issue.description_md,
-        state: issue.state,
-        issue_type: issue.issue_type,
-        priority: issue.priority,
-        assignee: issue.assignee,
-        sort_key: issue.sort_key,
-        archived: false,
-    });
-    let sync_id = log_change(
-        &mut tx,
-        workspace,
-        Some(issue.project),
-        actor,
-        &row,
-        issue.id.as_uuid(),
-        "insert",
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(CreatedIssue { number, sync_id })
 }
 
 /// Creates a workspace with its first owner, who can then sign in with that email. Run once per
@@ -218,27 +126,31 @@ pub async fn bootstrap(
 
 /// Scopes RLS to `workspace` and serializes its writers, so `sync_id` order is commit order.
 /// Every write must start here. Timeouts stop one stuck writer from parking the whole pool.
-async fn begin_write(
-    pool: &PgPool,
-    workspace: WorkspaceId,
-) -> Result<Transaction<'static, Postgres>, DbError> {
-    let mut tx = pool.begin().await?;
-    // Runtime query: `pg_advisory_xact_lock` returns `void`, which the checked macros reject.
-    sqlx::query(
-        "SELECT set_config('lock_timeout', '5s', true), \
+pub(crate) async fn begin_write(pool: &PgPool, workspace: WorkspaceId) -> Result<Tx, DbError> {
+    // One round trip: BEGIN and the settings travel as one simple query. The id is a typed
+    // UUID, so formatting it into SQL cannot inject anything.
+    let begin = format!(
+        "BEGIN; SELECT set_config('lock_timeout', '5s', true), \
          set_config('statement_timeout', '15s', true), \
          set_config('idle_in_transaction_session_timeout', '30s', true), \
-         set_config('app.workspace_id', $1, true), \
-         pg_advisory_xact_lock(hashtextextended($1, 0))",
-    )
-    .bind(workspace.to_string())
-    .execute(&mut *tx)
-    .await?;
-    Ok(tx)
+         set_config('app.workspace_id', '{workspace}', true), \
+         pg_advisory_xact_lock(hashtextextended('{workspace}', 0))"
+    );
+    Ok(pool.begin_with(sqlx::AssertSqlSafe(begin)).await?)
 }
 
-async fn log_change(
-    tx: &mut Transaction<'static, Postgres>,
+/// A read-only view of `workspace` at one instant: every query in it sees the same commits.
+pub(crate) async fn begin_read(pool: &PgPool, workspace: WorkspaceId) -> Result<Tx, DbError> {
+    let begin = format!(
+        "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY; \
+         SELECT set_config('statement_timeout', '15s', true), \
+         set_config('app.workspace_id', '{workspace}', true)"
+    );
+    Ok(pool.begin_with(sqlx::AssertSqlSafe(begin)).await?)
+}
+
+pub(crate) async fn log_change(
+    tx: &mut Tx,
     workspace: WorkspaceId,
     project: Option<ProjectId>,
     actor: UserId,
@@ -269,7 +181,122 @@ async fn log_change(
     Ok(sync_id)
 }
 
-fn issue_type_sql(issue_type: IssueType) -> &'static str {
+/// An `issues` row as selected by the sync paths (`type AS issue_type`, archived as a flag).
+pub(crate) struct IssueRecord {
+    pub(crate) id: Uuid,
+    pub(crate) project_id: Uuid,
+    pub(crate) number: i32,
+    pub(crate) title: String,
+    pub(crate) description_md: String,
+    pub(crate) state_id: Uuid,
+    pub(crate) issue_type: String,
+    pub(crate) priority: i16,
+    pub(crate) assignee_id: Option<Uuid>,
+    pub(crate) sort_key: String,
+    pub(crate) archived: bool,
+}
+
+impl TryFrom<IssueRecord> for IssueRow {
+    type Error = DbError;
+
+    fn try_from(record: IssueRecord) -> Result<Self, DbError> {
+        Ok(Self {
+            id: IssueId::from_uuid(record.id),
+            project: ProjectId::from_uuid(record.project_id),
+            number: u32::try_from(record.number).map_err(|_| DbError::Stored("issue number"))?,
+            title: record.title,
+            description_md: record.description_md,
+            state: WorkflowStateId::from_uuid(record.state_id),
+            issue_type: issue_type(&record.issue_type)?,
+            priority: u8::try_from(record.priority)
+                .ok()
+                .and_then(|p| Priority::try_from(p).ok())
+                .ok_or(DbError::Stored("priority"))?,
+            assignee: record.assignee_id.map(UserId::from_uuid),
+            sort_key: sort_key(record.sort_key)?,
+            archived: record.archived,
+        })
+    }
+}
+
+pub(crate) fn sort_key(stored: String) -> Result<SortKey, DbError> {
+    SortKey::try_from(stored).map_err(|_| DbError::Stored("sort key"))
+}
+
+pub(crate) fn workspace_role(stored: &str) -> Result<WorkspaceRole, DbError> {
+    match stored {
+        "guest" => Ok(WorkspaceRole::Guest),
+        "member" => Ok(WorkspaceRole::Member),
+        "admin" => Ok(WorkspaceRole::Admin),
+        "owner" => Ok(WorkspaceRole::Owner),
+        _ => Err(DbError::Stored("workspace role")),
+    }
+}
+
+pub(crate) fn project_role(stored: &str) -> Result<ProjectRole, DbError> {
+    match stored {
+        "viewer" => Ok(ProjectRole::Viewer),
+        "member" => Ok(ProjectRole::Member),
+        "lead" => Ok(ProjectRole::Lead),
+        _ => Err(DbError::Stored("project role")),
+    }
+}
+
+pub(crate) fn membership_status(stored: &str) -> Result<MembershipStatus, DbError> {
+    match stored {
+        "active" => Ok(MembershipStatus::Active),
+        "archived" => Ok(MembershipStatus::Archived),
+        _ => Err(DbError::Stored("membership status")),
+    }
+}
+
+pub(crate) fn visibility(stored: &str) -> Result<Visibility, DbError> {
+    match stored {
+        "public" => Ok(Visibility::Public),
+        "private" => Ok(Visibility::Private),
+        _ => Err(DbError::Stored("visibility")),
+    }
+}
+
+pub(crate) const fn visibility_sql(visibility: Visibility) -> &'static str {
+    match visibility {
+        Visibility::Public => "public",
+        Visibility::Private => "private",
+    }
+}
+
+pub(crate) fn category(stored: &str) -> Result<StatusCategory, DbError> {
+    match stored {
+        "backlog" => Ok(StatusCategory::Backlog),
+        "todo" => Ok(StatusCategory::Todo),
+        "in_progress" => Ok(StatusCategory::InProgress),
+        "done" => Ok(StatusCategory::Done),
+        "canceled" => Ok(StatusCategory::Canceled),
+        _ => Err(DbError::Stored("status category")),
+    }
+}
+
+pub(crate) const fn category_sql(category: StatusCategory) -> &'static str {
+    match category {
+        StatusCategory::Backlog => "backlog",
+        StatusCategory::Todo => "todo",
+        StatusCategory::InProgress => "in_progress",
+        StatusCategory::Done => "done",
+        StatusCategory::Canceled => "canceled",
+    }
+}
+
+pub(crate) fn issue_type(stored: &str) -> Result<IssueType, DbError> {
+    match stored {
+        "task" => Ok(IssueType::Task),
+        "bug" => Ok(IssueType::Bug),
+        "feature" => Ok(IssueType::Feature),
+        "improvement" => Ok(IssueType::Improvement),
+        _ => Err(DbError::Stored("issue type")),
+    }
+}
+
+pub(crate) const fn issue_type_sql(issue_type: IssueType) -> &'static str {
     match issue_type {
         IssueType::Task => "task",
         IssueType::Bug => "bug",

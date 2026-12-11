@@ -1,18 +1,17 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT 1 AS \"found!\" FROM workflow_states\n           WHERE id = $1 AND project_id = $2 AND archived_at IS NULL",
+  "query": "SELECT 1 AS \"live!\" FROM sessions\n               WHERE id = $1 AND revoked_at IS NULL AND refresh_expires_at > now()",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "found!",
+        "name": "live!",
         "type_info": "Int4",
         "origin": "Expression"
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid",
         "Uuid"
       ]
     },
@@ -20,5 +19,5 @@
       null
     ]
   },
-  "hash": "2a595d2177c5257602e42db028d4a253433f059f3f5404667570e65c949dbee4"
+  "hash": "4a9a09b3cb1b9b4ed368e4e939e86ca4600d855df588bc8b5775538e60f41eb6"
 }

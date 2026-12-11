@@ -1,0 +1,561 @@
+//! WebSocket sync (ADR 0002). Each connection catches up from its cursor (or gets a snapshot),
+//! then streams every committed change its member may read, in `sync_id` order.
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+
+use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use domain::{UserId, WorkspaceId};
+use protocol::{
+    Change, ClientMessage, Envelope, Mutation, PROTOCOL_VERSION, ProtocolError, RejectCode, Row,
+    ServerMessage, decode, decode_row, encode, encode_row,
+};
+use sqlx::PgPool;
+use tokio::{
+    sync::broadcast::{self, error::RecvError},
+    time::{Instant, MissedTickBehavior},
+};
+use uuid::Uuid;
+
+use crate::{
+    db::{self, DbError, IssueRecord, Tx},
+    mutate::{self, MutationError},
+    view::View,
+};
+
+/// Committed batches a connection may fall behind by before it is told to reconnect.
+const LIVE_BUFFER: usize = 1024;
+/// Further behind than this many changes, or than `CURSOR_MAX_AGE`, gets a snapshot.
+const SNAPSHOT_GAP: i64 = 10_000;
+const CURSOR_MAX_DAYS: i32 = 7;
+/// Target payload per frame. A single row can reach ~800 KB and goes alone, under the 1 MiB cap.
+const CHUNK_BYTES: usize = 512 * 1024;
+/// Every beat: ping the client, re-check the session and reload what the member may read.
+const HEARTBEAT: Duration = Duration::from_secs(30);
+/// Silence (not even a pong) for this long means the peer is gone.
+const IDLE_LIMIT: Duration = Duration::from_secs(75);
+/// A peer that stops reading is dropped instead of parking its task.
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Live fan-out within this process. The server runs as one process (systemd), so publishing
+/// under a per-workspace mutex makes delivery order equal commit order.
+pub(crate) struct Hub {
+    // ponytail: one entry per workspace ever connected; evict idle ones if workspaces reach
+    // the thousands.
+    workspaces: Mutex<HashMap<WorkspaceId, Arc<Channel>>>,
+    revoked: broadcast::Sender<Uuid>,
+}
+
+struct Channel {
+    changes: broadcast::Sender<Arc<[Change]>>,
+    write: tokio::sync::Mutex<()>,
+}
+
+impl Hub {
+    pub(crate) fn new() -> Self {
+        Self {
+            workspaces: Mutex::new(HashMap::new()),
+            revoked: broadcast::channel(LIVE_BUFFER).0,
+        }
+    }
+
+    fn channel(&self, workspace: WorkspaceId) -> Arc<Channel> {
+        let mut workspaces = self
+            .workspaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(workspaces.entry(workspace).or_insert_with(|| {
+            Arc::new(Channel {
+                changes: broadcast::channel(LIVE_BUFFER).0,
+                write: tokio::sync::Mutex::new(()),
+            })
+        }))
+    }
+
+    /// Closes every socket opened with `session`.
+    pub(crate) fn revoke(&self, session: Uuid) {
+        // No receivers means no open sockets; nothing to close.
+        self.revoked.send(session).ok();
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum SyncError {
+    #[error(transparent)]
+    Db(#[from] DbError),
+    #[error(transparent)]
+    Protocol(#[from] ProtocolError),
+    #[error("socket: {0}")]
+    Socket(#[from] axum::Error),
+    #[error("peer stopped reading")]
+    Stalled,
+}
+
+impl From<sqlx::Error> for SyncError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Db(error.into())
+    }
+}
+
+/// How a connection ends.
+enum End {
+    /// The client left or the socket broke; nothing more to say.
+    Gone,
+    Close(u16, &'static str),
+}
+
+const CLOSE_POLICY: u16 = 1008;
+const CLOSE_UNSUPPORTED: u16 = 1003;
+const CLOSE_PROTOCOL: u16 = 1002;
+const CLOSE_INTERNAL: u16 = 1011;
+const CLOSE_TRY_AGAIN: u16 = 1013;
+const CLOSE_GOING_AWAY: u16 = 1001;
+
+pub(crate) struct Connection {
+    pool: PgPool,
+    hub: Arc<Hub>,
+    workspace: WorkspaceId,
+    session: Uuid,
+    user: UserId,
+    view: View,
+    /// Highest `sync_id` the client has been brought up to; `None` until its `Hello`.
+    cursor: Option<i64>,
+}
+
+impl Connection {
+    pub(crate) fn new(
+        pool: PgPool,
+        hub: Arc<Hub>,
+        workspace: WorkspaceId,
+        session: Uuid,
+        user: UserId,
+        view: View,
+    ) -> Self {
+        Self {
+            pool,
+            hub,
+            workspace,
+            session,
+            user,
+            view,
+            cursor: None,
+        }
+    }
+
+    pub(crate) async fn run(mut self, mut socket: WebSocket) {
+        let end = match self.serve(&mut socket).await {
+            Ok(end) => end,
+            Err(SyncError::Socket(_) | SyncError::Stalled) => End::Gone,
+            Err(error) => {
+                tracing::error!(%error, "sync connection failed");
+                End::Close(CLOSE_INTERNAL, "internal error")
+            }
+        };
+        if let End::Close(code, reason) = end {
+            let frame = CloseFrame {
+                code,
+                reason: reason.into(),
+            };
+            // The client may already be gone; there is no one left to tell.
+            tokio::time::timeout(SEND_TIMEOUT, socket.send(Message::Close(Some(frame))))
+                .await
+                .ok();
+        }
+    }
+
+    async fn serve(&mut self, socket: &mut WebSocket) -> Result<End, SyncError> {
+        let channel = self.hub.channel(self.workspace);
+        // Subscribe before reading anything, so no commit falls between catch-up and live.
+        let mut live = channel.changes.subscribe();
+        let mut revoked = self.hub.revoked.subscribe();
+        if !self.session_live().await? {
+            return Ok(End::Close(CLOSE_POLICY, "signed out"));
+        }
+        let mut heartbeat = tokio::time::interval_at(Instant::now() + HEARTBEAT, HEARTBEAT);
+        heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut heard = Instant::now();
+        loop {
+            let end = tokio::select! {
+                incoming = socket.recv() => match incoming {
+                    Some(Ok(message)) => {
+                        heard = Instant::now();
+                        self.receive(socket, &channel, message).await?
+                    }
+                    Some(Err(_)) | None => Some(End::Gone),
+                },
+                _ = heartbeat.tick() => self.beat(socket, heard).await?,
+                batch = live.recv() => match batch {
+                    Ok(batch) => self.forward(socket, &batch).await?,
+                    Err(RecvError::Lagged(_)) => Some(End::Close(CLOSE_TRY_AGAIN, "fell behind")),
+                    Err(RecvError::Closed) => Some(End::Gone),
+                },
+                session = revoked.recv() => match session {
+                    Ok(session) if session != self.session => None,
+                    Err(RecvError::Lagged(_)) if self.session_live().await? => None,
+                    Ok(_) | Err(_) => Some(End::Close(CLOSE_POLICY, "signed out")),
+                },
+            };
+            if let Some(end) = end {
+                return Ok(end);
+            }
+        }
+    }
+
+    /// A session lives until revoked or until its refresh token expires; the client rotates
+    /// access tokens without reconnecting.
+    async fn session_live(&self) -> Result<bool, SyncError> {
+        let live = sqlx::query_scalar!(
+            r#"SELECT 1 AS "live!" FROM sessions
+               WHERE id = $1 AND revoked_at IS NULL AND refresh_expires_at > now()"#,
+            self.session
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(live.is_some())
+    }
+
+    async fn beat(
+        &mut self,
+        socket: &mut WebSocket,
+        heard: Instant,
+    ) -> Result<Option<End>, SyncError> {
+        if heard.elapsed() > IDLE_LIMIT {
+            return Ok(Some(End::Close(CLOSE_GOING_AWAY, "idle")));
+        }
+        if !self.session_live().await? {
+            return Ok(Some(End::Close(CLOSE_POLICY, "signed out")));
+        }
+        if !self.reload_view().await? {
+            return Ok(Some(End::Close(CLOSE_POLICY, "membership ended")));
+        }
+        send_message(socket, Message::Ping(Vec::new().into())).await?;
+        Ok(None)
+    }
+
+    /// Re-reads what the member may see; `false` when they are no longer an active member.
+    async fn reload_view(&mut self) -> Result<bool, SyncError> {
+        let mut tx = db::begin_read(&self.pool, self.workspace).await?;
+        let view = View::load(&mut tx, self.user).await?;
+        tx.commit().await?;
+        Ok(view.map(|view| self.view = view).is_some())
+    }
+
+    async fn receive(
+        &mut self,
+        socket: &mut WebSocket,
+        channel: &Channel,
+        message: Message,
+    ) -> Result<Option<End>, SyncError> {
+        let bytes = match message {
+            Message::Binary(bytes) => bytes,
+            Message::Text(_) => return Ok(Some(End::Close(CLOSE_UNSUPPORTED, "binary only"))),
+            Message::Close(_) => return Ok(Some(End::Gone)),
+            Message::Ping(_) | Message::Pong(_) => return Ok(None),
+        };
+        let envelope = match decode::<ClientMessage>(&bytes) {
+            Ok(envelope) => envelope,
+            // ADR 0005: the version is read before the body, so the reply names the envelope.
+            Err(ProtocolError::UnsupportedVersion { id, .. }) => {
+                let reply = ServerMessage::Reject {
+                    mutation: id,
+                    code: RejectCode::VersionTooOld,
+                };
+                send(socket, reply).await?;
+                return Ok(Some(End::Close(CLOSE_PROTOCOL, "unsupported version")));
+            }
+            Err(_) => return Ok(Some(End::Close(CLOSE_PROTOCOL, "malformed message"))),
+        };
+        match envelope.body {
+            // One catch-up per connection: each can load a whole workspace.
+            ClientMessage::Hello { .. } if self.cursor.is_some() => {
+                Ok(Some(End::Close(CLOSE_POLICY, "one hello per connection")))
+            }
+            ClientMessage::Hello { last_sync_id } => self.hello(socket, last_sync_id).await,
+            ClientMessage::Mutate(mutation) => {
+                let reply = self.mutate(channel, mutation).await?;
+                send(socket, reply).await?;
+                Ok(None)
+            }
+            // This server does not relay presence; unknown messages come from newer clients.
+            ClientMessage::Presence { .. } | ClientMessage::Unknown => Ok(None),
+        }
+    }
+
+    async fn mutate(
+        &self,
+        channel: &Channel,
+        mutation: Mutation,
+    ) -> Result<ServerMessage, SyncError> {
+        let id = mutation.id;
+        // Held across commit and publish: publish order is commit order.
+        let _write = channel.write.lock().await;
+        match mutate::apply(&self.pool, self.workspace, self.user, mutation).await {
+            Ok(applied) => {
+                if !applied.changes.is_empty() {
+                    // No receivers means no one to tell.
+                    channel.changes.send(applied.changes.into()).ok();
+                }
+                Ok(ServerMessage::Ack {
+                    mutation: id,
+                    sync_id: applied.sync_id,
+                })
+            }
+            Err(MutationError::Rejected(code)) => Ok(ServerMessage::Reject { mutation: id, code }),
+            Err(MutationError::Db(error)) => {
+                // A failed commit may still have committed; without a publish, other sockets
+                // would skip that change. An empty batch makes every socket here resync.
+                channel.changes.send(Arc::from([])).ok();
+                Err(error.into())
+            }
+        }
+    }
+
+    async fn forward(
+        &mut self,
+        socket: &mut WebSocket,
+        batch: &[Change],
+    ) -> Result<Option<End>, SyncError> {
+        let Some(last) = batch.last() else {
+            return Ok(Some(End::Close(CLOSE_TRY_AGAIN, "resync")));
+        };
+        let Some(cursor) = self.cursor else {
+            return Ok(None);
+        };
+        if last.sync_id <= cursor {
+            return Ok(None);
+        }
+        if self.view.outdated_by(batch) && !self.reload_view().await? {
+            return Ok(Some(End::Close(CLOSE_POLICY, "membership ended")));
+        }
+        let changes: Vec<Change> = batch
+            .iter()
+            .filter(|change| change.sync_id > cursor && self.view.sees(&change.row))
+            .cloned()
+            .collect();
+        self.cursor = Some(last.sync_id);
+        if !changes.is_empty() {
+            let up_to = last.sync_id;
+            send(socket, ServerMessage::Delta { changes, up_to }).await?;
+        }
+        Ok(None)
+    }
+
+    /// Brings the client from `cursor` to the newest commit: missed changes, or a snapshot.
+    async fn hello(
+        &mut self,
+        socket: &mut WebSocket,
+        cursor: i64,
+    ) -> Result<Option<End>, SyncError> {
+        let mut tx = db::begin_read(&self.pool, self.workspace).await?;
+        // Same instant as the rows below, so the filter matches them exactly.
+        let Some(view) = View::load(&mut tx, self.user).await? else {
+            return Ok(Some(End::Close(CLOSE_POLICY, "membership ended")));
+        };
+        self.view = view;
+        let head =
+            sqlx::query_scalar!(r#"SELECT COALESCE(max(sync_id), 0) AS "head!" FROM change_log"#)
+                .fetch_one(&mut *tx)
+                .await?;
+        if resumable(&mut tx, cursor, head).await? {
+            let changes = missed(&mut tx, cursor, &self.view).await?;
+            tx.commit().await?;
+            send_delta(socket, changes, head).await?;
+        } else {
+            let rows = snapshot(&mut tx, &self.view).await?;
+            tx.commit().await?;
+            send_snapshot(socket, rows, head).await?;
+        }
+        self.cursor = Some(head);
+        Ok(None)
+    }
+}
+
+/// Whether the change log still covers the client's gap (ADR 0002 thresholds).
+async fn resumable(tx: &mut Tx, cursor: i64, head: i64) -> Result<bool, SyncError> {
+    if cursor <= 0 || cursor > head {
+        return Ok(false);
+    }
+    let recent = sqlx::query_scalar!(
+        r#"SELECT created_at > now() - make_interval(days => $2) AS "recent!"
+           FROM change_log WHERE sync_id = $1"#,
+        cursor,
+        CURSOR_MAX_DAYS
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    if recent != Some(true) {
+        return Ok(false);
+    }
+    let behind = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "behind!" FROM
+           (SELECT 1 FROM change_log WHERE sync_id > $1 LIMIT $2) gap"#,
+        cursor,
+        SNAPSHOT_GAP + 1
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(behind <= SNAPSHOT_GAP)
+}
+
+/// Missed changes the member may read, each with its stored (= encoded) size.
+async fn missed(tx: &mut Tx, cursor: i64, view: &View) -> Result<Vec<(Change, usize)>, SyncError> {
+    let rows = sqlx::query!(
+        "SELECT sync_id, payload FROM change_log WHERE sync_id > $1 ORDER BY sync_id",
+        cursor
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut changes = Vec::with_capacity(rows.len());
+    for row in rows {
+        let change = Change {
+            sync_id: row.sync_id,
+            row: decode_row(&row.payload)?,
+        };
+        if view.sees(&change.row) {
+            changes.push((change, row.payload.len()));
+        }
+    }
+    Ok(changes)
+}
+
+/// Current rows the member may read, parents before children.
+// ponytail: whole workspace in memory; stream with a cursor if one outgrows a few hundred MB.
+async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
+    let mut rows = Vec::new();
+    let members = sqlx::query!(
+        "SELECT m.user_id, u.name, m.role, m.status FROM memberships m \
+         JOIN users u ON u.id = m.user_id ORDER BY m.created_at"
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for member in members {
+        rows.push(Row::Member(protocol::MemberRow {
+            user: UserId::from_uuid(member.user_id),
+            name: member.name,
+            role: db::workspace_role(&member.role)?,
+            status: db::membership_status(&member.status)?,
+        }));
+    }
+    let projects = sqlx::query!(
+        r#"SELECT id, key, name, color, lead_id, visibility, archived_at IS NOT NULL AS "archived!"
+           FROM projects ORDER BY created_at"#
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for project in projects {
+        rows.push(Row::Project(protocol::ProjectRow {
+            id: domain::ProjectId::from_uuid(project.id),
+            key: project.key,
+            name: project.name,
+            color: project.color,
+            lead: project.lead_id.map(UserId::from_uuid),
+            visibility: db::visibility(&project.visibility)?,
+            archived: project.archived,
+        }));
+    }
+    let states = sqlx::query!(
+        "SELECT id, project_id, name, category, sort_key FROM workflow_states \
+         WHERE archived_at IS NULL ORDER BY project_id, sort_key"
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for state in states {
+        rows.push(Row::State(protocol::StateRow {
+            id: domain::WorkflowStateId::from_uuid(state.id),
+            project: domain::ProjectId::from_uuid(state.project_id),
+            name: state.name,
+            category: db::category(&state.category)?,
+            sort_key: db::sort_key(state.sort_key)?,
+        }));
+    }
+    let issues = sqlx::query_as!(
+        IssueRecord,
+        r#"SELECT id, project_id, number, title, description_md, state_id, type AS issue_type,
+               priority, assignee_id, sort_key, archived_at IS NOT NULL AS "archived!"
+           FROM issues ORDER BY project_id, number"#
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for issue in issues {
+        rows.push(Row::Issue(issue.try_into()?));
+    }
+    rows.retain(|row| view.sees(row));
+    Ok(rows)
+}
+
+/// Splits `(item, encoded size)` pairs into runs of about `CHUNK_BYTES`; at least one run.
+fn chunks<T>(items: Vec<(T, usize)>) -> Vec<Vec<T>> {
+    let mut chunks = vec![Vec::new()];
+    let mut bytes = 0;
+    for (item, item_bytes) in items {
+        let current = chunks
+            .last_mut()
+            .filter(|chunk| chunk.is_empty() || bytes + item_bytes <= CHUNK_BYTES);
+        if let Some(chunk) = current {
+            chunk.push(item);
+            bytes += item_bytes;
+        } else {
+            chunks.push(vec![item]);
+            bytes = item_bytes;
+        }
+    }
+    chunks
+}
+
+async fn send_delta(
+    socket: &mut WebSocket,
+    changes: Vec<(Change, usize)>,
+    head: i64,
+) -> Result<(), SyncError> {
+    let parts = chunks(changes);
+    let count = parts.len();
+    for (index, changes) in parts.into_iter().enumerate() {
+        let up_to = match changes.last() {
+            Some(change) if index + 1 < count => change.sync_id,
+            _ => head,
+        };
+        send(socket, ServerMessage::Delta { changes, up_to }).await?;
+    }
+    Ok(())
+}
+
+async fn send_snapshot(socket: &mut WebSocket, rows: Vec<Row>, head: i64) -> Result<(), SyncError> {
+    let mut sized = Vec::with_capacity(rows.len());
+    for row in rows {
+        let bytes = encode_row(&row)?.len();
+        sized.push((row, bytes));
+    }
+    let parts = chunks(sized);
+    let count = parts.len();
+    for (index, rows) in parts.into_iter().enumerate() {
+        let last = index + 1 == count;
+        send(
+            socket,
+            ServerMessage::Snapshot {
+                rows,
+                up_to: head,
+                last,
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn send(socket: &mut WebSocket, body: ServerMessage) -> Result<(), SyncError> {
+    let frame = encode(&Envelope {
+        v: PROTOCOL_VERSION,
+        id: Uuid::now_v7(),
+        body,
+    })?;
+    send_message(socket, Message::Binary(frame.into())).await
+}
+
+async fn send_message(socket: &mut WebSocket, message: Message) -> Result<(), SyncError> {
+    tokio::time::timeout(SEND_TIMEOUT, socket.send(message))
+        .await
+        .map_err(|_| SyncError::Stalled)??;
+    Ok(())
+}

@@ -11,7 +11,7 @@ name = "loomis-server"
 path = "src/main.rs"
 
 [dependencies]
-axum.workspace = true
+axum = { workspace = true, features = ["ws"] }
 base64.workspace = true
 domain.workspace = true
 getrandom.workspace = true
@@ -28,6 +28,8 @@ tracing-subscriber.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+futures-util.workspace = true
+tokio-tungstenite.workspace = true
 tokio = { workspace = true, features = ["io-util", "sync"] }
 
 [lints]

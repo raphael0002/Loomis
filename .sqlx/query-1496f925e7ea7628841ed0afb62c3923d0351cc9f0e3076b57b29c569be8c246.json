@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"behind!\" FROM\n           (SELECT 1 FROM change_log WHERE sync_id > $1 LIMIT $2) gap",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "behind!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "1496f925e7ea7628841ed0afb62c3923d0351cc9f0e3076b57b29c569be8c246"
+}

@@ -12,9 +12,14 @@ mod sort_key;
 
 pub use error::DomainError;
 pub use id::{IssueId, ProjectId, UserId, WorkflowStateId, WorkspaceId};
-pub use issue::{DEFAULT_STATES, DefaultState, IssueType, Priority, StatusCategory};
+pub use issue::{
+    DEFAULT_STATES, DefaultState, IssueType, Lifecycle, Priority, Stamp, StatusCategory,
+};
 pub use money::{Currency, Money};
-pub use permission::{Action, Actor, Target, can};
+pub use permission::{
+    Action, Actor, MEMBERS_CREATE_PROJECTS_BY_DEFAULT, Target, can, can_create_project,
+    can_view_members,
+};
 pub use project::Visibility;
 pub use role::{MembershipStatus, ProjectRole, WorkspaceRole};
 pub use sort_key::SortKey;

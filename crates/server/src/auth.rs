@@ -3,15 +3,18 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use domain::UserId;
-use protocol::{Me, Provider, SignInRequest, Tokens};
+use domain::{UserId, WorkspaceId};
+use protocol::{Me, MyWorkspace, Provider, SignInRequest, Tokens};
 use reqwest::Url;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::db::DbError;
+use crate::{
+    db::{self, DbError},
+    sync::Hub,
+};
 
 const ACCESS_SECONDS: i32 = 15 * 60;
 const REFRESH_SECONDS: i32 = 30 * 24 * 60 * 60;
@@ -56,6 +59,8 @@ pub(crate) enum AuthError {
     Provider,
     #[error("no invited account for this email")]
     NotInvited,
+    #[error("not a member of this workspace")]
+    NotMember,
     #[error("not signed in")]
     Unauthorized,
     #[error("system random source failed")]
@@ -316,7 +321,11 @@ async fn create_session(pool: &PgPool, user: UserId, device: &str) -> Result<Tok
 
 /// Swaps a refresh token for a new pair. A retired refresh token coming back means two parties
 /// hold the session, so the session ends (ADR 0004).
-pub(crate) async fn refresh(pool: &PgPool, refresh_token: &str) -> Result<Tokens, AuthError> {
+pub(crate) async fn refresh(
+    pool: &PgPool,
+    hub: &Hub,
+    refresh_token: &str,
+) -> Result<Tokens, AuthError> {
     let presented = hash_token(refresh_token);
     let (access, refresh) = (new_token()?, new_token()?);
     let rotated = sqlx::query_scalar!(
@@ -337,15 +346,16 @@ pub(crate) async fn refresh(pool: &PgPool, refresh_token: &str) -> Result<Tokens
     if let Some(user) = rotated {
         return Ok(tokens(UserId::from_uuid(user), access, refresh));
     }
-    let reused = sqlx::query!(
+    let reused = sqlx::query_scalar!(
         "UPDATE sessions SET revoked_at = now() \
-         WHERE previous_refresh_hash = $1 AND revoked_at IS NULL",
+         WHERE previous_refresh_hash = $1 AND revoked_at IS NULL RETURNING id",
         presented
     )
-    .execute(pool)
+    .fetch_optional(pool)
     .await?;
-    if reused.rows_affected() > 0 {
+    if let Some(session) = reused {
         tracing::warn!("retired refresh token presented; session revoked");
+        hub.revoke(session);
     }
     Err(AuthError::Unauthorized)
 }
@@ -366,13 +376,14 @@ pub(crate) async fn authenticate(
     Ok((session.id, UserId::from_uuid(session.user_id)))
 }
 
-pub(crate) async fn sign_out(pool: &PgPool, session: Uuid) -> Result<(), AuthError> {
+pub(crate) async fn sign_out(pool: &PgPool, hub: &Hub, session: Uuid) -> Result<(), AuthError> {
     sqlx::query!(
         "UPDATE sessions SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL",
         session
     )
     .execute(pool)
     .await?;
+    hub.revoke(session);
     Ok(())
 }
 
@@ -384,10 +395,37 @@ pub(crate) async fn me(pool: &PgPool, user: UserId) -> Result<Me, AuthError> {
     .fetch_optional(pool)
     .await?
     .ok_or(AuthError::Unauthorized)?;
+    let mut tx = pool.begin().await?;
+    // RLS `self` policies: this user's own memberships and their workspaces, across tenants.
+    sqlx::query("SELECT set_config('app.user_id', $1, true)")
+        .bind(user.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let memberships = sqlx::query!(
+        "SELECT w.id, w.name, w.slug, m.role FROM memberships m \
+         JOIN workspaces w ON w.id = m.workspace_id \
+         WHERE m.user_id = $1 AND m.status = 'active' ORDER BY w.name",
+        user.as_uuid()
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let workspaces = memberships
+        .into_iter()
+        .map(|m| {
+            Ok(MyWorkspace {
+                id: WorkspaceId::from_uuid(m.id),
+                name: m.name,
+                slug: m.slug,
+                role: db::workspace_role(&m.role)?,
+            })
+        })
+        .collect::<Result<_, DbError>>()?;
     Ok(Me {
         user,
         name: row.name,
         email: row.email,
+        workspaces,
     })
 }
 
