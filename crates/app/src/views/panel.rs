@@ -107,20 +107,32 @@ pub(super) const fn type_label(kind: IssueType) -> &'static str {
 
 impl Workspace {
     /// The issue S, P, A and E act on: the open one, else the focused row.
-    fn target(&self) -> Option<IssueId> {
+    pub(super) fn target(&self) -> Option<IssueId> {
         self.panel
             .as_ref()
             .map(|panel| panel.issue)
             .or(self.selection())
     }
 
-    /// Shows `issue` in the panel, opening it if needed.
+    /// Opens `issue` in the panel on purpose (Enter, a click, Ctrl+K, a pin): it joins Recent.
     pub(super) fn open_panel(
         &mut self,
         issue: IssueId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_panel(issue, window, cx);
+        if self
+            .panel
+            .as_ref()
+            .is_some_and(|panel| panel.issue == issue)
+        {
+            self.touch_recent(issue, cx);
+        }
+    }
+
+    /// Shows `issue` in the panel, opening it if needed.
+    fn show_panel(&mut self, issue: IssueId, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .panel
             .as_ref()
@@ -197,7 +209,7 @@ impl Workspace {
     /// The panel follows the keyboard selection while it is open.
     pub(super) fn follow_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let (Some(_), Some(active)) = (&self.panel, self.selection()) {
-            self.open_panel(active, window, cx);
+            self.show_panel(active, window, cx);
         }
     }
 

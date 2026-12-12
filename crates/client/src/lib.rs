@@ -4,10 +4,12 @@ mod auth;
 mod cache;
 mod engine;
 mod model;
+mod prefs;
 mod token_store;
 
 pub use auth::{Auth, AuthError};
 pub use cache::{Cache, CacheError};
 pub use engine::{Config, Connection, Engine, EngineError, Rejection, Status};
 pub use model::{Hit, Model};
+pub use prefs::{Pin, PinTarget, Prefs};
 pub use token_store::{StoreError, TokenStore};

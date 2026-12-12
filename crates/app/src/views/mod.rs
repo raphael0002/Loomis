@@ -7,16 +7,17 @@ mod new_project;
 mod palette;
 mod panel;
 mod picker;
+mod pins;
 mod sidebar;
 mod view_bar;
 
 use std::{collections::VecDeque, time::Duration};
 
-use client::{Connection, Engine, EngineError};
+use client::{Connection, Engine, EngineError, Prefs};
 use domain::{Layout, ProjectId};
 use gpui_kit::{
-    App, Entity, EventEmitter, FocusHandle, KeyBinding, Role, SharedString, Task, Window, actions,
-    div, prelude::*, px,
+    App, Entity, EventEmitter, FocusHandle, KeyBinding, MouseButton, MouseMoveEvent, Role,
+    SharedString, Task, Window, actions, div, prelude::*, px,
 };
 use protocol::{Op, RejectCode};
 
@@ -53,7 +54,21 @@ actions!(
         OrderBy,
         SaveView,
         DeleteView,
-        OpenPalette
+        OpenPalette,
+        ToggleSidebar,
+        PinToSidebar,
+        FilePin,
+        NextProject,
+        PreviousProject,
+        Project1,
+        Project2,
+        Project3,
+        Project4,
+        Project5,
+        Project6,
+        Project7,
+        Project8,
+        Project9
     ]
 );
 
@@ -96,6 +111,15 @@ pub(crate) struct Workspace {
     panel: Option<panel::Panel>,
     picker: Option<panel::OpenPicker>,
     palette: Option<palette::Shown>,
+    /// This device's sidebar width, hidden state, pins and recent issues.
+    prefs: Prefs,
+    /// The sidebar width now, kept in `prefs` when a drag ends.
+    width: f32,
+    /// The right edge is being dragged.
+    resizing: bool,
+    /// The hidden sidebar shows over the content while the pointer is near it.
+    peek: bool,
+    filing: Option<pins::Filing>,
     /// Newest last; Ctrl+Z takes back the newest.
     undo: VecDeque<Step>,
     next_step: u64,
@@ -127,6 +151,7 @@ struct Step {
 impl Workspace {
     pub(crate) fn new(
         engine: Engine,
+        prefs: Prefs,
         title: SharedString,
         user_name: SharedString,
         window: &mut Window,
@@ -166,6 +191,11 @@ impl Workspace {
             panel: None,
             picker: None,
             palette: None,
+            width: prefs.width().map_or(sidebar::WIDTH, sidebar::clamp),
+            prefs,
+            resizing: false,
+            peek: false,
+            filing: None,
             undo: VecDeque::new(),
             next_step: 0,
             toasts: VecDeque::new(),
@@ -462,7 +492,11 @@ impl Workspace {
         if self.close_palette(window, cx) || self.close_picker(window, cx) {
             return;
         }
-        if self.dialog.take().is_some() || self.list.close_input() || self.bar.close_naming() {
+        if self.close_filing()
+            || self.dialog.take().is_some()
+            || self.list.close_input()
+            || self.bar.close_naming()
+        {
             self.focus.focus(window, cx);
             return;
         }
@@ -509,6 +543,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(cx);
         let connection = self.engine.watch().borrow().connection;
+        let (sidebar, peeked) = sidebar::place(self, window, cx);
         div()
             .id("workspace")
             .key_context(CONTEXT)
@@ -516,7 +551,13 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::create_project))
             .on_action(cx.listener(Self::create_issue))
             .on_action(cx.listener(Self::dismiss))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                let pressed = event.pressed_button == Some(MouseButton::Left);
+                this.pointer_moved(f32::from(event.position.x), pressed, cx);
+            }))
+            .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.end_resize(cx)))
             .map(|root| navigation(root, cx))
+            .map(|root| sidebar_actions(root, cx))
             .map(|root| view_actions(root, cx))
             .on_action(cx.listener(|this, _: &PickStatus, window, cx| {
                 this.open_picker(panel::Property::Status, window, cx);
@@ -539,14 +580,14 @@ impl Render for Workspace {
             .text_color(p.text)
             .text_size(px(13.))
             .font_family(theme::FONT)
-            .child(sidebar::render(self, window, cx))
+            .children(sidebar)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .p_2()
-                    .pl_0()
+                    .when(!self.prefs.hidden(), Styled::pl_0)
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -564,36 +605,15 @@ impl Render for Workspace {
                             .children(panel::render(self, window, cx)),
                     ),
             )
+            .children(peeked)
             .when_some(self.dialog.clone(), ParentElement::child)
             .when_some(
                 self.picker.as_ref().map(panel::OpenPicker::view),
-                |root, picker| {
-                    root.child(
-                        div()
-                            .absolute()
-                            .top(px(96.))
-                            .left_0()
-                            .right_0()
-                            .flex()
-                            .justify_center()
-                            .child(picker),
-                    )
-                },
+                |root, picker| root.child(centered(96., picker)),
             )
             .when_some(
                 self.palette.as_ref().map(palette::Shown::view),
-                |root, palette| {
-                    root.child(
-                        div()
-                            .absolute()
-                            .top(px(80.))
-                            .left_0()
-                            .right_0()
-                            .flex()
-                            .justify_center()
-                            .child(palette),
-                    )
-                },
+                |root, palette| root.child(centered(80., palette)),
             )
             .when(!self.toasts.is_empty(), |root| {
                 root.child(
@@ -705,6 +725,43 @@ fn toast_view(
                     .child("Undo"),
             )
         })
+}
+
+/// Project switching, hiding the sidebar and pins.
+fn sidebar_actions(
+    root: gpui_kit::Stateful<gpui_kit::Div>,
+    cx: &mut Context<Workspace>,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    macro_rules! go_to {
+        ($root:expr, $($action:ident => $nth:literal),*) => {
+            $root$(.on_action(cx.listener(|this, _: &$action, window, cx| {
+                this.go_to_project($nth, window, cx);
+            })))*
+        };
+    }
+    let root = go_to!(root, Project1 => 1, Project2 => 2, Project3 => 3, Project4 => 4,
+        Project5 => 5, Project6 => 6, Project7 => 7, Project8 => 8, Project9 => 9);
+    root.on_action(cx.listener(|this, _: &NextProject, window, cx| {
+        this.step_project(1, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &PreviousProject, window, cx| {
+        this.step_project(-1, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+    .on_action(cx.listener(|this, _: &PinToSidebar, _, cx| this.toggle_pin(cx)))
+    .on_action(cx.listener(|this, _: &FilePin, window, cx| this.start_filing(window, cx)))
+}
+
+/// A floating view, centred across the window, `top` pixels down.
+fn centered(top: f32, view: impl IntoElement) -> impl IntoElement {
+    div()
+        .absolute()
+        .top(px(top))
+        .left_0()
+        .right_0()
+        .flex()
+        .justify_center()
+        .child(view)
 }
 
 #[cfg(test)]

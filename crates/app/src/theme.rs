@@ -261,7 +261,9 @@ gpui_kit::assets::icon_assets!(
         ArrowUpDown,
         X,
         Bookmark,
-        Trash
+        Trash,
+        Pin,
+        Clock
     ]
 );
 

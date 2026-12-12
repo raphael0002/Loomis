@@ -1,31 +1,53 @@
-//! Sidebar v0: workspace name, projects, new project, sign out.
+//! The Arc-style sidebar: search, the current project and its views, pins, recent issues, all
+//! projects, project dots (Ctrl+1…9) and the account. Ctrl+\ hides it; the left edge then peeks
+//! it over the content. Its right edge drags between `MIN_WIDTH` and `MAX_WIDTH`.
 use std::collections::HashMap;
 
+use client::PinTarget;
 use domain::{ProjectId, ViewId};
 use gpui_kit::{
-    Div, ElementId, FocusHandle, FontWeight, Role, SharedString, Stateful, Window,
-    assets::IconName, div, prelude::*, px, svg, transparent_black,
+    AnyElement, Div, ElementId, FocusHandle, FontWeight, MouseButton, Role, SharedString, Stateful,
+    Window, assets::IconName, div, prelude::*, px, svg, transparent_black,
 };
 
-use super::{CreateProject, Workspace, WorkspaceEvent};
+use super::{CreateProject, OpenPalette, Workspace, WorkspaceEvent, pins};
 use crate::theme;
 
+pub(super) const WIDTH: f32 = 240.;
+const MIN_WIDTH: f32 = 210.;
+const MAX_WIDTH: f32 = 320.;
+/// How close to the left edge the pointer must come to peek a hidden sidebar.
+const EDGE: f32 = 6.;
+/// Projects that get a Ctrl+digit shortcut.
+const SHORTCUTS: usize = 9;
+
 pub(super) struct Focus {
+    search: FocusHandle,
     new_project: FocusHandle,
     sign_out: FocusHandle,
     projects: HashMap<ProjectId, FocusHandle>,
+    dots: HashMap<ProjectId, FocusHandle>,
     views: HashMap<ViewId, FocusHandle>,
+    /// Pinned and Recent rows, by section and target.
+    pub(super) entries: HashMap<(String, PinTarget), FocusHandle>,
 }
 
 impl Focus {
     pub(super) fn new(cx: &mut Context<Workspace>) -> Self {
         Self {
+            search: cx.focus_handle().tab_stop(true),
             new_project: cx.focus_handle().tab_stop(true),
             sign_out: cx.focus_handle().tab_stop(true),
             projects: HashMap::new(),
+            dots: HashMap::new(),
             views: HashMap::new(),
+            entries: HashMap::new(),
         }
     }
+}
+
+pub(super) fn clamp(width: f32) -> f32 {
+    width.clamp(MIN_WIDTH, MAX_WIDTH)
 }
 
 /// A focusable control with a role, a label and the accent focus ring.
@@ -50,25 +72,154 @@ pub(super) fn control(
         .focus_visible(move |style| style.border_color(p.accent_text))
 }
 
-pub(super) fn render(
-    this: &mut Workspace,
-    _window: &mut Window,
-    cx: &mut Context<Workspace>,
-) -> impl IntoElement {
-    let p = theme::palette(cx);
-    let mut projects: Vec<(ProjectId, SharedString, SharedString)> = this
+/// Live projects in sidebar order (by name): id, name, colour.
+fn projects(this: &Workspace) -> Vec<(ProjectId, SharedString, SharedString)> {
+    let mut projects: Vec<_> = this
         .engine
         .model()
         .projects()
         .filter(|p| !p.archived)
         .map(|p| (p.id, p.name.clone().into(), p.color.clone().into()))
         .collect();
-    projects.sort_by(|a, b| a.1.cmp(&b.1));
-    let total = projects.len();
-    let rows: Vec<_> = projects
-        .into_iter()
+    projects.sort_by(|a: &(ProjectId, SharedString, SharedString), b| a.1.cmp(&b.1));
+    projects
+}
+
+impl Workspace {
+    /// Ctrl+1…9: the nth project in the sidebar; nothing when there is none.
+    pub(super) fn go_to_project(
+        &mut self,
+        nth: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((id, ..)) = projects(self).get(nth.saturating_sub(1)) {
+            self.close_palette(window, cx);
+            self.close_filing();
+            self.list.close_input();
+            self.select_project(*id, window, cx);
+        }
+    }
+
+    /// Ctrl+Alt+← and →: the previous or next project, wrapping around.
+    pub(super) fn step_project(
+        &mut self,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let all = projects(self);
+        let Some(last) = all.len().checked_sub(1) else {
+            return;
+        };
+        let at = all.iter().position(|(id, ..)| Some(*id) == self.selected);
+        let next = match (at, delta.is_negative()) {
+            (None | Some(0), true) => last,
+            (Some(at), true) => at - 1,
+            (None, false) => 0,
+            (Some(at), false) if at == last => 0,
+            (Some(at), false) => at + 1,
+        };
+        self.go_to_project(next + 1, window, cx);
+    }
+
+    /// Ctrl+\: hides or shows the sidebar on this device.
+    pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        let hidden = !self.prefs.hidden();
+        if let Err(error) = self.prefs.set_hidden(hidden) {
+            self.show_toast(
+                format!("Loomis could not save the sidebar setting: {error}"),
+                cx,
+            );
+        }
+        self.peek = false;
+        cx.notify();
+    }
+
+    /// The pointer moved to `x`: drags the edge while resizing, else peeks a hidden sidebar
+    /// near the left edge and hides it again once the pointer leaves. A drag whose button came
+    /// up outside the window ends here.
+    pub(super) fn pointer_moved(&mut self, x: f32, pressed: bool, cx: &mut Context<Self>) {
+        if self.resizing && !pressed {
+            self.end_resize(cx);
+        }
+        if self.resizing {
+            self.width = clamp(x);
+            cx.notify();
+        } else if self.prefs.hidden() {
+            let peek = x < if self.peek { self.width } else { EDGE };
+            if peek != self.peek {
+                self.peek = peek;
+                cx.notify();
+            }
+        }
+    }
+
+    /// The button came up: a resize ends and its width is kept.
+    pub(super) fn end_resize(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.resizing) {
+            return;
+        }
+        if let Err(error) = self.prefs.set_width(self.width) {
+            self.show_toast(
+                format!("Loomis could not save the sidebar width: {error}"),
+                cx,
+            );
+        }
+    }
+}
+
+/// The sidebar in its column, or, hidden, the edge strip and the peeked sidebar over the content.
+pub(super) fn place(
+    this: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> (Option<AnyElement>, Option<AnyElement>) {
+    if !this.prefs.hidden() {
+        return (Some(render(this, window, cx).into_any_element()), None);
+    }
+    if !this.peek {
+        return (None, None);
+    }
+    let p = theme::palette(cx);
+    let peeked = div()
+        .id("peek")
+        .absolute()
+        .left_0()
+        .top_0()
+        .bottom_0()
+        .bg(p.canvas)
+        .border_r_1()
+        .border_color(p.border)
+        .shadow_lg()
+        // Leaving the window through its edge sends no move to the root.
+        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            if !*hovered && !this.resizing {
+                this.peek = false;
+                cx.notify();
+            }
+        }))
+        .child(render(this, window, cx));
+    (None, Some(peeked.into_any_element()))
+}
+
+fn render(
+    this: &mut Workspace,
+    _window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
+    let p = theme::palette(cx);
+    let all = projects(this);
+    let total = all.len();
+    let tint = this
+        .selected
+        .and_then(|id| all.iter().find(|(project, ..)| *project == id))
+        .map_or(p.accent, |(.., color)| theme::hex(color, p.accent));
+    let rows: Vec<_> = all
+        .iter()
         .enumerate()
         .map(|(position, (id, name, color))| {
+            let id = *id;
             let focus = this
                 .sidebar
                 .projects
@@ -100,16 +251,20 @@ pub(super) fn render(
                 div()
                     .size(px(8.))
                     .rounded_full()
-                    .bg(theme::hex(&color, p.accent)),
+                    .bg(theme::hex(color, p.accent)),
             )
-            .child(div().truncate().child(name))
+            .child(div().truncate().child(name.clone()))
         })
         .collect();
     let empty = rows.is_empty();
-    let views = saved_views(this, cx);
+    let current = current_project(this, tint, cx);
+    let dots = dots(this, &all, tint, cx);
 
     div()
-        .w(px(240.))
+        .id("sidebar")
+        .debug_selector(|| "sidebar".to_owned())
+        .relative()
+        .w(px(this.width))
         .h_full()
         .flex_none()
         .flex()
@@ -117,6 +272,9 @@ pub(super) fn render(
         .gap_1()
         .p_2()
         .child(workspace_name(this, cx))
+        .child(search(this, cx))
+        .when_some(current, ParentElement::child)
+        .child(pins::render(this, cx))
         .child(projects_heading(&this.sidebar.new_project, &p))
         .child(
             div()
@@ -128,7 +286,6 @@ pub(super) fn render(
                 .gap_0p5()
                 .children(rows),
         )
-        .when_some(views, ParentElement::child)
         .when(empty, |sidebar| {
             let text = "No projects yet. Press Ctrl+Shift+N to create one.";
             sidebar.child(
@@ -142,7 +299,168 @@ pub(super) fn render(
             )
         })
         .child(div().flex_1())
+        .when_some(dots, ParentElement::child)
         .child(footer(this, cx))
+        .child(resize_edge(cx))
+}
+
+/// Opens Ctrl+K; the shortcut is on the button.
+fn search(this: &Workspace, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let p = theme::palette(cx);
+    control(
+        "search",
+        Role::Button,
+        "Search, Ctrl+K",
+        &this.sidebar.search,
+        &p,
+    )
+    .debug_selector(|| "search".to_owned())
+    .aria_keyshortcuts("Control+K")
+    .h(px(28.))
+    .px_2()
+    .flex()
+    .items_center()
+    .gap_2()
+    .bg(p.raised)
+    .text_color(p.text_muted)
+    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPalette), cx))
+    .child(
+        svg()
+            .path(IconName::Search.path())
+            .size(px(14.))
+            .flex_none()
+            .text_color(p.text_muted),
+    )
+    .child(div().flex_1().child("Search…"))
+    .child("Ctrl+K")
+}
+
+/// The selected project's name in its colour, over its saved views.
+fn current_project(
+    this: &mut Workspace,
+    tint: gpui_kit::Rgba,
+    cx: &mut Context<Workspace>,
+) -> Option<impl IntoElement + use<>> {
+    let name = this
+        .engine
+        .model()
+        .project(this.selected?)
+        .map(|p| SharedString::from(p.name.clone()))?;
+    let views = saved_views(this, cx);
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .pt_2()
+            .child(
+                div()
+                    .id("current-project")
+                    .role(Role::Label)
+                    .aria_label(name.clone())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(div().size(px(10.)).rounded(px(3.)).bg(tint))
+                    .child(div().truncate().child(name)),
+            )
+            .when_some(views, ParentElement::child),
+    )
+}
+
+/// One dot per project; the first nine name their Ctrl+digit.
+fn dots(
+    this: &mut Workspace,
+    all: &[(ProjectId, SharedString, SharedString)],
+    tint: gpui_kit::Rgba,
+    cx: &mut Context<Workspace>,
+) -> Option<impl IntoElement + use<>> {
+    if all.len() < 2 {
+        return None;
+    }
+    let p = theme::palette(cx);
+    let buttons: Vec<_> = all
+        .iter()
+        .enumerate()
+        .map(|(at, (id, name, color))| {
+            let id = *id;
+            let focus = this
+                .sidebar
+                .dots
+                .entry(id)
+                .or_insert_with(|| cx.focus_handle().tab_stop(true))
+                .clone();
+            let label = if at < SHORTCUTS {
+                format!("{name}, Ctrl+{}", at + 1)
+            } else {
+                name.to_string()
+            };
+            let selector = format!("dot-{name}");
+            let selected = this.selected == Some(id);
+            control(
+                SharedString::from(format!("dot-{id}")),
+                Role::Tab,
+                label,
+                &focus,
+                &p,
+            )
+            .debug_selector(move || selector.clone())
+            .when(at < SHORTCUTS, |dot| {
+                dot.aria_keyshortcuts(format!("Control+{}", at + 1))
+            })
+            .aria_selected(selected)
+            .size(px(22.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(selected, |dot| dot.border_color(tint))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.list.close_input();
+                this.select_project(id, window, cx);
+            }))
+            .child(
+                div()
+                    .size(px(10.))
+                    .rounded_full()
+                    .bg(theme::hex(color, p.accent)),
+            )
+        })
+        .collect();
+    Some(
+        div()
+            .id("dots")
+            .role(Role::TabList)
+            .aria_label("Projects by shortcut")
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .px_1()
+            .children(buttons),
+    )
+}
+
+/// The right edge: drag to resize.
+fn resize_edge(cx: &mut Context<Workspace>) -> impl IntoElement {
+    div()
+        .id("sidebar-resize")
+        .debug_selector(|| "sidebar-resize".to_owned())
+        .role(Role::Splitter)
+        .aria_label("Resize sidebar")
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right(px(-3.))
+        .w(px(6.))
+        .cursor_col_resize()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                this.resizing = true;
+                cx.stop_propagation();
+            }),
+        )
 }
 
 /// The selected project's saved views, by name; opening one restores its filter, grouping,

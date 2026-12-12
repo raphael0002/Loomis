@@ -4,9 +4,11 @@ use gpui_kit::{Action, KeyBinding};
 
 use super::{
     ClearFilters, ColumnLeft, ColumnRight, CreateIssue, CreateProject, DeleteView, Dismiss,
-    EditDescription, FocusNext, FocusPrevious, GroupBy, MoveDown, MoveLeft, MoveRight, MoveUp,
-    NextIssue, OpenFilter, OpenPalette, OrderBy, PickAssignee, PickPriority, PickStatus,
-    PreviousIssue, SaveView, ToggleChosen, ToggleLayout, Undo,
+    EditDescription, FilePin, FocusNext, FocusPrevious, GroupBy, MoveDown, MoveLeft, MoveRight,
+    MoveUp, NextIssue, NextProject, OpenFilter, OpenPalette, OrderBy, PickAssignee, PickPriority,
+    PickStatus, PinToSidebar, PreviousIssue, PreviousProject, Project1, Project2, Project3,
+    Project4, Project5, Project6, Project7, Project8, Project9, SaveView, ToggleChosen,
+    ToggleLayout, ToggleSidebar, Undo,
 };
 
 pub(super) struct Command {
@@ -34,7 +36,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 27] = [
+pub(super) static COMMANDS: [Command; 41] = [
     command!("Create issue", CreateIssue, ["c"], free: true, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], free: false, listed: true),
     command!("Change status", PickStatus, ["s"], free: true, listed: true),
@@ -62,6 +64,20 @@ pub(super) static COMMANDS: [Command; 27] = [
     command!("Next control", FocusNext, ["tab"], free: false, listed: false),
     command!("Previous control", FocusPrevious, ["shift-tab"], free: false, listed: false),
     command!("Open command palette", OpenPalette, ["ctrl-k"], free: false, listed: false),
+    command!("Pin to the sidebar", PinToSidebar, ["shift-p"], free: true, listed: true),
+    command!("Move pin to a folder", FilePin, ["ctrl-shift-p"], free: true, listed: true),
+    command!("Show or hide the sidebar", ToggleSidebar, ["ctrl-\\"], free: false, listed: true),
+    command!("Next project", NextProject, ["ctrl-alt-right"], free: false, listed: true),
+    command!("Previous project", PreviousProject, ["ctrl-alt-left"], free: false, listed: true),
+    command!("Go to project 1", Project1, ["ctrl-1"], free: false, listed: false),
+    command!("Go to project 2", Project2, ["ctrl-2"], free: false, listed: false),
+    command!("Go to project 3", Project3, ["ctrl-3"], free: false, listed: false),
+    command!("Go to project 4", Project4, ["ctrl-4"], free: false, listed: false),
+    command!("Go to project 5", Project5, ["ctrl-5"], free: false, listed: false),
+    command!("Go to project 6", Project6, ["ctrl-6"], free: false, listed: false),
+    command!("Go to project 7", Project7, ["ctrl-7"], free: false, listed: false),
+    command!("Go to project 8", Project8, ["ctrl-8"], free: false, listed: false),
+    command!("Go to project 9", Project9, ["ctrl-9"], free: false, listed: false),
 ];
 
 /// Every binding in the table, in the workspace context.

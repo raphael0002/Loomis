@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use client::{Auth, AuthError, Cache, Config, Engine, TokenStore};
+use client::{Auth, AuthError, Cache, Config, Engine, Prefs, TokenStore};
 use domain::{UserId, WorkspaceId};
 use gpui_kit::{
     Entity, FocusHandle, FontWeight, Role, SharedString, Subscription, Task, Window, div,
@@ -21,7 +21,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    paths::cache_path,
+    paths::{cache_path, prefs_path},
     session::{Ended, forget, keep_fresh},
     theme,
     views::{Workspace, WorkspaceEvent},
@@ -151,20 +151,19 @@ impl Shell {
             last.user,
         );
         let started = Cache::open(&cache)
+            .and_then(|store| Ok((store, Prefs::open(&prefs_path(&cache))?)))
             .map_err(client::EngineError::from)
-            .and_then(|store| {
-                Engine::start(
-                    Config {
-                        server: self.profile.server.clone(),
-                        workspace: last.workspace,
-                        user: last.user,
-                        token: access,
-                    },
-                    store,
-                )
+            .and_then(|(store, prefs)| {
+                let config = Config {
+                    server: self.profile.server.clone(),
+                    workspace: last.workspace,
+                    user: last.user,
+                    token: access,
+                };
+                Engine::start(config, store).map(|engine| (engine, prefs))
             });
-        let engine = match started {
-            Ok(engine) => engine,
+        let (engine, prefs) = match started {
+            Ok(started) => started,
             Err(error) => {
                 self.screen = Screen::SignIn {
                     busy: false,
@@ -175,8 +174,16 @@ impl Shell {
             }
         };
         let (workspace_name, user_name) = (last.workspace_name.clone(), last.user_name.clone());
-        let workspace = cx
-            .new(|cx| Workspace::new(engine, workspace_name.into(), user_name.into(), window, cx));
+        let workspace = cx.new(|cx| {
+            Workspace::new(
+                engine,
+                prefs,
+                workspace_name.into(),
+                user_name.into(),
+                window,
+                cx,
+            )
+        });
         let events = cx.subscribe_in(
             &workspace,
             window,

@@ -5,6 +5,8 @@ use std::{path::Path, time::Duration};
 use client::{Auth, AuthError, Cache, TokenStore};
 use tokio::sync::{Notify, mpsc::UnboundedSender};
 
+use crate::paths::prefs_path;
+
 pub(crate) type Error = Box<dyn std::error::Error + Send + Sync>;
 
 pub(crate) const FIRST_RETRY: Duration = Duration::from_secs(1);
@@ -59,13 +61,16 @@ pub(crate) async fn keep_fresh(
     }
 }
 
-/// Sign-out: the refresh token and the local cache go, so the next person on this machine
-/// sees nothing. The engine must be dropped first. Both are tried even when one fails.
+/// Sign-out: the refresh token, the local cache and the sidebar settings go, so the next person
+/// on this machine sees nothing. The engine must be dropped first. Each is tried even when
+/// another fails.
 pub(crate) fn forget(tokens: &TokenStore, cache: Option<&Path>) -> Result<(), Error> {
     let cleared = tokens.clear();
     let removed = cache.map_or(Ok(()), Cache::remove);
+    let prefs = cache.map_or(Ok(()), |cache| Cache::remove(&prefs_path(cache)));
     cleared?;
     removed?;
+    prefs?;
     Ok(())
 }
 

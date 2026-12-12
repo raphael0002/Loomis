@@ -57,5 +57,10 @@ pub(crate) fn cache_path(
     dir.join(format!("{name}.sqlite"))
 }
 
+/// The sidebar settings beside `cache`: same user, workspace and server, so sign-out removes both.
+pub(crate) fn prefs_path(cache: &Path) -> PathBuf {
+    cache.with_extension("prefs.sqlite")
+}
+
 #[cfg(test)]
 mod tests;
