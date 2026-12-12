@@ -49,7 +49,10 @@ ids!(
     WorkflowStateId,
     ViewId,
     CommentId,
-    NotificationId
+    NotificationId,
+    LabelId,
+    MilestoneId,
+    AttachmentId
 );
 
 #[cfg(test)]

@@ -47,6 +47,15 @@ pub fn can_create_project(actor: &Actor, members_may_create: Option<bool>) -> bo
     }
 }
 
+/// Purging deletes an archived issue for good: active admins and owners only.
+pub fn can_purge(actor: &Actor) -> bool {
+    actor.status == MembershipStatus::Active
+        && matches!(
+            actor.workspace_role,
+            WorkspaceRole::Admin | WorkspaceRole::Owner
+        )
+}
+
 /// The member directory (names and roles) is visible to every active member, guests included.
 pub fn can_view_members(actor: &Actor) -> bool {
     actor.status == MembershipStatus::Active

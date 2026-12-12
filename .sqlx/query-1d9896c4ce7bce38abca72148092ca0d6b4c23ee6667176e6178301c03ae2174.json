@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE issues SET state_id = $2, sort_key = $3,\n                   started_at = CASE $4 WHEN 'set' THEN COALESCE(started_at, now())\n                                        WHEN 'clear' THEN NULL ELSE started_at END,\n                   completed_at = CASE $5 WHEN 'set' THEN COALESCE(completed_at, now())\n                                          WHEN 'clear' THEN NULL ELSE completed_at END,\n                   canceled_at = CASE $6 WHEN 'set' THEN COALESCE(canceled_at, now())\n                                         WHEN 'clear' THEN NULL ELSE canceled_at END\n               WHERE id = $1\n               RETURNING id, project_id, number, title, description_md, state_id,\n                   type AS issue_type, priority, assignee_id, sort_key,\n                   archived_at IS NOT NULL AS \"archived!\"",
+  "query": "SELECT id, project_id, number, title, description_md, state_id, type AS issue_type,\n               priority, assignee_id, sort_key, archived_at IS NOT NULL AS \"archived!\",\n               parent_id, milestone_id,\n               ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id\n                     ORDER BY label_id) AS \"labels!\",\n               due_date - DATE '1970-01-01' AS due, estimate_points AS estimate\n           FROM issues WHERE id = $1",
   "describe": {
     "columns": [
       {
@@ -118,16 +118,56 @@
         "name": "archived!",
         "type_info": "Bool",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "parent_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "parent_id"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "milestone_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "milestone_id"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "labels!",
+        "type_info": "UuidArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 14,
+        "name": "due",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 15,
+        "name": "estimate",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "estimate_points"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid",
-        "Uuid",
-        "Text",
-        "Text",
-        "Text",
-        "Text"
+        "Uuid"
       ]
     },
     "nullable": [
@@ -141,8 +181,13 @@
       false,
       true,
       false,
-      null
+      null,
+      true,
+      true,
+      null,
+      null,
+      true
     ]
   },
-  "hash": "34c4f18a4d2705ba3dbf74583392ef35a41697ad950b6b03e20edde23996002a"
+  "hash": "1d9896c4ce7bce38abca72148092ca0d6b4c23ee6667176e6178301c03ae2174"
 }

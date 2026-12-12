@@ -263,7 +263,8 @@ gpui_kit::assets::icon_assets!(
         Bookmark,
         Trash,
         Pin,
-        Clock
+        Clock,
+        Archive
     ]
 );
 

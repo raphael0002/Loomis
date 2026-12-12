@@ -10,14 +10,18 @@ mod panel;
 mod people;
 mod picker;
 mod pins;
+mod planning;
 mod sidebar;
 mod thread;
 mod view_bar;
 
-use std::{collections::VecDeque, time::Duration};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 
 use client::{Connection, Engine, EngineError, Prefs};
-use domain::{Action, Layout, ProjectId, Target, WorkspaceRole, can};
+use domain::{Action, IssueId, Layout, ProjectId, Target, WorkspaceRole, can};
 use gpui_kit::{
     App, Entity, EventEmitter, FocusHandle, KeyBinding, MouseButton, MouseMoveEvent, Role,
     SharedString, Task, Window, actions, div, prelude::*, px,
@@ -85,7 +89,16 @@ actions!(
         DeleteComment,
         OpenInbox,
         ToggleRead,
-        ReadAll
+        ReadAll,
+        PickLabels,
+        PickDue,
+        PickEstimate,
+        PickParent,
+        PickMilestone,
+        AttachFile,
+        ArchiveIssue,
+        PurgeIssue,
+        ToggleArchived
     ]
 );
 
@@ -153,6 +166,8 @@ pub(crate) struct Workspace {
     /// Oldest first; at most `TOASTS` show at once.
     toasts: VecDeque<Toast>,
     next_toast: u64,
+    /// The issue a first Shift+Delete asked to purge, and when.
+    purge_armed: Option<(IssueId, Instant)>,
     /// Last connection state seen, so `NeedsAuth` is reported once per refusal.
     connection: Connection,
     _bridge: Task<()>,
@@ -229,6 +244,7 @@ impl Workspace {
             next_step: 0,
             toasts: VecDeque::new(),
             next_toast: 0,
+            purge_armed: None,
             connection,
             _bridge: bridge,
         }
@@ -602,6 +618,11 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::SetMemberRole { .. }
         | Op::ArchiveMember { .. }
         | Op::SetProjectRole { .. }
+        // The server checks these; the app offers them only to people who may use them.
+        | Op::CreateLabel { .. }
+        | Op::CreateMilestone { .. }
+        | Op::ArchiveAttachment { .. }
+        | Op::PurgeIssue { .. }
         | Op::Unknown => return None,
     };
     let issue = model.issue(id)?;
@@ -621,13 +642,15 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
     })
 }
 
-/// False when the row an undo op targets is gone: an archived issue, or a row this device
-/// no longer has. A deleted view stays: undoing its delete is the point.
+/// False when the row an undo op targets is gone: an archived issue (unless the op restores
+/// it), or a row this device no longer has. A deleted view stays: undoing its delete is the point.
 fn still_there(model: &client::Model, op: &Op) -> bool {
     match op {
-        Op::UpdateIssue { id, .. } | Op::MoveIssue { id, .. } => {
-            model.issue(*id).is_some_and(|issue| !issue.archived)
-        }
+        Op::UpdateIssue { id, patch } => model
+            .issue(*id)
+            .is_some_and(|issue| !issue.archived || patch.archived == Some(false)),
+        Op::MoveIssue { id, .. } => model.issue(*id).is_some_and(|issue| !issue.archived),
+        Op::PurgeIssue { id } => model.issue(*id).is_some(),
         Op::SaveView { id, .. } | Op::ArchiveView { id, .. } => model.view(*id).is_some(),
         Op::SetMemberRole { user, .. } | Op::ArchiveMember { user, .. } => {
             model.member(*user).is_some()
@@ -642,6 +665,9 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::CreateIssue { .. }
         | Op::CreateComment { .. }
         | Op::ReadNotifications { .. }
+        | Op::CreateLabel { .. }
+        | Op::CreateMilestone { .. }
+        | Op::ArchiveAttachment { .. }
         | Op::Unknown => true,
     }
 }
@@ -694,6 +720,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &EditDescription, window, cx| {
                 this.edit_description(window, cx);
             }))
+            .map(|root| planning_actions(root, cx))
             .map(|root| people::actions(root, cx))
             .map(|root| inbox::actions(root, cx))
             .map(|root| thread::actions(root, cx))
@@ -788,6 +815,40 @@ fn navigation(
         }))
 }
 
+/// Labels, parent, milestone, due date, estimate, archive, purge and attachments.
+fn planning_actions(
+    root: gpui_kit::Stateful<gpui_kit::Div>,
+    cx: &mut Context<Workspace>,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    use panel::Property;
+    let pick = |property: Property| {
+        move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+            this.open_picker(property, window, cx);
+        }
+    };
+    let (labels, due, estimate) = (
+        pick(Property::Labels),
+        pick(Property::Due),
+        pick(Property::Estimate),
+    );
+    let (parent, milestone) = (pick(Property::Parent), pick(Property::Milestone));
+    root.on_action(cx.listener(move |this, _: &PickLabels, window, cx| labels(this, window, cx)))
+        .on_action(cx.listener(move |this, _: &PickDue, window, cx| due(this, window, cx)))
+        .on_action(
+            cx.listener(move |this, _: &PickEstimate, window, cx| estimate(this, window, cx)),
+        )
+        .on_action(cx.listener(move |this, _: &PickParent, window, cx| parent(this, window, cx)))
+        .on_action(
+            cx.listener(move |this, _: &PickMilestone, window, cx| milestone(this, window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &AttachFile, window, cx| this.attach(window, cx)))
+        .on_action(cx.listener(|this, _: &ArchiveIssue, window, cx| {
+            this.archive_or_restore(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &PurgeIssue, _, cx| this.purge(cx)))
+        .on_action(cx.listener(|this, _: &ToggleArchived, _, cx| this.toggle_show_archived(cx)))
+}
+
 /// Filters, the X selection and Undo.
 fn view_actions(
     root: gpui_kit::Stateful<gpui_kit::Div>,
@@ -840,7 +901,8 @@ fn toast_view(
         .border_1()
         .border_color(p.border)
         .shadow_lg()
-        .child(toast.text.clone())
+        // A shrinkable box, so long text wraps inside the toast instead of running off it.
+        .child(div().flex_1().min_w_0().child(toast.text.clone()))
         .when(toast.undo.is_some(), |row| {
             let id = toast.id;
             // Ctrl+Z does the same from the keyboard, so this is not a Tab stop.

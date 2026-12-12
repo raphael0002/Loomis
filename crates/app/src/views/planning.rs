@@ -1,0 +1,729 @@
+//! Labels, parent, milestone, due date and estimate; archive, restore and purge; attachments.
+//! Views and view state only: the rules come from `domain`, every write goes through the engine.
+use std::{
+    collections::HashMap,
+    path::Path,
+    time::{Duration, Instant, SystemTime},
+};
+
+use client::AuthError;
+use domain::{
+    ATTACHMENT_MAX_BYTES, Action, AttachmentId, Day, IssueId, LabelId, MilestoneId, SortKey,
+    Target, can, can_purge, creates_cycle, estimate, issue_labels, label_name, milestone_name,
+};
+use gpui_kit::{
+    AnyElement, FocusHandle, PathPromptOptions, Role, SharedString, Window, div, prelude::*, px,
+};
+use protocol::{IssuePatch, IssueRow, Op, Set};
+use uuid::Uuid;
+
+use super::{
+    Workspace,
+    panel::Property,
+    picker::{Choice, Typed, Value},
+    sidebar::control,
+};
+use crate::{shell, theme};
+
+/// A second Shift+Delete on the same issue within this long deletes it for good.
+const PURGE_CONFIRM: Duration = Duration::from_secs(5);
+/// How the first Shift+Delete's toast starts; the second press clears it by this.
+const PURGE_AGAIN: &str = "Press Shift+Delete again";
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// What a picker for one of these properties offers.
+pub(super) struct Options {
+    pub(super) title: &'static str,
+    pub(super) choices: Vec<Choice>,
+    pub(super) current: Option<Value>,
+    /// What a multi-select picker has on.
+    pub(super) checked: Option<Vec<Value>>,
+    pub(super) typed: Option<Typed>,
+}
+
+/// Today on this computer's calendar; UTC if the time zone cannot be read.
+pub(super) fn today() -> Day {
+    jiff::ZonedDateTime::try_from(SystemTime::now())
+        .ok()
+        .and_then(|now| {
+            let date = now.date();
+            Day::from_ymd(
+                i32::from(date.year()),
+                u32::from(date.month().unsigned_abs()),
+                u32::from(date.day().unsigned_abs()),
+            )
+        })
+        .unwrap_or_else(|| Day::from_ms(super::thread::now_ms()))
+}
+
+/// "Jan 15", with the year when it is not this one.
+pub(super) fn date_text(day: Day, today: Day) -> String {
+    let (year, month, date) = day.ymd();
+    let index = usize::try_from(month.saturating_sub(1)).unwrap_or(0);
+    let name = MONTHS[index.min(11)];
+    if year == today.ymd().0 {
+        format!("{name} {date}")
+    } else {
+        format!("{name} {date}, {year}")
+    }
+}
+
+pub(super) fn points_text(points: u16) -> String {
+    if points == 1 {
+        "1 point".to_owned()
+    } else {
+        format!("{points} points")
+    }
+}
+
+/// "12 KB": whole units, rounded up, as a file manager shows them.
+fn size_text(bytes: u64) -> String {
+    match bytes {
+        0..1_024 => format!("{bytes} B"),
+        1_024..1_048_576 => format!("{} KB", bytes.div_ceil(1_024)),
+        _ => format!("{} MB", bytes.div_ceil(1_048_576)),
+    }
+}
+
+/// "WEB-12"; "WEB-…" until the server numbers it.
+pub(super) fn issue_key(model: &client::Model, issue: &IssueRow) -> String {
+    let key = model
+        .project(issue.project)
+        .map_or_else(String::new, |p| p.key.clone());
+    if issue.number == 0 {
+        format!("{key}-…")
+    } else {
+        format!("{key}-{}", issue.number)
+    }
+}
+
+fn offer_label(query: &str) -> Option<String> {
+    label_name(query)
+        .ok()
+        .map(|name| format!("Create label “{name}”"))
+}
+
+fn offer_milestone(query: &str) -> Option<String> {
+    milestone_name(query)
+        .ok()
+        .map(|name| format!("Create milestone “{name}”"))
+}
+
+fn offer_due(query: &str) -> Option<String> {
+    let day: Day = query.parse().ok()?;
+    Some(format!("Due {}", date_text(day, today())))
+}
+
+fn offer_estimate(query: &str) -> Option<String> {
+    let points = estimate(query.parse().ok()?).ok()?;
+    Some(points_text(points))
+}
+
+fn plain(label: impl Into<SharedString>, value: Value) -> Choice {
+    Choice {
+        label: label.into(),
+        value,
+        icon: None,
+        detail: None,
+    }
+}
+
+/// A picked file, read whole; refused when too big to send.
+fn read_attachment(path: &Path) -> Result<Vec<u8>, &'static str> {
+    let unreadable = "it could not be read";
+    let size = std::fs::metadata(path).map_err(|_| unreadable)?.len();
+    if size > u64::try_from(ATTACHMENT_MAX_BYTES).unwrap_or(u64::MAX) {
+        return Err("files can be at most 25 MB");
+    }
+    std::fs::read(path).map_err(|_| unreadable)
+}
+
+fn file_error(error: &AuthError) -> String {
+    match error {
+        AuthError::Server(413) => "files can be at most 25 MB".to_owned(),
+        AuthError::Server(403 | 404) => "you cannot add files to this issue".to_owned(),
+        AuthError::Server(401) => "your session is being renewed, try again".to_owned(),
+        AuthError::Http(_) => "the server could not be reached".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+impl Workspace {
+    /// True when the user may take `action` on `issue`, as far as this device knows.
+    fn may(&self, issue: IssueId, action: Action) -> bool {
+        let model = self.engine.model();
+        let Some(issue) = model.issue(issue) else {
+            return false;
+        };
+        let (Some(project), Some(actor)) = (
+            model.project(issue.project),
+            model.actor(Some(issue.project)),
+        ) else {
+            return false;
+        };
+        let target = Target {
+            visibility: project.visibility,
+            assignee: issue.assignee,
+        };
+        can(&actor, action, &target)
+    }
+
+    /// The picker for labels, parent, milestone, due date or estimate of issue `id`.
+    pub(super) fn planning_options(&self, id: IssueId, property: Property) -> Option<Options> {
+        let model = self.engine.model();
+        let issue = model.issue(id)?;
+        let options = match property {
+            Property::Labels => Options {
+                title: "Labels",
+                choices: model
+                    .labels(issue.project)
+                    .into_iter()
+                    .map(|label| plain(label.name.clone(), Value::Label(label.id)))
+                    .collect(),
+                current: issue.labels.first().map(|label| Value::Label(*label)),
+                checked: Some(issue.labels.iter().map(|l| Value::Label(*l)).collect()),
+                typed: Some(Typed {
+                    offer: offer_label,
+                    hint: "Type a name to create a label.",
+                }),
+            },
+            Property::Parent => parent_options(&model, issue),
+            Property::Milestone => {
+                let mut choices = vec![plain("No milestone", Value::Milestone(None))];
+                choices.extend(
+                    model
+                        .milestones(issue.project)
+                        .into_iter()
+                        .map(|m| plain(m.name.clone(), Value::Milestone(Some(m.id)))),
+                );
+                // Only project managers create milestones, so only they are offered it.
+                let typed = Typed {
+                    offer: offer_milestone,
+                    hint: "Type a name to create a milestone.",
+                };
+                Options {
+                    title: "Milestone",
+                    choices,
+                    current: Some(Value::Milestone(issue.milestone)),
+                    checked: None,
+                    typed: self.may(id, Action::ManageProject).then_some(typed),
+                }
+            }
+            Property::Due => due_options(issue),
+            Property::Estimate => {
+                let mut choices = vec![plain("No estimate", Value::Estimate(None))];
+                choices.extend(
+                    [1, 2, 3, 5, 8, 13]
+                        .map(|points| plain(points_text(points), Value::Estimate(Some(points)))),
+                );
+                Options {
+                    title: "Estimate",
+                    choices,
+                    current: Some(Value::Estimate(issue.estimate)),
+                    checked: None,
+                    typed: Some(Typed {
+                        offer: offer_estimate,
+                        hint: "Or type a number of points, up to 1000.",
+                    }),
+                }
+            }
+            Property::Status | Property::Priority | Property::Assignee | Property::Type => {
+                return None;
+            }
+        };
+        Some(options)
+    }
+
+    /// Adds `label` to `ids`, or takes it off them all when the first has it.
+    pub(super) fn toggle_label(&mut self, ids: &[IssueId], label: LabelId, cx: &mut Context<Self>) {
+        let (ops, full) = {
+            let model = self.engine.model();
+            let Some(first) = ids.first().and_then(|id| model.issue(*id)) else {
+                return;
+            };
+            let add = !first.labels.contains(&label);
+            let mut full = false;
+            let mut ops = Vec::new();
+            for issue in ids.iter().filter_map(|id| model.issue(*id)) {
+                if issue.labels.contains(&label) == add {
+                    continue;
+                }
+                let mut labels = issue.labels.clone();
+                if add {
+                    labels.push(label);
+                } else {
+                    labels.retain(|l| *l != label);
+                }
+                match issue_labels(&labels) {
+                    Ok(labels) => ops.push(labels_op(issue.id, labels)),
+                    Err(_) => full = true,
+                }
+            }
+            (ops, full)
+        };
+        if full {
+            self.show_toast("An issue can have at most 20 labels.", cx);
+        }
+        let count = ops.len();
+        if let Some(step) = self.edit(ops, cx)
+            && count > 1
+        {
+            self.show_undo(format!("Changed labels on {count} issues."), step, cx);
+        }
+    }
+
+    /// A new label named `name` in the issues' project, put on all of them.
+    pub(super) fn create_label(&mut self, ids: &[IssueId], name: &str, cx: &mut Context<Self>) {
+        let Ok(name) = label_name(name) else {
+            return self.show_toast("Label names are 1 to 40 characters.", cx);
+        };
+        let ops = {
+            let model = self.engine.model();
+            let Some(first) = ids.first().and_then(|id| model.issue(*id)) else {
+                return;
+            };
+            let project = first.project;
+            let colors = theme::PROJECT_COLORS;
+            let color = colors[model.labels(project).len() % colors.len()];
+            let id = LabelId::from_uuid(Uuid::now_v7());
+            let mut ops = vec![Op::CreateLabel {
+                id,
+                project,
+                name: name.to_owned(),
+                color: color.to_owned(),
+            }];
+            for issue in ids.iter().filter_map(|id| model.issue(*id)) {
+                let mut labels = issue.labels.clone();
+                labels.push(id);
+                if let Ok(labels) = issue_labels(&labels) {
+                    ops.push(labels_op(issue.id, labels));
+                }
+            }
+            ops
+        };
+        self.edit(ops, cx);
+    }
+
+    /// A new milestone named `name`, last in the project, set on `ids`.
+    pub(super) fn create_milestone(&mut self, ids: &[IssueId], name: &str, cx: &mut Context<Self>) {
+        let Ok(name) = milestone_name(name) else {
+            return self.show_toast("Milestone names are 1 to 80 characters.", cx);
+        };
+        let ops = {
+            let model = self.engine.model();
+            let Some(first) = ids.first().and_then(|id| model.issue(*id)) else {
+                return;
+            };
+            let project = first.project;
+            let last = model.milestones(project).last().map(|m| m.sort_key.clone());
+            let Ok(sort_key) = SortKey::between(last.as_ref(), None) else {
+                return;
+            };
+            let id = MilestoneId::from_uuid(Uuid::now_v7());
+            let mut ops = vec![Op::CreateMilestone {
+                id,
+                project,
+                name: name.to_owned(),
+                target: None,
+                sort_key,
+            }];
+            ops.extend(ids.iter().map(|issue| Op::UpdateIssue {
+                id: *issue,
+                patch: IssuePatch {
+                    milestone: Some(Set::To(id)),
+                    ..IssuePatch::default()
+                },
+            }));
+            ops
+        };
+        self.edit(ops, cx);
+    }
+
+    /// Alt+A or the bar button: archived issues show in the list and board, or hide again.
+    pub(super) fn toggle_show_archived(&mut self, cx: &mut Context<Self>) {
+        self.view.archived = !self.view.archived;
+        self.view.rev += 1;
+        cx.notify();
+    }
+
+    /// Ctrl+Delete: archives the target issues, or restores them when the first is archived.
+    pub(super) fn archive_or_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids = self.targets();
+        let (ops, archive, names) = {
+            let model = self.engine.model();
+            let Some(first) = ids.first().and_then(|id| model.issue(*id)) else {
+                return;
+            };
+            let archive = !first.archived;
+            let issues: Vec<_> = ids
+                .iter()
+                .filter_map(|id| model.issue(*id))
+                .filter(|issue| issue.archived != archive)
+                .collect();
+            let ops: Vec<Op> = issues
+                .iter()
+                .map(|issue| Op::UpdateIssue {
+                    id: issue.id,
+                    patch: IssuePatch {
+                        archived: Some(archive),
+                        ..IssuePatch::default()
+                    },
+                })
+                .collect();
+            let names = match issues.as_slice() {
+                [one] => issue_key(&model, one),
+                many => format!("{} issues", many.len()),
+            };
+            (ops, archive, names)
+        };
+        // The panel closes now rather than reporting its issue gone.
+        let hidden = archive && !self.view.archived;
+        if hidden
+            && self
+                .panel
+                .as_ref()
+                .is_some_and(|panel| ids.contains(&panel.issue))
+        {
+            self.panel = None;
+            self.engine.open_thread(None);
+            self.focus.focus(window, cx);
+        }
+        if let Some(step) = self.edit(ops, cx) {
+            let done = if archive { "Archived" } else { "Restored" };
+            self.show_undo(format!("{done} {names}."), step, cx);
+        }
+    }
+
+    /// Shift+Delete twice: deletes an archived issue for good. Admins and owners only.
+    pub(super) fn purge(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.target() else {
+            return;
+        };
+        let (allowed, archived, name) = {
+            let model = self.engine.model();
+            let Some(issue) = model.issue(id) else {
+                return;
+            };
+            let allowed = model
+                .actor(Some(issue.project))
+                .is_some_and(|actor| can_purge(&actor));
+            (allowed, issue.archived, issue_key(&model, issue))
+        };
+        if !allowed {
+            return self.show_toast(
+                "Only workspace admins and owners can delete issues for good.",
+                cx,
+            );
+        }
+        if !archived {
+            return self.show_toast(
+                "Archive the issue first with Ctrl+Delete. Only archived issues can be deleted for good.",
+                cx,
+            );
+        }
+        let confirmed = self
+            .purge_armed
+            .take()
+            .is_some_and(|(armed, at)| armed == id && at.elapsed() < PURGE_CONFIRM);
+        if !confirmed {
+            self.purge_armed = Some((id, Instant::now()));
+            return self.show_toast(
+                format!("{PURGE_AGAIN} to delete {name} for good. This cannot be undone."),
+                cx,
+            );
+        }
+        if !self.can_write(cx) {
+            return;
+        }
+        if self.panel.as_ref().is_some_and(|panel| panel.issue == id) {
+            self.panel = None;
+            self.engine.open_thread(None);
+        }
+        // The "press again" prompt has done its job.
+        self.toasts
+            .retain(|toast| !toast.text.starts_with(PURGE_AGAIN));
+        if self.mutate(Op::PurgeIssue { id }, cx) {
+            self.show_toast(format!("Deleted {name} for good."), cx);
+            if let Err(error) = self.prefs.forget(id) {
+                self.show_toast(format!("Loomis could not unpin {name}: {error}"), cx);
+            }
+        }
+    }
+
+    /// Shift+A: picks files and uploads each to the target issue.
+    pub(super) fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(issue) = self.target() else {
+            return;
+        };
+        if !self.can_write(cx) {
+            return;
+        }
+        if !self.may(issue, Action::Comment) {
+            return self.show_toast("You can view this issue but not add files to it.", cx);
+        }
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            for path in paths {
+                let name = path.file_name().map_or_else(
+                    || "file".to_owned(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                let read = cx
+                    .background_executor()
+                    .spawn(async move { read_attachment(&path) })
+                    .await;
+                let sent = this.update(cx, |this, cx| match read {
+                    Ok(bytes) => {
+                        this.show_toast(format!("Uploading {name}…"), cx);
+                        Some(this.engine.upload(issue, name.clone(), bytes))
+                    }
+                    Err(reason) => {
+                        this.show_toast(format!("Could not attach {name}: {reason}."), cx);
+                        None
+                    }
+                });
+                let Ok(Some(sent)) = sent else {
+                    continue;
+                };
+                let outcome = sent.await;
+                // The window may have closed meanwhile; the upload still counts.
+                let _ = this.update(cx, |this, cx| {
+                    let text = match outcome {
+                        Ok(Ok(_)) => format!("Attached {name}."),
+                        Ok(Err(error)) => {
+                            format!("Could not attach {name}: {}.", file_error(&error))
+                        }
+                        Err(_) => return,
+                    };
+                    this.show_toast(text, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Asks for a short-lived link to the file and opens it in the browser.
+    fn open_attachment(
+        &mut self,
+        id: AttachmentId,
+        name: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let link = self.engine.attachment_link(id);
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = link.await;
+            let _ = this.update(cx, |this, cx| match outcome {
+                Ok(Ok(url)) if shell::browsable(url.as_str()) => cx.open_url(url.as_str()),
+                Ok(Ok(_)) => this.show_toast(format!("Could not open {name}."), cx),
+                Ok(Err(error)) => {
+                    let reason = file_error(&error);
+                    this.show_toast(format!("Could not open {name}: {reason}."), cx);
+                }
+                Err(_) => {}
+            });
+        })
+        .detach();
+    }
+}
+
+/// No parent, or an open issue of the project that would not make a loop.
+fn parent_options(model: &client::Model, issue: &IssueRow) -> Options {
+    let parent_of = |at: IssueId| model.issue(at).and_then(|i| i.parent);
+    let mut candidates: Vec<_> = model
+        .issues()
+        .filter(|other| {
+            other.project == issue.project
+                && !other.archived
+                && other.number > 0
+                && !creates_cycle(issue.id, other.id, parent_of)
+        })
+        .collect();
+    candidates.sort_by_key(|other| other.number);
+    let mut choices = vec![plain("No parent", Value::Parent(None))];
+    choices.extend(candidates.iter().map(|other| {
+        let label = format!("{} {}", issue_key(model, other), other.title);
+        plain(label, Value::Parent(Some(other.id)))
+    }));
+    Options {
+        title: "Parent issue",
+        choices,
+        current: Some(Value::Parent(issue.parent)),
+        checked: None,
+        typed: None,
+    }
+}
+
+/// No due date, a few dates from today, or a typed one.
+fn due_options(issue: &IssueRow) -> Options {
+    let today = today();
+    let presets = [
+        ("Today", 0),
+        ("Tomorrow", 1),
+        ("In a week", 7),
+        ("In two weeks", 14),
+    ];
+    let mut choices = vec![plain("No due date", Value::Due(None))];
+    choices.extend(presets.iter().map(|(name, days)| {
+        let day = today.plus(*days);
+        let label = format!("{name} · {}", date_text(day, today));
+        plain(label, Value::Due(Some(day)))
+    }));
+    Options {
+        title: "Due date",
+        choices,
+        current: Some(Value::Due(issue.due)),
+        checked: None,
+        typed: Some(Typed {
+            offer: offer_due,
+            hint: "Or type a date as YYYY-MM-DD.",
+        }),
+    }
+}
+
+fn labels_op(id: IssueId, labels: Vec<LabelId>) -> Op {
+    Op::UpdateIssue {
+        id,
+        patch: IssuePatch {
+            labels: Some(labels),
+            ..IssuePatch::default()
+        },
+    }
+}
+
+/// What the panel lists under an issue's properties.
+pub(super) struct Sections {
+    sub_issues: Vec<(IssueId, SharedString)>,
+    files: Vec<(AttachmentId, SharedString, String)>,
+}
+
+pub(super) fn sections(model: &client::Model, issue: &IssueRow) -> Sections {
+    Sections {
+        sub_issues: model
+            .sub_issues(issue.id)
+            .into_iter()
+            .map(|sub| {
+                let label = format!("{} {}", issue_key(model, sub), sub.title);
+                (sub.id, label.into())
+            })
+            .collect(),
+        files: model
+            .attachments(issue.id)
+            .into_iter()
+            .map(|file| (file.id, file.name.clone().into(), size_text(file.size)))
+            .collect(),
+    }
+}
+
+/// Sub-issues and attachments, each a button; `focus` keeps their Tab stops across frames.
+pub(super) fn render_sections(
+    sections: Sections,
+    focus: &mut HashMap<Uuid, FocusHandle>,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let mut handle = |id: Uuid, cx: &mut Context<Workspace>| {
+        focus
+            .entry(id)
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone()
+    };
+    let subs: Vec<_> = sections
+        .sub_issues
+        .into_iter()
+        .map(|(id, label)| {
+            let focus = handle(id.as_uuid(), cx);
+            let element = SharedString::from(format!("sub-{id}"));
+            control(element, Role::Button, label.clone(), &focus, p)
+                .h(px(28.))
+                .px_2()
+                .flex()
+                .items_center()
+                .on_click(cx.listener(move |this, _, window, cx| this.open_panel(id, window, cx)))
+                .child(div().truncate().child(label))
+        })
+        .collect();
+    let files: Vec<_> = sections
+        .files
+        .into_iter()
+        .map(|(id, name, size)| {
+            let focus = handle(id.as_uuid(), cx);
+            let element = SharedString::from(format!("file-{id}"));
+            let opened = name.clone();
+            control(element, Role::Button, format!("{name}, {size}"), &focus, p)
+                .debug_selector({
+                    let name = name.clone();
+                    move || format!("file-{name}")
+                })
+                .h(px(28.))
+                .px_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_attachment(id, opened.clone(), window, cx);
+                }))
+                .child(div().flex_1().truncate().child(name))
+                .child(div().text_color(p.text_muted).child(size))
+        })
+        .collect();
+    let heading = |text: &'static str| div().text_color(p.text_muted).child(text);
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .when(!subs.is_empty(), |column| {
+            column.child(
+                div()
+                    .id("sub-issues")
+                    .role(Role::List)
+                    .aria_label("Sub-issues")
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(heading("Sub-issues"))
+                    .children(subs),
+            )
+        })
+        .child(
+            div()
+                .id("attachments")
+                .role(Role::List)
+                .aria_label("Attachments")
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(heading("Attachments"))
+                .children(files)
+                .child(
+                    div()
+                        .text_color(p.text_faint)
+                        .text_size(px(12.))
+                        .child("Shift+A attaches a file, up to 25 MB."),
+                ),
+        )
+        .into_any_element()
+}
+
+/// The word "Archived" beside an archived issue in the list and on the board.
+pub(super) fn archived_tag(p: &theme::Palette) -> gpui_kit::Div {
+    div()
+        .flex_none()
+        .px_1p5()
+        .rounded(px(4.))
+        .bg(p.raised)
+        .text_size(px(12.))
+        .text_color(p.text_muted)
+        .child("Archived")
+}

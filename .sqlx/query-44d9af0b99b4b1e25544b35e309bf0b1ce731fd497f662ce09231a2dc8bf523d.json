@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH RECURSIVE up (id, parent_id, project_id, archived) AS (\n                   SELECT id, parent_id, project_id, archived_at IS NOT NULL FROM issues\n                   WHERE id = $1\n                   UNION\n                   SELECT i.id, i.parent_id, i.project_id, i.archived_at IS NOT NULL\n                   FROM issues i JOIN up ON i.id = up.parent_id\n               )\n               SELECT id AS \"id!\", parent_id, project_id AS \"project_id!\",\n                   archived AS \"archived!\" FROM up",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "parent_id",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "project_id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "archived!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "44d9af0b99b4b1e25544b35e309bf0b1ce731fd497f662ce09231a2dc8bf523d"
+}

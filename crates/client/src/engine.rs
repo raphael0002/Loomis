@@ -3,12 +3,12 @@
 //! are sent with a stable id; after a reconnect, unacknowledged writes are sent again and the
 //! server applies each id once (ADR 0002).
 use std::{
-    sync::{Arc, PoisonError, RwLock, RwLockReadGuard},
+    sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard},
     thread::JoinHandle,
     time::Duration,
 };
 
-use domain::{IssueId, UserId, WorkspaceId};
+use domain::{AttachmentId, IssueId, UserId, WorkspaceId};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
     Change, ClientMessage, Envelope, MAX_FRAME, Mutation, NotificationRow, Op, PROTOCOL_VERSION,
@@ -33,6 +33,7 @@ use tokio_tungstenite::{
 use uuid::Uuid;
 
 use crate::{
+    auth::{Auth, AuthError},
     cache::{Cache, CacheError},
     model::Model,
 };
@@ -125,6 +126,7 @@ enum Command {
 
 pub struct Engine {
     shared: Arc<Shared>,
+    files: Files,
     commands: Option<mpsc::UnboundedSender<Command>>,
     rejections: mpsc::UnboundedReceiver<Rejection>,
     arrivals: mpsc::UnboundedReceiver<NotificationRow>,
@@ -136,6 +138,7 @@ impl Engine {
     /// Loads the cache into memory, then connects in the background.
     pub fn start(config: Config, mut cache: Cache) -> Result<Self, EngineError> {
         let url = sync_url(&config.server, config.workspace)?;
+        let auth = Auth::new(&config.server).map_err(|_| EngineError::BadUrl)?;
         cache.claim(config.user)?;
         // A cache this build cannot read is refilled by a snapshot instead of blocking startup.
         let (rows, cursor) = if let Ok(loaded) = cache.load() {
@@ -159,6 +162,12 @@ impl Engine {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
+        let files = Files {
+            auth: Arc::new(auth),
+            workspace: config.workspace,
+            token: Arc::new(Mutex::new(config.token.clone())),
+            runtime: runtime.handle().clone(),
+        };
         let mut task = SyncTask {
             shared: Arc::clone(&shared),
             cache,
@@ -174,6 +183,7 @@ impl Engine {
             .spawn(move || run(&runtime, &mut task, stopped))?;
         Ok(Self {
             shared,
+            files,
             commands: Some(commands),
             rejections,
             arrivals,
@@ -242,10 +252,66 @@ impl Engine {
 
     /// A fresh access token after `NeedsAuth` or a refresh; used from the next connection on.
     pub fn set_token(&self, token: String) {
+        token.clone_into(
+            &mut self
+                .files
+                .token
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
         if let Some(commands) = &self.commands {
             // A closed channel means the thread is gone; there is nothing left to tell.
             let _ = commands.send(Command::Token(token));
         }
+    }
+}
+
+/// Attachment calls outside the sync socket, on the engine's runtime.
+struct Files {
+    auth: Arc<Auth>,
+    workspace: WorkspaceId,
+    /// The newest access token.
+    token: Arc<Mutex<String>>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl Engine {
+    /// Uploads `bytes` as a file on `issue`. Its row arrives through sync like any change.
+    pub fn upload(
+        &self,
+        issue: IssueId,
+        name: String,
+        bytes: Vec<u8>,
+    ) -> oneshot::Receiver<Result<AttachmentId, AuthError>> {
+        let (done, result) = oneshot::channel();
+        let (auth, workspace, token) = self.files.call();
+        self.files.runtime.spawn(async move {
+            let uploaded = auth.upload(&token, workspace, issue, &name, bytes).await;
+            // Nobody waiting means the window closed; the upload still counts.
+            let _ = done.send(uploaded);
+        });
+        result
+    }
+
+    /// A browser link to the attachment, valid for a few minutes.
+    pub fn attachment_link(&self, id: AttachmentId) -> oneshot::Receiver<Result<Url, AuthError>> {
+        let (done, result) = oneshot::channel();
+        let (auth, workspace, token) = self.files.call();
+        self.files.runtime.spawn(async move {
+            let _ = done.send(auth.attachment_link(&token, workspace, id).await);
+        });
+        result
+    }
+}
+
+impl Files {
+    fn call(&self) -> (Arc<Auth>, WorkspaceId, String) {
+        let token = self
+            .token
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        (Arc::clone(&self.auth), self.workspace, token)
     }
 }
 

@@ -1,0 +1,491 @@
+//! Labels, milestones, sub-issues, estimates, attachments and purging. The rules come from
+//! `domain`; this checks them against stored rows and writes.
+use std::collections::HashMap;
+
+use domain::{
+    Action, AttachmentId, Day, IssueId, LabelId, MilestoneId, ProjectId, SortKey, Target, UserId,
+    attachment_name, can, can_purge, creates_cycle, estimate, issue_labels, label_color,
+    label_name, milestone_name,
+};
+use protocol::{
+    AttachmentRow, IssuePatch, IssueRow, LabelRow, MilestoneRow, PurgedRow, RejectCode, Row, Set,
+};
+use uuid::Uuid;
+
+use super::{MutationError, Write, reject, visibility_only};
+use crate::db::{self, AttachmentRecord, MilestoneRecord};
+
+/// The planning half of an issue patch, checked and in column types; `None` = unchanged.
+pub(super) struct Plan {
+    pub(super) parent: Option<Set<Uuid>>,
+    pub(super) milestone: Option<Set<Uuid>>,
+    pub(super) labels: Option<Vec<LabelId>>,
+    pub(super) due: Option<Set<i32>>,
+    pub(super) estimate: Option<Set<i16>>,
+}
+
+/// A file to attach, already read and size-checked by the caller.
+pub(crate) struct NewAttachment {
+    pub(crate) id: AttachmentId,
+    pub(crate) issue: IssueId,
+    pub(crate) name: String,
+    pub(crate) mime: String,
+    pub(crate) bytes: axum::body::Bytes,
+}
+
+impl Write {
+    pub(super) async fn planning_op(&mut self, op: protocol::Op) -> Result<(), MutationError> {
+        use protocol::Op;
+        match op {
+            Op::CreateLabel {
+                id,
+                project,
+                name,
+                color,
+            } => self.create_label(id, project, &name, &color).await,
+            Op::CreateMilestone {
+                id,
+                project,
+                name,
+                target,
+                sort_key,
+            } => {
+                self.create_milestone(id, project, &name, target, sort_key)
+                    .await
+            }
+            Op::ArchiveAttachment { id, archived } => self.archive_attachment(id, archived).await,
+            Op::PurgeIssue { id } => self.purge_issue(id).await,
+            _ => Err(reject(RejectCode::Invalid)),
+        }
+    }
+
+    /// The issue as it now streams; it must exist.
+    pub(super) async fn reload(&mut self, id: IssueId) -> Result<IssueRow, MutationError> {
+        db::issue(&mut self.tx, id)
+            .await?
+            .ok_or(reject(RejectCode::NotFound))
+    }
+
+    /// Checks the planning fields of `patch` against `issue` as it was.
+    pub(super) async fn plan(
+        &mut self,
+        issue: &IssueRow,
+        patch: &IssuePatch,
+    ) -> Result<Plan, MutationError> {
+        let parent = match patch.parent {
+            Some(Set::To(parent)) => {
+                self.require_parent(issue, parent).await?;
+                Some(Set::To(parent.as_uuid()))
+            }
+            Some(Set::Clear) => Some(Set::Clear),
+            None => None,
+        };
+        let milestone = match patch.milestone {
+            Some(Set::To(milestone)) => {
+                self.require_milestone(issue.project, milestone).await?;
+                Some(Set::To(milestone.as_uuid()))
+            }
+            Some(Set::Clear) => Some(Set::Clear),
+            None => None,
+        };
+        let labels = match &patch.labels {
+            Some(labels) => {
+                let labels = issue_labels(labels).map_err(|_| reject(RejectCode::Invalid))?;
+                self.require_labels(issue.project, &labels).await?;
+                Some(labels)
+            }
+            None => None,
+        };
+        let estimate = match patch.estimate {
+            Some(Set::To(points)) => {
+                let points = estimate(points).map_err(|_| reject(RejectCode::Invalid))?;
+                Some(Set::To(
+                    i16::try_from(points).map_err(|_| reject(RejectCode::Invalid))?,
+                ))
+            }
+            Some(Set::Clear) => Some(Set::Clear),
+            None => None,
+        };
+        Ok(Plan {
+            parent,
+            milestone,
+            labels,
+            due: match patch.due {
+                Some(Set::To(day)) => Some(Set::To(
+                    day.checked()
+                        .map_err(|_| reject(RejectCode::Invalid))?
+                        .days(),
+                )),
+                Some(Set::Clear) => Some(Set::Clear),
+                None => None,
+            },
+            estimate,
+        })
+    }
+
+    /// A parent is an open issue in the same project that is not `issue` or below it.
+    async fn require_parent(
+        &mut self,
+        issue: &IssueRow,
+        parent: IssueId,
+    ) -> Result<(), MutationError> {
+        // Ancestors of the new parent, itself first; UNION stops on a stored loop.
+        let chain = sqlx::query!(
+            r#"WITH RECURSIVE up (id, parent_id, project_id, archived) AS (
+                   SELECT id, parent_id, project_id, archived_at IS NOT NULL FROM issues
+                   WHERE id = $1
+                   UNION
+                   SELECT i.id, i.parent_id, i.project_id, i.archived_at IS NOT NULL
+                   FROM issues i JOIN up ON i.id = up.parent_id
+               )
+               SELECT id AS "id!", parent_id, project_id AS "project_id!",
+                   archived AS "archived!" FROM up"#,
+            parent.as_uuid()
+        )
+        .fetch_all(&mut *self.tx)
+        .await?;
+        let Some(top) = chain.iter().find(|link| link.id == parent.as_uuid()) else {
+            return Err(reject(RejectCode::Invalid));
+        };
+        if top.project_id != issue.project.as_uuid() || top.archived {
+            return Err(reject(RejectCode::Invalid));
+        }
+        let parents: HashMap<IssueId, IssueId> = chain
+            .iter()
+            .filter_map(|link| {
+                Some((
+                    IssueId::from_uuid(link.id),
+                    IssueId::from_uuid(link.parent_id?),
+                ))
+            })
+            .collect();
+        if creates_cycle(issue.id, parent, |id| parents.get(&id).copied()) {
+            return Err(reject(RejectCode::Invalid));
+        }
+        Ok(())
+    }
+
+    async fn require_milestone(
+        &mut self,
+        project: ProjectId,
+        milestone: MilestoneId,
+    ) -> Result<(), MutationError> {
+        sqlx::query_scalar!(
+            r#"SELECT 1 AS "one!" FROM milestones
+               WHERE id = $1 AND project_id = $2 AND archived_at IS NULL"#,
+            milestone.as_uuid(),
+            project.as_uuid()
+        )
+        .fetch_optional(&mut *self.tx)
+        .await?
+        .map(|_| ())
+        .ok_or(reject(RejectCode::Invalid))
+    }
+
+    /// Every label is live and in `project`.
+    async fn require_labels(
+        &mut self,
+        project: ProjectId,
+        labels: &[LabelId],
+    ) -> Result<(), MutationError> {
+        let ids: Vec<Uuid> = labels.iter().map(|label| label.as_uuid()).collect();
+        let found = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "found!" FROM labels
+               WHERE id = ANY($1) AND project_id = $2 AND archived_at IS NULL"#,
+            &ids,
+            project.as_uuid()
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        if usize::try_from(found).ok() == Some(ids.len()) {
+            Ok(())
+        } else {
+            Err(reject(RejectCode::Invalid))
+        }
+    }
+
+    /// Makes the issue's labels exactly `labels`.
+    pub(super) async fn set_labels(
+        &mut self,
+        issue: IssueId,
+        project: ProjectId,
+        labels: &[LabelId],
+    ) -> Result<(), MutationError> {
+        let ids: Vec<Uuid> = labels.iter().map(|label| label.as_uuid()).collect();
+        sqlx::query!(
+            "DELETE FROM issue_labels WHERE issue_id = $1 AND label_id <> ALL($2)",
+            issue.as_uuid(),
+            &ids
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        sqlx::query!(
+            "INSERT INTO issue_labels (issue_id, label_id, workspace_id, project_id) \
+             SELECT $1, label, $3, $4 FROM unnest($2::uuid[]) AS label \
+             ON CONFLICT DO NOTHING",
+            issue.as_uuid(),
+            &ids,
+            self.workspace.as_uuid(),
+            project.as_uuid()
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    /// Anyone who may create issues in the project may add a label to it.
+    pub(super) async fn create_label(
+        &mut self,
+        id: LabelId,
+        project: ProjectId,
+        name: &str,
+        color: &str,
+    ) -> Result<(), MutationError> {
+        let name = label_name(name).map_err(|_| reject(RejectCode::Invalid))?;
+        let color = label_color(color).map_err(|_| reject(RejectCode::Invalid))?;
+        let (actor, visibility) = self.in_project(project).await?;
+        if !can(&actor, Action::CreateIssue, &visibility_only(visibility)) {
+            return Err(reject(RejectCode::Forbidden));
+        }
+        sqlx::query!(
+            "INSERT INTO labels (id, workspace_id, project_id, name, color) \
+             VALUES ($1, $2, $3, $4, $5)",
+            id.as_uuid(),
+            self.workspace.as_uuid(),
+            project.as_uuid(),
+            name,
+            color
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        let row = Row::Label(LabelRow {
+            id,
+            project,
+            name: name.to_owned(),
+            color: color.to_owned(),
+            archived: false,
+        });
+        self.log(project, row, id.as_uuid(), "insert").await
+    }
+
+    /// Milestones shape the project's plan: managers only.
+    pub(super) async fn create_milestone(
+        &mut self,
+        id: MilestoneId,
+        project: ProjectId,
+        name: &str,
+        target: Option<Day>,
+        sort_key: SortKey,
+    ) -> Result<(), MutationError> {
+        let name = milestone_name(name).map_err(|_| reject(RejectCode::Invalid))?;
+        let target = target
+            .map(Day::checked)
+            .transpose()
+            .map_err(|_| reject(RejectCode::Invalid))?;
+        let (actor, visibility) = self.in_project(project).await?;
+        if !can(&actor, Action::ManageProject, &visibility_only(visibility)) {
+            return Err(reject(RejectCode::Forbidden));
+        }
+        let record = sqlx::query_as!(
+            MilestoneRecord,
+            r#"INSERT INTO milestones (id, workspace_id, project_id, name, target_date, sort_key)
+               VALUES ($1, $2, $3, $4, DATE '1970-01-01' + $5::integer, $6)
+               RETURNING id, project_id, name, target_date - DATE '1970-01-01' AS target,
+                   sort_key, false AS "archived!""#,
+            id.as_uuid(),
+            self.workspace.as_uuid(),
+            project.as_uuid(),
+            name,
+            target.map(Day::days),
+            sort_key.as_str()
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        let row = Row::Milestone(MilestoneRow::try_from(record)?);
+        self.log(project, row, id.as_uuid(), "insert").await
+    }
+
+    /// Stores a file on an issue the actor may comment on.
+    pub(super) async fn attach(&mut self, file: NewAttachment) -> Result<(), MutationError> {
+        let (project, assignee) = self.issue_owner(file.issue).await?;
+        let (actor, visibility) = self.in_project(project).await?;
+        let target = Target {
+            visibility,
+            assignee,
+        };
+        if !can(&actor, Action::Comment, &target) {
+            return Err(reject(RejectCode::Forbidden));
+        }
+        let size = i64::try_from(file.bytes.len()).map_err(|_| reject(RejectCode::Invalid))?;
+        let record = sqlx::query_as!(
+            AttachmentRecord,
+            r#"INSERT INTO attachments (id, workspace_id, project_id, issue_id, filename, size,
+                   mime, uploader_id)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+               RETURNING id, issue_id, project_id, filename, size, mime, uploader_id,
+                   (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
+                   false AS "archived!""#,
+            file.id.as_uuid(),
+            self.workspace.as_uuid(),
+            project.as_uuid(),
+            file.issue.as_uuid(),
+            attachment_name(&file.name),
+            size,
+            file.mime,
+            self.actor.user.as_uuid()
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        sqlx::query!(
+            "INSERT INTO attachment_blobs (attachment_id, workspace_id, bytes) VALUES ($1, $2, $3)",
+            file.id.as_uuid(),
+            self.workspace.as_uuid(),
+            &file.bytes[..]
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        let row = Row::Attachment(AttachmentRow::try_from(record)?);
+        self.log(project, row, file.id.as_uuid(), "insert").await
+    }
+
+    /// The uploader, or anyone who may edit the issue, removes (archives) an attachment.
+    pub(super) async fn archive_attachment(
+        &mut self,
+        id: AttachmentId,
+        archived: bool,
+    ) -> Result<(), MutationError> {
+        let found = sqlx::query!(
+            "SELECT issue_id, uploader_id FROM attachments WHERE id = $1 FOR UPDATE",
+            id.as_uuid()
+        )
+        .fetch_optional(&mut *self.tx)
+        .await?
+        .ok_or(reject(RejectCode::NotFound))?;
+        let (project, assignee) = self.issue_owner(IssueId::from_uuid(found.issue_id)).await?;
+        let (actor, visibility) = self.in_project(project).await?;
+        let target = Target {
+            visibility,
+            assignee,
+        };
+        let own =
+            found.uploader_id == actor.user.as_uuid() && can(&actor, Action::Comment, &target);
+        if !own && !can(&actor, Action::EditIssue, &target) {
+            return Err(reject(RejectCode::Forbidden));
+        }
+        let record = sqlx::query_as!(
+            AttachmentRecord,
+            r#"UPDATE attachments
+               SET archived_at = CASE WHEN $2 THEN COALESCE(archived_at, now()) END
+               WHERE id = $1
+               RETURNING id, issue_id, project_id, filename, size, mime, uploader_id,
+                   (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
+                   archived_at IS NOT NULL AS "archived!""#,
+            id.as_uuid(),
+            archived
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        let row = Row::Attachment(AttachmentRow::try_from(record)?);
+        self.log(project, row, id.as_uuid(), "update").await
+    }
+
+    /// The issue's project and assignee.
+    async fn issue_owner(
+        &mut self,
+        issue: IssueId,
+    ) -> Result<(ProjectId, Option<UserId>), MutationError> {
+        let found = sqlx::query!(
+            "SELECT project_id, assignee_id FROM issues WHERE id = $1",
+            issue.as_uuid()
+        )
+        .fetch_optional(&mut *self.tx)
+        .await?
+        .ok_or(reject(RejectCode::NotFound))?;
+        Ok((
+            ProjectId::from_uuid(found.project_id),
+            found.assignee_id.map(UserId::from_uuid),
+        ))
+    }
+
+    /// Deletes an archived issue and everything hanging off it. Sub-issues stay, without a parent.
+    /// `change_log` is append-only, so its old entries stay; the `Purged` row after them makes
+    /// every replay end without the issue.
+    pub(super) async fn purge_issue(&mut self, id: IssueId) -> Result<(), MutationError> {
+        if !can_purge(&self.actor) {
+            return Err(reject(RejectCode::Forbidden));
+        }
+        let found = sqlx::query!(
+            r#"SELECT project_id, archived_at IS NOT NULL AS "archived!"
+               FROM issues WHERE id = $1 FOR UPDATE"#,
+            id.as_uuid()
+        )
+        .fetch_optional(&mut *self.tx)
+        .await?
+        .ok_or(reject(RejectCode::NotFound))?;
+        let project = ProjectId::from_uuid(found.project_id);
+        self.in_project(project).await?;
+        if !found.archived {
+            return Err(reject(RejectCode::Invalid));
+        }
+        let children = sqlx::query_scalar!(
+            "SELECT id FROM issues WHERE parent_id = $1 ORDER BY number FOR UPDATE",
+            id.as_uuid()
+        )
+        .fetch_all(&mut *self.tx)
+        .await?;
+        for child in children.into_iter().map(IssueId::from_uuid) {
+            let before = self.reload(child).await?;
+            sqlx::query!(
+                "UPDATE issues SET parent_id = NULL WHERE id = $1",
+                child.as_uuid()
+            )
+            .execute(&mut *self.tx)
+            .await?;
+            let after = self.reload(child).await?;
+            self.record_activity(Some(&before), &after).await?;
+            self.log(project, Row::Issue(after), child.as_uuid(), "update")
+                .await?;
+        }
+        self.delete_issue(id).await?;
+        let row = Row::Purged(PurgedRow { issue: id, project });
+        self.log(project, row, id.as_uuid(), "insert").await
+    }
+
+    /// Removes the issue and the rows that hang off it.
+    async fn delete_issue(&mut self, id: IssueId) -> Result<(), MutationError> {
+        let issue = id.as_uuid();
+        sqlx::query!(
+            "DELETE FROM comment_reactions WHERE comment_id IN \
+             (SELECT id FROM comments WHERE issue_id = $1)",
+            issue
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        sqlx::query!("DELETE FROM notifications WHERE issue_id = $1", issue)
+            .execute(&mut *self.tx)
+            .await?;
+        sqlx::query!("DELETE FROM comments WHERE issue_id = $1", issue)
+            .execute(&mut *self.tx)
+            .await?;
+        sqlx::query!("DELETE FROM activity WHERE issue_id = $1", issue)
+            .execute(&mut *self.tx)
+            .await?;
+        sqlx::query!(
+            "DELETE FROM attachment_blobs WHERE attachment_id IN \
+             (SELECT id FROM attachments WHERE issue_id = $1)",
+            issue
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        sqlx::query!("DELETE FROM attachments WHERE issue_id = $1", issue)
+            .execute(&mut *self.tx)
+            .await?;
+        sqlx::query!("DELETE FROM issue_labels WHERE issue_id = $1", issue)
+            .execute(&mut *self.tx)
+            .await?;
+        sqlx::query!("DELETE FROM issues WHERE id = $1", issue)
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(())
+    }
+}

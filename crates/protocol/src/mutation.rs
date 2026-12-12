@@ -1,8 +1,8 @@
 //! Client write requests. The server validates, applies and acknowledges each one.
 use domain::{
-    CommentId, Filter, Grouping, IssueId, IssueType, Layout, NotificationId, Order, Priority,
-    ProjectId, ProjectRole, Reaction, SortKey, UserId, ViewId, Visibility, WorkflowStateId,
-    WorkspaceRole,
+    AttachmentId, CommentId, Day, Filter, Grouping, IssueId, IssueType, LabelId, Layout,
+    MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole, Reaction, SortKey,
+    UserId, ViewId, Visibility, WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -110,6 +110,30 @@ pub enum Op {
         ids: Vec<NotificationId>,
         read: bool,
     },
+    /// A label anyone who creates issues in `project` may then put on them.
+    CreateLabel {
+        id: LabelId,
+        project: ProjectId,
+        name: String,
+        color: String,
+    },
+    /// Project managers only.
+    CreateMilestone {
+        id: MilestoneId,
+        project: ProjectId,
+        name: String,
+        target: Option<Day>,
+        sort_key: SortKey,
+    },
+    /// Removing an attachment archives it; `archived: false` is its Undo.
+    ArchiveAttachment {
+        id: AttachmentId,
+        archived: bool,
+    },
+    /// Deletes an archived issue for good. Admins and owners only; there is no Undo.
+    PurgeIssue {
+        id: IssueId,
+    },
     /// An operation from a newer client; the server rejects it.
     #[serde(other)]
     Unknown,
@@ -130,6 +154,38 @@ pub struct IssuePatch {
     pub assignee: Option<Assignee>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<Set<IssueId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milestone: Option<Set<MilestoneId>>,
+    /// The whole set, replacing the old one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<LabelId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<Set<Day>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<Set<u16>>,
+}
+
+/// A new value for an optional field in a patch: `Clear` empties it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Set<T> {
+    Clear,
+    To(T),
+}
+
+impl<T> Set<T> {
+    /// `None` becomes `Clear`.
+    pub fn from_option(value: Option<T>) -> Self {
+        value.map_or(Self::Clear, Self::To)
+    }
+
+    pub fn into_option(self) -> Option<T> {
+        match self {
+            Self::Clear => None,
+            Self::To(value) => Some(value),
+        }
+    }
 }
 
 /// New assignee in a patch: `Nobody` clears it.

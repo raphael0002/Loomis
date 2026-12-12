@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO issue_labels (issue_id, label_id, workspace_id, project_id) SELECT $1, label, $3, $4 FROM unnest($2::uuid[]) AS label ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ca0f63307551ed2b25fcdf37f50bb11fe8e8d50abc105dbee720aba3dcc2f658"
+}

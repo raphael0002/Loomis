@@ -37,4 +37,16 @@ pub enum DomainError {
     FilterTooLarge,
     #[error("too many saved views")]
     TooManyViews,
+    #[error("a name is needed")]
+    EmptyName,
+    #[error("the name is too long")]
+    NameTooLong,
+    #[error("not a date")]
+    InvalidDate,
+    #[error("too many labels on one issue")]
+    TooManyLabels,
+    #[error("estimate too large")]
+    EstimateTooLarge,
+    #[error("not a colour")]
+    InvalidColor,
 }

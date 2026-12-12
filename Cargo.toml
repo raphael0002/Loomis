@@ -18,7 +18,9 @@ futures-util = { version = "=0.3.34", default-features = false, features = ["sin
 getrandom = "=0.4.4"
 gpui = { package = "gpui-pre", version = "=0.3.16" }
 gpui-kit = "=0.13.0"
+hmac = "=0.13.0"
 insta = "=1.49.0"
+jiff = "=1.1.1"
 keyring-core = "=1.1.0"
 notify-rust = { version = "=4.19.0", default-features = false }
 proptest = "=1.12.0"

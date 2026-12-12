@@ -4,14 +4,14 @@
 use sha2::{Digest, Sha256};
 use std::{path::Path, time::Duration};
 
-use domain::UserId;
+use domain::{IssueId, UserId};
 use protocol::{Change, ProtocolError, Row, decode_row, encode_row};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
 /// Bump when the tables change or `Row` gains a kind this build stores. Older caches are dropped
 /// and refilled, so rows an older build skipped as unknown are fetched again.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 /// Another app instance may hold the write lock briefly.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -130,11 +130,47 @@ impl Cache {
 }
 
 fn upsert(tx: &Transaction<'_>, row: &Row) -> Result<(), CacheError> {
+    if let Row::Purged(purged) = row {
+        return forget(tx, purged.issue);
+    }
     let Some((kind, id)) = key(row) else {
         return Ok(());
     };
     tx.prepare_cached("INSERT OR REPLACE INTO rows (kind, id, payload) VALUES (?1, ?2, ?3)")?
         .execute(params![kind, id.as_bytes().as_slice(), encode_row(row)?])?;
+    Ok(())
+}
+
+/// Drops a purged issue and the stored rows about it.
+fn forget(tx: &Transaction<'_>, issue: IssueId) -> Result<(), CacheError> {
+    tx.execute(
+        "DELETE FROM rows WHERE kind = 'issue' AND id = ?1",
+        [issue.as_uuid().as_bytes().as_slice()],
+    )?;
+    let mut about = Vec::new();
+    let mut stored = tx.prepare(
+        "SELECT kind, id, payload FROM rows WHERE kind IN ('notification', 'attachment')",
+    )?;
+    let mut rows = stored.query([])?;
+    while let Some(row) = rows.next()? {
+        let payload: Vec<u8> = row.get(2)?;
+        let on_issue = match decode_row(&payload)? {
+            Row::Notification(notification) => notification.issue == issue,
+            Row::Attachment(attachment) => attachment.issue == issue,
+            _ => false,
+        };
+        if on_issue {
+            about.push((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?));
+        }
+    }
+    drop(rows);
+    drop(stored);
+    for (kind, id) in about {
+        tx.execute(
+            "DELETE FROM rows WHERE kind = ?1 AND id = ?2",
+            params![kind, id],
+        )?;
+    }
     Ok(())
 }
 
@@ -155,8 +191,11 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
             Some(("project_member", Uuid::from_bytes(id)))
         }
         // Threads load when an issue is opened, never from the cache.
-        Row::Comment(_) | Row::Reaction(_) | Row::Unknown => None,
+        Row::Comment(_) | Row::Reaction(_) | Row::Purged(_) | Row::Unknown => None,
         Row::Notification(notification) => Some(("notification", notification.id.as_uuid())),
+        Row::Label(label) => Some(("label", label.id.as_uuid())),
+        Row::Milestone(milestone) => Some(("milestone", milestone.id.as_uuid())),
+        Row::Attachment(attachment) => Some(("attachment", attachment.id.as_uuid())),
     }
 }
 

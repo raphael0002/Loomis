@@ -3,14 +3,15 @@
 use gpui_kit::{Action, KeyBinding};
 
 use super::{
-    ArchivePerson, ChangeProjectRole, ChangeRole, ClearFilters, ColumnLeft, ColumnRight,
-    CommentOnIssue, CopyInvite, CreateIssue, CreateProject, DeleteComment, DeleteView, Dismiss,
-    EditComment, EditDescription, FilePin, FocusNext, FocusPrevious, GroupBy, InvitePeople,
-    MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject, OpenFilter, OpenInbox,
-    OpenPalette, OpenPeople, OrderBy, PickAssignee, PickPriority, PickStatus, PinToSidebar,
-    PreviousIssue, PreviousProject, Project1, Project2, Project3, Project4, Project5, Project6,
-    Project7, Project8, Project9, ReactToComment, ReadAll, ReplyToComment, SaveView, ToggleChosen,
-    ToggleLayout, ToggleRead, ToggleSidebar, Undo,
+    ArchiveIssue, ArchivePerson, AttachFile, ChangeProjectRole, ChangeRole, ClearFilters,
+    ColumnLeft, ColumnRight, CommentOnIssue, CopyInvite, CreateIssue, CreateProject, DeleteComment,
+    DeleteView, Dismiss, EditComment, EditDescription, FilePin, FocusNext, FocusPrevious, GroupBy,
+    InvitePeople, MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject, OpenFilter,
+    OpenInbox, OpenPalette, OpenPeople, OrderBy, PickAssignee, PickDue, PickEstimate, PickLabels,
+    PickMilestone, PickParent, PickPriority, PickStatus, PinToSidebar, PreviousIssue,
+    PreviousProject, Project1, Project2, Project3, Project4, Project5, Project6, Project7,
+    Project8, Project9, PurgeIssue, ReactToComment, ReadAll, ReplyToComment, SaveView,
+    ToggleArchived, ToggleChosen, ToggleLayout, ToggleRead, ToggleSidebar, Undo,
 };
 
 /// Where a command's keys work.
@@ -52,13 +53,22 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 55] = [
+pub(super) static COMMANDS: [Command; 64] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
     command!("Change priority", PickPriority, ["p"], scope: Free, listed: true),
     command!("Change assignee", PickAssignee, ["a"], scope: Free, listed: true),
     command!("Edit description", EditDescription, ["e"], scope: Free, listed: true),
+    command!("Change labels", PickLabels, ["l"], scope: Free, listed: true),
+    command!("Change due date", PickDue, ["d"], scope: Free, listed: true),
+    command!("Change estimate", PickEstimate, ["shift-e"], scope: Free, listed: true),
+    command!("Set parent issue", PickParent, ["alt-p"], scope: Free, listed: true),
+    command!("Set milestone", PickMilestone, ["shift-m"], scope: Free, listed: true),
+    command!("Attach file", AttachFile, ["shift-a"], scope: Free, listed: true),
+    command!("Archive or restore issue", ArchiveIssue, ["ctrl-delete"], scope: Free, listed: true),
+    command!("Delete issue for good", PurgeIssue, ["shift-delete"], scope: Free, listed: true),
+    command!("Show or hide archived issues", ToggleArchived, ["alt-a"], scope: Free, listed: true),
     command!("Comment", CommentOnIssue, ["m"], scope: Free, listed: true),
     command!("Select issue", ToggleChosen, ["x"], scope: Free, listed: true),
     command!("Switch between list and board", ToggleLayout, ["ctrl-b"], scope: Free, listed: true),
@@ -71,8 +81,8 @@ pub(super) static COMMANDS: [Command; 55] = [
     command!("Undo", Undo, ["ctrl-z"], scope: Free, listed: true),
     command!("Next issue", NextIssue, ["j", "down"], scope: Free, listed: true),
     command!("Previous issue", PreviousIssue, ["k", "up"], scope: Free, listed: true),
-    command!("Column to the left", ColumnLeft, ["h", "left"], scope: Free, listed: false),
-    command!("Column to the right", ColumnRight, ["l", "right"], scope: Free, listed: false),
+    command!("Column to the left", ColumnLeft, ["left"], scope: Free, listed: false),
+    command!("Column to the right", ColumnRight, ["right"], scope: Free, listed: false),
     command!("Move issue up", MoveUp, ["ctrl-up"], scope: Free, listed: true),
     command!("Move issue down", MoveDown, ["ctrl-down"], scope: Free, listed: true),
     command!("Move issue to the left column", MoveLeft, ["ctrl-left"], scope: Free, listed: true),

@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE issues SET state_id = $2, sort_key = $3,\n                   started_at = CASE $4 WHEN 'set' THEN COALESCE(started_at, now())\n                                        WHEN 'clear' THEN NULL ELSE started_at END,\n                   completed_at = CASE $5 WHEN 'set' THEN COALESCE(completed_at, now())\n                                          WHEN 'clear' THEN NULL ELSE completed_at END,\n                   canceled_at = CASE $6 WHEN 'set' THEN COALESCE(canceled_at, now())\n                                         WHEN 'clear' THEN NULL ELSE canceled_at END\n               WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5a6f473b66b06a81518042dd454a6ab01dda70dde3bfcd2a04c857d1fbcc92c0"
+}

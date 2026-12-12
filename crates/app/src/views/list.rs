@@ -25,6 +25,7 @@ use uuid::Uuid;
 use super::{
     CreateIssue, Layout, Workspace, board,
     panel::{PRIORITIES, Property, priority_label},
+    planning,
     sidebar::control,
     view_bar::{self, ViewState, facets},
 };
@@ -49,6 +50,9 @@ enum Entry {
         priority: Priority,
         /// (initials, name)
         assignee: Option<(SharedString, SharedString)>,
+        /// "Jan 15", and whether it is overdue.
+        due: Option<(SharedString, bool)>,
+        archived: bool,
     },
 }
 
@@ -198,7 +202,7 @@ impl IssueList {
         states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
         let all: Vec<_> = model
             .issues()
-            .filter(|i| i.project == project && !i.archived)
+            .filter(|i| i.project == project && (view.archived || !i.archived))
             .collect();
         // Filter first: only the shown issues are sorted.
         let mut issues: Vec<_> = all
@@ -217,10 +221,11 @@ impl IssueList {
         self.rows.retain(|id, _| {
             model
                 .issue(*id)
-                .is_some_and(|i| i.project == project && !i.archived)
+                .is_some_and(|i| i.project == project && (view.archived || !i.archived))
         });
         let names: HashMap<_, _> = model.members().map(|m| (m.user, m.name.as_str())).collect();
         let category: HashMap<_, _> = states.iter().map(|s| (s.id, s.category)).collect();
+        let today = planning::today();
         self.entries.clear();
         for (header, mine) in groups.headers.iter().zip(&grouped) {
             if mine.is_empty() {
@@ -233,29 +238,10 @@ impl IssueList {
                     count: mine.len(),
                 });
             }
-            self.entries.extend(mine.iter().map(|issue| {
-                // Number 0 means the server has not confirmed the issue yet.
-                let (number, label) = if issue.number == 0 {
-                    (format!("{key}-…"), format!("{} (saving)", issue.title))
-                } else {
-                    let number = format!("{key}-{}", issue.number);
-                    let label = format!("{number} {}", issue.title);
-                    (number, label)
-                };
-                let assignee = issue.assignee.map(|user| {
-                    let name = names.get(&user).copied().unwrap_or("Former member");
-                    (theme::initials(name).into(), name.to_owned().into())
-                });
-                Entry::Issue {
-                    id: issue.id,
-                    label: label.into(),
-                    number: number.into(),
-                    title: issue.title.clone().into(),
-                    category: category.get(&issue.state).copied(),
-                    priority: issue.priority,
-                    assignee,
-                }
-            }));
+            self.entries.extend(
+                mine.iter()
+                    .map(|issue| issue_entry(issue, key, &names, &category, today)),
+            );
         }
         let shown: HashSet<IssueId> = self.issue_ids().collect();
         self.chosen.retain(|id| shown.contains(id));
@@ -413,8 +399,13 @@ impl IssueList {
                 category,
                 priority,
                 assignee,
+                due,
+                archived,
             } => {
                 let id = *id;
+                let due = due
+                    .clone()
+                    .map(|(text, overdue)| due_chip(index, text, overdue, &p));
                 let chosen = self.chosen.contains(&id);
                 let focus = self
                     .rows
@@ -468,7 +459,8 @@ impl IssueList {
                             .child(number.clone()),
                     )
                     .children(status)
-                    .child(div().flex_1().truncate().child(title.clone()))
+                    .child(title_cell(title.clone(), *archived, &p))
+                    .children(due)
                     .child(
                         cell(id, number, "assignee", Property::Assignee, "Change assignee", cx)
                             .child(assignee_icon),
@@ -477,6 +469,89 @@ impl IssueList {
             }
         }
     }
+}
+
+/// One issue's row.
+fn issue_entry(
+    issue: &IssueRow,
+    key: &str,
+    names: &HashMap<UserId, &str>,
+    category: &HashMap<WorkflowStateId, StatusCategory>,
+    today: domain::Day,
+) -> Entry {
+    // Number 0 means the server has not confirmed the issue yet.
+    let (number, label) = if issue.number == 0 {
+        (format!("{key}-…"), format!("{} (saving)", issue.title))
+    } else {
+        let number = format!("{key}-{}", issue.number);
+        let label = format!("{number} {}", issue.title);
+        (number, label)
+    };
+    let label = if issue.archived {
+        format!("{label}, archived")
+    } else {
+        label
+    };
+    let state = category.get(&issue.state).copied();
+    let closed = matches!(state, Some(StatusCategory::Done | StatusCategory::Canceled));
+    let due = issue.due.map(|day| {
+        let text = planning::date_text(day, today);
+        (text.into(), day < today && !closed)
+    });
+    let assignee = issue.assignee.map(|user| {
+        let name = names.get(&user).copied().unwrap_or("Former member");
+        (theme::initials(name).into(), name.to_owned().into())
+    });
+    Entry::Issue {
+        id: issue.id,
+        label: label.into(),
+        number: number.into(),
+        title: issue.title.clone().into(),
+        category: state,
+        priority: issue.priority,
+        assignee,
+        due,
+        archived: issue.archived,
+    }
+}
+
+/// The title; an archived issue says so in words and shows muted.
+fn title_cell(title: SharedString, archived: bool, p: &theme::Palette) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .truncate()
+                .when(archived, |text| text.text_color(p.text_muted))
+                .child(title),
+        )
+        .when(archived, |cell| cell.child(planning::archived_tag(p)))
+}
+
+/// "Jan 15" beside the title; overdue says so in words as well as in colour.
+fn due_chip(index: usize, text: SharedString, overdue: bool, p: &theme::Palette) -> AnyElement {
+    let label = if overdue {
+        format!("Overdue, due {text}")
+    } else {
+        format!("Due {text}")
+    };
+    div()
+        .id(("row-due", index))
+        .role(Role::Label)
+        .aria_label(label)
+        .flex_none()
+        .px_1p5()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(if overdue { p.danger } else { p.border })
+        .text_size(px(12.))
+        .text_color(if overdue { p.danger } else { p.text_muted })
+        .child(text)
+        .into_any_element()
 }
 
 /// The priority icon, or a dash for none.

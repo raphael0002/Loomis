@@ -11,7 +11,7 @@ use gpui_kit::{
 use protocol::Op;
 
 use super::{
-    Workspace,
+    Workspace, planning,
     sidebar::control,
     view_bar::{ViewState, facets},
 };
@@ -31,6 +31,7 @@ struct Card {
     priority: Priority,
     /// (initials, name) of the assignee.
     assignee: Option<(SharedString, SharedString)>,
+    archived: bool,
 }
 
 struct Column {
@@ -122,7 +123,11 @@ impl Board {
         states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
         let mut issues: Vec<_> = model
             .issues()
-            .filter(|i| i.project == project && !i.archived && view.filter.matches(&facets(i)))
+            .filter(|i| {
+                i.project == project
+                    && (view.archived || !i.archived)
+                    && view.filter.matches(&facets(i))
+            })
             .collect();
         // The board keeps the hand-made order whatever the view's order: dragging sets it.
         // Equal keys (two clients appending at once) fall back to the id, so every window agrees.
@@ -154,6 +159,11 @@ impl Board {
                 let label = format!("{number} {}", issue.title);
                 (number, label)
             };
+            let label = if issue.archived {
+                format!("{label}, archived")
+            } else {
+                label
+            };
             let assignee = issue.assignee.map(|user| {
                 let name = names.get(&user).copied().unwrap_or("Former member");
                 (theme::initials(name).into(), name.to_owned().into())
@@ -166,6 +176,7 @@ impl Board {
                 title: issue.title.clone().into(),
                 priority: issue.priority,
                 assignee,
+                archived: issue.archived,
             });
         }
         drop(model);
@@ -484,6 +495,7 @@ impl Board {
                         .text_size(px(12.))
                         .child(card.number.clone()),
                 )
+                .when(card.archived, |line| line.child(planning::archived_tag(p)))
                 .children(theme::priority_icon(("priority", row), card.priority, cx))
                 .when_some(card.assignee.clone(), |line, (initials, name)| {
                     line.child(
@@ -504,7 +516,12 @@ impl Board {
                     )
                 }),
         )
-        .child(div().line_clamp(2).child(card.title.clone()))
+        .child(
+            div()
+                .line_clamp(2)
+                .when(card.archived, |title| title.text_color(p.text_muted))
+                .child(card.title.clone()),
+        )
         .into_any_element()
     }
 }
@@ -649,6 +666,7 @@ fn column(
                 .id(("no-issues", index))
                 .role(Role::Label)
                 .aria_label(EMPTY_COLUMN)
+                .w_full()
                 .px_3()
                 .text_center()
                 .text_color(p.text_faint)

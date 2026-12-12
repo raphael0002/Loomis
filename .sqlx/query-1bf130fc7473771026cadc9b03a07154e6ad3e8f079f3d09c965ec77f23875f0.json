@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, project_id, number, title, description_md, state_id, type AS issue_type,\n               priority, assignee_id, sort_key, archived_at IS NOT NULL AS \"archived!\"\n           FROM issues ORDER BY project_id, number",
+  "query": "SELECT id, project_id, number, title, description_md, state_id, type AS issue_type,\n               priority, assignee_id, sort_key, archived_at IS NOT NULL AS \"archived!\",\n               parent_id, milestone_id,\n               ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id\n                     ORDER BY label_id) AS \"labels!\",\n               due_date - DATE '1970-01-01' AS due, estimate_points AS estimate\n           FROM issues ORDER BY project_id, number",
   "describe": {
     "columns": [
       {
@@ -118,6 +118,51 @@
         "name": "archived!",
         "type_info": "Bool",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "parent_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "parent_id"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "milestone_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "milestone_id"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "labels!",
+        "type_info": "UuidArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 14,
+        "name": "due",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 15,
+        "name": "estimate",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "estimate_points"
+          }
+        }
       }
     ],
     "parameters": {
@@ -134,8 +179,13 @@
       false,
       true,
       false,
-      null
+      null,
+      true,
+      true,
+      null,
+      null,
+      true
     ]
   },
-  "hash": "0f6d9009d25ededb2bfbe3661e33ef598b9ff05916527171cf25f56cc74dcbe8"
+  "hash": "1bf130fc7473771026cadc9b03a07154e6ad3e8f079f3d09c965ec77f23875f0"
 }

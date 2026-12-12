@@ -28,6 +28,7 @@ use super::{
     CommentOnIssue, DeleteComment, EditComment, ReactToComment, ReplyToComment, Workspace,
     panel::{Aim, priority_label, type_label},
     picker::{Choice, Picker, Value},
+    planning,
     sidebar::control,
 };
 use crate::{shell, theme};
@@ -573,6 +574,48 @@ fn activity_text(model: &client::Model, row: &ActivityRow) -> Option<String> {
         ActivityField::Assignee => format!("unassigned {}", person(old)),
         ActivityField::Archived if new == Some("true") => "archived the issue".to_owned(),
         ActivityField::Archived => "restored the issue".to_owned(),
+        ActivityField::Labels => {
+            let names: Vec<_> = new
+                .unwrap_or_default()
+                .split(',')
+                .filter_map(|id| id.parse().ok())
+                .filter_map(|id| model.label(id))
+                .map(|label| label.name.as_str())
+                .collect();
+            if names.is_empty() {
+                "removed the labels".to_owned()
+            } else {
+                format!("set the labels to {}", names.join(", "))
+            }
+        }
+        ActivityField::Parent => match new
+            .and_then(|id| id.parse().ok())
+            .and_then(|id| model.issue(id))
+        {
+            Some(parent) => format!(
+                "made it a sub-issue of {}",
+                planning::issue_key(model, parent)
+            ),
+            None => "removed the parent issue".to_owned(),
+        },
+        ActivityField::Milestone => match new
+            .and_then(|id| id.parse().ok())
+            .and_then(|id| model.milestone(id))
+        {
+            Some(milestone) => format!("moved it to the {} milestone", milestone.name),
+            None => "removed the milestone".to_owned(),
+        },
+        ActivityField::Due => match new.and_then(|day| day.parse().ok()) {
+            Some(day) => format!(
+                "set the due date to {}",
+                planning::date_text(day, planning::today())
+            ),
+            None => "removed the due date".to_owned(),
+        },
+        ActivityField::Estimate => match new.and_then(|points| points.parse().ok()) {
+            Some(points) => format!("estimated it at {}", planning::points_text(points)),
+            None => "removed the estimate".to_owned(),
+        },
         ActivityField::Unknown => return None,
     };
     Some(format!("{actor} {did}, {}", ago(row.at_ms)))

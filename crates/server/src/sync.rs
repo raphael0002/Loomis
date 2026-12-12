@@ -109,6 +109,11 @@ impl Writer {
             self.channel.changes.send(changes.into()).ok();
         }
     }
+
+    /// After a commit that may or may not have landed: every socket here resyncs.
+    pub(crate) fn resync(&self) {
+        self.channel.changes.send(Arc::from([])).ok();
+    }
 }
 
 impl Hub {
@@ -770,7 +775,11 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     let issues = sqlx::query_as!(
         IssueRecord,
         r#"SELECT id, project_id, number, title, description_md, state_id, type AS issue_type,
-               priority, assignee_id, sort_key, archived_at IS NOT NULL AS "archived!"
+               priority, assignee_id, sort_key, archived_at IS NOT NULL AS "archived!",
+               parent_id, milestone_id,
+               ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id
+                     ORDER BY label_id) AS "labels!",
+               due_date - DATE '1970-01-01' AS due, estimate_points AS estimate
            FROM issues ORDER BY project_id, number"#
     )
     .fetch_all(&mut **tx)
@@ -778,8 +787,53 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     for issue in issues {
         rows.push(Row::Issue(issue.try_into()?));
     }
+    rows.extend(planning(tx).await?);
     rows.extend(own(tx, view).await?);
     Ok(rows.into_iter().filter_map(|row| view.shown(row)).collect())
+}
+
+/// Live labels and milestones, and attachment metadata (never bytes).
+async fn planning(tx: &mut Tx) -> Result<Vec<Row>, SyncError> {
+    let mut rows = Vec::new();
+    let labels = sqlx::query!(
+        "SELECT id, project_id, name, color FROM labels WHERE archived_at IS NULL \
+         ORDER BY project_id, lower(name)"
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    rows.extend(labels.into_iter().map(|label| {
+        Row::Label(protocol::LabelRow {
+            id: domain::LabelId::from_uuid(label.id),
+            project: ProjectId::from_uuid(label.project_id),
+            name: label.name,
+            color: label.color,
+            archived: false,
+        })
+    }));
+    let milestones = sqlx::query_as!(
+        db::MilestoneRecord,
+        r#"SELECT id, project_id, name, target_date - DATE '1970-01-01' AS target, sort_key,
+               false AS "archived!"
+           FROM milestones WHERE archived_at IS NULL ORDER BY project_id, sort_key"#
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for milestone in milestones {
+        rows.push(Row::Milestone(milestone.try_into()?));
+    }
+    let attachments = sqlx::query_as!(
+        db::AttachmentRecord,
+        r#"SELECT id, issue_id, project_id, filename, size, mime, uploader_id,
+               (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
+               false AS "archived!"
+           FROM attachments WHERE archived_at IS NULL ORDER BY issue_id, created_at"#
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for attachment in attachments {
+        rows.push(Row::Attachment(attachment.try_into()?));
+    }
+    Ok(rows)
 }
 
 /// The member's own rows: saved views and the newest of their notifications.

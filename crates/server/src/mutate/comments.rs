@@ -338,5 +338,35 @@ fn changed_fields(before: Option<&IssueRow>, after: &IssueRow) -> Vec<Entry> {
             Some(after.archived.to_string()),
         ));
     }
+    if before.labels != after.labels {
+        // Comma-separated label ids.
+        let labels = |issue: &IssueRow| {
+            Some(
+                issue
+                    .labels
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            )
+        };
+        entries.push(("labels", labels(before), labels(after)));
+    }
+    if before.parent != after.parent {
+        let parent = |issue: &IssueRow| issue.parent.map(|id| id.to_string());
+        entries.push(("parent", parent(before), parent(after)));
+    }
+    if before.milestone != after.milestone {
+        let milestone = |issue: &IssueRow| issue.milestone.map(|id| id.to_string());
+        entries.push(("milestone", milestone(before), milestone(after)));
+    }
+    if before.due != after.due {
+        let due = |issue: &IssueRow| issue.due.map(|day| day.to_string());
+        entries.push(("due", due(before), due(after)));
+    }
+    if before.estimate != after.estimate {
+        let points = |issue: &IssueRow| issue.estimate.map(|points| points.to_string());
+        entries.push(("estimate", points(before), points(after)));
+    }
     entries
 }

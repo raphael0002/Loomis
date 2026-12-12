@@ -4,16 +4,19 @@
 use std::collections::{HashMap, HashSet};
 
 use domain::{
-    Actor, CommentId, IssueId, MembershipStatus, NotificationId, ProjectId, ProjectRole, Reaction,
-    UserId, VIEWS_MAX, ViewId, WorkflowStateId, project_role_for,
+    Actor, AttachmentId, CommentId, IssueId, LabelId, MembershipStatus, MilestoneId,
+    NotificationId, ProjectId, ProjectRole, Reaction, UserId, VIEWS_MAX, ViewId, WorkflowStateId,
+    project_role_for,
 };
 use protocol::{
-    Assignee, Change, CommentRow, IssuePatch, IssueRow, MemberRow, Mutation, NotificationRow, Op,
-    ProjectMemberRow, ProjectRow, Row, StateRow, ViewRow,
+    Assignee, AttachmentRow, Change, CommentRow, IssuePatch, IssueRow, LabelRow, MemberRow,
+    MilestoneRow, Mutation, NotificationRow, Op, ProjectMemberRow, ProjectRow, Row, Set, StateRow,
+    ViewRow,
 };
 use uuid::Uuid;
 
 mod inbox;
+mod planning;
 mod search;
 mod thread;
 
@@ -34,6 +37,9 @@ struct Rows {
     reactions: HashSet<(CommentId, UserId, Reaction)>,
     /// This user's newest notifications.
     notifications: HashMap<NotificationId, NotificationRow>,
+    labels: HashMap<LabelId, LabelRow>,
+    milestones: HashMap<MilestoneId, MilestoneRow>,
+    attachments: HashMap<AttachmentId, AttachmentRow>,
 }
 
 impl Rows {
@@ -93,6 +99,25 @@ impl Rows {
                 self.notifications.insert(notification.id, notification);
                 Some(Entity::Inbox)
             }
+            Row::Label(label) => {
+                let id = label.id;
+                self.labels.insert(id, label);
+                Some(Entity::Label(id))
+            }
+            Row::Milestone(milestone) => {
+                let id = milestone.id;
+                self.milestones.insert(id, milestone);
+                Some(Entity::Milestone(id))
+            }
+            Row::Attachment(attachment) => {
+                let id = attachment.id;
+                self.attachments.insert(id, attachment);
+                Some(Entity::Attachment(id))
+            }
+            Row::Purged(purged) => {
+                self.forget(purged.issue);
+                Some(Entity::Issue(purged.issue))
+            }
             Row::Unknown => None,
         }
     }
@@ -110,14 +135,18 @@ enum Entity {
     Reaction((CommentId, UserId, Reaction)),
     /// A read write may name many notifications, so they count as one.
     Inbox,
+    Label(LabelId),
+    Milestone(MilestoneId),
+    Attachment(AttachmentId),
 }
 
 fn entity(me: UserId, op: &Op) -> Option<Entity> {
     match op {
         Op::CreateProject { id, .. } => Some(Entity::Project(*id)),
-        Op::CreateIssue { id, .. } | Op::UpdateIssue { id, .. } | Op::MoveIssue { id, .. } => {
-            Some(Entity::Issue(*id))
-        }
+        Op::CreateIssue { id, .. }
+        | Op::UpdateIssue { id, .. }
+        | Op::MoveIssue { id, .. }
+        | Op::PurgeIssue { id } => Some(Entity::Issue(*id)),
         Op::SaveView { id, .. } | Op::ArchiveView { id, .. } => Some(Entity::View(*id)),
         Op::InviteMember { user, .. }
         | Op::SetMemberRole { user, .. }
@@ -130,6 +159,9 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
             comment, reaction, ..
         } => Some(Entity::Reaction((*comment, me, *reaction))),
         Op::ReadNotifications { .. } => Some(Entity::Inbox),
+        Op::CreateLabel { id, .. } => Some(Entity::Label(*id)),
+        Op::CreateMilestone { id, .. } => Some(Entity::Milestone(*id)),
+        Op::ArchiveAttachment { id, .. } => Some(Entity::Attachment(*id)),
         Op::Unknown => None,
     }
 }
@@ -210,6 +242,11 @@ impl Model {
                         .assignee
                         .map(|_| was.assignee.map_or(Assignee::Nobody, Assignee::User)),
                     archived: patch.archived.map(|_| was.archived),
+                    parent: patch.parent.map(|_| Set::from_option(was.parent)),
+                    milestone: patch.milestone.map(|_| Set::from_option(was.milestone)),
+                    labels: patch.labels.as_ref().map(|_| was.labels.clone()),
+                    due: patch.due.map(|_| Set::from_option(was.due)),
+                    estimate: patch.estimate.map(|_| Set::from_option(was.estimate)),
                 };
                 Some(Op::UpdateIssue { id: *id, patch })
             }
@@ -271,10 +308,18 @@ impl Model {
                     .reactions
                     .contains(&(*comment, self.me, *reaction)),
             }),
+            Op::ArchiveAttachment { id, .. } => Some(Op::ArchiveAttachment {
+                id: *id,
+                archived: self.shown.attachments.get(id)?.archived,
+            }),
             Op::CreateProject { .. }
             | Op::CreateIssue { .. }
             | Op::InviteMember { .. }
             | Op::CreateComment { .. }
+            | Op::CreateLabel { .. }
+            | Op::CreateMilestone { .. }
+            // Purging is for good.
+            | Op::PurgeIssue { .. }
             // Read state is no undo step: U toggles it back.
             | Op::ReadNotifications { .. }
             | Op::Unknown => None,
@@ -379,6 +424,10 @@ impl Model {
             if !self.keeps(&change.row) {
                 continue;
             }
+            if let Row::Purged(purged) = &change.row {
+                self.shown.forget(purged.issue);
+                self.histories.remove(&purged.issue);
+            }
             let entity = self.confirmed.put(change.row.clone());
             match entity {
                 Some(entity) if self.touches(entity) => self.recompute(entity),
@@ -463,6 +512,18 @@ impl Model {
                 .shown
                 .notifications
                 .clone_from(&self.confirmed.notifications),
+            Entity::Label(id) => {
+                let confirmed = self.confirmed.labels.get(&id).cloned();
+                restore(&mut self.shown.labels, id, confirmed);
+            }
+            Entity::Milestone(id) => {
+                let confirmed = self.confirmed.milestones.get(&id).cloned();
+                restore(&mut self.shown.milestones, id, confirmed);
+            }
+            Entity::Attachment(id) => {
+                let confirmed = self.confirmed.attachments.get(&id).cloned();
+                restore(&mut self.shown.attachments, id, confirmed);
+            }
         }
         for pending in &self.pending {
             if self::entity(self.me, &pending.mutation.op) == Some(entity) {
@@ -530,32 +591,16 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
                 assignee: *assignee,
                 sort_key: sort_key.clone(),
                 archived: false,
+                parent: None,
+                milestone: None,
+                labels: Vec::new(),
+                due: None,
+                estimate: None,
             });
         }
         Op::UpdateIssue { id, patch } => {
-            let Some(issue) = rows.issues.get_mut(id) else {
-                return;
-            };
-            if let Some(title) = &patch.title {
-                issue.title.clone_from(title);
-            }
-            if let Some(description) = &patch.description_md {
-                issue.description_md.clone_from(description);
-            }
-            if let Some(priority) = patch.priority {
-                issue.priority = priority;
-            }
-            if let Some(issue_type) = patch.issue_type {
-                issue.issue_type = issue_type;
-            }
-            if let Some(assignee) = patch.assignee {
-                issue.assignee = match assignee {
-                    Assignee::Nobody => None,
-                    Assignee::User(user) => Some(user),
-                };
-            }
-            if let Some(archived) = patch.archived {
-                issue.archived = archived;
+            if let Some(issue) = rows.issues.get_mut(id) {
+                patch_issue(issue, patch);
             }
         }
         Op::MoveIssue {
@@ -584,8 +629,38 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
                 }
             }
         }
+        Op::CreateLabel { .. }
+        | Op::CreateMilestone { .. }
+        | Op::ArchiveAttachment { .. }
+        | Op::PurgeIssue { .. } => planning::apply_op(rows, op),
         Op::Unknown => {}
     }
+}
+
+/// Writes the patched fields only.
+fn patch_issue(issue: &mut IssueRow, patch: &IssuePatch) {
+    if let Some(title) = &patch.title {
+        issue.title.clone_from(title);
+    }
+    if let Some(description) = &patch.description_md {
+        issue.description_md.clone_from(description);
+    }
+    if let Some(priority) = patch.priority {
+        issue.priority = priority;
+    }
+    if let Some(issue_type) = patch.issue_type {
+        issue.issue_type = issue_type;
+    }
+    if let Some(assignee) = patch.assignee {
+        issue.assignee = match assignee {
+            Assignee::Nobody => None,
+            Assignee::User(user) => Some(user),
+        };
+    }
+    if let Some(archived) = patch.archived {
+        issue.archived = archived;
+    }
+    planning::apply_patch(issue, patch);
 }
 
 /// An invite never overwrites a member the server already confirmed.
@@ -636,6 +711,10 @@ fn apply_people_op(rows: &mut Rows, op: &Op) {
         | Op::ArchiveComment { .. }
         | Op::React { .. }
         | Op::ReadNotifications { .. }
+        | Op::CreateLabel { .. }
+        | Op::CreateMilestone { .. }
+        | Op::ArchiveAttachment { .. }
+        | Op::PurgeIssue { .. }
         | Op::Unknown => {}
     }
 }
@@ -686,6 +765,10 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::ArchiveComment { .. }
         | Op::React { .. }
         | Op::ReadNotifications { .. }
+        | Op::CreateLabel { .. }
+        | Op::CreateMilestone { .. }
+        | Op::ArchiveAttachment { .. }
+        | Op::PurgeIssue { .. }
         | Op::Unknown => {}
     }
 }

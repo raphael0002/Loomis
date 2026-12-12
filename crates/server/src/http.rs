@@ -1,4 +1,4 @@
-//! HTTP surface: health, metrics, sign-in and the sync socket. `/metrics` is for the VM's
+//! HTTP surface: health, metrics, sign-in, the sync socket and attachments. `/metrics` is for the VM's
 //! monitoring only; Caddy does not expose it publicly.
 use std::{
     future::Future,
@@ -9,14 +9,16 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{ConnectInfo, FromRequestParts, Query, Request, State, WebSocketUpgrade},
+    extract::{
+        ConnectInfo, DefaultBodyLimit, FromRequestParts, Query, Request, State, WebSocketUpgrade,
+    },
     http::{StatusCode, header, request::Parts},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
     serve::ListenerExt,
 };
-use domain::{UserId, WorkspaceId};
+use domain::{ATTACHMENT_MAX_BYTES, UserId, WorkspaceId};
 use protocol::{AuthConfig, MAX_FRAME, Me, Provider, RefreshRequest, SignInRequest, Tokens};
 use serde::Deserialize;
 use sqlx::PgPool;
@@ -26,18 +28,20 @@ use uuid::Uuid;
 use crate::{
     auth::{self, AuthError, OidcProvider},
     db,
+    files::{self, Signer},
     limit::{self, Limiter},
     sync::{Connection, Hub},
     view::View,
 };
 
 #[derive(Clone)]
-struct AppState {
-    pool: PgPool,
+pub(crate) struct AppState {
+    pub(crate) pool: PgPool,
     started: Instant,
     providers: Arc<[OidcProvider]>,
     http: reqwest::Client,
-    hub: Arc<Hub>,
+    pub(crate) hub: Arc<Hub>,
+    pub(crate) signer: Arc<Signer>,
 }
 
 /// Serves until `shutdown` resolves, then drains in-flight requests. Sign-in offers `providers`
@@ -54,8 +58,13 @@ pub async fn serve(
         providers: providers.into_iter().collect(),
         http: auth::http_client().map_err(std::io::Error::other)?,
         hub: Arc::new(Hub::new()),
+        signer: Arc::new(Signer::new()?),
     };
-    let (auth_limit, sync_limit) = (Arc::new(per_client()), Arc::new(per_client()));
+    let (auth_limit, sync_limit, files_limit) = (
+        Arc::new(per_client()),
+        Arc::new(per_client()),
+        Arc::new(per_client()),
+    );
     let auth = Router::new()
         .route("/auth/config", get(auth_config))
         .route("/auth/sign-in", post(sign_in))
@@ -73,12 +82,23 @@ pub async fn serve(
                 Arc::clone(&sync_limit),
                 limited,
             ));
-    let housekeeping = housekeeping(state.pool.clone(), [auth_limit, sync_limit]);
+    // The body limit refuses a larger upload before it is read.
+    let attachments = Router::new()
+        .route("/attachments", post(files::upload))
+        .route("/attachments/{id}/link", get(files::link))
+        .route("/files/{id}", get(files::download))
+        .layer(DefaultBodyLimit::max(ATTACHMENT_MAX_BYTES))
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&files_limit),
+            limited,
+        ));
+    let housekeeping = housekeeping(state.pool.clone(), [auth_limit, sync_limit, files_limit]);
     let app = Router::new()
         .route("/healthz", get(healthz))
         .route("/metrics", get(metrics))
         .merge(auth)
         .merge(sockets)
+        .merge(attachments)
         .with_state(state);
     // Sync frames are small and latency-bound: never let Nagle hold one back.
     let listener = listener.tap_io(|stream| {
@@ -124,7 +144,7 @@ async fn limited(
 }
 
 /// Every minute: forget refilled rate-limit buckets. Every hour: purge dead sessions.
-async fn housekeeping(pool: PgPool, limiters: [Arc<Limiter>; 2]) -> std::convert::Infallible {
+async fn housekeeping(pool: PgPool, limiters: [Arc<Limiter>; 3]) -> std::convert::Infallible {
     const SWEEP: Duration = Duration::from_secs(60);
     const SWEEPS_PER_PURGE: u32 = 60;
     let mut ticks = tokio::time::interval(SWEEP);
@@ -264,9 +284,9 @@ async fn sync(
 }
 
 /// A request carrying a live `Authorization: Bearer <access token>`.
-struct Authenticated {
+pub(crate) struct Authenticated {
     id: Uuid,
-    user: UserId,
+    pub(crate) user: UserId,
 }
 
 impl FromRequestParts<AppState> for Authenticated {

@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH numbered AS (\n                   UPDATE projects SET issue_counter = issue_counter + 1\n                   WHERE id = $2 RETURNING issue_counter\n               )\n               INSERT INTO issues (id, workspace_id, project_id, number, title, description_md,\n                   state_id, type, priority, assignee_id, creator_id, sort_key,\n                   started_at, completed_at, canceled_at)\n               SELECT $1, $3, $2, issue_counter, $4, $5, $6, $7, $8, $9, $10, $11,\n                   CASE WHEN $12 THEN now() END, CASE WHEN $13 THEN now() END,\n                   CASE WHEN $14 THEN now() END\n               FROM numbered",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Uuid",
+        "Text",
+        "Int2",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Bool",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "df8c1ae4a38823ff606ef08ce4d03eec30f8461b2b9163ac9a5cf48adde0116d"
+}

@@ -1,10 +1,12 @@
+//! Calls to the Loomis server outside sync: sign-in and attachments.
 //! Desktop sign-in (ADR 0004, RFC 8252): PKCE S256, the system browser and a loopback redirect.
 //! The server exchanges the code, so this side never holds the provider's tokens or secret.
 use std::{collections::HashMap, io, time::Duration};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use protocol::{AuthConfig, Me, Provider, RefreshRequest, SignInRequest, Tokens};
-use reqwest::Url;
+use domain::{AttachmentId, IssueId, WorkspaceId};
+use protocol::{AttachmentLink, AuthConfig, Me, Provider, RefreshRequest, SignInRequest, Tokens};
+use reqwest::{Url, header::CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -12,9 +14,12 @@ use tokio::{
     net::{TcpListener, TcpStream},
     sync::mpsc,
 };
+use uuid::Uuid;
 
 const CALLBACK_TIMEOUT: Duration = Duration::from_mins(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Room for the largest attachment on a slow line.
+const UPLOAD_TIMEOUT: Duration = Duration::from_mins(5);
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REQUEST: usize = 8 * 1024;
 
@@ -156,6 +161,50 @@ impl Auth {
         Ok(check(response)?.json().await?)
     }
 
+    /// Uploads `bytes` as a file on `issue`; its row then arrives through sync.
+    pub async fn upload(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        issue: IssueId,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<AttachmentId, AuthError> {
+        let id = AttachmentId::from_uuid(Uuid::now_v7());
+        let mut url = self.url("attachments")?;
+        url.query_pairs_mut()
+            .append_pair("workspace", &workspace.to_string())
+            .append_pair("issue", &issue.to_string())
+            .append_pair("id", &id.to_string())
+            .append_pair("name", name);
+        let response = self
+            .http
+            .post(url)
+            .bearer_auth(access_token)
+            .header(CONTENT_TYPE, mime_for(name))
+            .timeout(UPLOAD_TIMEOUT)
+            .body(bytes)
+            .send()
+            .await?;
+        check(response)?;
+        Ok(id)
+    }
+
+    /// A link to the file that a browser can open for the next few minutes.
+    pub async fn attachment_link(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        id: AttachmentId,
+    ) -> Result<Url, AuthError> {
+        let mut url = self.url(&format!("attachments/{id}/link"))?;
+        url.query_pairs_mut()
+            .append_pair("workspace", &workspace.to_string());
+        let response = self.http.get(url).bearer_auth(access_token).send().await?;
+        let link: AttachmentLink = check(response)?.json().await?;
+        self.url(link.path.trim_start_matches('/'))
+    }
+
     async fn post<T: DeserializeOwned>(
         &self,
         path: &str,
@@ -167,6 +216,25 @@ impl Auth {
 
     fn url(&self, path: &str) -> Result<Url, AuthError> {
         self.server.join(path).map_err(|_| AuthError::BadUrl)
+    }
+}
+
+/// The media type a file name suggests; the server stores it only as a download hint.
+fn mime_for(name: &str) -> &'static str {
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase());
+    match extension.as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("pdf") => "application/pdf",
+        Some("txt" | "log" | "md") => "text/plain",
+        Some("csv") => "text/csv",
+        Some("json") => "application/json",
+        Some("zip") => "application/zip",
+        _ => "application/octet-stream",
     }
 }
 

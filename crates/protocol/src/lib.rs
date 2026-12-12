@@ -10,12 +10,15 @@ mod message;
 mod mutation;
 mod row;
 
-pub use auth::{AuthConfig, Me, MyWorkspace, Provider, RefreshRequest, SignInRequest, Tokens};
+pub use auth::{
+    AttachmentLink, AuthConfig, Me, MyWorkspace, Provider, RefreshRequest, SignInRequest, Tokens,
+};
 pub use codec::{MAX_DEPTH, MAX_FRAME, ProtocolError, decode, decode_row, encode, encode_row};
 pub use envelope::{Envelope, PROTOCOL_VERSION, accepts};
 pub use message::{Change, ClientMessage, RejectCode, ServerMessage};
-pub use mutation::{Assignee, IssuePatch, Mutation, Op};
+pub use mutation::{Assignee, IssuePatch, Mutation, Op, Set};
 pub use row::{
-    ActivityField, ActivityRow, CommentRow, IssueRow, MemberRow, NotificationKind, NotificationRow,
-    ProjectMemberRow, ProjectRow, ReactionRow, Row, StateRow, ViewRow,
+    ActivityField, ActivityRow, AttachmentRow, CommentRow, IssueRow, LabelRow, MemberRow,
+    MilestoneRow, NotificationKind, NotificationRow, ProjectMemberRow, ProjectRow, PurgedRow,
+    ReactionRow, Row, StateRow, ViewRow,
 };

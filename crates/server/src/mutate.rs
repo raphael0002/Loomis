@@ -7,16 +7,19 @@ use domain::{
 };
 use protocol::{
     Assignee, Change, IssuePatch, IssueRow, Mutation, Op, ProjectMemberRow, ProjectRow, RejectCode,
-    Row, StateRow, ViewRow,
+    Row, Set, StateRow, ViewRow,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::db::{self, DbError, IssueRecord, Tx, ViewRecord};
+use crate::db::{self, DbError, Tx, ViewRecord};
 
 mod comments;
 mod notifications;
 mod people;
+mod planning;
+
+pub(crate) use planning::NewAttachment;
 
 /// What a mutation produced. A replay carries its original `sync_id` and no changes.
 #[derive(Debug)]
@@ -85,22 +88,11 @@ pub async fn apply(
             Err(reject(RejectCode::Conflict))
         };
     }
-    // Only active members write.
     let (Some(role), Some(finance), Some(status)) = (found.role, found.finance, found.status)
     else {
         return Err(reject(RejectCode::Forbidden));
     };
-    let status = db::membership_status(&status)?;
-    if status != MembershipStatus::Active {
-        return Err(reject(RejectCode::Forbidden));
-    }
-    let actor = Actor {
-        user,
-        workspace_role: db::workspace_role(&role)?,
-        project_role: None,
-        can_view_financials: finance,
-        status,
-    };
+    let actor = active(user, &role, finance, &status)?;
     let mut write = Write {
         tx,
         workspace,
@@ -126,6 +118,50 @@ pub async fn apply(
     .await?;
     tx.commit().await?;
     Ok(Applied { sync_id, changes })
+}
+
+/// Stores an uploaded file on an issue as `user`. The client mints the id, so a retry of the
+/// same upload is refused as a conflict.
+pub(crate) async fn attach(
+    pool: &PgPool,
+    workspace: WorkspaceId,
+    user: UserId,
+    file: NewAttachment,
+) -> Result<Vec<Change>, MutationError> {
+    let mut tx = db::begin_write(pool, workspace).await?;
+    let found = sqlx::query!(
+        "SELECT role, can_view_financials, status FROM memberships WHERE user_id = $1",
+        user.as_uuid()
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(reject(RejectCode::Forbidden))?;
+    let actor = active(user, &found.role, found.can_view_financials, &found.status)?;
+    let mut write = Write {
+        tx,
+        workspace,
+        actor,
+        changes: Vec::new(),
+    };
+    write.attach(file).await?;
+    let Write { tx, changes, .. } = write;
+    tx.commit().await?;
+    Ok(changes)
+}
+
+/// Only active members write.
+fn active(user: UserId, role: &str, finance: bool, status: &str) -> Result<Actor, MutationError> {
+    let status = db::membership_status(status)?;
+    if status != MembershipStatus::Active {
+        return Err(reject(RejectCode::Forbidden));
+    }
+    Ok(Actor {
+        user,
+        workspace_role: db::workspace_role(role)?,
+        project_role: None,
+        can_view_financials: finance,
+        status,
+    })
 }
 
 struct NewIssue {
@@ -239,6 +275,10 @@ impl Write {
             | Op::ArchiveComment { .. }
             | Op::React { .. } => self.comment_op(op).await,
             Op::ReadNotifications { ids, read } => self.read_notifications(&ids, read).await,
+            Op::CreateLabel { .. }
+            | Op::CreateMilestone { .. }
+            | Op::ArchiveAttachment { .. }
+            | Op::PurgeIssue { .. } => self.planning_op(op).await,
             Op::Unknown => Err(reject(RejectCode::Invalid)),
         }
     }
@@ -439,8 +479,7 @@ impl Write {
             .state_category(issue.state, issue.project)
             .await?
             .lifecycle();
-        let record = sqlx::query_as!(
-            IssueRecord,
+        sqlx::query!(
             r#"WITH numbered AS (
                    UPDATE projects SET issue_counter = issue_counter + 1
                    WHERE id = $2 RETURNING issue_counter
@@ -451,10 +490,7 @@ impl Write {
                SELECT $1, $3, $2, issue_counter, $4, $5, $6, $7, $8, $9, $10, $11,
                    CASE WHEN $12 THEN now() END, CASE WHEN $13 THEN now() END,
                    CASE WHEN $14 THEN now() END
-               FROM numbered
-               RETURNING id, project_id, number, title, description_md, state_id,
-                   type AS issue_type, priority, assignee_id, sort_key,
-                   archived_at IS NOT NULL AS "archived!""#,
+               FROM numbered"#,
             issue.id.as_uuid(),
             issue.project.as_uuid(),
             self.workspace.as_uuid(),
@@ -470,9 +506,9 @@ impl Write {
             lifecycle.completed == Stamp::SetIfEmpty,
             lifecycle.canceled == Stamp::SetIfEmpty,
         )
-        .fetch_one(&mut *self.tx)
+        .execute(&mut *self.tx)
         .await?;
-        let row = IssueRow::try_from(record)?;
+        let row = self.reload(issue.id).await?;
         self.record_activity(None, &row).await?;
         self.log(issue.project, Row::Issue(row), issue.id.as_uuid(), "insert")
             .await
@@ -480,17 +516,14 @@ impl Write {
 
     /// Locks the issue and checks the actor may edit it; returns it as it was.
     async fn editable(&mut self, id: IssueId) -> Result<(IssueRow, Visibility), MutationError> {
-        let record = sqlx::query_as!(
-            IssueRecord,
-            r#"SELECT id, project_id, number, title, description_md, state_id, type AS issue_type,
-                   priority, assignee_id, sort_key, archived_at IS NOT NULL AS "archived!"
-               FROM issues WHERE id = $1 FOR UPDATE"#,
+        sqlx::query_scalar!(
+            "SELECT id FROM issues WHERE id = $1 FOR UPDATE",
             id.as_uuid()
         )
         .fetch_optional(&mut *self.tx)
         .await?
         .ok_or(reject(RejectCode::NotFound))?;
-        let issue = IssueRow::try_from(record)?;
+        let issue = self.reload(id).await?;
         let (actor, visibility) = self.in_project(issue.project).await?;
         let target = Target {
             visibility,
@@ -517,8 +550,8 @@ impl Write {
             Some(Assignee::Nobody) => Some(None),
             None => None,
         };
-        let record = sqlx::query_as!(
-            IssueRecord,
+        let plan = self.plan(&before, &patch).await?;
+        sqlx::query!(
             r#"UPDATE issues SET
                    title = COALESCE($2, title),
                    description_md = COALESCE($3, description_md),
@@ -526,11 +559,13 @@ impl Write {
                    type = COALESCE($5, type),
                    assignee_id = CASE WHEN $6 THEN $7 ELSE assignee_id END,
                    archived_at = CASE WHEN $8::boolean IS NULL THEN archived_at
-                                      WHEN $8 THEN COALESCE(archived_at, now()) END
-               WHERE id = $1
-               RETURNING id, project_id, number, title, description_md, state_id,
-                   type AS issue_type, priority, assignee_id, sort_key,
-                   archived_at IS NOT NULL AS "archived!""#,
+                                      WHEN $8 THEN COALESCE(archived_at, now()) END,
+                   parent_id = CASE WHEN $9 THEN $10 ELSE parent_id END,
+                   milestone_id = CASE WHEN $11 THEN $12 ELSE milestone_id END,
+                   due_date = CASE WHEN $13 THEN DATE '1970-01-01' + $14::integer
+                                   ELSE due_date END,
+                   estimate_points = CASE WHEN $15 THEN $16 ELSE estimate_points END
+               WHERE id = $1"#,
             id.as_uuid(),
             patch.title,
             patch.description_md,
@@ -539,10 +574,21 @@ impl Write {
             assignee.is_some(),
             assignee.flatten(),
             patch.archived,
+            plan.parent.is_some(),
+            plan.parent.and_then(Set::into_option),
+            plan.milestone.is_some(),
+            plan.milestone.and_then(Set::into_option),
+            plan.due.is_some(),
+            plan.due.and_then(Set::into_option),
+            plan.estimate.is_some(),
+            plan.estimate.and_then(Set::into_option),
         )
-        .fetch_one(&mut *self.tx)
+        .execute(&mut *self.tx)
         .await?;
-        let row = IssueRow::try_from(record)?;
+        if let Some(labels) = &plan.labels {
+            self.set_labels(id, project, labels).await?;
+        }
+        let row = self.reload(id).await?;
         self.record_activity(Some(&before), &row).await?;
         self.log(project, Row::Issue(row), id.as_uuid(), "update")
             .await
@@ -558,8 +604,7 @@ impl Write {
         let (before, _) = self.editable(id).await?;
         let project = before.project;
         let lifecycle = self.state_category(state, project).await?.lifecycle();
-        let record = sqlx::query_as!(
-            IssueRecord,
+        sqlx::query!(
             r#"UPDATE issues SET state_id = $2, sort_key = $3,
                    started_at = CASE $4 WHEN 'set' THEN COALESCE(started_at, now())
                                         WHEN 'clear' THEN NULL ELSE started_at END,
@@ -567,10 +612,7 @@ impl Write {
                                           WHEN 'clear' THEN NULL ELSE completed_at END,
                    canceled_at = CASE $6 WHEN 'set' THEN COALESCE(canceled_at, now())
                                          WHEN 'clear' THEN NULL ELSE canceled_at END
-               WHERE id = $1
-               RETURNING id, project_id, number, title, description_md, state_id,
-                   type AS issue_type, priority, assignee_id, sort_key,
-                   archived_at IS NOT NULL AS "archived!""#,
+               WHERE id = $1"#,
             id.as_uuid(),
             state.as_uuid(),
             sort_key.as_str(),
@@ -578,9 +620,9 @@ impl Write {
             stamp_sql(lifecycle.completed),
             stamp_sql(lifecycle.canceled),
         )
-        .fetch_one(&mut *self.tx)
+        .execute(&mut *self.tx)
         .await?;
-        let row = IssueRow::try_from(record)?;
+        let row = self.reload(id).await?;
         self.record_activity(Some(&before), &row).await?;
         self.log(project, Row::Issue(row), id.as_uuid(), "update")
             .await

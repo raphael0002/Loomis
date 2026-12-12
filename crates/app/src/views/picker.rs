@@ -1,8 +1,8 @@
-//! Popover pickers for an issue's status, priority, assignee and type: type to filter, ↑/↓ to
-//! move, Enter to pick, Esc or a click outside to close.
+//! Popover pickers: type to filter, ↑/↓ to move, Enter to pick, Esc or a click outside to close.
+//! Some also take what was typed, such as a new label's name or a date.
 use domain::{
-    Grouping, IssueType, Order, Priority, ProjectRole, Reaction, StatusCategory, UserId,
-    WorkflowStateId, WorkspaceRole,
+    Day, Grouping, IssueId, IssueType, LabelId, MilestoneId, Order, Priority, ProjectRole,
+    Reaction, StatusCategory, UserId, WorkflowStateId, WorkspaceRole,
 };
 use gpui_kit::{
     Entity, EventEmitter, Role, SharedString, Subscription, Toggled, Window, actions,
@@ -31,6 +31,11 @@ pub(super) enum Value {
     Role(WorkspaceRole),
     ProjectRole(Option<ProjectRole>),
     Reaction(Reaction),
+    Label(LabelId),
+    Parent(Option<IssueId>),
+    Milestone(Option<MilestoneId>),
+    Due(Option<Day>),
+    Estimate(Option<u16>),
 }
 
 pub(super) struct Choice {
@@ -42,8 +47,18 @@ pub(super) struct Choice {
     pub(super) detail: Option<&'static str>,
 }
 
+/// A picker option made from the query: `offer` names it for a query, `None` when the
+/// query offers nothing; `hint` says what may be typed.
+#[derive(Clone, Copy)]
+pub(super) struct Typed {
+    pub(super) offer: fn(&str) -> Option<String>,
+    pub(super) hint: &'static str,
+}
+
 pub(super) enum PickerEvent {
     Picked(Value),
+    /// The typed-text option: the query as typed.
+    Typed(String),
     /// A click outside: the picker closes and focus stays where the click put it.
     ClickedAway,
 }
@@ -59,6 +74,10 @@ pub(super) struct Picker {
     active: usize,
     /// Set for a picker that toggles options and stays open (the filter).
     checked: Option<Vec<Value>>,
+    /// Names the option a query adds, such as "Create label “bug”"; `None` offers nothing.
+    typed: Option<Typed>,
+    /// That option for the current query.
+    offer: Option<SharedString>,
     query: Entity<InputState>,
     _events: Subscription,
 }
@@ -68,7 +87,7 @@ impl Picker {
     pub(super) fn new(
         title: impl Into<SharedString>,
         choices: Vec<Choice>,
-        current: Value,
+        current: impl Into<Option<Value>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -76,9 +95,10 @@ impl Picker {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder(format!("{title}…")));
         query.update(cx, |query, cx| query.focus(window, cx));
         let events = cx.subscribe_in(&query, window, Self::query_event);
+        let current = current.into();
         let active = choices
             .iter()
-            .position(|choice| choice.value == current)
+            .position(|choice| Some(choice.value) == current)
             .unwrap_or(0);
         Self {
             title,
@@ -86,6 +106,8 @@ impl Picker {
             choices,
             active,
             checked: None,
+            typed: None,
+            offer: None,
             query,
             _events: events,
         }
@@ -95,6 +117,17 @@ impl Picker {
     pub(super) fn multi(mut self, checked: Vec<Value>) -> Self {
         self.checked = Some(checked);
         self
+    }
+
+    /// Offers what `offer` names for the typed query, below the matches.
+    pub(super) fn typed(mut self, typed: Typed) -> Self {
+        self.typed = Some(typed);
+        self
+    }
+
+    /// Rows a keyboard can reach: the matches, then the typed option.
+    fn rows(&self) -> usize {
+        self.shown.len() + usize::from(self.offer.is_some())
     }
 
     fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -131,12 +164,26 @@ impl Picker {
                     .collect();
                 let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
                 self.shown = matches(&labels, &text);
+                // An exact match already is what typing it would add.
+                let query = text.trim();
+                self.offer = self
+                    .typed
+                    .and_then(|typed| (typed.offer)(query))
+                    .filter(|offered| {
+                        !self.choices.iter().any(|c| {
+                            c.label.eq_ignore_ascii_case(query) || c.label == offered.as_str()
+                        })
+                    })
+                    .map(SharedString::from);
                 self.active = 0;
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => {
                 if let Some(&index) = self.shown.get(self.active) {
                     self.choose(index, cx);
+                } else if self.offer.is_some() {
+                    let text = query.read(cx).value().trim().to_owned();
+                    cx.emit(PickerEvent::Typed(text));
                 }
             }
             InputEvent::Focus | InputEvent::Blur => {}
@@ -144,7 +191,7 @@ impl Picker {
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let Some(last) = self.shown.len().checked_sub(1) else {
+        let Some(last) = self.rows().checked_sub(1) else {
             return;
         };
         self.active = self.active.saturating_add_signed(delta).min(last);
@@ -219,6 +266,7 @@ impl Render for Picker {
                     })
             })
             .collect();
+        let offer = self.offer_row(&p, cx);
         div()
             .id("picker")
             .key_context(CONTEXT)
@@ -249,7 +297,8 @@ impl Render for Picker {
                     .overflow_y_scroll()
                     .py_1()
                     .children(options)
-                    .when(self.shown.is_empty(), |list| {
+                    .children(offer)
+                    .when(self.rows() == 0, |list| {
                         list.child(
                             div()
                                 .px_3()
@@ -259,6 +308,55 @@ impl Render for Picker {
                         )
                     }),
             )
+            .children(self.hint_row(&p))
+    }
+}
+
+impl Picker {
+    /// What may be typed, while the query offers nothing.
+    fn hint_row(&self, p: &theme::Palette) -> Option<gpui_kit::Div> {
+        let typed = self.typed.filter(|_| self.offer.is_none())?;
+        Some(
+            div()
+                .px_3()
+                .py_2()
+                .border_t_1()
+                .border_color(p.border)
+                .text_size(px(12.))
+                .text_color(p.text_muted)
+                .child(typed.hint),
+        )
+    }
+
+    /// The typed-text option below the matches, when the query offers one.
+    fn offer_row(
+        &self,
+        p: &theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::Stateful<gpui_kit::Div>> {
+        let p = *p;
+        self.offer.clone().map(|label| {
+            let selected = self.active == self.shown.len();
+            div()
+                .id("typed")
+                .role(Role::ListBoxOption)
+                .aria_label(label.clone())
+                .aria_selected(selected)
+                .h(px(32.))
+                .mx_1()
+                .px_2()
+                .flex()
+                .items_center()
+                .rounded(px(6.))
+                .text_color(p.accent_text)
+                .when(selected, |option| option.bg(p.border))
+                .hover(move |option| option.bg(p.border))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let text = this.query.read(cx).value().trim().to_owned();
+                    cx.emit(PickerEvent::Typed(text));
+                }))
+                .child(label)
+        })
     }
 }
 

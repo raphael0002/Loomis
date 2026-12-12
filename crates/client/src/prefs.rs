@@ -200,6 +200,25 @@ impl Prefs {
         Ok(())
     }
 
+    /// Drops `issue`'s pin and Recent entry once it is deleted for good.
+    pub fn forget(&mut self, issue: IssueId) -> Result<(), CacheError> {
+        let target = PinTarget::Issue(issue);
+        let (kind, id) = target.key();
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM pins WHERE kind = ?1 AND target = ?2",
+            params![kind, id],
+        )?;
+        tx.execute(
+            "DELETE FROM recent WHERE issue = ?1",
+            params![issue.as_uuid().into_bytes()],
+        )?;
+        tx.commit()?;
+        self.pins.retain(|(pin, _)| pin.target != target);
+        self.recent.retain(|(recent, _)| *recent != issue);
+        Ok(())
+    }
+
     /// Issues opened in the last day, newest first.
     pub fn recent(&self, now: i64) -> Vec<IssueId> {
         self.recent

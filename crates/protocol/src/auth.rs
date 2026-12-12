@@ -62,3 +62,9 @@ pub struct MyWorkspace {
     pub slug: String,
     pub role: WorkspaceRole,
 }
+
+/// `GET /attachments/{id}/link`: a download path on the server, valid for a few minutes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentLink {
+    pub path: String,
+}

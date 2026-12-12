@@ -1,0 +1,128 @@
+//! Labels, milestones, sub-issues, estimates and attachments: the rules every writer checks.
+use std::collections::HashSet;
+
+use crate::{DomainError, IssueId};
+
+pub const LABEL_NAME_MAX: usize = 40;
+pub const MILESTONE_NAME_MAX: usize = 80;
+pub const LABELS_PER_ISSUE_MAX: usize = 20;
+/// Story points; anything bigger is a typo or an epic that should be split.
+pub const ESTIMATE_MAX: u16 = 1000;
+pub const ATTACHMENT_MAX_BYTES: usize = 25 * 1024 * 1024;
+pub const ATTACHMENT_NAME_MAX: usize = 200;
+/// How long a signed download link works.
+pub const ATTACHMENT_LINK_SECS: i64 = 5 * 60;
+
+/// A label name: trimmed, 1–40 characters.
+pub fn label_name(raw: &str) -> Result<&str, DomainError> {
+    name(raw, LABEL_NAME_MAX)
+}
+
+/// A milestone name: trimmed, 1–80 characters.
+pub fn milestone_name(raw: &str) -> Result<&str, DomainError> {
+    name(raw, MILESTONE_NAME_MAX)
+}
+
+fn name(raw: &str, max: usize) -> Result<&str, DomainError> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(DomainError::EmptyName);
+    }
+    if name.chars().count() > max {
+        return Err(DomainError::NameTooLong);
+    }
+    Ok(name)
+}
+
+/// `#RRGGBB`.
+pub fn label_color(raw: &str) -> Result<&str, DomainError> {
+    let hex = raw.strip_prefix('#').ok_or(DomainError::InvalidColor)?;
+    if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(raw)
+    } else {
+        Err(DomainError::InvalidColor)
+    }
+}
+
+/// An issue's labels: at most 20, each once, in a stable order.
+pub fn issue_labels<T: Ord + Copy + std::hash::Hash>(labels: &[T]) -> Result<Vec<T>, DomainError> {
+    let mut unique: Vec<T> = labels
+        .iter()
+        .copied()
+        .collect::<HashSet<T>>()
+        .into_iter()
+        .collect();
+    if unique.len() > LABELS_PER_ISSUE_MAX {
+        return Err(DomainError::TooManyLabels);
+    }
+    unique.sort_unstable();
+    Ok(unique)
+}
+
+pub fn estimate(points: u16) -> Result<u16, DomainError> {
+    if points > ESTIMATE_MAX {
+        Err(DomainError::EstimateTooLarge)
+    } else {
+        Ok(points)
+    }
+}
+
+/// True when making `parent` the parent of `issue` would close a loop: `parent` is `issue` or
+/// one of its descendants. `parent_of` gives each issue's current parent.
+pub fn creates_cycle(
+    issue: IssueId,
+    parent: IssueId,
+    parent_of: impl Fn(IssueId) -> Option<IssueId>,
+) -> bool {
+    let mut seen = HashSet::new();
+    let mut at = Some(parent);
+    while let Some(current) = at {
+        // A loop already stored (it never should be) also counts.
+        if current == issue || !seen.insert(current) {
+            return true;
+        }
+        at = parent_of(current);
+    }
+    false
+}
+
+/// A file name safe to store and to send back in `Content-Disposition`: no path, no control
+/// characters or quotes, at most 200 characters; empty becomes "file".
+pub fn attachment_name(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+    let clean: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '"' | ';'))
+        .take(ATTACHMENT_NAME_MAX)
+        .collect();
+    let clean = clean.trim();
+    if clean.is_empty() || clean.chars().all(|c| c == '.') {
+        "file".to_owned()
+    } else {
+        clean.to_owned()
+    }
+}
+
+/// A stored media type: `type/subtype` from the upload, parameters dropped; anything else is
+/// `application/octet-stream`.
+pub fn attachment_mime(raw: Option<&str>) -> String {
+    const FALLBACK: &str = "application/octet-stream";
+    let Some(essence) = raw.and_then(|raw| raw.split(';').next()).map(str::trim) else {
+        return FALLBACK.to_owned();
+    };
+    let token = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b))
+    };
+    match essence.split_once('/') {
+        Some((kind, sub)) if essence.len() <= 100 && token(kind) && token(sub) => {
+            essence.to_ascii_lowercase()
+        }
+        _ => FALLBACK.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

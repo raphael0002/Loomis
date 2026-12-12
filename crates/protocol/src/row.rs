@@ -1,8 +1,8 @@
 //! Entity rows streamed to clients. Archive is a field: rows are never deleted.
 use domain::{
-    CommentId, Filter, Grouping, IssueId, IssueType, Layout, MembershipStatus, NotificationId,
-    Order, Priority, ProjectId, ProjectRole, Reaction, SortKey, StatusCategory, UserId, ViewId,
-    Visibility, WorkflowStateId, WorkspaceRole,
+    AttachmentId, CommentId, Day, Filter, Grouping, IssueId, IssueType, LabelId, Layout,
+    MembershipStatus, MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole,
+    Reaction, SortKey, StatusCategory, UserId, ViewId, Visibility, WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +23,14 @@ pub enum Row {
     Reaction(ReactionRow),
     /// An Inbox entry; only the person it is for receives it.
     Notification(NotificationRow),
+    /// A project's label; streamed with the project.
+    Label(LabelRow),
+    /// A project's milestone; streamed with the project.
+    Milestone(MilestoneRow),
+    /// A file on an issue (metadata only; bytes come through a signed link).
+    Attachment(AttachmentRow),
+    /// An issue an admin deleted for good: clients drop it and everything hanging off it.
+    Purged(PurgedRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -63,6 +71,19 @@ pub struct IssueRow {
     pub sort_key: SortKey,
     #[serde(default)]
     pub archived: bool,
+    /// The issue this is a sub-issue of, in the same project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<IssueId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milestone: Option<MilestoneId>,
+    /// Sorted, each once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<LabelId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<Day>,
+    /// Story points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,8 +192,56 @@ pub enum ActivityField {
     Type,
     Assignee,
     Archived,
+    Labels,
+    Parent,
+    Milestone,
+    Due,
+    Estimate,
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelRow {
+    pub id: LabelId,
+    pub project: ProjectId,
+    pub name: String,
+    /// `#RRGGBB`.
+    pub color: String,
+    #[serde(default)]
+    pub archived: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MilestoneRow {
+    pub id: MilestoneId,
+    pub project: ProjectId,
+    pub name: String,
+    pub target: Option<Day>,
+    pub sort_key: SortKey,
+    #[serde(default)]
+    pub archived: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentRow {
+    pub id: AttachmentId,
+    pub issue: IssueId,
+    pub project: ProjectId,
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+    pub uploader: UserId,
+    /// Server time, milliseconds since 1970.
+    pub created_ms: i64,
+    #[serde(default)]
+    pub archived: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PurgedRow {
+    pub issue: IssueId,
+    pub project: ProjectId,
 }
 
 /// One field change on an issue; part of its history, never streamed.

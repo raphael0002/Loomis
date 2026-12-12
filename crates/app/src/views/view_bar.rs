@@ -8,7 +8,7 @@ use domain::{
     ViewId, priority_rank, view_name,
 };
 use gpui_kit::{
-    Div, Entity, FocusHandle, Role, SharedString, Stateful, Subscription, Window,
+    Div, Entity, FocusHandle, Role, SharedString, Stateful, Subscription, Toggled, Window,
     assets::IconName,
     component::input::{Input, InputEvent, InputState},
     div,
@@ -34,6 +34,8 @@ pub(super) struct ViewState {
     pub(super) order: Order,
     /// The saved view these settings came from.
     pub(super) saved: Option<ViewId>,
+    /// Archived issues show too. Not part of saved views.
+    pub(super) archived: bool,
     /// Bumped on every change, so the list and board know to rebuild.
     pub(super) rev: u64,
 }
@@ -54,6 +56,7 @@ pub(super) struct Bar {
     order: FocusHandle,
     save: FocusHandle,
     delete: FocusHandle,
+    archived: FocusHandle,
     chips: HashMap<Value, FocusHandle>,
     /// The name field while a new view is being saved.
     naming: Option<(Entity<InputState>, Subscription)>,
@@ -68,6 +71,7 @@ impl Bar {
             order: cx.focus_handle(),
             save: cx.focus_handle(),
             delete: cx.focus_handle(),
+            archived: cx.focus_handle(),
             chips: HashMap::new(),
             naming: None,
         }
@@ -142,7 +146,12 @@ impl Workspace {
             | Value::Order(_)
             | Value::Role(_)
             | Value::ProjectRole(_)
-            | Value::Reaction(_) => {}
+            | Value::Reaction(_)
+            | Value::Label(_)
+            | Value::Parent(_)
+            | Value::Milestone(_)
+            | Value::Due(_)
+            | Value::Estimate(_) => {}
         });
     }
 
@@ -156,7 +165,12 @@ impl Workspace {
             | Value::Type(_)
             | Value::Role(_)
             | Value::ProjectRole(_)
-            | Value::Reaction(_) => {}
+            | Value::Reaction(_)
+            | Value::Label(_)
+            | Value::Parent(_)
+            | Value::Milestone(_)
+            | Value::Due(_)
+            | Value::Estimate(_) => {}
         });
     }
 
@@ -403,6 +417,25 @@ fn button(
         .child(label)
 }
 
+/// Shows or hides archived issues; pressed while they show.
+fn archived_toggle(
+    shown: bool,
+    focus: &FocusHandle,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let label = if shown {
+        "Hide archived"
+    } else {
+        "Show archived"
+    };
+    button("archived", label, IconName::Archive, focus, p)
+        .aria_keyshortcuts("Alt+A")
+        .aria_toggled(if shown { Toggled::True } else { Toggled::False })
+        .when(shown, |toggle| toggle.bg(p.raised).text_color(p.text))
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_show_archived(cx)))
+}
+
 /// The filter's options as chip labels, in facet order.
 fn chips(this: &Workspace) -> Vec<(Value, SharedString)> {
     let model = this.engine.model();
@@ -490,6 +523,7 @@ pub(super) fn render(
                         .on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx))),
                     )
                 })
+                .child(archived_toggle(this.view.archived, &bar.archived, &p, cx))
                 .child(div().flex_1())
                 .when(chosen > 0, |row| {
                     let text = format!("{chosen} selected · S, P or A changes them · Esc clears");

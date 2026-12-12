@@ -1,5 +1,7 @@
 //! The issue panel: an open issue's title, properties and description beside the list. Picks
 //! and edits show at once and are sent through the engine; a refusal rolls them back.
+use std::collections::HashMap;
+
 use domain::{
     DomainError, IssueId, IssueType, Priority, ProjectId, SortKey, StatusCategory, TITLE_MAX,
     UserId, issue_title,
@@ -15,11 +17,13 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use protocol::{Assignee, IssuePatch, Op};
+use protocol::{Assignee, IssuePatch, Op, Set};
+use uuid::Uuid;
 
 use super::{
     Layout, Workspace,
     picker::{Choice, Picker, PickerEvent, Value},
+    planning::{self, Options},
     sidebar::control,
     thread::{self, Thread},
 };
@@ -31,8 +35,10 @@ pub(super) struct Panel {
     /// The title Loomis last put in the field; the field is edited while it differs.
     shown: String,
     description: Option<Editing>,
-    /// Status, priority, assignee, type.
-    properties: [FocusHandle; 4],
+    /// One per row of `properties`.
+    properties: [FocusHandle; 9],
+    /// Sub-issue and attachment buttons, by row id.
+    sections: HashMap<Uuid, FocusHandle>,
     description_focus: FocusHandle,
     pub(super) thread: Thread,
 }
@@ -47,6 +53,8 @@ struct Editing {
 pub(super) enum Aim {
     /// These issues' status, priority, assignee or type: one write each.
     Issues(Vec<IssueId>),
+    /// These issues' labels, milestone, due date or estimate, which also take typed values.
+    Field(Property, Vec<IssueId>),
     Filter,
     Grouping,
     Order,
@@ -76,6 +84,11 @@ pub(super) enum Property {
     Priority,
     Assignee,
     Type,
+    Labels,
+    Parent,
+    Milestone,
+    Due,
+    Estimate,
 }
 
 /// Picker order.
@@ -175,6 +188,7 @@ impl Workspace {
             description: None,
             properties: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             description_focus: cx.focus_handle().tab_stop(true),
+            sections: HashMap::new(),
             thread: Thread::new(window, cx),
         });
         self.engine.open_thread(Some(issue));
@@ -207,7 +221,9 @@ impl Workspace {
         if let Some(picker) = &self.picker {
             let model = self.engine.model();
             let stale = match &picker.aim {
-                Aim::Issues(ids) => ids.iter().any(|id| elsewhere(*id, &model)),
+                Aim::Issues(ids) | Aim::Field(_, ids) => {
+                    ids.iter().any(|id| elsewhere(*id, &model))
+                }
                 // The filter offers the old project's statuses.
                 Aim::Filter
                 | Aim::Grouping
@@ -245,7 +261,7 @@ impl Workspace {
         true
     }
 
-    /// Closes the panel when its issue is gone (archived or deleted elsewhere).
+    /// Closes the panel when its issue is gone: deleted, or archived while archived issues hide.
     pub(super) fn drop_vanished_issue(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = &self.panel else {
             return;
@@ -254,11 +270,11 @@ impl Workspace {
             .engine
             .model()
             .issue(panel.issue)
-            .is_none_or(|issue| issue.archived);
+            .is_none_or(|issue| issue.archived && !self.view.archived);
         if gone {
-            if self.picker.as_ref().is_some_and(
-                |picker| matches!(&picker.aim, Aim::Issues(ids) if ids.contains(&panel.issue)),
-            ) {
+            if self.picker.as_ref().is_some_and(|picker| {
+                matches!(&picker.aim, Aim::Issues(ids) | Aim::Field(_, ids) if ids.contains(&panel.issue))
+            }) {
                 self.picker = None;
             }
             self.panel = None;
@@ -345,17 +361,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // An open panel edits its own issue; otherwise issues picked with X go together.
+        let ids = self.targets();
+        if !ids.is_empty() {
+            self.open_picker_on(ids, property, window, cx);
+        }
+    }
+
+    /// What S, P, A and the like change: the open issue, else the issues picked with X, else
+    /// the selected one.
+    pub(super) fn targets(&self) -> Vec<IssueId> {
         let batch = self.panel.is_none() && self.layout == Layout::List;
-        let ids = if batch && !self.list.chosen.is_empty() {
+        if batch && !self.list.chosen.is_empty() {
             self.list.chosen.clone()
         } else {
-            match self.target() {
-                Some(id) => vec![id],
-                None => return,
-            }
-        };
-        self.open_picker_on(ids, property, window, cx);
+            self.target().into_iter().collect()
+        }
     }
 
     /// A picker for `property` of `ids`; it shows the first issue's value.
@@ -366,13 +386,47 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((title, choices, current)) =
-            ids.first().and_then(|&id| self.choices(id, property))
-        else {
+        let Some(&first) = ids.first() else {
             return;
         };
-        self.show_picker(Aim::Issues(ids), window, cx, |window, cx| {
-            Picker::new(title, choices, current, window, cx)
+        let Some(options) = self.planning_options(first, property).or_else(|| {
+            let (title, choices, current) = self.choices(first, property)?;
+            Some(Options {
+                title,
+                choices,
+                current: Some(current),
+                checked: None,
+                typed: None,
+            })
+        }) else {
+            return;
+        };
+        let aim = match property {
+            Property::Labels | Property::Milestone | Property::Due | Property::Estimate => {
+                Aim::Field(property, ids)
+            }
+            Property::Status
+            | Property::Priority
+            | Property::Assignee
+            | Property::Type
+            | Property::Parent => Aim::Issues(ids),
+        };
+        self.show_picker(aim, window, cx, |window, cx| {
+            let Options {
+                title,
+                choices,
+                current,
+                checked,
+                typed,
+            } = options;
+            let mut picker = Picker::new(title, choices, current, window, cx);
+            if let Some(checked) = checked {
+                picker = picker.multi(checked);
+            }
+            if let Some(typed) = typed {
+                picker = picker.typed(typed);
+            }
+            picker
         });
     }
 
@@ -396,6 +450,7 @@ impl Workspace {
             }
             match event {
                 PickerEvent::Picked(value) => this.picked(*value, window, cx),
+                PickerEvent::Typed(text) => this.typed(text, window, cx),
                 PickerEvent::ClickedAway => {
                     this.picker = None;
                     cx.notify();
@@ -412,18 +467,13 @@ impl Workspace {
             return;
         };
         match &open.aim {
-            Aim::Issues(ids) => {
-                let ops: Vec<Op> = ids
-                    .iter()
-                    .filter_map(|id| self.pick_op(*id, value))
-                    .collect();
-                let count = ops.len();
-                // A batch edit is easy to miss on screen, so it gets a toast with Undo.
-                if let Some(step) = self.edit(ops, cx)
-                    && count > 1
-                {
-                    self.show_undo(format!("Changed {count} issues."), step, cx);
+            Aim::Issues(ids) | Aim::Field(_, ids) => {
+                let ids = ids.clone();
+                // Labels toggle, so their picker stays open for the next one.
+                if let Value::Label(label) = value {
+                    return self.toggle_label(&ids, label, cx);
                 }
+                self.pick_all(&ids, value, cx);
             }
             // The filter stays open so several options can be toggled in a row.
             Aim::Filter => return self.toggle_filter(value, cx),
@@ -440,6 +490,53 @@ impl Workspace {
                 let comment = *comment;
                 self.toggle_reaction(comment, value, cx);
             }
+        }
+        self.close_picker(window, cx);
+    }
+
+    /// Gives every issue in `ids` `value`, as one undo step.
+    fn pick_all(&mut self, ids: &[IssueId], value: Value, cx: &mut Context<Self>) {
+        let ops: Vec<Op> = ids
+            .iter()
+            .filter_map(|id| self.pick_op(*id, value))
+            .collect();
+        let count = ops.len();
+        // A batch edit is easy to miss on screen, so it gets a toast with Undo.
+        if let Some(step) = self.edit(ops, cx)
+            && count > 1
+        {
+            self.show_undo(format!("Changed {count} issues."), step, cx);
+        }
+    }
+
+    /// The picker's typed option: a new label or milestone, a date or a number of points.
+    fn typed(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(OpenPicker {
+            aim: Aim::Field(property, ids),
+            ..
+        }) = &self.picker
+        else {
+            return;
+        };
+        let (property, ids) = (*property, ids.clone());
+        match property {
+            Property::Labels => self.create_label(&ids, text, cx),
+            Property::Milestone => self.create_milestone(&ids, text, cx),
+            Property::Due => {
+                if let Ok(day) = text.parse() {
+                    self.pick_all(&ids, Value::Due(Some(day)), cx);
+                }
+            }
+            Property::Estimate => {
+                if let Ok(points) = text.parse() {
+                    self.pick_all(&ids, Value::Estimate(Some(points)), cx);
+                }
+            }
+            Property::Status
+            | Property::Priority
+            | Property::Assignee
+            | Property::Type
+            | Property::Parent => {}
         }
         self.close_picker(window, cx);
     }
@@ -504,6 +601,11 @@ impl Workspace {
                 }));
                 ("Assignee", choices, Value::Assignee(issue.assignee))
             }
+            Property::Labels
+            | Property::Parent
+            | Property::Milestone
+            | Property::Due
+            | Property::Estimate => return None,
         })
     }
 
@@ -550,6 +652,22 @@ impl Workspace {
                 issue_type: Some(kind),
                 ..IssuePatch::default()
             }),
+            Value::Parent(parent) if parent != issue.parent => patch(IssuePatch {
+                parent: Some(Set::from_option(parent)),
+                ..IssuePatch::default()
+            }),
+            Value::Milestone(milestone) if milestone != issue.milestone => patch(IssuePatch {
+                milestone: Some(Set::from_option(milestone)),
+                ..IssuePatch::default()
+            }),
+            Value::Due(due) if due != issue.due => patch(IssuePatch {
+                due: Some(Set::from_option(due)),
+                ..IssuePatch::default()
+            }),
+            Value::Estimate(points) if points != issue.estimate => patch(IssuePatch {
+                estimate: Some(Set::from_option(points)),
+                ..IssuePatch::default()
+            }),
             Value::State(_)
             | Value::Priority(_)
             | Value::Assignee(_)
@@ -558,7 +676,12 @@ impl Workspace {
             | Value::Order(_)
             | Value::Role(_)
             | Value::ProjectRole(_)
-            | Value::Reaction(_) => return None,
+            | Value::Reaction(_)
+            | Value::Label(_)
+            | Value::Parent(_)
+            | Value::Milestone(_)
+            | Value::Due(_)
+            | Value::Estimate(_) => return None,
         };
         Some(op)
     }
@@ -673,15 +796,7 @@ pub(super) fn render(
     if Some(issue.project) != selected {
         return None;
     }
-    let key = model
-        .project(issue.project)
-        .map_or_else(String::new, |p| p.key.clone());
-    // Number 0 means the server has not confirmed the issue yet.
-    let number = if issue.number == 0 {
-        format!("{key}-…")
-    } else {
-        format!("{key}-{}", issue.number)
-    };
+    let number = planning::issue_key(&model, issue);
     // A new title from the model replaces the field unless it holds an unsaved edit; that
     // edit is saved when the user leaves the field and wins (last writer per field).
     if issue.title != panel.shown && panel.title.read(cx).value() == panel.shown {
@@ -692,6 +807,8 @@ pub(super) fn render(
             .update(cx, |input, cx| input.set_value(title, window, cx));
     }
     let (properties, category) = properties(&model, issue);
+    let mut chips = (!issue.labels.is_empty()).then(|| label_chips(&model, issue, &p));
+    let sections = planning::sections(&model, issue);
     let description = issue.description_md.clone();
     let thread_view = thread::view(&model, issue, &panel.thread);
     let region = format!("{number} {}", issue.title);
@@ -710,7 +827,11 @@ pub(super) fn render(
         .zip(&panel.properties)
         .map(|((property, name, value), focus)| {
             let icon = category.filter(|_| matches!(property, Property::Status));
-            property_row(property, name, value, icon, focus, &p, cx)
+            let shown = match property {
+                Property::Labels => chips.take(),
+                _ => None,
+            };
+            property_row(property, name, value, icon, shown, focus, &p, cx)
         })
         .collect();
     let body = description_view(
@@ -720,6 +841,7 @@ pub(super) fn render(
         &p,
         cx,
     );
+    let sections = planning::render_sections(sections, &mut panel.sections, &p, cx);
     let thread = thread::render(&mut panel.thread, thread_view, &p, cx);
     Some(
         div()
@@ -753,6 +875,7 @@ pub(super) fn render(
                             .child(Input::new(&panel.title).aria_label("Title")),
                     )
                     .child(div().flex().flex_col().children(rows))
+                    .child(sections)
                     .child(
                         div()
                             .flex()
@@ -822,11 +945,17 @@ fn viewing(names: &[String], p: &theme::Palette) -> Option<impl IntoElement> {
 }
 
 /// "Status   ◌ Todo": the name on the left, a button that opens the picker on the right.
+/// `shown` replaces the value's text on screen; the accessible name keeps it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one row's parts; a struct would only rename them"
+)]
 fn property_row(
     property: Property,
     name: &'static str,
     value: String,
     icon: Option<StatusCategory>,
+    shown: Option<Div>,
     focus: &FocusHandle,
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
@@ -856,7 +985,10 @@ fn property_row(
             .when_some(icon, |button, category| {
                 button.child(theme::status_icon("panel-status", category, cx))
             })
-            .child(value),
+            .map(|button| match shown {
+                Some(shown) => button.child(shown),
+                None => button.child(value),
+            }),
         )
 }
 
@@ -914,7 +1046,7 @@ fn properties(
     model: &client::Model,
     issue: &protocol::IssueRow,
 ) -> (
-    [(Property, &'static str, String); 4],
+    [(Property, &'static str, String); 9],
     Option<StatusCategory>,
 ) {
     let state = model.states().find(|s| s.id == issue.state);
@@ -927,6 +1059,42 @@ fn properties(
                 .map_or_else(|| "Former member".to_owned(), |m| m.name.clone())
         },
     );
+    let labels: Vec<_> = issue
+        .labels
+        .iter()
+        .filter_map(|id| model.label(*id))
+        .map(|label| label.name.as_str())
+        .collect();
+    let labels = if labels.is_empty() {
+        "No labels".to_owned()
+    } else {
+        labels.join(", ")
+    };
+    let parent = issue.parent.and_then(|id| model.issue(id)).map_or_else(
+        || "No parent".to_owned(),
+        |parent| format!("{} {}", planning::issue_key(model, parent), parent.title),
+    );
+    let milestone = issue
+        .milestone
+        .and_then(|id| model.milestone(id))
+        .map_or_else(|| "No milestone".to_owned(), |m| m.name.clone());
+    let today = planning::today();
+    let done = state
+        .is_some_and(|s| matches!(s.category, StatusCategory::Done | StatusCategory::Canceled));
+    let due = issue.due.map_or_else(
+        || "No due date".to_owned(),
+        |day| {
+            let text = planning::date_text(day, today);
+            if day < today && !done {
+                format!("{text}, overdue")
+            } else {
+                text
+            }
+        },
+    );
+    let points = issue
+        .estimate
+        .map_or_else(|| "No estimate".to_owned(), planning::points_text);
     let rows = [
         (
             Property::Status,
@@ -944,6 +1112,39 @@ fn properties(
             "Type",
             type_label(issue.issue_type).to_owned(),
         ),
+        (Property::Labels, "Labels", labels),
+        (Property::Parent, "Parent", parent),
+        (Property::Milestone, "Milestone", milestone),
+        (Property::Due, "Due date", due),
+        (Property::Estimate, "Estimate", points),
     ];
     (rows, state.map(|s| s.category))
+}
+
+/// The issue's labels as coloured chips; colour is never the only cue, the name is there too.
+fn label_chips(model: &client::Model, issue: &protocol::IssueRow, p: &theme::Palette) -> Div {
+    div().flex().flex_wrap().gap_1().children(
+        issue
+            .labels
+            .iter()
+            .filter_map(|id| model.label(*id))
+            .map(|label| {
+                div()
+                    .px_1p5()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(p.border)
+                    .text_size(px(12.))
+                    .child(
+                        div()
+                            .size(px(8.))
+                            .rounded_full()
+                            .bg(theme::hex(&label.color, p.text_muted)),
+                    )
+                    .child(label.name.clone())
+            }),
+    )
 }

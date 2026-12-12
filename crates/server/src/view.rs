@@ -84,6 +84,10 @@ impl View {
             Row::ProjectMember(member) => self.sees_project(member.project),
             Row::Comment(comment) => self.sees_project(comment.project),
             Row::Reaction(reaction) => self.sees_project(reaction.project),
+            Row::Label(label) => self.sees_project(label.project),
+            Row::Milestone(milestone) => self.sees_project(milestone.project),
+            Row::Attachment(attachment) => self.sees_project(attachment.project),
+            Row::Purged(purged) => self.sees_project(purged.project),
             // Private to its person, and only while they can see the issue's project.
             Row::Notification(notification) => {
                 notification.user == self.actor.user && self.sees_project(notification.project)
@@ -105,6 +109,10 @@ impl View {
             | Row::Comment(_)
             | Row::Reaction(_)
             | Row::Notification(_)
+            | Row::Label(_)
+            | Row::Milestone(_)
+            | Row::Attachment(_)
+            | Row::Purged(_)
             | Row::Unknown => false,
         })
     }
