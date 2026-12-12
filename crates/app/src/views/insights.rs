@@ -1,6 +1,6 @@
 //! Insights (Ctrl+Shift+I) for the open project: how much is open and done, how fast work
 //! finishes, and how logged time (and for finance members, cost) burns against the budget and
-//! the plan between the project's dates. D sets the dates. The server works the figures out;
+//! the plan between the project's dates, and how the current cycle burns down. D sets the dates. The server works the figures out;
 //! this file only lays them out, with every chart also told as a sentence.
 use client::Insights as Loaded;
 use domain::{
@@ -21,6 +21,8 @@ use super::{
     planning::{date_text, day_text, today},
 };
 use crate::theme;
+
+mod cycles;
 
 pub(super) struct Screen {
     /// The screen itself, focused so its keys work.
@@ -129,6 +131,8 @@ struct Shown {
     charts: Vec<Chart>,
     /// Hours per member, for project managers.
     members: Option<Vec<String>>,
+    /// The cycle's tiles beside its charts, once the project has cycles.
+    cycle: Option<(Vec<Tile>, Vec<Chart>)>,
 }
 
 impl Workspace {
@@ -258,6 +262,7 @@ impl Workspace {
                 tiles: Vec::new(),
                 charts: Vec::new(),
                 members: None,
+                cycle: None,
             };
             return Some((shown, loading));
         };
@@ -302,6 +307,16 @@ impl Workspace {
                 ),
             ));
         }
+        let cycle_tiles = cycles::tiles(report.cycles.as_ref(), report.today);
+        let cycle = if report.cycles.is_some() {
+            Some((
+                cycle_tiles,
+                cycles::charts(report.cycles.as_ref(), report.today),
+            ))
+        } else {
+            tiles.extend(cycle_tiles);
+            None
+        };
         charts.push(flow_chart(report));
         charts.push(cycle_chart(report));
         drop(model);
@@ -312,6 +327,7 @@ impl Workspace {
             tiles,
             charts,
             members,
+            cycle,
         };
         Some((shown, false))
     }
@@ -656,22 +672,25 @@ pub(super) fn render(
                 .into_any_element(),
         );
     }
-    screen = screen
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_3()
-                .children(shown.tiles.iter().map(|tile| tile_element(tile, &p))),
-        )
-        .child(
-            div().flex().flex_wrap().gap_3().children(
-                shown
-                    .charts
-                    .into_iter()
-                    .map(|chart| chart_element(chart, &p)),
-            ),
-        );
+    screen = screen.child(
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_3()
+            .children(shown.tiles.iter().map(|tile| tile_element(tile, &p))),
+    );
+    // Right under the figures: the cycle is what a team checks day to day.
+    if let Some((tiles, charts)) = shown.cycle {
+        screen = screen.child(cycles::band(&tiles, charts, &p));
+    }
+    screen = screen.child(
+        div().flex().flex_wrap().gap_3().children(
+            shown
+                .charts
+                .into_iter()
+                .map(|chart| chart_element(chart, &p)),
+        ),
+    );
     if let Some(members) = shown.members {
         screen = screen.child(member_list(members, &p));
     }

@@ -250,6 +250,7 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
         Row::Notification(notification) => Some(("notification", notification.id.as_uuid())),
         Row::Label(label) => Some(("label", label.id.as_uuid())),
         Row::Milestone(milestone) => Some(("milestone", milestone.id.as_uuid())),
+        Row::Cycle(cycle) => Some(("cycle", cycle.id.as_uuid())),
         Row::Attachment(attachment) => Some(("attachment", attachment.id.as_uuid())),
         Row::TimeEntry(entry) => Some(("time_entry", entry.id.as_uuid())),
         Row::Repo(repo) => Some(("repo", repo.id.as_uuid())),

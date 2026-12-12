@@ -1,6 +1,6 @@
 //! Client write requests. The server validates, applies and acknowledges each one.
 use domain::{
-    AttachmentId, CommentId, Day, Filter, Grouping, IssueId, IssueType, LabelId, Layout,
+    AttachmentId, CommentId, CycleId, Day, Filter, Grouping, IssueId, IssueType, LabelId, Layout,
     MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole, RateId, Reaction, RepoId,
     SortKey, TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId, WorkspaceRole,
 };
@@ -149,6 +149,18 @@ pub enum Op {
         target: Option<Day>,
         sort_key: SortKey,
     },
+    /// Project managers only. Cycles in a project never overlap.
+    CreateCycle {
+        id: CycleId,
+        project: ProjectId,
+        starts: Day,
+        ends: Day,
+    },
+    /// Undo of creating a cycle; `archived: false` brings it back if no other cycle took its days.
+    ArchiveCycle {
+        id: CycleId,
+        archived: bool,
+    },
     /// Removing an attachment archives it; `archived: false` is its Undo.
     ArchiveAttachment {
         id: AttachmentId,
@@ -263,6 +275,8 @@ pub struct IssuePatch {
     pub parent: Option<Set<IssueId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub milestone: Option<Set<MilestoneId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cycle: Option<Set<CycleId>>,
     /// The whole set, replacing the old one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub labels: Option<Vec<LabelId>>,

@@ -1,7 +1,7 @@
-//! Labels, milestones, sub-issues and attachments as the UI reads them, and the optimistic
+//! Labels, milestones, cycles, sub-issues and attachments as the UI reads them, and the optimistic
 //! effect of writing them.
-use domain::{IssueId, LabelId, MilestoneId, ProjectId, issue_labels};
-use protocol::{AttachmentRow, IssuePatch, IssueRow, LabelRow, MilestoneRow, Op};
+use domain::{CycleId, IssueId, LabelId, MilestoneId, ProjectId, issue_labels};
+use protocol::{AttachmentRow, CycleRow, IssuePatch, IssueRow, LabelRow, MilestoneRow, Op};
 
 use super::{Model, Rows};
 
@@ -59,6 +59,22 @@ impl Model {
         self.shown.milestones.get(&id)
     }
 
+    /// The project's live cycles, by first day.
+    pub fn cycles(&self, project: ProjectId) -> Vec<&CycleRow> {
+        let mut cycles: Vec<_> = self
+            .shown
+            .cycles
+            .values()
+            .filter(|c| c.project == project && !c.archived)
+            .collect();
+        cycles.sort_by_key(|c| (c.starts, c.id));
+        cycles
+    }
+
+    pub fn cycle(&self, id: CycleId) -> Option<&CycleRow> {
+        self.shown.cycles.get(&id)
+    }
+
     /// The issue's sub-issues, by number.
     pub fn sub_issues(&self, parent: IssueId) -> Vec<&IssueRow> {
         let mut children: Vec<_> = self
@@ -89,6 +105,9 @@ pub(super) fn apply_patch(issue: &mut IssueRow, patch: &IssuePatch) {
     }
     if let Some(milestone) = patch.milestone {
         issue.milestone = milestone.into_option();
+    }
+    if let Some(cycle) = patch.cycle {
+        issue.cycle = cycle.into_option();
     }
     if let Some(labels) = &patch.labels
         && let Ok(labels) = issue_labels(labels)
@@ -145,6 +164,26 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
                 sort_key: sort_key.clone(),
                 archived: false,
             });
+        }
+        Op::CreateCycle {
+            id,
+            project,
+            starts,
+            ends,
+        } => {
+            rows.cycles.entry(*id).or_insert_with(|| CycleRow {
+                id: *id,
+                project: *project,
+                number: 0,
+                starts: *starts,
+                ends: *ends,
+                archived: false,
+            });
+        }
+        Op::ArchiveCycle { id, archived } => {
+            if let Some(cycle) = rows.cycles.get_mut(id) {
+                cycle.archived = *archived;
+            }
         }
         Op::ArchiveAttachment { id, archived } => {
             if let Some(attachment) = rows.attachments.get_mut(id) {

@@ -4,14 +4,15 @@
 use std::collections::{HashMap, HashSet};
 
 use domain::{
-    Actor, AttachmentId, CommentId, GitLinkId, IssueId, LabelId, MembershipStatus, MilestoneId,
-    NotificationId, ProjectId, ProjectRole, RateId, Reaction, RepoId, TimeEntryId, UserId,
-    VIEWS_MAX, ViewId, WorkflowStateId, project_role_for,
+    Actor, AttachmentId, CommentId, CycleId, GitLinkId, IssueId, LabelId, MembershipStatus,
+    MilestoneId, NotificationId, ProjectId, ProjectRole, RateId, Reaction, RepoId, TimeEntryId,
+    UserId, VIEWS_MAX, ViewId, WorkflowStateId, project_role_for,
 };
 use protocol::{
-    Assignee, AttachmentRow, BudgetKind, BudgetRow, Change, CommentRow, GitLinkRow, IssuePatch,
-    IssueRow, LabelRow, MemberRow, MilestoneRow, Mutation, NotificationRow, Op, ProjectCostRow,
-    ProjectMemberRow, ProjectRow, RateRow, RepoRow, Row, Set, StateRow, TimeEntryRow, ViewRow,
+    Assignee, AttachmentRow, BudgetKind, BudgetRow, Change, CommentRow, CycleRow, GitLinkRow,
+    IssuePatch, IssueRow, LabelRow, MemberRow, MilestoneRow, Mutation, NotificationRow, Op,
+    ProjectCostRow, ProjectMemberRow, ProjectRow, RateRow, RepoRow, Row, Set, StateRow,
+    TimeEntryRow, ViewRow,
 };
 use uuid::Uuid;
 
@@ -45,6 +46,7 @@ struct Rows {
     notifications: HashMap<NotificationId, NotificationRow>,
     labels: HashMap<LabelId, LabelRow>,
     milestones: HashMap<MilestoneId, MilestoneRow>,
+    cycles: HashMap<CycleId, CycleRow>,
     attachments: HashMap<AttachmentId, AttachmentRow>,
     /// Your own entries only; the server sends no one else's.
     time_entries: HashMap<TimeEntryId, TimeEntryRow>,
@@ -68,24 +70,18 @@ impl Rows {
 
     fn put(&mut self, row: Row) -> Option<Entity> {
         match row {
-            Row::Project(project) => {
-                let id = project.id;
-                self.projects.insert(id, project);
-                Some(Entity::Project(id))
-            }
+            Row::Project(project) => Some(Entity::Project(keep(
+                &mut self.projects,
+                project.id,
+                project,
+            ))),
             Row::State(state) => {
                 self.states.insert(state.id, state);
                 None
             }
-            Row::Issue(issue) => {
-                let id = issue.id;
-                self.issues.insert(id, issue);
-                Some(Entity::Issue(id))
-            }
+            Row::Issue(issue) => Some(Entity::Issue(keep(&mut self.issues, issue.id, issue))),
             Row::Member(member) => {
-                let user = member.user;
-                self.members.insert(user, member);
-                Some(Entity::Member(user))
+                Some(Entity::Member(keep(&mut self.members, member.user, member)))
             }
             Row::ProjectMember(ProjectMemberRow {
                 project,
@@ -95,16 +91,12 @@ impl Rows {
                 restore(&mut self.project_roles, (project, user), role);
                 Some(Entity::ProjectMember(project, user))
             }
-            Row::View(view) => {
-                let id = view.id;
-                self.views.insert(id, view);
-                Some(Entity::View(id))
-            }
-            Row::Comment(comment) => {
-                let id = comment.id;
-                self.comments.insert(id, comment);
-                Some(Entity::Comment(id))
-            }
+            Row::View(view) => Some(Entity::View(keep(&mut self.views, view.id, view))),
+            Row::Comment(comment) => Some(Entity::Comment(keep(
+                &mut self.comments,
+                comment.id,
+                comment,
+            ))),
             Row::Reaction(reaction) => {
                 let key = (reaction.comment, reaction.user, reaction.reaction);
                 restore_set(&mut self.reactions, key, reaction.on);
@@ -114,30 +106,23 @@ impl Rows {
                 self.notifications.insert(notification.id, notification);
                 Some(Entity::Inbox)
             }
-            Row::Label(label) => {
-                let id = label.id;
-                self.labels.insert(id, label);
-                Some(Entity::Label(id))
-            }
-            Row::Milestone(milestone) => {
-                let id = milestone.id;
-                self.milestones.insert(id, milestone);
-                Some(Entity::Milestone(id))
-            }
-            Row::Attachment(attachment) => {
-                let id = attachment.id;
-                self.attachments.insert(id, attachment);
-                Some(Entity::Attachment(id))
-            }
+            Row::Label(label) => Some(Entity::Label(keep(&mut self.labels, label.id, label))),
+            Row::Milestone(milestone) => Some(Entity::Milestone(keep(
+                &mut self.milestones,
+                milestone.id,
+                milestone,
+            ))),
+            Row::Cycle(cycle) => Some(Entity::Cycle(keep(&mut self.cycles, cycle.id, cycle))),
+            Row::Attachment(attachment) => Some(Entity::Attachment(keep(
+                &mut self.attachments,
+                attachment.id,
+                attachment,
+            ))),
             Row::TimeEntry(entry) => {
                 self.time_entries.insert(entry.id, entry);
                 Some(Entity::Time)
             }
-            Row::Rate(rate) => {
-                let id = rate.id;
-                self.rates.insert(id, rate);
-                Some(Entity::Rate(id))
-            }
+            Row::Rate(rate) => Some(Entity::Rate(keep(&mut self.rates, rate.id, rate))),
             Row::Budget(budget) => {
                 let key = (budget.project, budget.kind);
                 self.budgets.insert(key, budget);
@@ -152,11 +137,7 @@ impl Rows {
                 self.currency = Some(currency.code);
                 Some(Entity::Currency)
             }
-            Row::Repo(repo) => {
-                let id = repo.id;
-                self.repos.insert(id, repo);
-                Some(Entity::Repo(id))
-            }
+            Row::Repo(repo) => Some(Entity::Repo(keep(&mut self.repos, repo.id, repo))),
             // Written by GitHub only; no write here changes it.
             Row::GitLink(link) => {
                 self.git_links.insert(link.id, link);
@@ -185,6 +166,7 @@ enum Entity {
     Inbox,
     Label(LabelId),
     Milestone(MilestoneId),
+    Cycle(CycleId),
     Attachment(AttachmentId),
     /// A start may stop another timer, so all your entries count as one.
     Time,
@@ -217,6 +199,7 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         Op::ReadNotifications { .. } => Some(Entity::Inbox),
         Op::CreateLabel { id, .. } => Some(Entity::Label(*id)),
         Op::CreateMilestone { id, .. } => Some(Entity::Milestone(*id)),
+        Op::CreateCycle { id, .. } | Op::ArchiveCycle { id, .. } => Some(Entity::Cycle(*id)),
         Op::ArchiveAttachment { id, .. } => Some(Entity::Attachment(*id)),
         Op::StartTimer { .. }
         | Op::StopTimer { .. }
@@ -298,31 +281,11 @@ impl Model {
     }
 
     /// The op that undoes `op`, read from the rows as shown now, so call it before applying
-    /// `op`. Only the fields `op` changes are put back; `None` for creates and absent rows.
+    /// `op`. Only the fields `op` changes are put back; `None` for absent rows and for creates,
+    /// save a cycle's, which undo archives so its days are free again.
     pub fn inverse(&self, op: &Op) -> Option<Op> {
         match op {
-            Op::UpdateIssue { id, patch } => {
-                let was = self.issue(*id)?;
-                let patch = IssuePatch {
-                    title: patch.title.as_ref().map(|_| was.title.clone()),
-                    description_md: patch
-                        .description_md
-                        .as_ref()
-                        .map(|_| was.description_md.clone()),
-                    priority: patch.priority.map(|_| was.priority),
-                    issue_type: patch.issue_type.map(|_| was.issue_type),
-                    assignee: patch
-                        .assignee
-                        .map(|_| was.assignee.map_or(Assignee::Nobody, Assignee::User)),
-                    archived: patch.archived.map(|_| was.archived),
-                    parent: patch.parent.map(|_| Set::from_option(was.parent)),
-                    milestone: patch.milestone.map(|_| Set::from_option(was.milestone)),
-                    labels: patch.labels.as_ref().map(|_| was.labels.clone()),
-                    due: patch.due.map(|_| Set::from_option(was.due)),
-                    estimate: patch.estimate.map(|_| Set::from_option(was.estimate)),
-                };
-                Some(Op::UpdateIssue { id: *id, patch })
-            }
+            Op::UpdateIssue { id, patch } => self.issue_inverse(*id, patch),
             Op::MoveIssue { id, .. } => {
                 let was = self.issue(*id)?;
                 Some(Op::MoveIssue {
@@ -376,6 +339,15 @@ impl Model {
                     .reactions
                     .contains(&(*comment, self.me, *reaction)),
             }),
+            // A cycle made by mistake goes by archiving it.
+            Op::CreateCycle { id, .. } => Some(Op::ArchiveCycle {
+                id: *id,
+                archived: true,
+            }),
+            Op::ArchiveCycle { id, .. } => Some(Op::ArchiveCycle {
+                id: *id,
+                archived: self.shown.cycles.get(id)?.archived,
+            }),
             Op::ArchiveAttachment { id, .. } => Some(Op::ArchiveAttachment {
                 id: *id,
                 archived: self.shown.attachments.get(id)?.archived,
@@ -406,6 +378,31 @@ impl Model {
 
     pub fn member(&self, user: UserId) -> Option<&MemberRow> {
         self.shown.members.get(&user)
+    }
+
+    /// `inverse` for an issue edit: the patched fields as they are now.
+    fn issue_inverse(&self, id: IssueId, patch: &IssuePatch) -> Option<Op> {
+        let was = self.issue(id)?;
+        let patch = IssuePatch {
+            title: patch.title.as_ref().map(|_| was.title.clone()),
+            description_md: patch
+                .description_md
+                .as_ref()
+                .map(|_| was.description_md.clone()),
+            priority: patch.priority.map(|_| was.priority),
+            issue_type: patch.issue_type.map(|_| was.issue_type),
+            assignee: patch
+                .assignee
+                .map(|_| was.assignee.map_or(Assignee::Nobody, Assignee::User)),
+            archived: patch.archived.map(|_| was.archived),
+            parent: patch.parent.map(|_| Set::from_option(was.parent)),
+            milestone: patch.milestone.map(|_| Set::from_option(was.milestone)),
+            labels: patch.labels.as_ref().map(|_| was.labels.clone()),
+            due: patch.due.map(|_| Set::from_option(was.due)),
+            estimate: patch.estimate.map(|_| Set::from_option(was.estimate)),
+            cycle: patch.cycle.map(|_| Set::from_option(was.cycle)),
+        };
+        Some(Op::UpdateIssue { id, patch })
     }
 
     /// `inverse` for a project's dates.
@@ -628,6 +625,10 @@ impl Model {
                 let confirmed = self.confirmed.milestones.get(&id).cloned();
                 restore(&mut self.shown.milestones, id, confirmed);
             }
+            Entity::Cycle(id) => {
+                let confirmed = self.confirmed.cycles.get(&id).cloned();
+                restore(&mut self.shown.cycles, id, confirmed);
+            }
             Entity::Attachment(id) => {
                 let confirmed = self.confirmed.attachments.get(&id).cloned();
                 restore(&mut self.shown.attachments, id, confirmed);
@@ -656,6 +657,12 @@ impl Model {
             }
         }
     }
+}
+
+/// Stores `row` under `id` and gives the id back.
+fn keep<K: Copy + Eq + std::hash::Hash, V>(rows: &mut HashMap<K, V>, id: K, row: V) -> K {
+    rows.insert(id, row);
+    id
 }
 
 fn restore<K: Eq + std::hash::Hash, V>(rows: &mut HashMap<K, V>, id: K, confirmed: Option<V>) {
@@ -720,6 +727,7 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
                 archived: false,
                 parent: None,
                 milestone: None,
+                cycle: None,
                 labels: Vec::new(),
                 due: None,
                 estimate: None,
@@ -750,15 +758,11 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::EditComment { .. }
         | Op::ArchiveComment { .. }
         | Op::React { .. } => thread::apply_comment_op(me, rows, op),
-        Op::ReadNotifications { ids, read } => {
-            for id in ids {
-                if let Some(notification) = rows.notifications.get_mut(id) {
-                    notification.read = *read;
-                }
-            }
-        }
+        Op::ReadNotifications { ids, read } => inbox::mark(rows, ids, *read),
         Op::CreateLabel { .. }
         | Op::CreateMilestone { .. }
+        | Op::CreateCycle { .. }
+        | Op::ArchiveCycle { .. }
         | Op::ArchiveAttachment { .. }
         | Op::PurgeIssue { .. }
         | Op::SetProjectDates { .. } => planning::apply_op(rows, op),
@@ -853,6 +857,8 @@ fn apply_people_op(rows: &mut Rows, op: &Op) {
         | Op::ReadNotifications { .. }
         | Op::CreateLabel { .. }
         | Op::CreateMilestone { .. }
+        | Op::CreateCycle { .. }
+        | Op::ArchiveCycle { .. }
         | Op::ArchiveAttachment { .. }
         | Op::PurgeIssue { .. }
         | Op::StartTimer { .. }
@@ -919,6 +925,8 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::ReadNotifications { .. }
         | Op::CreateLabel { .. }
         | Op::CreateMilestone { .. }
+        | Op::CreateCycle { .. }
+        | Op::ArchiveCycle { .. }
         | Op::ArchiveAttachment { .. }
         | Op::PurgeIssue { .. }
         | Op::StartTimer { .. }

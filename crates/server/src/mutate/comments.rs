@@ -360,6 +360,10 @@ fn changed_fields(before: Option<&IssueRow>, after: &IssueRow) -> Vec<Entry> {
         let milestone = |issue: &IssueRow| issue.milestone.map(|id| id.to_string());
         entries.push(("milestone", milestone(before), milestone(after)));
     }
+    if before.cycle != after.cycle {
+        let cycle = |issue: &IssueRow| issue.cycle.map(|id| id.to_string());
+        entries.push(("cycle", cycle(before), cycle(after)));
+    }
     if before.due != after.due {
         let due = |issue: &IssueRow| issue.due.map(|day| day.to_string());
         entries.push(("due", due(before), due(after)));

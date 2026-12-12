@@ -56,7 +56,8 @@ ids!(
     TimeEntryId,
     RateId,
     RepoId,
-    GitLinkId
+    GitLinkId,
+    CycleId
 );
 
 #[cfg(test)]

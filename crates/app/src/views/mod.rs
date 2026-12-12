@@ -100,6 +100,7 @@ actions!(
         PickEstimate,
         PickParent,
         PickMilestone,
+        PickCycle,
         AttachFile,
         ArchiveIssue,
         PurgeIssue,
@@ -748,6 +749,9 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         // GitHub: the GitHub screen offers these to project managers only.
         | Op::ConnectRepo { .. }
         | Op::ArchiveRepo { .. }
+        // Cycles: the cycle picker offers creating one to project managers only.
+        | Op::CreateCycle { .. }
+        | Op::ArchiveCycle { .. }
         | Op::Unknown => return None,
     };
     let issue = model.issue(id)?;
@@ -790,6 +794,7 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
             model.project(*project).is_some_and(|p| !p.archived)
         }
         Op::SetFinanceAccess { user, .. } => model.member(*user).is_some(),
+        Op::ArchiveCycle { id, .. } => model.cycle(*id).is_some(),
         Op::ArchiveRepo { id, .. } => model
             .repo(*id)
             .and_then(|repo| model.project(repo.project))
@@ -809,6 +814,7 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
         | Op::ConnectRepo { .. }
+        | Op::CreateCycle { .. }
         | Op::Unknown => true,
     }
 }
@@ -972,7 +978,11 @@ fn planning_actions(
         pick(Property::Due),
         pick(Property::Estimate),
     );
-    let (parent, milestone) = (pick(Property::Parent), pick(Property::Milestone));
+    let (parent, milestone, cycle) = (
+        pick(Property::Parent),
+        pick(Property::Milestone),
+        pick(Property::Cycle),
+    );
     root.on_action(cx.listener(move |this, _: &PickLabels, window, cx| labels(this, window, cx)))
         .on_action(cx.listener(move |this, _: &PickDue, window, cx| due(this, window, cx)))
         .on_action(
@@ -982,6 +992,7 @@ fn planning_actions(
         .on_action(
             cx.listener(move |this, _: &PickMilestone, window, cx| milestone(this, window, cx)),
         )
+        .on_action(cx.listener(move |this, _: &PickCycle, window, cx| cycle(this, window, cx)))
         .on_action(cx.listener(|this, _: &AttachFile, window, cx| this.attach(window, cx)))
         .on_action(cx.listener(|this, _: &ArchiveIssue, window, cx| {
             this.archive_or_restore(window, cx);

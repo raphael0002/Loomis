@@ -2,7 +2,16 @@
 use domain::{IssueId, NotificationId, UserId};
 use protocol::{NotificationKind, NotificationRow};
 
-use super::Model;
+use super::{Model, Rows};
+
+/// The optimistic effect of marking `ids` read or unread.
+pub(super) fn mark(rows: &mut Rows, ids: &[NotificationId], read: bool) {
+    for id in ids {
+        if let Some(notification) = rows.notifications.get_mut(id) {
+            notification.read = read;
+        }
+    }
+}
 
 impl Model {
     /// This user's notifications newest first, for issues this device has; kinds from a newer

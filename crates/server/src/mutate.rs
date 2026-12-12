@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::db::{self, DbError, Tx, ViewRecord};
 
 mod comments;
+mod cycles;
 mod github;
 mod money;
 mod notifications;
@@ -280,6 +281,7 @@ impl Write {
                 target,
             } => self.set_project_dates(project, start, target).await,
             Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => self.github_op(op).await,
+            Op::CreateCycle { .. } | Op::ArchiveCycle { .. } => self.cycle_op(op).await,
             Op::Unknown => Err(reject(RejectCode::Invalid)),
         }
     }
@@ -637,7 +639,8 @@ impl Write {
                    milestone_id = CASE WHEN $11 THEN $12 ELSE milestone_id END,
                    due_date = CASE WHEN $13 THEN DATE '1970-01-01' + $14::integer
                                    ELSE due_date END,
-                   estimate_points = CASE WHEN $15 THEN $16 ELSE estimate_points END
+                   estimate_points = CASE WHEN $15 THEN $16 ELSE estimate_points END,
+                   cycle_id = CASE WHEN $17 THEN $18 ELSE cycle_id END
                WHERE id = $1"#,
             id.as_uuid(),
             patch.title,
@@ -655,6 +658,8 @@ impl Write {
             plan.due.and_then(Set::into_option),
             plan.estimate.is_some(),
             plan.estimate.and_then(Set::into_option),
+            plan.cycle.is_some(),
+            plan.cycle.and_then(Set::into_option),
         )
         .execute(&mut *self.tx)
         .await?;

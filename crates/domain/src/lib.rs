@@ -2,6 +2,7 @@
 #![deny(clippy::float_arithmetic)]
 
 mod comment;
+mod cycles;
 mod day;
 mod error;
 mod github;
@@ -24,6 +25,9 @@ pub use comment::{
     COMMENT_MAX, MENTIONS_MAX, REACTIONS, Reaction, can_delete_comment, can_edit_comment,
     comment_body, mention_handles,
 };
+pub use cycles::{
+    CYCLE_DAYS_MAX, CyclePhase, cycle_dates, ideal_remaining, overlaps, phase, velocity_tenths,
+};
 pub use day::Day;
 pub use error::DomainError;
 pub use github::{
@@ -32,8 +36,8 @@ pub use github::{
 };
 pub use home::{Section, progress_percent, progress_step, section};
 pub use id::{
-    AttachmentId, CommentId, GitLinkId, IssueId, LabelId, MilestoneId, NotificationId, ProjectId,
-    RateId, RepoId, TimeEntryId, UserId, ViewId, WorkflowStateId, WorkspaceId,
+    AttachmentId, CommentId, CycleId, GitLinkId, IssueId, LabelId, MilestoneId, NotificationId,
+    ProjectId, RateId, RepoId, TimeEntryId, UserId, ViewId, WorkflowStateId, WorkspaceId,
 };
 pub use insights::{
     Dates, burn_rate, cumulative_cost, cycle_hours, parse_dates, percentile, plan_at,

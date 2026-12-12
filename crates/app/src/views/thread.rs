@@ -605,6 +605,14 @@ fn activity_text(model: &client::Model, row: &ActivityRow) -> Option<String> {
             Some(milestone) => format!("moved it to the {} milestone", milestone.name),
             None => "removed the milestone".to_owned(),
         },
+        ActivityField::Cycle => match new
+            .and_then(|id| id.parse().ok())
+            .and_then(|id| model.cycle(id))
+        {
+            Some(cycle) if cycle.number > 0 => format!("moved it to Cycle {}", cycle.number),
+            Some(_) => "moved it to a new cycle".to_owned(),
+            None => "took it out of the cycle".to_owned(),
+        },
         ActivityField::Due => match new.and_then(|day| day.parse().ok()) {
             Some(day) => format!(
                 "set the due date to {}",

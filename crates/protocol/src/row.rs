@@ -1,9 +1,9 @@
 //! Entity rows streamed to clients. Archive is a field: rows are never deleted.
 use domain::{
-    AttachmentId, CommentId, Day, Filter, GitLinkId, Grouping, IssueId, IssueType, LabelId, Layout,
-    MembershipStatus, MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole, RateId,
-    Reaction, RepoId, SortKey, StatusCategory, TimeEntryId, UserId, ViewId, Visibility,
-    WorkflowStateId, WorkspaceRole,
+    AttachmentId, CommentId, CycleId, Day, Filter, GitLinkId, Grouping, IssueId, IssueType,
+    LabelId, Layout, MembershipStatus, MilestoneId, NotificationId, Order, Priority, ProjectId,
+    ProjectRole, RateId, Reaction, RepoId, SortKey, StatusCategory, TimeEntryId, UserId, ViewId,
+    Visibility, WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +46,8 @@ pub enum Row {
     Repo(RepoRow),
     /// A branch, pull request or commit that names an issue; streamed with the project.
     GitLink(GitLinkRow),
+    /// A project's cycle; streamed with the project.
+    Cycle(CycleRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -96,6 +98,8 @@ pub struct IssueRow {
     pub parent: Option<IssueId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub milestone: Option<MilestoneId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cycle: Option<CycleId>,
     /// Sorted, each once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<LabelId>,
@@ -223,6 +227,7 @@ pub enum ActivityField {
     Milestone,
     Due,
     Estimate,
+    Cycle,
     #[serde(other)]
     Unknown,
 }
@@ -245,6 +250,19 @@ pub struct MilestoneRow {
     pub name: String,
     pub target: Option<Day>,
     pub sort_key: SortKey,
+    #[serde(default)]
+    pub archived: bool,
+}
+
+/// A time box in a project, from its first to its last day. `number` is 0 until the server numbers
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CycleRow {
+    pub id: CycleId,
+    pub project: ProjectId,
+    pub number: u32,
+    pub starts: Day,
+    pub ends: Day,
     #[serde(default)]
     pub archived: bool,
 }

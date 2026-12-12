@@ -801,7 +801,7 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
         IssueRecord,
         r#"SELECT id, project_id, number, title, description_md, state_id, type AS issue_type,
                priority, assignee_id, sort_key, archived_at IS NOT NULL AS "archived!",
-               parent_id, milestone_id,
+               parent_id, milestone_id, cycle_id,
                ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id
                      ORDER BY label_id) AS "labels!",
                due_date - DATE '1970-01-01' AS due, estimate_points AS estimate,
@@ -820,7 +820,7 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     Ok(rows.into_iter().filter_map(|row| view.shown(row)).collect())
 }
 
-/// Live labels and milestones, and attachment metadata (never bytes).
+/// Live labels, milestones and cycles, and attachment metadata (never bytes).
 async fn planning(tx: &mut Tx) -> Result<Vec<Row>, SyncError> {
     let mut rows = Vec::new();
     let labels = sqlx::query!(
@@ -848,6 +848,17 @@ async fn planning(tx: &mut Tx) -> Result<Vec<Row>, SyncError> {
     .await?;
     for milestone in milestones {
         rows.push(Row::Milestone(milestone.try_into()?));
+    }
+    let cycles = sqlx::query_as!(
+        db::CycleRecord,
+        r#"SELECT id, project_id, number, starts_on - DATE '1970-01-01' AS "starts!",
+               ends_on - DATE '1970-01-01' AS "ends!", false AS "archived!"
+           FROM cycles WHERE archived_at IS NULL ORDER BY project_id, number"#
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for cycle in cycles {
+        rows.push(Row::Cycle(cycle.try_into()?));
     }
     let attachments = sqlx::query_as!(
         db::AttachmentRecord,

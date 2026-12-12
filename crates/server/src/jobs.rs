@@ -118,7 +118,8 @@ pub(crate) async fn schedule_nightly(tx: &mut Tx, workspace: WorkspaceId) -> Res
 
 /// Snapshots yesterday (UTC) for every live project of `workspace`: issues per status category,
 /// points still open, minutes logged and cost to date; running it again for a day overwrites the
-/// day. Then drops mutation receipts past `RECEIPT_DAYS`: they only stop a resent write from
+/// day. Each live cycle spanning yesterday gets its scope and done work, in points and issues.
+/// Then drops mutation receipts past `RECEIPT_DAYS`: they only stop a resent write from
 /// applying twice, and a device offline that long resends nothing it was not refused. GitHub
 /// delivery ids go after `DELIVERY_DAYS`.
 async fn nightly(pool: &PgPool, workspace: WorkspaceId) -> Result<(), DbError> {
@@ -156,6 +157,28 @@ async fn nightly(pool: &PgPool, workspace: WorkspaceId) -> Result<(), DbError> {
                minutes_logged = EXCLUDED.minutes_logged, cost_minor = EXCLUDED.cost_minor"#,
         &projects,
         &cost
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        r#"INSERT INTO cycle_snapshots (workspace_id, cycle_id, day, scope_points, done_points,
+               scope_issues, done_issues)
+           SELECT c.workspace_id, c.id, y.day,
+               coalesce(sum(i.estimate_points) FILTER (WHERE s.category <> 'canceled'), 0)::integer,
+               coalesce(sum(i.estimate_points) FILTER (WHERE s.category = 'done'), 0)::integer,
+               (count(i.id) FILTER (WHERE s.category <> 'canceled'))::integer,
+               (count(i.id) FILTER (WHERE s.category = 'done'))::integer
+           FROM (SELECT (now() AT TIME ZONE 'UTC')::date - 1 AS day) y
+           JOIN cycles c ON c.archived_at IS NULL AND y.day BETWEEN c.starts_on AND c.ends_on
+               -- A cycle made later than that day has no figures for it.
+               AND (c.created_at AT TIME ZONE 'UTC')::date <= y.day
+           JOIN projects p ON p.id = c.project_id AND p.archived_at IS NULL
+           LEFT JOIN issues i ON i.cycle_id = c.id AND i.archived_at IS NULL
+           LEFT JOIN workflow_states s ON s.id = i.state_id
+           GROUP BY c.workspace_id, c.id, y.day
+           ON CONFLICT (cycle_id, day) DO UPDATE SET
+               scope_points = EXCLUDED.scope_points, done_points = EXCLUDED.done_points,
+               scope_issues = EXCLUDED.scope_issues, done_issues = EXCLUDED.done_issues"#
     )
     .execute(&mut *tx)
     .await?;

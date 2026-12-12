@@ -1,7 +1,7 @@
 //! Popover pickers: type to filter, ↑/↓ to move, Enter to pick, Esc or a click outside to close.
 //! Some also take what was typed, such as a new label's name or a date.
 use domain::{
-    Day, Grouping, IssueId, IssueType, LabelId, MilestoneId, Order, Priority, ProjectRole,
+    CycleId, Day, Grouping, IssueId, IssueType, LabelId, MilestoneId, Order, Priority, ProjectRole,
     Reaction, StatusCategory, UserId, WorkflowStateId, WorkspaceRole,
 };
 use gpui_kit::{
@@ -34,6 +34,7 @@ pub(super) enum Value {
     Label(LabelId),
     Parent(Option<IssueId>),
     Milestone(Option<MilestoneId>),
+    Cycle(Option<CycleId>),
     Due(Option<Day>),
     Estimate(Option<u16>),
     /// A time to log, in minutes.

@@ -37,7 +37,7 @@ pub(super) struct Panel {
     shown: String,
     description: Option<Editing>,
     /// One per row of `properties`.
-    properties: [FocusHandle; 9],
+    properties: [FocusHandle; 10],
     /// Sub-issue and attachment buttons, by row id.
     sections: HashMap<Uuid, FocusHandle>,
     description_focus: FocusHandle,
@@ -104,6 +104,7 @@ pub(super) enum Property {
     Labels,
     Parent,
     Milestone,
+    Cycle,
     Due,
     Estimate,
 }
@@ -431,9 +432,11 @@ impl Workspace {
             return;
         };
         let aim = match property {
-            Property::Labels | Property::Milestone | Property::Due | Property::Estimate => {
-                Aim::Field(property, ids)
-            }
+            Property::Labels
+            | Property::Milestone
+            | Property::Cycle
+            | Property::Due
+            | Property::Estimate => Aim::Field(property, ids),
             Property::Status
             | Property::Priority
             | Property::Assignee
@@ -613,6 +616,7 @@ impl Workspace {
         match property {
             Property::Labels => self.create_label(&ids, text, cx),
             Property::Milestone => self.create_milestone(&ids, text, cx),
+            Property::Cycle => self.create_cycle(&ids, text, cx),
             Property::Due => {
                 if let Ok(day) = text.parse() {
                     self.pick_all(&ids, Value::Due(Some(day)), cx);
@@ -695,6 +699,7 @@ impl Workspace {
             Property::Labels
             | Property::Parent
             | Property::Milestone
+            | Property::Cycle
             | Property::Due
             | Property::Estimate => return None,
         })
@@ -751,6 +756,10 @@ impl Workspace {
                 milestone: Some(Set::from_option(milestone)),
                 ..IssuePatch::default()
             }),
+            Value::Cycle(cycle) if cycle != issue.cycle => patch(IssuePatch {
+                cycle: Some(Set::from_option(cycle)),
+                ..IssuePatch::default()
+            }),
             Value::Due(due) if due != issue.due => patch(IssuePatch {
                 due: Some(Set::from_option(due)),
                 ..IssuePatch::default()
@@ -771,6 +780,7 @@ impl Workspace {
             | Value::Label(_)
             | Value::Parent(_)
             | Value::Milestone(_)
+            | Value::Cycle(_)
             | Value::Due(_)
             | Value::Estimate(_)
             | Value::Minutes(_)
@@ -1150,7 +1160,7 @@ fn properties(
     model: &client::Model,
     issue: &protocol::IssueRow,
 ) -> (
-    [(Property, &'static str, String); 9],
+    [(Property, &'static str, String); 10],
     Option<StatusCategory>,
 ) {
     let state = model.states().find(|s| s.id == issue.state);
@@ -1183,6 +1193,11 @@ fn properties(
         .and_then(|id| model.milestone(id))
         .map_or_else(|| "No milestone".to_owned(), |m| m.name.clone());
     let today = planning::today();
+    let cycle = issue
+        .cycle
+        .and_then(|id| model.cycle(id))
+        .filter(|c| !c.archived)
+        .map_or_else(|| "No cycle".to_owned(), |c| planning::cycle_text(c, today));
     let done = state
         .is_some_and(|s| matches!(s.category, StatusCategory::Done | StatusCategory::Canceled));
     let due = issue.due.map_or_else(
@@ -1219,6 +1234,7 @@ fn properties(
         (Property::Labels, "Labels", labels),
         (Property::Parent, "Parent", parent),
         (Property::Milestone, "Milestone", milestone),
+        (Property::Cycle, "Cycle", cycle),
         (Property::Due, "Due date", due),
         (Property::Estimate, "Estimate", points),
     ];

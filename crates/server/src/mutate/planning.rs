@@ -22,6 +22,7 @@ pub(super) struct Plan {
     pub(super) labels: Option<Vec<LabelId>>,
     pub(super) due: Option<Set<i32>>,
     pub(super) estimate: Option<Set<i16>>,
+    pub(super) cycle: Option<Set<Uuid>>,
 }
 
 /// A file to attach, already read and size-checked by the caller.
@@ -106,7 +107,16 @@ impl Write {
             Some(Set::Clear) => Some(Set::Clear),
             None => None,
         };
+        let cycle = match patch.cycle {
+            Some(Set::To(cycle)) => {
+                self.require_cycle(issue.project, cycle).await?;
+                Some(Set::To(cycle.as_uuid()))
+            }
+            Some(Set::Clear) => Some(Set::Clear),
+            None => None,
+        };
         Ok(Plan {
+            cycle,
             parent,
             milestone,
             labels,

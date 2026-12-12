@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO cycle_snapshots (workspace_id, cycle_id, day, scope_points, done_points,\n               scope_issues, done_issues)\n           SELECT c.workspace_id, c.id, y.day,\n               coalesce(sum(i.estimate_points) FILTER (WHERE s.category <> 'canceled'), 0)::integer,\n               coalesce(sum(i.estimate_points) FILTER (WHERE s.category = 'done'), 0)::integer,\n               (count(i.id) FILTER (WHERE s.category <> 'canceled'))::integer,\n               (count(i.id) FILTER (WHERE s.category = 'done'))::integer\n           FROM (SELECT (now() AT TIME ZONE 'UTC')::date - 1 AS day) y\n           JOIN cycles c ON c.archived_at IS NULL AND y.day BETWEEN c.starts_on AND c.ends_on\n               -- A cycle made later than that day has no figures for it.\n               AND (c.created_at AT TIME ZONE 'UTC')::date <= y.day\n           JOIN projects p ON p.id = c.project_id AND p.archived_at IS NULL\n           LEFT JOIN issues i ON i.cycle_id = c.id AND i.archived_at IS NULL\n           LEFT JOIN workflow_states s ON s.id = i.state_id\n           GROUP BY c.workspace_id, c.id, y.day\n           ON CONFLICT (cycle_id, day) DO UPDATE SET\n               scope_points = EXCLUDED.scope_points, done_points = EXCLUDED.done_points,\n               scope_issues = EXCLUDED.scope_issues, done_issues = EXCLUDED.done_issues",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "585bd4bb26e7d37f16a185b767f1854891c3156fd63e59acd05bb8a6ee09b401"
+}

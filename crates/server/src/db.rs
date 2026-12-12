@@ -3,15 +3,15 @@
 use std::time::Duration;
 
 use domain::{
-    AttachmentId, CommentId, Day, Filter, GitLinkId, Grouping, IssueId, IssueType, LabelId, Layout,
-    MembershipStatus, MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole,
-    Reaction, RepoId, SortKey, StatusCategory, TimeEntryId, UserId, ViewId, Visibility,
-    WorkflowStateId, WorkspaceId, WorkspaceRole,
+    AttachmentId, CommentId, CycleId, Day, Filter, GitLinkId, Grouping, IssueId, IssueType,
+    LabelId, Layout, MembershipStatus, MilestoneId, NotificationId, Order, Priority, ProjectId,
+    ProjectRole, Reaction, RepoId, SortKey, StatusCategory, TimeEntryId, UserId, ViewId,
+    Visibility, WorkflowStateId, WorkspaceId, WorkspaceRole,
 };
 use protocol::{
-    ActivityField, AttachmentRow, CommentRow, GitKind, GitLinkRow, GitState, IssueRow, MemberRow,
-    MilestoneRow, NotificationKind, NotificationRow, Row, TimeEntryRow, TimeSource, ViewRow,
-    encode_row,
+    ActivityField, AttachmentRow, CommentRow, CycleRow, GitKind, GitLinkRow, GitState, IssueRow,
+    MemberRow, MilestoneRow, NotificationKind, NotificationRow, Row, TimeEntryRow, TimeSource,
+    ViewRow, encode_row,
 };
 use sqlx::{PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
 use uuid::Uuid;
@@ -198,6 +198,7 @@ pub(crate) async fn log_change(
         Row::Currency(_) => "currency",
         Row::Repo(_) => "repo",
         Row::GitLink(_) => "git_link",
+        Row::Cycle(_) => "cycle",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
     let sync_id = sqlx::query_scalar!(
@@ -256,6 +257,7 @@ pub(crate) struct IssueRecord {
     pub(crate) archived: bool,
     pub(crate) parent_id: Option<Uuid>,
     pub(crate) milestone_id: Option<Uuid>,
+    pub(crate) cycle_id: Option<Uuid>,
     pub(crate) labels: Vec<Uuid>,
     /// Days since 1970-01-01.
     pub(crate) due: Option<i32>,
@@ -285,6 +287,7 @@ impl TryFrom<IssueRecord> for IssueRow {
             archived: record.archived,
             parent: record.parent_id.map(IssueId::from_uuid),
             milestone: record.milestone_id.map(MilestoneId::from_uuid),
+            cycle: record.cycle_id.map(CycleId::from_uuid),
             labels: record.labels.into_iter().map(LabelId::from_uuid).collect(),
             due: record.due.map(Day::from_days),
             estimate: record
@@ -318,6 +321,31 @@ impl TryFrom<MilestoneRecord> for MilestoneRow {
             name: record.name,
             target: record.target.map(Day::from_days),
             sort_key: sort_key(record.sort_key)?,
+            archived: record.archived,
+        })
+    }
+}
+
+/// A `cycles` row; days since 1970-01-01.
+pub(crate) struct CycleRecord {
+    pub(crate) id: Uuid,
+    pub(crate) project_id: Uuid,
+    pub(crate) number: i32,
+    pub(crate) starts: i32,
+    pub(crate) ends: i32,
+    pub(crate) archived: bool,
+}
+
+impl TryFrom<CycleRecord> for CycleRow {
+    type Error = DbError;
+
+    fn try_from(record: CycleRecord) -> Result<Self, DbError> {
+        Ok(Self {
+            id: CycleId::from_uuid(record.id),
+            project: ProjectId::from_uuid(record.project_id),
+            number: u32::try_from(record.number).map_err(|_| DbError::Stored("cycle number"))?,
+            starts: Day::from_days(record.starts),
+            ends: Day::from_days(record.ends),
             archived: record.archived,
         })
     }
@@ -450,7 +478,7 @@ pub(crate) async fn issue(tx: &mut Tx, id: IssueId) -> Result<Option<IssueRow>, 
         IssueRecord,
         r#"SELECT id, project_id, number, title, description_md, state_id, type AS issue_type,
                priority, assignee_id, sort_key, archived_at IS NOT NULL AS "archived!",
-               parent_id, milestone_id,
+               parent_id, milestone_id, cycle_id,
                ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id
                      ORDER BY label_id) AS "labels!",
                due_date - DATE '1970-01-01' AS due, estimate_points AS estimate,
@@ -717,6 +745,7 @@ pub(crate) fn activity_field(stored: &str) -> ActivityField {
         "milestone" => ActivityField::Milestone,
         "due" => ActivityField::Due,
         "estimate" => ActivityField::Estimate,
+        "cycle" => ActivityField::Cycle,
         _ => ActivityField::Unknown,
     }
 }

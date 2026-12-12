@@ -1,6 +1,6 @@
 //! A project's Insights, worked out by the server for one viewer: money parts only for finance
 //! members who see money in the project, hours by member only for its managers.
-use domain::{Day, UserId};
+use domain::{CycleId, Day, UserId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +29,47 @@ pub struct Report {
     /// Finance members who see money in the project only.
     #[serde(default)]
     pub money: Option<MoneyReport>,
+    /// Projects with cycles only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cycles: Option<CycleReport>,
+}
+
+/// Cycles as time boxes (sprints); not the cycle time of `cycle_median`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CycleReport {
+    /// The current cycle, else the one that ended last; `None` while all are upcoming.
+    pub shown: Option<CycleProgress>,
+    /// What the last ended cycles finished, oldest first.
+    pub ended: Vec<CycleDone>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CycleProgress {
+    pub id: CycleId,
+    pub number: u32,
+    pub starts: Day,
+    pub ends: Day,
+    /// Known days, oldest first: nightly snapshots, then today's live figures.
+    pub days: Vec<CycleDay>,
+}
+
+/// A cycle's scope and what of it is done, in points and in issues. Canceled issues are out of
+/// scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CycleDay {
+    pub day: Day,
+    pub scope_points: u32,
+    pub done_points: u32,
+    pub scope_issues: u32,
+    pub done_issues: u32,
+}
+
+/// Issues in an ended cycle completed by its last day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CycleDone {
+    pub number: u32,
+    pub points: u32,
+    pub issues: u32,
 }
 
 /// Running totals by day, and the budget they burn, in the same unit.

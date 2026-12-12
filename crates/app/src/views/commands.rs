@@ -9,7 +9,7 @@ use super::{
     DisconnectRepository, Dismiss, EditComment, EditDescription, FilePin, FocusNext, FocusPrevious,
     GroupBy, InvitePeople, LogTime, MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject,
     OpenBudget, OpenFilter, OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMyIssues,
-    OpenPalette, OpenPeople, OrderBy, PickAssignee, PickDue, PickEstimate, PickLabels,
+    OpenPalette, OpenPeople, OrderBy, PickAssignee, PickCycle, PickDue, PickEstimate, PickLabels,
     PickMilestone, PickParent, PickPriority, PickStatus, PinToSidebar, PreviousIssue,
     PreviousProject, Project1, Project2, Project3, Project4, Project5, Project6, Project7,
     Project8, Project9, PurgeIssue, ReactToComment, ReadAll, RemoveRate, ReplyToComment, SaveView,
@@ -62,7 +62,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 82] = [
+pub(super) static COMMANDS: [Command; 83] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -74,6 +74,7 @@ pub(super) static COMMANDS: [Command; 82] = [
     command!("Change estimate", PickEstimate, ["shift-e"], scope: Free, listed: true),
     command!("Set parent issue", PickParent, ["alt-p"], scope: Free, listed: true),
     command!("Set milestone", PickMilestone, ["shift-m"], scope: Free, listed: true),
+    command!("Set cycle", PickCycle, ["shift-c"], scope: Free, listed: true),
     command!("Attach file", AttachFile, ["shift-a"], scope: Free, listed: true),
     command!("Archive or restore issue", ArchiveIssue, ["ctrl-delete"], scope: Free, listed: true),
     command!("Delete issue for good", PurgeIssue, ["shift-delete"], scope: Free, listed: true),

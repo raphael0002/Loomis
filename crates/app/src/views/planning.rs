@@ -8,13 +8,14 @@ use std::{
 
 use client::AuthError;
 use domain::{
-    ATTACHMENT_MAX_BYTES, Action, AttachmentId, Day, IssueId, LabelId, MilestoneId, SortKey,
-    Target, can, can_purge, creates_cycle, estimate, issue_labels, label_name, milestone_name,
+    ATTACHMENT_MAX_BYTES, Action, AttachmentId, CYCLE_DAYS_MAX, CycleId, Day, IssueId, LabelId,
+    MilestoneId, SortKey, Target, can, can_purge, creates_cycle, cycle_dates, estimate,
+    issue_labels, label_name, milestone_name, overlaps, parse_dates,
 };
 use gpui_kit::{
     AnyElement, FocusHandle, PathPromptOptions, Role, SharedString, Window, div, prelude::*, px,
 };
-use protocol::{IssuePatch, IssueRow, Op, Set};
+use protocol::{CycleRow, IssuePatch, IssueRow, Op, Set};
 use uuid::Uuid;
 
 use super::{
@@ -123,6 +124,38 @@ fn offer_milestone(query: &str) -> Option<String> {
         .map(|name| format!("Create milestone “{name}”"))
 }
 
+/// "Cycle 3, Jan 5 to Jan 18"; "Cycle …" until the server numbers it.
+pub(super) fn cycle_text(cycle: &CycleRow, today: Day) -> String {
+    let number = if cycle.number == 0 {
+        "…".to_owned()
+    } else {
+        cycle.number.to_string()
+    };
+    format!(
+        "Cycle {number}, {} to {}",
+        day_text(cycle.starts, today),
+        day_text(cycle.ends, today)
+    )
+}
+
+/// A cycle's first and last day, typed as "today to 2027-01-10".
+fn typed_cycle(text: &str, today: Day) -> Option<(Day, Day)> {
+    let dates = parse_dates(text, today).ok()?;
+    let days = dates.start.zip(dates.target)?;
+    cycle_dates(days.0, days.1).ok()?;
+    Some(days)
+}
+
+fn offer_cycle(query: &str) -> Option<String> {
+    let today = today();
+    let (starts, ends) = typed_cycle(query, today)?;
+    Some(format!(
+        "Create a cycle from {} to {}",
+        day_text(starts, today),
+        day_text(ends, today)
+    ))
+}
+
 fn offer_due(query: &str) -> Option<String> {
     let day: Day = query.parse().ok()?;
     Some(format!("Due {}", date_text(day, today())))
@@ -223,7 +256,31 @@ impl Workspace {
                     typed: self.may(id, Action::ManageProject).then_some(typed),
                 }
             }
+            Property::Cycle => {
+                let today = today();
+                let mut choices = vec![plain("No cycle", Value::Cycle(None))];
+                // Ended cycles are history; only the issue's own stays listed.
+                choices.extend(
+                    model
+                        .cycles(issue.project)
+                        .into_iter()
+                        .filter(|c| c.ends >= today || issue.cycle == Some(c.id))
+                        .map(|c| plain(cycle_text(c, today), Value::Cycle(Some(c.id)))),
+                );
+                let typed = Typed {
+                    offer: offer_cycle,
+                    hint: "Type its days, such as today to 2027-01-10, to create a cycle.",
+                };
+                Options {
+                    title: "Cycle",
+                    choices,
+                    current: Some(Value::Cycle(issue.cycle)),
+                    checked: None,
+                    typed: self.may(id, Action::ManageProject).then_some(typed),
+                }
+            }
             Property::Due => due_options(issue),
+
             Property::Estimate => {
                 let mut choices = vec![plain("No estimate", Value::Estimate(None))];
                 choices.extend(
@@ -351,6 +408,70 @@ impl Workspace {
             ops
         };
         self.edit(ops, cx);
+    }
+
+    /// A new cycle over the typed days, set on those of `ids` in its project. Overlaps are
+    /// refused here too, so the toast can name the cycle in the way.
+    pub(super) fn create_cycle(&mut self, ids: &[IssueId], text: &str, cx: &mut Context<Self>) {
+        let today = today();
+        let Some((starts, ends)) = typed_cycle(text, today) else {
+            return self.show_toast(
+                format!(
+                    "A cycle runs 1 to {CYCLE_DAYS_MAX} days: type them as today to 2027-01-10."
+                ),
+                cx,
+            );
+        };
+        let ops = {
+            let model = self.engine.model();
+            let Some(project) = ids
+                .first()
+                .and_then(|id| model.issue(*id))
+                .map(|i| i.project)
+            else {
+                return;
+            };
+            let cycles = model.cycles(project);
+            if let Some(other) = cycles
+                .iter()
+                .find(|c| overlaps((c.starts, c.ends), (starts, ends)))
+            {
+                Err(format!("Those days overlap {}.", cycle_text(other, today)))
+            } else {
+                let id = CycleId::from_uuid(Uuid::now_v7());
+                let mut ops = vec![Op::CreateCycle {
+                    id,
+                    project,
+                    starts,
+                    ends,
+                }];
+                ops.extend(
+                    ids.iter()
+                        .filter(|i| model.issue(**i).is_some_and(|i| i.project == project))
+                        .map(|issue| Op::UpdateIssue {
+                            id: *issue,
+                            patch: IssuePatch {
+                                cycle: Some(Set::To(id)),
+                                ..IssuePatch::default()
+                            },
+                        }),
+                );
+                Ok(ops)
+            }
+        };
+        match ops {
+            Ok(ops) => {
+                if let Some(step) = self.edit(ops, cx) {
+                    let text = format!(
+                        "Created a cycle from {} to {}.",
+                        day_text(starts, today),
+                        day_text(ends, today)
+                    );
+                    self.show_undo(text, step, cx);
+                }
+            }
+            Err(text) => self.show_toast(text, cx),
+        }
     }
 
     /// Alt+A or the bar button: archived issues show in the list and board, or hide again.

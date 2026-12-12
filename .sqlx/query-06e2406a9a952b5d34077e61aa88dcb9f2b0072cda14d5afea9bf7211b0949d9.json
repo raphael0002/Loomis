@@ -1,0 +1,72 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT day - DATE '1970-01-01' AS \"day!\", scope_points, done_points, scope_issues,\n               done_issues\n           FROM cycle_snapshots WHERE cycle_id = $1 AND day < DATE '1970-01-01' + $2::integer\n           ORDER BY day",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "day!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "scope_points",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "cycle_snapshots",
+            "name": "scope_points"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "done_points",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "cycle_snapshots",
+            "name": "done_points"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "scope_issues",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "cycle_snapshots",
+            "name": "scope_issues"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "done_issues",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "cycle_snapshots",
+            "name": "done_issues"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "06e2406a9a952b5d34077e61aa88dcb9f2b0072cda14d5afea9bf7211b0949d9"
+}

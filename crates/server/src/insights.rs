@@ -1,13 +1,18 @@
 //! A project's Insights for one viewer, worked out on request: issue counts, throughput, cycle
-//! and lead times, cumulative flow, and hours (and for finance, cost) against the budget. Not
+//! and lead times, cumulative flow, hours (and for finance, cost) against the budget, and for
+//! projects with cycles, the current cycle by day and what ended ones finished. Not
 //! synced: derived figures over the whole project would otherwise ride every delta.
 use std::collections::{BTreeMap, HashMap};
 
 use domain::{
-    Day, ProjectId, StatusCategory, UserId, Work, burn_rate, cumulative_cost, cycle_hours,
-    percentile, weekly_throughput,
+    CycleId, CyclePhase, Day, ProjectId, StatusCategory, UserId, Work, burn_rate, cumulative_cost,
+    cycle_hours, percentile, phase, weekly_throughput,
 };
-use protocol::{CyclePoint, FlowDay, MoneyReport, Report, Series, ServerMessage};
+use protocol::{
+    CycleDay, CycleDone, CyclePoint, CycleProgress, CycleReport, FlowDay, MoneyReport, Report,
+    Series, ServerMessage,
+};
+use uuid::Uuid;
 
 use crate::{
     db::{self, DbError, Tx},
@@ -20,6 +25,8 @@ const WEEKS: u16 = 12;
 const RECENT_DAYS: i32 = 90;
 /// Newest cycle points kept, so a reply stays far under the frame limit.
 const CYCLE_MAX: usize = 2_000;
+/// Ended cycles whose totals are sent: enough for velocity (3) and a short trend.
+const ENDED_MAX: usize = 6;
 
 pub(crate) async fn load(
     tx: &mut Tx,
@@ -110,6 +117,7 @@ async fn report(tx: &mut Tx, project: ProjectId, shows: Shows) -> Result<Report,
         } else {
             None
         },
+        cycles: cycles(tx, project, today).await?,
     })
 }
 
@@ -265,4 +273,153 @@ async fn money_report(
                 .map(|(amount, _)| amount),
         },
     })
+}
+
+struct Cycle {
+    id: CycleId,
+    number: u32,
+    starts: Day,
+    ends: Day,
+}
+
+/// The current cycle by day (else the last ended one) and what the last ended cycles finished;
+/// `None` for a project without live cycles.
+async fn cycles(
+    tx: &mut Tx,
+    project: ProjectId,
+    today: Day,
+) -> Result<Option<CycleReport>, DbError> {
+    let cycles = sqlx::query!(
+        r#"SELECT id, number, starts_on - DATE '1970-01-01' AS "starts!",
+               ends_on - DATE '1970-01-01' AS "ends!"
+           FROM cycles WHERE project_id = $1 AND archived_at IS NULL ORDER BY starts_on"#,
+        project.as_uuid()
+    )
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .map(|r| {
+        Ok(Cycle {
+            id: CycleId::from_uuid(r.id),
+            number: u32::try_from(r.number).map_err(|_| DbError::Stored("cycle number"))?,
+            starts: Day::from_days(r.starts),
+            ends: Day::from_days(r.ends),
+        })
+    })
+    .collect::<Result<Vec<Cycle>, DbError>>()?;
+    if cycles.is_empty() {
+        return Ok(None);
+    }
+    let at = |c: &&Cycle| phase(c.starts, c.ends, today);
+    let current = cycles.iter().find(|c| at(c) == CyclePhase::Current);
+    let ended: Vec<&Cycle> = cycles
+        .iter()
+        .filter(|c| at(c) == CyclePhase::Ended)
+        .collect();
+    let shown = match current.or(ended.last().copied()) {
+        Some(cycle) => Some(progress(tx, cycle, today, current.is_some()).await?),
+        None => None,
+    };
+    let last = ended
+        .get(ended.len().saturating_sub(ENDED_MAX)..)
+        .unwrap_or_default();
+    Ok(Some(CycleReport {
+        shown,
+        ended: finished(tx, last).await?,
+    }))
+}
+
+fn count(n: i32) -> Result<u32, DbError> {
+    u32::try_from(n).map_err(|_| DbError::Stored("cycle figure"))
+}
+
+/// The cycle's nightly days, then today's live figures while it runs.
+async fn progress(
+    tx: &mut Tx,
+    cycle: &Cycle,
+    today: Day,
+    running: bool,
+) -> Result<CycleProgress, DbError> {
+    let mut days = sqlx::query!(
+        r#"SELECT day - DATE '1970-01-01' AS "day!", scope_points, done_points, scope_issues,
+               done_issues
+           FROM cycle_snapshots WHERE cycle_id = $1 AND day < DATE '1970-01-01' + $2::integer
+           ORDER BY day"#,
+        cycle.id.as_uuid(),
+        today.days()
+    )
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .map(|r| {
+        Ok(CycleDay {
+            day: Day::from_days(r.day),
+            scope_points: count(r.scope_points)?,
+            done_points: count(r.done_points)?,
+            scope_issues: count(r.scope_issues)?,
+            done_issues: count(r.done_issues)?,
+        })
+    })
+    .collect::<Result<Vec<CycleDay>, DbError>>()?;
+    if running {
+        let live = sqlx::query!(
+            r#"SELECT
+                   coalesce(sum(i.estimate_points) FILTER (WHERE s.category <> 'canceled'), 0)::integer AS "scope_points!",
+                   coalesce(sum(i.estimate_points) FILTER (WHERE s.category = 'done'), 0)::integer AS "done_points!",
+                   (count(*) FILTER (WHERE s.category <> 'canceled'))::integer AS "scope_issues!",
+                   (count(*) FILTER (WHERE s.category = 'done'))::integer AS "done_issues!"
+               FROM issues i JOIN workflow_states s ON s.id = i.state_id
+               WHERE i.cycle_id = $1 AND i.archived_at IS NULL"#,
+            cycle.id.as_uuid()
+        )
+        .fetch_one(&mut **tx)
+        .await?;
+        days.push(CycleDay {
+            day: today,
+            scope_points: count(live.scope_points)?,
+            done_points: count(live.done_points)?,
+            scope_issues: count(live.scope_issues)?,
+            done_issues: count(live.done_issues)?,
+        });
+    }
+    Ok(CycleProgress {
+        id: cycle.id,
+        number: cycle.number,
+        starts: cycle.starts,
+        ends: cycle.ends,
+        days,
+    })
+}
+
+/// Per ended cycle, in order: the done issues in it completed by its last day (UTC).
+async fn finished(tx: &mut Tx, ended: &[&Cycle]) -> Result<Vec<CycleDone>, DbError> {
+    let ids: Vec<Uuid> = ended.iter().map(|c| c.id.as_uuid()).collect();
+    let totals: HashMap<Uuid, (i32, i32)> = sqlx::query!(
+        r#"SELECT c.id, coalesce(sum(i.estimate_points), 0)::integer AS "points!",
+               count(i.id)::integer AS "issues!"
+           FROM cycles c
+           LEFT JOIN issues i ON i.cycle_id = c.id AND i.archived_at IS NULL
+               AND (i.completed_at AT TIME ZONE 'UTC')::date <= c.ends_on
+               AND EXISTS (SELECT 1 FROM workflow_states s
+                           WHERE s.id = i.state_id AND s.category = 'done')
+           WHERE c.id = ANY($1)
+           GROUP BY c.id"#,
+        &ids
+    )
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .map(|r| (r.id, (r.points, r.issues)))
+    .collect();
+    ended
+        .iter()
+        .map(|c| {
+            let (points, issues) = totals.get(&c.id.as_uuid()).copied().unwrap_or_default();
+            Ok(CycleDone {
+                number: c.number,
+                points: count(points)?,
+                issues: count(issues)?,
+            })
+        })
+        .collect()
 }

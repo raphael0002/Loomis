@@ -19,12 +19,15 @@ pub use codec::{
     encode_mutation, encode_row,
 };
 pub use envelope::{Envelope, PROTOCOL_VERSION, accepts};
-pub use insights::{CyclePoint, FlowDay, MoneyReport, Report, Series};
+pub use insights::{
+    CycleDay, CycleDone, CyclePoint, CycleProgress, CycleReport, FlowDay, MoneyReport, Report,
+    Series,
+};
 pub use message::{Change, ClientMessage, RejectCode, ServerMessage};
 pub use mutation::{Assignee, IssuePatch, Mutation, Op, Secret, Set};
 pub use row::{
     ActivityField, ActivityRow, AttachmentRow, BudgetKind, BudgetRow, CommentRow, CurrencyRow,
-    GitKind, GitLinkRow, GitState, IssueRow, LabelRow, MemberRow, MilestoneRow, NotificationKind,
-    NotificationRow, ProjectCostRow, ProjectMemberRow, ProjectRow, PurgedRow, RateRow, ReactionRow,
-    RepoRow, Row, StateRow, TimeEntryRow, TimeSource, ViewRow,
+    CycleRow, GitKind, GitLinkRow, GitState, IssueRow, LabelRow, MemberRow, MilestoneRow,
+    NotificationKind, NotificationRow, ProjectCostRow, ProjectMemberRow, ProjectRow, PurgedRow,
+    RateRow, ReactionRow, RepoRow, Row, StateRow, TimeEntryRow, TimeSource, ViewRow,
 };
