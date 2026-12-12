@@ -9,5 +9,5 @@ mod token_store;
 pub use auth::{Auth, AuthError};
 pub use cache::{Cache, CacheError};
 pub use engine::{Config, Connection, Engine, EngineError, Rejection, Status};
-pub use model::Model;
+pub use model::{Hit, Model};
 pub use token_store::{StoreError, TokenStore};

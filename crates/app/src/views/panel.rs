@@ -53,7 +53,7 @@ pub(super) enum Aim {
 pub(super) struct OpenPicker {
     view: Entity<Picker>,
     aim: Aim,
-    back: Option<FocusHandle>,
+    pub(super) back: Option<FocusHandle>,
 }
 
 impl OpenPicker {
@@ -301,9 +301,7 @@ impl Workspace {
     }
 
     fn patch(&mut self, id: IssueId, patch: IssuePatch, cx: &mut Context<Self>) {
-        if self.can_write(cx) {
-            self.mutate(Op::UpdateIssue { id, patch }, cx);
-        }
+        self.edit(vec![Op::UpdateIssue { id, patch }], cx);
     }
 
     pub(super) fn open_picker(
@@ -380,8 +378,16 @@ impl Workspace {
         };
         match &open.aim {
             Aim::Issues(ids) => {
-                for id in ids.clone() {
-                    self.pick(id, value, cx);
+                let ops: Vec<Op> = ids
+                    .iter()
+                    .filter_map(|id| self.pick_op(*id, value))
+                    .collect();
+                let count = ops.len();
+                // A batch edit is easy to miss on screen, so it gets a toast with Undo.
+                if let Some(step) = self.edit(ops, cx)
+                    && count > 1
+                {
+                    self.show_undo(format!("Changed {count} issues."), step, cx);
                 }
             }
             // The filter stays open so several options can be toggled in a row.
@@ -464,53 +470,47 @@ impl Workspace {
         true
     }
 
-    fn pick(&mut self, id: IssueId, value: Value, cx: &mut Context<Self>) {
-        let op = {
-            let model = self.engine.model();
-            let Some(issue) = model.issue(id) else {
-                return;
-            };
-            let patch = |patch: IssuePatch| Op::UpdateIssue { id, patch };
-            match value {
-                Value::State(state) if state != issue.state => {
-                    // A new status puts the issue at the bottom of that group.
-                    let last = model
-                        .issues()
-                        .filter(|i| i.state == state && !i.archived)
-                        .map(|i| &i.sort_key)
-                        .max();
-                    let Ok(sort_key) = SortKey::between(last, None) else {
-                        return;
-                    };
-                    Op::MoveIssue {
-                        id,
-                        state,
-                        sort_key,
-                    }
+    /// The op that gives `id` `value`; `None` when it has it already.
+    pub(super) fn pick_op(&self, id: IssueId, value: Value) -> Option<Op> {
+        let model = self.engine.model();
+        let issue = model.issue(id)?;
+        let patch = |patch: IssuePatch| Op::UpdateIssue { id, patch };
+        // ponytail: a batch moved to one status shares a sort key; ties order by id.
+        let op = match value {
+            Value::State(state) if state != issue.state => {
+                // A new status puts the issue at the bottom of that group.
+                let last = model
+                    .issues()
+                    .filter(|i| i.state == state && !i.archived)
+                    .map(|i| &i.sort_key)
+                    .max();
+                let sort_key = SortKey::between(last, None).ok()?;
+                Op::MoveIssue {
+                    id,
+                    state,
+                    sort_key,
                 }
-                Value::Priority(priority) if priority != issue.priority => patch(IssuePatch {
-                    priority: Some(priority),
-                    ..IssuePatch::default()
-                }),
-                Value::Assignee(user) if user != issue.assignee => patch(IssuePatch {
-                    assignee: Some(user.map_or(Assignee::Nobody, Assignee::User)),
-                    ..IssuePatch::default()
-                }),
-                Value::Type(kind) if kind != issue.issue_type => patch(IssuePatch {
-                    issue_type: Some(kind),
-                    ..IssuePatch::default()
-                }),
-                Value::State(_)
-                | Value::Priority(_)
-                | Value::Assignee(_)
-                | Value::Type(_)
-                | Value::Grouping(_)
-                | Value::Order(_) => return,
             }
+            Value::Priority(priority) if priority != issue.priority => patch(IssuePatch {
+                priority: Some(priority),
+                ..IssuePatch::default()
+            }),
+            Value::Assignee(user) if user != issue.assignee => patch(IssuePatch {
+                assignee: Some(user.map_or(Assignee::Nobody, Assignee::User)),
+                ..IssuePatch::default()
+            }),
+            Value::Type(kind) if kind != issue.issue_type => patch(IssuePatch {
+                issue_type: Some(kind),
+                ..IssuePatch::default()
+            }),
+            Value::State(_)
+            | Value::Priority(_)
+            | Value::Assignee(_)
+            | Value::Type(_)
+            | Value::Grouping(_)
+            | Value::Order(_) => return None,
         };
-        if self.can_write(cx) {
-            self.mutate(op, cx);
-        }
+        Some(op)
     }
 
     pub(super) fn edit_description(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -600,7 +600,12 @@ impl Workspace {
         true
     }
 
-    fn refocus(&self, back: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn refocus(
+        &self,
+        back: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         back.unwrap_or_else(|| self.focus.clone()).focus(window, cx);
     }
 }

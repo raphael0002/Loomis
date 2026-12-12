@@ -548,7 +548,7 @@ impl Workspace {
         let Some((id, op)) = self.board.keyboard_move(rows, columns) else {
             return;
         };
-        if self.can_write(cx) && self.mutate(op, cx) {
+        if self.edit(vec![op], cx).is_some() {
             self.board.focus_card(id, window, cx);
         }
     }
@@ -581,7 +581,7 @@ impl Workspace {
         let Some(op) = self.board.move_to(card.id, column, slot) else {
             return;
         };
-        if self.can_write(cx) && self.mutate(op, cx) {
+        if self.edit(vec![op], cx).is_some() {
             self.board.focus_card(card.id, window, cx);
         }
     }
@@ -648,9 +648,11 @@ fn column(
             div()
                 .id(("no-issues", index))
                 .role(Role::Label)
-                .aria_label("No issues")
+                .aria_label(EMPTY_COLUMN)
+                .px_3()
+                .text_center()
                 .text_color(p.text_faint)
-                .child("No issues"),
+                .child(EMPTY_COLUMN),
         )
     } else {
         body.child(
@@ -691,6 +693,9 @@ fn column(
         .child(body)
         .into_any_element()
 }
+
+/// An empty column says how a card gets there.
+const EMPTY_COLUMN: &str = "No issues. Ctrl+← or Ctrl+→ moves the selected card here.";
 
 #[cfg(test)]
 mod tests;

@@ -1,8 +1,10 @@
 //! The signed-in window: sidebar, issue list, offline banner and toasts. Views and view state
 //! only; rules come from `domain`, every write goes through the engine.
 mod board;
+mod commands;
 mod list;
 mod new_project;
+mod palette;
 mod panel;
 mod picker;
 mod sidebar;
@@ -46,7 +48,12 @@ actions!(
         OpenFilter,
         ClearFilters,
         ToggleChosen,
-        Undo
+        Undo,
+        GroupBy,
+        OrderBy,
+        SaveView,
+        DeleteView,
+        OpenPalette
     ]
 );
 
@@ -55,35 +62,9 @@ const TOAST_FOR: Duration = Duration::from_secs(4);
 
 pub(crate) fn bind_keys(cx: &mut App) {
     // Single-key shortcuts must not fire while typing.
-    let free = Some("Workspace && !Input");
+    cx.bind_keys(commands::bindings(CONTEXT, "Workspace && !Input"));
+    // A filter field would otherwise take the arrows for its own cursor.
     cx.bind_keys([
-        KeyBinding::new("ctrl-shift-n", CreateProject, Some(CONTEXT)),
-        KeyBinding::new("c", CreateIssue, free),
-        KeyBinding::new("j", NextIssue, free),
-        KeyBinding::new("down", NextIssue, free),
-        KeyBinding::new("k", PreviousIssue, free),
-        KeyBinding::new("up", PreviousIssue, free),
-        KeyBinding::new("escape", Dismiss, Some(CONTEXT)),
-        KeyBinding::new("tab", FocusNext, Some(CONTEXT)),
-        KeyBinding::new("shift-tab", FocusPrevious, Some(CONTEXT)),
-        KeyBinding::new("s", PickStatus, free),
-        KeyBinding::new("p", PickPriority, free),
-        KeyBinding::new("a", PickAssignee, free),
-        KeyBinding::new("e", EditDescription, free),
-        KeyBinding::new("ctrl-b", ToggleLayout, free),
-        KeyBinding::new("h", ColumnLeft, free),
-        KeyBinding::new("left", ColumnLeft, free),
-        KeyBinding::new("l", ColumnRight, free),
-        KeyBinding::new("right", ColumnRight, free),
-        KeyBinding::new("ctrl-up", MoveUp, free),
-        KeyBinding::new("ctrl-down", MoveDown, free),
-        KeyBinding::new("ctrl-left", MoveLeft, free),
-        KeyBinding::new("ctrl-right", MoveRight, free),
-        KeyBinding::new("f", OpenFilter, free),
-        KeyBinding::new("shift-f", ClearFilters, free),
-        KeyBinding::new("x", ToggleChosen, free),
-        KeyBinding::new("ctrl-z", Undo, free),
-        // The filter field would otherwise take the arrows for its own cursor.
         KeyBinding::new("up", picker::Up, Some("Picker > Input")),
         KeyBinding::new("down", picker::Down, Some("Picker > Input")),
     ]);
@@ -114,6 +95,10 @@ pub(crate) struct Workspace {
     layout_tabs: [FocusHandle; 2],
     panel: Option<panel::Panel>,
     picker: Option<panel::OpenPicker>,
+    palette: Option<palette::Shown>,
+    /// Newest last; Ctrl+Z takes back the newest.
+    undo: VecDeque<Step>,
+    next_step: u64,
     /// Oldest first; at most `TOASTS` show at once.
     toasts: VecDeque<Toast>,
     next_toast: u64,
@@ -125,12 +110,19 @@ pub(crate) struct Workspace {
 struct Toast {
     id: u64,
     text: SharedString,
-    /// What Ctrl+Z or the Undo button sends.
-    undo: Option<Op>,
+    /// The undo step its Undo button takes back.
+    undo: Option<u64>,
     _expire: Task<()>,
 }
 
 const TOASTS: usize = 3;
+const UNDO_STEPS: usize = 50;
+
+/// The ops that take back one edit, which may have changed several issues.
+struct Step {
+    id: u64,
+    ops: Vec<Op>,
+}
 
 impl Workspace {
     pub(crate) fn new(
@@ -173,6 +165,9 @@ impl Workspace {
             layout_tabs: [cx.focus_handle(), cx.focus_handle()],
             panel: None,
             picker: None,
+            palette: None,
+            undo: VecDeque::new(),
+            next_step: 0,
             toasts: VecDeque::new(),
             next_toast: 0,
             connection,
@@ -203,6 +198,7 @@ impl Workspace {
             self.show_toast(refusal(rejection.code), cx);
         }
         self.drop_vanished_issue(cx);
+        self.refresh_palette(cx);
         if self
             .selected
             .is_none_or(|id| self.engine.model().project(id).is_none())
@@ -221,39 +217,94 @@ impl Workspace {
         self.push_toast(text.into(), None, cx);
     }
 
-    /// A toast whose Undo button, or Ctrl+Z, sends `undo`.
-    fn show_undo(&mut self, text: impl Into<SharedString>, undo: Op, cx: &mut Context<Self>) {
-        self.push_toast(text.into(), Some(undo), cx);
+    /// A toast whose Undo button takes back `step`, as Ctrl+Z does while it is the newest.
+    fn show_undo(&mut self, text: impl Into<SharedString>, step: u64, cx: &mut Context<Self>) {
+        self.push_toast(text.into(), Some(step), cx);
     }
 
-    /// Ctrl+Z: the newest toast's undo.
-    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self
-            .toasts
-            .iter()
-            .rev()
-            .find(|toast| toast.undo.is_some())
-            .map(|toast| toast.id)
-        else {
-            return;
+    /// Sends `ops` as one step that Ctrl+Z takes back. `None` when nothing could be sent.
+    fn edit(&mut self, ops: Vec<Op>, cx: &mut Context<Self>) -> Option<u64> {
+        if ops.is_empty() || !self.can_write(cx) {
+            return None;
+        }
+        // Read before applying: the inverse puts back what the rows show now.
+        let paired: Vec<(Op, Option<Op>)> = {
+            let model = self.engine.model();
+            ops.into_iter()
+                .map(|op| {
+                    let inverse = model.inverse(&op);
+                    (op, inverse)
+                })
+                .collect()
         };
-        self.undo_toast(id, cx);
+        // Only what was sent can be taken back.
+        let mut undo = Vec::new();
+        for (op, inverse) in paired {
+            if self.mutate(op, cx) {
+                undo.extend(inverse);
+            }
+        }
+        if undo.is_empty() {
+            return None;
+        }
+        undo.reverse();
+        let id = self.next_step;
+        self.next_step += 1;
+        if self.undo.len() == UNDO_STEPS {
+            self.undo.pop_front();
+        }
+        self.undo.push_back(Step { id, ops: undo });
+        Some(id)
     }
 
-    /// By id: the toast may have moved or expired since it was drawn.
-    fn undo_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+    /// Ctrl+Z: takes back the newest edit.
+    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        match self.undo.back().map(|step| step.id) {
+            Some(id) => self.take_back(id, cx),
+            None => self.show_toast("Nothing to undo.", cx),
+        }
+    }
+
+    /// Sends `step`'s ops; its toast goes too. Last writer wins, so this also reverts fields
+    /// someone else changed since, but only the fields the edit changed.
+    fn take_back(&mut self, step: u64, cx: &mut Context<Self>) {
         if !self.can_write(cx) {
             return;
         }
-        let Some(at) = self.toasts.iter().position(|toast| toast.id == id) else {
+        let Some(Step { ops, .. }) = self
+            .undo
+            .iter()
+            .position(|s| s.id == step)
+            .and_then(|at| self.undo.remove(at))
+        else {
             return;
         };
-        if let Some(op) = self.toasts.remove(at).and_then(|toast| toast.undo) {
+        self.toasts.retain(|toast| toast.undo != Some(step));
+        let live: Vec<Op> = {
+            let model = self.engine.model();
+            ops.into_iter()
+                .filter(|op| still_there(&model, op))
+                .collect()
+        };
+        if live.is_empty() {
+            return self.show_toast(
+                "That item is no longer available, so there is nothing to undo.",
+                cx,
+            );
+        }
+        for op in live {
             self.mutate(op, cx);
         }
     }
 
-    fn push_toast(&mut self, text: SharedString, undo: Option<Op>, cx: &mut Context<Self>) {
+    /// The Undo button: by toast id, since the toast may have moved or expired since drawn.
+    fn undo_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(step) = self.toasts.iter().find(|t| t.id == id).and_then(|t| t.undo) {
+            self.take_back(step, cx);
+        }
+    }
+
+    fn push_toast(&mut self, text: SharedString, undo: Option<u64>, cx: &mut Context<Self>) {
         // A repeat moves to the end with a fresh timer instead of stacking.
         self.toasts.retain(|toast| toast.text != text);
         let id = self.next_toast;
@@ -382,11 +433,11 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Esc closes the innermost thing first: picker, dialog, inline input or view name,
+    /// Esc closes the innermost thing first: palette, picker, dialog, inline input or view name,
     /// description edit, title edit, the X selection, panel, then the newest toast.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        if self.close_picker(window, cx) {
+        if self.close_palette(window, cx) || self.close_picker(window, cx) {
             return;
         }
         if self.dialog.take().is_some() || self.list.close_input() || self.bar.close_naming() {
@@ -401,6 +452,18 @@ impl Workspace {
         if !closed {
             cx.propagate();
         }
+    }
+}
+
+/// False when the row an undo op targets is gone: an archived issue, or a row this device
+/// no longer has. A deleted view stays: undoing its delete is the point.
+fn still_there(model: &client::Model, op: &Op) -> bool {
+    match op {
+        Op::UpdateIssue { id, .. } | Op::MoveIssue { id, .. } => {
+            model.issue(*id).is_some_and(|issue| !issue.archived)
+        }
+        Op::SaveView { id, .. } | Op::ArchiveView { id, .. } => model.view(*id).is_some(),
+        Op::CreateProject { .. } | Op::CreateIssue { .. } | Op::Unknown => true,
     }
 }
 
@@ -495,6 +558,21 @@ impl Render for Workspace {
                     )
                 },
             )
+            .when_some(
+                self.palette.as_ref().map(palette::Shown::view),
+                |root, palette| {
+                    root.child(
+                        div()
+                            .absolute()
+                            .top(px(80.))
+                            .left_0()
+                            .right_0()
+                            .flex()
+                            .justify_center()
+                            .child(palette),
+                    )
+                },
+            )
             .when(!self.toasts.is_empty(), |root| {
                 root.child(
                     div()
@@ -543,6 +621,11 @@ fn view_actions(
         .on_action(cx.listener(|this, _: &ClearFilters, _, cx| this.clear_filters(cx)))
         .on_action(cx.listener(|this, _: &ToggleChosen, _, cx| this.toggle_chosen(cx)))
         .on_action(cx.listener(Workspace::undo))
+        .on_action(cx.listener(|this, _: &GroupBy, window, cx| this.open_grouping(window, cx)))
+        .on_action(cx.listener(|this, _: &OrderBy, window, cx| this.open_order(window, cx)))
+        .on_action(cx.listener(|this, _: &SaveView, window, cx| this.save_view(window, cx)))
+        .on_action(cx.listener(|this, _: &DeleteView, _, cx| this.delete_view(cx)))
+        .on_action(cx.listener(Workspace::open_palette))
 }
 
 fn banner(p: &theme::Palette) -> impl IntoElement {

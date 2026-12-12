@@ -264,7 +264,7 @@ impl Workspace {
         }
         if let Some((id, name)) = self.open_view() {
             let op = self.save_op(id, project, name.clone());
-            if self.mutate(op, cx) {
+            if self.edit(vec![op], cx).is_some() {
                 self.show_toast(format!("Updated view “{name}”."), cx);
             }
             return;
@@ -349,16 +349,9 @@ impl Workspace {
             return;
         };
         let op = Op::ArchiveView { id, archived: true };
-        if self.can_write(cx) && self.mutate(op, cx) {
+        if let Some(step) = self.edit(vec![op], cx) {
             self.change_view(cx, |view| view.saved = None);
-            self.show_undo(
-                format!("Deleted view “{name}”."),
-                Op::ArchiveView {
-                    id,
-                    archived: false,
-                },
-                cx,
-            );
+            self.show_undo(format!("Deleted view “{name}”."), step, cx);
         }
     }
 

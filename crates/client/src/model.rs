@@ -5,9 +5,14 @@ use std::collections::HashMap;
 
 use domain::{IssueId, ProjectId, UserId, ViewId, WorkflowStateId};
 use protocol::{
-    Assignee, Change, IssueRow, MemberRow, Mutation, Op, ProjectRow, Row, StateRow, ViewRow,
+    Assignee, Change, IssuePatch, IssueRow, MemberRow, Mutation, Op, ProjectRow, Row, StateRow,
+    ViewRow,
 };
 use uuid::Uuid;
+
+mod search;
+
+pub use search::Hit;
 
 #[derive(Debug, Clone, Default)]
 struct Rows {
@@ -127,6 +132,58 @@ impl Model {
 
     pub fn issue(&self, id: IssueId) -> Option<&IssueRow> {
         self.shown.issues.get(&id)
+    }
+
+    /// The op that undoes `op`, read from the rows as shown now, so call it before applying
+    /// `op`. Only the fields `op` changes are put back; `None` for creates and absent rows.
+    pub fn inverse(&self, op: &Op) -> Option<Op> {
+        match op {
+            Op::UpdateIssue { id, patch } => {
+                let was = self.issue(*id)?;
+                let patch = IssuePatch {
+                    title: patch.title.as_ref().map(|_| was.title.clone()),
+                    description_md: patch
+                        .description_md
+                        .as_ref()
+                        .map(|_| was.description_md.clone()),
+                    priority: patch.priority.map(|_| was.priority),
+                    issue_type: patch.issue_type.map(|_| was.issue_type),
+                    assignee: patch
+                        .assignee
+                        .map(|_| was.assignee.map_or(Assignee::Nobody, Assignee::User)),
+                    archived: patch.archived.map(|_| was.archived),
+                };
+                Some(Op::UpdateIssue { id: *id, patch })
+            }
+            Op::MoveIssue { id, .. } => {
+                let was = self.issue(*id)?;
+                Some(Op::MoveIssue {
+                    id: *id,
+                    state: was.state,
+                    sort_key: was.sort_key.clone(),
+                })
+            }
+            Op::SaveView { id, .. } => {
+                let was = self.view(*id)?;
+                Some(Op::SaveView {
+                    id: *id,
+                    project: was.project,
+                    name: was.name.clone(),
+                    filter: was.filter.clone(),
+                    grouping: was.grouping,
+                    order: was.order,
+                    layout: was.layout,
+                })
+            }
+            Op::ArchiveView { id, .. } => {
+                let was = self.view(*id)?;
+                Some(Op::ArchiveView {
+                    id: *id,
+                    archived: was.archived,
+                })
+            }
+            Op::CreateProject { .. } | Op::CreateIssue { .. } | Op::Unknown => None,
+        }
     }
 
     /// This user's saved views, archived ones included (Undo restores them).
