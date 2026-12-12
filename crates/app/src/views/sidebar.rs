@@ -197,7 +197,7 @@ pub(super) fn place(
         .id("peek")
         .absolute()
         .left_0()
-        .top_0()
+        .top(px(crate::chrome::HEIGHT))
         .bottom_0()
         .bg(p.canvas)
         .border_r_1()
@@ -647,7 +647,7 @@ fn workspace_name(this: &Workspace, cx: &mut Context<Workspace>) -> impl IntoEle
         .py_1()
         .text_size(px(14.))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(theme::logo(px(18.), cx))
+        .child(theme::logo(px(18.), &theme::palette(cx)))
         .child(this.title.clone())
 }
 

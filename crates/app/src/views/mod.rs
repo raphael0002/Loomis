@@ -4,6 +4,7 @@ mod board;
 mod budget;
 mod commands;
 mod github;
+mod history;
 mod inbox;
 mod insights;
 mod list;
@@ -19,6 +20,7 @@ mod sidebar;
 mod thread;
 mod time;
 mod time_zone;
+mod title_bar;
 mod view_bar;
 
 use std::{
@@ -124,7 +126,10 @@ actions!(
         OpenGithub,
         ConnectRepository,
         DisconnectRepository,
-        CopyBranch
+        CopyBranch,
+        GoBack,
+        GoForward,
+        ToggleTheme
     ]
 );
 
@@ -188,6 +193,9 @@ pub(crate) struct Workspace {
     mine: Option<mine::Screen>,
     /// A project's connected GitHub repos, shown instead of its issues while open.
     github: Option<github::Screen>,
+    /// The places behind and ahead of this one, for Back and Forward.
+    history: history::History,
+    title_focus: title_bar::Focus,
     /// Newest last; Ctrl+Z takes back the newest.
     undo: VecDeque<Step>,
     next_step: u64,
@@ -250,6 +258,7 @@ impl Workspace {
         // The cache is loaded already: show it now, not on the first network event.
         let selected = engine.model().projects().map(|p| p.id).min();
         let connection = engine.watch().borrow().connection;
+        planning::follow_zone(engine.model().time_zone());
         Self {
             engine,
             title,
@@ -278,6 +287,8 @@ impl Workspace {
             insights: None,
             mine: None,
             github: None,
+            history: history::History::default(),
+            title_focus: title_bar::Focus::new(cx),
             undo: VecDeque::new(),
             next_step: 0,
             toasts: VecDeque::new(),
@@ -337,6 +348,7 @@ impl Workspace {
 
     /// The engine changed the model or the connection.
     fn synced(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        planning::follow_zone(self.engine.model().time_zone());
         while let Ok(rejection) = self.engine.rejections().try_recv() {
             self.show_toast(refusal(rejection.code), cx);
         }
@@ -843,9 +855,12 @@ fn refusal(code: RejectCode) -> &'static str {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(cx);
+        // Every way of moving (clicks, keys, the palette) ends in a render: note the place here.
+        self.history.visit(self.place());
         let connection = self.engine.watch().borrow().connection;
         let banner = banner(connection, self.engine.model().waiting(), &p);
         let (sidebar, peeked) = sidebar::place(self, window, cx);
+        let title_bar = title_bar::render(self, window, cx);
         div()
             .id("workspace")
             .key_context(CONTEXT)
@@ -885,39 +900,38 @@ impl Render for Workspace {
             .map(|root| thread::actions(root, cx))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
+            .map(|root| history::actions(root, cx))
             .size_full()
             .relative()
             .flex()
+            .flex_col()
             .bg(p.canvas)
             .text_color(p.text)
             .text_size(px(13.))
             .font_family(theme::FONT)
-            .children(sidebar)
+            .child(title_bar)
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .p_2()
-                    .when(!self.prefs.hidden(), Styled::pl_0)
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .children(banner)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .min_w_0()
-                            .flex()
-                            .gap_2()
-                            .map(|main| match self.screen(window, cx) {
+                div().flex_1().min_h_0().flex().children(sidebar).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .bg(p.surface)
+                        .when(!self.prefs.hidden(), |main| {
+                            main.border_l_1().border_color(p.border)
+                        })
+                        .children(banner)
+                        .child(div().flex_1().min_h_0().min_w_0().flex().map(|main| {
+                            match self.screen(window, cx) {
                                 Some(screen) => main.child(screen),
                                 None => main
                                     .child(list::render(self, window, cx))
                                     .children(panel::render(self, window, cx)),
-                            }),
-                    ),
+                            }
+                        })),
+                ),
             )
             .children(peeked)
             .when_some(self.dialog.clone(), ParentElement::child)

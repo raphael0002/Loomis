@@ -1,21 +1,30 @@
-//! DESIGN.md tokens for dark and light, computed from their OKLCH values. The palette is a GPUI
-//! global that follows the Windows light/dark setting unless `--theme` overrides it.
+//! The design tokens of "App redesign v3" (docs/milestones/UX-01.md) for light and dark. The
+//! palette is a GPUI global that follows the Windows light/dark setting unless `--theme` or the
+//! title bar's toggle overrides it.
 use domain::{Priority, StatusCategory};
 use std::borrow::Cow;
 
 use gpui_kit::{
     App, AssetSource, Global, IntoElement, ParentElement, Pixels, Rgba, Role, SharedString, Styled,
-    Svg, Window, WindowAppearance, assets::IconName, div, prelude::*, px, rgb, svg,
+    Window, WindowAppearance, assets::IconName, div, prelude::*, px, svg,
 };
 
-/// The UI font, bundled; Windows falls back to Segoe UI Variable for missing glyphs.
-pub(crate) const FONT: &str = "Inter";
+use crate::icons::Icon;
 
-/// Static weights (400, 500, 600): DirectWrite draws a variable font at its default weight.
-const FONT_FILES: [&[u8]; 3] = [
-    include_bytes!("../assets/Inter-Regular.ttf"),
-    include_bytes!("../assets/Inter-Medium.ttf"),
-    include_bytes!("../assets/Inter-SemiBold.ttf"),
+/// The UI font, bundled; Windows falls back to Segoe UI Variable for missing glyphs.
+pub(crate) const FONT: &str = "Geist";
+/// IDs, figures, clocks and key caps.
+pub(crate) const MONO: &str = "Geist Mono";
+
+/// Static weights (400, 500, 600) of both families: DirectWrite draws a variable font at its
+/// default weight only.
+const FONT_FILES: [&[u8]; 6] = [
+    include_bytes!("../assets/Geist-Regular.ttf"),
+    include_bytes!("../assets/Geist-Medium.ttf"),
+    include_bytes!("../assets/Geist-SemiBold.ttf"),
+    include_bytes!("../assets/GeistMono-Regular.ttf"),
+    include_bytes!("../assets/GeistMono-Medium.ttf"),
+    include_bytes!("../assets/GeistMono-SemiBold.ttf"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,7 +33,8 @@ pub(crate) enum Mode {
     Light,
 }
 
-/// A mode chosen on the command line; without it the window's appearance decides.
+/// A mode chosen on the command line or with the title bar's toggle; without it the window's
+/// appearance decides.
 pub(crate) struct Forced(pub(crate) Mode);
 
 impl Global for Forced {}
@@ -32,9 +42,13 @@ impl Global for Forced {}
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Palette {
     pub(crate) mode: Mode,
+    /// The sidebar and the window behind the content.
     pub(crate) canvas: Rgba,
+    /// The content area.
     pub(crate) surface: Rgba,
+    /// Hover fills, segmented controls and fields.
     pub(crate) raised: Rgba,
+    /// Hairlines between rows and around cards.
     pub(crate) border: Rgba,
     pub(crate) text: Rgba,
     pub(crate) text_muted: Rgba,
@@ -43,46 +57,114 @@ pub(crate) struct Palette {
     pub(crate) accent_text: Rgba,
     pub(crate) on_accent: Rgba,
     pub(crate) danger: Rgba,
-    pub(crate) brand: Rgba,
+    /// The title bar, and its buttons under the pointer.
+    pub(crate) bar: Rgba,
+    pub(crate) bar_hover: Rgba,
+    /// Control outlines.
+    pub(crate) border_strong: Rgba,
+    /// Card outlines on hover and divider strokes.
+    pub(crate) border_heavy: Rgba,
+    /// Body text a step below `text`.
+    pub(crate) text_2: Rgba,
+    pub(crate) disabled: Rgba,
+    /// Primary buttons: near black in light, near white in dark.
+    pub(crate) primary: Rgba,
+    pub(crate) on_primary: Rgba,
+    pub(crate) warn: Rgba,
+    pub(crate) warn_bg: Rgba,
+    pub(crate) bad: Rgba,
+    pub(crate) bad_bg: Rgba,
+    pub(crate) info_bg: Rgba,
+    pub(crate) key: Rgba,
+    pub(crate) field: Rgba,
+    pub(crate) field_on: Rgba,
+    /// Popovers and menus.
+    pub(crate) popover: Rgba,
+    /// The halo around the "Synced" dot.
+    pub(crate) live_halo: Rgba,
+    /// Window close button on hover.
+    pub(crate) close: Rgba,
+    /// Status icons: backlog, todo, in progress, done, canceled.
     statuses: [Rgba; 5],
 }
 
 impl Global for Palette {}
 
+/// The live dot and unread dots.
+pub(crate) const LIVE: Rgba = hex_const(0x22_c5_5e);
+pub(crate) const UNREAD: Rgba = hex_const(0xef_44_44);
+
 impl Palette {
     pub(crate) fn new(mode: Mode) -> Self {
-        let white = oklch(1.0, 0.0, 0.0);
+        let c = hex_const;
         match mode {
-            Mode::Dark => Self {
-                mode,
-                canvas: oklch(0.16, 0.005, 270.0),
-                surface: oklch(0.19, 0.005, 270.0),
-                raised: oklch(0.23, 0.006, 270.0),
-                border: oklch(0.28, 0.006, 270.0),
-                text: oklch(0.94, 0.003, 270.0),
-                text_muted: oklch(0.74, 0.006, 270.0),
-                text_faint: oklch(0.58, 0.006, 270.0),
-                accent: oklch(0.56, 0.18, 275.0),
-                accent_text: oklch(0.72, 0.14, 275.0),
-                on_accent: white,
-                danger: oklch(0.70, 0.17, 25.0),
-                brand: rgb(0x009d_99ff),
-                statuses: statuses(mode),
-            },
             Mode::Light => Self {
                 mode,
-                canvas: oklch(0.975, 0.003, 270.0),
-                surface: oklch(1.0, 0.0, 0.0),
-                raised: oklch(0.965, 0.004, 270.0),
-                border: oklch(0.90, 0.004, 270.0),
-                text: oklch(0.22, 0.01, 270.0),
-                text_muted: oklch(0.45, 0.01, 270.0),
-                text_faint: oklch(0.60, 0.008, 270.0),
-                accent: oklch(0.55, 0.19, 275.0),
-                accent_text: oklch(0.50, 0.19, 275.0),
-                on_accent: white,
-                danger: oklch(0.52, 0.20, 25.0),
-                brand: rgb(0x006f_69ee),
+                canvas: c(0xfa_fa_fa),
+                surface: c(0xff_ff_ff),
+                raised: c(0xf4_f4_f5),
+                border: c(0xec_ec_ee),
+                text: c(0x0a_0a_0b),
+                // #71717A in the reference; one step darker keeps 4.5:1 on hover fills.
+                text_muted: c(0x6b_6b_74),
+                text_faint: c(0x80_80_89),
+                accent: c(0x5b_5b_d6),
+                accent_text: c(0x4f_46_e5),
+                on_accent: c(0xff_ff_ff),
+                danger: c(0xb9_1c_1c),
+                bar: c(0xf9_f9_fa),
+                bar_hover: c(0xef_ef_f1),
+                border_strong: c(0xe4_e4_e7),
+                border_heavy: c(0xd4_d4_d8),
+                text_2: c(0x3f_3f_46),
+                disabled: c(0xc4_c4_ca),
+                primary: c(0x0a_0a_0b),
+                on_primary: c(0xff_ff_ff),
+                warn: c(0xb4_53_09),
+                warn_bg: c(0xff_f7_ed),
+                bad: c(0xb9_1c_1c),
+                bad_bg: c(0xfe_f2_f2),
+                info_bg: c(0xee_f2_ff),
+                key: c(0xff_ff_ff),
+                field: c(0xf1_f1_f3),
+                field_on: c(0xff_ff_ff),
+                popover: c(0xff_ff_ff),
+                live_halo: c(0xdc_fc_e7),
+                close: c(0xc4_2b_1c),
+                statuses: statuses(mode),
+            },
+            Mode::Dark => Self {
+                mode,
+                canvas: c(0x0b_0b_0d),
+                surface: c(0x09_09_0b),
+                raised: c(0x1b_1b_20),
+                border: c(0x1f_1f_25),
+                text: c(0xf4_f4_f5),
+                text_muted: c(0xa1_a1_aa),
+                text_faint: c(0x8b_8b_95),
+                accent: c(0x5b_5b_d6),
+                accent_text: c(0x81_8c_f8),
+                on_accent: c(0xff_ff_ff),
+                danger: c(0xf8_71_71),
+                bar: c(0x0d_0d_10),
+                bar_hover: c(0x1b_1b_20),
+                border_strong: c(0x2a_2a_31),
+                border_heavy: c(0x3a_3a_42),
+                text_2: c(0xd4_d4_d8),
+                disabled: c(0x3f_3f_46),
+                primary: c(0xf4_f4_f5),
+                on_primary: c(0x0a_0a_0b),
+                warn: c(0xfb_bf_24),
+                warn_bg: rgba(0xf5_9e_0b, 0.14),
+                bad: c(0xfc_a5_a5),
+                bad_bg: rgba(0xef_44_44, 0.14),
+                info_bg: rgba(0x63_66_f1, 0.16),
+                key: c(0x1f_1f_25),
+                field: c(0x16_16_1a),
+                field_on: c(0x1b_1b_20),
+                popover: c(0x14_14_18),
+                live_halo: c(0x14_53_2d),
+                close: c(0xc4_2b_1c),
                 statuses: statuses(mode),
             },
         }
@@ -90,42 +172,43 @@ impl Palette {
 
     /// The icon colour for `category`.
     pub(crate) fn status(&self, category: StatusCategory) -> Rgba {
-        self.statuses[match category {
-            StatusCategory::Backlog => 0,
-            StatusCategory::Todo => 1,
-            StatusCategory::InProgress => 2,
-            StatusCategory::Done => 3,
-            StatusCategory::Canceled => 4,
-        }]
+        let [backlog, todo, doing, done, canceled] = self.statuses;
+        match category {
+            StatusCategory::Backlog => backlog,
+            StatusCategory::Todo => todo,
+            StatusCategory::InProgress => doing,
+            StatusCategory::Done => done,
+            StatusCategory::Canceled => canceled,
+        }
     }
 }
 
-/// Backlog, to do, started, done, canceled: one hue each, shared by both modes.
-const STATUS_HUES: [f32; 5] = [270.0, 255.0, 80.0, 150.0, 25.0];
-
-/// Lightness and chroma per status, tuned so each icon reads at 3:1 on every surface.
-fn status_lc(mode: Mode) -> [(f32, f32); 5] {
-    match mode {
-        Mode::Dark => [
-            (0.62, 0.01),
-            (0.66, 0.15),
-            (0.82, 0.15),
-            (0.70, 0.15),
-            (0.64, 0.19),
-        ],
-        Mode::Light => [
-            (0.55, 0.01),
-            (0.55, 0.18),
-            (0.60, 0.13),
-            (0.55, 0.14),
-            (0.55, 0.20),
-        ],
-    }
-}
-
+/// Status icon colours from the reference's board, darkened where light mode needs 3:1.
 fn statuses(mode: Mode) -> [Rgba; 5] {
-    let lc = status_lc(mode);
-    std::array::from_fn(|index| oklch(lc[index].0, lc[index].1, STATUS_HUES[index]))
+    match mode {
+        Mode::Light => [0x78_78_81, 0x6b_6b_74, 0xb4_53_09, 0x15_80_3d, 0x78_78_81],
+        Mode::Dark => [0x8b_8b_95, 0xa1_a1_aa, 0xf5_9e_0b, 0x22_c5_5e, 0x8b_8b_95],
+    }
+    .map(hex_const)
+}
+
+/// `0xRRGGBB`, opaque, usable in constants.
+pub(crate) const fn hex_const(color: u32) -> Rgba {
+    rgba(color, 1.0)
+}
+
+/// `0xRRGGBB` with `alpha`.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "each channel is 0..=255, exact in f32"
+)]
+pub(crate) const fn rgba(color: u32, alpha: f32) -> Rgba {
+    Rgba {
+        r: ((color >> 16) & 0xff) as f32 / 255.,
+        g: ((color >> 8) & 0xff) as f32 / 255.,
+        b: (color & 0xff) as f32 / 255.,
+        a: alpha,
+    }
 }
 
 /// The current palette; dark until the first window has synced.
@@ -157,23 +240,24 @@ pub(crate) fn sync(window: &mut Window, cx: &mut App) {
     gpui_kit::component::Theme::change(component_mode, Some(window), cx);
     let theme = gpui_kit::component::Theme::global_mut(cx);
     theme.font_family = FONT.into();
+    theme.mono_font_family = MONO.into();
     theme.background = p.surface.into();
     theme.foreground = p.text.into();
-    theme.border = p.border.into();
-    theme.input = p.border.into();
-    theme.ring = p.accent_text.into();
+    theme.border = p.border_strong.into();
+    theme.input = p.border_strong.into();
+    theme.ring = p.accent.into();
     theme.caret = p.text.into();
-    theme.selection = p.accent.into();
+    theme.selection = rgba(0x63_66_f1, 0.28).into();
     theme.muted = p.raised.into();
     theme.muted_foreground = p.text_muted.into();
-    theme.popover = p.raised.into();
+    theme.popover = p.popover.into();
     theme.popover_foreground = p.text.into();
-    theme.primary = p.accent.into();
-    theme.primary_foreground = p.on_accent.into();
+    theme.primary = p.primary.into();
+    theme.primary_foreground = p.on_primary.into();
     theme.danger = p.danger.into();
     theme.danger_foreground = p.on_accent.into();
-    theme.primary_hover = p.accent.into();
-    theme.primary_active = p.accent.into();
+    theme.primary_hover = p.primary.into();
+    theme.primary_active = p.primary.into();
     theme.accent = p.raised.into();
     theme.accent_foreground = p.text.into();
     theme.secondary = p.raised.into();
@@ -183,16 +267,16 @@ pub(crate) fn sync(window: &mut Window, cx: &mut App) {
     theme.colors.list = p.surface.into();
     theme.list_hover = p.raised.into();
     theme.list_active = p.raised.into();
-    theme.list_active_border = p.accent_text.into();
+    theme.list_active_border = p.accent.into();
     theme.link = p.accent_text.into();
     theme.link_hover = p.accent_text.into();
     theme.link_active = p.accent_text.into();
-    theme.scrollbar_thumb = p.border.into();
+    theme.scrollbar_thumb = p.border_heavy.into();
     theme.scrollbar_thumb_hover = p.text_faint.into();
     cx.refresh_windows();
 }
 
-/// Registers the bundled font.
+/// Registers the bundled fonts.
 pub(crate) fn load_fonts(cx: &App) -> gpui_kit::Result<()> {
     cx.text_system()
         .add_fonts(FONT_FILES.iter().map(|&file| file.into()).collect())
@@ -204,35 +288,20 @@ pub(crate) fn follow(window: &mut Window, cx: &mut App) {
     window.observe_window_appearance(sync).detach();
 }
 
-/// OKLCH (CSS Color 4) to sRGB, clamped to the gamut.
-fn oklch(lightness: f32, chroma: f32, hue: f32) -> Rgba {
-    let (green_red, blue_yellow) = (
-        chroma * hue.to_radians().cos(),
-        chroma * hue.to_radians().sin(),
-    );
-    let cone = |a: f32, b: f32| (lightness + a * green_red + b * blue_yellow).powi(3);
-    let long = cone(0.396_337_78, 0.215_803_76);
-    let medium = cone(-0.105_561_346, -0.063_854_17);
-    let short = cone(-0.089_484_18, -1.291_485_5);
-    let encode = |linear: f32| {
-        let value = linear.clamp(0.0, 1.0);
-        if value <= 0.003_130_8 {
-            12.92 * value
-        } else {
-            1.055 * value.powf(1.0 / 2.4) - 0.055
-        }
+/// Flips between light and dark for this run, whatever Windows uses.
+pub(crate) fn toggle(window: &mut Window, cx: &mut App) {
+    let next = match palette(cx).mode {
+        Mode::Dark => Mode::Light,
+        Mode::Light => Mode::Dark,
     };
-    Rgba {
-        r: encode(4.076_741_7 * long - 3.307_711_6 * medium + 0.230_969_94 * short),
-        g: encode(-1.268_438 * long + 2.609_757_4 * medium - 0.341_319_38 * short),
-        b: encode(-0.004_196_086_3 * long - 0.703_418_6 * medium + 1.707_614_7 * short),
-        a: 1.0,
-    }
+    cx.set_global(Forced(next));
+    sync(window, cx);
 }
 
-/// Project colors new projects cycle through.
+/// Project colours new projects cycle through: the reference's indigo, teal, orange, pink and
+/// zinc, then green.
 pub(crate) const PROJECT_COLORS: [&str; 6] = [
-    "#5E6AD2", "#26B5CE", "#4CB782", "#F2C94C", "#F2994A", "#EB5757",
+    "#6366F1", "#0D9488", "#EA580C", "#DB2777", "#52525B", "#16A34A",
 ];
 
 /// `#RRGGBB` to a color; anything else falls back to `fallback`.
@@ -241,7 +310,7 @@ pub(crate) fn hex(color: &str, fallback: Rgba) -> Rgba {
         .strip_prefix('#')
         .filter(|digits| digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit()))
         .and_then(|digits| u32::from_str_radix(digits, 16).ok())
-        .map_or(fallback, rgb)
+        .map_or(fallback, hex_const)
 }
 
 gpui_kit::assets::icon_assets!(
@@ -272,11 +341,15 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
-/// The component library's icons plus the status, priority and layout icons it does not bundle.
+/// The reference's icons, the component library's icons, and the status, priority and layout
+/// icons the library does not bundle.
 pub(crate) struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        if let Some(bytes) = Icon::svg(path) {
+            return Ok(Some(Cow::Borrowed(bytes)));
+        }
         match ExtraIcons.load(path)? {
             Some(bytes) => Ok(Some(bytes)),
             None => gpui_kit::assets::Assets.load(path),
@@ -297,11 +370,11 @@ pub(crate) fn status_icon(
     cx: &App,
 ) -> impl IntoElement {
     let (icon, label) = match category {
-        StatusCategory::Backlog => (IconName::CircleDashed, "Backlog"),
-        StatusCategory::Todo => (IconName::Circle, "To do"),
-        StatusCategory::InProgress => (IconName::CircleDot, "In progress"),
-        StatusCategory::Done => (IconName::CircleCheck, "Done"),
-        StatusCategory::Canceled => (IconName::CircleX, "Canceled"),
+        StatusCategory::Backlog => (Icon::StatusBacklog, "Backlog"),
+        StatusCategory::Todo => (Icon::StatusTodo, "To do"),
+        StatusCategory::InProgress => (Icon::StatusDoing, "In progress"),
+        StatusCategory::Done => (Icon::StatusDone, "Done"),
+        StatusCategory::Canceled => (Icon::StatusCanceled, "Canceled"),
     };
     div()
         .id(id)
@@ -324,13 +397,22 @@ pub(crate) fn tabular() -> gpui_kit::FontFeatures {
         .clone()
 }
 
-/// The Loomis symbol (two interlocking halves). One colour, so the element tints it.
-pub(crate) fn logo(size: Pixels, cx: &App) -> Svg {
-    svg()
-        .data(include_bytes!("../assets/symbol.svg"))
-        .size(size)
+/// The Loomis mark: three bars on a rounded square, as in the reference's title bar.
+pub(crate) fn logo(size: Pixels, p: &Palette) -> impl IntoElement {
+    div()
         .flex_none()
-        .text_color(palette(cx).brand)
+        .size(size)
+        .rounded(size * 0.3)
+        .bg(p.primary)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            svg()
+                .path(Icon::Mark.path())
+                .size(size * 0.6)
+                .text_color(p.on_primary),
+        )
 }
 
 #[cfg(test)]

@@ -139,7 +139,7 @@ struct Shown {
 }
 
 impl Workspace {
-    fn open_insights(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_insights(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.selected else {
             return self.show_toast("Create a project first: press Ctrl+Shift+N.", cx);
         };

@@ -165,7 +165,7 @@ fn card_of(
 }
 
 impl Workspace {
-    fn open_budget(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_budget(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected.is_none() {
             return self.show_toast("Create a project first: press Ctrl+Shift+N.", cx);
         }

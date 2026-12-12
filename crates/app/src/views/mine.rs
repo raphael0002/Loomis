@@ -35,6 +35,12 @@ pub(super) struct Screen {
     rows: HashMap<Target, FocusHandle>,
 }
 
+impl Screen {
+    pub(super) fn kind(&self) -> Kind {
+        self.kind
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Target {
     Issue(IssueId),
@@ -172,7 +178,7 @@ fn greeting(name: &str) -> (String, String) {
 }
 
 impl Workspace {
-    fn open_mine(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_mine(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         self.close_people(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);

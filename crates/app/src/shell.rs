@@ -539,14 +539,14 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(cx);
         let (busy, error) = match &self.screen {
             Screen::Ready { workspace, .. } => return workspace.clone().into_any_element(),
             Screen::SignIn { busy, error } => (*busy, error.clone()),
         };
-        div()
-            .size_full()
+        let body = div()
+            .flex_1()
             .flex()
             .flex_col()
             .items_center()
@@ -556,7 +556,7 @@ impl Render for Shell {
             .text_color(p.text)
             .text_size(px(13.))
             .font_family(theme::FONT)
-            .child(theme::logo(px(56.), cx))
+            .child(theme::logo(px(56.), &theme::palette(cx)))
             .child(
                 div()
                     .id("title")
@@ -584,7 +584,16 @@ impl Render for Shell {
                         .text_color(p.danger)
                         .child(error),
                 )
-            })
+            });
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(p.canvas)
+            .text_color(p.text)
+            .font_family(theme::FONT)
+            .child(crate::chrome::plain(window, &p))
+            .child(body)
             .into_any_element()
     }
 }

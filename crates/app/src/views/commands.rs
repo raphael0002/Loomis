@@ -7,14 +7,15 @@ use super::{
     ChangeRole, ChangeTimeZone, ClearFilters, ColumnLeft, ColumnRight, CommentOnIssue,
     ConnectRepository, CopyBranch, CopyInvite, CreateIssue, CreateProject, DeleteComment,
     DeleteView, DisconnectRepository, Dismiss, EditComment, EditDescription, FilePin, FocusNext,
-    FocusPrevious, GroupBy, InvitePeople, LogTime, MoveDown, MoveLeft, MoveRight, MoveUp,
-    NextIssue, NextProject, OpenBudget, OpenFilter, OpenGithub, OpenHome, OpenInbox, OpenInsights,
-    OpenMyIssues, OpenPalette, OpenPeople, OrderBy, PickAssignee, PickCycle, PickDue, PickEstimate,
-    PickLabels, PickMilestone, PickParent, PickPriority, PickStatus, PinToSidebar, PreviousIssue,
-    PreviousProject, Project1, Project2, Project3, Project4, Project5, Project6, Project7,
-    Project8, Project9, PurgeIssue, ReactToComment, ReadAll, RemoveRate, ReplyToComment, SaveView,
-    SetHoursBudget, SetMoneyBudget, SetProjectDates, ToggleArchived, ToggleAutoTimer, ToggleChosen,
-    ToggleFinance, ToggleLayout, ToggleRead, ToggleSidebar, ToggleTimer, Undo,
+    FocusPrevious, GoBack, GoForward, GroupBy, InvitePeople, LogTime, MoveDown, MoveLeft,
+    MoveRight, MoveUp, NextIssue, NextProject, OpenBudget, OpenFilter, OpenGithub, OpenHome,
+    OpenInbox, OpenInsights, OpenMyIssues, OpenPalette, OpenPeople, OrderBy, PickAssignee,
+    PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone, PickParent, PickPriority,
+    PickStatus, PinToSidebar, PreviousIssue, PreviousProject, Project1, Project2, Project3,
+    Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue, ReactToComment,
+    ReadAll, RemoveRate, ReplyToComment, SaveView, SetHoursBudget, SetMoneyBudget, SetProjectDates,
+    ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleFinance, ToggleLayout, ToggleRead,
+    ToggleSidebar, ToggleTheme, ToggleTimer, Undo,
 };
 
 /// Where a command's keys work.
@@ -62,7 +63,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 84] = [
+pub(super) static COMMANDS: [Command; 87] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -104,6 +105,9 @@ pub(super) static COMMANDS: [Command; 84] = [
     command!("Next control", FocusNext, ["tab"], scope: Anywhere, listed: false),
     command!("Previous control", FocusPrevious, ["shift-tab"], scope: Anywhere, listed: false),
     command!("Open command palette", OpenPalette, ["ctrl-k"], scope: Anywhere, listed: false),
+    command!("Go back", GoBack, ["alt-left"], scope: Anywhere, listed: true),
+    command!("Go forward", GoForward, ["alt-right"], scope: Anywhere, listed: true),
+    command!("Switch light or dark theme", ToggleTheme, ["ctrl-shift-l"], scope: Anywhere, listed: true),
     command!("Pin to the sidebar", PinToSidebar, ["shift-p"], scope: Free, listed: true),
     command!("Move pin to a folder", FilePin, ["ctrl-shift-p"], scope: Free, listed: true),
     command!("Show or hide the sidebar", ToggleSidebar, ["ctrl-\\"], scope: Anywhere, listed: true),

@@ -66,7 +66,7 @@ fn describe(model: &client::Model, row: &NotificationRow) -> Option<String> {
 }
 
 impl Workspace {
-    fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_people(window, cx);
         self.close_budget(window, cx);
         self.close_insights(window, cx);

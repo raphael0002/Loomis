@@ -1,11 +1,14 @@
 //! Loomis desktop app (views and view state only).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod chrome;
+mod icons;
 mod paths;
 mod session;
 mod shell;
 mod theme;
 mod tray;
+mod ui;
 mod views;
 
 use std::{fs::File, path::PathBuf, sync::Arc};
@@ -159,10 +162,10 @@ fn prepare(args: &Args) -> Result<Ready, String> {
 struct Failure(SharedString);
 
 impl Render for Failure {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(cx);
-        div()
-            .size_full()
+        let body = div()
+            .flex_1()
             .flex()
             .flex_col()
             .gap_3()
@@ -171,14 +174,23 @@ impl Render for Failure {
             .text_color(p.text)
             .text_size(px(13.))
             .font_family(theme::FONT)
-            .child(theme::logo(px(32.), cx))
+            .child(theme::logo(px(32.), &theme::palette(cx)))
             .child(
                 div()
                     .id("failure")
                     .role(Role::Alert)
                     .aria_label(self.0.clone())
                     .child(self.0.clone()),
-            )
+            );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(p.canvas)
+            .text_color(p.text)
+            .font_family(theme::FONT)
+            .child(chrome::plain(window, &p))
+            .child(body)
     }
 }
 
@@ -197,6 +209,7 @@ fn open<V: Render>(
         )),
         titlebar: Some(TitlebarOptions {
             title: Some(title.into()),
+            appears_transparent: true,
             ..TitlebarOptions::default()
         }),
         ..WindowOptions::default()

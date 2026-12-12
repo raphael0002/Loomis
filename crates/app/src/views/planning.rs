@@ -3,6 +3,7 @@
 use std::{
     collections::HashMap,
     path::Path,
+    sync::RwLock,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -45,10 +46,36 @@ pub(super) struct Options {
     pub(super) typed: Option<Typed>,
 }
 
-/// Today on this computer's calendar; UTC if the time zone cannot be read.
-pub(super) fn today() -> Day {
-    jiff::ZonedDateTime::try_from(SystemTime::now())
+/// The workspace's time zone: days (due dates, cycles, "today") are its days, not this
+/// computer's, so everyone in the workspace agrees on them.
+// ponytail: one zone per process; pass it explicitly if a process ever holds two workspaces.
+static ZONE: RwLock<Option<(String, jiff::tz::TimeZone)>> = RwLock::new(None);
+
+/// Follows the workspace's zone; an unknown name keeps this computer's.
+pub(super) fn follow_zone(name: &str) {
+    let Ok(mut zone) = ZONE.write() else {
+        return;
+    };
+    if zone.as_ref().is_some_and(|(known, _)| known == name) {
+        return;
+    }
+    *zone = jiff::tz::TimeZone::get(name)
         .ok()
+        .map(|tz| (name.to_owned(), tz));
+}
+
+/// Today in the workspace's time zone; this computer's before the first sync, UTC if neither
+/// can be read.
+pub(super) fn today() -> Day {
+    let zone = ZONE
+        .read()
+        .ok()
+        .and_then(|zone| zone.as_ref().map(|(_, tz)| tz.clone()));
+    let now = match zone {
+        Some(tz) => Ok(jiff::Timestamp::now().to_zoned_datetime(tz)),
+        None => jiff::ZonedDateTime::try_from(SystemTime::now()),
+    };
+    now.ok()
         .and_then(|now| {
             let date = now.date();
             Day::from_ymd(

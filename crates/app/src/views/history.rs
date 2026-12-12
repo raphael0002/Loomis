@@ -1,0 +1,196 @@
+//! Back and forward through the places the window has shown, like a browser: the title bar's
+//! arrows, Alt+← and Alt+→, and the mouse's side buttons.
+use domain::ProjectId;
+use gpui_kit::{Div, MouseButton, NavigationDirection, Stateful, Window, prelude::*};
+
+use super::{GoBack, GoForward, ToggleTheme, Workspace, mine::Kind};
+use crate::theme;
+
+/// Back and Forward from the keys and the mouse's side buttons, and the theme switch.
+pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    root.on_action(cx.listener(|this, _: &GoBack, window, cx| this.go_back(window, cx)))
+        .on_action(cx.listener(|this, _: &GoForward, window, cx| this.go_forward(window, cx)))
+        .on_action(|_: &ToggleTheme, window, cx| theme::toggle(window, cx))
+        .on_mouse_down(
+            MouseButton::Navigate(NavigationDirection::Back),
+            cx.listener(|this, _, window, cx| this.go_back(window, cx)),
+        )
+        .on_mouse_down(
+            MouseButton::Navigate(NavigationDirection::Forward),
+            cx.listener(|this, _, window, cx| this.go_forward(window, cx)),
+        )
+}
+
+/// Places kept behind the current one; older ones drop off.
+const DEPTH: usize = 50;
+
+/// Where the window is: a project's issues or one of the screens shown instead of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Place {
+    Issues(Option<ProjectId>),
+    Home,
+    MyIssues,
+    Inbox,
+    People,
+    Insights(ProjectId),
+    Budget(ProjectId),
+    Github(ProjectId),
+}
+
+#[derive(Default)]
+pub(super) struct History {
+    at: Option<Place>,
+    back: Vec<Place>,
+    forward: Vec<Place>,
+}
+
+impl History {
+    /// Notes the place shown now; moving somewhere new drops the forward places.
+    pub(super) fn visit(&mut self, place: Place) {
+        if self.at == Some(place) {
+            return;
+        }
+        if let Some(left) = self.at.replace(place) {
+            self.back.push(left);
+            if self.back.len() > DEPTH {
+                self.back.remove(0);
+            }
+        }
+        self.forward.clear();
+    }
+
+    pub(super) fn back(&mut self) -> Option<Place> {
+        let to = self.back.pop()?;
+        if let Some(left) = self.at.replace(to) {
+            self.forward.push(left);
+        }
+        Some(to)
+    }
+
+    pub(super) fn forward(&mut self) -> Option<Place> {
+        let to = self.forward.pop()?;
+        if let Some(left) = self.at.replace(to) {
+            self.back.push(left);
+        }
+        Some(to)
+    }
+
+    /// Where `back` or `forward` actually landed, which can differ from the place asked for
+    /// (the issues of the project still selected); the places ahead stay.
+    pub(super) fn settle(&mut self, place: Place) {
+        self.at = Some(place);
+    }
+
+    pub(super) fn can_go_back(&self) -> bool {
+        !self.back.is_empty()
+    }
+
+    pub(super) fn can_go_forward(&self) -> bool {
+        !self.forward.is_empty()
+    }
+
+    /// Forgets a place that no longer exists (an archived project), wherever it is kept.
+    pub(super) fn forget(&mut self, gone: impl Fn(Place) -> bool) {
+        self.back.retain(|&place| !gone(place));
+        self.forward.retain(|&place| !gone(place));
+    }
+}
+
+impl Workspace {
+    /// The place shown now.
+    pub(super) fn place(&self) -> Place {
+        let project = self.selected;
+        let on = |make: fn(ProjectId) -> Place| project.map_or(Place::Issues(None), make);
+        if self.inbox.is_some() {
+            Place::Inbox
+        } else if self.people.is_some() {
+            Place::People
+        } else if let Some(screen) = &self.mine {
+            match screen.kind() {
+                Kind::Home => Place::Home,
+                Kind::MyIssues => Place::MyIssues,
+            }
+        } else if self.insights.is_some() {
+            on(Place::Insights)
+        } else if self.budget.is_some() {
+            on(Place::Budget)
+        } else if self.github.is_some() {
+            on(Place::Github)
+        } else {
+            Place::Issues(project)
+        }
+    }
+
+    pub(super) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_gone_places();
+        if let Some(place) = self.history.back() {
+            self.show_place(place, window, cx);
+            self.history.settle(self.place());
+        }
+    }
+
+    pub(super) fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_gone_places();
+        if let Some(place) = self.history.forward() {
+            self.show_place(place, window, cx);
+            self.history.settle(self.place());
+        }
+    }
+
+    fn drop_gone_places(&mut self) {
+        let model = self.engine.model();
+        let live = |id: ProjectId| model.project(id).is_some_and(|p| !p.archived);
+        self.history.forget(|place| match place {
+            Place::Issues(Some(id))
+            | Place::Insights(id)
+            | Place::Budget(id)
+            | Place::Github(id) => !live(id),
+            Place::Issues(None) | Place::Home | Place::MyIssues | Place::Inbox | Place::People => {
+                false
+            }
+        });
+    }
+
+    fn show_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_palette(window, cx);
+        match place {
+            Place::Issues(project) => {
+                if let Some(project) = project {
+                    self.select_project(project, window, cx);
+                } else {
+                    self.close_screens(window, cx);
+                }
+            }
+            Place::Home => self.open_mine(Kind::Home, window, cx),
+            Place::MyIssues => self.open_mine(Kind::MyIssues, window, cx),
+            Place::Inbox => self.open_inbox(window, cx),
+            Place::People => self.open_people(window, cx),
+            Place::Insights(project) => {
+                self.select_project(project, window, cx);
+                self.open_insights(window, cx);
+            }
+            Place::Budget(project) => {
+                self.select_project(project, window, cx);
+                self.open_budget(window, cx);
+            }
+            Place::Github(project) => {
+                self.select_project(project, window, cx);
+                self.open_github(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Closes whichever screen shows, so the issues come back.
+    fn close_screens(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_people(window, cx);
+        self.close_inbox(window, cx);
+        self.close_budget(window, cx);
+        self.close_insights(window, cx);
+        self.close_github(window, cx);
+        self.close_mine(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests;

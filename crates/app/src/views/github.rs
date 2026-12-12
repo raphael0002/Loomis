@@ -57,7 +57,7 @@ fn setup_text(name: &str, url: &str, secret: &str) -> String {
 }
 
 impl Workspace {
-    fn open_github(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_github(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected.is_none() {
             return self.show_toast("Create a project first: press Ctrl+Shift+N.", cx);
         }
