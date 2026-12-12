@@ -578,18 +578,21 @@ impl Workspace {
     }
 
     fn create_issue(&mut self, _: &CreateIssue, window: &mut Window, cx: &mut Context<Self>) {
+        // Checked first, so a screen the issue can't be made from stays open.
+        if !self.can_write(cx) {
+            return;
+        }
+        if self.selected.is_none() {
+            self.show_toast("Create a project first: press Ctrl+Shift+N.", cx);
+            return;
+        }
         self.close_people(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
         self.close_insights(window, cx);
         self.close_mine(window, cx);
         self.close_github(window, cx);
-        if !self.can_write(cx) {
-            return;
-        }
-        if self.selected.is_none() {
-            self.show_toast("Create a project first: press Ctrl+Shift+N.", cx);
-        } else if !self.list.open_input(window, cx) {
+        if !self.list.open_input(window, cx) {
             self.show_toast(
                 "This project is still being set up. Try again in a moment.",
                 cx,

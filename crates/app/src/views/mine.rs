@@ -1,26 +1,24 @@
 //! Home (G then H) and My issues (G then M): this person's open issues across every project.
 //! Home picks out what needs them now and shows how each project is coming along; My issues lists
 //! everything open by status. J/K move, Enter opens the issue in its project, Esc closes.
-use std::{
-    collections::{HashMap, HashSet},
-    time::SystemTime,
-};
+use std::collections::{HashMap, HashSet};
 
 use domain::{
-    Day, IssueId, ProjectId, Section, StatusCategory, progress_percent, progress_step, section,
+    Day, HomeCounts, IssueId, ProjectId, Section, StatusCategory, WEEK_TARGET_MINUTES, WeekHours,
+    duration_text, home_counts, progress_percent, progress_step, section, week_hours,
 };
 use gpui_kit::{
     AnyElement, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Window, div,
-    prelude::*, px, relative,
+    prelude::*, px,
 };
 use protocol::IssueRow;
 
 use super::{
-    OpenHome, OpenMyIssues, Workspace,
-    planning::{date_text, day_text, today},
+    CreateIssue, OpenHome, OpenMyIssues, Workspace,
+    planning::{self, date_text, day_text, today},
     sidebar::control,
 };
-use crate::theme;
+use crate::{icons::Icon, theme, ui};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -32,6 +30,7 @@ pub(super) struct Screen {
     kind: Kind,
     /// The screen itself, focused while it has no rows, so its keys still work.
     focus: FocusHandle,
+    new_issue: FocusHandle,
     rows: HashMap<Target, FocusHandle>,
 }
 
@@ -52,6 +51,10 @@ struct Line {
     target: Target,
     /// "WEB-3 Fix login", or a project's name.
     title: String,
+    /// "WEB-3" on issue rows.
+    key: Option<String>,
+    /// The issue's title or the project's name, as drawn after the key.
+    text: String,
     /// The issue's project; `None` on project rows.
     project: Option<String>,
     /// "overdue since Dec 9", "in progress", or "1 of 4 done"; may be empty.
@@ -83,7 +86,10 @@ struct Group {
 struct Shown {
     kind: Kind,
     groups: Vec<Group>,
+    /// Home's project rows, in their own card after the rest.
+    projects: Option<Group>,
     empty: Option<&'static str>,
+    summary: Option<HomeCounts>,
 }
 
 /// Opening either screen from anywhere.
@@ -144,6 +150,8 @@ fn group(
             Line {
                 target: Target::Issue(o.issue.id),
                 title: format!("{}-{} {}", o.key, o.issue.number, o.issue.title),
+                key: Some(format!("{}-{}", o.key, o.issue.number)),
+                text: o.issue.title.clone(),
                 project: Some(o.name.to_owned()),
                 detail,
                 colour: o.colour.to_owned(),
@@ -164,9 +172,9 @@ fn named(greeting: &str, name: &str) -> String {
     }
 }
 
-/// "Good evening, Ada" and "Saturday, December 12", on this computer's clock.
+/// "Good evening, Ada" and "Saturday, December 12", on the clock `today()` reads.
 fn greeting(name: &str) -> (String, String) {
-    let Ok(now) = jiff::ZonedDateTime::try_from(SystemTime::now()) else {
+    let Some(now) = planning::now() else {
         return (named("Hello", name), String::new());
     };
     let part = match now.hour() {
@@ -189,6 +197,7 @@ impl Workspace {
             self.mine = Some(Screen {
                 kind,
                 focus: cx.focus_handle(),
+                new_issue: cx.focus_handle().tab_stop(true),
                 rows: HashMap::new(),
             });
         }
@@ -259,6 +268,10 @@ impl Workspace {
             .map(|(wanted, name)| group(name, &open, today, |o| o.category == wanted, |_| None))
             .collect(),
         };
+        let summary = (kind == Kind::Home).then(|| {
+            let mine: Vec<_> = open.iter().map(|o| (o.category, o.issue.due)).collect();
+            home_counts(&mine, today)
+        });
         groups.retain(|group| !group.lines.is_empty());
         let empty = groups.is_empty().then_some(match kind {
             Kind::Home => {
@@ -267,13 +280,17 @@ impl Workspace {
             }
             Kind::MyIssues => "Nothing is assigned to you. Press A on an issue to take it on.",
         });
-        if kind == Kind::Home {
-            groups.extend(self.project_progress());
-        }
+        let projects = if kind == Kind::Home {
+            self.project_progress()
+        } else {
+            None
+        };
         Some(Shown {
             kind,
             groups,
+            projects,
             empty,
+            summary,
         })
     }
 
@@ -298,6 +315,8 @@ impl Workspace {
                 Line {
                     target: Target::Project(project.id),
                     title: project.name.clone(),
+                    key: None,
+                    text: project.name.clone(),
                     project: None,
                     detail: format!("{done} of {total} done"),
                     colour: project.color.clone(),
@@ -329,6 +348,7 @@ impl Workspace {
         let order: Vec<Target> = shown
             .groups
             .iter()
+            .chain(&shown.projects)
             .flat_map(|group| group.lines.iter().map(|line| line.target))
             .collect();
         let at = self
@@ -404,27 +424,127 @@ pub(super) fn render(
 ) -> Option<AnyElement> {
     let shown = this.mine_shown()?;
     let p = theme::palette(cx);
-    let me = this
-        .engine
-        .model()
-        .actor(None)
-        .and_then(|actor| {
-            this.engine
-                .model()
-                .member(actor.user)
-                .map(|m| m.name.clone())
-        })
-        .unwrap_or_default();
+    let (me, entries) = {
+        let model = this.engine.model();
+        let me = model
+            .actor(None)
+            .and_then(|actor| model.member(actor.user).map(|m| m.name.clone()))
+            .unwrap_or_default();
+        let entries: Vec<(Day, u16, bool)> = if shown.kind == Kind::Home {
+            model
+                .my_entries()
+                .map(|e| (e.day, e.minutes, e.billable))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        (me, entries)
+    };
     let screen = this.mine.as_mut()?;
     let order: Vec<Target> = shown
         .groups
         .iter()
+        .chain(&shown.projects)
         .flat_map(|group| group.lines.iter().map(|line| line.target))
         .collect();
     let roving = screen.settle(&order, window, cx);
     let screen_focus = screen.focus.clone();
-    let groups: Vec<AnyElement> = shown
-        .groups
+    let new_issue = screen.new_issue.clone();
+    let Shown {
+        kind,
+        groups,
+        projects,
+        empty,
+        summary,
+    } = shown;
+    let focus = lists(groups, screen, roving, true, &p, cx);
+    let focus = card(
+        match kind {
+            Kind::Home => Some("My focus"),
+            Kind::MyIssues => None,
+        },
+        &p,
+    )
+    .when_some(empty, |card, text| card.child(empty_label(text, &p)))
+    .children(focus);
+    let page = page();
+    let (name, page) = match kind {
+        Kind::Home => {
+            let (hello, date) = greeting(&me);
+            let week = week_hours(&entries, today());
+            let projects = projects.map(|group| {
+                card(Some("Projects"), &p).children(lists(
+                    vec![group],
+                    screen,
+                    roving,
+                    false,
+                    &p,
+                    cx,
+                ))
+            });
+            let page = page
+                .child(header(hello, date, &new_issue, &p))
+                .children(summary.map(|summary| figures(summary, &week, &p)))
+                .child(focus)
+                .child(hours_by_day(&week, &p))
+                .children(projects);
+            ("Home", page)
+        }
+        Kind::MyIssues => {
+            let page = page
+                .child(header(
+                    "My issues".to_owned(),
+                    String::new(),
+                    &new_issue,
+                    &p,
+                ))
+                .child(focus);
+            ("My issues", page)
+        }
+    };
+    Some(
+        div()
+            .id("mine")
+            .key_context("Mine")
+            .track_focus(&screen_focus)
+            .role(Role::Region)
+            .aria_label(name)
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .rounded(px(8.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border)
+            .child(page)
+            .into_any_element(),
+    )
+}
+
+/// The scrolling column the screen's cards stack in.
+fn page() -> Stateful<Div> {
+    div()
+        .id("mine-page")
+        .size_full()
+        .overflow_y_scroll()
+        .px(px(28.))
+        .pt(px(20.))
+        .pb(px(28.))
+        .flex()
+        .flex_col()
+        .gap(px(18.))
+}
+
+/// Each group as a list of focusable rows; `headed` shows its name and count above it.
+fn lists(
+    groups: Vec<Group>,
+    screen: &mut Screen,
+    roving: Option<Target>,
+    headed: bool,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Vec<AnyElement> {
+    groups
         .into_iter()
         .map(|group| {
             let rows: Vec<AnyElement> = group
@@ -437,66 +557,178 @@ pub(super) fn render(
                         .or_insert_with(|| cx.focus_handle())
                         .clone()
                         .tab_stop(roving == Some(line.target));
-                    row(line, &focus, &p, cx)
+                    row(line, &focus, p, cx)
                 })
                 .collect();
-            group_list(group.name, rows, &p)
+            group_list(group.name, headed, rows, p)
         })
-        .collect();
-    let (name, title, subtitle) = match shown.kind {
-        Kind::Home => {
-            let (hello, date) = greeting(&me);
-            ("Home", hello, date)
-        }
-        Kind::MyIssues => ("My issues", "My issues".to_owned(), String::new()),
-    };
-    Some(
-        div()
-            .id("mine")
-            .key_context("Mine")
-            .track_focus(&screen_focus)
-            .role(Role::Region)
-            .aria_label(name)
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .p_4()
-            .rounded(px(8.))
-            .bg(p.surface)
-            .border_1()
-            .border_color(p.border)
-            .child(header(title, subtitle, &p))
-            .child(
+        .collect()
+}
+
+/// A rounded card with an optional title, as the reference draws each Home section.
+fn card(title: Option<&'static str>, p: &theme::Palette) -> Div {
+    div()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(p.card_border)
+        .bg(p.card)
+        .p(px(16.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .when_some(title, |card, title| {
+            card.child(
                 div()
-                    .id("mine-groups")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap_5()
-                    .when_some(shown.empty, |list, text| {
-                        list.child(
-                            div()
-                                .id("mine-empty")
-                                .role(Role::Label)
-                                .aria_label(text)
-                                .px_2()
-                                .text_color(p.text_muted)
-                                .child(text),
-                        )
-                    })
-                    .children(groups),
+                    .pb(px(4.))
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
             )
-            .into_any_element(),
-    )
+        })
+}
+
+fn empty_label(text: &'static str, p: &theme::Palette) -> Stateful<Div> {
+    div()
+        .id("mine-empty")
+        .role(Role::Label)
+        .aria_label(text)
+        .px(px(8.))
+        .text_color(p.text_muted)
+        .child(text)
+}
+
+/// This week's hours, my open issues and what is overdue.
+fn figures(summary: HomeCounts, week: &WeekHours, p: &theme::Palette) -> Stateful<Div> {
+    let open = i64::from(summary.open);
+    ui::strip("home-figures", p)
+        // Clipped boxes may shrink to nothing in the scrolling column; this one keeps its height.
+        .flex_none()
+        .child(ui::figure(
+            "Hours this week",
+            duration_text(week.total),
+            Some(format!("of {}", duration_text(WEEK_TARGET_MINUTES))),
+            ui::meter(
+                &[(
+                    ui::share(week.total.into(), WEEK_TARGET_MINUTES.into()),
+                    p.accent,
+                )],
+                None,
+                p,
+            ),
+            p,
+        ))
+        .child(ui::figure(
+            "My open issues",
+            summary.open.to_string(),
+            Some(format!("{} due soon", summary.soon)),
+            ui::meter(&[(ui::share(summary.soon.into(), open), p.warn)], None, p),
+            p,
+        ))
+        .child(ui::figure(
+            "Overdue",
+            summary.overdue.to_string(),
+            None,
+            ui::meter(&[(ui::share(summary.overdue.into(), open), p.danger)], None, p),
+            p,
+        ))
+}
+
+const DAYS: [(&str, &str); 7] = [
+    ("Mon", "Monday"),
+    ("Tue", "Tuesday"),
+    ("Wed", "Wednesday"),
+    ("Thu", "Thursday"),
+    ("Fri", "Friday"),
+    ("Sat", "Saturday"),
+    ("Sun", "Sunday"),
+];
+/// The tallest bar; an 8 h day reaches it unless a longer one sets the scale.
+const CHART: f32 = 120.;
+
+/// One bar per day of this week, today's in the accent, and the billable share below.
+fn hours_by_day(week: &WeekHours, p: &theme::Palette) -> Stateful<Div> {
+    let top = week.days.iter().copied().max().unwrap_or(0).max(8 * 60);
+    let bars = week
+        .days
+        .iter()
+        .zip(DAYS)
+        .enumerate()
+        .map(|(at, (&minutes, (short, long)))| {
+            let now = at == week.today;
+            div()
+                .id(("hours-bar", at))
+                .role(Role::Image)
+                .aria_label(format!("{long}, {}", duration_text(minutes)))
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .h(px(CHART))
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .justify_end()
+                        .items_center()
+                        .child(
+                            div()
+                                .w(px(34.))
+                                .h(px(CHART * ui::share(minutes.into(), top.into())))
+                                .rounded(px(6.))
+                                .bg(if now { p.accent } else { p.border_heavy }),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(if now { p.text } else { p.text_muted })
+                        .when(now, |day| day.font_weight(FontWeight::SEMIBOLD))
+                        .child(short),
+                )
+        });
+    let billable = duration_text(week.billable);
+    let percent = progress_percent(week.billable, week.total);
+    div()
+        .id("hours-by-day")
+        .role(Role::Group)
+        .aria_label("Hours by day")
+        .w_full()
+        .max_w(px(520.))
+        .child(
+            card(Some("Hours by day"), p)
+                .child(div().pt(px(8.)).flex().gap(px(8.)).children(bars))
+                .child(
+                    div()
+                        .id("billable")
+                        .role(Role::Label)
+                        .aria_label(format!("Billable, {billable}, {percent}%"))
+                        .mt(px(8.))
+                        .pt(px(12.))
+                        .border_t_1()
+                        .border_color(p.card_border)
+                        .flex()
+                        .justify_between()
+                        .text_size(px(12.5))
+                        .child(div().text_color(p.text_muted).child("Billable"))
+                        .child(
+                            div()
+                                .font_family(theme::MONO)
+                                .font_features(theme::tabular())
+                                .child(format!("{billable} · {percent}%")),
+                        ),
+                ),
+        )
 }
 
 /// A titled group of rows, read as "Overdue, 2".
-fn group_list(name: &str, rows: Vec<AnyElement>, p: &theme::Palette) -> AnyElement {
+fn group_list(
+    name: &'static str,
+    headed: bool,
+    rows: Vec<AnyElement>,
+    p: &theme::Palette,
+) -> AnyElement {
     let count = rows.len();
     div()
         .id(SharedString::from(format!("mine-{name}")))
@@ -504,41 +736,73 @@ fn group_list(name: &str, rows: Vec<AnyElement>, p: &theme::Palette) -> AnyEleme
         .aria_label(format!("{name}, {count}"))
         .flex()
         .flex_col()
-        .gap_0p5()
-        .child(
-            div()
-                .px_2()
-                .pb_1()
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(p.text_muted)
-                .child(format!("{name}  {count}")),
-        )
+        .gap(px(2.))
+        .when(headed, |list| {
+            list.child(
+                div()
+                    .px(px(8.))
+                    .pt(px(6.))
+                    .pb(px(4.))
+                    .flex()
+                    .gap(px(6.))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.text_muted)
+                    .child(name)
+                    .child(div().text_color(p.text_faint).child(count.to_string())),
+            )
+        })
         .children(rows)
         .into_any_element()
 }
 
-fn header(title: String, subtitle: String, p: &theme::Palette) -> impl IntoElement {
+/// The date over the greeting, the keys, and New issue.
+fn header(title: String, subtitle: String, new_issue: &FocusHandle, p: &theme::Palette) -> Div {
     div()
         .flex()
-        .items_baseline()
-        .gap_2()
+        .items_end()
+        .gap(px(16.))
         .child(
             div()
-                .id("mine-title")
-                .role(Role::Heading)
-                .aria_label(title.clone())
-                .text_size(px(20.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title),
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .when(!subtitle.is_empty(), |text| {
+                    text.child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(p.text_muted)
+                            .child(subtitle),
+                    )
+                })
+                .child(
+                    div()
+                        .id("mine-title")
+                        .role(Role::Heading)
+                        .aria_label(title.clone())
+                        .truncate()
+                        .text_size(px(24.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                ),
         )
-        .child(div().text_color(p.text_muted).child(subtitle))
-        .child(div().flex_1())
         .child(
             div()
+                .flex_none()
+                .whitespace_nowrap()
+                .pb(px(10.))
                 .text_color(p.text_faint)
                 .text_size(px(12.))
                 .child("J/K move · Enter open · Esc close"),
+        )
+        .child(
+            ui::primary("home-new-issue", "New issue", new_issue, p)
+                .aria_keyshortcuts("C")
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
+                .child(ui::icon(Icon::Plus, 14., p.on_primary))
+                .child("New issue"),
         )
 }
 
@@ -557,43 +821,46 @@ fn row(
     let detail_colour = if line.overdue { p.danger } else { p.text_muted };
     let colour = theme::hex(&line.colour, p.accent);
     control(SharedString::from(id), Role::ListItem, label, focus, p)
+        .h(px(40.))
         .flex()
         .items_center()
-        .gap_3()
-        .px_2()
-        .py_1p5()
+        .gap(px(12.))
+        .px(px(8.))
+        .rounded(px(8.))
         // Enter on a focused row arrives here too, as a keyboard click.
         .on_click(cx.listener(move |this, _, window, cx| this.open_line(target, window, cx)))
+        .map(|row| match line.key {
+            Some(key) => row.child(
+                div()
+                    .min_w(px(64.))
+                    .flex_none()
+                    .font_family(theme::MONO)
+                    .text_size(px(11.5))
+                    .text_color(p.text_faint)
+                    .child(key),
+            ),
+            None => row.child(div().size(px(8.)).flex_none().rounded_full().bg(colour)),
+        })
         .child(
             div()
-                .size(px(8.))
-                .flex_none()
-                .rounded_full()
-                .bg(colour),
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.5))
+                .child(line.text),
         )
-        .child(div().flex_1().min_w_0().truncate().child(line.title))
         .when_some(line.progress, |row, percent| {
-            row.child(
-                div()
-                    .w(px(160.))
-                    .h(px(6.))
-                    .flex_none()
-                    .rounded(px(3.))
-                    .bg(p.raised)
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(f32::from(percent) / 100.))
-                            .rounded(px(3.))
-                            .bg(colour),
-                    ),
-            )
+            row.child(div().w(px(160.)).flex_none().child(ui::meter(
+                &[(f32::from(percent) / 100., colour)],
+                None,
+                p,
+            )))
             .child(
                 div()
                     .w(px(40.))
                     .flex_none()
-                    .text_size(px(12.))
-                    .font_features(theme::tabular())
+                    .font_family(theme::MONO)
+                    .text_size(px(11.5))
                     .text_color(p.text_muted)
                     .child(format!("{percent}%")),
             )
@@ -602,8 +869,12 @@ fn row(
             row.child(
                 div()
                     .flex_none()
-                    .text_size(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(12.5))
                     .text_color(p.text_muted)
+                    .child(div().size(px(7.)).rounded_full().bg(colour))
                     .child(project),
             )
         })
@@ -611,7 +882,9 @@ fn row(
             div()
                 .flex_none()
                 .min_w(px(120.))
-                .text_size(px(12.))
+                .flex()
+                .justify_end()
+                .text_size(px(12.5))
                 .text_color(detail_colour)
                 .child(line.detail),
         )

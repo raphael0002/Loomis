@@ -5,8 +5,8 @@ use std::collections::HashMap;
 
 use domain::{Day, ProjectId, StatusCategory, plan_at, progress_percent, progress_step};
 use gpui_kit::{
-    Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful, div, prelude::*, px,
-    relative, transparent_black,
+    Div, FocusHandle, FontWeight, Role, SharedString, Stateful, div, prelude::*, px,
+    transparent_black,
 };
 
 use super::{
@@ -14,11 +14,7 @@ use super::{
     budget::Card,
     planning::{date_text, today},
 };
-use crate::{
-    icons::Icon,
-    theme::{self, Palette},
-    ui,
-};
+use crate::{icons::Icon, theme::Palette, ui};
 
 /// Avatars shown before "+N".
 const FACES: usize = 4;
@@ -100,7 +96,7 @@ fn title(
                     .child(format!("+{}", count - FACES)),
             )
         });
-    let invite = outlined("invite", "Invite people", invite, p)
+    let invite = ui::outlined("invite", "Invite people", invite, p)
         .px(px(12.))
         .gap(px(7.))
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))
@@ -150,134 +146,6 @@ fn title(
         )
 }
 
-/// A 36 px outlined button.
-fn outlined(
-    id: &'static str,
-    label: &'static str,
-    focus: &FocusHandle,
-    p: &Palette,
-) -> Stateful<Div> {
-    let (over, ring) = (p.hover, p.accent_text);
-    div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
-        .role(Role::Button)
-        .aria_label(label)
-        .track_focus(focus)
-        .flex_none()
-        .h(px(36.))
-        .rounded(px(9.))
-        .border_1()
-        .border_color(p.border_strong)
-        .bg(p.control)
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .hover(move |style| style.bg(over))
-        .focus_visible(move |style| style.border_color(ring))
-}
-
-/// A thin track with coloured parts and, optionally, a marker (today on the schedule).
-fn bar(parts: &[(f32, Rgba)], marker: Option<(f32, Rgba)>, p: &Palette) -> Div {
-    div()
-        .relative()
-        .h(px(4.))
-        .rounded(px(2.))
-        .bg(p.border_strong)
-        .flex()
-        .children(
-            parts
-                .iter()
-                .filter(|(share, _)| *share > 0.)
-                .map(|(share, color)| div().h_full().w(relative(share.min(1.))).bg(*color)),
-        )
-        .when_some(marker, |bar, (at, color)| {
-            bar.child(
-                div()
-                    .absolute()
-                    .top(px(-3.))
-                    .left(relative(at.clamp(0., 1.)))
-                    .w(px(2.))
-                    .h(px(10.))
-                    .rounded(px(1.))
-                    .bg(color),
-            )
-        })
-}
-
-/// One figure: its name and detail, the value, and its bar.
-fn figure(
-    name: &'static str,
-    value: String,
-    detail: Option<String>,
-    track: Div,
-    p: &Palette,
-) -> Stateful<Div> {
-    let label = match &detail {
-        Some(detail) => format!("{name}, {value}, {detail}"),
-        None => format!("{name}, {value}"),
-    };
-    div()
-        .id(name)
-        .role(Role::Group)
-        .aria_label(label)
-        .flex_1()
-        .min_w(px(190.))
-        .ml(px(-1.))
-        .mt(px(-1.))
-        .border_l_1()
-        .border_t_1()
-        .border_color(p.card_border)
-        .flex()
-        .flex_col()
-        .gap(px(10.))
-        .px(px(16.))
-        .py(px(14.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.))
-                .text_size(px(12.5))
-                .text_color(p.text_muted)
-                .child(div().flex_none().child(name))
-                .children(detail.map(|detail| {
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(theme::MONO)
-                        .text_size(px(11.5))
-                        .text_color(p.text_faint)
-                        .child(detail)
-                })),
-        )
-        .child(
-            div()
-                .truncate()
-                .text_size(px(22.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .font_features(theme::tabular())
-                .child(value),
-        )
-        .child(track)
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "issue counts and permille are far below f32's exact range"
-)]
-fn share(part: i64, whole: i64) -> f32 {
-    if whole <= 0 {
-        0.
-    } else {
-        part as f32 / whole as f32
-    }
-}
-
 /// Progress, schedule, hours and, for finance members, money.
 fn figures(this: &Workspace, project: ProjectId, p: &Palette) -> Stateful<Div> {
     let model = this.engine.model();
@@ -298,18 +166,18 @@ fn figures(this: &Workspace, project: ProjectId, p: &Palette) -> Stateful<Div> {
         .project(project)
         .map_or((None, None), |row| (row.start, row.target));
     drop(model);
-    let progress = figure(
+    let progress = ui::figure(
         "Progress",
         format!("{}%", progress_percent(done, total)),
         Some(format!("{done} of {total} done")),
-        bar(
+        ui::meter(
             &[
                 (
-                    share(done.into(), total.into()),
+                    ui::share(done.into(), total.into()),
                     p.status(StatusCategory::Done),
                 ),
                 (
-                    share(doing.into(), total.into()),
+                    ui::share(doing.into(), total.into()),
                     p.status(StatusCategory::InProgress),
                 ),
             ],
@@ -321,16 +189,7 @@ fn figures(this: &Workspace, project: ProjectId, p: &Palette) -> Stateful<Div> {
     let (hours, money) = this.budget_cards(project);
     let hours = budget_figure("Hours", &hours, p);
     let money = money.map(|card| budget_figure("Budget", &card, p));
-    div()
-        .id("figures")
-        .rounded(px(12.))
-        .border_1()
-        .border_color(p.card_border)
-        // Clipping hides the figures' outer hairlines under this border, also when they wrap.
-        .overflow_hidden()
-        .bg(p.card)
-        .flex()
-        .flex_wrap()
+    ui::strip("figures", p)
         .child(progress)
         .child(schedule(dates, p))
         .child(hours)
@@ -339,11 +198,11 @@ fn figures(this: &Workspace, project: ProjectId, p: &Palette) -> Stateful<Div> {
 
 fn schedule((start, target): (Option<Day>, Option<Day>), p: &Palette) -> Stateful<Div> {
     let Some(target) = target else {
-        return figure(
+        return ui::figure(
             "Schedule",
             "No dates".to_owned(),
             None,
-            bar(&[], None, p),
+            ui::meter(&[], None, p),
             p,
         );
     };
@@ -358,16 +217,16 @@ fn schedule((start, target): (Option<Day>, Option<Day>), p: &Palette) -> Statefu
     };
     // A target without a start still counts down; only the bar needs both ends.
     let Some(start) = start else {
-        return figure(
+        return ui::figure(
             "Schedule",
             value,
             Some(format!("due {}", date_text(target, day))),
-            bar(&[], None, p),
+            ui::meter(&[], None, p),
             p,
         );
     };
-    let elapsed = share(plan_at(1000, start, target, day), 1000);
-    figure(
+    let elapsed = ui::share(plan_at(1000, start, target, day), 1000);
+    ui::figure(
         "Schedule",
         value,
         Some(format!(
@@ -375,7 +234,7 @@ fn schedule((start, target): (Option<Day>, Option<Day>), p: &Palette) -> Statefu
             date_text(start, day),
             date_text(target, day)
         )),
-        bar(
+        ui::meter(
             &[(elapsed, p.text_faint)],
             Some((elapsed, if left < 0 { p.bad } else { p.accent })),
             p,
@@ -387,15 +246,15 @@ fn schedule((start, target): (Option<Day>, Option<Day>), p: &Palette) -> Statefu
 fn budget_figure(name: &'static str, card: &Card, p: &Palette) -> Stateful<Div> {
     let fill = if card.percent > 100 { p.bad } else { p.accent };
     let parts = if card.set {
-        vec![(share(card.percent.into(), 100), fill)]
+        vec![(ui::share(card.percent.into(), 100), fill)]
     } else {
         Vec::new()
     };
-    figure(
+    ui::figure(
         name,
         card.used.clone(),
         Some(card.line.clone()),
-        bar(&parts, None, p),
+        ui::meter(&parts, None, p),
         p,
     )
 }
@@ -455,30 +314,9 @@ fn toolbar(
         .gap(px(2.))
         .child(tab(Layout::Board, "Board", &this.layout_tabs[1]))
         .child(tab(Layout::List, "List", &this.layout_tabs[0]));
-    let ring = p.accent_text;
     let new_issue = this.list.can_create().then(|| {
-        div()
-            .id("new-issue")
-            .debug_selector(|| "new-issue".to_owned())
-            .role(Role::Button)
-            .aria_label("New issue")
+        ui::primary("new-issue", "New issue", &this.list.new_issue, p)
             .aria_keyshortcuts("C")
-            .track_focus(&this.list.new_issue)
-            .h(px(36.))
-            .px(px(14.))
-            .rounded(px(9.))
-            .border_1()
-            .border_color(transparent_black())
-            .bg(p.primary)
-            .text_color(p.on_primary)
-            .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
-            .flex()
-            .items_center()
-            .gap(px(7.))
-            .cursor_pointer()
-            .hover(|style| style.opacity(0.88))
-            .focus_visible(move |style| style.border_color(ring))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
             .child(ui::icon(Icon::Plus, 14., p.on_primary))
             .child("New issue")

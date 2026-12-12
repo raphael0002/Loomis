@@ -35,7 +35,10 @@ pub use github::{
     GitEvent, IssueRef, Move, PullDelivery, automation, branch_name, issue_refs, pull_event,
     repo_name, valid_secret,
 };
-pub use home::{Section, progress_percent, progress_step, section};
+pub use home::{
+    HomeCounts, Section, WEEK_TARGET_MINUTES, WeekHours, home_counts, progress_percent,
+    progress_step, section, week_hours,
+};
 pub use id::{
     AttachmentId, CommentId, CycleId, GitLinkId, IssueId, LabelId, MilestoneId, NotificationId,
     ProjectId, RateId, RepoId, TimeEntryId, UserId, ViewId, WorkflowStateId, WorkspaceId,

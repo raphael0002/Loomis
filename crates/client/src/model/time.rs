@@ -39,6 +39,14 @@ impl Model {
         })
     }
 
+    /// All your entries that hold time: not archived, not a running timer.
+    pub fn my_entries(&self) -> impl Iterator<Item = &TimeEntryRow> {
+        self.shown
+            .time_entries
+            .values()
+            .filter(|e| e.user == self.me && !e.archived && !e.running())
+    }
+
     /// Your entries on `issue` that hold time (not a running timer), newest day first.
     pub fn time_entries(&self, issue: IssueId) -> Vec<&TimeEntryRow> {
         let mut entries: Vec<&TimeEntryRow> = self

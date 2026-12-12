@@ -64,18 +64,22 @@ pub(super) fn follow_zone(name: &str) {
         .map(|tz| (name.to_owned(), tz));
 }
 
-/// Today in the workspace's time zone; this computer's before the first sync, UTC if neither
-/// can be read.
-pub(super) fn today() -> Day {
+/// Now in the workspace's time zone; this computer's before the first sync.
+pub(super) fn now() -> Option<jiff::ZonedDateTime> {
     let zone = ZONE
         .read()
         .ok()
         .and_then(|zone| zone.as_ref().map(|(_, tz)| tz.clone()));
-    let now = match zone {
-        Some(tz) => Ok(jiff::Timestamp::now().to_zoned_datetime(tz)),
-        None => jiff::ZonedDateTime::try_from(SystemTime::now()),
-    };
-    now.ok()
+    match zone {
+        Some(tz) => Some(jiff::Timestamp::now().to_zoned_datetime(tz)),
+        None => jiff::ZonedDateTime::try_from(SystemTime::now()).ok(),
+    }
+}
+
+/// Today in the workspace's time zone; this computer's before the first sync, UTC if neither
+/// can be read.
+pub(super) fn today() -> Day {
+    now()
         .and_then(|now| {
             let date = now.date();
             Day::from_ymd(
