@@ -82,6 +82,8 @@ impl View {
             // A saved view is private to its owner, and only while they can see its project.
             Row::View(view) => view.owner == self.actor.user && self.sees_project(view.project),
             Row::ProjectMember(member) => self.sees_project(member.project),
+            Row::Comment(comment) => self.sees_project(comment.project),
+            Row::Reaction(reaction) => self.sees_project(reaction.project),
             Row::Unknown => false,
         }
     }
@@ -93,7 +95,12 @@ impl View {
             Row::Project(_) => true,
             Row::Member(member) => member.user == self.actor.user,
             Row::ProjectMember(member) => member.user == self.actor.user,
-            Row::State(_) | Row::Issue(_) | Row::View(_) | Row::Unknown => false,
+            Row::State(_)
+            | Row::Issue(_)
+            | Row::View(_)
+            | Row::Comment(_)
+            | Row::Reaction(_)
+            | Row::Unknown => false,
         })
     }
 
@@ -106,7 +113,7 @@ impl View {
             .collect()
     }
 
-    fn sees_project(&self, project: ProjectId) -> bool {
+    pub(crate) fn sees_project(&self, project: ProjectId) -> bool {
         self.projects
             .get(&project)
             .is_some_and(|&(visibility, role)| {

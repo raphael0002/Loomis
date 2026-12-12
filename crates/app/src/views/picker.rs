@@ -1,8 +1,8 @@
 //! Popover pickers for an issue's status, priority, assignee and type: type to filter, ↑/↓ to
 //! move, Enter to pick, Esc or a click outside to close.
 use domain::{
-    Grouping, IssueType, Order, Priority, ProjectRole, StatusCategory, UserId, WorkflowStateId,
-    WorkspaceRole,
+    Grouping, IssueType, Order, Priority, ProjectRole, Reaction, StatusCategory, UserId,
+    WorkflowStateId, WorkspaceRole,
 };
 use gpui_kit::{
     Entity, EventEmitter, Role, SharedString, Subscription, Toggled, Window, actions,
@@ -30,6 +30,7 @@ pub(super) enum Value {
     Order(Order),
     Role(WorkspaceRole),
     ProjectRole(Option<ProjectRole>),
+    Reaction(Reaction),
 }
 
 pub(super) struct Choice {

@@ -1,21 +1,23 @@
 //! What the UI reads: confirmed rows from the server with this user's pending writes applied on
 //! top. A rejected write is removed and its entity recomputed from the confirmed row, so the UI
 //! returns to exactly what it showed before.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use domain::{
-    Actor, IssueId, MembershipStatus, ProjectId, ProjectRole, UserId, VIEWS_MAX, ViewId,
-    WorkflowStateId, project_role_for,
+    Actor, CommentId, IssueId, MembershipStatus, ProjectId, ProjectRole, Reaction, UserId,
+    VIEWS_MAX, ViewId, WorkflowStateId, project_role_for,
 };
 use protocol::{
-    Assignee, Change, IssuePatch, IssueRow, MemberRow, Mutation, Op, ProjectMemberRow, ProjectRow,
-    Row, StateRow, ViewRow,
+    Assignee, Change, CommentRow, IssuePatch, IssueRow, MemberRow, Mutation, Op, ProjectMemberRow,
+    ProjectRow, Row, StateRow, ViewRow,
 };
 use uuid::Uuid;
 
 mod search;
+mod thread;
 
 pub use search::Hit;
+pub use thread::History;
 
 #[derive(Debug, Clone, Default)]
 struct Rows {
@@ -26,6 +28,9 @@ struct Rows {
     views: HashMap<ViewId, ViewRow>,
     /// Only current roles; a member who left a project has no entry.
     project_roles: HashMap<(ProjectId, UserId), ProjectRole>,
+    /// Only for issues whose history is loaded.
+    comments: HashMap<CommentId, CommentRow>,
+    reactions: HashSet<(CommentId, UserId, Reaction)>,
 }
 
 impl Rows {
@@ -71,6 +76,16 @@ impl Rows {
                 self.views.insert(id, view);
                 Some(Entity::View(id))
             }
+            Row::Comment(comment) => {
+                let id = comment.id;
+                self.comments.insert(id, comment);
+                Some(Entity::Comment(id))
+            }
+            Row::Reaction(reaction) => {
+                let key = (reaction.comment, reaction.user, reaction.reaction);
+                restore_set(&mut self.reactions, key, reaction.on);
+                Some(Entity::Reaction(key))
+            }
             Row::Unknown => None,
         }
     }
@@ -84,9 +99,11 @@ enum Entity {
     View(ViewId),
     Member(UserId),
     ProjectMember(ProjectId, UserId),
+    Comment(CommentId),
+    Reaction((CommentId, UserId, Reaction)),
 }
 
-fn entity(op: &Op) -> Option<Entity> {
+fn entity(me: UserId, op: &Op) -> Option<Entity> {
     match op {
         Op::CreateProject { id, .. } => Some(Entity::Project(*id)),
         Op::CreateIssue { id, .. } | Op::UpdateIssue { id, .. } | Op::MoveIssue { id, .. } => {
@@ -97,6 +114,12 @@ fn entity(op: &Op) -> Option<Entity> {
         | Op::SetMemberRole { user, .. }
         | Op::ArchiveMember { user, .. } => Some(Entity::Member(*user)),
         Op::SetProjectRole { project, user, .. } => Some(Entity::ProjectMember(*project, *user)),
+        Op::CreateComment { id, .. }
+        | Op::EditComment { id, .. }
+        | Op::ArchiveComment { id, .. } => Some(Entity::Comment(*id)),
+        Op::React {
+            comment, reaction, ..
+        } => Some(Entity::Reaction((*comment, me, *reaction))),
         Op::Unknown => None,
     }
 }
@@ -116,6 +139,7 @@ pub struct Model {
     // ponytail: a full second copy of the rows; keep only overlaid entities if memory matters.
     shown: Rows,
     pending: Vec<Pending>,
+    histories: HashMap<IssueId, History>,
 }
 
 impl Model {
@@ -127,6 +151,7 @@ impl Model {
             shown: confirmed.clone(),
             confirmed,
             pending: Vec::new(),
+            histories: HashMap::new(),
         }
     }
 
@@ -215,9 +240,28 @@ impl Model {
                 user: *user,
                 role: self.project_role(*project, *user),
             }),
+            Op::EditComment { id, .. } => Some(Op::EditComment {
+                id: *id,
+                body_md: self.comment(*id)?.body_md.clone(),
+            }),
+            Op::ArchiveComment { id, .. } => Some(Op::ArchiveComment {
+                id: *id,
+                archived: self.comment(*id)?.archived,
+            }),
+            Op::React {
+                comment, reaction, ..
+            } => Some(Op::React {
+                comment: *comment,
+                reaction: *reaction,
+                on: self
+                    .shown
+                    .reactions
+                    .contains(&(*comment, self.me, *reaction)),
+            }),
             Op::CreateProject { .. }
             | Op::CreateIssue { .. }
             | Op::InviteMember { .. }
+            | Op::CreateComment { .. }
             | Op::Unknown => None,
         }
     }
@@ -307,7 +351,7 @@ impl Model {
             return false;
         };
         let removed = self.pending.remove(index);
-        if let Some(entity) = entity(&removed.mutation.op) {
+        if let Some(entity) = entity(self.me, &removed.mutation.op) {
             self.recompute(entity);
         }
         true
@@ -317,6 +361,9 @@ impl Model {
     pub(crate) fn apply(&mut self, changes: &[Change], up_to: i64) {
         let cursor = self.cursor;
         for change in changes.iter().filter(|change| change.sync_id > cursor) {
+            if !self.keeps(&change.row) {
+                continue;
+            }
             let entity = self.confirmed.put(change.row.clone());
             match entity {
                 Some(entity) if self.touches(entity) => self.recompute(entity),
@@ -330,8 +377,10 @@ impl Model {
     }
 
     /// Replaces every confirmed row with a snapshot taken at `up_to`.
+    /// Threads are not in snapshots: each loads again when its issue is opened.
     pub(crate) fn replace(&mut self, rows: Vec<Row>, up_to: i64) {
         self.confirmed = Rows::from_rows(rows);
+        self.histories.clear();
         self.cursor = up_to;
         self.pending
             .retain(|p| p.acked.is_none_or(|sync_id| sync_id > up_to));
@@ -344,10 +393,11 @@ impl Model {
     /// Drops acknowledged writes whose changes the rows now include.
     fn settle(&mut self) {
         let cursor = self.cursor;
+        let me = self.me;
         let mut settled = Vec::new();
         self.pending.retain(|p| match p.acked {
             Some(sync_id) if sync_id <= cursor => {
-                settled.extend(entity(&p.mutation.op));
+                settled.extend(entity(me, &p.mutation.op));
                 false
             }
             _ => true,
@@ -360,7 +410,7 @@ impl Model {
     fn touches(&self, entity: Entity) -> bool {
         self.pending
             .iter()
-            .any(|p| self::entity(&p.mutation.op) == Some(entity))
+            .any(|p| self::entity(self.me, &p.mutation.op) == Some(entity))
     }
 
     /// Shown row = confirmed row with the pending writes for it applied in order.
@@ -386,9 +436,17 @@ impl Model {
                 let confirmed = self.confirmed.project_roles.get(&(project, user)).copied();
                 restore(&mut self.shown.project_roles, (project, user), confirmed);
             }
+            Entity::Comment(id) => {
+                let confirmed = self.confirmed.comments.get(&id).cloned();
+                restore(&mut self.shown.comments, id, confirmed);
+            }
+            Entity::Reaction(key) => {
+                let confirmed = self.confirmed.reactions.contains(&key);
+                restore_set(&mut self.shown.reactions, key, confirmed);
+            }
         }
         for pending in &self.pending {
-            if self::entity(&pending.mutation.op) == Some(entity) {
+            if self::entity(self.me, &pending.mutation.op) == Some(entity) {
                 apply_op(self.me, &mut self.shown, &pending.mutation.op);
             }
         }
@@ -400,6 +458,14 @@ fn restore<K: Eq + std::hash::Hash, V>(rows: &mut HashMap<K, V>, id: K, confirme
         Some(row) => rows.insert(id, row),
         None => rows.remove(&id),
     };
+}
+
+fn restore_set<K: Eq + std::hash::Hash>(set: &mut HashSet<K>, key: K, present: bool) {
+    if present {
+        set.insert(key);
+    } else {
+        set.remove(&key);
+    }
 }
 
 /// The optimistic effect of `op`. A create never overwrites a row the server already confirmed.
@@ -488,6 +554,10 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::SetMemberRole { .. }
         | Op::ArchiveMember { .. }
         | Op::SetProjectRole { .. } => apply_people_op(rows, op),
+        Op::CreateComment { .. }
+        | Op::EditComment { .. }
+        | Op::ArchiveComment { .. }
+        | Op::React { .. } => thread::apply_comment_op(me, rows, op),
         Op::Unknown => {}
     }
 }
@@ -535,6 +605,10 @@ fn apply_people_op(rows: &mut Rows, op: &Op) {
         | Op::MoveIssue { .. }
         | Op::SaveView { .. }
         | Op::ArchiveView { .. }
+        | Op::CreateComment { .. }
+        | Op::EditComment { .. }
+        | Op::ArchiveComment { .. }
+        | Op::React { .. }
         | Op::Unknown => {}
     }
 }
@@ -580,6 +654,10 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::SetMemberRole { .. }
         | Op::ArchiveMember { .. }
         | Op::SetProjectRole { .. }
+        | Op::CreateComment { .. }
+        | Op::EditComment { .. }
+        | Op::ArchiveComment { .. }
+        | Op::React { .. }
         | Op::Unknown => {}
     }
 }

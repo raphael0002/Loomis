@@ -154,7 +154,8 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
             id.copy_from_slice(&pair[..16]);
             Some(("project_member", Uuid::from_bytes(id)))
         }
-        Row::Unknown => None,
+        // Threads load when an issue is opened, never from the cache.
+        Row::Comment(_) | Row::Reaction(_) | Row::Unknown => None,
     }
 }
 

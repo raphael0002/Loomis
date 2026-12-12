@@ -10,6 +10,7 @@ mod people;
 mod picker;
 mod pins;
 mod sidebar;
+mod thread;
 mod view_bar;
 
 use std::{collections::VecDeque, time::Duration};
@@ -75,7 +76,12 @@ actions!(
         ChangeRole,
         ChangeProjectRole,
         ArchivePerson,
-        CopyInvite
+        CopyInvite,
+        CommentOnIssue,
+        ReplyToComment,
+        ReactToComment,
+        EditComment,
+        DeleteComment
     ]
 );
 
@@ -88,6 +94,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         CONTEXT,
         "Workspace && !Input",
         "People && !Input",
+        thread::CONTEXT,
     ));
     // A filter field would otherwise take the arrows for its own cursor.
     cx.bind_keys([
@@ -545,6 +552,7 @@ impl Workspace {
             return;
         }
         let closed = self.cancel_description(window, cx)
+            || self.leave_composer(window, cx)
             || self.revert_title(window, cx)
             || !std::mem::take(&mut self.list.chosen).is_empty()
             || self.close_people(window, cx)
@@ -562,6 +570,11 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
     let id = match op {
         Op::UpdateIssue { id, .. } | Op::MoveIssue { id, .. } => *id,
         Op::CreateProject { .. }
+        // The thread offers comment actions only to people who may use them.
+        | Op::CreateComment { .. }
+        | Op::EditComment { .. }
+        | Op::ArchiveComment { .. }
+        | Op::React { .. }
         | Op::CreateIssue { .. }
         | Op::SaveView { .. }
         | Op::ArchiveView { .. }
@@ -602,9 +615,12 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         Op::SetProjectRole { project, user, .. } => {
             model.member(*user).is_some() && model.project(*project).is_some_and(|p| !p.archived)
         }
+        Op::EditComment { id, .. } | Op::ArchiveComment { id, .. } => model.comment(*id).is_some(),
+        Op::React { comment, .. } => model.comment(*comment).is_some_and(|c| !c.archived),
         Op::InviteMember { .. }
         | Op::CreateProject { .. }
         | Op::CreateIssue { .. }
+        | Op::CreateComment { .. }
         | Op::Unknown => true,
     }
 }
@@ -658,6 +674,7 @@ impl Render for Workspace {
                 this.edit_description(window, cx);
             }))
             .map(|root| people::actions(root, cx))
+            .map(|root| thread::actions(root, cx))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .size_full()

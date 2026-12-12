@@ -25,6 +25,10 @@ pub enum DomainError {
     TitleTooLong,
     #[error("not an email address")]
     InvalidEmail,
+    #[error("a comment needs text")]
+    EmptyComment,
+    #[error("comment is too long")]
+    CommentTooLong,
     #[error("a view needs a name")]
     EmptyViewName,
     #[error("the view name is too long")]

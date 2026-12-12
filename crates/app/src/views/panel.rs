@@ -21,6 +21,7 @@ use super::{
     Layout, Workspace,
     picker::{Choice, Picker, PickerEvent, Value},
     sidebar::control,
+    thread::{self, Thread},
 };
 use crate::{shell, theme};
 
@@ -33,6 +34,7 @@ pub(super) struct Panel {
     /// Status, priority, assignee, type.
     properties: [FocusHandle; 4],
     description_focus: FocusHandle,
+    pub(super) thread: Thread,
 }
 
 struct Editing {
@@ -52,6 +54,8 @@ pub(super) enum Aim {
     Member(UserId),
     /// A member's role in a project.
     ProjectMember(ProjectId, UserId),
+    /// Reactions on a comment.
+    Comment(domain::CommentId),
 }
 
 pub(super) struct OpenPicker {
@@ -171,7 +175,9 @@ impl Workspace {
             description: None,
             properties: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             description_focus: cx.focus_handle().tab_stop(true),
+            thread: Thread::new(window, cx),
         });
+        self.engine.open_thread(Some(issue));
         cx.notify();
     }
 
@@ -195,13 +201,18 @@ impl Workspace {
             self.save_title(window, cx);
             self.save_description(false, window, cx);
             self.panel = None;
+            self.engine.open_thread(None);
         }
         if let Some(picker) = &self.picker {
             let model = self.engine.model();
             let stale = match &picker.aim {
                 Aim::Issues(ids) => ids.iter().any(|id| elsewhere(*id, &model)),
                 // The filter offers the old project's statuses.
-                Aim::Filter | Aim::Grouping | Aim::Order | Aim::ProjectMember(..) => true,
+                Aim::Filter
+                | Aim::Grouping
+                | Aim::Order
+                | Aim::ProjectMember(..)
+                | Aim::Comment(_) => true,
                 Aim::Member(_) => false,
             };
             drop(model);
@@ -227,6 +238,7 @@ impl Workspace {
         let Some(panel) = self.panel.take() else {
             return false;
         };
+        self.engine.open_thread(None);
         self.focus_issue(panel.issue, window, cx);
         cx.notify();
         true
@@ -249,6 +261,7 @@ impl Workspace {
                 self.picker = None;
             }
             self.panel = None;
+            self.engine.open_thread(None);
             self.show_toast("That issue was archived or deleted, so it was closed.", cx);
         }
     }
@@ -422,6 +435,10 @@ impl Workspace {
                 let (project, user) = (*project, *user);
                 self.set_person_project_role(project, user, value, cx);
             }
+            Aim::Comment(comment) => {
+                let comment = *comment;
+                self.toggle_reaction(comment, value, cx);
+            }
         }
         self.close_picker(window, cx);
     }
@@ -539,7 +556,8 @@ impl Workspace {
             | Value::Grouping(_)
             | Value::Order(_)
             | Value::Role(_)
-            | Value::ProjectRole(_) => return None,
+            | Value::ProjectRole(_)
+            | Value::Reaction(_) => return None,
         };
         Some(op)
     }
@@ -674,6 +692,7 @@ pub(super) fn render(
     }
     let (properties, category) = properties(&model, issue);
     let description = issue.description_md.clone();
+    let thread_view = thread::view(&model, issue, &panel.thread);
     let region = format!("{number} {}", issue.title);
     drop(model);
     let rows: Vec<_> = properties
@@ -691,6 +710,7 @@ pub(super) fn render(
         &p,
         cx,
     );
+    let thread = thread::render(&mut panel.thread, thread_view, &p, cx);
     Some(
         div()
             .id("panel")
@@ -741,7 +761,8 @@ pub(super) fn render(
                             .gap_1()
                             .child(div().text_color(p.text_muted).child("Description"))
                             .child(body),
-                    ),
+                    )
+                    .child(thread),
             )
             .into_any_element(),
     )

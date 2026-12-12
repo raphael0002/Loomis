@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use domain::{UserId, WorkspaceId};
+use domain::{IssueId, UserId, WorkspaceId};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
     ClientMessage, Envelope, MAX_FRAME, Mutation, Op, PROTOCOL_VERSION, RejectCode, Row,
@@ -119,6 +119,8 @@ impl Shared {
 enum Command {
     Send(Mutation),
     Token(String),
+    /// Load this issue's history now and again after each reconnect or snapshot; `None` stops.
+    Watch(Option<IssueId>),
 }
 
 pub struct Engine {
@@ -162,6 +164,7 @@ impl Engine {
             token: config.token,
             inbox,
             rejected,
+            watching: None,
         };
         let thread = std::thread::Builder::new()
             .name("loomis-sync".into())
@@ -214,6 +217,17 @@ impl Engine {
             return Err(EngineError::Offline);
         }
         Ok(id)
+    }
+
+    /// Keeps `issue`'s comments and activity loaded: now if online, and again after every
+    /// reconnect or snapshot, so its thread stays current while it is open. Other issues' threads
+    /// are dropped; `None` drops them all.
+    pub fn open_thread(&self, issue: Option<IssueId>) {
+        self.shared.model().watch(issue);
+        if let Some(commands) = &self.commands {
+            // A closed channel means the thread is gone; there is nothing left to load.
+            let _ = commands.send(Command::Watch(issue));
+        }
     }
 
     /// A fresh access token after `NeedsAuth` or a refresh; used from the next connection on.
@@ -308,6 +322,8 @@ struct SyncTask {
     token: String,
     inbox: mpsc::UnboundedReceiver<Command>,
     rejected: mpsc::UnboundedSender<Rejection>,
+    /// The issue whose history to load on connect.
+    watching: Option<IssueId>,
 }
 
 /// Runs until the engine is dropped; dropping `stop` cancels whatever the task is awaiting.
@@ -379,6 +395,7 @@ impl SyncTask {
                         self.token = token;
                         return true;
                     }
+                    Some(Command::Watch(issue)) => self.watching = issue,
                     // Already pending in the model; sent again once connected.
                     Some(Command::Send(_)) => {}
                 },
@@ -404,6 +421,10 @@ impl SyncTask {
         let unacked: Vec<Mutation> = self.shared.model().unacked().cloned().collect();
         let mut greeting = vec![hello];
         greeting.extend(unacked.into_iter().map(ClientMessage::Mutate));
+        greeting.extend(
+            self.watching
+                .map(|issue| ClientMessage::LoadHistory { issue }),
+        );
         for message in greeting {
             if send(&mut socket, message).await.is_err() {
                 return (Ended::Closed(close_code(&mut socket).await), false);
@@ -451,6 +472,7 @@ impl SyncTask {
                 None => return Ended::Stop,
                 Some(Command::Token(token)) => self.token = token,
                 Some(Command::Send(_)) => {}
+                Some(Command::Watch(issue)) => self.watching = issue,
             }
         }
     }
@@ -481,8 +503,15 @@ impl SyncTask {
                         return Ended::Closed(None);
                     };
                     *answered = true;
-                    if self.receive(envelope.body, &mut snapshot).is_err() {
-                        return Ended::Closed(None);
+                    match self.receive(envelope.body, &mut snapshot) {
+                        Err(_) => return Ended::Closed(None),
+                        // A snapshot forgets loaded threads.
+                        Ok(Received::Snapshot) => {
+                            if self.reload_history(socket).await.is_err() {
+                                return Ended::Closed(close_code(socket).await);
+                            }
+                        }
+                        Ok(Received::Other) => {}
                     }
                 }
                 command = self.inbox.recv() => match command {
@@ -493,9 +522,23 @@ impl SyncTask {
                             return Ended::Closed(close_code(socket).await);
                         }
                     }
+                    Some(Command::Watch(issue)) => {
+                        self.watching = issue;
+                        if self.reload_history(socket).await.is_err() {
+                            return Ended::Closed(close_code(socket).await);
+                        }
+                    }
                 },
                 () = sleep_until(heard + IDLE_LIMIT) => return Ended::Closed(None),
             }
+        }
+    }
+
+    /// Asks again for the watched issue's history, if any.
+    async fn reload_history(&self, socket: &mut Socket) -> Result<(), ()> {
+        match self.watching {
+            Some(issue) => send(socket, ClientMessage::LoadHistory { issue }).await,
+            None => Ok(()),
         }
     }
 
@@ -503,7 +546,7 @@ impl SyncTask {
         &mut self,
         message: ServerMessage,
         snapshot: &mut Vec<Row>,
-    ) -> Result<(), CacheError> {
+    ) -> Result<Received, CacheError> {
         match message {
             ServerMessage::Ack { mutation, sync_id } => self.shared.model().ack(mutation, sync_id),
             ServerMessage::Reject { mutation, code } => {
@@ -521,17 +564,36 @@ impl SyncTask {
             ServerMessage::Snapshot { rows, up_to, last } => {
                 snapshot.extend(rows);
                 if !last {
-                    return Ok(());
+                    return Ok(Received::Other);
                 }
                 let rows = std::mem::take(snapshot);
                 self.cache.replace(&rows, up_to)?;
                 self.shared.model().replace(rows, up_to);
+                self.shared.changed();
+                return Ok(Received::Snapshot);
             }
-            ServerMessage::Presence { .. } | ServerMessage::Unknown => return Ok(()),
+            ServerMessage::History {
+                issue,
+                comments,
+                reactions,
+                activity,
+                complete,
+            } => self
+                .shared
+                .model()
+                .load_history(issue, comments, reactions, activity, complete),
+            ServerMessage::Presence { .. } | ServerMessage::Unknown => return Ok(Received::Other),
         }
         self.shared.changed();
-        Ok(())
+        Ok(Received::Other)
     }
+}
+
+/// What a server message did that the connection must follow up on.
+enum Received {
+    /// The last chunk of a snapshot replaced the model.
+    Snapshot,
+    Other,
 }
 
 /// After a failed send: the close frame the server sent first, if any, says why it ended.

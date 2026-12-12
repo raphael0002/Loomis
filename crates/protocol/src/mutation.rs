@@ -1,7 +1,7 @@
 //! Client write requests. The server validates, applies and acknowledges each one.
 use domain::{
-    Filter, Grouping, IssueId, IssueType, Layout, Order, Priority, ProjectId, ProjectRole, SortKey,
-    UserId, ViewId, Visibility, WorkflowStateId, WorkspaceRole,
+    CommentId, Filter, Grouping, IssueId, IssueType, Layout, Order, Priority, ProjectId,
+    ProjectRole, Reaction, SortKey, UserId, ViewId, Visibility, WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -81,6 +81,28 @@ pub enum Op {
         project: ProjectId,
         user: UserId,
         role: Option<ProjectRole>,
+    },
+    /// `parent` is a top-level comment on the same issue: replies nest one level.
+    CreateComment {
+        id: CommentId,
+        issue: IssueId,
+        parent: Option<CommentId>,
+        body_md: String,
+    },
+    EditComment {
+        id: CommentId,
+        body_md: String,
+    },
+    /// Deleting a comment archives it; `archived: false` is its Undo.
+    ArchiveComment {
+        id: CommentId,
+        archived: bool,
+    },
+    /// Adds (`on`) or removes the caller's `reaction`.
+    React {
+        comment: CommentId,
+        reaction: Reaction,
+        on: bool,
     },
     /// An operation from a newer client; the server rejects it.
     #[serde(other)]

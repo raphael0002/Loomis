@@ -4,16 +4,17 @@ use gpui_kit::{Action, KeyBinding};
 
 use super::{
     ArchivePerson, ChangeProjectRole, ChangeRole, ClearFilters, ColumnLeft, ColumnRight,
-    CopyInvite, CreateIssue, CreateProject, DeleteView, Dismiss, EditDescription, FilePin,
-    FocusNext, FocusPrevious, GroupBy, InvitePeople, MoveDown, MoveLeft, MoveRight, MoveUp,
-    NextIssue, NextProject, OpenFilter, OpenPalette, OpenPeople, OrderBy, PickAssignee,
-    PickPriority, PickStatus, PinToSidebar, PreviousIssue, PreviousProject, Project1, Project2,
-    Project3, Project4, Project5, Project6, Project7, Project8, Project9, SaveView, ToggleChosen,
-    ToggleLayout, ToggleSidebar, Undo,
+    CommentOnIssue, CopyInvite, CreateIssue, CreateProject, DeleteComment, DeleteView, Dismiss,
+    EditComment, EditDescription, FilePin, FocusNext, FocusPrevious, GroupBy, InvitePeople,
+    MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject, OpenFilter, OpenPalette,
+    OpenPeople, OrderBy, PickAssignee, PickPriority, PickStatus, PinToSidebar, PreviousIssue,
+    PreviousProject, Project1, Project2, Project3, Project4, Project5, Project6, Project7,
+    Project8, Project9, ReactToComment, ReplyToComment, SaveView, ToggleChosen, ToggleLayout,
+    ToggleSidebar, Undo,
 };
 
 /// Where a command's keys work.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Scope {
     /// Anywhere in the workspace, text fields included.
     Anywhere,
@@ -21,6 +22,8 @@ enum Scope {
     Free,
     /// On the People screen, outside its fields.
     People,
+    /// On a focused comment in an issue's thread.
+    Comment,
 }
 
 pub(super) struct Command {
@@ -47,13 +50,14 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 47] = [
+pub(super) static COMMANDS: [Command; 52] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
     command!("Change priority", PickPriority, ["p"], scope: Free, listed: true),
     command!("Change assignee", PickAssignee, ["a"], scope: Free, listed: true),
     command!("Edit description", EditDescription, ["e"], scope: Free, listed: true),
+    command!("Comment", CommentOnIssue, ["m"], scope: Free, listed: true),
     command!("Select issue", ToggleChosen, ["x"], scope: Free, listed: true),
     command!("Switch between list and board", ToggleLayout, ["ctrl-b"], scope: Free, listed: true),
     command!("Filter issues", OpenFilter, ["f"], scope: Free, listed: true),
@@ -95,10 +99,14 @@ pub(super) static COMMANDS: [Command; 47] = [
     command!("Change project role", ChangeProjectRole, ["shift-r"], scope: People, listed: false),
     command!("Archive or restore member", ArchivePerson, ["shift-delete"], scope: People, listed: false),
     command!("Copy invite", CopyInvite, ["shift-c"], scope: People, listed: false),
+    command!("Reply", ReplyToComment, ["r"], scope: Comment, listed: false),
+    command!("React", ReactToComment, ["shift-r"], scope: Comment, listed: false),
+    command!("Edit comment", EditComment, ["e"], scope: Comment, listed: false),
+    command!("Delete comment", DeleteComment, ["shift-delete"], scope: Comment, listed: false),
 ];
 
 /// Every binding in the table, each in the context its scope names.
-pub(super) fn bindings(anywhere: &str, free: &str, people: &str) -> Vec<KeyBinding> {
+pub(super) fn bindings(anywhere: &str, free: &str, people: &str, comment: &str) -> Vec<KeyBinding> {
     COMMANDS
         .iter()
         .flat_map(|command| {
@@ -106,6 +114,7 @@ pub(super) fn bindings(anywhere: &str, free: &str, people: &str) -> Vec<KeyBindi
                 Scope::Anywhere => anywhere,
                 Scope::Free => free,
                 Scope::People => people,
+                Scope::Comment => comment,
             };
             command
                 .keys

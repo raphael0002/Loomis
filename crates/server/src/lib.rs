@@ -3,6 +3,7 @@
 mod auth;
 mod config;
 mod db;
+mod history;
 mod http;
 mod limit;
 mod mutate;

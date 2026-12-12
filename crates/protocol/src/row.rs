@@ -1,8 +1,8 @@
 //! Entity rows streamed to clients. Archive is a field: rows are never deleted.
 use domain::{
-    Filter, Grouping, IssueId, IssueType, Layout, MembershipStatus, Order, Priority, ProjectId,
-    ProjectRole, SortKey, StatusCategory, UserId, ViewId, Visibility, WorkflowStateId,
-    WorkspaceRole,
+    CommentId, Filter, Grouping, IssueId, IssueType, Layout, MembershipStatus, Order, Priority,
+    ProjectId, ProjectRole, Reaction, SortKey, StatusCategory, UserId, ViewId, Visibility,
+    WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +17,10 @@ pub enum Row {
     View(ViewRow),
     /// A member's role in a project; streamed with the project.
     ProjectMember(ProjectMemberRow),
+    /// Streamed with its project; clients keep only the threads they opened.
+    Comment(CommentRow),
+    /// One member's reaction on a comment; `on: false` once removed.
+    Reaction(ReactionRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -92,4 +96,59 @@ pub struct ViewRow {
     pub layout: Layout,
     #[serde(default)]
     pub archived: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentRow {
+    pub id: CommentId,
+    pub issue: IssueId,
+    pub project: ProjectId,
+    pub author: UserId,
+    pub parent: Option<CommentId>,
+    /// Empty once archived.
+    pub body_md: String,
+    /// Unix time in milliseconds.
+    pub created_ms: i64,
+    #[serde(default)]
+    pub edited: bool,
+    #[serde(default)]
+    pub archived: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactionRow {
+    pub comment: CommentId,
+    pub issue: IssueId,
+    pub project: ProjectId,
+    pub user: UserId,
+    pub reaction: Reaction,
+    pub on: bool,
+}
+
+/// What an activity row records. Values are text: ids, numbers or the new title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActivityField {
+    Created,
+    Title,
+    /// Old and new descriptions are not kept: only that it changed.
+    Description,
+    State,
+    Priority,
+    Type,
+    Assignee,
+    Archived,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One field change on an issue; part of its history, never streamed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityRow {
+    /// `None` for changes made by an integration.
+    pub actor: Option<UserId>,
+    pub field: ActivityField,
+    pub old: Option<String>,
+    pub new: Option<String>,
+    /// Unix time in milliseconds.
+    pub at_ms: i64,
 }

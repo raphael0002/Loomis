@@ -3,7 +3,7 @@ use domain::{IssueId, UserId};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{Mutation, Row};
+use crate::{ActivityRow, CommentRow, Mutation, ReactionRow, Row};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t")]
@@ -16,6 +16,10 @@ pub enum ClientMessage {
     /// Which issue this user is looking at; in memory only.
     Presence {
         viewing: Option<IssueId>,
+    },
+    /// Comments, reactions and activity of an issue: loaded when it is opened.
+    LoadHistory {
+        issue: IssueId,
     },
     #[serde(other)]
     Unknown,
@@ -46,6 +50,15 @@ pub enum ServerMessage {
     Presence {
         user: UserId,
         viewing: Option<IssueId>,
+    },
+    /// The answer to `LoadHistory`; empty when the issue is not readable. `complete` is false
+    /// when older comments did not fit in one frame.
+    History {
+        issue: IssueId,
+        comments: Vec<CommentRow>,
+        reactions: Vec<ReactionRow>,
+        activity: Vec<ActivityRow>,
+        complete: bool,
     },
     #[serde(other)]
     Unknown,

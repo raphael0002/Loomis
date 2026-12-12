@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::db::{self, DbError, IssueRecord, Tx, ViewRecord};
 
+mod comments;
 mod people;
 
 /// What a mutation produced. A replay carries its original `sync_id` and no changes.
@@ -232,6 +233,10 @@ impl Write {
                 user,
                 role,
             } => self.set_project_role(project, user, role).await,
+            Op::CreateComment { .. }
+            | Op::EditComment { .. }
+            | Op::ArchiveComment { .. }
+            | Op::React { .. } => self.comment_op(op).await,
             Op::Unknown => Err(reject(RejectCode::Invalid)),
         }
     }
@@ -466,29 +471,33 @@ impl Write {
         .fetch_one(&mut *self.tx)
         .await?;
         let row = IssueRow::try_from(record)?;
+        self.record_activity(None, &row).await?;
         self.log(issue.project, Row::Issue(row), issue.id.as_uuid(), "insert")
             .await
     }
 
-    /// Locks the issue and checks the actor may edit it; returns its project.
-    async fn editable(&mut self, id: IssueId) -> Result<(ProjectId, Visibility), MutationError> {
-        let issue = sqlx::query!(
-            "SELECT project_id, assignee_id FROM issues WHERE id = $1 FOR UPDATE",
+    /// Locks the issue and checks the actor may edit it; returns it as it was.
+    async fn editable(&mut self, id: IssueId) -> Result<(IssueRow, Visibility), MutationError> {
+        let record = sqlx::query_as!(
+            IssueRecord,
+            r#"SELECT id, project_id, number, title, description_md, state_id, type AS issue_type,
+                   priority, assignee_id, sort_key, archived_at IS NOT NULL AS "archived!"
+               FROM issues WHERE id = $1 FOR UPDATE"#,
             id.as_uuid()
         )
         .fetch_optional(&mut *self.tx)
         .await?
         .ok_or(reject(RejectCode::NotFound))?;
-        let project = ProjectId::from_uuid(issue.project_id);
-        let (actor, visibility) = self.in_project(project).await?;
+        let issue = IssueRow::try_from(record)?;
+        let (actor, visibility) = self.in_project(issue.project).await?;
         let target = Target {
             visibility,
-            assignee: issue.assignee_id.map(UserId::from_uuid),
+            assignee: issue.assignee,
         };
         if !can(&actor, Action::EditIssue, &target) {
             return Err(reject(RejectCode::Forbidden));
         }
-        Ok((project, visibility))
+        Ok((issue, visibility))
     }
 
     /// Writes only the patched fields: concurrent edits to other fields both survive.
@@ -496,7 +505,8 @@ impl Write {
         if patch == IssuePatch::default() {
             return Err(reject(RejectCode::Invalid));
         }
-        let (project, visibility) = self.editable(id).await?;
+        let (before, visibility) = self.editable(id).await?;
+        let project = before.project;
         let assignee = match patch.assignee {
             Some(Assignee::User(user)) => {
                 self.require_assignable(user, project, visibility).await?;
@@ -531,6 +541,7 @@ impl Write {
         .fetch_one(&mut *self.tx)
         .await?;
         let row = IssueRow::try_from(record)?;
+        self.record_activity(Some(&before), &row).await?;
         self.log(project, Row::Issue(row), id.as_uuid(), "update")
             .await
     }
@@ -542,7 +553,8 @@ impl Write {
         state: WorkflowStateId,
         sort_key: SortKey,
     ) -> Result<(), MutationError> {
-        let (project, _) = self.editable(id).await?;
+        let (before, _) = self.editable(id).await?;
+        let project = before.project;
         let lifecycle = self.state_category(state, project).await?.lifecycle();
         let record = sqlx::query_as!(
             IssueRecord,
@@ -567,6 +579,7 @@ impl Write {
         .fetch_one(&mut *self.tx)
         .await?;
         let row = IssueRow::try_from(record)?;
+        self.record_activity(Some(&before), &row).await?;
         self.log(project, Row::Issue(row), id.as_uuid(), "update")
             .await
     }

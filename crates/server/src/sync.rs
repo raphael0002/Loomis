@@ -27,6 +27,7 @@ use uuid::Uuid;
 
 use crate::{
     db::{self, DbError, IssueRecord, Tx, ViewRecord},
+    history,
     mutate::{self, MutationError},
     view::View,
 };
@@ -369,6 +370,13 @@ impl Connection {
             ClientMessage::Hello { last_sync_id } => self.hello(socket, last_sync_id).await,
             ClientMessage::Mutate(mutation) => {
                 let reply = self.mutate(channel, mutation).await?;
+                send(socket, reply).await?;
+                Ok(None)
+            }
+            ClientMessage::LoadHistory { issue } => {
+                let mut tx = db::begin_read(&self.pool, self.workspace).await?;
+                let reply = history::load(&mut tx, &self.view, issue).await?;
+                tx.commit().await?;
                 send(socket, reply).await?;
                 Ok(None)
             }

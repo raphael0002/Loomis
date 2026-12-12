@@ -3,11 +3,11 @@
 use std::time::Duration;
 
 use domain::{
-    Filter, Grouping, IssueId, IssueType, Layout, MembershipStatus, Order, Priority, ProjectId,
-    ProjectRole, SortKey, StatusCategory, UserId, ViewId, Visibility, WorkflowStateId, WorkspaceId,
-    WorkspaceRole,
+    CommentId, Filter, Grouping, IssueId, IssueType, Layout, MembershipStatus, Order, Priority,
+    ProjectId, ProjectRole, Reaction, SortKey, StatusCategory, UserId, ViewId, Visibility,
+    WorkflowStateId, WorkspaceId, WorkspaceRole,
 };
-use protocol::{IssueRow, MemberRow, Row, ViewRow, encode_row};
+use protocol::{ActivityField, CommentRow, IssueRow, MemberRow, Row, ViewRow, encode_row};
 use sqlx::{PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
 use uuid::Uuid;
 
@@ -165,6 +165,8 @@ pub(crate) async fn log_change(
         Row::Member(_) => "member",
         Row::View(_) => "view",
         Row::ProjectMember(_) => "project_member",
+        Row::Comment(_) => "comment",
+        Row::Reaction(_) => "reaction",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
     let sync_id = sqlx::query_scalar!(
@@ -420,5 +422,78 @@ pub(crate) const fn layout_sql(layout: Layout) -> &'static str {
     match layout {
         Layout::List => "list",
         Layout::Board => "board",
+    }
+}
+
+/// A `comments` row as selected for clients: times in Unix milliseconds, flags for edited and
+/// archived.
+pub(crate) struct CommentRecord {
+    pub(crate) id: Uuid,
+    pub(crate) issue_id: Uuid,
+    pub(crate) project_id: Uuid,
+    pub(crate) author_id: Uuid,
+    pub(crate) parent_id: Option<Uuid>,
+    pub(crate) body_md: String,
+    pub(crate) created_ms: i64,
+    pub(crate) edited: bool,
+    pub(crate) archived: bool,
+}
+
+impl From<CommentRecord> for CommentRow {
+    /// A deleted comment keeps its place in the thread but not its words.
+    fn from(record: CommentRecord) -> Self {
+        Self {
+            id: CommentId::from_uuid(record.id),
+            issue: IssueId::from_uuid(record.issue_id),
+            project: ProjectId::from_uuid(record.project_id),
+            author: UserId::from_uuid(record.author_id),
+            parent: record.parent_id.map(CommentId::from_uuid),
+            body_md: if record.archived {
+                String::new()
+            } else {
+                record.body_md
+            },
+            created_ms: record.created_ms,
+            edited: record.edited,
+            archived: record.archived,
+        }
+    }
+}
+
+pub(crate) fn reaction(stored: &str) -> Result<Reaction, DbError> {
+    match stored {
+        "thumbs_up" => Ok(Reaction::ThumbsUp),
+        "heart" => Ok(Reaction::Heart),
+        "party" => Ok(Reaction::Party),
+        "laugh" => Ok(Reaction::Laugh),
+        "eyes" => Ok(Reaction::Eyes),
+        "thanks" => Ok(Reaction::Thanks),
+        _ => Err(DbError::Stored("reaction")),
+    }
+}
+
+pub(crate) const fn reaction_sql(reaction: Reaction) -> &'static str {
+    match reaction {
+        Reaction::ThumbsUp => "thumbs_up",
+        Reaction::Heart => "heart",
+        Reaction::Party => "party",
+        Reaction::Laugh => "laugh",
+        Reaction::Eyes => "eyes",
+        Reaction::Thanks => "thanks",
+    }
+}
+
+/// Unknown stored fields come from a newer server and are skipped by clients.
+pub(crate) fn activity_field(stored: &str) -> ActivityField {
+    match stored {
+        "created" => ActivityField::Created,
+        "title" => ActivityField::Title,
+        "description" => ActivityField::Description,
+        "state" => ActivityField::State,
+        "priority" => ActivityField::Priority,
+        "type" => ActivityField::Type,
+        "assignee" => ActivityField::Assignee,
+        "archived" => ActivityField::Archived,
+        _ => ActivityField::Unknown,
     }
 }

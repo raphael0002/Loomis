@@ -1,0 +1,114 @@
+//! Comments: what a body may be, who edits or deletes one, the reaction set, and @mentions.
+use serde::{Deserialize, Serialize};
+
+use crate::{Actor, DomainError, MembershipStatus, UserId, WorkspaceRole};
+
+/// Longest comment body, in characters.
+pub const COMMENT_MAX: usize = 10_000;
+
+/// `raw` without surrounding space, if it can be a comment.
+pub fn comment_body(raw: &str) -> Result<&str, DomainError> {
+    let body = raw.trim();
+    if body.is_empty() {
+        Err(DomainError::EmptyComment)
+    } else if body.chars().count() > COMMENT_MAX {
+        Err(DomainError::CommentTooLong)
+    } else {
+        Ok(body)
+    }
+}
+
+/// Only the author changes what a comment says.
+pub fn can_edit_comment(actor: &Actor, author: UserId) -> bool {
+    actor.status == MembershipStatus::Active && actor.user == author
+}
+
+/// The author, or an admin keeping the workspace tidy.
+pub fn can_delete_comment(actor: &Actor, author: UserId) -> bool {
+    actor.status == MembershipStatus::Active
+        && (actor.user == author || actor.workspace_role >= WorkspaceRole::Admin)
+}
+
+/// The fixed reaction set: small rows, and every emoji is one the app's fonts draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Reaction {
+    ThumbsUp,
+    Heart,
+    Party,
+    Laugh,
+    Eyes,
+    Thanks,
+}
+
+/// Picker order.
+pub const REACTIONS: [Reaction; 6] = [
+    Reaction::ThumbsUp,
+    Reaction::Heart,
+    Reaction::Party,
+    Reaction::Laugh,
+    Reaction::Eyes,
+    Reaction::Thanks,
+];
+
+impl Reaction {
+    pub const fn emoji(self) -> &'static str {
+        match self {
+            Self::ThumbsUp => "👍",
+            Self::Heart => "❤️",
+            Self::Party => "🎉",
+            Self::Laugh => "😄",
+            Self::Eyes => "👀",
+            Self::Thanks => "🙏",
+        }
+    }
+
+    /// What a screen reader says.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ThumbsUp => "Thumbs up",
+            Self::Heart => "Heart",
+            Self::Party => "Party",
+            Self::Laugh => "Laugh",
+            Self::Eyes => "Eyes",
+            Self::Thanks => "Thanks",
+        }
+    }
+}
+
+/// Most people one comment notifies; later handles are plain text, so a comment cannot page the
+/// whole workspace.
+pub const MENTIONS_MAX: usize = 20;
+
+/// The first [`MENTIONS_MAX`] `@handle`s in `body`, lowercased, each once, in order. A handle
+/// follows the start or a character that is not part of a word, so `dana@example.com` mentions
+/// nobody; it is the email name members sign in with: ASCII letters, digits, `.`, `_` and `-`,
+/// without trailing dots. ASCII only, so it lowercases the same here and in `PostgreSQL`.
+pub fn mention_handles(body: &str) -> Vec<String> {
+    let handle_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    let mut handles: Vec<String> = Vec::new();
+    let mut previous = None;
+    for (at, c) in body.char_indices() {
+        let starts = c == '@' && previous.is_none_or(|p: char| !p.is_alphanumeric() && p != '_');
+        previous = Some(c);
+        if !starts {
+            continue;
+        }
+        let rest = &body[at + 1..];
+        let end = rest.find(|c: char| !handle_char(c)).unwrap_or(rest.len());
+        // `@josé` is nobody's handle, and `jos` would be someone else's.
+        if rest[end..].starts_with(char::is_alphanumeric) {
+            continue;
+        }
+        let handle = rest[..end].trim_end_matches('.').to_ascii_lowercase();
+        if !handle.is_empty() && !handles.contains(&handle) {
+            handles.push(handle);
+            if handles.len() == MENTIONS_MAX {
+                break;
+            }
+        }
+    }
+    handles
+}
+
+#[cfg(test)]
+mod tests;

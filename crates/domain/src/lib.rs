@@ -1,6 +1,7 @@
 //! Loomis domain: entities, business rules, permissions and metric formulas. No I/O.
 #![deny(clippy::float_arithmetic)]
 
+mod comment;
 mod error;
 mod id;
 mod issue;
@@ -12,8 +13,12 @@ mod role;
 mod sort_key;
 mod view;
 
+pub use comment::{
+    COMMENT_MAX, MENTIONS_MAX, REACTIONS, Reaction, can_delete_comment, can_edit_comment,
+    comment_body, mention_handles,
+};
 pub use error::DomainError;
-pub use id::{IssueId, ProjectId, UserId, ViewId, WorkflowStateId, WorkspaceId};
+pub use id::{CommentId, IssueId, ProjectId, UserId, ViewId, WorkflowStateId, WorkspaceId};
 pub use issue::{
     DEFAULT_STATES, DefaultState, IssueType, Lifecycle, Priority, Stamp, StatusCategory, TITLE_MAX,
     issue_title,
