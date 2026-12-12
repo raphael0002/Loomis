@@ -53,6 +53,16 @@ impl Prefs {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // Recent from before it kept its order holds only a day of history: it starts over.
+        let unordered: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'recent') \
+             AND NOT EXISTS (SELECT 1 FROM pragma_table_info('recent') WHERE name = 'rank')",
+            [],
+            |row| row.get(0),
+        )?;
+        if unordered {
+            conn.execute_batch("DROP TABLE recent;")?;
+        }
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value NOT NULL);
              CREATE TABLE IF NOT EXISTS pins (kind TEXT NOT NULL, target BLOB NOT NULL,
