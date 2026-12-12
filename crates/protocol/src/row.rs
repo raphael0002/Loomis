@@ -1,7 +1,7 @@
 //! Entity rows streamed to clients. Archive is a field: rows are never deleted.
 use domain::{
     AttachmentId, CommentId, Day, Filter, Grouping, IssueId, IssueType, LabelId, Layout,
-    MembershipStatus, MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole,
+    MembershipStatus, MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole, RateId,
     Reaction, SortKey, StatusCategory, TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId,
     WorkspaceRole,
 };
@@ -34,6 +34,14 @@ pub enum Row {
     Purged(PurgedRow),
     /// Time logged on an issue; only the person it belongs to receives it.
     TimeEntry(TimeEntryRow),
+    /// A member's cost (and bill) rate from a day on; finance members only.
+    Rate(RateRow),
+    /// A project's hours or money budget; money ones reach finance members only.
+    Budget(BudgetRow),
+    /// What a project's logged time cost, worked out by the server; finance members only.
+    ProjectCost(ProjectCostRow),
+    /// The workspace currency, for typing amounts; finance members only.
+    Currency(CurrencyRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -103,6 +111,9 @@ pub struct MemberRow {
     /// Invited and not signed in yet.
     #[serde(default)]
     pub invited: bool,
+    /// May see rates, costs and money budgets.
+    #[serde(default)]
+    pub finance: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -308,4 +319,61 @@ pub struct ActivityRow {
     pub new: Option<String>,
     /// Unix time in milliseconds.
     pub at_ms: i64,
+}
+
+/// Rates and amounts are minor units of `currency` (cents for USD).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RateRow {
+    pub id: RateId,
+    pub user: UserId,
+    /// `None` is the member's default; a project's own rate beats it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
+    pub cost_minor: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bill_minor: Option<i64>,
+    pub currency: String,
+    /// The rate holds from this day until the next one starts.
+    pub from: Day,
+    #[serde(default)]
+    pub archived: bool,
+}
+
+/// What a budget counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BudgetKind {
+    /// `amount` is minutes.
+    Hours,
+    /// `amount` is minor units of `currency`.
+    Money,
+    /// A kind from a newer server.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BudgetRow {
+    pub project: ProjectId,
+    pub kind: BudgetKind,
+    pub amount: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    /// Percents of the budget worth flagging, lowest first.
+    pub thresholds: Vec<u8>,
+    #[serde(default)]
+    pub archived: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectCostRow {
+    pub project: ProjectId,
+    pub cost_minor: i64,
+    pub currency: String,
+    /// Logged minutes with no rate in force on their day.
+    pub unrated_minutes: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CurrencyRow {
+    pub code: String,
 }

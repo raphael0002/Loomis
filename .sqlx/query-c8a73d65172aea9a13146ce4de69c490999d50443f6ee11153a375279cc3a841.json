@@ -1,0 +1,104 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO rates (id, workspace_id, user_id, project_id, cost_rate, bill_rate,\n                                  currency, effective_from)\n               VALUES ($1, $2, $3, $4, $5, $6, $7, DATE '1970-01-01' + $8::integer)\n               RETURNING id, user_id, project_id, cost_rate, bill_rate,\n                   currency::text AS \"currency!\", effective_from - DATE '1970-01-01' AS \"from!\",\n                   false AS \"archived!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "rates",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "rates",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "project_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "rates",
+            "name": "project_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "cost_rate",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "rates",
+            "name": "cost_rate"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "bill_rate",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "rates",
+            "name": "bill_rate"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "currency!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "from!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "archived!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Bpchar",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      true,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "c8a73d65172aea9a13146ce4de69c490999d50443f6ee11153a375279cc3a841"
+}

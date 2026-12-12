@@ -153,7 +153,8 @@ impl Workspace {
             | Value::Due(_)
             | Value::Estimate(_)
             | Value::Minutes(_)
-            | Value::RemoveEntry => {}
+            | Value::RemoveEntry
+            | Value::ClearBudget => {}
         });
     }
 
@@ -174,7 +175,8 @@ impl Workspace {
             | Value::Due(_)
             | Value::Estimate(_)
             | Value::Minutes(_)
-            | Value::RemoveEntry => {}
+            | Value::RemoveEntry
+            | Value::ClearBudget => {}
         });
     }
 

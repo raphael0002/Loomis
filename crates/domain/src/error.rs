@@ -53,4 +53,6 @@ pub enum DomainError {
     InvalidDuration,
     #[error("the note is too long")]
     NoteTooLong,
+    #[error("not an amount")]
+    InvalidAmount,
 }

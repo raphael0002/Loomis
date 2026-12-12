@@ -1,10 +1,12 @@
 //! Client write requests. The server validates, applies and acknowledges each one.
 use domain::{
     AttachmentId, CommentId, Day, Filter, Grouping, IssueId, IssueType, LabelId, Layout,
-    MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole, Reaction, SortKey,
-    TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId, WorkspaceRole,
+    MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole, RateId, Reaction,
+    SortKey, TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::BudgetKind;
 use uuid::Uuid;
 
 /// `id` is the client mutation id: retries with the same id apply once.
@@ -161,6 +163,40 @@ pub enum Op {
         minutes: Option<u16>,
         #[serde(default)]
         archived: Option<bool>,
+    },
+    /// A member's cost rate (minor units per hour, workspace currency) from `from` on, by
+    /// default or for one project. Finance admins only.
+    SetRate {
+        id: RateId,
+        user: UserId,
+        #[serde(default)]
+        project: Option<ProjectId>,
+        cost_minor: i64,
+        #[serde(default)]
+        bill_minor: Option<i64>,
+        from: Day,
+    },
+    /// Removes a rate; `archived: false` is its Undo.
+    ArchiveRate {
+        id: RateId,
+        archived: bool,
+    },
+    /// Sets a project's budget of `kind` (minutes, or minor units of the workspace currency);
+    /// `None` clears it.
+    SetBudget {
+        project: ProjectId,
+        kind: BudgetKind,
+        #[serde(default)]
+        amount: Option<i64>,
+    },
+    /// Gives or takes a member's access to rates, costs and money budgets.
+    SetFinanceAccess {
+        user: UserId,
+        on: bool,
+    },
+    /// The workspace currency, while no rate or money budget uses the old one.
+    SetCurrency {
+        code: String,
     },
     /// An operation from a newer client; the server rejects it.
     #[serde(other)]

@@ -165,6 +165,11 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
         | Op::UpdateTimeEntry { .. }
+        | Op::SetRate { .. }
+        | Op::ArchiveRate { .. }
+        | Op::SetBudget { .. }
+        | Op::SetFinanceAccess { .. }
+        | Op::SetCurrency { .. }
         | Op::Unknown => {}
     }
 }

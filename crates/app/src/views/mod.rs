@@ -1,6 +1,7 @@
 //! The signed-in window: sidebar, issue list, offline banner and toasts. Views and view state
 //! only; rules come from `domain`, every write goes through the engine.
 mod board;
+mod budget;
 mod commands;
 mod inbox;
 mod list;
@@ -102,7 +103,14 @@ actions!(
         ToggleArchived,
         ToggleTimer,
         LogTime,
-        ToggleAutoTimer
+        ToggleAutoTimer,
+        OpenBudget,
+        SetHoursBudget,
+        SetMoneyBudget,
+        AddRate,
+        RemoveRate,
+        ChangeCurrency,
+        ToggleFinance
     ]
 );
 
@@ -116,6 +124,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         "Workspace && !Input",
         "People && !Input",
         "Inbox && !Input",
+        "Budget && !Input",
         thread::CONTEXT,
     ));
     // A filter field would otherwise take the arrows for its own cursor.
@@ -164,6 +173,8 @@ pub(crate) struct Workspace {
     people: Option<people::People>,
     /// The Inbox, shown instead of the issues while open.
     inbox: Option<inbox::Inbox>,
+    /// Time & budget, shown instead of the issues while open.
+    budget: Option<budget::Budget>,
     /// Newest last; Ctrl+Z takes back the newest.
     undo: VecDeque<Step>,
     next_step: u64,
@@ -248,6 +259,7 @@ impl Workspace {
             filing: None,
             people: None,
             inbox: None,
+            budget: None,
             undo: VecDeque::new(),
             next_step: 0,
             toasts: VecDeque::new(),
@@ -505,6 +517,7 @@ impl Workspace {
     fn create_issue(&mut self, _: &CreateIssue, window: &mut Window, cx: &mut Context<Self>) {
         self.close_people(window, cx);
         self.close_inbox(window, cx);
+        self.close_budget(window, cx);
         if !self.can_write(cx) {
             return;
         }
@@ -529,9 +542,20 @@ impl Workspace {
         }
     }
 
-    /// People or the Inbox is shown instead of the issues.
+    /// The screen shown instead of the issues, if one is open.
+    fn screen(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        people::render(self, window, cx)
+            .or_else(|| inbox::render(self, window, cx))
+            .or_else(|| budget::render(self, window, cx))
+    }
+
+    /// People, the Inbox or Time & budget is shown instead of the issues.
     fn screen_open(&self) -> bool {
-        self.people.is_some() || self.inbox.is_some()
+        self.people.is_some() || self.inbox.is_some() || self.budget.is_some()
     }
 
     /// Selects and focuses `id` in the current layout.
@@ -549,6 +573,9 @@ impl Workspace {
         }
         if self.inbox.is_some() {
             return self.step_notification(rows, window, cx);
+        }
+        if self.budget.is_some() {
+            return self.step_rate(rows, window, cx);
         }
         match self.layout {
             Layout::List if columns == 0 => self.list.step(rows, window, cx),
@@ -606,6 +633,7 @@ impl Workspace {
             || !std::mem::take(&mut self.list.chosen).is_empty()
             || self.close_people(window, cx)
             || self.close_inbox(window, cx)
+            || self.close_budget(window, cx)
             || self.close_panel(window, cx)
             || self.toasts.pop_back().is_some();
         if !closed {
@@ -643,6 +671,12 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
         | Op::UpdateTimeEntry { .. }
+        // Money: the Time & budget screen offers these to finance people only.
+        | Op::SetRate { .. }
+        | Op::ArchiveRate { .. }
+        | Op::SetBudget { .. }
+        | Op::SetFinanceAccess { .. }
+        | Op::SetCurrency { .. }
         | Op::Unknown => return None,
     };
     let issue = model.issue(id)?;
@@ -681,7 +715,12 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         Op::EditComment { id, .. } | Op::ArchiveComment { id, .. } => model.comment(*id).is_some(),
         Op::React { comment, .. } => model.comment(*comment).is_some_and(|c| !c.archived),
         Op::UpdateTimeEntry { id, .. } => model.time_entry(*id).is_some(),
-        Op::InviteMember { .. }
+        Op::SetBudget { project, .. } => model.project(*project).is_some_and(|p| !p.archived),
+        Op::SetFinanceAccess { user, .. } => model.member(*user).is_some(),
+        Op::SetRate { .. }
+        | Op::ArchiveRate { .. }
+        | Op::SetCurrency { .. }
+        | Op::InviteMember { .. }
         | Op::CreateProject { .. }
         | Op::CreateIssue { .. }
         | Op::CreateComment { .. }
@@ -748,6 +787,7 @@ impl Render for Workspace {
             .map(|root| time_actions(root, cx))
             .map(|root| people::actions(root, cx))
             .map(|root| inbox::actions(root, cx))
+            .map(|root| budget::actions(root, cx))
             .map(|root| thread::actions(root, cx))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
@@ -779,15 +819,11 @@ impl Render for Workspace {
                             .min_w_0()
                             .flex()
                             .gap_2()
-                            .map(|main| {
-                                match people::render(self, window, cx)
-                                    .or_else(|| inbox::render(self, window, cx))
-                                {
-                                    Some(screen) => main.child(screen),
-                                    None => main
-                                        .child(list::render(self, window, cx))
-                                        .children(panel::render(self, window, cx)),
-                                }
+                            .map(|main| match self.screen(window, cx) {
+                                Some(screen) => main.child(screen),
+                                None => main
+                                    .child(list::render(self, window, cx))
+                                    .children(panel::render(self, window, cx)),
                             }),
                     ),
             )

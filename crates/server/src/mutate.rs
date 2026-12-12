@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::db::{self, DbError, Tx, ViewRecord};
 
 mod comments;
+mod money;
 mod notifications;
 mod people;
 mod planning;
@@ -267,6 +268,11 @@ impl Write {
             | Op::StopTimer { .. }
             | Op::LogTime { .. }
             | Op::UpdateTimeEntry { .. } => self.time_op(op).await,
+            Op::SetRate { .. }
+            | Op::ArchiveRate { .. }
+            | Op::SetBudget { .. }
+            | Op::SetFinanceAccess { .. }
+            | Op::SetCurrency { .. } => self.money_op(op).await,
             Op::Unknown => Err(reject(RejectCode::Invalid)),
         }
     }

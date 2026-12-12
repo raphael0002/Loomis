@@ -448,7 +448,9 @@ impl Write {
         }
         self.delete_issue(id).await?;
         let row = Row::Purged(PurgedRow { issue: id, project });
-        self.log(project, row, id.as_uuid(), "insert").await
+        self.log(project, row, id.as_uuid(), "insert").await?;
+        // Its time went with it.
+        self.cost_changed(project).await
     }
 
     /// Removes the issue and the rows that hang off it.

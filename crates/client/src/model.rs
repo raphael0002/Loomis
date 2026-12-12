@@ -5,17 +5,18 @@ use std::collections::{HashMap, HashSet};
 
 use domain::{
     Actor, AttachmentId, CommentId, IssueId, LabelId, MembershipStatus, MilestoneId,
-    NotificationId, ProjectId, ProjectRole, Reaction, TimeEntryId, UserId, VIEWS_MAX, ViewId,
-    WorkflowStateId, project_role_for,
+    NotificationId, ProjectId, ProjectRole, RateId, Reaction, TimeEntryId, UserId, VIEWS_MAX,
+    ViewId, WorkflowStateId, project_role_for,
 };
 use protocol::{
-    Assignee, AttachmentRow, Change, CommentRow, IssuePatch, IssueRow, LabelRow, MemberRow,
-    MilestoneRow, Mutation, NotificationRow, Op, ProjectMemberRow, ProjectRow, Row, Set, StateRow,
-    TimeEntryRow, ViewRow,
+    Assignee, AttachmentRow, BudgetKind, BudgetRow, Change, CommentRow, IssuePatch, IssueRow,
+    LabelRow, MemberRow, MilestoneRow, Mutation, NotificationRow, Op, ProjectCostRow,
+    ProjectMemberRow, ProjectRow, RateRow, Row, Set, StateRow, TimeEntryRow, ViewRow,
 };
 use uuid::Uuid;
 
 mod inbox;
+mod money;
 mod planning;
 mod search;
 mod thread;
@@ -43,6 +44,11 @@ struct Rows {
     attachments: HashMap<AttachmentId, AttachmentRow>,
     /// Your own entries only; the server sends no one else's.
     time_entries: HashMap<TimeEntryId, TimeEntryRow>,
+    /// Money reaches finance members only; everyone gets hours budgets.
+    rates: HashMap<RateId, RateRow>,
+    budgets: HashMap<(ProjectId, BudgetKind), BudgetRow>,
+    costs: HashMap<ProjectId, ProjectCostRow>,
+    currency: Option<String>,
 }
 
 impl Rows {
@@ -121,6 +127,25 @@ impl Rows {
                 self.time_entries.insert(entry.id, entry);
                 Some(Entity::Time)
             }
+            Row::Rate(rate) => {
+                let id = rate.id;
+                self.rates.insert(id, rate);
+                Some(Entity::Rate(id))
+            }
+            Row::Budget(budget) => {
+                let key = (budget.project, budget.kind);
+                self.budgets.insert(key, budget);
+                Some(Entity::Budget(key.0, key.1))
+            }
+            // Worked out by the server; no write here changes it.
+            Row::ProjectCost(cost) => {
+                self.costs.insert(cost.project, cost);
+                None
+            }
+            Row::Currency(currency) => {
+                self.currency = Some(currency.code);
+                Some(Entity::Currency)
+            }
             Row::Purged(purged) => {
                 self.forget(purged.issue);
                 Some(Entity::Issue(purged.issue))
@@ -147,6 +172,9 @@ enum Entity {
     Attachment(AttachmentId),
     /// A start may stop another timer, so all your entries count as one.
     Time,
+    Rate(RateId),
+    Budget(ProjectId, BudgetKind),
+    Currency,
 }
 
 fn entity(me: UserId, op: &Op) -> Option<Entity> {
@@ -159,7 +187,8 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         Op::SaveView { id, .. } | Op::ArchiveView { id, .. } => Some(Entity::View(*id)),
         Op::InviteMember { user, .. }
         | Op::SetMemberRole { user, .. }
-        | Op::ArchiveMember { user, .. } => Some(Entity::Member(*user)),
+        | Op::ArchiveMember { user, .. }
+        | Op::SetFinanceAccess { user, .. } => Some(Entity::Member(*user)),
         Op::SetProjectRole { project, user, .. } => Some(Entity::ProjectMember(*project, *user)),
         Op::CreateComment { id, .. }
         | Op::EditComment { id, .. }
@@ -175,6 +204,9 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
         | Op::UpdateTimeEntry { .. } => Some(Entity::Time),
+        Op::SetRate { id, .. } | Op::ArchiveRate { id, .. } => Some(Entity::Rate(*id)),
+        Op::SetBudget { project, kind, .. } => Some(Entity::Budget(*project, *kind)),
+        Op::SetCurrency { .. } => Some(Entity::Currency),
         Op::Unknown => None,
     }
 }
@@ -290,18 +322,12 @@ impl Model {
                     archived: was.archived,
                 })
             }
-            Op::SetMemberRole { user, .. } => Some(Op::SetMemberRole {
-                user: *user,
-                role: self.member(*user)?.role,
-            }),
-            Op::ArchiveMember { user, .. } => Some(Op::ArchiveMember {
-                user: *user,
-                archived: self.member(*user)?.status == MembershipStatus::Archived,
-            }),
+            Op::SetMemberRole { .. } | Op::ArchiveMember { .. } => self.member_inverse(op),
             Op::SetProjectRole { project, user, .. } => Some(Op::SetProjectRole {
                 project: *project,
                 user: *user,
-                role: self.project_role(*project, *user),
+                // The stored role, not the one the rules show: undo puts the row back as it was.
+                role: self.shown.project_roles.get(&(*project, *user)).copied(),
             }),
             Op::EditComment { id, .. } => Some(Op::EditComment {
                 id: *id,
@@ -326,6 +352,11 @@ impl Model {
                 archived: self.shown.attachments.get(id)?.archived,
             }),
             Op::UpdateTimeEntry { .. } => self.entry_inverse(op),
+            Op::ArchiveRate { .. }
+            | Op::SetRate { .. }
+            | Op::SetBudget { .. }
+            | Op::SetFinanceAccess { .. }
+            | Op::SetCurrency { .. } => self.money_inverse(op),
             Op::CreateProject { .. }
             | Op::CreateIssue { .. }
             | Op::InviteMember { .. }
@@ -347,6 +378,21 @@ impl Model {
         self.shown.members.get(&user)
     }
 
+    /// `inverse` for a member's role or archived state.
+    fn member_inverse(&self, op: &Op) -> Option<Op> {
+        match op {
+            Op::SetMemberRole { user, .. } => Some(Op::SetMemberRole {
+                user: *user,
+                role: self.member(*user)?.role,
+            }),
+            Op::ArchiveMember { user, .. } => Some(Op::ArchiveMember {
+                user: *user,
+                archived: self.member(*user)?.status == MembershipStatus::Archived,
+            }),
+            _ => None,
+        }
+    }
+
     /// The role `user` holds in `project`, as the rules allow it now: a guest never leads, even
     /// before the server's demoted rows arrive.
     pub fn project_role(&self, project: ProjectId, user: UserId) -> Option<ProjectRole> {
@@ -358,14 +404,14 @@ impl Model {
     }
 
     /// This user as the permission rules see them, in `project` if given; `None` before their
-    /// member row arrives. Money rights are not known here, so they count as absent.
+    /// member row arrives.
     pub fn actor(&self, project: Option<ProjectId>) -> Option<Actor> {
         let me = self.member(self.me)?;
         Some(Actor {
             user: self.me,
             workspace_role: me.role,
             project_role: project.and_then(|project| self.project_role(project, self.me)),
-            can_view_financials: false,
+            can_view_financials: me.finance,
             status: me.status,
         })
     }
@@ -545,6 +591,15 @@ impl Model {
                 .shown
                 .time_entries
                 .clone_from(&self.confirmed.time_entries),
+            Entity::Rate(id) => {
+                let confirmed = self.confirmed.rates.get(&id).cloned();
+                restore(&mut self.shown.rates, id, confirmed);
+            }
+            Entity::Budget(project, kind) => {
+                let confirmed = self.confirmed.budgets.get(&(project, kind)).cloned();
+                restore(&mut self.shown.budgets, (project, kind), confirmed);
+            }
+            Entity::Currency => self.shown.currency.clone_from(&self.confirmed.currency),
         }
         for pending in &self.pending {
             if self::entity(self.me, &pending.mutation.op) == Some(entity) {
@@ -659,6 +714,11 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
         | Op::UpdateTimeEntry { .. } => time::apply_op(me, rows, op),
+        Op::SetRate { .. }
+        | Op::ArchiveRate { .. }
+        | Op::SetBudget { .. }
+        | Op::SetFinanceAccess { .. }
+        | Op::SetCurrency { .. } => money::apply_op(rows, op),
         Op::Unknown => {}
     }
 }
@@ -705,6 +765,7 @@ fn apply_people_op(rows: &mut Rows, op: &Op) {
                 status: MembershipStatus::Active,
                 email: email.trim().to_lowercase(),
                 invited: true,
+                finance: false,
             });
         }
         Op::SetMemberRole { user, role } => {
@@ -745,6 +806,11 @@ fn apply_people_op(rows: &mut Rows, op: &Op) {
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
         | Op::UpdateTimeEntry { .. }
+        | Op::SetRate { .. }
+        | Op::ArchiveRate { .. }
+        | Op::SetBudget { .. }
+        | Op::SetFinanceAccess { .. }
+        | Op::SetCurrency { .. }
         | Op::Unknown => {}
     }
 }
@@ -803,6 +869,11 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
         | Op::UpdateTimeEntry { .. }
+        | Op::SetRate { .. }
+        | Op::ArchiveRate { .. }
+        | Op::SetBudget { .. }
+        | Op::SetFinanceAccess { .. }
+        | Op::SetCurrency { .. }
         | Op::Unknown => {}
     }
 }

@@ -53,7 +53,8 @@ ids!(
     LabelId,
     MilestoneId,
     AttachmentId,
-    TimeEntryId
+    TimeEntryId,
+    RateId
 );
 
 #[cfg(test)]

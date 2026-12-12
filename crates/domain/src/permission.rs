@@ -95,6 +95,48 @@ pub fn can_manage_member(
         && (!owner_touched || actor.workspace_role == WorkspaceRole::Owner)
 }
 
+/// Why finance access cannot be given or taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinanceDenied {
+    /// Only active admins with finance access change it.
+    NotFinanceAdmin,
+    /// Nobody changes their own, so one finance admin always remains.
+    Own,
+    /// Guests never see money.
+    Guest,
+    /// Only owners change an owner's.
+    Owner,
+}
+
+/// Giving or taking finance access from `target`, whose workspace role is `member`: `None`
+/// when `actor` may.
+pub fn finance_denied(
+    actor: &Actor,
+    member: WorkspaceRole,
+    target: UserId,
+    on: bool,
+) -> Option<FinanceDenied> {
+    if actor.status != MembershipStatus::Active
+        || actor.workspace_role < WorkspaceRole::Admin
+        || !actor.can_view_financials
+    {
+        Some(FinanceDenied::NotFinanceAdmin)
+    } else if target == actor.user {
+        Some(FinanceDenied::Own)
+    } else if on && member == WorkspaceRole::Guest {
+        Some(FinanceDenied::Guest)
+    } else if member == WorkspaceRole::Owner && actor.workspace_role != WorkspaceRole::Owner {
+        Some(FinanceDenied::Owner)
+    } else {
+        None
+    }
+}
+
+/// `finance_denied` as a yes or no.
+pub fn can_set_finance(actor: &Actor, member: WorkspaceRole, target: UserId, on: bool) -> bool {
+    finance_denied(actor, member, target, on).is_none()
+}
+
 /// Giving a `member` a role in a project (`None` removes it): admins or the project's lead;
 /// a guest can never lead.
 pub fn can_set_project_role(

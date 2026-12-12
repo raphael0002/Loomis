@@ -5,13 +5,13 @@ use sha2::{Digest, Sha256};
 use std::{path::Path, time::Duration};
 
 use domain::{IssueId, UserId};
-use protocol::{Change, ProtocolError, Row, decode_row, encode_row};
+use protocol::{BudgetKind, Change, ProtocolError, Row, decode_row, encode_row};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
 /// Bump when the tables change or `Row` gains a kind this build stores. Older caches are dropped
 /// and refilled, so rows an older build skipped as unknown are fetched again.
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 /// Another app instance may hold the write lock briefly.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -198,6 +198,14 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
         Row::Milestone(milestone) => Some(("milestone", milestone.id.as_uuid())),
         Row::Attachment(attachment) => Some(("attachment", attachment.id.as_uuid())),
         Row::TimeEntry(entry) => Some(("time_entry", entry.id.as_uuid())),
+        Row::Rate(rate) => Some(("rate", rate.id.as_uuid())),
+        Row::Budget(budget) => Some(match budget.kind {
+            BudgetKind::Hours => ("budget_hours", budget.project.as_uuid()),
+            BudgetKind::Money | BudgetKind::Unknown => ("budget_money", budget.project.as_uuid()),
+        }),
+        Row::ProjectCost(cost) => Some(("project_cost", cost.project.as_uuid())),
+        // One per workspace, and each workspace has its own cache.
+        Row::Currency(_) => Some(("currency", Uuid::nil())),
     }
 }
 

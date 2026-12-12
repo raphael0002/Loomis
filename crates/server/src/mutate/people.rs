@@ -55,10 +55,13 @@ impl Write {
         if !can_manage_member(&self.actor, Some(current), role, user) {
             return Err(reject(RejectCode::Forbidden));
         }
+        // Guests never hold finance access (`FinanceDenied::Guest`), so demotion takes it away.
         sqlx::query!(
-            "UPDATE memberships SET role = $2 WHERE user_id = $1",
+            "UPDATE memberships SET role = $2, can_view_financials = can_view_financials AND $3 \
+             WHERE user_id = $1",
             user.as_uuid(),
-            db::workspace_role_sql(role)
+            db::workspace_role_sql(role),
+            role != WorkspaceRole::Guest
         )
         .execute(&mut *self.tx)
         .await?;
@@ -137,7 +140,10 @@ impl Write {
     }
 
     /// A member's workspace role; `NotFound` for anyone outside the workspace.
-    async fn workspace_role(&mut self, user: UserId) -> Result<WorkspaceRole, MutationError> {
+    pub(super) async fn workspace_role(
+        &mut self,
+        user: UserId,
+    ) -> Result<WorkspaceRole, MutationError> {
         let role = sqlx::query_scalar!(
             "SELECT role FROM memberships WHERE user_id = $1",
             user.as_uuid()
@@ -148,7 +154,7 @@ impl Write {
         Ok(db::workspace_role(&role)?)
     }
 
-    async fn log_member(&mut self, user: UserId, op: &str) -> Result<(), MutationError> {
+    pub(super) async fn log_member(&mut self, user: UserId, op: &str) -> Result<(), MutationError> {
         let row = db::member_row(&mut self.tx, user)
             .await?
             .ok_or(DbError::Stored("member"))?;

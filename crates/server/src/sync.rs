@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::{
     db::{self, DbError, IssueRecord, NotificationRecord, TimeEntryRecord, Tx, ViewRecord},
-    history,
+    history, money,
     mutate::{self, MutationError},
     presence::{Board, Seen},
     view::View,
@@ -557,13 +557,16 @@ impl Connection {
         }
         if self.view.outdated_by(batch) {
             let before = self.view.reach();
+            let finance = self.view.finance();
             if !self.reload_view().await? {
                 return Ok(Some(End::Close(CLOSE_POLICY, "membership ended")));
             }
             // What this client may learn about others changed with its access.
             let channel = self.hub.channel(self.workspace);
             self.retell(socket, &channel).await?;
-            if self.lost_or_found_history(&before, cursor).await? {
+            // Money comes or goes whole with finance access: only a snapshot gets it right.
+            if finance != self.view.finance() || self.lost_or_found_history(&before, cursor).await?
+            {
                 return self.catch_up(socket, None).await;
             }
         }
@@ -714,7 +717,7 @@ async fn missed(tx: &mut Tx, cursor: i64, view: &View) -> Result<Vec<(Change, us
 async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     let mut rows = Vec::new();
     let members = sqlx::query!(
-        r#"SELECT m.user_id, u.name, u.email, m.role, m.status,
+        r#"SELECT m.user_id, u.name, u.email, m.role, m.status, m.can_view_financials,
                NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS "invited!"
            FROM memberships m JOIN users u ON u.id = m.user_id ORDER BY m.created_at"#
     )
@@ -728,6 +731,7 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
             status: db::membership_status(&member.status)?,
             email: member.email,
             invited: member.invited,
+            finance: member.can_view_financials,
         }));
     }
     let projects = sqlx::query!(
@@ -791,6 +795,7 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     }
     rows.extend(planning(tx).await?);
     rows.extend(own(tx, view).await?);
+    rows.extend(money::rows(tx, view.finance()).await?);
     Ok(rows.into_iter().filter_map(|row| view.shown(row)).collect())
 }
 

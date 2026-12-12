@@ -24,22 +24,25 @@ pub use comment::{
 pub use day::Day;
 pub use error::DomainError;
 pub use id::{
-    AttachmentId, CommentId, IssueId, LabelId, MilestoneId, NotificationId, ProjectId, TimeEntryId,
-    UserId, ViewId, WorkflowStateId, WorkspaceId,
+    AttachmentId, CommentId, IssueId, LabelId, MilestoneId, NotificationId, ProjectId, RateId,
+    TimeEntryId, UserId, ViewId, WorkflowStateId, WorkspaceId,
 };
 pub use issue::{
     DEFAULT_STATES, DefaultState, IssueType, Lifecycle, Priority, Stamp, StatusCategory, TITLE_MAX,
     issue_title,
 };
 pub use member::{NAME_MAX, invite_email, invitee_name};
-pub use money::{Currency, Money};
+pub use money::{
+    AMOUNT_MAX_MINOR, Burn, Cost, Currency, Money, RATE_MAX_MINOR, Rate, RateInput, Work, burn,
+    labor_cost, parse_money, parse_rate,
+};
 pub use notification::{
     INBOX_MAX, READ_BATCH_MAX, TOAST_WINDOW_MS, notified_assignee, toast_worthy,
 };
 pub use permission::{
-    Action, Actor, MEMBERS_CREATE_PROJECTS_BY_DEFAULT, Target, can, can_create_project, can_invite,
-    can_manage_member, can_purge, can_set_project_role, can_view_emails, can_view_members,
-    project_role_for,
+    Action, Actor, FinanceDenied, MEMBERS_CREATE_PROJECTS_BY_DEFAULT, Target, can,
+    can_create_project, can_invite, can_manage_member, can_purge, can_set_finance,
+    can_set_project_role, can_view_emails, can_view_members, finance_denied, project_role_for,
 };
 pub use planning::{
     ATTACHMENT_LINK_SECS, ATTACHMENT_MAX_BYTES, ATTACHMENT_NAME_MAX, ESTIMATE_MAX, LABEL_NAME_MAX,
@@ -51,7 +54,7 @@ pub use role::{MembershipStatus, ProjectRole, WorkspaceRole};
 pub use sort_key::SortKey;
 pub use time::{
     AutoTimer, ENTRY_MAX_MINUTES, ENTRY_SNAPSHOT_DAYS, NOTE_MAX, Worklog, auto_timer,
-    can_edit_entry, clock_text, duration_text, elapsed_minutes, parse_worklog,
+    can_edit_entry, clock_text, duration_text, elapsed_minutes, parse_hours, parse_worklog,
 };
 pub use view::{
     FILTER_MAX, Facets, Filter, Grouping, Layout, Order, Ranked, VIEW_NAME_MAX, VIEWS_MAX,

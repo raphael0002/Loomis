@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT m.user_id, u.name, u.email, m.role, m.status,\n               NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS \"invited!\"\n           FROM memberships m JOIN users u ON u.id = m.user_id ORDER BY m.created_at",
+  "query": "SELECT m.user_id, u.name, u.email, m.role, m.status, m.can_view_financials,\n               NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS \"invited!\"\n           FROM memberships m JOIN users u ON u.id = m.user_id ORDER BY m.created_at",
   "describe": {
     "columns": [
       {
@@ -60,6 +60,17 @@
       },
       {
         "ordinal": 5,
+        "name": "can_view_financials",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "memberships",
+            "name": "can_view_financials"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
         "name": "invited!",
         "type_info": "Bool",
         "origin": "Expression"
@@ -74,8 +85,9 @@
       false,
       false,
       false,
+      false,
       null
     ]
   },
-  "hash": "869a1e07f673f7db06f7792e31cb4921b90ac6105de01d931f17f11d62f16b8c"
+  "hash": "cef4d8696ee26b269590365830e1dc7962b6b09c36363d807384a0c3f7ee0de5"
 }

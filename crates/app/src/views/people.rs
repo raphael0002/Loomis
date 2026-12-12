@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use domain::{
-    MembershipStatus, ProjectId, ProjectRole, UserId, WorkspaceRole, can_invite, can_manage_member,
-    can_set_project_role, invite_email, invitee_name,
+    FinanceDenied, MembershipStatus, ProjectId, ProjectRole, UserId, WorkspaceRole, can_invite,
+    can_manage_member, can_set_project_role, finance_denied, invite_email, invitee_name,
 };
 use gpui_kit::{
     AnyElement, ClipboardItem, Entity, FocusHandle, FontWeight, Role, SharedString, Subscription,
@@ -19,7 +19,8 @@ use protocol::Op;
 use uuid::Uuid;
 
 use super::{
-    ArchivePerson, ChangeProjectRole, ChangeRole, CopyInvite, InvitePeople, OpenPeople, Workspace,
+    ArchivePerson, ChangeProjectRole, ChangeRole, CopyInvite, InvitePeople, OpenPeople,
+    ToggleFinance, Workspace,
     panel::Aim,
     picker::{Choice, Picker, Value},
     sidebar::control,
@@ -47,6 +48,8 @@ struct Person {
     role: WorkspaceRole,
     invited: bool,
     archived: bool,
+    /// May see rates, costs and money budgets.
+    finance: bool,
     project_role: Option<ProjectRole>,
 }
 
@@ -107,6 +110,9 @@ impl Person {
         if let (Some(role), Some(project)) = (self.project_role, project) {
             label = format!("{label}, {} in {project}", project_role_label(role));
         }
+        if self.finance {
+            label.push_str(", finance");
+        }
         label
     }
 }
@@ -128,11 +134,15 @@ pub(super) fn actions(
             this.toggle_archived(window, cx);
         }))
         .on_action(cx.listener(|this, _: &CopyInvite, window, cx| this.copy_invite(window, cx)))
+        .on_action(cx.listener(|this, _: &ToggleFinance, window, cx| {
+            this.toggle_finance(window, cx);
+        }))
 }
 
 impl Workspace {
     fn open_people(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_inbox(window, cx);
+        self.close_budget(window, cx);
         if self.people.is_none() {
             self.close_picker(window, cx);
             self.people = Some(People {
@@ -184,6 +194,7 @@ impl Workspace {
                 email: member.email.clone(),
                 role: member.role,
                 invited: member.invited,
+                finance: member.finance && member.role != WorkspaceRole::Guest,
                 archived: member.status == MembershipStatus::Archived,
                 project_role: self
                     .selected
@@ -466,6 +477,44 @@ impl Workspace {
         }
     }
 
+    /// F: gives or takes the focused member's finance access, with Undo.
+    fn toggle_finance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(user) = self.focused_person(window) else {
+            return self.show_toast("Pick someone first: J and K move through the list.", cx);
+        };
+        let model = self.engine.model();
+        let (Some(actor), Some(member)) = (model.actor(None), model.member(user)) else {
+            return;
+        };
+        let (name, on) = (member.name.clone(), !member.finance);
+        let denied = finance_denied(&actor, member.role, user, on);
+        drop(model);
+        if let Some(denied) = denied {
+            return self.show_toast(
+                match denied {
+                    FinanceDenied::NotFinanceAdmin => {
+                        "Only admins with finance access give or take it."
+                    }
+                    FinanceDenied::Own => {
+                        "Nobody changes their own finance access, so one finance admin always \
+                         remains."
+                    }
+                    FinanceDenied::Guest => "Guests never see money.",
+                    FinanceDenied::Owner => "Only owners change an owner's finance access.",
+                },
+                cx,
+            );
+        }
+        if let Some(step) = self.edit(vec![Op::SetFinanceAccess { user, on }], cx) {
+            let done = if on {
+                format!("{name} now sees rates, costs and money budgets.")
+            } else {
+                format!("{name} no longer sees money.")
+            };
+            self.show_undo(done, step, cx);
+        }
+    }
+
     /// Shift+C: a message to send someone invited, since Loomis sends no email yet.
     fn copy_invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(user) = self.focused_person(window) else {
@@ -576,7 +625,8 @@ pub(super) fn render(
 
 fn header(active: usize, may_invite: bool, p: &theme::Palette) -> impl IntoElement {
     let hint = if may_invite {
-        "I invite · R role · Shift+R project role · Shift+Delete archive · Shift+C copy invite"
+        "I invite · R role · Shift+R project role · F finance · Shift+Delete archive · Shift+C copy \
+         invite"
     } else {
         "Shift+C copies an invite"
     };
@@ -697,6 +747,9 @@ fn row(
     })
     .when(person.archived, |row| {
         row.child(chip("Archived", p.text_muted))
+    })
+    .when(person.finance, |row| {
+        row.child(chip("Finance", p.text_muted))
     })
     .when_some(person.project_role.zip(project), |row, (role, project)| {
         row.child(

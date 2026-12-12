@@ -2,10 +2,10 @@
 use std::collections::{HashMap, HashSet};
 
 use domain::{
-    Action, Actor, MembershipStatus, ProjectId, ProjectRole, Target, UserId, Visibility, can,
-    can_view_emails, can_view_members,
+    Action, Actor, MembershipStatus, ProjectId, ProjectRole, Target, UserId, Visibility,
+    WorkspaceRole, can, can_view_emails, can_view_members,
 };
-use protocol::{Change, Row};
+use protocol::{BudgetKind, Change, Row};
 
 use crate::db::{self, DbError, Tx};
 
@@ -96,6 +96,14 @@ impl View {
             Row::Notification(notification) => {
                 notification.user == self.actor.user && self.sees_project(notification.project)
             }
+            // Money: finance members only, and per project only where they see it.
+            Row::Rate(rate) => self.finance() && rate.project.is_none_or(|p| self.sees_money(p)),
+            Row::Budget(budget) => match budget.kind {
+                BudgetKind::Hours => self.sees_project(budget.project),
+                BudgetKind::Money | BudgetKind::Unknown => self.sees_money(budget.project),
+            },
+            Row::ProjectCost(cost) => self.sees_money(cost.project),
+            Row::Currency(_) => self.finance(),
             Row::Unknown => false,
         }
     }
@@ -118,6 +126,10 @@ impl View {
             | Row::Attachment(_)
             | Row::Purged(_)
             | Row::TimeEntry(_)
+            | Row::Rate(_)
+            | Row::Budget(_)
+            | Row::ProjectCost(_)
+            | Row::Currency(_)
             | Row::Unknown => false,
         })
     }
@@ -132,6 +144,19 @@ impl View {
     }
 
     pub(crate) fn sees_project(&self, project: ProjectId) -> bool {
+        self.may(project, Action::ViewProject)
+    }
+
+    /// Whether this member gets rates, costs and money budgets at all.
+    pub(crate) fn finance(&self) -> bool {
+        self.actor.can_view_financials && self.actor.workspace_role != WorkspaceRole::Guest
+    }
+
+    fn sees_money(&self, project: ProjectId) -> bool {
+        self.may(project, Action::ViewFinancials)
+    }
+
+    fn may(&self, project: ProjectId, action: Action) -> bool {
         self.projects
             .get(&project)
             .is_some_and(|&(visibility, role)| {
@@ -143,7 +168,7 @@ impl View {
                     visibility,
                     assignee: None,
                 };
-                can(&actor, Action::ViewProject, &target)
+                can(&actor, action, &target)
             })
     }
 }

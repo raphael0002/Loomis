@@ -7,6 +7,7 @@ mod files;
 mod history;
 mod http;
 mod limit;
+mod money;
 mod mutate;
 mod presence;
 mod sync;

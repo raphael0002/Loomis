@@ -72,6 +72,22 @@ pub fn parse_worklog(text: &str, today: Day) -> Result<Worklog, DomainError> {
     })
 }
 
+/// An hours budget as typed: whole or decimal hours (`40`, `37.5`) or a duration (`40h 30m`),
+/// in minutes.
+pub fn parse_hours(text: &str) -> Result<u32, DomainError> {
+    let text = text.trim();
+    let minutes = match scaled(text, 60) {
+        Some(minutes) => Some(minutes),
+        None => text
+            .split_whitespace()
+            .map(duration_minutes)
+            .try_fold(0_u32, |total, part| total.checked_add(part?)),
+    };
+    minutes
+        .filter(|m| *m > 0)
+        .ok_or(DomainError::InvalidDuration)
+}
+
 /// One word of a duration: `90`, `1:30`, or numbers with `h`/`m` (`1h30m`, `1.5h`).
 fn duration_minutes(word: &str) -> Option<u32> {
     let word = word.to_ascii_lowercase();

@@ -40,6 +40,8 @@ pub(super) enum Value {
     Minutes(u16),
     /// Takes a time entry away.
     RemoveEntry,
+    /// Takes a budget away.
+    ClearBudget,
 }
 
 pub(super) struct Choice {

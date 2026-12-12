@@ -245,6 +245,7 @@ impl Write {
             let issue_row = self.reload(issue).await?;
             self.log(project, Row::Issue(issue_row), issue.as_uuid(), "update")
                 .await?;
+            self.cost_changed(project).await?;
         }
         Ok(())
     }

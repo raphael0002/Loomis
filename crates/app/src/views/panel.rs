@@ -17,7 +17,7 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use protocol::{Assignee, IssuePatch, Op, Set};
+use protocol::{Assignee, BudgetKind, IssuePatch, Op, Set};
 use uuid::Uuid;
 
 use super::{
@@ -69,6 +69,14 @@ pub(super) enum Aim {
     Log(IssueId),
     /// One of your time entries.
     Entry(TimeEntryId),
+    /// A project's hours or money budget.
+    Budget(ProjectId, BudgetKind),
+    /// Whom a new rate is for, in a project.
+    RateFor(ProjectId),
+    /// The amount of a new rate for someone.
+    Rate(ProjectId, UserId),
+    /// The workspace currency.
+    Currency,
 }
 
 pub(super) struct OpenPicker {
@@ -210,6 +218,7 @@ impl Workspace {
     ) {
         self.close_people(window, cx);
         self.close_inbox(window, cx);
+        self.close_budget(window, cx);
         let changed = self.selected != Some(project);
         self.selected = Some(project);
         let elsewhere = |issue: IssueId, model: &client::Model| {
@@ -236,8 +245,11 @@ impl Workspace {
                 | Aim::Order
                 | Aim::ProjectMember(..)
                 | Aim::Comment(_)
-                | Aim::Entry(_) => true,
-                Aim::Member(_) => false,
+                | Aim::Entry(_)
+                | Aim::Budget(..)
+                | Aim::RateFor(_)
+                | Aim::Rate(..) => true,
+                Aim::Member(_) | Aim::Currency => false,
             };
             drop(model);
             if stale {
@@ -510,6 +522,19 @@ impl Workspace {
                     self.change_entry(id, None, cx);
                 }
             }
+            Aim::Budget(project, kind) => {
+                if value == Value::ClearBudget {
+                    let (project, kind) = (*project, *kind);
+                    self.set_budget(project, kind, None, cx);
+                }
+            }
+            Aim::RateFor(project) => {
+                if let Value::Assignee(Some(user)) = value {
+                    let project = *project;
+                    return self.open_rate(project, user, window, cx);
+                }
+            }
+            Aim::Rate(..) | Aim::Currency => {}
         }
         self.close_picker(window, cx);
     }
@@ -542,6 +567,23 @@ impl Workspace {
             Some(Aim::Entry(id)) => {
                 let id = *id;
                 self.typed_entry(id, text, cx);
+                self.close_picker(window, cx);
+                return;
+            }
+            Some(Aim::Budget(project, kind)) => {
+                let (project, kind) = (*project, *kind);
+                self.typed_budget(project, kind, text, cx);
+                self.close_picker(window, cx);
+                return;
+            }
+            Some(Aim::Rate(project, user)) => {
+                let (project, user) = (*project, *user);
+                self.typed_rate(project, user, text, cx);
+                self.close_picker(window, cx);
+                return;
+            }
+            Some(Aim::Currency) => {
+                self.typed_currency(text, cx);
                 self.close_picker(window, cx);
                 return;
             }
@@ -711,7 +753,8 @@ impl Workspace {
             | Value::Due(_)
             | Value::Estimate(_)
             | Value::Minutes(_)
-            | Value::RemoveEntry => return None,
+            | Value::RemoveEntry
+            | Value::ClearBudget => return None,
         };
         Some(op)
     }

@@ -103,7 +103,8 @@ pub async fn bootstrap(
     .await?;
     let user = UserId::from_uuid(user);
     sqlx::query!(
-        "INSERT INTO memberships (workspace_id, user_id, role) VALUES ($1, $2, 'owner')",
+        "INSERT INTO memberships (workspace_id, user_id, role, can_view_financials) \
+         VALUES ($1, $2, 'owner', true)",
         workspace.as_uuid(),
         user.as_uuid()
     )
@@ -177,6 +178,10 @@ pub(crate) async fn log_change(
         Row::Attachment(_) => "attachment",
         Row::Purged(_) => "purge",
         Row::TimeEntry(_) => "time_entry",
+        Row::Rate(_) => "rate",
+        Row::Budget(_) => "budget",
+        Row::ProjectCost(_) => "project_cost",
+        Row::Currency(_) => "currency",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
     let sync_id = sqlx::query_scalar!(
@@ -199,7 +204,7 @@ pub(crate) async fn log_change(
 /// Invited = no sign-in account yet.
 pub(crate) async fn member_row(tx: &mut Tx, user: UserId) -> Result<Option<MemberRow>, DbError> {
     let Some(found) = sqlx::query!(
-        r#"SELECT u.name, u.email, m.role, m.status,
+        r#"SELECT u.name, u.email, m.role, m.status, m.can_view_financials,
                NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS "invited!"
            FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.user_id = $1"#,
         user.as_uuid()
@@ -216,6 +221,7 @@ pub(crate) async fn member_row(tx: &mut Tx, user: UserId) -> Result<Option<Membe
         status: membership_status(&found.status)?,
         email: found.email,
         invited: found.invited,
+        finance: found.can_view_financials,
     }))
 }
 

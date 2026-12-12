@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM rates WHERE archived_at IS NULL)\n                   OR EXISTS (SELECT 1 FROM budgets WHERE kind = 'money' AND archived_at IS NULL)\n                   AS \"in_use!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "in_use!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "105efd36b525f3993bb3fe66335ec6ae2fa73c8486df74c74a27b90779509d39"
+}
