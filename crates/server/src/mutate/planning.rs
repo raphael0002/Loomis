@@ -485,6 +485,9 @@ impl Write {
         sqlx::query!("DELETE FROM attachments WHERE issue_id = $1", issue)
             .execute(&mut *self.tx)
             .await?;
+        sqlx::query!("DELETE FROM git_links WHERE issue_id = $1", issue)
+            .execute(&mut *self.tx)
+            .await?;
         sqlx::query!("DELETE FROM issue_labels WHERE issue_id = $1", issue)
             .execute(&mut *self.tx)
             .await?;

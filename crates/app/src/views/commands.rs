@@ -4,12 +4,13 @@ use gpui_kit::{Action, KeyBinding};
 
 use super::{
     AddRate, ArchiveIssue, ArchivePerson, AttachFile, ChangeCurrency, ChangeProjectRole,
-    ChangeRole, ClearFilters, ColumnLeft, ColumnRight, CommentOnIssue, CopyInvite, CreateIssue,
-    CreateProject, DeleteComment, DeleteView, Dismiss, EditComment, EditDescription, FilePin,
-    FocusNext, FocusPrevious, GroupBy, InvitePeople, LogTime, MoveDown, MoveLeft, MoveRight,
-    MoveUp, NextIssue, NextProject, OpenBudget, OpenFilter, OpenHome, OpenInbox, OpenInsights,
-    OpenMyIssues, OpenPalette, OpenPeople, OrderBy, PickAssignee, PickDue, PickEstimate,
-    PickLabels, PickMilestone, PickParent, PickPriority, PickStatus, PinToSidebar, PreviousIssue,
+    ChangeRole, ClearFilters, ColumnLeft, ColumnRight, CommentOnIssue, ConnectRepository,
+    CopyBranch, CopyInvite, CreateIssue, CreateProject, DeleteComment, DeleteView,
+    DisconnectRepository, Dismiss, EditComment, EditDescription, FilePin, FocusNext, FocusPrevious,
+    GroupBy, InvitePeople, LogTime, MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject,
+    OpenBudget, OpenFilter, OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMyIssues,
+    OpenPalette, OpenPeople, OrderBy, PickAssignee, PickDue, PickEstimate, PickLabels,
+    PickMilestone, PickParent, PickPriority, PickStatus, PinToSidebar, PreviousIssue,
     PreviousProject, Project1, Project2, Project3, Project4, Project5, Project6, Project7,
     Project8, Project9, PurgeIssue, ReactToComment, ReadAll, RemoveRate, ReplyToComment, SaveView,
     SetHoursBudget, SetMoneyBudget, SetProjectDates, ToggleArchived, ToggleAutoTimer, ToggleChosen,
@@ -31,6 +32,8 @@ enum Scope {
     Budget,
     /// On Insights, outside its fields.
     Insights,
+    /// On GitHub, outside its fields.
+    Github,
     /// On a focused comment in an issue's thread.
     Comment,
 }
@@ -59,7 +62,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 78] = [
+pub(super) static COMMANDS: [Command; 82] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -138,29 +141,27 @@ pub(super) static COMMANDS: [Command; 78] = [
     command!("Change the workspace currency", ChangeCurrency, ["shift-c"], scope: Budget, listed: true),
     command!("Insights", OpenInsights, ["ctrl-shift-i"], scope: Anywhere, listed: true),
     command!("Set the project dates", SetProjectDates, ["d"], scope: Insights, listed: true),
+    command!("GitHub", OpenGithub, ["ctrl-shift-g"], scope: Anywhere, listed: true),
+    command!("Connect a GitHub repo", ConnectRepository, ["n"], scope: Github, listed: true),
+    command!("Disconnect repo", DisconnectRepository, ["shift-delete"], scope: Github, listed: false),
+    command!("Copy branch name", CopyBranch, ["ctrl-shift-.", "shift-b"], scope: Free, listed: true),
 ];
 
-/// Every binding in the table, each in the context its scope names.
-pub(super) fn bindings(
-    anywhere: &str,
-    free: &str,
-    people: &str,
-    inbox: &str,
-    budget: &str,
-    insights: &str,
-    comment: &str,
-) -> Vec<KeyBinding> {
+/// Every binding in the table, each in the context its scope names: `anywhere` is the
+/// workspace's, `comment` a focused comment's. Single keys never fire while typing.
+pub(super) fn bindings(anywhere: &str, comment: &str) -> Vec<KeyBinding> {
     COMMANDS
         .iter()
         .flat_map(|command| {
             let context = match command.scope {
                 Scope::Anywhere => anywhere,
-                Scope::Free => free,
-                Scope::People => people,
-                Scope::Inbox => inbox,
-                Scope::Budget => budget,
-                Scope::Insights => insights,
                 Scope::Comment => comment,
+                Scope::Free => "Workspace && !Input",
+                Scope::People => "People && !Input",
+                Scope::Inbox => "Inbox && !Input",
+                Scope::Budget => "Budget && !Input",
+                Scope::Insights => "Insights && !Input",
+                Scope::Github => "Github && !Input",
             };
             command
                 .keys

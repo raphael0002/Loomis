@@ -247,7 +247,8 @@ fn check(response: reqwest::Response) -> Result<reqwest::Response, AuthError> {
     }
 }
 
-pub(crate) fn random_secret() -> Result<String, AuthError> {
+/// 32 random bytes, base64url: a PKCE verifier, a sign-in state or a webhook secret.
+pub fn random_secret() -> Result<String, AuthError> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| AuthError::Random)?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))

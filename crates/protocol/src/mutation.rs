@@ -1,13 +1,35 @@
 //! Client write requests. The server validates, applies and acknowledges each one.
 use domain::{
     AttachmentId, CommentId, Day, Filter, Grouping, IssueId, IssueType, LabelId, Layout,
-    MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole, RateId, Reaction,
+    MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole, RateId, Reaction, RepoId,
     SortKey, TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::BudgetKind;
 use uuid::Uuid;
+
+/// A credential on the wire: sent as a plain string, never printed by `Debug`, so a logged op
+/// does not leak it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(value: String) -> Self {
+        Self(value)
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(..)")
+    }
+}
 
 /// `id` is the client mutation id: retries with the same id apply once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,6 +225,19 @@ pub enum Op {
     /// The workspace currency, while no rate or money budget uses the old one.
     SetCurrency {
         code: String,
+    },
+    /// Links a GitHub repo to a project; project managers only. `secret` signs the repo's
+    /// webhook deliveries and is never sent back.
+    ConnectRepo {
+        id: RepoId,
+        project: ProjectId,
+        full_name: String,
+        secret: Secret,
+    },
+    /// Disconnects a repo (or, with `archived: false`, connects it again).
+    ArchiveRepo {
+        id: RepoId,
+        archived: bool,
     },
     /// An operation from a newer client; the server rejects it.
     #[serde(other)]

@@ -265,7 +265,10 @@ gpui_kit::assets::icon_assets!(
         Pin,
         Clock,
         Archive,
-        House
+        House,
+        GitBranch,
+        GitPullRequest,
+        GitCommitHorizontal
     ]
 );
 

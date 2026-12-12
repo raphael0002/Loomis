@@ -163,7 +163,7 @@ impl Write {
             &mut self.tx,
             self.workspace,
             None,
-            self.actor.user,
+            Some(self.actor.user),
             &row,
             user.as_uuid(),
             op,

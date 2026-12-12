@@ -180,6 +180,8 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
         | Op::SetBudget { .. }
         | Op::SetFinanceAccess { .. }
         | Op::SetCurrency { .. }
+        | Op::ConnectRepo { .. }
+        | Op::ArchiveRepo { .. }
         | Op::Unknown => {}
     }
 }

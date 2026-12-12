@@ -3,6 +3,7 @@
 mod board;
 mod budget;
 mod commands;
+mod github;
 mod inbox;
 mod insights;
 mod list;
@@ -116,7 +117,11 @@ actions!(
         OpenInsights,
         SetProjectDates,
         OpenHome,
-        OpenMyIssues
+        OpenMyIssues,
+        OpenGithub,
+        ConnectRepository,
+        DisconnectRepository,
+        CopyBranch
     ]
 );
 
@@ -124,16 +129,7 @@ const CONTEXT: &str = "Workspace";
 const TOAST_FOR: Duration = Duration::from_secs(4);
 
 pub(crate) fn bind_keys(cx: &mut App) {
-    // Single-key shortcuts must not fire while typing.
-    cx.bind_keys(commands::bindings(
-        CONTEXT,
-        "Workspace && !Input",
-        "People && !Input",
-        "Inbox && !Input",
-        "Budget && !Input",
-        "Insights && !Input",
-        thread::CONTEXT,
-    ));
+    cx.bind_keys(commands::bindings(CONTEXT, thread::CONTEXT));
     // A filter field would otherwise take the arrows for its own cursor.
     cx.bind_keys([
         KeyBinding::new("up", picker::Up, Some("Picker > Input")),
@@ -186,6 +182,8 @@ pub(crate) struct Workspace {
     insights: Option<insights::Screen>,
     /// Home or My issues, shown instead of the issues while open.
     mine: Option<mine::Screen>,
+    /// A project's connected GitHub repos, shown instead of its issues while open.
+    github: Option<github::Screen>,
     /// Newest last; Ctrl+Z takes back the newest.
     undo: VecDeque<Step>,
     next_step: u64,
@@ -273,6 +271,7 @@ impl Workspace {
             budget: None,
             insights: None,
             mine: None,
+            github: None,
             undo: VecDeque::new(),
             next_step: 0,
             toasts: VecDeque::new(),
@@ -533,6 +532,7 @@ impl Workspace {
         self.close_budget(window, cx);
         self.close_insights(window, cx);
         self.close_mine(window, cx);
+        self.close_github(window, cx);
         if !self.can_write(cx) {
             return;
         }
@@ -568,6 +568,7 @@ impl Workspace {
             .or_else(|| budget::render(self, window, cx))
             .or_else(|| insights::render(self, window, cx))
             .or_else(|| mine::render(self, window, cx))
+            .or_else(|| github::render(self, window, cx))
     }
 
     /// People, the Inbox, Time & budget, Insights, Home or My issues is shown instead of the issues.
@@ -577,6 +578,7 @@ impl Workspace {
             || self.budget.is_some()
             || self.insights.is_some()
             || self.mine.is_some()
+            || self.github.is_some()
     }
 
     /// Selects and focuses `id` in the current layout.
@@ -603,6 +605,9 @@ impl Workspace {
         }
         if self.mine.is_some() {
             return self.step_mine(rows, window, cx);
+        }
+        if self.github.is_some() {
+            return self.step_repo(rows, window, cx);
         }
         match self.layout {
             Layout::List if columns == 0 => self.list.step(rows, window, cx),
@@ -663,6 +668,7 @@ impl Workspace {
             || self.close_budget(window, cx)
             || self.close_insights(window, cx)
             || self.close_mine(window, cx)
+            || self.close_github(window, cx)
             || self.close_panel(window, cx)
             || self.toasts.pop_back().is_some();
         if !closed {
@@ -707,6 +713,9 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::SetFinanceAccess { .. }
         | Op::SetProjectDates { .. }
         | Op::SetCurrency { .. }
+        // GitHub: the GitHub screen offers these to project managers only.
+        | Op::ConnectRepo { .. }
+        | Op::ArchiveRepo { .. }
         | Op::Unknown => return None,
     };
     let issue = model.issue(id)?;
@@ -749,6 +758,10 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
             model.project(*project).is_some_and(|p| !p.archived)
         }
         Op::SetFinanceAccess { user, .. } => model.member(*user).is_some(),
+        Op::ArchiveRepo { id, .. } => model
+            .repo(*id)
+            .and_then(|repo| model.project(repo.project))
+            .is_some_and(|p| !p.archived),
         Op::SetRate { .. }
         | Op::ArchiveRate { .. }
         | Op::SetCurrency { .. }
@@ -763,6 +776,7 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::StartTimer { .. }
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
+        | Op::ConnectRepo { .. }
         | Op::Unknown => true,
     }
 }
@@ -822,6 +836,7 @@ impl Render for Workspace {
             .map(|root| budget::actions(root, cx))
             .map(|root| insights::actions(root, cx))
             .map(|root| mine::actions(root, cx))
+            .map(|root| github::actions(root, cx))
             .map(|root| thread::actions(root, cx))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))

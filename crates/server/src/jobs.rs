@@ -17,6 +17,9 @@ use crate::{
 const POLL: Duration = Duration::from_secs(30);
 /// How long a mutation receipt is kept for deduplicating resends.
 const RECEIPT_DAYS: i32 = 90;
+/// How long a GitHub delivery id is kept: a repo admin can redeliver from GitHub's list of recent
+/// deliveries for a few days, and a redelivery keeps its id.
+const DELIVERY_DAYS: i32 = 30;
 
 /// Runs due jobs for as long as the server runs.
 pub(crate) async fn work(pool: PgPool) -> Infallible {
@@ -116,7 +119,8 @@ pub(crate) async fn schedule_nightly(tx: &mut Tx, workspace: WorkspaceId) -> Res
 /// Snapshots yesterday (UTC) for every live project of `workspace`: issues per status category,
 /// points still open, minutes logged and cost to date; running it again for a day overwrites the
 /// day. Then drops mutation receipts past `RECEIPT_DAYS`: they only stop a resent write from
-/// applying twice, and a device offline that long resends nothing it was not refused.
+/// applying twice, and a device offline that long resends nothing it was not refused. GitHub
+/// delivery ids go after `DELIVERY_DAYS`.
 async fn nightly(pool: &PgPool, workspace: WorkspaceId) -> Result<(), DbError> {
     let mut tx = db::begin_job(pool, workspace).await?;
     let currency = money::currency(&mut tx).await?;
@@ -158,6 +162,15 @@ async fn nightly(pool: &PgPool, workspace: WorkspaceId) -> Result<(), DbError> {
     sqlx::query!(
         "DELETE FROM mutations WHERE created_at < now() - make_interval(days => $1)",
         RECEIPT_DAYS
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        "DELETE FROM github_deliveries d USING github_repos r \
+         WHERE d.repo_id = r.id AND r.workspace_id = $1 \
+           AND d.received_at < now() - make_interval(days => $2)",
+        workspace.as_uuid(),
+        DELIVERY_DAYS
     )
     .execute(&mut *tx)
     .await?;

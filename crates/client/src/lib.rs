@@ -7,7 +7,7 @@ mod model;
 mod prefs;
 mod token_store;
 
-pub use auth::{Auth, AuthError};
+pub use auth::{Auth, AuthError, random_secret};
 pub use cache::{Cache, CacheError};
 pub use engine::{Config, Connection, Engine, EngineError, Rejection, Status};
 pub use model::{History, Hit, Insights, Model};

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM git_links WHERE issue_id = $1 AND kind = 'pull'\n                   AND state IN ('open', 'draft') AND id <> $2) AS \"open!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "open!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "fd6eb97fbfe0f4760cbc1607b1b28dd34c5c73a6a3293159250c794fef22fb17"
+}

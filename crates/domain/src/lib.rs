@@ -4,6 +4,7 @@
 mod comment;
 mod day;
 mod error;
+mod github;
 mod home;
 mod id;
 mod insights;
@@ -25,10 +26,14 @@ pub use comment::{
 };
 pub use day::Day;
 pub use error::DomainError;
+pub use github::{
+    GitEvent, IssueRef, Move, PullDelivery, automation, branch_name, issue_refs, pull_event,
+    repo_name, valid_secret,
+};
 pub use home::{Section, progress_percent, progress_step, section};
 pub use id::{
-    AttachmentId, CommentId, IssueId, LabelId, MilestoneId, NotificationId, ProjectId, RateId,
-    TimeEntryId, UserId, ViewId, WorkflowStateId, WorkspaceId,
+    AttachmentId, CommentId, GitLinkId, IssueId, LabelId, MilestoneId, NotificationId, ProjectId,
+    RateId, RepoId, TimeEntryId, UserId, ViewId, WorkflowStateId, WorkspaceId,
 };
 pub use insights::{
     Dates, burn_rate, cumulative_cost, cycle_hours, parse_dates, percentile, plan_at,

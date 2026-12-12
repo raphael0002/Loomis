@@ -4,6 +4,7 @@ mod auth;
 mod config;
 mod db;
 mod files;
+mod github;
 mod history;
 mod http;
 mod insights;

@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO activity (id, workspace_id, issue_id, actor_kind, field, old_value, new_value) VALUES ($1, $2, $3, 'integration', 'state', $4, $5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7b01fca505b5ec57d092f9ebed01299339e71a0acdbdcba029d894d7157562b9"
+}

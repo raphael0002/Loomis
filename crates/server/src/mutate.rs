@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::db::{self, DbError, Tx, ViewRecord};
 
 mod comments;
+mod github;
 mod money;
 mod notifications;
 mod people;
@@ -278,6 +279,7 @@ impl Write {
                 start,
                 target,
             } => self.set_project_dates(project, start, target).await,
+            Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => self.github_op(op).await,
             Op::Unknown => Err(reject(RejectCode::Invalid)),
         }
     }
@@ -319,7 +321,7 @@ impl Write {
             &mut self.tx,
             self.workspace,
             Some(project),
-            self.actor.user,
+            Some(self.actor.user),
             &row,
             entity,
             op,
@@ -811,7 +813,7 @@ impl Write {
     }
 }
 
-const fn stamp_sql(stamp: Stamp) -> &'static str {
+pub(crate) const fn stamp_sql(stamp: Stamp) -> &'static str {
     match stamp {
         Stamp::Keep => "keep",
         Stamp::SetIfEmpty => "set",

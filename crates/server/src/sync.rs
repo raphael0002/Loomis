@@ -10,10 +10,10 @@ use std::{
 };
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use domain::{Day, IssueId, ProjectId, UserId, WorkspaceId};
+use domain::{Day, IssueId, ProjectId, RepoId, UserId, WorkspaceId};
 use protocol::{
-    Change, ClientMessage, Envelope, Mutation, PROTOCOL_VERSION, ProtocolError, RejectCode, Row,
-    ServerMessage, decode, decode_row, encode, encode_row,
+    Change, ClientMessage, Envelope, Mutation, PROTOCOL_VERSION, ProtocolError, RejectCode,
+    RepoRow, Row, ServerMessage, decode, decode_row, encode, encode_row,
 };
 use sqlx::PgPool;
 use tokio::{
@@ -860,6 +860,34 @@ async fn planning(tx: &mut Tx) -> Result<Vec<Row>, SyncError> {
     .await?;
     for attachment in attachments {
         rows.push(Row::Attachment(attachment.try_into()?));
+    }
+    // github_repos has no row-level security: the transaction's workspace is named.
+    let repos = sqlx::query!(
+        "SELECT id, project_id, full_name FROM github_repos \
+         WHERE workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid \
+           AND archived_at IS NULL \
+         ORDER BY project_id, full_name"
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for repo in repos {
+        rows.push(Row::Repo(RepoRow {
+            id: RepoId::from_uuid(repo.id),
+            project: ProjectId::from_uuid(repo.project_id),
+            full_name: repo.full_name,
+            archived: false,
+        }));
+    }
+    let links = sqlx::query_as!(
+        db::GitLinkRecord,
+        r#"SELECT id, issue_id, project_id, repo_id, kind, external, title, url, state,
+               (extract(epoch FROM updated_at) * 1000)::bigint AS "updated_ms!"
+           FROM git_links ORDER BY issue_id, updated_at"#
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for link in links {
+        rows.push(Row::GitLink(link.try_into()?));
     }
     Ok(rows)
 }

@@ -97,6 +97,8 @@ impl View {
             Row::Milestone(milestone) => self.sees_project(milestone.project),
             Row::Attachment(attachment) => self.sees_project(attachment.project),
             Row::Purged(purged) => self.sees_project(purged.project),
+            Row::Repo(repo) => self.sees_project(repo.project),
+            Row::GitLink(link) => self.sees_project(link.project),
             // Private to the person who logged it (finance views come with rates).
             Row::TimeEntry(entry) => {
                 entry.user == self.actor.user && self.sees_project(entry.project)
@@ -139,6 +141,8 @@ impl View {
             | Row::Budget(_)
             | Row::ProjectCost(_)
             | Row::Currency(_)
+            | Row::Repo(_)
+            | Row::GitLink(_)
             | Row::Unknown => false,
         })
     }

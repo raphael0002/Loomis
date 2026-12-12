@@ -1,9 +1,9 @@
 //! Entity rows streamed to clients. Archive is a field: rows are never deleted.
 use domain::{
-    AttachmentId, CommentId, Day, Filter, Grouping, IssueId, IssueType, LabelId, Layout,
+    AttachmentId, CommentId, Day, Filter, GitLinkId, Grouping, IssueId, IssueType, LabelId, Layout,
     MembershipStatus, MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole, RateId,
-    Reaction, SortKey, StatusCategory, TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId,
-    WorkspaceRole,
+    Reaction, RepoId, SortKey, StatusCategory, TimeEntryId, UserId, ViewId, Visibility,
+    WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +42,10 @@ pub enum Row {
     ProjectCost(ProjectCostRow),
     /// The workspace currency, for typing amounts; finance members only.
     Currency(CurrencyRow),
+    /// A GitHub repo linked to a project; streamed with the project. Its webhook secret never is.
+    Repo(RepoRow),
+    /// A branch, pull request or commit that names an issue; streamed with the project.
+    GitLink(GitLinkRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -342,6 +346,58 @@ pub struct RateRow {
     pub from: Day,
     #[serde(default)]
     pub archived: bool,
+}
+
+/// A GitHub repo connected to a project. Its webhook secret stays on the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoRow {
+    pub id: RepoId,
+    pub project: ProjectId,
+    /// "owner/name" as typed when connected.
+    pub full_name: String,
+    #[serde(default)]
+    pub archived: bool,
+}
+
+/// A branch, pull request or commit on GitHub that names an issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitLinkRow {
+    pub id: GitLinkId,
+    pub issue: IssueId,
+    pub project: ProjectId,
+    pub repo: RepoId,
+    pub kind: GitKind,
+    /// The branch name, pull request number or commit hash.
+    pub external: String,
+    pub title: String,
+    pub url: String,
+    pub state: GitState,
+    /// Server time of the last event, milliseconds since 1970.
+    pub updated_ms: i64,
+}
+
+/// What a git link points at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GitKind {
+    Branch,
+    Pull,
+    Commit,
+    /// A kind from a newer server.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Where a linked branch or pull request stands on GitHub; commits are always open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GitState {
+    Open,
+    Draft,
+    Merged,
+    /// A closed pull request or a deleted branch.
+    Closed,
+    /// A state from a newer server.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What a budget counts.

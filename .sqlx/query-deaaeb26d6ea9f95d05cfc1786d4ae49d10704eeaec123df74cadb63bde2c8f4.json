@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE git_links SET moved_from = $2, moved_to = $3 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "deaaeb26d6ea9f95d05cfc1786d4ae49d10704eeaec123df74cadb63bde2c8f4"
+}

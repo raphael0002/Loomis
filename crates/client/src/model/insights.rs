@@ -63,6 +63,8 @@ pub(crate) fn touches(row: &Row, project: ProjectId) -> bool {
         | Row::Label(_)
         | Row::Milestone(_)
         | Row::Attachment(_)
+        | Row::Repo(_)
+        | Row::GitLink(_)
         | Row::Unknown => false,
     }
 }

@@ -280,7 +280,7 @@ impl Write {
             &mut self.tx,
             self.workspace,
             project,
-            self.actor.user,
+            Some(self.actor.user),
             &row,
             entity,
             "update",

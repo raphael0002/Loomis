@@ -21,7 +21,7 @@ use protocol::{Assignee, BudgetKind, IssuePatch, Op, Set};
 use uuid::Uuid;
 
 use super::{
-    Layout, Workspace,
+    Layout, Workspace, github,
     picker::{Choice, Picker, PickerEvent, Value},
     planning::{self, Options},
     sidebar::control,
@@ -79,6 +79,8 @@ pub(super) enum Aim {
     Currency,
     /// A project's start and target dates.
     Dates(ProjectId),
+    /// A GitHub repo to connect to a project.
+    Repo(ProjectId),
 }
 
 pub(super) struct OpenPicker {
@@ -222,6 +224,7 @@ impl Workspace {
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
         self.close_insights(window, cx);
+        self.close_github(window, cx);
         self.close_mine(window, cx);
         let changed = self.selected != Some(project);
         self.selected = Some(project);
@@ -253,7 +256,8 @@ impl Workspace {
                 | Aim::Budget(..)
                 | Aim::RateFor(_)
                 | Aim::Rate(..)
-                | Aim::Dates(_) => true,
+                | Aim::Dates(_)
+                | Aim::Repo(_) => true,
                 Aim::Member(_) | Aim::Currency => false,
             };
             drop(model);
@@ -539,7 +543,7 @@ impl Workspace {
                     return self.open_rate(project, user, window, cx);
                 }
             }
-            Aim::Rate(..) | Aim::Currency | Aim::Dates(_) => {}
+            Aim::Rate(..) | Aim::Currency | Aim::Dates(_) | Aim::Repo(_) => {}
         }
         self.close_picker(window, cx);
     }
@@ -595,6 +599,12 @@ impl Workspace {
             Some(Aim::Dates(project)) => {
                 let project = *project;
                 self.typed_dates(project, text, cx);
+                self.close_picker(window, cx);
+                return;
+            }
+            Some(Aim::Repo(project)) => {
+                let project = *project;
+                self.typed_repo(project, text, cx);
                 self.close_picker(window, cx);
                 return;
             }
@@ -893,19 +903,12 @@ pub(super) fn render(
     let (properties, category) = properties(&model, issue);
     let mut chips = (!issue.labels.is_empty()).then(|| label_chips(&model, issue, &p));
     let sections = planning::sections(&model, issue);
+    let git = github::section(&model, issue);
     let time = time::section(&model, issue);
     let description = issue.description_md.clone();
     let thread_view = thread::view(&model, issue, &panel.thread);
     let region = format!("{number} {}", issue.title);
-    let viewers: Vec<String> = model
-        .viewers(issue.id)
-        .into_iter()
-        .map(|user| {
-            model
-                .member(user)
-                .map_or_else(|| "Someone".to_owned(), |m| m.name.clone())
-        })
-        .collect();
+    let viewers = viewer_names(&model, issue.id);
     drop(model);
     let rows: Vec<_> = properties
         .into_iter()
@@ -928,6 +931,7 @@ pub(super) fn render(
     );
     let sections = planning::render_sections(sections, &mut panel.sections, &p, cx);
     let time = time::render_section(time, &mut panel.sections, &p, cx);
+    let git = git.map(|lines| github::render_section(lines, &mut panel.sections, &p, cx));
     let thread = thread::render(&mut panel.thread, thread_view, &p, cx);
     Some(
         div()
@@ -962,6 +966,7 @@ pub(super) fn render(
                     )
                     .child(div().flex().flex_col().children(rows))
                     .children([sections, time])
+                    .children(git)
                     .child(
                         div()
                             .flex()
@@ -974,6 +979,19 @@ pub(super) fn render(
             )
             .into_any_element(),
     )
+}
+
+/// Who else has the issue open, by name.
+fn viewer_names(model: &client::Model, issue: IssueId) -> Vec<String> {
+    model
+        .viewers(issue)
+        .into_iter()
+        .map(|user| {
+            model
+                .member(user)
+                .map_or_else(|| "Someone".to_owned(), |m| m.name.clone())
+        })
+        .collect()
 }
 
 /// The issue's key, and who else has it open.

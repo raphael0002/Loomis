@@ -1,0 +1,94 @@
+//! GitHub: repos connected to projects and the branches, pull requests and commits on issues.
+use domain::{IssueId, ProjectId, RepoId};
+use protocol::{GitKind, GitLinkRow, Op, RepoRow};
+
+use super::{Model, Rows};
+
+impl Model {
+    /// The project's connected repos, by name.
+    pub fn repos(&self, project: ProjectId) -> Vec<&RepoRow> {
+        let mut repos: Vec<&RepoRow> = self
+            .shown
+            .repos
+            .values()
+            .filter(|repo| repo.project == project && !repo.archived)
+            .collect();
+        repos.sort_by(|a, b| a.full_name.cmp(&b.full_name));
+        repos
+    }
+
+    pub fn repo(&self, id: RepoId) -> Option<&RepoRow> {
+        self.shown.repos.get(&id)
+    }
+
+    /// What GitHub links to the issue: pull requests, then branches, then commits, newest first.
+    pub fn git_links(&self, issue: IssueId) -> Vec<&GitLinkRow> {
+        let rank = |kind: GitKind| match kind {
+            GitKind::Pull => 0,
+            GitKind::Branch => 1,
+            GitKind::Commit | GitKind::Unknown => 2,
+        };
+        let mut links: Vec<&GitLinkRow> = self
+            .shown
+            .git_links
+            .values()
+            .filter(|link| link.issue == issue)
+            .collect();
+        links.sort_by(|a, b| {
+            rank(a.kind)
+                .cmp(&rank(b.kind))
+                .then(b.updated_ms.cmp(&a.updated_ms))
+                .then(a.external.cmp(&b.external))
+        });
+        links
+    }
+
+    /// How many branches, pull requests and commits the repo links to issues.
+    pub fn repo_link_count(&self, repo: RepoId) -> usize {
+        self.shown
+            .git_links
+            .values()
+            .filter(|link| link.repo == repo)
+            .count()
+    }
+
+    /// Undo for a connect is disconnecting; for a disconnect, connecting again.
+    pub(super) fn repo_inverse(&self, op: &Op) -> Option<Op> {
+        match op {
+            Op::ConnectRepo { id, .. } => Some(Op::ArchiveRepo {
+                id: *id,
+                archived: true,
+            }),
+            Op::ArchiveRepo { id, .. } => Some(Op::ArchiveRepo {
+                id: *id,
+                archived: self.shown.repos.get(id)?.archived,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// A connect never overwrites a repo the server already confirmed.
+pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
+    match op {
+        Op::ConnectRepo {
+            id,
+            project,
+            full_name,
+            ..
+        } => {
+            rows.repos.entry(*id).or_insert_with(|| RepoRow {
+                id: *id,
+                project: *project,
+                full_name: domain::repo_name(full_name).unwrap_or(full_name).to_owned(),
+                archived: false,
+            });
+        }
+        Op::ArchiveRepo { id, archived } => {
+            if let Some(repo) = rows.repos.get_mut(id) {
+                repo.archived = *archived;
+            }
+        }
+        _ => {}
+    }
+}

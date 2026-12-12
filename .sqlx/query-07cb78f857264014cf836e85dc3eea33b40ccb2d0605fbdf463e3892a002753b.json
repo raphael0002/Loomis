@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM github_deliveries d USING github_repos r WHERE d.repo_id = r.id AND r.workspace_id = $1 AND d.received_at < now() - make_interval(days => $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "07cb78f857264014cf836e85dc3eea33b40ccb2d0605fbdf463e3892a002753b"
+}

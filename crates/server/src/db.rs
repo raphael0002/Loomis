@@ -3,14 +3,15 @@
 use std::time::Duration;
 
 use domain::{
-    AttachmentId, CommentId, Day, Filter, Grouping, IssueId, IssueType, LabelId, Layout,
+    AttachmentId, CommentId, Day, Filter, GitLinkId, Grouping, IssueId, IssueType, LabelId, Layout,
     MembershipStatus, MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole,
-    Reaction, SortKey, StatusCategory, TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId,
-    WorkspaceId, WorkspaceRole,
+    Reaction, RepoId, SortKey, StatusCategory, TimeEntryId, UserId, ViewId, Visibility,
+    WorkflowStateId, WorkspaceId, WorkspaceRole,
 };
 use protocol::{
-    ActivityField, AttachmentRow, CommentRow, IssueRow, MemberRow, MilestoneRow, NotificationKind,
-    NotificationRow, Row, TimeEntryRow, TimeSource, ViewRow, encode_row,
+    ActivityField, AttachmentRow, CommentRow, GitKind, GitLinkRow, GitState, IssueRow, MemberRow,
+    MilestoneRow, NotificationKind, NotificationRow, Row, TimeEntryRow, TimeSource, ViewRow,
+    encode_row,
 };
 use sqlx::{PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
 use uuid::Uuid;
@@ -120,7 +121,7 @@ pub async fn bootstrap(
         &mut tx,
         workspace,
         None,
-        user,
+        Some(user),
         &row,
         user.as_uuid(),
         "insert",
@@ -171,7 +172,7 @@ pub(crate) async fn log_change(
     tx: &mut Tx,
     workspace: WorkspaceId,
     project: Option<ProjectId>,
-    actor: UserId,
+    actor: Option<UserId>,
     row: &Row,
     entity_id: Uuid,
     op: &str,
@@ -195,6 +196,8 @@ pub(crate) async fn log_change(
         Row::Budget(_) => "budget",
         Row::ProjectCost(_) => "project_cost",
         Row::Currency(_) => "currency",
+        Row::Repo(_) => "repo",
+        Row::GitLink(_) => "git_link",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
     let sync_id = sqlx::query_scalar!(
@@ -206,7 +209,7 @@ pub(crate) async fn log_change(
         entity_id,
         op,
         encode_row(row)?,
-        actor.as_uuid(),
+        actor.map(UserId::as_uuid),
     )
     .fetch_one(&mut **tx)
     .await?;
@@ -348,6 +351,55 @@ impl TryFrom<AttachmentRecord> for AttachmentRow {
             created_ms: record.created_ms,
             archived: record.archived,
         })
+    }
+}
+
+/// A `git_links` row as the sync paths select it (`updated_ms` in ms since 1970).
+pub(crate) struct GitLinkRecord {
+    pub(crate) id: Uuid,
+    pub(crate) issue_id: Uuid,
+    pub(crate) project_id: Uuid,
+    pub(crate) repo_id: Uuid,
+    pub(crate) kind: String,
+    pub(crate) external: String,
+    pub(crate) title: String,
+    pub(crate) url: String,
+    pub(crate) state: String,
+    pub(crate) updated_ms: i64,
+}
+
+impl TryFrom<GitLinkRecord> for GitLinkRow {
+    type Error = DbError;
+
+    fn try_from(record: GitLinkRecord) -> Result<Self, DbError> {
+        let kind = match record.kind.as_str() {
+            "branch" => GitKind::Branch,
+            "pull" => GitKind::Pull,
+            "commit" => GitKind::Commit,
+            _ => return Err(DbError::Stored("git link kind")),
+        };
+        Ok(Self {
+            id: GitLinkId::from_uuid(record.id),
+            issue: IssueId::from_uuid(record.issue_id),
+            project: ProjectId::from_uuid(record.project_id),
+            repo: RepoId::from_uuid(record.repo_id),
+            kind,
+            external: record.external,
+            title: record.title,
+            url: record.url,
+            state: git_state(&record.state)?,
+            updated_ms: record.updated_ms,
+        })
+    }
+}
+
+pub(crate) fn git_state(state: &str) -> Result<GitState, DbError> {
+    match state {
+        "open" => Ok(GitState::Open),
+        "draft" => Ok(GitState::Draft),
+        "merged" => Ok(GitState::Merged),
+        "closed" => Ok(GitState::Closed),
+        _ => Err(DbError::Stored("git link state")),
     }
 }
 

@@ -1,0 +1,209 @@
+//! GitHub: which issues a branch, pull request or commit names, and how the default automations
+//! move them.
+use crate::StatusCategory;
+
+/// Most issue references read from one branch, title, body or message.
+pub(crate) const REFS_MAX: usize = 20;
+/// Longest branch name `branch_name` suggests.
+pub(crate) const BRANCH_MAX: usize = 60;
+/// How much of one text is read for references: a key buried deeper is not a mention.
+pub(crate) const SCAN_MAX: usize = 64 * 1024;
+
+/// An issue named in GitHub text: "WEB-12", with `closes` when a closing word comes right before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueRef {
+    /// Upper case, as project keys are stored.
+    pub key: String,
+    pub number: u32,
+    pub closes: bool,
+}
+
+/// What happened on GitHub to something linked to an issue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitEvent {
+    BranchCreated,
+    /// Opened, reopened or marked ready (never while a draft).
+    PullOpened,
+    /// Merged into the default branch; `closes` when it names the issue with a closing word.
+    PullMerged {
+        closes: bool,
+    },
+    PullClosed,
+}
+
+/// Where an automation sends the issue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Move {
+    /// The project's first In progress state.
+    Start,
+    /// A state named "In review", else the first In progress state.
+    Review,
+    /// The project's first Done state.
+    Finish,
+    /// Back to the state the pull request moved it from, if it is still where that put it.
+    Revert,
+}
+
+/// Issues named in `text`, in order of first mention: a project key, a dash and a number, on
+/// word bounds and in either case ("WEB-12", "web-12-fix-login"). A key named twice is one ref
+/// that closes if either mention does. At most `REFS_MAX`, from the first `SCAN_MAX` bytes.
+pub fn issue_refs(text: &str) -> Vec<IssueRef> {
+    let text = &text[..text.floor_char_boundary(SCAN_MAX)];
+    let bytes = text.as_bytes();
+    let mut words: Vec<(usize, usize)> = Vec::new();
+    let mut start = None;
+    for (at, byte) in bytes.iter().enumerate() {
+        match (byte.is_ascii_alphanumeric(), start) {
+            (true, None) => start = Some(at),
+            (false, Some(from)) => {
+                words.push((from, at));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(from) = start {
+        words.push((from, bytes.len()));
+    }
+    let mut refs: Vec<IssueRef> = Vec::new();
+    for (i, pair) in words.windows(2).enumerate() {
+        let ((key_from, key_to), (number_from, number_to)) = (pair[0], pair[1]);
+        let key = text[key_from..key_to].to_ascii_uppercase();
+        let digits = &text[number_from..number_to];
+        let number = digits
+            .parse::<u32>()
+            .ok()
+            .filter(|n| *n > 0 && digits.bytes().all(|b| b.is_ascii_digit()));
+        let (true, Some(number)) = (
+            number_from == key_to + 1 && bytes[key_to] == b'-' && crate::valid_key(&key),
+            number,
+        ) else {
+            continue;
+        };
+        let closes = i
+            .checked_sub(1)
+            .is_some_and(|before| closing(&text[words[before].0..words[before].1]));
+        if let Some(seen) = refs.iter_mut().find(|r| r.key == key && r.number == number) {
+            seen.closes |= closes;
+        } else if refs.len() < REFS_MAX {
+            refs.push(IssueRef {
+                key,
+                number,
+                closes,
+            });
+        }
+    }
+    refs
+}
+
+fn closing(word: &str) -> bool {
+    const WORDS: [&str; 9] = [
+        "fix", "fixes", "fixed", "close", "closes", "closed", "resolve", "resolves", "resolved",
+    ];
+    WORDS.iter().any(|w| w.eq_ignore_ascii_case(word))
+}
+
+/// A `pull_request` delivery as the automations read it.
+#[derive(Debug, Clone, Copy)]
+pub struct PullDelivery<'a> {
+    /// As GitHub sends it: "opened", "closed", "edited"...
+    pub action: &'a str,
+    pub merged: bool,
+    pub draft: bool,
+    /// Its base is the repo's default branch.
+    pub into_default: bool,
+}
+
+/// What `pull` means for an issue it names (`closes` when with a closing word). `None` for
+/// edits, labels, pushes to the branch and anything else that moves nothing, and for drafts
+/// until they are ready.
+pub fn pull_event(pull: &PullDelivery<'_>, closes: bool) -> Option<GitEvent> {
+    match (pull.action, pull.merged) {
+        ("closed", true) => pull.into_default.then_some(GitEvent::PullMerged { closes }),
+        ("closed", false) => Some(GitEvent::PullClosed),
+        ("opened" | "reopened" | "ready_for_review", _) if !pull.draft => {
+            Some(GitEvent::PullOpened)
+        }
+        _ => None,
+    }
+}
+
+/// The default automation for `event` on an issue in `from`; finished and canceled issues
+/// never move, and nothing moves backwards except a closed pull request's own revert.
+pub fn automation(event: GitEvent, from: StatusCategory) -> Option<Move> {
+    use StatusCategory::{Backlog, Canceled, Done, InProgress, Todo};
+    match (event, from) {
+        (_, Done | Canceled) | (GitEvent::BranchCreated, InProgress) => None,
+        (GitEvent::BranchCreated, Backlog | Todo) => Some(Move::Start),
+        (GitEvent::PullOpened, Backlog | Todo | InProgress) => Some(Move::Review),
+        (GitEvent::PullMerged { closes }, Backlog | Todo | InProgress) => {
+            closes.then_some(Move::Finish)
+        }
+        (GitEvent::PullClosed, Backlog | Todo | InProgress) => Some(Move::Revert),
+    }
+}
+
+/// A branch name for an issue: "web-12-fix-login-redirect", lower case ASCII, at most
+/// `BRANCH_MAX` bytes. Accented Latin letters lose their accents; anything else separates words.
+pub fn branch_name(key: &str, number: u32, title: &str) -> String {
+    // Latin-1 letters U+00C0..=U+00FF without accents; '-' marks × and ÷.
+    const FOLD: &[u8; 64] = b"aaaaaaaceeeeiiiidnooooo-ouuuuytsaaaaaaaceeeeiiiidnooooo-ouuuuyty";
+    let mut name = format!("{}-{number}", key.to_ascii_lowercase());
+    let mut gap = true;
+    for c in title.chars() {
+        let folded = match c {
+            'a'..='z' | '0'..='9' => Some(c),
+            'A'..='Z' => Some(c.to_ascii_lowercase()),
+            '\u{C0}'..='\u{FF}' => Some(char::from(FOLD[c as usize - 0xC0])).filter(|f| *f != '-'),
+            _ => None,
+        };
+        match folded {
+            Some(letter) => {
+                if gap {
+                    name.push('-');
+                }
+                name.push(letter);
+                gap = false;
+            }
+            None => gap = true,
+        }
+    }
+    name.truncate(BRANCH_MAX);
+    let kept = name.trim_end_matches('-').len();
+    name.truncate(kept);
+    name
+}
+
+/// "owner/name" as GitHub allows them, from what someone typed or pasted: spaces, a
+/// `https://github.com/` prefix and a `.git` suffix are dropped. `None` when it cannot be a repo.
+pub fn repo_name(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let text = text
+        .strip_prefix("https://github.com/")
+        .or_else(|| text.strip_prefix("github.com/"))
+        .unwrap_or(text);
+    let name = text
+        .strip_suffix(".git")
+        .unwrap_or(text)
+        .trim_end_matches('/');
+    let (owner, repo) = name.split_once('/')?;
+    let owner_ok = (1..=39).contains(&owner.len())
+        && owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let repo_ok = (1..=100).contains(&repo.len())
+        && repo
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        && repo != "."
+        && repo != "..";
+    (owner_ok && repo_ok).then_some(name)
+}
+
+/// A webhook secret: 32 to 128 visible ASCII characters.
+pub fn valid_secret(secret: &str) -> bool {
+    (32..=128).contains(&secret.len()) && secret.bytes().all(|b| b.is_ascii_graphic())
+}
+
+#[cfg(test)]
+mod tests;

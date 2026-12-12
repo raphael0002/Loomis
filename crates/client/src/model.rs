@@ -4,17 +4,18 @@
 use std::collections::{HashMap, HashSet};
 
 use domain::{
-    Actor, AttachmentId, CommentId, IssueId, LabelId, MembershipStatus, MilestoneId,
-    NotificationId, ProjectId, ProjectRole, RateId, Reaction, TimeEntryId, UserId, VIEWS_MAX,
-    ViewId, WorkflowStateId, project_role_for,
+    Actor, AttachmentId, CommentId, GitLinkId, IssueId, LabelId, MembershipStatus, MilestoneId,
+    NotificationId, ProjectId, ProjectRole, RateId, Reaction, RepoId, TimeEntryId, UserId,
+    VIEWS_MAX, ViewId, WorkflowStateId, project_role_for,
 };
 use protocol::{
-    Assignee, AttachmentRow, BudgetKind, BudgetRow, Change, CommentRow, IssuePatch, IssueRow,
-    LabelRow, MemberRow, MilestoneRow, Mutation, NotificationRow, Op, ProjectCostRow,
-    ProjectMemberRow, ProjectRow, RateRow, Row, Set, StateRow, TimeEntryRow, ViewRow,
+    Assignee, AttachmentRow, BudgetKind, BudgetRow, Change, CommentRow, GitLinkRow, IssuePatch,
+    IssueRow, LabelRow, MemberRow, MilestoneRow, Mutation, NotificationRow, Op, ProjectCostRow,
+    ProjectMemberRow, ProjectRow, RateRow, RepoRow, Row, Set, StateRow, TimeEntryRow, ViewRow,
 };
 use uuid::Uuid;
 
+mod github;
 mod inbox;
 mod insights;
 mod money;
@@ -52,6 +53,8 @@ struct Rows {
     budgets: HashMap<(ProjectId, BudgetKind), BudgetRow>,
     costs: HashMap<ProjectId, ProjectCostRow>,
     currency: Option<String>,
+    repos: HashMap<RepoId, RepoRow>,
+    git_links: HashMap<GitLinkId, GitLinkRow>,
 }
 
 impl Rows {
@@ -149,6 +152,16 @@ impl Rows {
                 self.currency = Some(currency.code);
                 Some(Entity::Currency)
             }
+            Row::Repo(repo) => {
+                let id = repo.id;
+                self.repos.insert(id, repo);
+                Some(Entity::Repo(id))
+            }
+            // Written by GitHub only; no write here changes it.
+            Row::GitLink(link) => {
+                self.git_links.insert(link.id, link);
+                None
+            }
             Row::Purged(purged) => {
                 self.forget(purged.issue);
                 Some(Entity::Issue(purged.issue))
@@ -178,6 +191,7 @@ enum Entity {
     Rate(RateId),
     Budget(ProjectId, BudgetKind),
     Currency,
+    Repo(RepoId),
 }
 
 fn entity(me: UserId, op: &Op) -> Option<Entity> {
@@ -211,6 +225,7 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         Op::SetRate { id, .. } | Op::ArchiveRate { id, .. } => Some(Entity::Rate(*id)),
         Op::SetBudget { project, kind, .. } => Some(Entity::Budget(*project, *kind)),
         Op::SetCurrency { .. } => Some(Entity::Currency),
+        Op::ConnectRepo { id, .. } | Op::ArchiveRepo { id, .. } => Some(Entity::Repo(*id)),
         Op::Unknown => None,
     }
 }
@@ -371,6 +386,7 @@ impl Model {
             | Op::SetBudget { .. }
             | Op::SetFinanceAccess { .. }
             | Op::SetCurrency { .. } => self.money_inverse(op),
+            Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => self.repo_inverse(op),
             Op::CreateProject { .. }
             | Op::CreateIssue { .. }
             | Op::InviteMember { .. }
@@ -624,6 +640,10 @@ impl Model {
                 restore(&mut self.shown.budgets, (project, kind), confirmed);
             }
             Entity::Currency => self.shown.currency.clone_from(&self.confirmed.currency),
+            Entity::Repo(id) => {
+                let confirmed = self.confirmed.repos.get(&id).cloned();
+                restore(&mut self.shown.repos, id, confirmed);
+            }
         }
         for pending in &self.pending {
             if self::entity(self.me, &pending.mutation.op) == Some(entity) {
@@ -746,6 +766,7 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::SetBudget { .. }
         | Op::SetFinanceAccess { .. }
         | Op::SetCurrency { .. } => money::apply_op(rows, op),
+        Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => github::apply_op(rows, op),
         Op::Unknown => {}
     }
 }
@@ -839,6 +860,8 @@ fn apply_people_op(rows: &mut Rows, op: &Op) {
         | Op::SetFinanceAccess { .. }
         | Op::SetProjectDates { .. }
         | Op::SetCurrency { .. }
+        | Op::ConnectRepo { .. }
+        | Op::ArchiveRepo { .. }
         | Op::Unknown => {}
     }
 }
@@ -903,6 +926,8 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::SetFinanceAccess { .. }
         | Op::SetProjectDates { .. }
         | Op::SetCurrency { .. }
+        | Op::ConnectRepo { .. }
+        | Op::ArchiveRepo { .. }
         | Op::Unknown => {}
     }
 }

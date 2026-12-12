@@ -18,10 +18,10 @@ pub use codec::{MAX_DEPTH, MAX_FRAME, ProtocolError, decode, decode_row, encode,
 pub use envelope::{Envelope, PROTOCOL_VERSION, accepts};
 pub use insights::{CyclePoint, FlowDay, MoneyReport, Report, Series};
 pub use message::{Change, ClientMessage, RejectCode, ServerMessage};
-pub use mutation::{Assignee, IssuePatch, Mutation, Op, Set};
+pub use mutation::{Assignee, IssuePatch, Mutation, Op, Secret, Set};
 pub use row::{
     ActivityField, ActivityRow, AttachmentRow, BudgetKind, BudgetRow, CommentRow, CurrencyRow,
-    IssueRow, LabelRow, MemberRow, MilestoneRow, NotificationKind, NotificationRow, ProjectCostRow,
-    ProjectMemberRow, ProjectRow, PurgedRow, RateRow, ReactionRow, Row, StateRow, TimeEntryRow,
-    TimeSource, ViewRow,
+    GitKind, GitLinkRow, GitState, IssueRow, LabelRow, MemberRow, MilestoneRow, NotificationKind,
+    NotificationRow, ProjectCostRow, ProjectMemberRow, ProjectRow, PurgedRow, RateRow, ReactionRow,
+    RepoRow, Row, StateRow, TimeEntryRow, TimeSource, ViewRow,
 };

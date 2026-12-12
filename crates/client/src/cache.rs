@@ -149,7 +149,7 @@ fn forget(tx: &Transaction<'_>, issue: IssueId) -> Result<(), CacheError> {
     )?;
     let mut about = Vec::new();
     let mut stored = tx.prepare(
-        "SELECT kind, id, payload FROM rows WHERE kind IN ('notification', 'attachment', 'time_entry')",
+        "SELECT kind, id, payload FROM rows WHERE kind IN ('notification', 'attachment', 'time_entry', 'git_link')",
     )?;
     let mut rows = stored.query([])?;
     while let Some(row) = rows.next()? {
@@ -158,6 +158,7 @@ fn forget(tx: &Transaction<'_>, issue: IssueId) -> Result<(), CacheError> {
             Row::Notification(notification) => notification.issue == issue,
             Row::Attachment(attachment) => attachment.issue == issue,
             Row::TimeEntry(entry) => entry.issue == issue,
+            Row::GitLink(link) => link.issue == issue,
             _ => false,
         };
         if on_issue {
@@ -198,6 +199,8 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
         Row::Milestone(milestone) => Some(("milestone", milestone.id.as_uuid())),
         Row::Attachment(attachment) => Some(("attachment", attachment.id.as_uuid())),
         Row::TimeEntry(entry) => Some(("time_entry", entry.id.as_uuid())),
+        Row::Repo(repo) => Some(("repo", repo.id.as_uuid())),
+        Row::GitLink(link) => Some(("git_link", link.id.as_uuid())),
         Row::Rate(rate) => Some(("rate", rate.id.as_uuid())),
         Row::Budget(budget) => Some(match budget.kind {
             BudgetKind::Hours => ("budget_hours", budget.project.as_uuid()),

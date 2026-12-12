@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use domain::{AttachmentId, IssueId, ProjectId, UserId, WorkspaceId};
+use domain::{AttachmentId, IssueId, ProjectId, RepoId, UserId, WorkspaceId};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
     Change, ClientMessage, Envelope, MAX_FRAME, Mutation, NotificationRow, Op, PROTOCOL_VERSION,
@@ -128,6 +128,8 @@ enum Command {
 
 pub struct Engine {
     shared: Arc<Shared>,
+    /// Base URL of the server, without a trailing slash.
+    server: String,
     files: Files,
     commands: Option<mpsc::UnboundedSender<Command>>,
     rejections: mpsc::UnboundedReceiver<Rejection>,
@@ -137,6 +139,11 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// Where GitHub posts a connected repo's webhook deliveries.
+    pub fn hook_url(&self, repo: RepoId) -> String {
+        format!("{}/github/{repo}", self.server)
+    }
+
     /// Loads the cache into memory, then connects in the background.
     pub fn start(config: Config, mut cache: Cache) -> Result<Self, EngineError> {
         let url = sync_url(&config.server, config.workspace)?;
@@ -186,6 +193,7 @@ impl Engine {
             .spawn(move || run(&runtime, &mut task, stopped))?;
         Ok(Self {
             shared,
+            server: config.server.trim_end_matches('/').to_owned(),
             files,
             commands: Some(commands),
             rejections,

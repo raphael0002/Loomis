@@ -456,7 +456,7 @@ async fn announce_joined(pool: &PgPool, hub: &Hub, user: UserId) -> Result<(), A
             &mut tx,
             workspace,
             None,
-            user,
+            Some(user),
             &row,
             user.as_uuid(),
             "update",
