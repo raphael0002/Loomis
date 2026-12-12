@@ -264,7 +264,8 @@ gpui_kit::assets::icon_assets!(
         Trash,
         Pin,
         Clock,
-        Archive
+        Archive,
+        House
     ]
 );
 

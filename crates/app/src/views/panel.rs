@@ -222,6 +222,7 @@ impl Workspace {
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
         self.close_insights(window, cx);
+        self.close_mine(window, cx);
         let changed = self.selected != Some(project);
         self.selected = Some(project);
         let elsewhere = |issue: IssueId, model: &client::Model| {

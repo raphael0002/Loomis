@@ -59,6 +59,17 @@ pub(super) fn today() -> Day {
         .unwrap_or_else(|| Day::from_ms(super::thread::now_ms()))
 }
 
+/// `day` as people say it: "today", "tomorrow", or "Jan 15".
+pub(super) fn day_text(day: Day, today: Day) -> String {
+    if day == today {
+        "today".to_owned()
+    } else if day == today.plus(1) {
+        "tomorrow".to_owned()
+    } else {
+        date_text(day, today)
+    }
+}
+
 /// "Jan 15", with the year when it is not this one.
 pub(super) fn date_text(day: Day, today: Day) -> String {
     let (year, month, date) = day.ymd();

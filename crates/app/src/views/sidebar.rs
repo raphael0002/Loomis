@@ -10,7 +10,10 @@ use gpui_kit::{
     Window, assets::IconName, div, prelude::*, px, svg, transparent_black,
 };
 
-use super::{CreateProject, OpenInbox, OpenPalette, Workspace, WorkspaceEvent, pins};
+use super::{
+    CreateProject, OpenHome, OpenInbox, OpenMyIssues, OpenPalette, Workspace, WorkspaceEvent,
+    mine::Kind, pins,
+};
 use crate::theme;
 
 pub(super) const WIDTH: f32 = 240.;
@@ -24,6 +27,8 @@ const SHORTCUTS: usize = 9;
 pub(super) struct Focus {
     search: FocusHandle,
     inbox: FocusHandle,
+    home: FocusHandle,
+    my_issues: FocusHandle,
     new_project: FocusHandle,
     sign_out: FocusHandle,
     /// The running timer chip.
@@ -40,6 +45,8 @@ impl Focus {
         Self {
             search: cx.focus_handle().tab_stop(true),
             inbox: cx.focus_handle().tab_stop(true),
+            home: cx.focus_handle().tab_stop(true),
+            my_issues: cx.focus_handle().tab_stop(true),
             new_project: cx.focus_handle().tab_stop(true),
             sign_out: cx.focus_handle().tab_stop(true),
             timer: cx.focus_handle().tab_stop(true),
@@ -279,6 +286,8 @@ fn render(
         .child(workspace_name(this, cx))
         .child(search(this, cx))
         .child(inbox(this, cx))
+        .child(screen_entry(this, Kind::Home, cx))
+        .child(screen_entry(this, Kind::MyIssues, cx))
         .when_some(current, ParentElement::child)
         .child(pins::render(this, cx))
         .child(projects_heading(&this.sidebar.new_project, &p))
@@ -340,6 +349,48 @@ fn search(this: &Workspace, cx: &mut Context<Workspace>) -> impl IntoElement {
     )
     .child(div().flex_1().child("Search…"))
     .child("Ctrl+K")
+}
+
+/// Home or My issues, under the Inbox.
+fn screen_entry(this: &Workspace, kind: Kind, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let p = theme::palette(cx);
+    let (id, name, keys, icon, focus) = match kind {
+        Kind::Home => (
+            "home-entry",
+            "Home",
+            "G then H",
+            IconName::House,
+            &this.sidebar.home,
+        ),
+        Kind::MyIssues => (
+            "my-issues-entry",
+            "My issues",
+            "G then M",
+            IconName::CircleUser,
+            &this.sidebar.my_issues,
+        ),
+    };
+    let open = this.showing(kind);
+    control(id, Role::Button, format!("{name}, {keys}"), focus, &p)
+        .aria_selected(open)
+        .h(px(28.))
+        .px_2()
+        .flex()
+        .items_center()
+        .gap_2()
+        .when(open, |row| row.bg(p.raised))
+        .on_click(move |_, window, cx| match kind {
+            Kind::Home => window.dispatch_action(Box::new(OpenHome), cx),
+            Kind::MyIssues => window.dispatch_action(Box::new(OpenMyIssues), cx),
+        })
+        .child(
+            svg()
+                .path(icon.path())
+                .size(px(14.))
+                .flex_none()
+                .text_color(p.text_muted),
+        )
+        .child(div().flex_1().child(name))
 }
 
 /// Opens the Inbox; the unread count shows beside it, and in its name.

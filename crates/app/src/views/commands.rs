@@ -7,13 +7,13 @@ use super::{
     ChangeRole, ClearFilters, ColumnLeft, ColumnRight, CommentOnIssue, CopyInvite, CreateIssue,
     CreateProject, DeleteComment, DeleteView, Dismiss, EditComment, EditDescription, FilePin,
     FocusNext, FocusPrevious, GroupBy, InvitePeople, LogTime, MoveDown, MoveLeft, MoveRight,
-    MoveUp, NextIssue, NextProject, OpenBudget, OpenFilter, OpenInbox, OpenInsights, OpenPalette,
-    OpenPeople, OrderBy, PickAssignee, PickDue, PickEstimate, PickLabels, PickMilestone,
-    PickParent, PickPriority, PickStatus, PinToSidebar, PreviousIssue, PreviousProject, Project1,
-    Project2, Project3, Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue,
-    ReactToComment, ReadAll, RemoveRate, ReplyToComment, SaveView, SetHoursBudget, SetMoneyBudget,
-    SetProjectDates, ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleFinance, ToggleLayout,
-    ToggleRead, ToggleSidebar, ToggleTimer, Undo,
+    MoveUp, NextIssue, NextProject, OpenBudget, OpenFilter, OpenHome, OpenInbox, OpenInsights,
+    OpenMyIssues, OpenPalette, OpenPeople, OrderBy, PickAssignee, PickDue, PickEstimate,
+    PickLabels, PickMilestone, PickParent, PickPriority, PickStatus, PinToSidebar, PreviousIssue,
+    PreviousProject, Project1, Project2, Project3, Project4, Project5, Project6, Project7,
+    Project8, Project9, PurgeIssue, ReactToComment, ReadAll, RemoveRate, ReplyToComment, SaveView,
+    SetHoursBudget, SetMoneyBudget, SetProjectDates, ToggleArchived, ToggleAutoTimer, ToggleChosen,
+    ToggleFinance, ToggleLayout, ToggleRead, ToggleSidebar, ToggleTimer, Undo,
 };
 
 /// Where a command's keys work.
@@ -59,7 +59,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 76] = [
+pub(super) static COMMANDS: [Command; 78] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -126,6 +126,8 @@ pub(super) static COMMANDS: [Command; 76] = [
     command!("Edit comment", EditComment, ["e"], scope: Comment, listed: false),
     command!("Delete comment", DeleteComment, ["shift-delete"], scope: Comment, listed: false),
     command!("Inbox", OpenInbox, ["g i"], scope: Free, listed: true),
+    command!("Home", OpenHome, ["g h"], scope: Free, listed: true),
+    command!("My issues", OpenMyIssues, ["g m"], scope: Free, listed: true),
     command!("Mark read or unread", ToggleRead, ["u"], scope: Inbox, listed: false),
     command!("Mark all notifications read", ReadAll, ["shift-u"], scope: Inbox, listed: true),
     command!("Time & budget", OpenBudget, ["ctrl-shift-b"], scope: Anywhere, listed: true),

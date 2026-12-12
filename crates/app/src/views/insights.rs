@@ -18,7 +18,7 @@ use super::{
     budget::hours_text,
     panel::Aim,
     picker::{Picker, Typed},
-    planning::{date_text, today},
+    planning::{date_text, day_text, today},
 };
 use crate::theme;
 
@@ -37,15 +37,6 @@ pub(super) fn actions(
     .on_action(cx.listener(|this, _: &SetProjectDates, window, cx| {
         this.open_dates(window, cx);
     }))
-}
-
-/// `day` as people say it: "today", or "Jan 15".
-fn day_text(day: Day, today: Day) -> String {
-    if day == today {
-        "today".to_owned()
-    } else {
-        date_text(day, today)
-    }
 }
 
 fn offer_dates(query: &str) -> Option<String> {
@@ -148,6 +139,7 @@ impl Workspace {
         self.close_people(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
+        self.close_mine(window, cx);
         if self.insights.is_none() {
             self.close_picker(window, cx);
             self.insights = Some(Screen {

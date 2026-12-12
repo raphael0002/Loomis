@@ -4,6 +4,7 @@
 mod comment;
 mod day;
 mod error;
+mod home;
 mod id;
 mod insights;
 mod issue;
@@ -24,6 +25,7 @@ pub use comment::{
 };
 pub use day::Day;
 pub use error::DomainError;
+pub use home::{Section, progress_percent, progress_step, section};
 pub use id::{
     AttachmentId, CommentId, IssueId, LabelId, MilestoneId, NotificationId, ProjectId, RateId,
     TimeEntryId, UserId, ViewId, WorkflowStateId, WorkspaceId,

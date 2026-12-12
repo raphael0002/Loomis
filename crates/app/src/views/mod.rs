@@ -6,6 +6,7 @@ mod commands;
 mod inbox;
 mod insights;
 mod list;
+mod mine;
 mod new_project;
 mod palette;
 mod panel;
@@ -113,7 +114,9 @@ actions!(
         ChangeCurrency,
         ToggleFinance,
         OpenInsights,
-        SetProjectDates
+        SetProjectDates,
+        OpenHome,
+        OpenMyIssues
     ]
 );
 
@@ -181,6 +184,8 @@ pub(crate) struct Workspace {
     budget: Option<budget::Budget>,
     /// Insights, shown instead of the issues while open.
     insights: Option<insights::Screen>,
+    /// Home or My issues, shown instead of the issues while open.
+    mine: Option<mine::Screen>,
     /// Newest last; Ctrl+Z takes back the newest.
     undo: VecDeque<Step>,
     next_step: u64,
@@ -267,6 +272,7 @@ impl Workspace {
             inbox: None,
             budget: None,
             insights: None,
+            mine: None,
             undo: VecDeque::new(),
             next_step: 0,
             toasts: VecDeque::new(),
@@ -526,6 +532,7 @@ impl Workspace {
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
         self.close_insights(window, cx);
+        self.close_mine(window, cx);
         if !self.can_write(cx) {
             return;
         }
@@ -560,14 +567,16 @@ impl Workspace {
             .or_else(|| inbox::render(self, window, cx))
             .or_else(|| budget::render(self, window, cx))
             .or_else(|| insights::render(self, window, cx))
+            .or_else(|| mine::render(self, window, cx))
     }
 
-    /// People, the Inbox, Time & budget or Insights is shown instead of the issues.
+    /// People, the Inbox, Time & budget, Insights, Home or My issues is shown instead of the issues.
     fn screen_open(&self) -> bool {
         self.people.is_some()
             || self.inbox.is_some()
             || self.budget.is_some()
             || self.insights.is_some()
+            || self.mine.is_some()
     }
 
     /// Selects and focuses `id` in the current layout.
@@ -591,6 +600,9 @@ impl Workspace {
         }
         if self.insights.is_some() {
             return;
+        }
+        if self.mine.is_some() {
+            return self.step_mine(rows, window, cx);
         }
         match self.layout {
             Layout::List if columns == 0 => self.list.step(rows, window, cx),
@@ -650,6 +662,7 @@ impl Workspace {
             || self.close_inbox(window, cx)
             || self.close_budget(window, cx)
             || self.close_insights(window, cx)
+            || self.close_mine(window, cx)
             || self.close_panel(window, cx)
             || self.toasts.pop_back().is_some();
         if !closed {
@@ -808,6 +821,7 @@ impl Render for Workspace {
             .map(|root| inbox::actions(root, cx))
             .map(|root| budget::actions(root, cx))
             .map(|root| insights::actions(root, cx))
+            .map(|root| mine::actions(root, cx))
             .map(|root| thread::actions(root, cx))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))

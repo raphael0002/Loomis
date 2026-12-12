@@ -264,6 +264,12 @@ impl Model {
         self.shown.issues.values()
     }
 
+    /// Live issues assigned to this user, in every project they see.
+    pub fn mine(&self) -> impl Iterator<Item = &IssueRow> {
+        self.issues()
+            .filter(|issue| issue.assignee == Some(self.me) && !issue.archived)
+    }
+
     pub fn members(&self) -> impl Iterator<Item = &MemberRow> {
         self.shown.members.values()
     }
