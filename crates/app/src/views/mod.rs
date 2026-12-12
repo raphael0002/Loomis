@@ -271,6 +271,9 @@ impl Workspace {
         if !self.can_write(cx) {
             return;
         }
+        if self.restore_refused(step) {
+            return self.show_toast(view_bar::views_full_text(), cx);
+        }
         let Some(Step { ops, .. }) = self
             .undo
             .iter()
@@ -295,6 +298,25 @@ impl Workspace {
         for op in live {
             self.mutate(op, cx);
         }
+    }
+
+    /// True when `step` brings back a deleted view into a project already at the limit; the
+    /// step stays, so deleting another view and undoing again works.
+    fn restore_refused(&self, step: u64) -> bool {
+        let model = self.engine.model();
+        self.undo
+            .iter()
+            .filter(|s| s.id == step)
+            .flat_map(|s| &s.ops)
+            .any(|op| match op {
+                Op::ArchiveView {
+                    id,
+                    archived: false,
+                } => model
+                    .view(*id)
+                    .is_some_and(|v| v.archived && model.views_full(v.project)),
+                _ => false,
+            })
     }
 
     /// The Undo button: by toast id, since the toast may have moved or expired since drawn.

@@ -3,7 +3,7 @@
 //! returns to exactly what it showed before.
 use std::collections::HashMap;
 
-use domain::{IssueId, ProjectId, UserId, ViewId, WorkflowStateId};
+use domain::{IssueId, ProjectId, UserId, VIEWS_MAX, ViewId, WorkflowStateId};
 use protocol::{
     Assignee, Change, IssuePatch, IssueRow, MemberRow, Mutation, Op, ProjectRow, Row, StateRow,
     ViewRow,
@@ -193,6 +193,16 @@ impl Model {
 
     pub fn view(&self, id: ViewId) -> Option<&ViewRow> {
         self.shown.views.get(&id)
+    }
+
+    /// True when this user already keeps `VIEWS_MAX` live views in `project`; the server
+    /// refuses one more.
+    pub fn views_full(&self, project: ProjectId) -> bool {
+        let live = self
+            .views()
+            .filter(|v| v.project == project && v.owner == self.me && !v.archived)
+            .count();
+        live >= VIEWS_MAX as usize
     }
 
     /// The last server change these rows include.

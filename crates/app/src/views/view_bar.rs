@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use domain::{
-    DomainError, Facets, Filter, Grouping, MembershipStatus, Order, VIEW_NAME_MAX, ViewId,
-    priority_rank, view_name,
+    DomainError, Facets, Filter, Grouping, MembershipStatus, Order, VIEW_NAME_MAX, VIEWS_MAX,
+    ViewId, priority_rank, view_name,
 };
 use gpui_kit::{
     Div, Entity, FocusHandle, Role, SharedString, Stateful, Subscription, Window,
@@ -312,6 +312,9 @@ impl Workspace {
             }
             Err(_) => return self.show_toast("Give the view a name first.", cx),
         };
+        if self.engine.model().views_full(project) {
+            return self.show_toast(views_full_text(), cx);
+        }
         let id = ViewId::from_uuid(Uuid::now_v7());
         let op = self.save_op(id, project, name.clone());
         if self.can_write(cx) && self.mutate(op, cx) {
@@ -604,4 +607,9 @@ fn arrangement(
                 .on_click(cx.listener(|this, _, _, cx| this.delete_view(cx))),
             )
         })
+}
+
+/// Why one more saved view is refused, and the way out.
+pub(super) fn views_full_text() -> String {
+    format!("You keep {VIEWS_MAX} saved views in this project, the most allowed. Delete one first.")
 }
