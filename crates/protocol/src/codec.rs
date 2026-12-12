@@ -5,7 +5,7 @@
 use serde::{Serialize, de::DeserializeOwned, de::IgnoredAny};
 use uuid::Uuid;
 
-use crate::{Envelope, Row, accepts};
+use crate::{Envelope, Mutation, Row, accepts};
 
 /// Largest frame either side sends or accepts (1 MiB); snapshots are chunked below it.
 pub const MAX_FRAME: usize = 1 << 20;
@@ -42,6 +42,20 @@ pub fn encode_row(row: &Row) -> Result<Vec<u8>, ProtocolError> {
 
 /// Decodes a stored row with the same size and structure checks as a frame.
 pub fn decode_row(bytes: &[u8]) -> Result<Row, ProtocolError> {
+    decode_stored(bytes)
+}
+
+/// One write on its own: what a client keeps on disk while the server cannot be reached.
+pub fn encode_mutation(mutation: &Mutation) -> Result<Vec<u8>, ProtocolError> {
+    encode_value(mutation)
+}
+
+/// Decodes a stored write with the same size and structure checks as a frame.
+pub fn decode_mutation(bytes: &[u8]) -> Result<Mutation, ProtocolError> {
+    decode_stored(bytes)
+}
+
+fn decode_stored<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ProtocolError> {
     if bytes.len() > MAX_FRAME {
         return Err(ProtocolError::TooLarge);
     }

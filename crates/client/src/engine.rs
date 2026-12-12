@@ -1,8 +1,10 @@
 //! Keeps the model in step with the server. One OS thread runs a small tokio runtime that owns the
 //! socket and the cache, so the UI thread never waits on disk or network. Writes show at once and
 //! are sent with a stable id; after a reconnect, unacknowledged writes are sent again and the
-//! server applies each id once (ADR 0002).
+//! server applies each id once (ADR 0002). Writes made without a connection wait in the cache's
+//! outbox, so they survive a restart and go out in order once Loomis reconnects (P2-M08).
 use std::{
+    collections::HashSet,
     sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard},
     thread::JoinHandle,
     time::Duration,
@@ -48,6 +50,8 @@ const CLOSE_READ_TIMEOUT: Duration = Duration::from_secs(1);
 const CLOSE_GOING_AWAY: u16 = 1001;
 const CLOSE_POLICY: u16 = 1008;
 const CLOSE_TRY_AGAIN: u16 = 1013;
+/// Most writes kept for the server while it cannot be reached.
+pub const OUTBOX_MAX: usize = 1_000;
 
 pub struct Config {
     /// Base URL of the Loomis server; https, or http for this machine only.
@@ -61,7 +65,7 @@ pub struct Config {
 pub enum Connection {
     Connecting,
     Online,
-    /// Waiting to retry; writes are refused until back online.
+    /// Waiting to retry; writes wait in the outbox until back online.
     Offline,
     /// The session ended or the token was refused; waits for `set_token`.
     NeedsAuth,
@@ -84,8 +88,11 @@ pub struct Rejection {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum EngineError {
-    #[error("not connected; try again when back online")]
+    /// The sync thread is gone, so nothing can keep a write.
+    #[error("Loomis stopped syncing; restart it to save changes")]
     Offline,
+    #[error("too many changes are waiting for the server")]
+    Full,
     #[error("the server address must be https (plain http only for this machine)")]
     BadUrl,
     #[error(transparent)]
@@ -156,12 +163,17 @@ impl Engine {
             cache.replace(&[], 0)?;
             (Vec::new(), 0)
         };
+        let mut model = Model::new(config.user, rows, cursor);
+        // A damaged outbox must not keep the app from opening; its writes are lost either way.
+        for mutation in cache.queued().unwrap_or_default() {
+            model.push(mutation);
+        }
         let (status, _) = watch::channel(Status {
             connection: Connection::Connecting,
             version: 0,
         });
         let shared = Arc::new(Shared {
-            model: RwLock::new(Model::new(config.user, rows, cursor)),
+            model: RwLock::new(model),
             status,
         });
         let (commands, inbox) = mpsc::unbounded_channel();
@@ -187,6 +199,7 @@ impl Engine {
             arrived,
             watching: None,
             insights: Watch::default(),
+            greeted: HashSet::new(),
         };
         let thread = std::thread::Builder::new()
             .name("loomis-sync".into())
@@ -226,10 +239,11 @@ impl Engine {
         &mut self.arrivals
     }
 
-    /// Shows `op` at once and sends it; returns the mutation id `Rejection`s refer to.
+    /// Shows `op` at once and sends it, or keeps it for when Loomis reconnects; returns the
+    /// mutation id `Rejection`s refer to. `Full` once `OUTBOX_MAX` writes are waiting.
     pub fn mutate(&self, op: Op) -> Result<Uuid, EngineError> {
-        if self.shared.status.borrow().connection != Connection::Online {
-            return Err(EngineError::Offline);
+        if self.model().waiting() >= OUTBOX_MAX {
+            return Err(EngineError::Full);
         }
         let mutation = Mutation {
             id: Uuid::now_v7(),
@@ -423,6 +437,8 @@ struct SyncTask {
     /// The issue whose history to load, and where this user is shown looking, on connect.
     watching: Option<IssueId>,
     insights: Watch,
+    /// Writes the greeting of this connection already sent.
+    greeted: HashSet<Uuid>,
 }
 
 /// The watched project's Insights requests: one in flight at a time, and one more after it when
@@ -442,9 +458,32 @@ fn run(runtime: &Runtime, task: &mut SyncTask, stop: oneshot::Receiver<()>) {
             _ = stop => {}
         }
     });
+    task.keep_the_rest();
 }
 
 impl SyncTask {
+    /// Puts `mutation` in the outbox before it goes anywhere. Should the disk refuse, the write
+    /// still waits in memory and goes out on the next connection; only a restart before then
+    /// loses it.
+    fn keep(&mut self, mutation: &Mutation) {
+        let _ = self.cache.queue(mutation);
+    }
+
+    /// Takes an answered write out of the outbox. Should the disk refuse, it is sent again on
+    /// the next start and answered again: an applied one by its receipt, a refused one refused.
+    fn answered(&mut self, mutation: Uuid) {
+        let _ = self.cache.unqueue(mutation);
+    }
+
+    /// On close: writes still in the channel go to the outbox, to be sent on the next start.
+    fn keep_the_rest(&mut self) {
+        while let Ok(command) = self.inbox.try_recv() {
+            if let Command::Send(mutation) = command {
+                self.keep(&mutation);
+            }
+        }
+    }
+
     async fn run(&mut self) {
         let mut attempt = 0;
         loop {
@@ -508,8 +547,8 @@ impl SyncTask {
                     }
                     Some(Command::Watch(issue)) => self.watching = issue,
                     Some(Command::Insights(project)) => self.insights.project = project,
-                    // Already pending in the model; sent again once connected.
-                    Some(Command::Send(_)) => {}
+                    // Pending in the model; sent with the others once connected.
+                    Some(Command::Send(mutation)) => self.keep(&mutation),
                 },
             }
         }
@@ -531,6 +570,11 @@ impl SyncTask {
             last_sync_id: self.shared.model().cursor(),
         };
         let unacked: Vec<Mutation> = self.shared.model().unacked().cloned().collect();
+        // Kept again in case the disk refused one earlier; a kept write is not added twice.
+        for mutation in &unacked {
+            self.keep(mutation);
+        }
+        self.greeted = unacked.iter().map(|mutation| mutation.id).collect();
         let mut greeting = vec![hello];
         greeting.extend(unacked.into_iter().map(ClientMessage::Mutate));
         if let Some(issue) = self.watching {
@@ -591,7 +635,7 @@ impl SyncTask {
             match self.inbox.recv().await {
                 None => return Ended::Stop,
                 Some(Command::Token(token)) => self.token = token,
-                Some(Command::Send(_)) => {}
+                Some(Command::Send(mutation)) => self.keep(&mutation),
                 Some(Command::Watch(issue)) => self.watching = issue,
                 Some(Command::Insights(project)) => self.insights.project = project,
             }
@@ -645,7 +689,22 @@ impl SyncTask {
                 command = self.inbox.recv() => match command {
                     None => return Ended::Stop,
                     Some(Command::Token(token)) => self.token = token,
+                    // The greeting may have sent it already, and the server may even have
+                    // answered it: a refused write has no receipt, so sending it again could
+                    // apply what the UI already took back.
                     Some(Command::Send(mutation)) => {
+                        let waiting = self
+                            .shared
+                            .model()
+                            .unacked()
+                            .any(|pending| pending.id == mutation.id);
+                        if !waiting {
+                            continue;
+                        }
+                        self.keep(&mutation);
+                        if self.greeted.remove(&mutation.id) {
+                            continue;
+                        }
                         if send(socket, ClientMessage::Mutate(mutation)).await.is_err() {
                             return Ended::Closed(close_code(socket).await);
                         }
@@ -711,8 +770,12 @@ impl SyncTask {
         snapshot: &mut Vec<Row>,
     ) -> Result<Received, CacheError> {
         match message {
-            ServerMessage::Ack { mutation, sync_id } => self.shared.model().ack(mutation, sync_id),
+            ServerMessage::Ack { mutation, sync_id } => {
+                self.shared.model().ack(mutation, sync_id);
+                self.answered(mutation);
+            }
             ServerMessage::Reject { mutation, code } => {
+                self.answered(mutation);
                 if self.shared.model().reject(mutation) {
                     // The UI may have stopped listening; the model is already rolled back.
                     let _ = self.rejected.send(Rejection { mutation, code });

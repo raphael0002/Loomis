@@ -14,7 +14,10 @@ mod row;
 pub use auth::{
     AttachmentLink, AuthConfig, Me, MyWorkspace, Provider, RefreshRequest, SignInRequest, Tokens,
 };
-pub use codec::{MAX_DEPTH, MAX_FRAME, ProtocolError, decode, decode_row, encode, encode_row};
+pub use codec::{
+    MAX_DEPTH, MAX_FRAME, ProtocolError, decode, decode_mutation, decode_row, encode,
+    encode_mutation, encode_row,
+};
 pub use envelope::{Envelope, PROTOCOL_VERSION, accepts};
 pub use insights::{CyclePoint, FlowDay, MoneyReport, Report, Series};
 pub use message::{Change, ClientMessage, RejectCode, ServerMessage};

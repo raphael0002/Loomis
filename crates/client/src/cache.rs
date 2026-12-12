@@ -5,7 +5,10 @@ use sha2::{Digest, Sha256};
 use std::{path::Path, time::Duration};
 
 use domain::{IssueId, UserId};
-use protocol::{BudgetKind, Change, ProtocolError, Row, decode_row, encode_row};
+use protocol::{
+    BudgetKind, Change, Mutation, ProtocolError, Row, decode_mutation, decode_row, encode_mutation,
+    encode_row,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
@@ -38,13 +41,19 @@ impl Cache {
         if version != SCHEMA_VERSION {
             conn.execute_batch(
                 "DROP TABLE IF EXISTS rows;
-                 DROP TABLE IF EXISTS meta;
                  CREATE TABLE rows (kind TEXT NOT NULL, id BLOB NOT NULL, payload BLOB NOT NULL,
                                     PRIMARY KEY (kind, id)) WITHOUT ROWID;
-                 CREATE TABLE meta (key TEXT PRIMARY KEY, value NOT NULL);",
+                 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value NOT NULL);
+                 DELETE FROM meta WHERE key <> 'user';",
             )?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
+        // Kept, like the owner, when the rows are dropped: rows can be fetched again, writes made
+        // offline cannot.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY, id BLOB NOT NULL UNIQUE,
+                                                payload BLOB NOT NULL);",
+        )?;
         Ok(Self { conn })
     }
 
@@ -74,6 +83,7 @@ impl Cache {
             return Ok(());
         }
         self.replace(&[], 0)?;
+        self.conn.execute("DELETE FROM outbox", [])?;
         self.conn.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('user', ?1)",
             [user.as_uuid().as_bytes().as_slice()],
@@ -111,6 +121,49 @@ impl Cache {
             [up_to],
         )?;
         Ok(tx.commit()?)
+    }
+
+    /// Keeps `mutation` until the server answers it; keeping it twice keeps its first place.
+    pub(crate) fn queue(&mut self, mutation: &Mutation) -> Result<(), CacheError> {
+        self.conn
+            .prepare_cached("INSERT OR IGNORE INTO outbox (id, payload) VALUES (?1, ?2)")?
+            .execute(params![
+                mutation.id.as_bytes().as_slice(),
+                encode_mutation(mutation)?
+            ])?;
+        Ok(())
+    }
+
+    /// Forgets an answered write.
+    pub(crate) fn unqueue(&mut self, mutation: Uuid) -> Result<(), CacheError> {
+        self.conn
+            .prepare_cached("DELETE FROM outbox WHERE id = ?1")?
+            .execute([mutation.as_bytes().as_slice()])?;
+        Ok(())
+    }
+
+    /// Writes still waiting for an answer, oldest first. One this build cannot read is dropped:
+    /// the server would refuse it anyway.
+    pub(crate) fn queued(&mut self) -> Result<Vec<Mutation>, CacheError> {
+        let mut queued = Vec::new();
+        let mut unreadable = Vec::new();
+        {
+            let mut statement = self
+                .conn
+                .prepare("SELECT seq, payload FROM outbox ORDER BY seq")?;
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                match decode_mutation(&row.get::<_, Vec<u8>>(1)?) {
+                    Ok(mutation) => queued.push(mutation),
+                    Err(_) => unreadable.push(row.get::<_, i64>(0)?),
+                }
+            }
+        }
+        for seq in unreadable {
+            self.conn
+                .execute("DELETE FROM outbox WHERE seq = ?1", [seq])?;
+        }
+        Ok(queued)
     }
 
     /// Replaces everything with a snapshot taken at `up_to`.

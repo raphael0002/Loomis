@@ -485,6 +485,11 @@ impl Model {
         self.pending.len()
     }
 
+    /// Writes the server has not answered yet: queued offline or on their way.
+    pub fn waiting(&self) -> usize {
+        self.unacked().count()
+    }
+
     pub(crate) fn unacked(&self) -> impl Iterator<Item = &Mutation> {
         self.pending
             .iter()

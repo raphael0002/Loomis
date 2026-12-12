@@ -250,7 +250,22 @@ impl Shell {
             if let Ok(Ended::SignedOut) = refreshing.await {
                 // The window may be closing; then there is nobody to tell.
                 let _ = this.update_in(cx, |this, window, cx| {
-                    let reason = "Your session ended. Sign in again.";
+                    let waiting = match &this.screen {
+                        Screen::Ready { workspace, .. } => {
+                            workspace.read(cx).engine().model().waiting()
+                        }
+                        Screen::SignIn { .. } => 0,
+                    };
+                    let reason = match waiting {
+                        0 => "Your session ended. Sign in again.".to_owned(),
+                        1 => "Your session ended. Sign in again. 1 change had not reached the \
+                              server and was discarded."
+                            .to_owned(),
+                        n => format!(
+                            "Your session ended. Sign in again. {n} changes had not reached the \
+                             server and were discarded."
+                        ),
+                    };
                     this.sign_out(Some(reason.into()), window, cx);
                 });
             }

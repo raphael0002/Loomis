@@ -11,8 +11,7 @@ use gpui_kit::{
 };
 
 use super::{
-    CreateProject, OpenHome, OpenInbox, OpenMyIssues, OpenPalette, Workspace, WorkspaceEvent,
-    mine::Kind, pins,
+    CreateProject, OpenHome, OpenInbox, OpenMyIssues, OpenPalette, Workspace, mine::Kind, pins,
 };
 use crate::theme;
 
@@ -689,10 +688,11 @@ fn footer(this: &Workspace, cx: &mut Context<Workspace>) -> impl IntoElement {
                 &this.sidebar.sign_out,
                 &p,
             )
+            .debug_selector(|| "sign-out".to_owned())
             .px_2()
             .py_1()
             .text_color(p.text_muted)
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::SignOut)))
+            .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx)))
             .child("Sign out"),
         )
 }

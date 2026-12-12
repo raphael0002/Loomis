@@ -127,6 +127,7 @@ actions!(
 
 const CONTEXT: &str = "Workspace";
 const TOAST_FOR: Duration = Duration::from_secs(4);
+const SIGN_OUT_CONFIRM: Duration = Duration::from_secs(8);
 
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys(commands::bindings(CONTEXT, thread::CONTEXT));
@@ -192,6 +193,8 @@ pub(crate) struct Workspace {
     next_toast: u64,
     /// The issue a first Shift+Delete asked to purge, and when.
     purge_armed: Option<(IssueId, Instant)>,
+    /// When Sign out last warned that writes would be lost; a second press soon after goes on.
+    sign_out_armed: Option<Instant>,
     /// This window, for the tray menu.
     window: AnyWindowHandle,
     /// Redraws the timer chip each time its minute turns; `None` while no timer runs.
@@ -277,6 +280,7 @@ impl Workspace {
             toasts: VecDeque::new(),
             next_toast: 0,
             purge_armed: None,
+            sign_out_armed: None,
             window: window.window_handle(),
             timer_tick: None,
             connection,
@@ -288,16 +292,43 @@ impl Workspace {
         &self.engine
     }
 
-    /// True when writes are possible; otherwise explains why not.
-    fn can_write(&mut self, cx: &mut Context<Self>) -> bool {
-        let connection = self.engine.watch().borrow().connection;
-        let reason = match connection {
-            Connection::Online => return true,
-            Connection::Connecting => "Still connecting. Try again in a moment.",
-            Connection::Offline => "You're offline. New work can start once Loomis reconnects.",
-            Connection::NeedsAuth => "Signing you in again. Try again in a moment.",
+    /// Signs out. With writes still waiting for the server the first press warns, since signing
+    /// out deletes them with the cache; a second press within a few seconds goes on.
+    fn sign_out(&mut self, cx: &mut Context<Self>) {
+        let waiting = self.engine.model().waiting();
+        let armed = self
+            .sign_out_armed
+            .take()
+            .is_some_and(|at| at.elapsed() < SIGN_OUT_CONFIRM);
+        if waiting == 0 || armed {
+            return cx.emit(WorkspaceEvent::SignOut);
+        }
+        self.sign_out_armed = Some(Instant::now());
+        let changes = if waiting == 1 {
+            "1 change has".to_owned()
+        } else {
+            format!("{waiting} changes have")
         };
-        self.show_toast(reason, cx);
+        self.show_toast(
+            format!("{changes} not reached the server. Sign out again to discard them."),
+            cx,
+        );
+    }
+
+    /// Writes are kept while offline; only a full outbox stops new ones.
+    fn can_write(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.engine.model().waiting() < client::OUTBOX_MAX {
+            return true;
+        }
+        let text = if self.engine.watch().borrow().connection == Connection::Online {
+            "Loomis is catching up with the server. Try again in a moment.".to_owned()
+        } else {
+            format!(
+                "{} changes are waiting for the server. Reconnect to keep working.",
+                client::OUTBOX_MAX
+            )
+        };
+        self.show_toast(text, cx);
         false
     }
 
@@ -486,7 +517,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Shows `op` at once and sends it; offline it explains instead.
+    /// Shows `op` at once and sends it, or keeps it until Loomis reconnects.
     fn mutate(&mut self, op: Op, cx: &mut Context<Self>) -> bool {
         match self.engine.mutate(op) {
             Ok(_) => {
@@ -494,10 +525,11 @@ impl Workspace {
                 true
             }
             Err(EngineError::Offline) => {
-                // The connection dropped between the check and the write.
-                if self.can_write(cx) {
-                    self.show_toast("The connection dropped. Try again in a moment.", cx);
-                }
+                // The sync thread is gone: nothing can keep the write.
+                self.show_toast(
+                    "Loomis stopped syncing. Restart it to save this change.",
+                    cx,
+                );
                 false
             }
             Err(error) => {
@@ -801,6 +833,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(cx);
         let connection = self.engine.watch().borrow().connection;
+        let banner = banner(connection, self.engine.model().waiting(), &p);
         let (sidebar, peeked) = sidebar::place(self, window, cx);
         div()
             .id("workspace")
@@ -858,9 +891,7 @@ impl Render for Workspace {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .when(connection == Connection::Offline, |main| {
-                        main.child(banner(&p))
-                    })
+                    .children(banner)
                     .child(
                         div()
                             .flex_1()
@@ -985,20 +1016,34 @@ fn view_actions(
         .on_action(cx.listener(Workspace::open_palette))
 }
 
-fn banner(p: &theme::Palette) -> impl IntoElement {
-    let text = "Offline. Changes wait until Loomis reconnects.";
-    div()
-        .id("offline")
-        .role(Role::Status)
-        .aria_label(text)
-        .px_3()
-        .py_1p5()
-        .rounded(px(6.))
-        .bg(p.raised)
-        .border_1()
-        .border_color(p.danger)
-        .text_color(p.text)
-        .child(text)
+/// Offline, always; while connecting or signing in again, only with changes waiting.
+fn banner(connection: Connection, waiting: usize, p: &theme::Palette) -> Option<impl IntoElement> {
+    let state = match connection {
+        Connection::Online => return None,
+        Connection::Offline => "Offline.",
+        Connection::Connecting | Connection::NeedsAuth if waiting == 0 => return None,
+        Connection::Connecting | Connection::NeedsAuth => "Reconnecting.",
+    };
+    let text: SharedString = match waiting {
+        0 => format!("{state} Changes you make now are kept and sent when Loomis reconnects."),
+        1 => format!("{state} 1 change waiting to sync."),
+        n => format!("{state} {n} changes waiting to sync."),
+    }
+    .into();
+    Some(
+        div()
+            .id("offline")
+            .role(Role::Status)
+            .aria_label(text.clone())
+            .px_3()
+            .py_1p5()
+            .rounded(px(6.))
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.danger)
+            .text_color(p.text)
+            .child(text),
+    )
 }
 
 fn toast_view(

@@ -161,10 +161,9 @@ impl Workspace {
         }
     }
 
-    /// Marks `ids` read or unread when online, in writes the server accepts; offline the Inbox
-    /// stays as it is.
+    /// Marks `ids` read or unread, in writes the server accepts; offline they wait like any other.
     fn mark(&mut self, ids: &[NotificationId], read: bool, cx: &mut Context<Self>) -> bool {
-        if ids.is_empty() || self.engine.watch().borrow().connection != client::Connection::Online {
+        if ids.is_empty() {
             return false;
         }
         ids.chunks(READ_BATCH_MAX).all(|ids| {
