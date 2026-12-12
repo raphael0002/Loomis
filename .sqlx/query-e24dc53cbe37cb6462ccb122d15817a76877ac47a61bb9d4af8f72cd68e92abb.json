@@ -1,0 +1,61 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT i.number, s.category,\n               (extract(epoch FROM i.created_at) * 1000)::bigint AS \"created_ms!\",\n               (extract(epoch FROM i.started_at) * 1000)::bigint AS started_ms,\n               (extract(epoch FROM i.completed_at) * 1000)::bigint AS completed_ms\n           FROM issues i JOIN workflow_states s ON s.id = i.state_id\n           WHERE i.project_id = $1 AND i.archived_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "number",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "category",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workflow_states",
+            "name": "category"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "created_ms!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "started_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "completed_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "e24dc53cbe37cb6462ccb122d15817a76877ac47a61bb9d4af8f72cd68e92abb"
+}

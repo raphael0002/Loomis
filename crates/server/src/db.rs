@@ -91,6 +91,7 @@ pub async fn bootstrap(
     )
     .execute(&mut *tx)
     .await?;
+    crate::jobs::schedule_nightly(&mut tx, workspace).await?;
     // The same person may own several workspaces: an existing user is reused, not duplicated.
     let user = sqlx::query_scalar!(
         "INSERT INTO users (id, email, name) VALUES ($1, $2, $3) \
@@ -140,6 +141,18 @@ pub(crate) async fn begin_write(pool: &PgPool, workspace: WorkspaceId) -> Result
          set_config('idle_in_transaction_session_timeout', '30s', true), \
          set_config('app.workspace_id', '{workspace}', true), \
          pg_advisory_xact_lock(hashtextextended('{workspace}', 0))"
+    );
+    Ok(pool.begin_with(sqlx::AssertSqlSafe(begin)).await?)
+}
+
+/// A background job's transaction in `workspace`: scoped like a write, but without the writer
+/// lock, so a long job never holds up people's edits; every query sees one instant. Only for
+/// server-only tables.
+pub(crate) async fn begin_job(pool: &PgPool, workspace: WorkspaceId) -> Result<Tx, DbError> {
+    let begin = format!(
+        "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT set_config('lock_timeout', '2s', true), \
+         set_config('statement_timeout', '60s', true), \
+         set_config('app.workspace_id', '{workspace}', true)"
     );
     Ok(pool.begin_with(sqlx::AssertSqlSafe(begin)).await?)
 }

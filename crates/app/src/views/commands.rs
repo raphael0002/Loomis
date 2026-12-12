@@ -7,13 +7,13 @@ use super::{
     ChangeRole, ClearFilters, ColumnLeft, ColumnRight, CommentOnIssue, CopyInvite, CreateIssue,
     CreateProject, DeleteComment, DeleteView, Dismiss, EditComment, EditDescription, FilePin,
     FocusNext, FocusPrevious, GroupBy, InvitePeople, LogTime, MoveDown, MoveLeft, MoveRight,
-    MoveUp, NextIssue, NextProject, OpenBudget, OpenFilter, OpenInbox, OpenPalette, OpenPeople,
-    OrderBy, PickAssignee, PickDue, PickEstimate, PickLabels, PickMilestone, PickParent,
-    PickPriority, PickStatus, PinToSidebar, PreviousIssue, PreviousProject, Project1, Project2,
-    Project3, Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue,
+    MoveUp, NextIssue, NextProject, OpenBudget, OpenFilter, OpenInbox, OpenInsights, OpenPalette,
+    OpenPeople, OrderBy, PickAssignee, PickDue, PickEstimate, PickLabels, PickMilestone,
+    PickParent, PickPriority, PickStatus, PinToSidebar, PreviousIssue, PreviousProject, Project1,
+    Project2, Project3, Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue,
     ReactToComment, ReadAll, RemoveRate, ReplyToComment, SaveView, SetHoursBudget, SetMoneyBudget,
-    ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleFinance, ToggleLayout, ToggleRead,
-    ToggleSidebar, ToggleTimer, Undo,
+    SetProjectDates, ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleFinance, ToggleLayout,
+    ToggleRead, ToggleSidebar, ToggleTimer, Undo,
 };
 
 /// Where a command's keys work.
@@ -29,6 +29,8 @@ enum Scope {
     Inbox,
     /// On Time & budget, outside its fields.
     Budget,
+    /// On Insights, outside its fields.
+    Insights,
     /// On a focused comment in an issue's thread.
     Comment,
 }
@@ -57,7 +59,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 74] = [
+pub(super) static COMMANDS: [Command; 76] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -132,6 +134,8 @@ pub(super) static COMMANDS: [Command; 74] = [
     command!("Add a rate", AddRate, ["r"], scope: Budget, listed: true),
     command!("Remove rate", RemoveRate, ["shift-delete"], scope: Budget, listed: false),
     command!("Change the workspace currency", ChangeCurrency, ["shift-c"], scope: Budget, listed: true),
+    command!("Insights", OpenInsights, ["ctrl-shift-i"], scope: Anywhere, listed: true),
+    command!("Set the project dates", SetProjectDates, ["d"], scope: Insights, listed: true),
 ];
 
 /// Every binding in the table, each in the context its scope names.
@@ -141,6 +145,7 @@ pub(super) fn bindings(
     people: &str,
     inbox: &str,
     budget: &str,
+    insights: &str,
     comment: &str,
 ) -> Vec<KeyBinding> {
     COMMANDS
@@ -152,6 +157,7 @@ pub(super) fn bindings(
                 Scope::People => people,
                 Scope::Inbox => inbox,
                 Scope::Budget => budget,
+                Scope::Insights => insights,
                 Scope::Comment => comment,
             };
             command

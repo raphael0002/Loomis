@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO jobs (id, workspace_id, kind, run_at) VALUES ($1, $2, 'nightly', (date_trunc('day', now() AT TIME ZONE 'UTC') + interval '1 day 5 minutes') AT TIME ZONE 'UTC') ON CONFLICT (workspace_id, kind) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e446e494e2a617bcb013efd5dea6896a0016c89cfd3d3c5e3e0a17b68e66a9fe"
+}

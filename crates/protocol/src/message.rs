@@ -1,9 +1,9 @@
 //! Messages per direction, so neither side can send the other's.
-use domain::{IssueId, UserId};
+use domain::{IssueId, ProjectId, UserId};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{ActivityRow, CommentRow, Mutation, ReactionRow, Row};
+use crate::{ActivityRow, CommentRow, Mutation, ReactionRow, Report, Row};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t")]
@@ -20,6 +20,10 @@ pub enum ClientMessage {
     /// Comments, reactions and activity of an issue: loaded when it is opened.
     LoadHistory {
         issue: IssueId,
+    },
+    /// A project's Insights, worked out for this viewer.
+    LoadInsights {
+        project: ProjectId,
     },
     #[serde(other)]
     Unknown,
@@ -59,6 +63,11 @@ pub enum ServerMessage {
         reactions: Vec<ReactionRow>,
         activity: Vec<ActivityRow>,
         complete: bool,
+    },
+    /// The answer to `LoadInsights`; `None` when the project is not readable.
+    Insights {
+        project: ProjectId,
+        report: Option<Box<Report>>,
     },
     #[serde(other)]
     Unknown,

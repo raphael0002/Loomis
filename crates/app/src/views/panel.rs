@@ -77,6 +77,8 @@ pub(super) enum Aim {
     Rate(ProjectId, UserId),
     /// The workspace currency.
     Currency,
+    /// A project's start and target dates.
+    Dates(ProjectId),
 }
 
 pub(super) struct OpenPicker {
@@ -219,6 +221,7 @@ impl Workspace {
         self.close_people(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
+        self.close_insights(window, cx);
         let changed = self.selected != Some(project);
         self.selected = Some(project);
         let elsewhere = |issue: IssueId, model: &client::Model| {
@@ -248,7 +251,8 @@ impl Workspace {
                 | Aim::Entry(_)
                 | Aim::Budget(..)
                 | Aim::RateFor(_)
-                | Aim::Rate(..) => true,
+                | Aim::Rate(..)
+                | Aim::Dates(_) => true,
                 Aim::Member(_) | Aim::Currency => false,
             };
             drop(model);
@@ -534,7 +538,7 @@ impl Workspace {
                     return self.open_rate(project, user, window, cx);
                 }
             }
-            Aim::Rate(..) | Aim::Currency => {}
+            Aim::Rate(..) | Aim::Currency | Aim::Dates(_) => {}
         }
         self.close_picker(window, cx);
     }
@@ -584,6 +588,12 @@ impl Workspace {
             }
             Some(Aim::Currency) => {
                 self.typed_currency(text, cx);
+                self.close_picker(window, cx);
+                return;
+            }
+            Some(Aim::Dates(project)) => {
+                let project = *project;
+                self.typed_dates(project, text, cx);
                 self.close_picker(window, cx);
                 return;
             }

@@ -9,6 +9,15 @@ use protocol::{BudgetKind, Change, Row};
 
 use crate::db::{self, DbError, Tx};
 
+/// Which parts of a project's Insights a member gets beyond the counts and hours.
+#[derive(Clone, Copy)]
+pub(crate) struct Shows {
+    /// Cost against the money budget: finance members who see the project's money.
+    pub(crate) money: bool,
+    /// Hours per member: those who manage the project.
+    pub(crate) by_member: bool,
+}
+
 pub(crate) struct View {
     actor: Actor,
     projects: HashMap<ProjectId, (Visibility, Option<ProjectRole>)>,
@@ -150,6 +159,17 @@ impl View {
     /// Whether this member gets rates, costs and money budgets at all.
     pub(crate) fn finance(&self) -> bool {
         self.actor.can_view_financials && self.actor.workspace_role != WorkspaceRole::Guest
+    }
+
+    /// What `project`'s Insights show this member: `None` for nothing (guests only see issues
+    /// given to them, so no project-wide figures).
+    pub(crate) fn insights(&self, project: ProjectId) -> Option<Shows> {
+        (self.actor.workspace_role != WorkspaceRole::Guest && self.sees_project(project)).then(
+            || Shows {
+                money: self.finance() && self.sees_money(project),
+                by_member: self.may(project, Action::ManageProject),
+            },
+        )
     }
 
     fn sees_money(&self, project: ProjectId) -> bool {

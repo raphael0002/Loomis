@@ -5,6 +5,7 @@ mod comment;
 mod day;
 mod error;
 mod id;
+mod insights;
 mod issue;
 mod member;
 mod money;
@@ -26,6 +27,10 @@ pub use error::DomainError;
 pub use id::{
     AttachmentId, CommentId, IssueId, LabelId, MilestoneId, NotificationId, ProjectId, RateId,
     TimeEntryId, UserId, ViewId, WorkflowStateId, WorkspaceId,
+};
+pub use insights::{
+    Dates, burn_rate, cumulative_cost, cycle_hours, parse_dates, percentile, plan_at,
+    weekly_mean_tenths, weekly_throughput,
 };
 pub use issue::{
     DEFAULT_STATES, DefaultState, IssueType, Lifecycle, Priority, Stamp, StatusCategory, TITLE_MAX,

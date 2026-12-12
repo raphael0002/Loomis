@@ -57,6 +57,11 @@ pub struct ProjectRow {
     pub visibility: Visibility,
     #[serde(default)]
     pub archived: bool,
+    /// When the project starts and should finish; the Insights plan line runs between them.
+    #[serde(default)]
+    pub start: Option<Day>,
+    #[serde(default)]
+    pub target: Option<Day>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

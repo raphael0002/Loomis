@@ -194,6 +194,12 @@ pub enum Op {
         user: UserId,
         on: bool,
     },
+    /// When a project starts and should finish; project managers only.
+    SetProjectDates {
+        project: ProjectId,
+        start: Option<Day>,
+        target: Option<Day>,
+    },
     /// The workspace currency, while no rate or money budget uses the old one.
     SetCurrency {
         code: String,

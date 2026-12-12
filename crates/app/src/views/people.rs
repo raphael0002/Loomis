@@ -143,6 +143,7 @@ impl Workspace {
     fn open_people(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
+        self.close_insights(window, cx);
         if self.people.is_none() {
             self.close_picker(window, cx);
             self.people = Some(People {

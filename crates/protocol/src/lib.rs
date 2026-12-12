@@ -6,6 +6,7 @@
 mod auth;
 mod codec;
 mod envelope;
+mod insights;
 mod message;
 mod mutation;
 mod row;
@@ -15,6 +16,7 @@ pub use auth::{
 };
 pub use codec::{MAX_DEPTH, MAX_FRAME, ProtocolError, decode, decode_row, encode, encode_row};
 pub use envelope::{Envelope, PROTOCOL_VERSION, accepts};
+pub use insights::{CyclePoint, FlowDay, MoneyReport, Report, Series};
 pub use message::{Change, ClientMessage, RejectCode, ServerMessage};
 pub use mutation::{Assignee, IssuePatch, Mutation, Op, Set};
 pub use row::{

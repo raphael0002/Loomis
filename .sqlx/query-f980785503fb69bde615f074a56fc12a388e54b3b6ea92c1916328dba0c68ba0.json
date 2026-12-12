@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE jobs SET run_at = now() + least(power(2, attempts), 60) * interval '1 minute', locked_until = NULL, last_error = left($2, 2000) WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f980785503fb69bde615f074a56fc12a388e54b3b6ea92c1916328dba0c68ba0"
+}

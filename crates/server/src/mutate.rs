@@ -1,7 +1,7 @@
 //! Client mutations (ADR 0002): the domain decides who may do what; rows and `change_log` are
 //! written in one transaction; a mutation id is applied at most once.
 use domain::{
-    Action, Actor, DEFAULT_STATES, IssueId, IssueType, MembershipStatus, Priority, ProjectId,
+    Action, Actor, DEFAULT_STATES, Day, IssueId, IssueType, MembershipStatus, Priority, ProjectId,
     ProjectRole, SortKey, Stamp, StatusCategory, Target, UserId, VIEWS_MAX, ViewId, Visibility,
     WorkflowStateId, WorkspaceId, can, can_create_project, view_name,
 };
@@ -273,6 +273,11 @@ impl Write {
             | Op::SetBudget { .. }
             | Op::SetFinanceAccess { .. }
             | Op::SetCurrency { .. } => self.money_op(op).await,
+            Op::SetProjectDates {
+                project,
+                start,
+                target,
+            } => self.set_project_dates(project, start, target).await,
             Op::Unknown => Err(reject(RejectCode::Invalid)),
         }
     }
@@ -297,6 +302,8 @@ impl Write {
             lead,
             visibility,
             archived: false,
+            start: None,
+            target: None,
         })
         .await
     }
@@ -401,6 +408,52 @@ impl Write {
         .await?
         .ok_or(reject(RejectCode::NotFound))?;
         Ok(db::category(&category)?)
+    }
+
+    /// A project's start and target dates; project managers only, the target never first.
+    async fn set_project_dates(
+        &mut self,
+        project: ProjectId,
+        start: Option<Day>,
+        target: Option<Day>,
+    ) -> Result<(), MutationError> {
+        let (actor, visibility) = self.in_project(project).await?;
+        if !can(&actor, Action::ManageProject, &visibility_only(visibility)) {
+            return Err(reject(RejectCode::Forbidden));
+        }
+        let checked = |day: Option<Day>| day.map(Day::checked).transpose();
+        let (start, target) = (
+            checked(start).map_err(|_| reject(RejectCode::Invalid))?,
+            checked(target).map_err(|_| reject(RejectCode::Invalid))?,
+        );
+        if matches!((start, target), (Some(s), Some(t)) if t < s) {
+            return Err(reject(RejectCode::Invalid));
+        }
+        let row = sqlx::query!(
+            r#"UPDATE projects SET start_date = DATE '1970-01-01' + $2::int,
+                   target_date = DATE '1970-01-01' + $3::int
+               WHERE id = $1
+               RETURNING key, name, color, lead_id, visibility,
+                   archived_at IS NOT NULL AS "archived!""#,
+            project.as_uuid(),
+            start.map(Day::days),
+            target.map(Day::days)
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        let row = ProjectRow {
+            id: project,
+            key: row.key,
+            name: row.name,
+            color: row.color,
+            lead: row.lead_id.map(UserId::from_uuid),
+            visibility: db::visibility(&row.visibility)?,
+            archived: row.archived,
+            start,
+            target,
+        };
+        self.log(project, Row::Project(row), project.as_uuid(), "update")
+            .await
     }
 
     /// The creator leads the new project, which starts with the default workflow.

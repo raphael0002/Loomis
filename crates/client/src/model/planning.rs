@@ -106,6 +106,16 @@ pub(super) fn apply_patch(issue: &mut IssueRow, patch: &IssuePatch) {
 /// A create never overwrites a row the server already confirmed.
 pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
     match op {
+        Op::SetProjectDates {
+            project,
+            start,
+            target,
+        } => {
+            if let Some(row) = rows.projects.get_mut(project) {
+                row.start = *start;
+                row.target = *target;
+            }
+        }
         Op::CreateLabel {
             id,
             project,

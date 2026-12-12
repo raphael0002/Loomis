@@ -100,21 +100,7 @@ pub(crate) async fn project_costs(
     )
     .fetch_all(&mut **tx)
     .await?;
-    let rates: Vec<domain::Rate> = sqlx::query!(
-        r#"SELECT user_id, project_id, cost_rate, effective_from - DATE '1970-01-01' AS "from!"
-           FROM rates WHERE archived_at IS NULL AND currency = $1"#,
-        currency.as_str()
-    )
-    .fetch_all(&mut **tx)
-    .await?
-    .into_iter()
-    .map(|r| domain::Rate {
-        user: UserId::from_uuid(r.user_id),
-        project: r.project_id.map(ProjectId::from_uuid),
-        per_hour: r.cost_rate,
-        from: Day::from_days(r.from),
-    })
-    .collect();
+    let rates = cost_rates(tx, currency).await?;
     let mut work: HashMap<ProjectId, Vec<domain::Work>> = HashMap::new();
     for e in entries {
         work.entry(ProjectId::from_uuid(e.project_id))
@@ -147,6 +133,28 @@ pub(crate) async fn project_costs(
             }
         })
         .collect())
+}
+
+/// Live cost rates in `currency`.
+pub(crate) async fn cost_rates(
+    tx: &mut Tx,
+    currency: Currency,
+) -> Result<Vec<domain::Rate>, DbError> {
+    Ok(sqlx::query!(
+        r#"SELECT user_id, project_id, cost_rate, effective_from - DATE '1970-01-01' AS "from!"
+           FROM rates WHERE archived_at IS NULL AND currency = $1"#,
+        currency.as_str()
+    )
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .map(|r| domain::Rate {
+        user: UserId::from_uuid(r.user_id),
+        project: r.project_id.map(ProjectId::from_uuid),
+        per_hour: r.cost_rate,
+        from: Day::from_days(r.from),
+    })
+    .collect())
 }
 
 /// Budgets, and for `finance` members rates, project costs and the currency too.

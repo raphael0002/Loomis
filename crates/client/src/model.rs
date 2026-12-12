@@ -16,12 +16,15 @@ use protocol::{
 use uuid::Uuid;
 
 mod inbox;
+mod insights;
 mod money;
 mod planning;
 mod search;
 mod thread;
 mod time;
 
+pub use insights::Insights;
+pub(crate) use insights::touches;
 pub use search::Hit;
 pub use thread::History;
 
@@ -180,6 +183,7 @@ enum Entity {
 fn entity(me: UserId, op: &Op) -> Option<Entity> {
     match op {
         Op::CreateProject { id, .. } => Some(Entity::Project(*id)),
+        Op::SetProjectDates { project, .. } => Some(Entity::Project(*project)),
         Op::CreateIssue { id, .. }
         | Op::UpdateIssue { id, .. }
         | Op::MoveIssue { id, .. }
@@ -229,6 +233,8 @@ pub struct Model {
     histories: HashMap<IssueId, History>,
     /// Who else has which issue open; never stored.
     presence: HashMap<UserId, IssueId>,
+    /// The watched project's Insights; `None` inside while the server said there are none.
+    insights: Option<(ProjectId, Option<protocol::Report>)>,
 }
 
 impl Model {
@@ -242,6 +248,7 @@ impl Model {
             pending: Vec::new(),
             histories: HashMap::new(),
             presence: HashMap::new(),
+            insights: None,
         }
     }
 
@@ -329,6 +336,7 @@ impl Model {
                 // The stored role, not the one the rules show: undo puts the row back as it was.
                 role: self.shown.project_roles.get(&(*project, *user)).copied(),
             }),
+            Op::SetProjectDates { project, .. } => self.dates_inverse(*project),
             Op::EditComment { id, .. } => Some(Op::EditComment {
                 id: *id,
                 body_md: self.comment(*id)?.body_md.clone(),
@@ -376,6 +384,16 @@ impl Model {
 
     pub fn member(&self, user: UserId) -> Option<&MemberRow> {
         self.shown.members.get(&user)
+    }
+
+    /// `inverse` for a project's dates.
+    fn dates_inverse(&self, project: ProjectId) -> Option<Op> {
+        let was = self.project(project)?;
+        Some(Op::SetProjectDates {
+            project,
+            start: was.start,
+            target: was.target,
+        })
     }
 
     /// `inverse` for a member's role or archived state.
@@ -642,6 +660,8 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
                 lead: Some(me),
                 visibility: *visibility,
                 archived: false,
+                start: None,
+                target: None,
             });
         }
         Op::CreateIssue {
@@ -709,7 +729,8 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         Op::CreateLabel { .. }
         | Op::CreateMilestone { .. }
         | Op::ArchiveAttachment { .. }
-        | Op::PurgeIssue { .. } => planning::apply_op(rows, op),
+        | Op::PurgeIssue { .. }
+        | Op::SetProjectDates { .. } => planning::apply_op(rows, op),
         Op::StartTimer { .. }
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
@@ -810,6 +831,7 @@ fn apply_people_op(rows: &mut Rows, op: &Op) {
         | Op::ArchiveRate { .. }
         | Op::SetBudget { .. }
         | Op::SetFinanceAccess { .. }
+        | Op::SetProjectDates { .. }
         | Op::SetCurrency { .. }
         | Op::Unknown => {}
     }
@@ -873,6 +895,7 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::ArchiveRate { .. }
         | Op::SetBudget { .. }
         | Op::SetFinanceAccess { .. }
+        | Op::SetProjectDates { .. }
         | Op::SetCurrency { .. }
         | Op::Unknown => {}
     }

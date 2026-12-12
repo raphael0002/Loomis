@@ -127,7 +127,7 @@ fn offer_currency(query: &str) -> Option<String> {
     Some(format!("Use {code}"))
 }
 
-fn hours_text(minutes: i64) -> String {
+pub(super) fn hours_text(minutes: i64) -> String {
     duration_text(u32::try_from(minutes.max(0)).unwrap_or(u32::MAX))
 }
 
@@ -171,6 +171,7 @@ impl Workspace {
         }
         self.close_people(window, cx);
         self.close_inbox(window, cx);
+        self.close_insights(window, cx);
         if self.budget.is_none() {
             self.close_picker(window, cx);
             self.budget = Some(Budget {

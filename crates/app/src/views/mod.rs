@@ -4,6 +4,7 @@ mod board;
 mod budget;
 mod commands;
 mod inbox;
+mod insights;
 mod list;
 mod new_project;
 mod palette;
@@ -110,7 +111,9 @@ actions!(
         AddRate,
         RemoveRate,
         ChangeCurrency,
-        ToggleFinance
+        ToggleFinance,
+        OpenInsights,
+        SetProjectDates
     ]
 );
 
@@ -125,6 +128,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         "People && !Input",
         "Inbox && !Input",
         "Budget && !Input",
+        "Insights && !Input",
         thread::CONTEXT,
     ));
     // A filter field would otherwise take the arrows for its own cursor.
@@ -175,6 +179,8 @@ pub(crate) struct Workspace {
     inbox: Option<inbox::Inbox>,
     /// Time & budget, shown instead of the issues while open.
     budget: Option<budget::Budget>,
+    /// Insights, shown instead of the issues while open.
+    insights: Option<insights::Screen>,
     /// Newest last; Ctrl+Z takes back the newest.
     undo: VecDeque<Step>,
     next_step: u64,
@@ -260,6 +266,7 @@ impl Workspace {
             people: None,
             inbox: None,
             budget: None,
+            insights: None,
             undo: VecDeque::new(),
             next_step: 0,
             toasts: VecDeque::new(),
@@ -518,6 +525,7 @@ impl Workspace {
         self.close_people(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
+        self.close_insights(window, cx);
         if !self.can_write(cx) {
             return;
         }
@@ -551,11 +559,15 @@ impl Workspace {
         people::render(self, window, cx)
             .or_else(|| inbox::render(self, window, cx))
             .or_else(|| budget::render(self, window, cx))
+            .or_else(|| insights::render(self, window, cx))
     }
 
-    /// People, the Inbox or Time & budget is shown instead of the issues.
+    /// People, the Inbox, Time & budget or Insights is shown instead of the issues.
     fn screen_open(&self) -> bool {
-        self.people.is_some() || self.inbox.is_some() || self.budget.is_some()
+        self.people.is_some()
+            || self.inbox.is_some()
+            || self.budget.is_some()
+            || self.insights.is_some()
     }
 
     /// Selects and focuses `id` in the current layout.
@@ -576,6 +588,9 @@ impl Workspace {
         }
         if self.budget.is_some() {
             return self.step_rate(rows, window, cx);
+        }
+        if self.insights.is_some() {
+            return;
         }
         match self.layout {
             Layout::List if columns == 0 => self.list.step(rows, window, cx),
@@ -634,6 +649,7 @@ impl Workspace {
             || self.close_people(window, cx)
             || self.close_inbox(window, cx)
             || self.close_budget(window, cx)
+            || self.close_insights(window, cx)
             || self.close_panel(window, cx)
             || self.toasts.pop_back().is_some();
         if !closed {
@@ -676,6 +692,7 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::ArchiveRate { .. }
         | Op::SetBudget { .. }
         | Op::SetFinanceAccess { .. }
+        | Op::SetProjectDates { .. }
         | Op::SetCurrency { .. }
         | Op::Unknown => return None,
     };
@@ -715,7 +732,9 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         Op::EditComment { id, .. } | Op::ArchiveComment { id, .. } => model.comment(*id).is_some(),
         Op::React { comment, .. } => model.comment(*comment).is_some_and(|c| !c.archived),
         Op::UpdateTimeEntry { id, .. } => model.time_entry(*id).is_some(),
-        Op::SetBudget { project, .. } => model.project(*project).is_some_and(|p| !p.archived),
+        Op::SetBudget { project, .. } | Op::SetProjectDates { project, .. } => {
+            model.project(*project).is_some_and(|p| !p.archived)
+        }
         Op::SetFinanceAccess { user, .. } => model.member(*user).is_some(),
         Op::SetRate { .. }
         | Op::ArchiveRate { .. }
@@ -788,6 +807,7 @@ impl Render for Workspace {
             .map(|root| people::actions(root, cx))
             .map(|root| inbox::actions(root, cx))
             .map(|root| budget::actions(root, cx))
+            .map(|root| insights::actions(root, cx))
             .map(|root| thread::actions(root, cx))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))

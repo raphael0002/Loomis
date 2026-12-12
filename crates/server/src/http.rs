@@ -93,6 +93,7 @@ pub async fn serve(
             limited,
         ));
     let housekeeping = housekeeping(state.pool.clone(), [auth_limit, sync_limit, files_limit]);
+    let jobs = crate::jobs::work(state.pool.clone());
     let app = Router::new()
         .route("/healthz", get(healthz))
         .route("/metrics", get(metrics))
@@ -111,10 +112,11 @@ pub async fn serve(
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown);
-    // Housekeeping lives in this future, so it stops with the server however the server stops.
+    // Housekeeping and jobs live in this future, so it stops with the server however the server stops.
     tokio::select! {
         served = serving => served,
         never = housekeeping => match never {},
+        never = jobs => match never {},
     }
 }
 

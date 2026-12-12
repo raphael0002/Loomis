@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO daily_snapshots (workspace_id, project_id, day, backlog, todo, in_progress,\n               done, canceled, points_remaining, minutes_logged, cost_minor)\n           SELECT p.workspace_id, p.id, (now() AT TIME ZONE 'UTC')::date - 1,\n               count(i.id) FILTER (WHERE s.category = 'backlog'),\n               count(i.id) FILTER (WHERE s.category = 'todo'),\n               count(i.id) FILTER (WHERE s.category = 'in_progress'),\n               count(i.id) FILTER (WHERE s.category = 'done'),\n               count(i.id) FILTER (WHERE s.category = 'canceled'),\n               coalesce(sum(i.estimate_points)\n                   FILTER (WHERE s.category NOT IN ('done', 'canceled')), 0),\n               coalesce((SELECT sum(t.minutes) FROM time_entries t\n                         WHERE t.project_id = p.id AND t.archived_at IS NULL\n                           AND t.minutes > 0), 0),\n               c.cost\n           FROM unnest($1::uuid[], $2::bigint[]) AS c(project, cost)\n           JOIN projects p ON p.id = c.project\n           LEFT JOIN issues i ON i.project_id = p.id AND i.archived_at IS NULL\n           LEFT JOIN workflow_states s ON s.id = i.state_id\n           GROUP BY p.workspace_id, p.id, c.cost\n           ON CONFLICT (project_id, day) DO UPDATE SET\n               backlog = EXCLUDED.backlog, todo = EXCLUDED.todo,\n               in_progress = EXCLUDED.in_progress, done = EXCLUDED.done,\n               canceled = EXCLUDED.canceled, points_remaining = EXCLUDED.points_remaining,\n               minutes_logged = EXCLUDED.minutes_logged, cost_minor = EXCLUDED.cost_minor",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7297ceb5637708a2066bc6c4eaacb1f9bc8f77a0f35bc18d56529bbc3d622b0c"
+}

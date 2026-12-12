@@ -191,6 +191,26 @@ pub struct Cost {
     pub unrated_minutes: u32,
 }
 
+/// `entry`'s cost in minor units × 60, at the rate in force on its day (the project's own rate
+/// first, else the member's default); `None` when no rate applies.
+pub(crate) fn minute_units(project: ProjectId, entry: &Work, rates: &[Rate]) -> Option<i128> {
+    let in_force = |on: Option<ProjectId>| {
+        rates
+            .iter()
+            .filter(|r| r.user == entry.user && r.project == on && r.from <= entry.day)
+            .max_by_key(|r| r.from)
+            .map(|r| r.per_hour)
+    };
+    let per_hour = in_force(Some(project)).or_else(|| in_force(None))?;
+    Some(i128::from(per_hour) * i128::from(entry.minutes))
+}
+
+/// Minute-units to minor units, half up; saturates past `i64` (only with rates over
+/// `RATE_MAX_MINOR` or millennia of time).
+pub(crate) fn round_units(units: i128) -> i64 {
+    i64::try_from((units + 30).div_euclid(60)).unwrap_or(i64::MAX)
+}
+
 /// Labor cost of `project`: each entry's minutes times the rate in force on its day (the
 /// project's own rate first, else the member's default), rounded half up once over the total.
 pub fn labor_cost(
@@ -199,29 +219,16 @@ pub fn labor_cost(
     entries: &[Work],
     rates: &[Rate],
 ) -> Cost {
-    let in_force = |user: UserId, day: Day, on: Option<ProjectId>| {
-        rates
-            .iter()
-            .filter(|r| r.user == user && r.project == on && r.from <= day)
-            .max_by_key(|r| r.from)
-            .map(|r| r.per_hour)
-    };
-    let mut minute_units = 0_i128;
+    let mut units = 0_i128;
     let mut unrated_minutes = 0_u32;
     for entry in entries {
-        let Some(per_hour) = in_force(entry.user, entry.day, Some(project))
-            .or_else(|| in_force(entry.user, entry.day, None))
-        else {
-            unrated_minutes = unrated_minutes.saturating_add(entry.minutes);
-            continue;
-        };
-        minute_units =
-            minute_units.saturating_add(i128::from(per_hour) * i128::from(entry.minutes));
+        match minute_units(project, entry, rates) {
+            Some(cost) => units = units.saturating_add(cost),
+            None => unrated_minutes = unrated_minutes.saturating_add(entry.minutes),
+        }
     }
-    // Past i64 only with rates over RATE_MAX_MINOR or millennia of time; it saturates.
-    let minor = i64::try_from((minute_units + 30).div_euclid(60)).unwrap_or(i64::MAX);
     Cost {
-        total: Money::new(minor, currency),
+        total: Money::new(round_units(units), currency),
         unrated_minutes,
     }
 }

@@ -10,7 +10,7 @@ use std::{
 };
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use domain::{IssueId, ProjectId, UserId, WorkspaceId};
+use domain::{Day, IssueId, ProjectId, UserId, WorkspaceId};
 use protocol::{
     Change, ClientMessage, Envelope, Mutation, PROTOCOL_VERSION, ProtocolError, RejectCode, Row,
     ServerMessage, decode, decode_row, encode, encode_row,
@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::{
     db::{self, DbError, IssueRecord, NotificationRecord, TimeEntryRecord, Tx, ViewRecord},
-    history, money,
+    history, insights, money,
     mutate::{self, MutationError},
     presence::{Board, Seen},
     view::View,
@@ -48,6 +48,8 @@ const IDLE_LIMIT: Duration = Duration::from_secs(75);
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 /// Open sockets per user; one more closes their oldest, which is most likely a dead one.
 const SOCKETS_PER_USER: usize = 10;
+/// Shortest gap between two Insights reports on one connection.
+const REPORT_EVERY: Duration = Duration::from_secs(1);
 
 /// Live fan-out within this process. The server runs as one process (systemd), so publishing
 /// under a per-workspace mutex makes delivery order equal commit order.
@@ -226,6 +228,8 @@ pub(crate) struct Connection {
     looking: Option<IssueId>,
     /// Who this client was last told looks at what; absent means nothing.
     told: HashMap<UserId, IssueId>,
+    /// When this client was last sent a report, to pace the next.
+    reported: Option<Instant>,
 }
 
 impl Drop for Connection {
@@ -258,6 +262,7 @@ impl Connection {
             cursor: None,
             looking: None,
             told: HashMap::new(),
+            reported: None,
         }
     }
 
@@ -406,6 +411,19 @@ impl Connection {
             ClientMessage::Hello { last_sync_id } => self.hello(socket, last_sync_id).await,
             ClientMessage::Mutate(mutation) => {
                 let reply = self.mutate(channel, mutation).await?;
+                send(socket, reply).await?;
+                Ok(None)
+            }
+            ClientMessage::LoadInsights { project } => {
+                // A report reads a whole project, so one connection gets at most one a second;
+                // a burst of changes to a watched project costs one report a second.
+                if let Some(last) = self.reported {
+                    tokio::time::sleep_until(last + REPORT_EVERY).await;
+                }
+                let mut tx = db::begin_read(&self.pool, self.workspace).await?;
+                let reply = insights::load(&mut tx, &self.view, project).await?;
+                tx.commit().await?;
+                self.reported = Some(Instant::now());
                 send(socket, reply).await?;
                 Ok(None)
             }
@@ -735,7 +753,8 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
         }));
     }
     let projects = sqlx::query!(
-        r#"SELECT id, key, name, color, lead_id, visibility, archived_at IS NOT NULL AS "archived!"
+        r#"SELECT id, key, name, color, lead_id, visibility, archived_at IS NOT NULL AS "archived!",
+               start_date - DATE '1970-01-01' AS start, target_date - DATE '1970-01-01' AS target
            FROM projects ORDER BY created_at"#
     )
     .fetch_all(&mut **tx)
@@ -749,6 +768,8 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
             lead: project.lead_id.map(UserId::from_uuid),
             visibility: db::visibility(&project.visibility)?,
             archived: project.archived,
+            start: project.start.map(Day::from_days),
+            target: project.target.map(Day::from_days),
         }));
     }
     let roles = sqlx::query!("SELECT project_id, user_id, role FROM project_members")

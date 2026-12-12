@@ -1,0 +1,85 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT day - DATE '1970-01-01' AS \"day!\", backlog, todo, in_progress, done, canceled\n           FROM daily_snapshots\n           WHERE project_id = $1 AND day >= DATE '1970-01-01' + $2::int\n               AND day < DATE '1970-01-01' + $3::int\n           ORDER BY day",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "day!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "backlog",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "daily_snapshots",
+            "name": "backlog"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "todo",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "daily_snapshots",
+            "name": "todo"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "in_progress",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "daily_snapshots",
+            "name": "in_progress"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "done",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "daily_snapshots",
+            "name": "done"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "canceled",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "daily_snapshots",
+            "name": "canceled"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "47d5ce0c73f5c3e64637a076b820709f76e4ecfe7183e0c505db2d673318d6b1"
+}

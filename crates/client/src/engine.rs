@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use domain::{AttachmentId, IssueId, UserId, WorkspaceId};
+use domain::{AttachmentId, IssueId, ProjectId, UserId, WorkspaceId};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
     Change, ClientMessage, Envelope, MAX_FRAME, Mutation, NotificationRow, Op, PROTOCOL_VERSION,
@@ -35,7 +35,7 @@ use uuid::Uuid;
 use crate::{
     auth::{Auth, AuthError},
     cache::{Cache, CacheError},
-    model::Model,
+    model::{Model, touches},
 };
 
 const FIRST_RETRY: Duration = Duration::from_millis(250);
@@ -122,6 +122,8 @@ enum Command {
     Token(String),
     /// Load this issue's history now and again after each reconnect or snapshot; `None` stops.
     Watch(Option<IssueId>),
+    /// Keep this project's Insights loaded and current; `None` stops.
+    Insights(Option<ProjectId>),
 }
 
 pub struct Engine {
@@ -177,6 +179,7 @@ impl Engine {
             rejected,
             arrived,
             watching: None,
+            insights: Watch::default(),
         };
         let thread = std::thread::Builder::new()
             .name("loomis-sync".into())
@@ -247,6 +250,16 @@ impl Engine {
         if let Some(commands) = &self.commands {
             // A closed channel means the thread is gone; there is nothing left to load.
             let _ = commands.send(Command::Watch(issue));
+        }
+    }
+
+    /// Keeps `project`'s Insights loaded: now if online, and again after changes that touch it
+    /// or a reconnect. `None` drops them.
+    pub fn open_insights(&self, project: Option<ProjectId>) {
+        self.shared.model().watch_insights(project);
+        if let Some(commands) = &self.commands {
+            // A closed channel means the thread is gone; there is nothing left to load.
+            let _ = commands.send(Command::Insights(project));
         }
     }
 
@@ -401,6 +414,16 @@ struct SyncTask {
     arrived: mpsc::UnboundedSender<NotificationRow>,
     /// The issue whose history to load, and where this user is shown looking, on connect.
     watching: Option<IssueId>,
+    insights: Watch,
+}
+
+/// The watched project's Insights requests: one in flight at a time, and one more after it when
+/// changes came in meanwhile.
+#[derive(Default)]
+struct Watch {
+    project: Option<ProjectId>,
+    asked: bool,
+    stale: bool,
 }
 
 /// Runs until the engine is dropped; dropping `stop` cancels whatever the task is awaiting.
@@ -476,6 +499,7 @@ impl SyncTask {
                         return true;
                     }
                     Some(Command::Watch(issue)) => self.watching = issue,
+                    Some(Command::Insights(project)) => self.insights.project = project,
                     // Already pending in the model; sent again once connected.
                     Some(Command::Send(_)) => {}
                 },
@@ -506,6 +530,12 @@ impl SyncTask {
             greeting.push(ClientMessage::Presence {
                 viewing: Some(issue),
             });
+        }
+        self.insights.asked = false;
+        self.insights.stale = false;
+        if let Some(project) = self.insights.project {
+            greeting.push(ClientMessage::LoadInsights { project });
+            self.insights.asked = true;
         }
         for message in greeting {
             if send(&mut socket, message).await.is_err() {
@@ -555,6 +585,7 @@ impl SyncTask {
                 Some(Command::Token(token)) => self.token = token,
                 Some(Command::Send(_)) => {}
                 Some(Command::Watch(issue)) => self.watching = issue,
+                Some(Command::Insights(project)) => self.insights.project = project,
             }
         }
     }
@@ -589,7 +620,14 @@ impl SyncTask {
                         Err(_) => return Ended::Closed(None),
                         // A snapshot forgets loaded threads.
                         Ok(Received::Snapshot) => {
-                            if self.reload_history(socket).await.is_err() {
+                            if self.reload_history(socket).await.is_err()
+                                || self.ask_insights(socket).await.is_err()
+                            {
+                                return Ended::Closed(close_code(socket).await);
+                            }
+                        }
+                        Ok(Received::Touched) => {
+                            if self.ask_insights(socket).await.is_err() {
                                 return Ended::Closed(close_code(socket).await);
                             }
                         }
@@ -608,6 +646,12 @@ impl SyncTask {
                         self.watching = issue;
                         let shown = send(socket, ClientMessage::Presence { viewing: issue }).await;
                         if shown.is_err() || self.reload_history(socket).await.is_err() {
+                            return Ended::Closed(close_code(socket).await);
+                        }
+                    }
+                    Some(Command::Insights(project)) => {
+                        self.insights.project = project;
+                        if self.ask_insights(socket).await.is_err() {
                             return Ended::Closed(close_code(socket).await);
                         }
                     }
@@ -639,6 +683,20 @@ impl SyncTask {
         }
     }
 
+    /// Asks for the watched project's Insights, or marks them stale while an answer is due.
+    async fn ask_insights(&mut self, socket: &mut Socket) -> Result<(), ()> {
+        let Some(project) = self.insights.project else {
+            return Ok(());
+        };
+        if self.insights.asked {
+            self.insights.stale = true;
+            return Ok(());
+        }
+        self.insights.asked = true;
+        self.insights.stale = false;
+        send(socket, ClientMessage::LoadInsights { project }).await
+    }
+
     fn receive(
         &mut self,
         message: ServerMessage,
@@ -658,6 +716,14 @@ impl SyncTask {
                 self.announce(&fresh);
                 self.cache.apply(&fresh, up_to)?;
                 self.shared.model().apply(&fresh, up_to);
+                let touched = self
+                    .insights
+                    .project
+                    .is_some_and(|project| fresh.iter().any(|c| touches(&c.row, project)));
+                if touched {
+                    self.shared.changed();
+                    return Ok(Received::Touched);
+                }
             }
             ServerMessage::Snapshot { rows, up_to, last } => {
                 snapshot.extend(rows);
@@ -680,6 +746,21 @@ impl SyncTask {
                 .shared
                 .model()
                 .load_history(issue, comments, reactions, activity, complete),
+            ServerMessage::Insights { project, report } => {
+                self.insights.asked = false;
+                self.shared.model().load_insights(
+                    self.insights.project,
+                    project,
+                    report.map(|r| *r),
+                );
+                self.shared.changed();
+                // Changes came in while this was being worked out: ask once more.
+                return Ok(if self.insights.stale {
+                    Received::Touched
+                } else {
+                    Received::Other
+                });
+            }
             ServerMessage::Presence { user, viewing } => self.shared.model().see(user, viewing),
             ServerMessage::Unknown => return Ok(Received::Other),
         }
@@ -692,6 +773,8 @@ impl SyncTask {
 enum Received {
     /// The last chunk of a snapshot replaced the model.
     Snapshot,
+    /// The watched project's Insights are out of date.
+    Touched,
     Other,
 }
 
