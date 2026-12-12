@@ -18,6 +18,7 @@ mod comments;
 mod notifications;
 mod people;
 mod planning;
+mod time;
 
 pub(crate) use planning::NewAttachment;
 
@@ -186,24 +187,7 @@ struct Write {
 impl Write {
     async fn run(&mut self, op: Op) -> Result<(), MutationError> {
         match op {
-            Op::CreateProject {
-                id,
-                key,
-                name,
-                color,
-                visibility,
-            } => {
-                self.create_project(ProjectRow {
-                    id,
-                    key,
-                    name,
-                    color,
-                    lead: Some(self.actor.user),
-                    visibility,
-                    archived: false,
-                })
-                .await
-            }
+            Op::CreateProject { .. } => self.create_project_op(op).await,
             Op::CreateIssue {
                 id,
                 project,
@@ -279,8 +263,36 @@ impl Write {
             | Op::CreateMilestone { .. }
             | Op::ArchiveAttachment { .. }
             | Op::PurgeIssue { .. } => self.planning_op(op).await,
+            Op::StartTimer { .. }
+            | Op::StopTimer { .. }
+            | Op::LogTime { .. }
+            | Op::UpdateTimeEntry { .. } => self.time_op(op).await,
             Op::Unknown => Err(reject(RejectCode::Invalid)),
         }
+    }
+
+    async fn create_project_op(&mut self, op: Op) -> Result<(), MutationError> {
+        let Op::CreateProject {
+            id,
+            key,
+            name,
+            color,
+            visibility,
+        } = op
+        else {
+            return Err(reject(RejectCode::Invalid));
+        };
+        let lead = Some(self.actor.user);
+        self.create_project(ProjectRow {
+            id,
+            key,
+            name,
+            color,
+            lead,
+            visibility,
+            archived: false,
+        })
+        .await
     }
 
     async fn log(

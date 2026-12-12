@@ -26,7 +26,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    db::{self, DbError, IssueRecord, NotificationRecord, Tx, ViewRecord},
+    db::{self, DbError, IssueRecord, NotificationRecord, TimeEntryRecord, Tx, ViewRecord},
     history,
     mutate::{self, MutationError},
     presence::{Board, Seen},
@@ -779,7 +779,9 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
                parent_id, milestone_id,
                ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id
                      ORDER BY label_id) AS "labels!",
-               due_date - DATE '1970-01-01' AS due, estimate_points AS estimate
+               due_date - DATE '1970-01-01' AS due, estimate_points AS estimate,
+               (SELECT COALESCE(sum(minutes), 0) FROM time_entries
+                 WHERE issue_id = issues.id AND archived_at IS NULL)::bigint AS "logged!"
            FROM issues ORDER BY project_id, number"#
     )
     .fetch_all(&mut **tx)
@@ -870,6 +872,28 @@ async fn own(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
             .into_iter()
             .map(|record| Row::Notification(record.into())),
     );
+    // Your recent entries and any running timer; older ones stay on the server.
+    let entries = sqlx::query_as!(
+        TimeEntryRecord,
+        r#"SELECT id, issue_id, project_id, user_id,
+               work_date - DATE '1970-01-01' AS "day!",
+               (extract(epoch FROM started_at) * 1000)::bigint AS started_ms,
+               (extract(epoch FROM ended_at) * 1000)::bigint AS ended_ms,
+               minutes, billable, note, source, archived_at IS NOT NULL AS "archived!"
+           FROM time_entries
+           WHERE user_id = $1 AND archived_at IS NULL
+             AND (work_date >= current_date - $2::integer
+                  OR (source = 'timer' AND ended_at IS NULL))
+           ORDER BY work_date, created_at"#,
+        view.user().as_uuid(),
+        domain::ENTRY_SNAPSHOT_DAYS
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for entry in entries {
+        // As the stream does: time in a project you no longer see stays on the server.
+        rows.extend(view.shown(Row::TimeEntry(entry.try_into()?)));
+    }
     Ok(rows)
 }
 

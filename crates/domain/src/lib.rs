@@ -14,6 +14,7 @@ mod planning;
 mod project;
 mod role;
 mod sort_key;
+mod time;
 mod view;
 
 pub use comment::{
@@ -23,8 +24,8 @@ pub use comment::{
 pub use day::Day;
 pub use error::DomainError;
 pub use id::{
-    AttachmentId, CommentId, IssueId, LabelId, MilestoneId, NotificationId, ProjectId, UserId,
-    ViewId, WorkflowStateId, WorkspaceId,
+    AttachmentId, CommentId, IssueId, LabelId, MilestoneId, NotificationId, ProjectId, TimeEntryId,
+    UserId, ViewId, WorkflowStateId, WorkspaceId,
 };
 pub use issue::{
     DEFAULT_STATES, DefaultState, IssueType, Lifecycle, Priority, Stamp, StatusCategory, TITLE_MAX,
@@ -48,6 +49,10 @@ pub use planning::{
 pub use project::{Visibility, suggest_key, valid_key};
 pub use role::{MembershipStatus, ProjectRole, WorkspaceRole};
 pub use sort_key::SortKey;
+pub use time::{
+    AutoTimer, ENTRY_MAX_MINUTES, ENTRY_SNAPSHOT_DAYS, NOTE_MAX, Worklog, auto_timer,
+    can_edit_entry, clock_text, duration_text, elapsed_minutes, parse_worklog,
+};
 pub use view::{
     FILTER_MAX, Facets, Filter, Grouping, Layout, Order, Ranked, VIEW_NAME_MAX, VIEWS_MAX,
     priority_rank, view_name,

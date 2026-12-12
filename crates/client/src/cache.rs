@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 /// Bump when the tables change or `Row` gains a kind this build stores. Older caches are dropped
 /// and refilled, so rows an older build skipped as unknown are fetched again.
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 /// Another app instance may hold the write lock briefly.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -149,7 +149,7 @@ fn forget(tx: &Transaction<'_>, issue: IssueId) -> Result<(), CacheError> {
     )?;
     let mut about = Vec::new();
     let mut stored = tx.prepare(
-        "SELECT kind, id, payload FROM rows WHERE kind IN ('notification', 'attachment')",
+        "SELECT kind, id, payload FROM rows WHERE kind IN ('notification', 'attachment', 'time_entry')",
     )?;
     let mut rows = stored.query([])?;
     while let Some(row) = rows.next()? {
@@ -157,6 +157,7 @@ fn forget(tx: &Transaction<'_>, issue: IssueId) -> Result<(), CacheError> {
         let on_issue = match decode_row(&payload)? {
             Row::Notification(notification) => notification.issue == issue,
             Row::Attachment(attachment) => attachment.issue == issue,
+            Row::TimeEntry(entry) => entry.issue == issue,
             _ => false,
         };
         if on_issue {
@@ -196,6 +197,7 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
         Row::Label(label) => Some(("label", label.id.as_uuid())),
         Row::Milestone(milestone) => Some(("milestone", milestone.id.as_uuid())),
         Row::Attachment(attachment) => Some(("attachment", attachment.id.as_uuid())),
+        Row::TimeEntry(entry) => Some(("time_entry", entry.id.as_uuid())),
     }
 }
 

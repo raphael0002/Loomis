@@ -49,4 +49,8 @@ pub enum DomainError {
     EstimateTooLarge,
     #[error("not a colour")]
     InvalidColor,
+    #[error("not a duration")]
+    InvalidDuration,
+    #[error("the note is too long")]
+    NoteTooLong,
 }

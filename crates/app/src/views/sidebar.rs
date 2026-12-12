@@ -26,6 +26,8 @@ pub(super) struct Focus {
     inbox: FocusHandle,
     new_project: FocusHandle,
     sign_out: FocusHandle,
+    /// The running timer chip.
+    pub(super) timer: FocusHandle,
     projects: HashMap<ProjectId, FocusHandle>,
     dots: HashMap<ProjectId, FocusHandle>,
     views: HashMap<ViewId, FocusHandle>,
@@ -40,6 +42,7 @@ impl Focus {
             inbox: cx.focus_handle().tab_stop(true),
             new_project: cx.focus_handle().tab_stop(true),
             sign_out: cx.focus_handle().tab_stop(true),
+            timer: cx.focus_handle().tab_stop(true),
             projects: HashMap::new(),
             dots: HashMap::new(),
             views: HashMap::new(),
@@ -303,6 +306,7 @@ fn render(
         })
         .child(div().flex_1())
         .when_some(dots, ParentElement::child)
+        .children(super::time::chip(this, &p, cx))
         .child(footer(this, cx))
         .child(resize_edge(cx))
 }

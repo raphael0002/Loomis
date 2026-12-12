@@ -2,7 +2,7 @@
 use domain::{
     AttachmentId, CommentId, Day, Filter, Grouping, IssueId, IssueType, LabelId, Layout,
     MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole, Reaction, SortKey,
-    UserId, ViewId, Visibility, WorkflowStateId, WorkspaceRole,
+    TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -133,6 +133,34 @@ pub enum Op {
     /// Deletes an archived issue for good. Admins and owners only; there is no Undo.
     PurgeIssue {
         id: IssueId,
+    },
+    /// Starts your timer on an issue, stopping any other you have running. `day` is your local
+    /// date; the server stamps the time.
+    StartTimer {
+        id: TimeEntryId,
+        issue: IssueId,
+        day: Day,
+    },
+    /// Stops a running timer; under a minute it logs nothing.
+    StopTimer {
+        id: TimeEntryId,
+    },
+    /// Time logged by hand.
+    LogTime {
+        id: TimeEntryId,
+        issue: IssueId,
+        day: Day,
+        minutes: u16,
+        note: String,
+        billable: bool,
+    },
+    /// Changes your entry's minutes, or archives it (`archived: false` is its Undo).
+    UpdateTimeEntry {
+        id: TimeEntryId,
+        #[serde(default)]
+        minutes: Option<u16>,
+        #[serde(default)]
+        archived: Option<bool>,
     },
     /// An operation from a newer client; the server rejects it.
     #[serde(other)]

@@ -6,12 +6,13 @@ use super::{
     ArchiveIssue, ArchivePerson, AttachFile, ChangeProjectRole, ChangeRole, ClearFilters,
     ColumnLeft, ColumnRight, CommentOnIssue, CopyInvite, CreateIssue, CreateProject, DeleteComment,
     DeleteView, Dismiss, EditComment, EditDescription, FilePin, FocusNext, FocusPrevious, GroupBy,
-    InvitePeople, MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject, OpenFilter,
-    OpenInbox, OpenPalette, OpenPeople, OrderBy, PickAssignee, PickDue, PickEstimate, PickLabels,
-    PickMilestone, PickParent, PickPriority, PickStatus, PinToSidebar, PreviousIssue,
+    InvitePeople, LogTime, MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject,
+    OpenFilter, OpenInbox, OpenPalette, OpenPeople, OrderBy, PickAssignee, PickDue, PickEstimate,
+    PickLabels, PickMilestone, PickParent, PickPriority, PickStatus, PinToSidebar, PreviousIssue,
     PreviousProject, Project1, Project2, Project3, Project4, Project5, Project6, Project7,
     Project8, Project9, PurgeIssue, ReactToComment, ReadAll, ReplyToComment, SaveView,
-    ToggleArchived, ToggleChosen, ToggleLayout, ToggleRead, ToggleSidebar, Undo,
+    ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleLayout, ToggleRead, ToggleSidebar,
+    ToggleTimer, Undo,
 };
 
 /// Where a command's keys work.
@@ -53,7 +54,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 64] = [
+pub(super) static COMMANDS: [Command; 67] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -69,6 +70,9 @@ pub(super) static COMMANDS: [Command; 64] = [
     command!("Archive or restore issue", ArchiveIssue, ["ctrl-delete"], scope: Free, listed: true),
     command!("Delete issue for good", PurgeIssue, ["shift-delete"], scope: Free, listed: true),
     command!("Show or hide archived issues", ToggleArchived, ["alt-a"], scope: Free, listed: true),
+    command!("Start or stop the timer", ToggleTimer, ["t"], scope: Free, listed: true),
+    command!("Log time", LogTime, ["shift-t"], scope: Free, listed: true),
+    command!("Turn auto timer on or off", ToggleAutoTimer, ["alt-t"], scope: Free, listed: true),
     command!("Comment", CommentOnIssue, ["m"], scope: Free, listed: true),
     command!("Select issue", ToggleChosen, ["x"], scope: Free, listed: true),
     command!("Switch between list and board", ToggleLayout, ["ctrl-b"], scope: Free, listed: true),

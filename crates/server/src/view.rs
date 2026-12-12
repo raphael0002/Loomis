@@ -88,6 +88,10 @@ impl View {
             Row::Milestone(milestone) => self.sees_project(milestone.project),
             Row::Attachment(attachment) => self.sees_project(attachment.project),
             Row::Purged(purged) => self.sees_project(purged.project),
+            // Private to the person who logged it (finance views come with rates).
+            Row::TimeEntry(entry) => {
+                entry.user == self.actor.user && self.sees_project(entry.project)
+            }
             // Private to its person, and only while they can see the issue's project.
             Row::Notification(notification) => {
                 notification.user == self.actor.user && self.sees_project(notification.project)
@@ -113,6 +117,7 @@ impl View {
             | Row::Milestone(_)
             | Row::Attachment(_)
             | Row::Purged(_)
+            | Row::TimeEntry(_)
             | Row::Unknown => false,
         })
     }

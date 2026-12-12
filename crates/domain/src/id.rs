@@ -52,7 +52,8 @@ ids!(
     NotificationId,
     LabelId,
     MilestoneId,
-    AttachmentId
+    AttachmentId,
+    TimeEntryId
 );
 
 #[cfg(test)]

@@ -36,6 +36,10 @@ pub(super) enum Value {
     Milestone(Option<MilestoneId>),
     Due(Option<Day>),
     Estimate(Option<u16>),
+    /// A time to log, in minutes.
+    Minutes(u16),
+    /// Takes a time entry away.
+    RemoveEntry,
 }
 
 pub(super) struct Choice {

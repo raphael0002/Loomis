@@ -20,5 +20,5 @@ pub use mutation::{Assignee, IssuePatch, Mutation, Op, Set};
 pub use row::{
     ActivityField, ActivityRow, AttachmentRow, CommentRow, IssueRow, LabelRow, MemberRow,
     MilestoneRow, NotificationKind, NotificationRow, ProjectMemberRow, ProjectRow, PurgedRow,
-    ReactionRow, Row, StateRow, ViewRow,
+    ReactionRow, Row, StateRow, TimeEntryRow, TimeSource, ViewRow,
 };

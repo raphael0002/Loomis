@@ -23,6 +23,7 @@ uuid = { workspace = true, features = ["v7"] }
 
 [target.'cfg(windows)'.dependencies]
 notify-rust.workspace = true
+tray-icon.workspace = true
 windows-native-keyring-store.workspace = true
 
 [dev-dependencies]

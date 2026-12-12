@@ -5,6 +5,7 @@ mod paths;
 mod session;
 mod shell;
 mod theme;
+mod tray;
 mod views;
 
 use std::{fs::File, path::PathBuf, sync::Arc};
@@ -221,6 +222,7 @@ fn main() {
     application().with_assets(theme::Assets).run(move |cx| {
         init(cx);
         views::bind_keys(cx);
+        tray::install(cx);
         theme::load_fonts(cx).expect("bundled font");
         match ready {
             Ok((args, profile, runtime)) => {

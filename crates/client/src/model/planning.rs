@@ -11,6 +11,7 @@ impl Rows {
         self.issues.remove(&issue);
         self.notifications.retain(|_, n| n.issue != issue);
         self.attachments.retain(|_, a| a.issue != issue);
+        self.time_entries.retain(|_, e| e.issue != issue);
         let gone: Vec<_> = self
             .comments
             .values()
@@ -160,6 +161,10 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
         | Op::ArchiveComment { .. }
         | Op::React { .. }
         | Op::ReadNotifications { .. }
+        | Op::StartTimer { .. }
+        | Op::StopTimer { .. }
+        | Op::LogTime { .. }
+        | Op::UpdateTimeEntry { .. }
         | Op::Unknown => {}
     }
 }

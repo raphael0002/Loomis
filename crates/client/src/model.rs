@@ -5,13 +5,13 @@ use std::collections::{HashMap, HashSet};
 
 use domain::{
     Actor, AttachmentId, CommentId, IssueId, LabelId, MembershipStatus, MilestoneId,
-    NotificationId, ProjectId, ProjectRole, Reaction, UserId, VIEWS_MAX, ViewId, WorkflowStateId,
-    project_role_for,
+    NotificationId, ProjectId, ProjectRole, Reaction, TimeEntryId, UserId, VIEWS_MAX, ViewId,
+    WorkflowStateId, project_role_for,
 };
 use protocol::{
     Assignee, AttachmentRow, Change, CommentRow, IssuePatch, IssueRow, LabelRow, MemberRow,
     MilestoneRow, Mutation, NotificationRow, Op, ProjectMemberRow, ProjectRow, Row, Set, StateRow,
-    ViewRow,
+    TimeEntryRow, ViewRow,
 };
 use uuid::Uuid;
 
@@ -19,6 +19,7 @@ mod inbox;
 mod planning;
 mod search;
 mod thread;
+mod time;
 
 pub use search::Hit;
 pub use thread::History;
@@ -40,6 +41,8 @@ struct Rows {
     labels: HashMap<LabelId, LabelRow>,
     milestones: HashMap<MilestoneId, MilestoneRow>,
     attachments: HashMap<AttachmentId, AttachmentRow>,
+    /// Your own entries only; the server sends no one else's.
+    time_entries: HashMap<TimeEntryId, TimeEntryRow>,
 }
 
 impl Rows {
@@ -114,6 +117,10 @@ impl Rows {
                 self.attachments.insert(id, attachment);
                 Some(Entity::Attachment(id))
             }
+            Row::TimeEntry(entry) => {
+                self.time_entries.insert(entry.id, entry);
+                Some(Entity::Time)
+            }
             Row::Purged(purged) => {
                 self.forget(purged.issue);
                 Some(Entity::Issue(purged.issue))
@@ -138,6 +145,8 @@ enum Entity {
     Label(LabelId),
     Milestone(MilestoneId),
     Attachment(AttachmentId),
+    /// A start may stop another timer, so all your entries count as one.
+    Time,
 }
 
 fn entity(me: UserId, op: &Op) -> Option<Entity> {
@@ -162,6 +171,10 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         Op::CreateLabel { id, .. } => Some(Entity::Label(*id)),
         Op::CreateMilestone { id, .. } => Some(Entity::Milestone(*id)),
         Op::ArchiveAttachment { id, .. } => Some(Entity::Attachment(*id)),
+        Op::StartTimer { .. }
+        | Op::StopTimer { .. }
+        | Op::LogTime { .. }
+        | Op::UpdateTimeEntry { .. } => Some(Entity::Time),
         Op::Unknown => None,
     }
 }
@@ -312,6 +325,7 @@ impl Model {
                 id: *id,
                 archived: self.shown.attachments.get(id)?.archived,
             }),
+            Op::UpdateTimeEntry { .. } => self.entry_inverse(op),
             Op::CreateProject { .. }
             | Op::CreateIssue { .. }
             | Op::InviteMember { .. }
@@ -320,6 +334,9 @@ impl Model {
             | Op::CreateMilestone { .. }
             // Purging is for good.
             | Op::PurgeIssue { .. }
+            | Op::StartTimer { .. }
+            | Op::StopTimer { .. }
+            | Op::LogTime { .. }
             // Read state is no undo step: U toggles it back.
             | Op::ReadNotifications { .. }
             | Op::Unknown => None,
@@ -524,6 +541,10 @@ impl Model {
                 let confirmed = self.confirmed.attachments.get(&id).cloned();
                 restore(&mut self.shown.attachments, id, confirmed);
             }
+            Entity::Time => self
+                .shown
+                .time_entries
+                .clone_from(&self.confirmed.time_entries),
         }
         for pending in &self.pending {
             if self::entity(self.me, &pending.mutation.op) == Some(entity) {
@@ -596,6 +617,7 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
                 labels: Vec::new(),
                 due: None,
                 estimate: None,
+                logged_minutes: 0,
             });
         }
         Op::UpdateIssue { id, patch } => {
@@ -633,6 +655,10 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::CreateMilestone { .. }
         | Op::ArchiveAttachment { .. }
         | Op::PurgeIssue { .. } => planning::apply_op(rows, op),
+        Op::StartTimer { .. }
+        | Op::StopTimer { .. }
+        | Op::LogTime { .. }
+        | Op::UpdateTimeEntry { .. } => time::apply_op(me, rows, op),
         Op::Unknown => {}
     }
 }
@@ -715,6 +741,10 @@ fn apply_people_op(rows: &mut Rows, op: &Op) {
         | Op::CreateMilestone { .. }
         | Op::ArchiveAttachment { .. }
         | Op::PurgeIssue { .. }
+        | Op::StartTimer { .. }
+        | Op::StopTimer { .. }
+        | Op::LogTime { .. }
+        | Op::UpdateTimeEntry { .. }
         | Op::Unknown => {}
     }
 }
@@ -769,6 +799,10 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::CreateMilestone { .. }
         | Op::ArchiveAttachment { .. }
         | Op::PurgeIssue { .. }
+        | Op::StartTimer { .. }
+        | Op::StopTimer { .. }
+        | Op::LogTime { .. }
+        | Op::UpdateTimeEntry { .. }
         | Op::Unknown => {}
     }
 }

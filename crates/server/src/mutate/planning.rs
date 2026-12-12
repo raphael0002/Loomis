@@ -390,7 +390,7 @@ impl Write {
     }
 
     /// The issue's project and assignee.
-    async fn issue_owner(
+    pub(super) async fn issue_owner(
         &mut self,
         issue: IssueId,
     ) -> Result<(ProjectId, Option<UserId>), MutationError> {
@@ -461,6 +461,9 @@ impl Write {
         )
         .execute(&mut *self.tx)
         .await?;
+        sqlx::query!("DELETE FROM time_entries WHERE issue_id = $1", issue)
+            .execute(&mut *self.tx)
+            .await?;
         sqlx::query!("DELETE FROM notifications WHERE issue_id = $1", issue)
             .execute(&mut *self.tx)
             .await?;

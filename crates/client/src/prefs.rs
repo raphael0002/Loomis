@@ -42,6 +42,8 @@ pub struct Prefs {
     conn: Connection,
     width: Option<f32>,
     hidden: bool,
+    /// Moving your issue into or out of a started status starts or stops your timer.
+    auto_timer: bool,
     /// Loose pins first, then by folder name; pinning order inside each. With pinning time.
     pins: Vec<(Pin, i64)>,
     /// Newest first, at most `RECENT_MAX`.
@@ -85,9 +87,11 @@ impl Prefs {
             .map(|width| width as f32)
             .filter(|width| width.is_finite());
         let hidden = setting("hidden")?.is_some_and(|hidden| hidden != 0.0);
+        let auto_timer = setting("auto_timer")?.is_some_and(|on| on != 0.0);
         let mut prefs = Self {
             width,
             hidden,
+            auto_timer,
             pins: load_pins(&conn)?,
             recent: Vec::new(),
             conn,
@@ -114,6 +118,18 @@ impl Prefs {
     pub fn set_hidden(&mut self, hidden: bool) -> Result<(), CacheError> {
         self.set("hidden", f64::from(u8::from(hidden)))?;
         self.hidden = hidden;
+        Ok(())
+    }
+
+    /// Whether moving your issue into or out of a started status starts or stops your timer.
+    pub fn auto_timer(&self) -> bool {
+        self.auto_timer
+    }
+
+    /// Turns the auto timer on or off, for this and later runs.
+    pub fn set_auto_timer(&mut self, on: bool) -> Result<(), CacheError> {
+        self.set("auto_timer", f64::from(u8::from(on)))?;
+        self.auto_timer = on;
         Ok(())
     }
 

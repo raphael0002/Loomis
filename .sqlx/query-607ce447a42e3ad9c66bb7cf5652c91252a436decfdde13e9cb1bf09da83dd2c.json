@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, project_id, number, title, description_md, state_id, type AS issue_type,\n               priority, assignee_id, sort_key, archived_at IS NOT NULL AS \"archived!\",\n               parent_id, milestone_id,\n               ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id\n                     ORDER BY label_id) AS \"labels!\",\n               due_date - DATE '1970-01-01' AS due, estimate_points AS estimate\n           FROM issues WHERE id = $1",
+  "query": "SELECT id, project_id, number, title, description_md, state_id, type AS issue_type,\n               priority, assignee_id, sort_key, archived_at IS NOT NULL AS \"archived!\",\n               parent_id, milestone_id,\n               ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id\n                     ORDER BY label_id) AS \"labels!\",\n               due_date - DATE '1970-01-01' AS due, estimate_points AS estimate,\n               (SELECT COALESCE(sum(minutes), 0) FROM time_entries\n                 WHERE issue_id = issues.id AND archived_at IS NULL)::bigint AS \"logged!\"\n           FROM issues ORDER BY project_id, number",
   "describe": {
     "columns": [
       {
@@ -163,12 +163,16 @@
             "name": "estimate_points"
           }
         }
+      },
+      {
+        "ordinal": 16,
+        "name": "logged!",
+        "type_info": "Int8",
+        "origin": "Expression"
       }
     ],
     "parameters": {
-      "Left": [
-        "Uuid"
-      ]
+      "Left": []
     },
     "nullable": [
       false,
@@ -186,8 +190,9 @@
       true,
       null,
       null,
-      true
+      true,
+      null
     ]
   },
-  "hash": "1d9896c4ce7bce38abca72148092ca0d6b4c23ee6667176e6178301c03ae2174"
+  "hash": "607ce447a42e3ad9c66bb7cf5652c91252a436decfdde13e9cb1bf09da83dd2c"
 }

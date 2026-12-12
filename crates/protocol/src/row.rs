@@ -2,7 +2,8 @@
 use domain::{
     AttachmentId, CommentId, Day, Filter, Grouping, IssueId, IssueType, LabelId, Layout,
     MembershipStatus, MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole,
-    Reaction, SortKey, StatusCategory, UserId, ViewId, Visibility, WorkflowStateId, WorkspaceRole,
+    Reaction, SortKey, StatusCategory, TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId,
+    WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +32,8 @@ pub enum Row {
     Attachment(AttachmentRow),
     /// An issue an admin deleted for good: clients drop it and everything hanging off it.
     Purged(PurgedRow),
+    /// Time logged on an issue; only the person it belongs to receives it.
+    TimeEntry(TimeEntryRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -84,6 +87,9 @@ pub struct IssueRow {
     /// Story points.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate: Option<u16>,
+    /// Minutes everyone logged on the issue (live entries).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub logged_minutes: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,6 +248,54 @@ pub struct AttachmentRow {
 pub struct PurgedRow {
     pub issue: IssueId,
     pub project: ProjectId,
+}
+
+/// How time was logged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TimeSource {
+    Timer,
+    Manual,
+    /// A source from a newer server.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeEntryRow {
+    pub id: TimeEntryId,
+    pub issue: IssueId,
+    pub project: ProjectId,
+    pub user: UserId,
+    /// The local day the work counts for.
+    pub day: Day,
+    /// Server time, milliseconds since 1970; a timer's start and stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_ms: Option<i64>,
+    /// 0 while a timer runs.
+    pub minutes: u16,
+    pub billable: bool,
+    #[serde(default)]
+    pub note: String,
+    pub source: TimeSource,
+    #[serde(default)]
+    pub archived: bool,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+impl TimeEntryRow {
+    /// A timer still counting.
+    pub fn running(&self) -> bool {
+        self.source == TimeSource::Timer && self.ended_ms.is_none() && !self.archived
+    }
 }
 
 /// One field change on an issue; part of its history, never streamed.

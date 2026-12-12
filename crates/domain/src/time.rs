@@ -1,0 +1,157 @@
+//! Time tracking: timers, worklogs and the auto timer.
+use crate::{Actor, Day, DomainError, MembershipStatus, StatusCategory, UserId};
+
+/// One entry holds at most a day.
+pub const ENTRY_MAX_MINUTES: u16 = 1440;
+/// Characters in a worklog note.
+pub const NOTE_MAX: usize = 500;
+/// How far back the snapshot sends your own entries.
+pub const ENTRY_SNAPSHOT_DAYS: i32 = 90;
+
+const MINUTE_MS: i64 = 60_000;
+
+/// Minutes a timer ran, rounded; `None` under a minute (a stray key press logs nothing) or when
+/// the clock went back.
+pub fn elapsed_minutes(start_ms: i64, end_ms: i64) -> Option<u16> {
+    let ms = end_ms.checked_sub(start_ms)?;
+    if ms < MINUTE_MS {
+        return None;
+    }
+    let minutes = ms / MINUTE_MS + i64::from(ms % MINUTE_MS >= MINUTE_MS / 2);
+    Some(u16::try_from(minutes).map_or(ENTRY_MAX_MINUTES, |m| m.min(ENTRY_MAX_MINUTES)))
+}
+
+/// Time typed by hand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Worklog {
+    pub minutes: u16,
+    pub day: Day,
+    pub note: String,
+}
+
+/// `1h 30m`, `90m`, `90`, `1.5h` or `1:30`, then `today`, `yesterday` or `YYYY-MM-DD`, then a
+/// note. The day defaults to `today`.
+pub fn parse_worklog(text: &str, today: Day) -> Result<Worklog, DomainError> {
+    let mut words = text.split_whitespace().peekable();
+    let mut minutes: u32 = 0;
+    let mut first = true;
+    while let Some(part) = words.peek().and_then(|word| duration_minutes(word)) {
+        // A bare number is a whole duration only on its own; later ones belong to the note.
+        let bare = words.peek().is_some_and(|word| word.parse::<u32>().is_ok());
+        if bare && !first {
+            break;
+        }
+        minutes = minutes.saturating_add(part);
+        words.next();
+        first = false;
+        if bare {
+            break;
+        }
+    }
+    let minutes = u16::try_from(minutes)
+        .ok()
+        .filter(|m| (1..=ENTRY_MAX_MINUTES).contains(m))
+        .ok_or(DomainError::InvalidDuration)?;
+    let day = match words.peek().map(|word| word.to_ascii_lowercase()) {
+        Some(word) if word == "today" => Some(today),
+        Some(word) if word == "yesterday" => Some(today.plus(-1)),
+        Some(word) => word.parse::<Day>().ok(),
+        None => None,
+    };
+    if day.is_some() {
+        words.next();
+    }
+    let note = words.collect::<Vec<_>>().join(" ");
+    if note.chars().count() > NOTE_MAX {
+        return Err(DomainError::NoteTooLong);
+    }
+    Ok(Worklog {
+        minutes,
+        day: day.unwrap_or(today),
+        note,
+    })
+}
+
+/// One word of a duration: `90`, `1:30`, or numbers with `h`/`m` (`1h30m`, `1.5h`).
+fn duration_minutes(word: &str) -> Option<u32> {
+    let word = word.to_ascii_lowercase();
+    if let Ok(minutes) = word.parse::<u32>() {
+        return Some(minutes);
+    }
+    if let Some((hours, mins)) = word.split_once(':') {
+        let mins: u32 = mins.parse().ok().filter(|m| *m < 60 && mins.len() == 2)?;
+        return hours
+            .parse::<u32>()
+            .ok()?
+            .checked_mul(60)?
+            .checked_add(mins);
+    }
+    let mut total: u32 = 0;
+    let mut rest = word.as_str();
+    while !rest.is_empty() {
+        let unit_at = rest.find(['h', 'm'])?;
+        let (number, unit) = (&rest[..unit_at], &rest[unit_at..=unit_at]);
+        let per = if unit == "h" { 60 } else { 1 };
+        total = total.checked_add(scaled(number, per)?)?;
+        rest = &rest[unit_at + 1..];
+    }
+    Some(total)
+}
+
+/// `number` (digits, optionally `.` and up to two more) times `per`, rounded.
+fn scaled(number: &str, per: u32) -> Option<u32> {
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+    if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if fraction.len() > 2 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let base = 10_u32.pow(u32::try_from(fraction.len()).ok()?);
+    let fraction: u32 = if fraction.is_empty() {
+        0
+    } else {
+        fraction.parse().ok()?
+    };
+    let whole = whole.parse::<u32>().ok()?.checked_mul(per)?;
+    whole.checked_add((fraction * per + base / 2) / base)
+}
+
+/// "45m", "1h", "1h 30m".
+pub fn duration_text(minutes: u32) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("{m}m"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h {m}m"),
+    }
+}
+
+/// "0:05", "2:05": a running timer.
+pub fn clock_text(minutes: u32) -> String {
+    format!("{}:{:02}", minutes / 60, minutes % 60)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoTimer {
+    Start,
+    Stop,
+}
+
+/// What your own move of an issue from `from` to `to` does to your timer; `timer_here` is
+/// whether your timer runs on that issue.
+pub fn auto_timer(from: StatusCategory, to: StatusCategory, timer_here: bool) -> Option<AutoTimer> {
+    let working = |category| category == StatusCategory::InProgress;
+    match (working(from), working(to)) {
+        (false, true) if !timer_here => Some(AutoTimer::Start),
+        (true, false) if timer_here => Some(AutoTimer::Stop),
+        _ => None,
+    }
+}
+
+/// A time entry is its owner's to change or remove.
+pub fn can_edit_entry(actor: &Actor, owner: UserId) -> bool {
+    actor.status == MembershipStatus::Active && actor.user == owner
+}
+
+#[cfg(test)]
+mod tests;

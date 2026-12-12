@@ -151,7 +151,9 @@ impl Workspace {
             | Value::Parent(_)
             | Value::Milestone(_)
             | Value::Due(_)
-            | Value::Estimate(_) => {}
+            | Value::Estimate(_)
+            | Value::Minutes(_)
+            | Value::RemoveEntry => {}
         });
     }
 
@@ -170,7 +172,9 @@ impl Workspace {
             | Value::Parent(_)
             | Value::Milestone(_)
             | Value::Due(_)
-            | Value::Estimate(_) => {}
+            | Value::Estimate(_)
+            | Value::Minutes(_)
+            | Value::RemoveEntry => {}
         });
     }
 

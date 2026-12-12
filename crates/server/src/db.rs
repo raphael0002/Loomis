@@ -5,12 +5,12 @@ use std::time::Duration;
 use domain::{
     AttachmentId, CommentId, Day, Filter, Grouping, IssueId, IssueType, LabelId, Layout,
     MembershipStatus, MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole,
-    Reaction, SortKey, StatusCategory, UserId, ViewId, Visibility, WorkflowStateId, WorkspaceId,
-    WorkspaceRole,
+    Reaction, SortKey, StatusCategory, TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId,
+    WorkspaceId, WorkspaceRole,
 };
 use protocol::{
     ActivityField, AttachmentRow, CommentRow, IssueRow, MemberRow, MilestoneRow, NotificationKind,
-    NotificationRow, Row, ViewRow, encode_row,
+    NotificationRow, Row, TimeEntryRow, TimeSource, ViewRow, encode_row,
 };
 use sqlx::{PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
 use uuid::Uuid;
@@ -176,6 +176,7 @@ pub(crate) async fn log_change(
         Row::Milestone(_) => "milestone",
         Row::Attachment(_) => "attachment",
         Row::Purged(_) => "purge",
+        Row::TimeEntry(_) => "time_entry",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
     let sync_id = sqlx::query_scalar!(
@@ -237,6 +238,8 @@ pub(crate) struct IssueRecord {
     /// Days since 1970-01-01.
     pub(crate) due: Option<i32>,
     pub(crate) estimate: Option<i16>,
+    /// Live minutes logged on the issue.
+    pub(crate) logged: i64,
 }
 
 impl TryFrom<IssueRecord> for IssueRow {
@@ -267,6 +270,8 @@ impl TryFrom<IssueRecord> for IssueRow {
                 .map(u16::try_from)
                 .transpose()
                 .map_err(|_| DbError::Stored("estimate"))?,
+            logged_minutes: u32::try_from(record.logged)
+                .map_err(|_| DbError::Stored("logged minutes"))?,
         })
     }
 }
@@ -327,6 +332,47 @@ impl TryFrom<AttachmentRecord> for AttachmentRow {
     }
 }
 
+/// A `time_entries` row as the sync paths select it (day as days since 1970, times in ms).
+pub(crate) struct TimeEntryRecord {
+    pub(crate) id: Uuid,
+    pub(crate) issue_id: Uuid,
+    pub(crate) project_id: Uuid,
+    pub(crate) user_id: Uuid,
+    pub(crate) day: i32,
+    pub(crate) started_ms: Option<i64>,
+    pub(crate) ended_ms: Option<i64>,
+    pub(crate) minutes: i32,
+    pub(crate) billable: bool,
+    pub(crate) note: String,
+    pub(crate) source: String,
+    pub(crate) archived: bool,
+}
+
+impl TryFrom<TimeEntryRecord> for TimeEntryRow {
+    type Error = DbError;
+
+    fn try_from(record: TimeEntryRecord) -> Result<Self, DbError> {
+        Ok(Self {
+            id: TimeEntryId::from_uuid(record.id),
+            issue: IssueId::from_uuid(record.issue_id),
+            project: ProjectId::from_uuid(record.project_id),
+            user: UserId::from_uuid(record.user_id),
+            day: Day::from_days(record.day),
+            started_ms: record.started_ms,
+            ended_ms: record.ended_ms,
+            minutes: u16::try_from(record.minutes).map_err(|_| DbError::Stored("minutes"))?,
+            billable: record.billable,
+            note: record.note,
+            source: match record.source.as_str() {
+                "timer" => TimeSource::Timer,
+                "manual" => TimeSource::Manual,
+                _ => return Err(DbError::Stored("time source")),
+            },
+            archived: record.archived,
+        })
+    }
+}
+
 /// The issue as it streams, labels included; `None` if it does not exist.
 pub(crate) async fn issue(tx: &mut Tx, id: IssueId) -> Result<Option<IssueRow>, DbError> {
     sqlx::query_as!(
@@ -336,7 +382,9 @@ pub(crate) async fn issue(tx: &mut Tx, id: IssueId) -> Result<Option<IssueRow>, 
                parent_id, milestone_id,
                ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id
                      ORDER BY label_id) AS "labels!",
-               due_date - DATE '1970-01-01' AS due, estimate_points AS estimate
+               due_date - DATE '1970-01-01' AS due, estimate_points AS estimate,
+               (SELECT COALESCE(sum(minutes), 0) FROM time_entries
+                 WHERE issue_id = issues.id AND archived_at IS NULL)::bigint AS "logged!"
            FROM issues WHERE id = $1"#,
         id.as_uuid()
     )

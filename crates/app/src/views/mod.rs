@@ -13,6 +13,7 @@ mod pins;
 mod planning;
 mod sidebar;
 mod thread;
+mod time;
 mod view_bar;
 
 use std::{
@@ -23,8 +24,8 @@ use std::{
 use client::{Connection, Engine, EngineError, Prefs};
 use domain::{Action, IssueId, Layout, ProjectId, Target, WorkspaceRole, can};
 use gpui_kit::{
-    App, Entity, EventEmitter, FocusHandle, KeyBinding, MouseButton, MouseMoveEvent, Role,
-    SharedString, Task, Window, actions, div, prelude::*, px,
+    AnyWindowHandle, App, Entity, EventEmitter, FocusHandle, KeyBinding, MouseButton,
+    MouseMoveEvent, Role, SharedString, Task, Window, actions, div, prelude::*, px,
 };
 use protocol::{Op, RejectCode};
 
@@ -98,7 +99,10 @@ actions!(
         AttachFile,
         ArchiveIssue,
         PurgeIssue,
-        ToggleArchived
+        ToggleArchived,
+        ToggleTimer,
+        LogTime,
+        ToggleAutoTimer
     ]
 );
 
@@ -168,6 +172,10 @@ pub(crate) struct Workspace {
     next_toast: u64,
     /// The issue a first Shift+Delete asked to purge, and when.
     purge_armed: Option<(IssueId, Instant)>,
+    /// This window, for the tray menu.
+    window: AnyWindowHandle,
+    /// Redraws the timer chip each time its minute turns; `None` while no timer runs.
+    timer_tick: Option<Task<()>>,
     /// Last connection state seen, so `NeedsAuth` is reported once per refusal.
     connection: Connection,
     _bridge: Task<()>,
@@ -245,6 +253,8 @@ impl Workspace {
             toasts: VecDeque::new(),
             next_toast: 0,
             purge_armed: None,
+            window: window.window_handle(),
+            timer_tick: None,
             connection,
             _bridge: bridge,
         }
@@ -286,6 +296,7 @@ impl Workspace {
             cx.emit(WorkspaceEvent::NeedsAuth);
         }
         self.connection = connection;
+        self.timer_changed(cx);
         cx.notify();
     }
 
@@ -323,6 +334,7 @@ impl Workspace {
             return None;
         }
         let ops = self.permitted(ops, cx);
+        let auto = self.auto_timer_for(&ops);
         // Read before applying: the inverse puts back what the rows show now.
         let paired: Vec<(Op, Option<Op>)> = {
             let model = self.engine.model();
@@ -339,6 +351,9 @@ impl Workspace {
             if self.mutate(op, cx) {
                 undo.extend(inverse);
             }
+        }
+        if let Some((todo, issue)) = auto.filter(|_| !undo.is_empty()) {
+            self.run_auto_timer(todo, issue, cx);
         }
         if undo.is_empty() {
             return None;
@@ -623,6 +638,11 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::CreateMilestone { .. }
         | Op::ArchiveAttachment { .. }
         | Op::PurgeIssue { .. }
+        // Timers and worklogs check EditIssue where they start; entries are your own.
+        | Op::StartTimer { .. }
+        | Op::StopTimer { .. }
+        | Op::LogTime { .. }
+        | Op::UpdateTimeEntry { .. }
         | Op::Unknown => return None,
     };
     let issue = model.issue(id)?;
@@ -660,6 +680,7 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         }
         Op::EditComment { id, .. } | Op::ArchiveComment { id, .. } => model.comment(*id).is_some(),
         Op::React { comment, .. } => model.comment(*comment).is_some_and(|c| !c.archived),
+        Op::UpdateTimeEntry { id, .. } => model.time_entry(*id).is_some(),
         Op::InviteMember { .. }
         | Op::CreateProject { .. }
         | Op::CreateIssue { .. }
@@ -668,6 +689,9 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::CreateLabel { .. }
         | Op::CreateMilestone { .. }
         | Op::ArchiveAttachment { .. }
+        | Op::StartTimer { .. }
+        | Op::StopTimer { .. }
+        | Op::LogTime { .. }
         | Op::Unknown => true,
     }
 }
@@ -721,6 +745,7 @@ impl Render for Workspace {
                 this.edit_description(window, cx);
             }))
             .map(|root| planning_actions(root, cx))
+            .map(|root| time_actions(root, cx))
             .map(|root| people::actions(root, cx))
             .map(|root| inbox::actions(root, cx))
             .map(|root| thread::actions(root, cx))
@@ -847,6 +872,16 @@ fn planning_actions(
         }))
         .on_action(cx.listener(|this, _: &PurgeIssue, _, cx| this.purge(cx)))
         .on_action(cx.listener(|this, _: &ToggleArchived, _, cx| this.toggle_show_archived(cx)))
+}
+
+/// The timer, logging time and the auto timer.
+fn time_actions(
+    root: gpui_kit::Stateful<gpui_kit::Div>,
+    cx: &mut Context<Workspace>,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    root.on_action(cx.listener(|this, _: &ToggleTimer, _, cx| this.toggle_timer(cx)))
+        .on_action(cx.listener(|this, _: &LogTime, window, cx| this.open_log_time(window, cx)))
+        .on_action(cx.listener(|this, _: &ToggleAutoTimer, _, cx| this.toggle_auto_timer(cx)))
 }
 
 /// Filters, the X selection and Undo.

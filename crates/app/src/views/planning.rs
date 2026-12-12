@@ -122,7 +122,7 @@ fn offer_estimate(query: &str) -> Option<String> {
     Some(points_text(points))
 }
 
-fn plain(label: impl Into<SharedString>, value: Value) -> Choice {
+pub(super) fn plain(label: impl Into<SharedString>, value: Value) -> Choice {
     Choice {
         label: label.into(),
         value,
@@ -153,7 +153,7 @@ fn file_error(error: &AuthError) -> String {
 
 impl Workspace {
     /// True when the user may take `action` on `issue`, as far as this device knows.
-    fn may(&self, issue: IssueId, action: Action) -> bool {
+    pub(super) fn may(&self, issue: IssueId, action: Action) -> bool {
         let model = self.engine.model();
         let Some(issue) = model.issue(issue) else {
             return false;

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use domain::{
     DomainError, IssueId, IssueType, Priority, ProjectId, SortKey, StatusCategory, TITLE_MAX,
-    UserId, issue_title,
+    TimeEntryId, UserId, issue_title,
 };
 use gpui_kit::{
     AnyElement, Div, Entity, FocusHandle, Focusable, FontWeight, ImageSource, Resource, Role,
@@ -26,6 +26,7 @@ use super::{
     planning::{self, Options},
     sidebar::control,
     thread::{self, Thread},
+    time,
 };
 use crate::{shell, theme};
 
@@ -64,6 +65,10 @@ pub(super) enum Aim {
     ProjectMember(ProjectId, UserId),
     /// Reactions on a comment.
     Comment(domain::CommentId),
+    /// Time logged by hand on an issue.
+    Log(IssueId),
+    /// One of your time entries.
+    Entry(TimeEntryId),
 }
 
 pub(super) struct OpenPicker {
@@ -224,12 +229,14 @@ impl Workspace {
                 Aim::Issues(ids) | Aim::Field(_, ids) => {
                     ids.iter().any(|id| elsewhere(*id, &model))
                 }
+                Aim::Log(id) => elsewhere(*id, &model),
                 // The filter offers the old project's statuses.
                 Aim::Filter
                 | Aim::Grouping
                 | Aim::Order
                 | Aim::ProjectMember(..)
-                | Aim::Comment(_) => true,
+                | Aim::Comment(_)
+                | Aim::Entry(_) => true,
                 Aim::Member(_) => false,
             };
             drop(model);
@@ -274,6 +281,7 @@ impl Workspace {
         if gone {
             if self.picker.as_ref().is_some_and(|picker| {
                 matches!(&picker.aim, Aim::Issues(ids) | Aim::Field(_, ids) if ids.contains(&panel.issue))
+                    || matches!(&picker.aim, Aim::Log(id) if *id == panel.issue)
             }) {
                 self.picker = None;
             }
@@ -490,6 +498,18 @@ impl Workspace {
                 let comment = *comment;
                 self.toggle_reaction(comment, value, cx);
             }
+            Aim::Log(issue) => {
+                if let Value::Minutes(minutes) = value {
+                    let issue = *issue;
+                    self.logged_preset(issue, minutes, cx);
+                }
+            }
+            Aim::Entry(id) => {
+                if value == Value::RemoveEntry {
+                    let id = *id;
+                    self.change_entry(id, None, cx);
+                }
+            }
         }
         self.close_picker(window, cx);
     }
@@ -511,14 +531,22 @@ impl Workspace {
 
     /// The picker's typed option: a new label or milestone, a date or a number of points.
     fn typed(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(OpenPicker {
-            aim: Aim::Field(property, ids),
-            ..
-        }) = &self.picker
-        else {
-            return;
+        let (property, ids) = match self.picker.as_ref().map(|open| &open.aim) {
+            Some(Aim::Field(property, ids)) => (*property, ids.clone()),
+            Some(Aim::Log(issue)) => {
+                let issue = *issue;
+                self.typed_worklog(issue, text, cx);
+                self.close_picker(window, cx);
+                return;
+            }
+            Some(Aim::Entry(id)) => {
+                let id = *id;
+                self.typed_entry(id, text, cx);
+                self.close_picker(window, cx);
+                return;
+            }
+            _ => return,
         };
-        let (property, ids) = (*property, ids.clone());
         match property {
             Property::Labels => self.create_label(&ids, text, cx),
             Property::Milestone => self.create_milestone(&ids, text, cx),
@@ -681,7 +709,9 @@ impl Workspace {
             | Value::Parent(_)
             | Value::Milestone(_)
             | Value::Due(_)
-            | Value::Estimate(_) => return None,
+            | Value::Estimate(_)
+            | Value::Minutes(_)
+            | Value::RemoveEntry => return None,
         };
         Some(op)
     }
@@ -809,6 +839,7 @@ pub(super) fn render(
     let (properties, category) = properties(&model, issue);
     let mut chips = (!issue.labels.is_empty()).then(|| label_chips(&model, issue, &p));
     let sections = planning::sections(&model, issue);
+    let time = time::section(&model, issue);
     let description = issue.description_md.clone();
     let thread_view = thread::view(&model, issue, &panel.thread);
     let region = format!("{number} {}", issue.title);
@@ -842,6 +873,7 @@ pub(super) fn render(
         cx,
     );
     let sections = planning::render_sections(sections, &mut panel.sections, &p, cx);
+    let time = time::render_section(time, &mut panel.sections, &p, cx);
     let thread = thread::render(&mut panel.thread, thread_view, &p, cx);
     Some(
         div()
@@ -875,7 +907,7 @@ pub(super) fn render(
                             .child(Input::new(&panel.title).aria_label("Title")),
                     )
                     .child(div().flex().flex_col().children(rows))
-                    .child(sections)
+                    .children([sections, time])
                     .child(
                         div()
                             .flex()
