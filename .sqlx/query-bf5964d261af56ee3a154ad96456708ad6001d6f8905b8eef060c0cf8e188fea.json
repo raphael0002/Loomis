@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE jobs SET run_at = (date_trunc('day', now() AT TIME ZONE $1) + interval '1 day 5 minutes') AT TIME ZONE $1 WHERE workspace_id = $2 AND kind = 'nightly'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bf5964d261af56ee3a154ad96456708ad6001d6f8905b8eef060c0cf8e188fea"
+}

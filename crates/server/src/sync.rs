@@ -13,7 +13,7 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use domain::{Day, IssueId, ProjectId, RepoId, UserId, WorkspaceId};
 use protocol::{
     Change, ClientMessage, Envelope, Mutation, PROTOCOL_VERSION, ProtocolError, RejectCode,
-    RepoRow, Row, ServerMessage, decode, decode_row, encode, encode_row,
+    RepoRow, Row, ServerMessage, TimeZoneRow, decode, decode_row, encode, encode_row,
 };
 use sqlx::PgPool;
 use tokio::{
@@ -817,6 +817,9 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     rows.extend(planning(tx).await?);
     rows.extend(own(tx, view).await?);
     rows.extend(money::rows(tx, view.finance()).await?);
+    rows.push(Row::TimeZone(TimeZoneRow {
+        name: db::time_zone(tx).await?,
+    }));
     Ok(rows.into_iter().filter_map(|row| view.shown(row)).collect())
 }
 

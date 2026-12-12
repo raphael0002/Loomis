@@ -81,6 +81,8 @@ pub(super) enum Aim {
     Dates(ProjectId),
     /// A GitHub repo to connect to a project.
     Repo(ProjectId),
+    /// The workspace time zone.
+    TimeZone,
 }
 
 pub(super) struct OpenPicker {
@@ -259,7 +261,7 @@ impl Workspace {
                 | Aim::Rate(..)
                 | Aim::Dates(_)
                 | Aim::Repo(_) => true,
-                Aim::Member(_) | Aim::Currency => false,
+                Aim::Member(_) | Aim::Currency | Aim::TimeZone => false,
             };
             drop(model);
             if stale {
@@ -514,6 +516,7 @@ impl Workspace {
                 let user = *user;
                 self.set_person_role(user, value, cx);
             }
+            Aim::TimeZone => self.set_time_zone(value, cx),
             Aim::ProjectMember(project, user) => {
                 let (project, user) = (*project, *user);
                 self.set_person_project_role(project, user, value, cx);
@@ -785,7 +788,8 @@ impl Workspace {
             | Value::Estimate(_)
             | Value::Minutes(_)
             | Value::RemoveEntry
-            | Value::ClearBudget => return None,
+            | Value::ClearBudget
+            | Value::Zone(_) => return None,
         };
         Some(op)
     }

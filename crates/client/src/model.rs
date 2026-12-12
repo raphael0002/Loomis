@@ -55,6 +55,8 @@ struct Rows {
     budgets: HashMap<(ProjectId, BudgetKind), BudgetRow>,
     costs: HashMap<ProjectId, ProjectCostRow>,
     currency: Option<String>,
+    /// The workspace's IANA zone; absent from servers before it existed.
+    time_zone: Option<String>,
     repos: HashMap<RepoId, RepoRow>,
     git_links: HashMap<GitLinkId, GitLinkRow>,
 }
@@ -137,6 +139,10 @@ impl Rows {
                 self.currency = Some(currency.code);
                 Some(Entity::Currency)
             }
+            Row::TimeZone(zone) => {
+                self.time_zone = Some(zone.name);
+                Some(Entity::TimeZone)
+            }
             Row::Repo(repo) => Some(Entity::Repo(keep(&mut self.repos, repo.id, repo))),
             // Written by GitHub only; no write here changes it.
             Row::GitLink(link) => {
@@ -173,6 +179,7 @@ enum Entity {
     Rate(RateId),
     Budget(ProjectId, BudgetKind),
     Currency,
+    TimeZone,
     Repo(RepoId),
 }
 
@@ -208,6 +215,7 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         Op::SetRate { id, .. } | Op::ArchiveRate { id, .. } => Some(Entity::Rate(*id)),
         Op::SetBudget { project, kind, .. } => Some(Entity::Budget(*project, *kind)),
         Op::SetCurrency { .. } => Some(Entity::Currency),
+        Op::SetTimeZone { .. } => Some(Entity::TimeZone),
         Op::ConnectRepo { id, .. } | Op::ArchiveRepo { id, .. } => Some(Entity::Repo(*id)),
         Op::Unknown => None,
     }
@@ -278,6 +286,11 @@ impl Model {
 
     pub fn issue(&self, id: IssueId) -> Option<&IssueRow> {
         self.shown.issues.get(&id)
+    }
+
+    /// The IANA zone the workspace counts its days in; UTC until a server says otherwise.
+    pub fn time_zone(&self) -> &str {
+        self.shown.time_zone.as_deref().unwrap_or("UTC")
     }
 
     /// The op that undoes `op`, read from the rows as shown now, so call it before applying
@@ -359,6 +372,9 @@ impl Model {
             | Op::SetFinanceAccess { .. }
             | Op::SetCurrency { .. } => self.money_inverse(op),
             Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => self.repo_inverse(op),
+            Op::SetTimeZone { .. } => Some(Op::SetTimeZone {
+                name: self.shown.time_zone.clone()?,
+            }),
             Op::CreateProject { .. }
             | Op::CreateIssue { .. }
             | Op::InviteMember { .. }
@@ -646,6 +662,7 @@ impl Model {
                 restore(&mut self.shown.budgets, (project, kind), confirmed);
             }
             Entity::Currency => self.shown.currency.clone_from(&self.confirmed.currency),
+            Entity::TimeZone => self.shown.time_zone.clone_from(&self.confirmed.time_zone),
             Entity::Repo(id) => {
                 let confirmed = self.confirmed.repos.get(&id).cloned();
                 restore(&mut self.shown.repos, id, confirmed);
@@ -776,6 +793,7 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::SetFinanceAccess { .. }
         | Op::SetCurrency { .. } => money::apply_op(rows, op),
         Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => github::apply_op(rows, op),
+        Op::SetTimeZone { name } => rows.time_zone = Some(name.clone()),
         Op::Unknown => {}
     }
 }
@@ -871,6 +889,7 @@ fn apply_people_op(rows: &mut Rows, op: &Op) {
         | Op::SetFinanceAccess { .. }
         | Op::SetProjectDates { .. }
         | Op::SetCurrency { .. }
+        | Op::SetTimeZone { .. }
         | Op::ConnectRepo { .. }
         | Op::ArchiveRepo { .. }
         | Op::Unknown => {}
@@ -939,6 +958,7 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::SetFinanceAccess { .. }
         | Op::SetProjectDates { .. }
         | Op::SetCurrency { .. }
+        | Op::SetTimeZone { .. }
         | Op::ConnectRepo { .. }
         | Op::ArchiveRepo { .. }
         | Op::Unknown => {}

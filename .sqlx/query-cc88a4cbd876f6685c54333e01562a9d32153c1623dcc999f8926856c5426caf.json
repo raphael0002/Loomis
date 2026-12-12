@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (extract(epoch FROM ((DATE '1970-01-01' + g + 1)::timestamp AT TIME ZONE $3))\n                   * 1000)::bigint AS \"end_ms!\"\n           FROM generate_series($1::int, $2::int) g ORDER BY g",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "end_ms!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "cc88a4cbd876f6685c54333e01562a9d32153c1623dcc999f8926856c5426caf"
+}

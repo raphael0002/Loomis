@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO cycle_snapshots (workspace_id, cycle_id, day, scope_points, done_points,\n               scope_issues, done_issues)\n           SELECT c.workspace_id, r.id, DATE '1970-01-01' + r.day, r.scope, r.finished,\n               r.scope_issues, r.done_issues\n           FROM unnest($1::uuid[], $2::int[], $3::int[], $4::int[], $5::int[], $6::int[])\n               AS r(id, day, scope, finished, scope_issues, done_issues)\n           JOIN cycles c ON c.id = r.id\n           ON CONFLICT (cycle_id, day) DO UPDATE SET\n               scope_points = EXCLUDED.scope_points, done_points = EXCLUDED.done_points,\n               scope_issues = EXCLUDED.scope_issues, done_issues = EXCLUDED.done_issues",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Int4Array",
+        "Int4Array",
+        "Int4Array",
+        "Int4Array",
+        "Int4Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "423ee737a6d95fc504904b8bcb81d133096f37f742fe6cace4bce0f301a581fa"
+}

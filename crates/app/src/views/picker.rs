@@ -43,6 +43,8 @@ pub(super) enum Value {
     RemoveEntry,
     /// Takes a budget away.
     ClearBudget,
+    /// A time zone, by its place in the sorted list of names.
+    Zone(u16),
 }
 
 pub(super) struct Choice {

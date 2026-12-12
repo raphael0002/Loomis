@@ -19,6 +19,7 @@ mod project;
 mod role;
 mod sort_key;
 mod time;
+mod timeline;
 mod view;
 
 pub use comment::{
@@ -58,7 +59,8 @@ pub use notification::{
 pub use permission::{
     Action, Actor, FinanceDenied, MEMBERS_CREATE_PROJECTS_BY_DEFAULT, Target, can,
     can_create_project, can_invite, can_manage_member, can_purge, can_set_finance,
-    can_set_project_role, can_view_emails, can_view_members, finance_denied, project_role_for,
+    can_set_project_role, can_set_time_zone, can_view_emails, can_view_members, finance_denied,
+    project_role_for,
 };
 pub use planning::{
     ATTACHMENT_LINK_SECS, ATTACHMENT_MAX_BYTES, ATTACHMENT_NAME_MAX, ESTIMATE_MAX, LABEL_NAME_MAX,
@@ -72,6 +74,7 @@ pub use time::{
     AutoTimer, ENTRY_MAX_MINUTES, ENTRY_SNAPSHOT_DAYS, NOTE_MAX, Worklog, auto_timer,
     can_edit_entry, clock_text, duration_text, elapsed_minutes, parse_hours, parse_worklog,
 };
+pub use timeline::{Facts, IssueNow, Rewind, Was, rewind, time_in_status};
 pub use view::{
     FILTER_MAX, Facets, Filter, Grouping, Layout, Order, Ranked, VIEW_NAME_MAX, VIEWS_MAX,
     priority_rank, view_name,

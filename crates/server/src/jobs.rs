@@ -4,14 +4,13 @@
 //! project snapshots, then pruning old mutation receipts.
 use std::{convert::Infallible, time::Duration};
 
-use domain::{ProjectId, WorkspaceId};
+use domain::WorkspaceId;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::{
-    db::{self, DbError, Tx},
-    money,
-};
+use crate::db::{self, DbError, Tx};
+
+mod replay;
 
 /// How often the worker looks for due jobs.
 const POLL: Duration = Duration::from_secs(30);
@@ -41,7 +40,7 @@ pub async fn run_due_jobs(pool: &PgPool) -> Result<u32, DbError> {
             _ => Err(DbError::Stored("job kind")),
         };
         match outcome {
-            Ok(()) => done(pool, job.id).await?,
+            Ok(()) => done(pool, job.id, WorkspaceId::from_uuid(job.workspace_id)).await?,
             Err(error) => {
                 tracing::warn!(%error, kind = job.kind, attempts = job.attempts, "job failed");
                 failed(pool, job.id, &error.to_string()).await?;
@@ -73,17 +72,20 @@ async fn claim(pool: &PgPool) -> Result<Option<Claimed>, DbError> {
     .await?)
 }
 
-/// A recurring job comes back at the next 00:05 UTC.
-async fn done(pool: &PgPool, id: Uuid) -> Result<(), DbError> {
+/// A recurring job comes back at the next 00:05 in the workspace's zone. It takes the writer
+/// lock, so a zone change made while the job ran is read here rather than overwritten.
+async fn done(pool: &PgPool, id: Uuid, workspace: WorkspaceId) -> Result<(), DbError> {
+    let mut tx = db::begin_write(pool, workspace).await?;
     sqlx::query!(
-        "UPDATE jobs SET run_at = (date_trunc('day', now() AT TIME ZONE 'UTC') \
-                                   + interval '1 day 5 minutes') AT TIME ZONE 'UTC', \
+        "UPDATE jobs SET run_at = (date_trunc('day', now() AT TIME ZONE w.time_zone) \
+                                   + interval '1 day 5 minutes') AT TIME ZONE w.time_zone, \
              attempts = 0, locked_until = NULL, last_error = NULL \
-         WHERE id = $1",
+         FROM workspaces w WHERE jobs.id = $1 AND w.id = jobs.workspace_id",
         id
     )
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -101,7 +103,7 @@ async fn failed(pool: &PgPool, id: Uuid, error: &str) -> Result<(), DbError> {
     Ok(())
 }
 
-/// A new workspace's nightly run, at the next 00:05 UTC.
+/// A new workspace's nightly run, at the next 00:05 UTC (its zone until an admin sets one).
 pub(crate) async fn schedule_nightly(tx: &mut Tx, workspace: WorkspaceId) -> Result<(), DbError> {
     sqlx::query!(
         "INSERT INTO jobs (id, workspace_id, kind, run_at) \
@@ -116,72 +118,16 @@ pub(crate) async fn schedule_nightly(tx: &mut Tx, workspace: WorkspaceId) -> Res
     Ok(())
 }
 
-/// Snapshots yesterday (UTC) for every live project of `workspace`: issues per status category,
-/// points still open, minutes logged and cost to date; running it again for a day overwrites the
-/// day. Each live cycle spanning yesterday gets its scope and done work, in points and issues.
+/// Snapshots every live project of `workspace` and each live cycle for yesterday, in the
+/// workspace's time zone, and for any day a missed run left out (see `replay`); running it again
+/// overwrites yesterday.
 /// Then drops mutation receipts past `RECEIPT_DAYS`: they only stop a resent write from
 /// applying twice, and a device offline that long resends nothing it was not refused. GitHub
 /// delivery ids go after `DELIVERY_DAYS`.
 async fn nightly(pool: &PgPool, workspace: WorkspaceId) -> Result<(), DbError> {
     let mut tx = db::begin_job(pool, workspace).await?;
-    let currency = money::currency(&mut tx).await?;
-    let costs = money::project_costs(&mut tx, None, currency).await?;
-    let (projects, cost): (Vec<Uuid>, Vec<i64>) = costs
-        .iter()
-        .map(|c| (ProjectId::as_uuid(c.project), c.cost_minor))
-        .unzip();
-    sqlx::query!(
-        r#"INSERT INTO daily_snapshots (workspace_id, project_id, day, backlog, todo, in_progress,
-               done, canceled, points_remaining, minutes_logged, cost_minor)
-           SELECT p.workspace_id, p.id, (now() AT TIME ZONE 'UTC')::date - 1,
-               count(i.id) FILTER (WHERE s.category = 'backlog'),
-               count(i.id) FILTER (WHERE s.category = 'todo'),
-               count(i.id) FILTER (WHERE s.category = 'in_progress'),
-               count(i.id) FILTER (WHERE s.category = 'done'),
-               count(i.id) FILTER (WHERE s.category = 'canceled'),
-               coalesce(sum(i.estimate_points)
-                   FILTER (WHERE s.category NOT IN ('done', 'canceled')), 0),
-               coalesce((SELECT sum(t.minutes) FROM time_entries t
-                         WHERE t.project_id = p.id AND t.archived_at IS NULL
-                           AND t.minutes > 0), 0),
-               c.cost
-           FROM unnest($1::uuid[], $2::bigint[]) AS c(project, cost)
-           JOIN projects p ON p.id = c.project
-           LEFT JOIN issues i ON i.project_id = p.id AND i.archived_at IS NULL
-           LEFT JOIN workflow_states s ON s.id = i.state_id
-           GROUP BY p.workspace_id, p.id, c.cost
-           ON CONFLICT (project_id, day) DO UPDATE SET
-               backlog = EXCLUDED.backlog, todo = EXCLUDED.todo,
-               in_progress = EXCLUDED.in_progress, done = EXCLUDED.done,
-               canceled = EXCLUDED.canceled, points_remaining = EXCLUDED.points_remaining,
-               minutes_logged = EXCLUDED.minutes_logged, cost_minor = EXCLUDED.cost_minor"#,
-        &projects,
-        &cost
-    )
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query!(
-        r#"INSERT INTO cycle_snapshots (workspace_id, cycle_id, day, scope_points, done_points,
-               scope_issues, done_issues)
-           SELECT c.workspace_id, c.id, y.day,
-               coalesce(sum(i.estimate_points) FILTER (WHERE s.category <> 'canceled'), 0)::integer,
-               coalesce(sum(i.estimate_points) FILTER (WHERE s.category = 'done'), 0)::integer,
-               (count(i.id) FILTER (WHERE s.category <> 'canceled'))::integer,
-               (count(i.id) FILTER (WHERE s.category = 'done'))::integer
-           FROM (SELECT (now() AT TIME ZONE 'UTC')::date - 1 AS day) y
-           JOIN cycles c ON c.archived_at IS NULL AND y.day BETWEEN c.starts_on AND c.ends_on
-               -- A cycle made later than that day has no figures for it.
-               AND (c.created_at AT TIME ZONE 'UTC')::date <= y.day
-           JOIN projects p ON p.id = c.project_id AND p.archived_at IS NULL
-           LEFT JOIN issues i ON i.cycle_id = c.id AND i.archived_at IS NULL
-           LEFT JOIN workflow_states s ON s.id = i.state_id
-           GROUP BY c.workspace_id, c.id, y.day
-           ON CONFLICT (cycle_id, day) DO UPDATE SET
-               scope_points = EXCLUDED.scope_points, done_points = EXCLUDED.done_points,
-               scope_issues = EXCLUDED.scope_issues, done_issues = EXCLUDED.done_issues"#
-    )
-    .execute(&mut *tx)
-    .await?;
+    let zone = db::time_zone(&mut tx).await?;
+    replay::snapshots(&mut tx, &zone).await?;
     sqlx::query!(
         "DELETE FROM mutations WHERE created_at < now() - make_interval(days => $1)",
         RECEIPT_DAYS

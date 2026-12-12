@@ -263,6 +263,7 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
         Row::ProjectCost(cost) => Some(("project_cost", cost.project.as_uuid())),
         // One per workspace, and each workspace has its own cache.
         Row::Currency(_) => Some(("currency", Uuid::nil())),
+        Row::TimeZone(_) => Some(("time_zone", Uuid::nil())),
     }
 }
 

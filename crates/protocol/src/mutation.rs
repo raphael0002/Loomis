@@ -238,6 +238,10 @@ pub enum Op {
     SetCurrency {
         code: String,
     },
+    /// The workspace time zone, an IANA name; owners and admins only.
+    SetTimeZone {
+        name: String,
+    },
     /// Links a GitHub repo to a project; project managers only. `secret` signs the repo's
     /// webhook deliveries and is never sent back.
     ConnectRepo {

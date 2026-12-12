@@ -18,6 +18,7 @@ mod planning;
 mod sidebar;
 mod thread;
 mod time;
+mod time_zone;
 mod view_bar;
 
 use std::{
@@ -115,6 +116,7 @@ actions!(
         RemoveRate,
         ChangeCurrency,
         ToggleFinance,
+        ChangeTimeZone,
         OpenInsights,
         SetProjectDates,
         OpenHome,
@@ -752,6 +754,8 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         // Cycles: the cycle picker offers creating one to project managers only.
         | Op::CreateCycle { .. }
         | Op::ArchiveCycle { .. }
+        // People offers the time zone to owners and admins only.
+        | Op::SetTimeZone { .. }
         | Op::Unknown => return None,
     };
     let issue = model.issue(id)?;
@@ -802,6 +806,7 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         Op::SetRate { .. }
         | Op::ArchiveRate { .. }
         | Op::SetCurrency { .. }
+        | Op::SetTimeZone { .. }
         | Op::InviteMember { .. }
         | Op::CreateProject { .. }
         | Op::CreateIssue { .. }
@@ -871,6 +876,7 @@ impl Render for Workspace {
             .map(|root| planning_actions(root, cx))
             .map(|root| time_actions(root, cx))
             .map(|root| people::actions(root, cx))
+            .map(|root| time_zone::actions(root, cx))
             .map(|root| inbox::actions(root, cx))
             .map(|root| budget::actions(root, cx))
             .map(|root| insights::actions(root, cx))

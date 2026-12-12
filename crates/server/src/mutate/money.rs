@@ -270,7 +270,7 @@ impl Write {
     }
 
     /// Like `log`, for rows that may belong to no project.
-    async fn log_in(
+    pub(super) async fn log_in(
         &mut self,
         project: Option<ProjectId>,
         row: Row,

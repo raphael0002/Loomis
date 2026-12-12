@@ -1,0 +1,57 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.id, c.starts_on - DATE '1970-01-01' AS \"starts!\",\n               c.ends_on - DATE '1970-01-01' AS \"ends!\",\n               (c.created_at AT TIME ZONE $1)::date - DATE '1970-01-01' AS \"made!\",\n               (SELECT max(s.day) FROM cycle_snapshots s WHERE s.cycle_id = c.id)\n                   - DATE '1970-01-01' AS last_row\n           FROM cycles c JOIN projects p ON p.id = c.project_id AND p.archived_at IS NULL\n           WHERE c.archived_at IS NULL AND c.ends_on >= DATE '1970-01-01' + $2::int",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "cycles",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "starts!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "ends!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "made!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "last_row",
+        "type_info": "Int4",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "51ecb89755a775837bb8494fbabc2c8d24177643852f453f6cd1474eb17a9afd"
+}

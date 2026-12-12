@@ -71,6 +71,11 @@ pub fn can_invite(actor: &Actor) -> bool {
     actor.status == MembershipStatus::Active && actor.workspace_role >= WorkspaceRole::Admin
 }
 
+/// The workspace time zone sets the days every chart counts in: active admins and owners.
+pub fn can_set_time_zone(actor: &Actor) -> bool {
+    actor.status == MembershipStatus::Active && actor.workspace_role >= WorkspaceRole::Admin
+}
+
 /// The role a member with `member` rights may hold in a project: a guest never leads, so a
 /// lead who becomes a guest stays in the project as a member.
 pub fn project_role_for(member: WorkspaceRole, role: ProjectRole) -> ProjectRole {

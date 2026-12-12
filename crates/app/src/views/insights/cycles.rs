@@ -14,6 +14,7 @@ pub(super) fn band(tiles: &[Tile], charts: Vec<Chart>, p: &theme::Palette) -> im
     div()
         .flex()
         .flex_wrap()
+        .flex_shrink_0()
         .gap_3()
         .child(
             div()
@@ -203,7 +204,7 @@ fn burndown(cycle: &CycleProgress, points: bool, today: Day) -> Chart {
     }
 }
 
-/// Scope, dashed, and what is done each day.
+/// Scope, dashed to the last day, and what is done each day.
 fn burnup(cycle: &CycleProgress, points: bool, today: Day) -> Chart {
     let (x, y) = scale(cycle, points);
     let first = cycle.days.first().map_or(0, |d| figures(d, points).0);
@@ -222,6 +223,11 @@ fn burnup(cycle: &CycleProgress, points: bool, today: Day) -> Chart {
             .collect()
     };
     let current = phase(cycle.starts, cycle.ends, today) == CyclePhase::Current;
+    // Scope as it stands, carried on to the last day, so even a first day draws a line.
+    let mut scope_line = line(|(scope, _)| scope);
+    if last < cycle.ends {
+        scope_line.push((x(cycle.ends), y(scope)));
+    }
     Chart {
         id: "burnup",
         title: "Burnup",
@@ -233,7 +239,7 @@ fn burnup(cycle: &CycleProgress, points: bool, today: Day) -> Chart {
         empty: None,
         plot: Plot {
             lines: vec![line(|(_, done)| done)],
-            dashed: vec![line(|(scope, _)| scope)],
+            dashed: vec![scope_line],
             dots: vec![(x(last), y(done))],
             today: current.then(|| x(today)),
             ..Plot::default()

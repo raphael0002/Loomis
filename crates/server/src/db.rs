@@ -198,6 +198,7 @@ pub(crate) async fn log_change(
         Row::Currency(_) => "currency",
         Row::Repo(_) => "repo",
         Row::GitLink(_) => "git_link",
+        Row::TimeZone(_) => "time_zone",
         Row::Cycle(_) => "cycle",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
@@ -554,6 +555,13 @@ pub(crate) const fn visibility_sql(visibility: Visibility) -> &'static str {
         Visibility::Public => "public",
         Visibility::Private => "private",
     }
+}
+
+/// The workspace's IANA time zone; row-level security leaves only the transaction's workspace.
+pub(crate) async fn time_zone(tx: &mut Tx) -> Result<String, DbError> {
+    Ok(sqlx::query_scalar!("SELECT time_zone FROM workspaces")
+        .fetch_one(&mut **tx)
+        .await?)
 }
 
 pub(crate) fn category(stored: &str) -> Result<StatusCategory, DbError> {

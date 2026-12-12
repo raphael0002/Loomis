@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT c.id, coalesce(sum(i.estimate_points), 0)::integer AS \"points!\",\n               count(i.id)::integer AS \"issues!\"\n           FROM cycles c\n           LEFT JOIN issues i ON i.cycle_id = c.id AND i.archived_at IS NULL\n               AND (i.completed_at AT TIME ZONE 'UTC')::date <= c.ends_on\n               AND EXISTS (SELECT 1 FROM workflow_states s\n                           WHERE s.id = i.state_id AND s.category = 'done')\n           WHERE c.id = ANY($1)\n           GROUP BY c.id",
+  "query": "SELECT c.id, coalesce(sum(i.estimate_points), 0)::integer AS \"points!\",\n               count(i.id)::integer AS \"issues!\"\n           FROM cycles c\n           LEFT JOIN issues i ON i.cycle_id = c.id AND i.archived_at IS NULL\n               AND (i.completed_at AT TIME ZONE (SELECT time_zone FROM workspaces))::date\n                   <= c.ends_on\n               AND EXISTS (SELECT 1 FROM workflow_states s\n                           WHERE s.id = i.state_id AND s.category = 'done')\n           WHERE c.id = ANY($1)\n           GROUP BY c.id",
   "describe": {
     "columns": [
       {
@@ -38,5 +38,5 @@
       null
     ]
   },
-  "hash": "a5368b655686e60a4cda1fe9faff294f4639be7108b430f0fc28107b03e399e2"
+  "hash": "0d7edd56869c8ce3e7872210cc0ee3c659a1f05ca01ae6b3dcdec29ea3350b60"
 }

@@ -1,6 +1,6 @@
 //! A project's Insights, worked out by the server for one viewer: money parts only for finance
 //! members who see money in the project, hours by member only for its managers.
-use domain::{CycleId, Day, UserId};
+use domain::{CycleId, Day, UserId, WorkflowStateId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +32,19 @@ pub struct Report {
     /// Projects with cycles only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cycles: Option<CycleReport>,
+    /// Time open issues spent in each status over the last 90 days, in workflow order; done and
+    /// canceled states are left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub status_time: Vec<StatusTime>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusTime {
+    pub state: WorkflowStateId,
+    /// Summed over the issues.
+    pub minutes: u64,
+    /// How many issues spent time in it.
+    pub issues: u32,
 }
 
 /// Cycles as time boxes (sprints); not the cycle time of `cycle_median`.

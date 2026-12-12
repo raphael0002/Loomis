@@ -48,6 +48,8 @@ pub enum Row {
     GitLink(GitLinkRow),
     /// A project's cycle; streamed with the project.
     Cycle(CycleRow),
+    /// The workspace time zone, whose days the charts count in; every member.
+    TimeZone(TimeZoneRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -450,6 +452,12 @@ pub struct ProjectCostRow {
     pub currency: String,
     /// Logged minutes with no rate in force on their day.
     pub unrated_minutes: u32,
+}
+
+/// An IANA name such as `Asia/Karachi`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeZoneRow {
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

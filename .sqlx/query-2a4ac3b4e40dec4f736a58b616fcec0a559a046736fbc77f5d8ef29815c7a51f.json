@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.id, (p.created_at AT TIME ZONE $1)::date - DATE '1970-01-01' AS \"made!\",\n               (SELECT max(d.day) FROM daily_snapshots d WHERE d.project_id = p.id)\n                   - DATE '1970-01-01' AS last_row\n           FROM projects p WHERE p.archived_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "projects",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "made!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "last_row",
+        "type_info": "Int4",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "2a4ac3b4e40dec4f736a58b616fcec0a559a046736fbc77f5d8ef29815c7a51f"
+}

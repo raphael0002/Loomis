@@ -5,12 +5,13 @@
 use std::collections::{BTreeMap, HashMap};
 
 use domain::{
-    CycleId, CyclePhase, Day, ProjectId, StatusCategory, UserId, Work, burn_rate, cumulative_cost,
-    cycle_hours, percentile, phase, weekly_throughput,
+    CycleId, CyclePhase, Day, Facts, IssueNow, ProjectId, Rewind, StatusCategory, UserId, Was,
+    Work, WorkflowStateId, burn_rate, cumulative_cost, cycle_hours, percentile, phase,
+    time_in_status, weekly_throughput,
 };
 use protocol::{
     CycleDay, CycleDone, CyclePoint, CycleProgress, CycleReport, FlowDay, MoneyReport, Report,
-    Series, ServerMessage,
+    Series, ServerMessage, StatusTime,
 };
 use uuid::Uuid;
 
@@ -23,6 +24,7 @@ use crate::{
 /// Weeks of throughput and days of cycle times and flow shown.
 const WEEKS: u16 = 12;
 const RECENT_DAYS: i32 = 90;
+const DAY_MS: i64 = 86_400_000;
 /// Newest cycle points kept, so a reply stays far under the frame limit.
 const CYCLE_MAX: usize = 2_000;
 /// Ended cycles whose totals are sent: enough for velocity (3) and a short trend.
@@ -41,21 +43,26 @@ pub(crate) async fn load(
 }
 
 struct Issue {
+    id: Uuid,
+    state: WorkflowStateId,
     number: u32,
     category: StatusCategory,
     created_ms: i64,
     started_ms: Option<i64>,
     completed_ms: Option<i64>,
+    /// In the workspace's time zone.
+    completed_day: Option<Day>,
 }
 
 async fn report(tx: &mut Tx, project: ProjectId, shows: Shows) -> Result<Report, DbError> {
-    let today = Day::from_days(
-        sqlx::query_scalar!(
-            r#"SELECT (now() AT TIME ZONE 'UTC')::date - DATE '1970-01-01' AS "day!""#
-        )
-        .fetch_one(&mut **tx)
-        .await?,
-    );
+    let now = sqlx::query!(
+        r#"SELECT (now() AT TIME ZONE time_zone)::date - DATE '1970-01-01' AS "day!",
+               floor(extract(epoch FROM now()) * 1000)::bigint AS "ms!"
+           FROM workspaces"#
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    let today = Day::from_days(now.day);
     let issues = issues(tx, project).await?;
     let work = work(tx, project).await?;
     let budgets = budgets(tx, project).await?;
@@ -71,14 +78,11 @@ async fn report(tx: &mut Tx, project: ProjectId, shows: Shows) -> Result<Report,
         .iter()
         .filter(|i| i.category == StatusCategory::Done)
         .collect();
-    let done_days: Vec<Day> = done
-        .iter()
-        .filter_map(|i| i.completed_ms.map(Day::from_ms))
-        .collect();
+    let done_days: Vec<Day> = done.iter().filter_map(|i| i.completed_day).collect();
     let mut cycle: Vec<CyclePoint> = done
         .iter()
         .filter_map(|i| {
-            let completed = Day::from_ms(i.completed_ms?);
+            let completed = i.completed_day?;
             Some(CyclePoint {
                 number: i.number,
                 completed,
@@ -92,7 +96,7 @@ async fn report(tx: &mut Tx, project: ProjectId, shows: Shows) -> Result<Report,
     let hours: Vec<u32> = cycle.iter().map(|p| p.hours).collect();
     let leads: Vec<u32> = done
         .iter()
-        .filter(|i| i.completed_ms.is_some_and(|ms| Day::from_ms(ms) > recent))
+        .filter(|i| i.completed_day.is_some_and(|day| day > recent))
         .filter_map(|i| cycle_hours(Some(i.created_ms), i.completed_ms))
         .collect();
 
@@ -118,16 +122,18 @@ async fn report(tx: &mut Tx, project: ProjectId, shows: Shows) -> Result<Report,
             None
         },
         cycles: cycles(tx, project, today).await?,
+        status_time: status_time(tx, project, &issues, now.ms).await?,
     })
 }
 
 async fn issues(tx: &mut Tx, project: ProjectId) -> Result<Vec<Issue>, DbError> {
     sqlx::query!(
-        r#"SELECT i.number, s.category,
-               (extract(epoch FROM i.created_at) * 1000)::bigint AS "created_ms!",
+        r#"SELECT i.id, i.state_id, i.number, s.category,
+               floor(extract(epoch FROM i.created_at) * 1000)::bigint AS "created_ms!",
                (extract(epoch FROM i.started_at) * 1000)::bigint AS started_ms,
-               (extract(epoch FROM i.completed_at) * 1000)::bigint AS completed_ms
-           FROM issues i JOIN workflow_states s ON s.id = i.state_id
+               (extract(epoch FROM i.completed_at) * 1000)::bigint AS completed_ms,
+               (i.completed_at AT TIME ZONE w.time_zone)::date - DATE '1970-01-01' AS completed_day
+           FROM issues i JOIN workflow_states s ON s.id = i.state_id CROSS JOIN workspaces w
            WHERE i.project_id = $1 AND i.archived_at IS NULL"#,
         project.as_uuid()
     )
@@ -136,11 +142,14 @@ async fn issues(tx: &mut Tx, project: ProjectId) -> Result<Vec<Issue>, DbError> 
     .into_iter()
     .map(|r| {
         Ok(Issue {
+            id: r.id,
+            state: WorkflowStateId::from_uuid(r.state_id),
             number: u32::try_from(r.number).map_err(|_| DbError::Stored("issue number"))?,
             category: db::category(&r.category)?,
             created_ms: r.created_ms,
             started_ms: r.started_ms,
             completed_ms: r.completed_ms,
+            completed_day: r.completed_day.map(Day::from_days),
         })
     })
     .collect()
@@ -391,7 +400,8 @@ async fn progress(
     })
 }
 
-/// Per ended cycle, in order: the done issues in it completed by its last day (UTC).
+/// Per ended cycle, in order: the done issues in it completed by its last day, in the
+/// workspace's time zone.
 async fn finished(tx: &mut Tx, ended: &[&Cycle]) -> Result<Vec<CycleDone>, DbError> {
     let ids: Vec<Uuid> = ended.iter().map(|c| c.id.as_uuid()).collect();
     let totals: HashMap<Uuid, (i32, i32)> = sqlx::query!(
@@ -399,7 +409,8 @@ async fn finished(tx: &mut Tx, ended: &[&Cycle]) -> Result<Vec<CycleDone>, DbErr
                count(i.id)::integer AS "issues!"
            FROM cycles c
            LEFT JOIN issues i ON i.cycle_id = c.id AND i.archived_at IS NULL
-               AND (i.completed_at AT TIME ZONE 'UTC')::date <= c.ends_on
+               AND (i.completed_at AT TIME ZONE (SELECT time_zone FROM workspaces))::date
+                   <= c.ends_on
                AND EXISTS (SELECT 1 FROM workflow_states s
                            WHERE s.id = i.state_id AND s.category = 'done')
            WHERE c.id = ANY($1)
@@ -422,4 +433,80 @@ async fn finished(tx: &mut Tx, ended: &[&Cycle]) -> Result<Vec<CycleDone>, DbErr
             })
         })
         .collect()
+}
+
+/// Time the project's live issues spent in each open state over the last `RECENT_DAYS`, in
+/// workflow order; states nobody waited in are left out.
+async fn status_time(
+    tx: &mut Tx,
+    project: ProjectId,
+    live: &[Issue],
+    now_ms: i64,
+) -> Result<Vec<StatusTime>, DbError> {
+    let states = sqlx::query!(
+        "SELECT id, category FROM workflow_states WHERE project_id = $1 ORDER BY sort_key",
+        project.as_uuid()
+    )
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .map(|r| Ok((WorkflowStateId::from_uuid(r.id), db::category(&r.category)?)))
+    .collect::<Result<Vec<_>, DbError>>()?;
+    let index: HashMap<Uuid, usize> = live.iter().enumerate().map(|(n, i)| (i.id, n)).collect();
+    let issues: Vec<IssueNow> = live
+        .iter()
+        .map(|i| IssueNow {
+            created_ms: i.created_ms,
+            facts: Facts {
+                state: i.state,
+                archived: false,
+                cycle: None,
+                estimate: None,
+            },
+        })
+        .collect();
+    let changes = sqlx::query!(
+        r#"SELECT a.issue_id, a.old_value,
+               floor(extract(epoch FROM a.created_at) * 1000)::bigint AS "at_ms!"
+           FROM activity a JOIN issues i ON i.id = a.issue_id
+           WHERE i.project_id = $1 AND i.archived_at IS NULL AND a.field = 'state'
+             AND a.created_at >= now() - make_interval(days => $2)
+           ORDER BY a.created_at DESC, a.id DESC"#,
+        project.as_uuid(),
+        RECENT_DAYS
+    )
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .filter_map(|r| {
+        let issue = *index.get(&r.issue_id)?;
+        let state = r.old_value.as_deref().map(str::parse::<Uuid>);
+        Some(match state {
+            Some(Ok(state)) => Ok(Rewind {
+                issue,
+                at_ms: r.at_ms,
+                was: Was::State(WorkflowStateId::from_uuid(state)),
+            }),
+            _ => Err(DbError::Stored("activity state")),
+        })
+    })
+    .collect::<Result<Vec<_>, DbError>>()?;
+    let categories: HashMap<WorkflowStateId, StatusCategory> = states.iter().copied().collect();
+    let spent = time_in_status(
+        &issues,
+        &changes,
+        (now_ms - i64::from(RECENT_DAYS) * DAY_MS, now_ms),
+        |state| categories.get(&state).copied(),
+    );
+    Ok(states
+        .iter()
+        .filter_map(|(state, _)| {
+            let (ms, issues) = spent.get(state).filter(|(ms, _)| *ms > 0)?;
+            Some(StatusTime {
+                state: *state,
+                minutes: u64::try_from(*ms / 60_000).unwrap_or(0),
+                issues: *issues,
+            })
+        })
+        .collect())
 }

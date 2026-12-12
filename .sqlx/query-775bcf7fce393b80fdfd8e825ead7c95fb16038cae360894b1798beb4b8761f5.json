@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT (now() AT TIME ZONE 'UTC')::date - DATE '1970-01-01' AS \"day!\"",
+  "query": "SELECT (now() AT TIME ZONE $1)::date - DATE '1970-01-01' - 1 AS \"day!\"",
   "describe": {
     "columns": [
       {
@@ -11,11 +11,13 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Text"
+      ]
     },
     "nullable": [
       null
     ]
   },
-  "hash": "db7544e4c14a06e48e3e225f3bf852a8661e5d9f5af4db44809201920698d0ba"
+  "hash": "775bcf7fce393b80fdfd8e825ead7c95fb16038cae360894b1798beb4b8761f5"
 }

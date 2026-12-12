@@ -556,6 +556,7 @@ pub(super) fn render(
         .selected
         .and_then(|id| this.engine.model().project(id).map(|p| p.name.clone()));
     let may_invite = this.may_invite();
+    let zone = this.engine.model().time_zone().to_owned();
     let people = this.people.as_mut()?;
     let invite = people.invite.as_ref().map(|invite| invite.input.clone());
     let screen_focus = people.focus.clone();
@@ -590,7 +591,7 @@ pub(super) fn render(
             .bg(p.surface)
             .border_1()
             .border_color(p.border)
-            .child(header(active, may_invite, &p))
+            .child(header(active, may_invite, &zone, &p))
             .when_some(invite, |screen, input| screen.child(invite_bar(&input, &p)))
             .child(
                 div()
@@ -626,10 +627,11 @@ pub(super) fn render(
     )
 }
 
-fn header(active: usize, may_invite: bool, p: &theme::Palette) -> impl IntoElement {
+fn header(active: usize, may_invite: bool, zone: &str, p: &theme::Palette) -> impl IntoElement {
+    let days = format!("Days count in {zone}");
     let hint = if may_invite {
         "I invite · R role · Shift+R project role · F finance · Shift+Delete archive · Shift+C copy \
-         invite"
+         invite · Shift+Z time zone"
     } else {
         "Shift+C copies an invite"
     };
@@ -650,6 +652,14 @@ fn header(active: usize, may_invite: bool, p: &theme::Palette) -> impl IntoEleme
             div()
                 .text_color(p.text_muted)
                 .child(format!("{active} active")),
+        )
+        .child(
+            div()
+                .id("people-zone")
+                .role(Role::Label)
+                .aria_label(days.clone())
+                .text_color(p.text_faint)
+                .child(days),
         )
         .child(div().flex_1())
         .child(

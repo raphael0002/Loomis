@@ -1,7 +1,8 @@
 //! Insights (Ctrl+Shift+I) for the open project: how much is open and done, how fast work
-//! finishes, and how logged time (and for finance members, cost) burns against the budget and
-//! the plan between the project's dates, and how the current cycle burns down. D sets the dates. The server works the figures out;
-//! this file only lays them out, with every chart also told as a sentence.
+//! finishes, where it waits, how logged time (and for finance members, cost) burns against the
+//! budget and the plan between the project's dates, and how the current cycle burns down. D sets
+//! the dates. The server works the figures out; this file only lays them out, with every chart
+//! also told as a sentence.
 use client::Insights as Loaded;
 use domain::{
     Action, Currency, Day, Money, ProjectId, Target, burn, can, parse_dates, plan_at,
@@ -23,6 +24,7 @@ use super::{
 use crate::theme;
 
 mod cycles;
+mod waits;
 
 pub(super) struct Screen {
     /// The screen itself, focused so its keys work.
@@ -133,6 +135,7 @@ struct Shown {
     members: Option<Vec<String>>,
     /// The cycle's tiles beside its charts, once the project has cycles.
     cycle: Option<(Vec<Tile>, Vec<Chart>)>,
+    waits: Option<waits::Waits>,
 }
 
 impl Workspace {
@@ -263,6 +266,7 @@ impl Workspace {
                 charts: Vec::new(),
                 members: None,
                 cycle: None,
+                waits: None,
             };
             return Some((shown, loading));
         };
@@ -319,6 +323,7 @@ impl Workspace {
         };
         charts.push(flow_chart(report));
         charts.push(cycle_chart(report));
+        let waits = Some(waits::waits(report, &model));
         drop(model);
         let shown = Shown {
             key,
@@ -328,6 +333,7 @@ impl Workspace {
             charts,
             members,
             cycle,
+            waits,
         };
         Some((shown, false))
     }
@@ -642,6 +648,7 @@ pub(super) fn render(
         .aria_label("Insights")
         .flex_1()
         .min_w_0()
+        .min_h_0()
         .h_full()
         .overflow_y_scroll()
         .flex()
@@ -676,6 +683,7 @@ pub(super) fn render(
         div()
             .flex()
             .flex_wrap()
+            .flex_shrink_0()
             .gap_3()
             .children(shown.tiles.iter().map(|tile| tile_element(tile, &p))),
     );
@@ -684,13 +692,16 @@ pub(super) fn render(
         screen = screen.child(cycles::band(&tiles, charts, &p));
     }
     screen = screen.child(
-        div().flex().flex_wrap().gap_3().children(
+        div().flex().flex_wrap().flex_shrink_0().gap_3().children(
             shown
                 .charts
                 .into_iter()
                 .map(|chart| chart_element(chart, &p)),
         ),
     );
+    if let Some(waits) = shown.waits {
+        screen = screen.child(waits::element(waits, &p));
+    }
     if let Some(members) = shown.members {
         screen = screen.child(member_list(members, &p));
     }

@@ -116,6 +116,7 @@ impl View {
             },
             Row::ProjectCost(cost) => self.sees_money(cost.project),
             Row::Currency(_) => self.finance(),
+            Row::TimeZone(_) => true,
             Row::Unknown => false,
         }
     }
@@ -145,6 +146,7 @@ impl View {
             | Row::Repo(_)
             | Row::GitLink(_)
             | Row::Cycle(_)
+            | Row::TimeZone(_)
             | Row::Unknown => false,
         })
     }

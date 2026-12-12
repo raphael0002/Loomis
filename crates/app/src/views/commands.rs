@@ -4,13 +4,13 @@ use gpui_kit::{Action, KeyBinding};
 
 use super::{
     AddRate, ArchiveIssue, ArchivePerson, AttachFile, ChangeCurrency, ChangeProjectRole,
-    ChangeRole, ClearFilters, ColumnLeft, ColumnRight, CommentOnIssue, ConnectRepository,
-    CopyBranch, CopyInvite, CreateIssue, CreateProject, DeleteComment, DeleteView,
-    DisconnectRepository, Dismiss, EditComment, EditDescription, FilePin, FocusNext, FocusPrevious,
-    GroupBy, InvitePeople, LogTime, MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject,
-    OpenBudget, OpenFilter, OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMyIssues,
-    OpenPalette, OpenPeople, OrderBy, PickAssignee, PickCycle, PickDue, PickEstimate, PickLabels,
-    PickMilestone, PickParent, PickPriority, PickStatus, PinToSidebar, PreviousIssue,
+    ChangeRole, ChangeTimeZone, ClearFilters, ColumnLeft, ColumnRight, CommentOnIssue,
+    ConnectRepository, CopyBranch, CopyInvite, CreateIssue, CreateProject, DeleteComment,
+    DeleteView, DisconnectRepository, Dismiss, EditComment, EditDescription, FilePin, FocusNext,
+    FocusPrevious, GroupBy, InvitePeople, LogTime, MoveDown, MoveLeft, MoveRight, MoveUp,
+    NextIssue, NextProject, OpenBudget, OpenFilter, OpenGithub, OpenHome, OpenInbox, OpenInsights,
+    OpenMyIssues, OpenPalette, OpenPeople, OrderBy, PickAssignee, PickCycle, PickDue, PickEstimate,
+    PickLabels, PickMilestone, PickParent, PickPriority, PickStatus, PinToSidebar, PreviousIssue,
     PreviousProject, Project1, Project2, Project3, Project4, Project5, Project6, Project7,
     Project8, Project9, PurgeIssue, ReactToComment, ReadAll, RemoveRate, ReplyToComment, SaveView,
     SetHoursBudget, SetMoneyBudget, SetProjectDates, ToggleArchived, ToggleAutoTimer, ToggleChosen,
@@ -62,7 +62,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 83] = [
+pub(super) static COMMANDS: [Command; 84] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -125,6 +125,7 @@ pub(super) static COMMANDS: [Command; 83] = [
     command!("Archive or restore member", ArchivePerson, ["shift-delete"], scope: People, listed: false),
     command!("Copy invite", CopyInvite, ["shift-c"], scope: People, listed: false),
     command!("Give or take finance access", ToggleFinance, ["f"], scope: People, listed: false),
+    command!("Change the workspace time zone", ChangeTimeZone, ["shift-z"], scope: People, listed: true),
     command!("Reply", ReplyToComment, ["r"], scope: Comment, listed: false),
     command!("React", ReactToComment, ["shift-r"], scope: Comment, listed: false),
     command!("Edit comment", EditComment, ["e"], scope: Comment, listed: false),
