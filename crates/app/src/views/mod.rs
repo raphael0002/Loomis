@@ -16,6 +16,7 @@ mod people;
 mod picker;
 mod pins;
 mod planning;
+mod project_header;
 mod sidebar;
 mod thread;
 mod time;
@@ -272,7 +273,10 @@ impl Workspace {
             layout: Layout::List,
             view: view_bar::ViewState::default(),
             bar: view_bar::Bar::new(cx),
-            layout_tabs: [cx.focus_handle(), cx.focus_handle()],
+            layout_tabs: [
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+            ],
             panel: None,
             picker: None,
             palette: None,

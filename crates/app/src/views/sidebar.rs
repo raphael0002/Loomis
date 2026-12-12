@@ -73,7 +73,7 @@ impl Focus {
     }
 
     /// The focus handle for the control `id`, made on first use.
-    fn keyed(&mut self, id: &SharedString, cx: &mut Context<Workspace>) -> FocusHandle {
+    pub(super) fn keyed(&mut self, id: &SharedString, cx: &mut Context<Workspace>) -> FocusHandle {
         self.keyed
             .entry(id.clone())
             .or_insert_with(|| cx.focus_handle().tab_stop(true))
@@ -125,8 +125,8 @@ pub(super) fn control(
         .id(id)
         .role(role)
         .aria_label(label)
+        // The handle decides whether this is a Tab stop.
         .track_focus(focus)
-        .tab_stop(true)
         .cursor_pointer()
         .rounded(px(6.))
         .border_1()

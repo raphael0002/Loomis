@@ -3,24 +3,25 @@
 use std::{collections::HashMap, ops::Range};
 
 use client::Engine;
-use domain::{IssueId, Priority, ProjectId, SortKey, StatusCategory, WorkflowStateId};
+use domain::{Day, IssueId, Priority, ProjectId, SortKey, StatusCategory, UserId, WorkflowStateId};
 use gpui_kit::{
-    AnyElement, DragMoveEvent, FocusHandle, FontWeight, Role, ScrollStrategy, SharedString,
+    AnyElement, Div, DragMoveEvent, FocusHandle, FontWeight, Role, ScrollStrategy, SharedString,
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
-use protocol::Op;
+use protocol::{IssueRow, Op};
 
 use super::{
     Workspace, planning,
     sidebar::control,
     view_bar::{ViewState, facets},
 };
-use crate::theme;
+use crate::{icons::Icon, theme, ui};
 
-/// A card is 80 px tall with an 8 px gap below it; every slot in a column has this height.
-const SLOT: f32 = 88.;
-const CARD: f32 = 80.;
-const COLUMN: f32 = 280.;
+/// A card is 168 px tall with a 10 px gap below it; every slot in a column has this height.
+// ponytail: fixed height keeps columns virtualised; measure text if short cards look hollow.
+const SLOT: f32 = 178.;
+const CARD: f32 = 168.;
+const COLUMN: f32 = 232.;
 
 struct Card {
     id: IssueId,
@@ -28,10 +29,100 @@ struct Card {
     label: SharedString,
     number: SharedString,
     title: SharedString,
+    /// The description's first line, as plain text.
+    summary: Option<SharedString>,
     priority: Priority,
-    /// (initials, name) of the assignee.
-    assignee: Option<(SharedString, SharedString)>,
+    /// The assignee's name.
+    assignee: Option<SharedString>,
+    /// "Jan 15", and whether it is overdue.
+    due: Option<(SharedString, bool)>,
+    /// Sub-issues done and counted, when it has any.
+    subs: Option<(u32, u32)>,
+    logged: u32,
     archived: bool,
+}
+
+/// One issue's card.
+fn card_of(
+    issue: &IssueRow,
+    key: &str,
+    names: &HashMap<UserId, &str>,
+    closed: bool,
+    today: Day,
+    subs: Option<(u32, u32)>,
+) -> Card {
+    // Number 0 means the server has not confirmed the issue yet.
+    let (number, label) = if issue.number == 0 {
+        (format!("{key}-…"), format!("{} (saving)", issue.title))
+    } else {
+        let number = format!("{key}-{}", issue.number);
+        let label = format!("{number} {}", issue.title);
+        (number, label)
+    };
+    let label = if issue.archived {
+        format!("{label}, archived")
+    } else {
+        label
+    };
+    let assignee = issue.assignee.map(|user| {
+        SharedString::from(
+            names
+                .get(&user)
+                .copied()
+                .unwrap_or("Former member")
+                .to_owned(),
+        )
+    });
+    let due = issue.due.map(|day| {
+        (
+            planning::date_text(day, today).into(),
+            day < today && !closed,
+        )
+    });
+    Card {
+        id: issue.id,
+        sort_key: issue.sort_key.clone(),
+        label: label.into(),
+        number: number.into(),
+        title: issue.title.clone().into(),
+        summary: summary(&issue.description_md),
+        priority: issue.priority,
+        assignee,
+        due,
+        subs: subs.filter(|(_, counted)| *counted > 0),
+        logged: issue.logged_minutes,
+        archived: issue.archived,
+    }
+}
+
+/// Sub-issues done and counted, by parent.
+fn sub_issues(
+    model: &client::Model,
+    project: ProjectId,
+    category: &HashMap<WorkflowStateId, StatusCategory>,
+) -> HashMap<IssueId, (u32, u32)> {
+    let mut subs: HashMap<IssueId, (u32, u32)> = HashMap::new();
+    for child in model
+        .issues()
+        .filter(|i| i.project == project && !i.archived)
+    {
+        if let (Some(parent), Some(&c)) = (child.parent, category.get(&child.state)) {
+            let (done, counted) = domain::progress_step(c);
+            let entry = subs.entry(parent).or_default();
+            entry.0 += done;
+            entry.1 += counted;
+        }
+    }
+    subs
+}
+
+/// The first line of Markdown with its block markers taken off, at most 160 characters.
+fn summary(markdown: &str) -> Option<SharedString> {
+    let line = markdown
+        .lines()
+        .map(|line| line.trim_start_matches(['#', '>', '-', '*', ' ']).trim())
+        .find(|line| !line.is_empty())?;
+    Some(line.chars().take(160).collect::<String>().into())
 }
 
 struct Column {
@@ -55,9 +146,9 @@ impl Render for DraggedCard {
         div()
             .w(px(COLUMN - 16.))
             .h(px(CARD))
-            .p(px(10.))
-            .rounded(px(8.))
-            .bg(p.surface)
+            .p(px(12.))
+            .rounded(px(10.))
+            .bg(p.card)
             .border_1()
             .border_color(p.accent_text)
             .shadow_lg()
@@ -71,13 +162,18 @@ impl Render for DraggedCard {
                     .text_size(px(12.))
                     .child(self.number.clone()),
             )
-            .child(div().line_clamp(2).child(self.title.clone()))
+            .child(
+                div()
+                    .line_clamp(2)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.title.clone()),
+            )
     }
 }
 
 pub(super) struct Board {
     /// (model version, project) the columns were built for.
-    built: Option<(u64, ProjectId, u64)>,
+    built: Option<(u64, ProjectId, u64, Day)>,
     columns: Vec<Column>,
     /// Kept by state across rebuilds, so a column keeps its scroll position.
     scrolls: HashMap<WorkflowStateId, UniformListScrollHandle>,
@@ -113,10 +209,11 @@ impl Board {
         view: &ViewState,
     ) {
         let version = engine.watch().borrow().version;
-        if self.built == Some((version, project, view.rev)) {
+        let today = planning::today();
+        if self.built == Some((version, project, view.rev, today)) {
             return;
         }
-        self.built = Some((version, project, view.rev));
+        self.built = Some((version, project, view.rev, today));
         let before = self.active.and_then(|id| self.position(id));
         let model = engine.model();
         let mut states: Vec<_> = model.states().filter(|s| s.project == project).collect();
@@ -133,6 +230,8 @@ impl Board {
         // Equal keys (two clients appending at once) fall back to the id, so every window agrees.
         issues.sort_by(|a, b| (&a.sort_key, a.id).cmp(&(&b.sort_key, b.id)));
         let names: HashMap<_, _> = model.members().map(|m| (m.user, m.name.as_str())).collect();
+        let category: HashMap<_, _> = states.iter().map(|s| (s.id, s.category)).collect();
+        let subs = sub_issues(&model, project, &category);
         self.columns = states
             .iter()
             .map(|state| Column {
@@ -151,33 +250,19 @@ impl Board {
             let Some(&column) = column_of.get(&issue.state) else {
                 continue;
             };
-            // Number 0 means the server has not confirmed the issue yet.
-            let (number, label) = if issue.number == 0 {
-                (format!("{key}-…"), format!("{} (saving)", issue.title))
-            } else {
-                let number = format!("{key}-{}", issue.number);
-                let label = format!("{number} {}", issue.title);
-                (number, label)
-            };
-            let label = if issue.archived {
-                format!("{label}, archived")
-            } else {
-                label
-            };
-            let assignee = issue.assignee.map(|user| {
-                let name = names.get(&user).copied().unwrap_or("Former member");
-                (theme::initials(name).into(), name.to_owned().into())
-            });
-            self.columns[column].cards.push(Card {
-                id: issue.id,
-                sort_key: issue.sort_key.clone(),
-                label: label.into(),
-                number: number.into(),
-                title: issue.title.clone().into(),
-                priority: issue.priority,
-                assignee,
-                archived: issue.archived,
-            });
+            let closed = matches!(
+                category.get(&issue.state),
+                Some(StatusCategory::Done | StatusCategory::Canceled)
+            );
+            let card = card_of(
+                issue,
+                key,
+                &names,
+                closed,
+                today,
+                subs.get(&issue.id).copied(),
+            );
+            self.columns[column].cards.push(card);
         }
         drop(model);
         let shown: std::collections::HashSet<_> = self
@@ -394,7 +479,7 @@ impl Board {
                         return div()
                             .h(px(SLOT))
                             .px_2()
-                            .pb_2()
+                            .pb(px(10.))
                             .child(
                                 div()
                                     .h(px(CARD))
@@ -417,7 +502,7 @@ impl Board {
                 div()
                     .h(px(SLOT))
                     .px_2()
-                    .pb_2()
+                    .pb(px(10.))
                     .when(dimmed, |slot| slot.opacity(0.4))
                     .child(self.card(column, row, &p, cx))
                     .into_any_element()
@@ -468,13 +553,15 @@ impl Board {
         .aria_position_in_set(row + 1)
         .aria_size_of_set(total)
         .h(px(CARD))
-        .p(px(10.))
+        .p(px(12.))
         .flex()
         .flex_col()
-        .gap_1()
-        .bg(p.surface)
-        .border_color(p.border)
-        .rounded(px(8.))
+        .gap(px(6.))
+        .overflow_hidden()
+        .bg(p.card)
+        .border_color(p.card_border)
+        .rounded(px(10.))
+        .shadow_xs()
         // Enter on a focused card arrives here too, as a keyboard click.
         .on_click(cx.listener(move |this, _, window, cx| {
             this.board.active = Some(id);
@@ -490,38 +577,32 @@ impl Board {
                 .child(
                     div()
                         .flex_1()
-                        .font_features(theme::tabular())
-                        .text_color(p.text_muted)
-                        .text_size(px(12.))
+                        .font_family(theme::MONO)
+                        .text_color(p.text_faint)
+                        .text_size(px(11.))
                         .child(card.number.clone()),
                 )
                 .when(card.archived, |line| line.child(planning::archived_tag(p)))
-                .children(theme::priority_icon(("priority", row), card.priority, cx))
-                .when_some(card.assignee.clone(), |line, (initials, name)| {
-                    line.child(
-                        div()
-                            .id(("assignee", row))
-                            .role(Role::Image)
-                            .aria_label(format!("Assigned to {name}"))
-                            .size(px(20.))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(p.raised)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(10.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(initials),
-                    )
-                }),
+                .children(theme::priority_icon(("priority", row), card.priority, cx)),
         )
         .child(
             div()
                 .line_clamp(2)
+                .text_size(px(13.5))
+                .font_weight(FontWeight::SEMIBOLD)
                 .when(card.archived, |title| title.text_color(p.text_muted))
                 .child(card.title.clone()),
         )
+        .children(card.summary.clone().map(|summary| {
+            div()
+                .line_clamp(1)
+                .text_size(px(12.5))
+                .text_color(p.text_muted)
+                .child(summary)
+        }))
+        .child(div().flex_1())
+        .child(meta(card, row, p))
+        .child(footer(card, row, p))
         .into_any_element()
     }
 }
@@ -621,8 +702,10 @@ pub(super) fn body(this: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
         .min_h_0()
         .min_w_0()
         .flex()
-        .gap_2()
-        .p_2()
+        .gap(px(12.))
+        .px(px(28.))
+        .pt(px(14.))
+        .pb(px(20.))
         .overflow_x_scroll()
         .children(columns)
         .into_any_element()
@@ -691,25 +774,148 @@ fn column(
         .h_full()
         .flex()
         .flex_col()
-        .rounded(px(8.))
-        .bg(p.canvas)
+        .rounded(px(12.))
+        .bg(p.well)
+        .border_1()
+        .border_color(p.card_border)
         .child(
             div()
-                .h(px(36.))
-                .px_3()
+                .h(px(44.))
+                .px(px(14.))
                 .flex()
                 .items_center()
                 .gap_2()
+                .text_size(px(13.5))
+                .font_weight(FontWeight::SEMIBOLD)
                 .child(theme::status_icon(
                     ("column-status", index),
                     column.category,
                     cx,
                 ))
                 .child(column.name.clone())
-                .child(div().text_color(p.text_muted).child(count.to_string())),
+                .child(
+                    div()
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(p.text_muted)
+                        .child(count.to_string()),
+                ),
         )
         .child(body)
         .into_any_element()
+}
+
+/// The due date and the sub-issues done.
+fn meta(card: &Card, row: usize, p: &theme::Palette) -> Div {
+    div()
+        .h(px(22.))
+        .flex()
+        .items_center()
+        .gap_2()
+        .when_some(card.due.clone(), |meta, (text, overdue)| {
+            let ink = if overdue { p.danger } else { p.text_muted };
+            meta.child(
+                div()
+                    .id(("card-due", row))
+                    .role(Role::Label)
+                    .aria_label(if overdue {
+                        format!("Overdue, due {text}")
+                    } else {
+                        format!("Due {text}")
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(12.))
+                    .text_color(ink)
+                    .child(ui::icon(Icon::Calendar, 13., ink))
+                    .child(text),
+            )
+        })
+        .child(div().flex_1())
+        .when_some(card.subs, |meta, (done, counted)| {
+            let percent = domain::progress_percent(done, counted);
+            let ink = if done == counted {
+                p.status(StatusCategory::Done)
+            } else {
+                p.text_muted
+            };
+            meta.child(
+                div()
+                    .id(("card-subs", row))
+                    .role(Role::Label)
+                    .aria_label(format!("{done} of {counted} sub-issues done"))
+                    .h(px(22.))
+                    .px(px(8.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(p.card_border)
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .text_size(px(11.5))
+                    .font_family(theme::MONO)
+                    .text_color(ink)
+                    .child(ui::icon(Icon::Tasks, 12., ink))
+                    .child(format!("{percent}%")),
+            )
+        })
+}
+
+/// Who has it, and the time logged on it.
+fn footer(card: &Card, row: usize, p: &theme::Palette) -> Div {
+    div()
+        .pt(px(8.))
+        .border_t_1()
+        .border_color(p.card_border)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .map(|footer| match card.assignee.clone() {
+            Some(name) => footer.child(
+                div()
+                    .id(("assignee", row))
+                    .role(Role::Image)
+                    .aria_label(format!("Assigned to {name}"))
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .child(ui::avatar(&name, 20., false, p))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .text_color(p.text_muted)
+                            .child(name),
+                    ),
+            ),
+            None => footer.child(
+                div()
+                    .flex_1()
+                    .text_size(px(12.5))
+                    .text_color(p.text_faint)
+                    .child("Unassigned"),
+            ),
+        })
+        .when(card.logged > 0, |footer| {
+            let logged = super::budget::hours_text(i64::from(card.logged));
+            footer.child(
+                div()
+                    .id(("card-logged", row))
+                    .role(Role::Label)
+                    .aria_label(format!("{logged} logged"))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(11.5))
+                    .font_family(theme::MONO)
+                    .text_color(p.text_muted)
+                    .child(ui::icon(Icon::Clock, 12., p.text_muted))
+                    .child(logged),
+            )
+        })
 }
 
 /// An empty column says how a card gets there.

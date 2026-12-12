@@ -30,14 +30,14 @@ pub(super) struct Budget {
 }
 
 /// One budget as the screen shows it.
-struct Card {
+pub(super) struct Card {
     /// "Hours" or "Money", for the reader.
     name: &'static str,
-    used: String,
+    pub(super) used: String,
     /// "31% of 40h", or "No hours budget."
-    line: String,
-    set: bool,
-    percent: u32,
+    pub(super) line: String,
+    pub(super) set: bool,
+    pub(super) percent: u32,
     crossed: Option<u8>,
 }
 
@@ -500,10 +500,9 @@ impl Workspace {
         }
     }
 
-    fn budget_shown(&self) -> Option<Screen> {
-        let project = self.selected?;
+    /// The hours card and, for finance members, the money card with the unrated time.
+    fn cards(&self, project: ProjectId) -> (Card, Option<(Card, Option<String>)>) {
         let model = self.engine.model();
-        let key = model.project(project)?.key.clone();
         let logged = i64::try_from(model.logged_minutes(project)).unwrap_or(i64::MAX);
         let hours = card_of(
             "Hours",
@@ -531,6 +530,21 @@ impl Workspace {
                 );
                 (burned, unrated)
             });
+        (hours, money)
+    }
+
+    /// The project header's figures: hours, and money for finance members only.
+    // ponytail: two issue scans a frame with the header's progress; cache by sync version if it shows.
+    pub(super) fn budget_cards(&self, project: ProjectId) -> (Card, Option<Card>) {
+        let (hours, money) = self.cards(project);
+        (hours, money.map(|(card, _)| card))
+    }
+
+    fn budget_shown(&self) -> Option<Screen> {
+        let project = self.selected?;
+        let key = self.engine.model().project(project)?.key.clone();
+        let (hours, money) = self.cards(project);
+        let model = self.engine.model();
         let rates = if money.is_some() {
             model
                 .rates()

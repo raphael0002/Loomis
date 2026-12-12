@@ -99,6 +99,8 @@ pub(crate) struct Palette {
     pub(crate) stop_bg: Rgba,
     /// The recessed track of a segmented control.
     pub(crate) well: Rgba,
+    /// The selected segment on that track.
+    pub(crate) segment: Rgba,
     /// Status icons: backlog, todo, in progress, done, canceled.
     statuses: [Rgba; 5],
 }
@@ -157,6 +159,7 @@ impl Palette {
                 avatar_text: c(0x37_30_a3),
                 stop_bg: c(0xfe_e2_e2),
                 well: c(0xf1_f1_f3),
+                segment: c(0xff_ff_ff),
                 statuses: statuses(mode),
             },
             Mode::Dark => Self {
@@ -200,6 +203,7 @@ impl Palette {
                 avatar_text: c(0xc7_d2_fe),
                 stop_bg: c(0x3a_16_18),
                 well: c(0x14_14_18),
+                segment: c(0x26_26_2d),
                 statuses: statuses(mode),
             },
         }

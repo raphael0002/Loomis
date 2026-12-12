@@ -11,21 +11,20 @@ use domain::{
     StatusCategory, UserId, WorkflowStateId, priority_rank,
 };
 use gpui_kit::{
-    AnyElement, Div, Entity, FocusHandle, FontWeight, Role, ScrollStrategy, SharedString, Stateful,
+    AnyElement, Div, Entity, FocusHandle, Role, ScrollStrategy, SharedString, Stateful,
     Subscription, Toggled, UniformListScrollHandle, Window,
-    assets::IconName,
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
-    px, svg, uniform_list,
+    px, uniform_list,
 };
 use protocol::{IssueRow, Op, StateRow};
 use uuid::Uuid;
 
 use super::{
-    CreateIssue, Layout, Workspace, board,
+    Layout, Workspace, board,
     panel::{PRIORITIES, Property, priority_label},
-    planning,
+    planning, project_header,
     sidebar::control,
     view_bar::{self, ViewState, facets},
 };
@@ -164,7 +163,7 @@ pub(super) struct IssueList {
     first: Option<IssueId>,
     scroll: UniformListScrollHandle,
     input: Option<(Entity<InputState>, Subscription)>,
-    new_issue: FocusHandle,
+    pub(super) new_issue: FocusHandle,
 }
 
 impl IssueList {
@@ -293,6 +292,11 @@ impl IssueList {
         true
     }
 
+    /// Whether New issue has a project to add to.
+    pub(super) fn can_create(&self) -> bool {
+        self.target.is_some()
+    }
+
     /// True if the input was open.
     pub(super) fn close_input(&mut self) -> bool {
         self.input.take().is_some()
@@ -380,7 +384,7 @@ impl IssueList {
                 .aria_label(format!("{name}, {count}"))
                 .h(px(ROW))
                 .w_full()
-                .px_3()
+                .px(px(28.))
                 .flex()
                 .items_center()
                 .gap_2()
@@ -435,7 +439,7 @@ impl IssueList {
                     })
                     .h(px(ROW))
                     .w_full()
-                    .px_3()
+                    .px(px(28.))
                     .flex()
                     .items_center()
                     .gap_3()
@@ -709,8 +713,8 @@ pub(super) fn render(
     if this.layout == Layout::Board {
         this.board.refresh(&this.engine, project, &key, &this.view);
     }
-    let header = header(this, name, &p, cx);
     let bar = view_bar::render(this, cx);
+    let header = project_header::render(this, project, name, bar, &p, cx);
     let filtered = !this.view.filter.is_empty();
     let list = &this.list;
     let count = list.entries.len();
@@ -718,11 +722,11 @@ pub(super) fn render(
     let has_target = list.target.is_some();
     let card = card
         .child(header)
-        .child(bar)
+        .children(view_bar::naming(this))
         .when_some(input, |card, input| {
             card.child(
                 div()
-                    .px_3()
+                    .px(px(28.))
                     .py_2()
                     .border_b_1()
                     .border_color(p.border)
@@ -767,105 +771,4 @@ pub(super) fn render(
                 .size_full(),
             ),
     )
-}
-
-/// List · Board: two tabs; Ctrl+B switches.
-fn layout_switch(
-    this: &Workspace,
-    p: &theme::Palette,
-    cx: &mut Context<Workspace>,
-) -> impl IntoElement + use<> {
-    let tab = |layout: Layout, name: &'static str, icon: IconName, focus: &FocusHandle| {
-        let selected = this.layout == layout;
-        control(
-            SharedString::from(format!("layout-{name}")),
-            Role::Tab,
-            name,
-            focus,
-            p,
-        )
-        .aria_selected(selected)
-        .aria_keyshortcuts("Control+B")
-        .px_2()
-        .py_1()
-        .flex()
-        .items_center()
-        .gap_1()
-        .text_color(if selected { p.text } else { p.text_muted })
-        .when(selected, |tab| tab.bg(p.raised))
-        .on_click(cx.listener(move |this, _, window, cx| this.set_layout(layout, window, cx)))
-        .child(
-            svg()
-                .path(icon.path())
-                .size(px(14.))
-                .text_color(p.text_muted),
-        )
-        .child(name)
-    };
-    div()
-        .id("layout")
-        .role(Role::TabList)
-        .aria_label("Layout")
-        .flex()
-        .gap_1()
-        .child(tab(
-            Layout::List,
-            "List",
-            IconName::List,
-            &this.layout_tabs[0],
-        ))
-        .child(tab(
-            Layout::Board,
-            "Board",
-            IconName::SquareKanban,
-            &this.layout_tabs[1],
-        ))
-}
-
-/// Project name on the left; the layout switch and New issue on the right.
-fn header(
-    this: &Workspace,
-    name: SharedString,
-    p: &theme::Palette,
-    cx: &mut Context<Workspace>,
-) -> impl IntoElement + use<> {
-    let list = &this.list;
-    div()
-        .h(px(44.))
-        .px_3()
-        .flex()
-        .items_center()
-        .justify_between()
-        .border_b_1()
-        .border_color(p.border)
-        .child(
-            div()
-                .id("project-title")
-                .role(Role::Heading)
-                .aria_label(name.clone())
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(name),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(layout_switch(this, p, cx))
-                .when(list.target.is_some(), |actions| {
-                    actions.child(
-                        control("new-issue", Role::Button, "New issue", &list.new_issue, p)
-                            .debug_selector(|| "new-issue".to_owned())
-                            .aria_keyshortcuts("C")
-                            .px_2()
-                            .py_1()
-                            .bg(p.accent)
-                            .text_color(p.on_accent)
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(CreateIssue), cx);
-                            })
-                            .child("New issue"),
-                    )
-                }),
-        )
 }

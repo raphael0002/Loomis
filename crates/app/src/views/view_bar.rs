@@ -65,13 +65,13 @@ pub(super) struct Bar {
 impl Bar {
     pub(super) fn new(cx: &mut Context<Workspace>) -> Self {
         Self {
-            filter: cx.focus_handle(),
-            clear: cx.focus_handle(),
-            group: cx.focus_handle(),
-            order: cx.focus_handle(),
-            save: cx.focus_handle(),
-            delete: cx.focus_handle(),
-            archived: cx.focus_handle(),
+            filter: cx.focus_handle().tab_stop(true),
+            clear: cx.focus_handle().tab_stop(true),
+            group: cx.focus_handle().tab_stop(true),
+            order: cx.focus_handle().tab_stop(true),
+            save: cx.focus_handle().tab_stop(true),
+            delete: cx.focus_handle().tab_stop(true),
+            archived: cx.focus_handle().tab_stop(true),
             chips: HashMap::new(),
             naming: None,
         }
@@ -496,68 +496,61 @@ pub(super) fn render(
     let chosen = this.list.chosen.len();
     let saved = this.open_view().map(|(_, name)| name);
     let bar = &this.bar;
-    let naming = bar.naming.as_ref().map(|(input, _)| input.clone());
-    div()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .id("view-bar")
-                .role(Role::Toolbar)
-                .aria_label(saved.map_or_else(|| "View".to_owned(), |name| format!("View {name}")))
-                .min_h(px(40.))
-                .px_3()
-                .py_1()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .border_b_1()
-                .border_color(p.border)
-                .children(chip_buttons)
-                .child(
-                    button("filter", "Filter", IconName::ListFilter, &bar.filter, &p)
-                        .aria_keyshortcuts("F")
-                        .on_click(cx.listener(|this, _, window, cx| this.open_filter(window, cx))),
-                )
-                .when(filtered, |row| {
-                    row.child(
-                        button(
-                            "clear-filters",
-                            "Clear filters",
-                            IconName::X,
-                            &bar.clear,
-                            &p,
-                        )
-                        .aria_keyshortcuts("Shift+F")
-                        .on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx))),
-                    )
-                })
-                .child(archived_toggle(this.view.archived, &bar.archived, &p, cx))
-                .child(div().flex_1())
-                .when(chosen > 0, |row| {
-                    let text = format!("{chosen} selected · S, P or A changes them · Esc clears");
-                    row.child(
-                        div()
-                            .id("chosen")
-                            .role(Role::Status)
-                            .aria_label(text.clone())
-                            .text_color(p.text)
-                            .child(text),
-                    )
-                })
-                .child(arrangement(this, &p, cx)),
-        )
-        .when_some(naming, |bar, input| {
-            bar.child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(p.border)
-                    .child(Input::new(&input).aria_label("View name")),
+    div().flex().flex_col().child(
+        div()
+            .id("view-bar")
+            .role(Role::Toolbar)
+            .aria_label(saved.map_or_else(|| "View".to_owned(), |name| format!("View {name}")))
+            .min_h(px(36.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .children(chip_buttons)
+            .child(
+                button("filter", "Filter", IconName::ListFilter, &bar.filter, &p)
+                    .aria_keyshortcuts("F")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_filter(window, cx))),
             )
-        })
+            .when(filtered, |row| {
+                row.child(
+                    button(
+                        "clear-filters",
+                        "Clear filters",
+                        IconName::X,
+                        &bar.clear,
+                        &p,
+                    )
+                    .aria_keyshortcuts("Shift+F")
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx))),
+                )
+            })
+            .child(archived_toggle(this.view.archived, &bar.archived, &p, cx))
+            .child(div().flex_1())
+            .when(chosen > 0, |row| {
+                let text = format!("{chosen} selected · S, P or A changes them · Esc clears");
+                row.child(
+                    div()
+                        .id("chosen")
+                        .role(Role::Status)
+                        .aria_label(text.clone())
+                        .text_color(p.text)
+                        .child(text),
+                )
+            })
+            .child(arrangement(this, &p, cx)),
+    )
+}
+
+/// While a view is being named: its input, full width under the header.
+pub(super) fn naming(this: &Workspace) -> Option<Div> {
+    let input = this.bar.naming.as_ref().map(|(input, _)| input.clone())?;
+    Some(
+        div()
+            .px(px(28.))
+            .pb(px(12.))
+            .child(Input::new(&input).aria_label("View name")),
+    )
 }
 
 /// One button per active filter option; a click removes it.
@@ -579,7 +572,7 @@ fn chip_buttons(
                 .bar
                 .chips
                 .entry(value)
-                .or_insert_with(|| cx.focus_handle())
+                .or_insert_with(|| cx.focus_handle().tab_stop(true))
                 .clone();
             control(
                 ("chip", at),

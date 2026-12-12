@@ -87,6 +87,8 @@ icons! {
     Github => stroke "1.8", "M9 19c-4 1.4-4-2-6-2.5M15 21v-3.5c0-1 .1-1.4-.5-2c2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2a4.2 4.2 0 0 0-.1-3.2s-1-.3-3.4 1.3a11.6 11.6 0 0 0-6.2 0C6.6 2.8 5.6 3.1 5.6 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4.2 9.5c0 4.6 2.7 5.7 5.5 6c-.6.6-.6 1.2-.5 2V21";
     Pin => stroke "1.8", "M12 17v5M9 3h6l-1 6l4 3v2H6v-2l4-3z";
     SignOut => stroke "1.8", "M15 4h4v16h-4M10 8l-4 4l4 4M6 12h11";
+    UserPlus => stroke "1.8", "M15 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1M8.5 11a3.5 3.5 0 1 0 0-7a3.5 3.5 0 1 0 0 7M19 8v6M16 11h6";
+    Calendar => stroke "1.8", "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4";
     Stop => fill "M6 6h12v12H6z";
     StatusBacklog => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2" stroke-dasharray="1.5 3.2"/>"##;
     StatusTodo => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2" stroke-dasharray="3 3.2"/>"##;
