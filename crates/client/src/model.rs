@@ -4,15 +4,16 @@
 use std::collections::{HashMap, HashSet};
 
 use domain::{
-    Actor, CommentId, IssueId, MembershipStatus, ProjectId, ProjectRole, Reaction, UserId,
-    VIEWS_MAX, ViewId, WorkflowStateId, project_role_for,
+    Actor, CommentId, IssueId, MembershipStatus, NotificationId, ProjectId, ProjectRole, Reaction,
+    UserId, VIEWS_MAX, ViewId, WorkflowStateId, project_role_for,
 };
 use protocol::{
-    Assignee, Change, CommentRow, IssuePatch, IssueRow, MemberRow, Mutation, Op, ProjectMemberRow,
-    ProjectRow, Row, StateRow, ViewRow,
+    Assignee, Change, CommentRow, IssuePatch, IssueRow, MemberRow, Mutation, NotificationRow, Op,
+    ProjectMemberRow, ProjectRow, Row, StateRow, ViewRow,
 };
 use uuid::Uuid;
 
+mod inbox;
 mod search;
 mod thread;
 
@@ -31,6 +32,8 @@ struct Rows {
     /// Only for issues whose history is loaded.
     comments: HashMap<CommentId, CommentRow>,
     reactions: HashSet<(CommentId, UserId, Reaction)>,
+    /// This user's newest notifications.
+    notifications: HashMap<NotificationId, NotificationRow>,
 }
 
 impl Rows {
@@ -86,6 +89,10 @@ impl Rows {
                 restore_set(&mut self.reactions, key, reaction.on);
                 Some(Entity::Reaction(key))
             }
+            Row::Notification(notification) => {
+                self.notifications.insert(notification.id, notification);
+                Some(Entity::Inbox)
+            }
             Row::Unknown => None,
         }
     }
@@ -101,6 +108,8 @@ enum Entity {
     ProjectMember(ProjectId, UserId),
     Comment(CommentId),
     Reaction((CommentId, UserId, Reaction)),
+    /// A read write may name many notifications, so they count as one.
+    Inbox,
 }
 
 fn entity(me: UserId, op: &Op) -> Option<Entity> {
@@ -120,6 +129,7 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         Op::React {
             comment, reaction, ..
         } => Some(Entity::Reaction((*comment, me, *reaction))),
+        Op::ReadNotifications { .. } => Some(Entity::Inbox),
         Op::Unknown => None,
     }
 }
@@ -140,6 +150,8 @@ pub struct Model {
     shown: Rows,
     pending: Vec<Pending>,
     histories: HashMap<IssueId, History>,
+    /// Who else has which issue open; never stored.
+    presence: HashMap<UserId, IssueId>,
 }
 
 impl Model {
@@ -152,6 +164,7 @@ impl Model {
             confirmed,
             pending: Vec::new(),
             histories: HashMap::new(),
+            presence: HashMap::new(),
         }
     }
 
@@ -262,6 +275,8 @@ impl Model {
             | Op::CreateIssue { .. }
             | Op::InviteMember { .. }
             | Op::CreateComment { .. }
+            // Read state is no undo step: U toggles it back.
+            | Op::ReadNotifications { .. }
             | Op::Unknown => None,
         }
     }
@@ -444,6 +459,10 @@ impl Model {
                 let confirmed = self.confirmed.reactions.contains(&key);
                 restore_set(&mut self.shown.reactions, key, confirmed);
             }
+            Entity::Inbox => self
+                .shown
+                .notifications
+                .clone_from(&self.confirmed.notifications),
         }
         for pending in &self.pending {
             if self::entity(self.me, &pending.mutation.op) == Some(entity) {
@@ -558,6 +577,13 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::EditComment { .. }
         | Op::ArchiveComment { .. }
         | Op::React { .. } => thread::apply_comment_op(me, rows, op),
+        Op::ReadNotifications { ids, read } => {
+            for id in ids {
+                if let Some(notification) = rows.notifications.get_mut(id) {
+                    notification.read = *read;
+                }
+            }
+        }
         Op::Unknown => {}
     }
 }
@@ -609,6 +635,7 @@ fn apply_people_op(rows: &mut Rows, op: &Op) {
         | Op::EditComment { .. }
         | Op::ArchiveComment { .. }
         | Op::React { .. }
+        | Op::ReadNotifications { .. }
         | Op::Unknown => {}
     }
 }
@@ -658,6 +685,7 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::EditComment { .. }
         | Op::ArchiveComment { .. }
         | Op::React { .. }
+        | Op::ReadNotifications { .. }
         | Op::Unknown => {}
     }
 }

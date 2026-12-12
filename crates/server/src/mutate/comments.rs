@@ -7,7 +7,7 @@ use domain::{
 use protocol::{CommentRow, IssueRow, Op, ReactionRow, RejectCode, Row};
 use uuid::Uuid;
 
-use super::{MutationError, Write, reject, visibility_only};
+use super::{MutationError, Write, notifications::About, reject, visibility_only};
 use crate::db::{self, CommentRecord};
 
 /// A comment as a mutation finds it, locked.
@@ -256,26 +256,18 @@ impl Write {
                 Err(MutationError::Rejected(_)) => continue,
                 Err(error) => return Err(error),
             }
-            sqlx::query!(
-                "INSERT INTO notifications (id, workspace_id, user_id, kind, issue_id, comment_id, \
-                     actor_id) \
-                 VALUES ($1, $2, $3, 'mention', $4, $5, $6) \
-                 ON CONFLICT (user_id, comment_id, kind) DO NOTHING",
-                Uuid::now_v7(),
-                self.workspace.as_uuid(),
-                user.as_uuid(),
-                comment.issue.as_uuid(),
-                comment.id.as_uuid(),
-                self.actor.user.as_uuid()
-            )
-            .execute(&mut *self.tx)
-            .await?;
+            let about = About {
+                issue: comment.issue,
+                project: comment.project,
+                comment: Some(comment.id),
+            };
+            self.notify(user, "mention", about).await?;
         }
         Ok(())
     }
 
     /// One `activity` row per field `after` changed from `before`; a new issue gets one
-    /// `created` row.
+    /// `created` row. A newly assigned person is notified.
     pub(super) async fn record_activity(
         &mut self,
         before: Option<&IssueRow>,
@@ -297,7 +289,7 @@ impl Write {
             .execute(&mut *self.tx)
             .await?;
         }
-        Ok(())
+        self.notify_assignee(before, after).await
     }
 }
 

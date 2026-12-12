@@ -1,0 +1,56 @@
+//! The Inbox and presence as the UI reads them.
+use domain::{IssueId, NotificationId, UserId};
+use protocol::{NotificationKind, NotificationRow};
+
+use super::Model;
+
+impl Model {
+    /// This user's notifications newest first, for issues this device has; kinds from a newer
+    /// server are left out.
+    pub fn inbox(&self) -> Vec<&NotificationRow> {
+        let mut shown: Vec<&NotificationRow> = self.listed().collect();
+        shown.sort_by_key(|n| std::cmp::Reverse((n.created_ms, n.id)));
+        shown
+    }
+
+    /// How many of [`Model::inbox`] are unread; the sidebar asks every frame, so no sorting.
+    pub fn unread(&self) -> usize {
+        self.listed().filter(|n| !n.read).count()
+    }
+
+    fn listed(&self) -> impl Iterator<Item = &NotificationRow> {
+        self.shown
+            .notifications
+            .values()
+            .filter(|n| n.kind != NotificationKind::Unknown && self.issue(n.issue).is_some())
+    }
+
+    pub fn notification(&self, id: NotificationId) -> Option<&NotificationRow> {
+        self.shown.notifications.get(&id)
+    }
+
+    /// Who else has `issue` open, in a stable order.
+    pub fn viewers(&self, issue: IssueId) -> Vec<UserId> {
+        let mut viewers: Vec<UserId> = self
+            .presence
+            .iter()
+            .filter(|&(&user, &viewing)| viewing == issue && user != self.me)
+            .map(|(&user, _)| user)
+            .collect();
+        viewers.sort_unstable();
+        viewers
+    }
+
+    /// Where `user` looks now, as the server relays it.
+    pub(crate) fn see(&mut self, user: UserId, viewing: Option<IssueId>) {
+        match viewing {
+            Some(issue) => self.presence.insert(user, issue),
+            None => self.presence.remove(&user),
+        };
+    }
+
+    /// Offline, nobody is known to look at anything.
+    pub(crate) fn forget_presence(&mut self) {
+        self.presence.clear();
+    }
+}

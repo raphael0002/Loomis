@@ -21,6 +21,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 uuid = { workspace = true, features = ["v7"] }
 
 [target.'cfg(windows)'.dependencies]
+notify-rust.workspace = true
 windows-native-keyring-store.workspace = true
 
 [dev-dependencies]

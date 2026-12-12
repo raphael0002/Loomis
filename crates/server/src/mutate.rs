@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::db::{self, DbError, IssueRecord, Tx, ViewRecord};
 
 mod comments;
+mod notifications;
 mod people;
 
 /// What a mutation produced. A replay carries its original `sync_id` and no changes.
@@ -237,6 +238,7 @@ impl Write {
             | Op::EditComment { .. }
             | Op::ArchiveComment { .. }
             | Op::React { .. } => self.comment_op(op).await,
+            Op::ReadNotifications { ids, read } => self.read_notifications(&ids, read).await,
             Op::Unknown => Err(reject(RejectCode::Invalid)),
         }
     }

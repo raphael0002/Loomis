@@ -84,6 +84,10 @@ impl View {
             Row::ProjectMember(member) => self.sees_project(member.project),
             Row::Comment(comment) => self.sees_project(comment.project),
             Row::Reaction(reaction) => self.sees_project(reaction.project),
+            // Private to its person, and only while they can see the issue's project.
+            Row::Notification(notification) => {
+                notification.user == self.actor.user && self.sees_project(notification.project)
+            }
             Row::Unknown => false,
         }
     }
@@ -100,6 +104,7 @@ impl View {
             | Row::View(_)
             | Row::Comment(_)
             | Row::Reaction(_)
+            | Row::Notification(_)
             | Row::Unknown => false,
         })
     }

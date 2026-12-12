@@ -10,7 +10,7 @@ use std::{
 };
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use domain::{ProjectId, UserId, WorkspaceId};
+use domain::{IssueId, ProjectId, UserId, WorkspaceId};
 use protocol::{
     Change, ClientMessage, Envelope, Mutation, PROTOCOL_VERSION, ProtocolError, RejectCode, Row,
     ServerMessage, decode, decode_row, encode, encode_row,
@@ -26,9 +26,10 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    db::{self, DbError, IssueRecord, Tx, ViewRecord},
+    db::{self, DbError, IssueRecord, NotificationRecord, Tx, ViewRecord},
     history,
     mutate::{self, MutationError},
+    presence::{Board, Seen},
     view::View,
 };
 
@@ -90,6 +91,7 @@ impl Drop for Slot {
 struct Channel {
     changes: broadcast::Sender<Arc<[Change]>>,
     write: Arc<tokio::sync::Mutex<()>>,
+    presence: Board,
 }
 
 /// A workspace writer outside the sync socket: holds the lock from before the transaction until
@@ -150,6 +152,7 @@ impl Hub {
             Arc::new(Channel {
                 changes: broadcast::channel(LIVE_BUFFER).0,
                 write: Arc::new(tokio::sync::Mutex::new(())),
+                presence: Board::new(),
             })
         }))
     }
@@ -214,6 +217,20 @@ pub(crate) struct Connection {
     /// Highest `sync_id` the client has been brought up to; `None` until its `Hello`.
     cursor: Option<i64>,
     slot: Slot,
+    /// The issue this client last said it has open.
+    looking: Option<IssueId>,
+    /// Who this client was last told looks at what; absent means nothing.
+    told: HashMap<UserId, IssueId>,
+}
+
+impl Drop for Connection {
+    // Also when the task is cancelled mid-await, so no one is left looking forever.
+    fn drop(&mut self) {
+        self.hub
+            .channel(self.workspace)
+            .presence
+            .leave(self.slot.id, self.user);
+    }
 }
 
 impl Connection {
@@ -234,6 +251,8 @@ impl Connection {
             user,
             view,
             cursor: None,
+            looking: None,
+            told: HashMap::new(),
         }
     }
 
@@ -263,6 +282,7 @@ impl Connection {
         // Subscribe before reading anything, so no commit falls between catch-up and live.
         let mut live = channel.changes.subscribe();
         let mut revoked = self.hub.revoked.subscribe();
+        let mut moves = channel.presence.subscribe();
         if !self.session_live().await? {
             return Ok(End::Close(CLOSE_POLICY, "signed out"));
         }
@@ -289,6 +309,17 @@ impl Connection {
                     Ok(session) if session != self.session => None,
                     Err(RecvError::Lagged(_)) if self.session_live().await? => None,
                     Ok(_) | Err(_) => Some(End::Close(CLOSE_POLICY, "signed out")),
+                },
+                seen = moves.recv() => match seen {
+                    Ok(seen) => {
+                        self.relay(socket, seen).await?;
+                        None
+                    }
+                    Err(RecvError::Lagged(_)) => {
+                        self.retell(socket, &channel).await?;
+                        None
+                    }
+                    Err(RecvError::Closed) => Some(End::Gone),
                 },
                 () = evicted.notified() => Some(End::Close(CLOSE_TOO_MANY, "too many connections")),
             };
@@ -380,9 +411,100 @@ impl Connection {
                 send(socket, reply).await?;
                 Ok(None)
             }
-            // This server does not relay presence; unknown messages come from newer clients.
-            ClientMessage::Presence { .. } | ClientMessage::Unknown => Ok(None),
+            ClientMessage::Presence { viewing } => {
+                self.look_at(channel, viewing).await?;
+                Ok(None)
+            }
+            // From newer clients.
+            ClientMessage::Unknown => Ok(None),
         }
+    }
+
+    /// Where this socket's person looks now; an issue they cannot see counts as nothing.
+    async fn look_at(
+        &mut self,
+        channel: &Channel,
+        viewing: Option<IssueId>,
+    ) -> Result<(), SyncError> {
+        if viewing == self.looking {
+            return Ok(());
+        }
+        self.looking = viewing;
+        let viewing = match viewing {
+            Some(issue) => {
+                let mut tx = db::begin_read(&self.pool, self.workspace).await?;
+                let project = sqlx::query_scalar!(
+                    "SELECT project_id FROM issues WHERE id = $1",
+                    issue.as_uuid()
+                )
+                .fetch_optional(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                project
+                    .map(ProjectId::from_uuid)
+                    .filter(|&project| self.view.sees_project(project))
+                    .map(|project| (issue, project))
+            }
+            None => None,
+        };
+        channel.presence.set(
+            self.slot.id,
+            Seen {
+                user: self.user,
+                viewing,
+            },
+        );
+        Ok(())
+    }
+
+    /// Tells the client where someone else looks, once it has caught up, and only when that
+    /// changed for it: a move it may not see is not news.
+    async fn relay(&mut self, socket: &mut WebSocket, seen: Seen) -> Result<(), SyncError> {
+        if self.cursor.is_none() || seen.user == self.user {
+            return Ok(());
+        }
+        let viewing = seen.told(|project| self.view.sees_project(project));
+        if self.told.get(&seen.user).copied() == viewing {
+            return Ok(());
+        }
+        match viewing {
+            Some(issue) => self.told.insert(seen.user, issue),
+            None => self.told.remove(&seen.user),
+        };
+        send(
+            socket,
+            ServerMessage::Presence {
+                user: seen.user,
+                viewing,
+            },
+        )
+        .await
+    }
+
+    /// Brings the client's picture of who looks at what up to date, after it caught up or
+    /// missed moves.
+    async fn retell(&mut self, socket: &mut WebSocket, channel: &Channel) -> Result<(), SyncError> {
+        let current = channel.presence.current();
+        let gone: Vec<UserId> = self
+            .told
+            .keys()
+            .filter(|user| !current.contains_key(user))
+            .copied()
+            .collect();
+        for user in gone {
+            self.relay(
+                socket,
+                Seen {
+                    user,
+                    viewing: None,
+                },
+            )
+            .await?;
+        }
+        for seen in current.into_values() {
+            self.relay(socket, seen).await?;
+        }
+        Ok(())
     }
 
     async fn mutate(
@@ -433,6 +555,9 @@ impl Connection {
             if !self.reload_view().await? {
                 return Ok(Some(End::Close(CLOSE_POLICY, "membership ended")));
             }
+            // What this client may learn about others changed with its access.
+            let channel = self.hub.channel(self.workspace);
+            self.retell(socket, &channel).await?;
             if self.lost_or_found_history(&before, cursor).await? {
                 return self.catch_up(socket, None).await;
             }
@@ -488,7 +613,12 @@ impl Connection {
         socket: &mut WebSocket,
         cursor: i64,
     ) -> Result<Option<End>, SyncError> {
-        self.catch_up(socket, Some(cursor)).await
+        let end = self.catch_up(socket, Some(cursor)).await?;
+        if end.is_none() {
+            let channel = self.hub.channel(self.workspace);
+            self.retell(socket, &channel).await?;
+        }
+        Ok(end)
     }
 
     /// Brings the client from `cursor` to the newest commit: missed changes, or a snapshot.
@@ -648,6 +778,13 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     for issue in issues {
         rows.push(Row::Issue(issue.try_into()?));
     }
+    rows.extend(own(tx, view).await?);
+    Ok(rows.into_iter().filter_map(|row| view.shown(row)).collect())
+}
+
+/// The member's own rows: saved views and the newest of their notifications.
+async fn own(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
+    let mut rows = Vec::new();
     let views = sqlx::query_as!(
         ViewRecord,
         r#"SELECT id, project_id, owner_id, name, filter::text AS "filter!", grouping, ordering,
@@ -660,7 +797,26 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     for saved in views {
         rows.push(Row::View(saved.try_into()?));
     }
-    Ok(rows.into_iter().filter_map(|row| view.shown(row)).collect())
+    // The newest only; older ones stay on the server. Rows the view hides are counted, so a
+    // person who lost a project may get fewer.
+    let notifications = sqlx::query_as!(
+        NotificationRecord,
+        r#"SELECT n.id, n.user_id, n.kind, n.issue_id, i.project_id, n.comment_id, n.actor_id,
+               (extract(epoch FROM n.created_at) * 1000)::bigint AS "created_ms!",
+               n.read_at IS NOT NULL AS "read!"
+           FROM notifications n JOIN issues i ON i.id = n.issue_id
+           WHERE n.user_id = $1 ORDER BY n.created_at DESC LIMIT $2"#,
+        view.user().as_uuid(),
+        i64::try_from(domain::INBOX_MAX).unwrap_or(i64::MAX)
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    rows.extend(
+        notifications
+            .into_iter()
+            .map(|record| Row::Notification(record.into())),
+    );
+    Ok(rows)
 }
 
 /// Splits `(item, encoded size)` pairs into runs of about `CHUNK_BYTES`; at least one run.

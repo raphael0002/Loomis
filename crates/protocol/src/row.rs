@@ -1,8 +1,8 @@
 //! Entity rows streamed to clients. Archive is a field: rows are never deleted.
 use domain::{
-    CommentId, Filter, Grouping, IssueId, IssueType, Layout, MembershipStatus, Order, Priority,
-    ProjectId, ProjectRole, Reaction, SortKey, StatusCategory, UserId, ViewId, Visibility,
-    WorkflowStateId, WorkspaceRole,
+    CommentId, Filter, Grouping, IssueId, IssueType, Layout, MembershipStatus, NotificationId,
+    Order, Priority, ProjectId, ProjectRole, Reaction, SortKey, StatusCategory, UserId, ViewId,
+    Visibility, WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +21,8 @@ pub enum Row {
     Comment(CommentRow),
     /// One member's reaction on a comment; `on: false` once removed.
     Reaction(ReactionRow),
+    /// An Inbox entry; only the person it is for receives it.
+    Notification(NotificationRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -123,6 +125,38 @@ pub struct ReactionRow {
     pub user: UserId,
     pub reaction: Reaction,
     pub on: bool,
+}
+
+/// Why someone was notified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NotificationKind {
+    /// Named with `@handle` in a comment.
+    Mention,
+    /// Made an issue's assignee by someone else.
+    Assigned,
+    /// A kind from a newer server; clients skip it.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Ids only: what it points at is read from rows the person may see, so nothing outlives a
+/// deleted comment or a lost project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationRow {
+    pub id: NotificationId,
+    /// Who is notified; only they ever receive the row.
+    pub user: UserId,
+    pub kind: NotificationKind,
+    pub issue: IssueId,
+    /// The issue's project, so visibility checks need no issue lookup.
+    pub project: ProjectId,
+    /// The comment that mentions them; `None` for an assignment.
+    pub comment: Option<CommentId>,
+    /// `None` for an integration.
+    pub actor: Option<UserId>,
+    /// Server time, milliseconds since 1970.
+    pub created_ms: i64,
+    pub read: bool,
 }
 
 /// What an activity row records. Values are text: ids, numbers or the new title.

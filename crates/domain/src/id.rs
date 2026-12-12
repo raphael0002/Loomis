@@ -48,7 +48,8 @@ ids!(
     IssueId,
     WorkflowStateId,
     ViewId,
-    CommentId
+    CommentId,
+    NotificationId
 );
 
 #[cfg(test)]

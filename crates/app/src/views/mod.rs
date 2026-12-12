@@ -2,6 +2,7 @@
 //! only; rules come from `domain`, every write goes through the engine.
 mod board;
 mod commands;
+mod inbox;
 mod list;
 mod new_project;
 mod palette;
@@ -81,7 +82,10 @@ actions!(
         ReplyToComment,
         ReactToComment,
         EditComment,
-        DeleteComment
+        DeleteComment,
+        OpenInbox,
+        ToggleRead,
+        ReadAll
     ]
 );
 
@@ -94,6 +98,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         CONTEXT,
         "Workspace && !Input",
         "People && !Input",
+        "Inbox && !Input",
         thread::CONTEXT,
     ));
     // A filter field would otherwise take the arrows for its own cursor.
@@ -140,6 +145,8 @@ pub(crate) struct Workspace {
     filing: Option<pins::Filing>,
     /// The People screen, shown instead of the issues while open.
     people: Option<people::People>,
+    /// The Inbox, shown instead of the issues while open.
+    inbox: Option<inbox::Inbox>,
     /// Newest last; Ctrl+Z takes back the newest.
     undo: VecDeque<Step>,
     next_step: u64,
@@ -179,9 +186,9 @@ impl Workspace {
     ) -> Self {
         let mut status = engine.watch();
         // Wakes only when the engine changes something: no polling, no idle timers.
-        let bridge = cx.spawn(async move |this, cx| {
+        let bridge = cx.spawn_in(window, async move |this, cx| {
             while status.changed().await.is_ok() {
-                if this.update(cx, Workspace::synced).is_err() {
+                if this.update_in(cx, Workspace::synced).is_err() {
                     break;
                 }
             }
@@ -217,6 +224,7 @@ impl Workspace {
             peek: false,
             filing: None,
             people: None,
+            inbox: None,
             undo: VecDeque::new(),
             next_step: 0,
             toasts: VecDeque::new(),
@@ -244,10 +252,11 @@ impl Workspace {
     }
 
     /// The engine changed the model or the connection.
-    fn synced(&mut self, cx: &mut Context<Self>) {
+    fn synced(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         while let Ok(rejection) = self.engine.rejections().try_recv() {
             self.show_toast(refusal(rejection.code), cx);
         }
+        self.announce_arrivals(window, cx);
         self.drop_vanished_issue(cx);
         self.refresh_palette(cx);
         if self
@@ -464,6 +473,7 @@ impl Workspace {
 
     fn create_issue(&mut self, _: &CreateIssue, window: &mut Window, cx: &mut Context<Self>) {
         self.close_people(window, cx);
+        self.close_inbox(window, cx);
         if !self.can_write(cx) {
             return;
         }
@@ -479,13 +489,18 @@ impl Workspace {
 
     /// The selected issue in the current layout, if it is shown.
     fn selection(&self) -> Option<domain::IssueId> {
-        if self.people.is_some() {
+        if self.screen_open() {
             return None;
         }
         match self.layout {
             Layout::List => self.list.active(),
             Layout::Board => self.board.active(),
         }
+    }
+
+    /// People or the Inbox is shown instead of the issues.
+    fn screen_open(&self) -> bool {
+        self.people.is_some() || self.inbox.is_some()
     }
 
     /// Selects and focuses `id` in the current layout.
@@ -500,6 +515,9 @@ impl Workspace {
     fn step(&mut self, rows: isize, columns: isize, window: &mut Window, cx: &mut Context<Self>) {
         if self.people.is_some() {
             return self.step_person(rows, window, cx);
+        }
+        if self.inbox.is_some() {
+            return self.step_notification(rows, window, cx);
         }
         match self.layout {
             Layout::List if columns == 0 => self.list.step(rows, window, cx),
@@ -556,6 +574,7 @@ impl Workspace {
             || self.revert_title(window, cx)
             || !std::mem::take(&mut self.list.chosen).is_empty()
             || self.close_people(window, cx)
+            || self.close_inbox(window, cx)
             || self.close_panel(window, cx)
             || self.toasts.pop_back().is_some();
         if !closed {
@@ -578,6 +597,7 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::CreateIssue { .. }
         | Op::SaveView { .. }
         | Op::ArchiveView { .. }
+        | Op::ReadNotifications { .. }
         | Op::InviteMember { .. }
         | Op::SetMemberRole { .. }
         | Op::ArchiveMember { .. }
@@ -621,6 +641,7 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::CreateProject { .. }
         | Op::CreateIssue { .. }
         | Op::CreateComment { .. }
+        | Op::ReadNotifications { .. }
         | Op::Unknown => true,
     }
 }
@@ -674,6 +695,7 @@ impl Render for Workspace {
                 this.edit_description(window, cx);
             }))
             .map(|root| people::actions(root, cx))
+            .map(|root| inbox::actions(root, cx))
             .map(|root| thread::actions(root, cx))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
@@ -705,11 +727,15 @@ impl Render for Workspace {
                             .min_w_0()
                             .flex()
                             .gap_2()
-                            .map(|main| match people::render(self, window, cx) {
-                                Some(people) => main.child(people),
-                                None => main
-                                    .child(list::render(self, window, cx))
-                                    .children(panel::render(self, window, cx)),
+                            .map(|main| {
+                                match people::render(self, window, cx)
+                                    .or_else(|| inbox::render(self, window, cx))
+                                {
+                                    Some(screen) => main.child(screen),
+                                    None => main
+                                        .child(list::render(self, window, cx))
+                                        .children(panel::render(self, window, cx)),
+                                }
                             }),
                     ),
             )

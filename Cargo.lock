@@ -294,6 +294,7 @@ dependencies = [
  "gpui-kit",
  "gpui-pre",
  "keyring-core",
+ "notify-rust",
  "protocol",
  "serde_json",
  "server",

@@ -156,6 +156,7 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
         }
         // Threads load when an issue is opened, never from the cache.
         Row::Comment(_) | Row::Reaction(_) | Row::Unknown => None,
+        Row::Notification(notification) => Some(("notification", notification.id.as_uuid())),
     }
 }
 

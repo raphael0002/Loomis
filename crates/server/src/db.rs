@@ -3,11 +3,14 @@
 use std::time::Duration;
 
 use domain::{
-    CommentId, Filter, Grouping, IssueId, IssueType, Layout, MembershipStatus, Order, Priority,
-    ProjectId, ProjectRole, Reaction, SortKey, StatusCategory, UserId, ViewId, Visibility,
-    WorkflowStateId, WorkspaceId, WorkspaceRole,
+    CommentId, Filter, Grouping, IssueId, IssueType, Layout, MembershipStatus, NotificationId,
+    Order, Priority, ProjectId, ProjectRole, Reaction, SortKey, StatusCategory, UserId, ViewId,
+    Visibility, WorkflowStateId, WorkspaceId, WorkspaceRole,
 };
-use protocol::{ActivityField, CommentRow, IssueRow, MemberRow, Row, ViewRow, encode_row};
+use protocol::{
+    ActivityField, CommentRow, IssueRow, MemberRow, NotificationKind, NotificationRow, Row,
+    ViewRow, encode_row,
+};
 use sqlx::{PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
 use uuid::Uuid;
 
@@ -167,6 +170,7 @@ pub(crate) async fn log_change(
         Row::ProjectMember(_) => "project_member",
         Row::Comment(_) => "comment",
         Row::Reaction(_) => "reaction",
+        Row::Notification(_) => "notification",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
     let sync_id = sqlx::query_scalar!(
@@ -495,5 +499,38 @@ pub(crate) fn activity_field(stored: &str) -> ActivityField {
         "assignee" => ActivityField::Assignee,
         "archived" => ActivityField::Archived,
         _ => ActivityField::Unknown,
+    }
+}
+
+/// A `notifications` row joined with its issue's project, times in Unix milliseconds.
+pub(crate) struct NotificationRecord {
+    pub(crate) id: Uuid,
+    pub(crate) user_id: Uuid,
+    pub(crate) kind: String,
+    pub(crate) issue_id: Uuid,
+    pub(crate) project_id: Uuid,
+    pub(crate) comment_id: Option<Uuid>,
+    pub(crate) actor_id: Option<Uuid>,
+    pub(crate) created_ms: i64,
+    pub(crate) read: bool,
+}
+
+impl From<NotificationRecord> for NotificationRow {
+    fn from(record: NotificationRecord) -> Self {
+        Self {
+            id: NotificationId::from_uuid(record.id),
+            user: UserId::from_uuid(record.user_id),
+            kind: match record.kind.as_str() {
+                "mention" => NotificationKind::Mention,
+                "assigned" => NotificationKind::Assigned,
+                _ => NotificationKind::Unknown,
+            },
+            issue: IssueId::from_uuid(record.issue_id),
+            project: ProjectId::from_uuid(record.project_id),
+            comment: record.comment_id.map(CommentId::from_uuid),
+            actor: record.actor_id.map(UserId::from_uuid),
+            created_ms: record.created_ms,
+            read: record.read,
+        }
     }
 }

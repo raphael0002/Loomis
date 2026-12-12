@@ -10,7 +10,7 @@ use gpui_kit::{
     Window, assets::IconName, div, prelude::*, px, svg, transparent_black,
 };
 
-use super::{CreateProject, OpenPalette, Workspace, WorkspaceEvent, pins};
+use super::{CreateProject, OpenInbox, OpenPalette, Workspace, WorkspaceEvent, pins};
 use crate::theme;
 
 pub(super) const WIDTH: f32 = 240.;
@@ -23,6 +23,7 @@ const SHORTCUTS: usize = 9;
 
 pub(super) struct Focus {
     search: FocusHandle,
+    inbox: FocusHandle,
     new_project: FocusHandle,
     sign_out: FocusHandle,
     projects: HashMap<ProjectId, FocusHandle>,
@@ -36,6 +37,7 @@ impl Focus {
     pub(super) fn new(cx: &mut Context<Workspace>) -> Self {
         Self {
             search: cx.focus_handle().tab_stop(true),
+            inbox: cx.focus_handle().tab_stop(true),
             new_project: cx.focus_handle().tab_stop(true),
             sign_out: cx.focus_handle().tab_stop(true),
             projects: HashMap::new(),
@@ -273,6 +275,7 @@ fn render(
         .p_2()
         .child(workspace_name(this, cx))
         .child(search(this, cx))
+        .child(inbox(this, cx))
         .when_some(current, ParentElement::child)
         .child(pins::render(this, cx))
         .child(projects_heading(&this.sidebar.new_project, &p))
@@ -333,6 +336,49 @@ fn search(this: &Workspace, cx: &mut Context<Workspace>) -> impl IntoElement {
     )
     .child(div().flex_1().child("Search…"))
     .child("Ctrl+K")
+}
+
+/// Opens the Inbox; the unread count shows beside it, and in its name.
+fn inbox(this: &Workspace, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let p = theme::palette(cx);
+    let unread = this.engine.model().unread();
+    let label = match unread {
+        0 => "Inbox, G then I".to_owned(),
+        n => format!("Inbox, {n} unread, G then I"),
+    };
+    control("inbox-entry", Role::Button, label, &this.sidebar.inbox, &p)
+        .aria_selected(this.inbox.is_some())
+        .h(px(28.))
+        .px_2()
+        .flex()
+        .items_center()
+        .gap_2()
+        .when(this.inbox.is_some(), |row| row.bg(p.raised))
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInbox), cx))
+        .child(
+            svg()
+                .path(IconName::Inbox.path())
+                .size(px(14.))
+                .flex_none()
+                .text_color(p.text_muted),
+        )
+        .child(div().flex_1().child("Inbox"))
+        .when(unread > 0, |row| {
+            row.child(
+                div()
+                    .px_1p5()
+                    .rounded(px(8.))
+                    .bg(p.accent)
+                    .text_color(p.on_accent)
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(if unread > 99 {
+                        "99+".to_owned()
+                    } else {
+                        unread.to_string()
+                    }),
+            )
+        })
 }
 
 /// The selected project's name in its colour, over its saved views.

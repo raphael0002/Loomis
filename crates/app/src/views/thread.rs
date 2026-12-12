@@ -500,16 +500,21 @@ pub(super) fn view(model: &client::Model, issue: &IssueRow, thread: &Thread) -> 
     }
 }
 
-/// "3m ago"; a comment still being sent has no server time yet.
-fn ago(ms: i64) -> String {
-    if ms == i64::MAX {
-        return "sending".to_owned();
-    }
-    let now = SystemTime::now()
+/// Milliseconds since 1970, the clock the server stamps rows with.
+pub(super) fn now_ms() -> i64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| {
             i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
-        });
+        })
+}
+
+/// "3m ago"; a comment still being sent has no server time yet.
+pub(super) fn ago(ms: i64) -> String {
+    if ms == i64::MAX {
+        return "sending".to_owned();
+    }
+    let now = now_ms();
     // A clock behind the server's would make it negative.
     let minutes = now.saturating_sub(ms).max(0) / 60_000;
     match minutes {

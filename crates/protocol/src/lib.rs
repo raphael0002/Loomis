@@ -16,6 +16,6 @@ pub use envelope::{Envelope, PROTOCOL_VERSION, accepts};
 pub use message::{Change, ClientMessage, RejectCode, ServerMessage};
 pub use mutation::{Assignee, IssuePatch, Mutation, Op};
 pub use row::{
-    ActivityField, ActivityRow, CommentRow, IssueRow, MemberRow, ProjectMemberRow, ProjectRow,
-    ReactionRow, Row, StateRow, ViewRow,
+    ActivityField, ActivityRow, CommentRow, IssueRow, MemberRow, NotificationKind, NotificationRow,
+    ProjectMemberRow, ProjectRow, ReactionRow, Row, StateRow, ViewRow,
 };

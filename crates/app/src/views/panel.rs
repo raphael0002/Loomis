@@ -116,7 +116,7 @@ pub(super) const fn type_label(kind: IssueType) -> &'static str {
 impl Workspace {
     /// The issue S, P, A and E act on: the open one, else the focused row.
     pub(super) fn target(&self) -> Option<IssueId> {
-        if self.people.is_some() {
+        if self.screen_open() {
             return None;
         }
         self.panel
@@ -190,6 +190,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.close_people(window, cx);
+        self.close_inbox(window, cx);
         let changed = self.selected != Some(project);
         self.selected = Some(project);
         let elsewhere = |issue: IssueId, model: &client::Model| {
@@ -694,6 +695,15 @@ pub(super) fn render(
     let description = issue.description_md.clone();
     let thread_view = thread::view(&model, issue, &panel.thread);
     let region = format!("{number} {}", issue.title);
+    let viewers: Vec<String> = model
+        .viewers(issue.id)
+        .into_iter()
+        .map(|user| {
+            model
+                .member(user)
+                .map_or_else(|| "Someone".to_owned(), |m| m.name.clone())
+        })
+        .collect();
     drop(model);
     let rows: Vec<_> = properties
         .into_iter()
@@ -725,18 +735,7 @@ pub(super) fn render(
             .bg(p.surface)
             .border_1()
             .border_color(p.border)
-            .child(
-                div()
-                    .h(px(44.))
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(p.border)
-                    .font_features(theme::tabular())
-                    .text_color(p.text_muted)
-                    .child(number),
-            )
+            .child(header(number, &viewers, &p))
             .child(
                 div()
                     .id("panel-body")
@@ -765,6 +764,60 @@ pub(super) fn render(
                     .child(thread),
             )
             .into_any_element(),
+    )
+}
+
+/// The issue's key, and who else has it open.
+fn header(number: String, viewers: &[String], p: &theme::Palette) -> impl IntoElement {
+    div()
+        .h(px(44.))
+        .px_3()
+        .flex()
+        .items_center()
+        .border_b_1()
+        .border_color(p.border)
+        .font_features(theme::tabular())
+        .text_color(p.text_muted)
+        .child(div().flex_1().child(number))
+        .children(viewing(viewers, p))
+}
+
+/// Who else has this issue open: up to three initials, the rest as "+N".
+fn viewing(names: &[String], p: &theme::Palette) -> Option<impl IntoElement> {
+    let label = match names {
+        [] => return None,
+        [one] => format!("{one} is viewing"),
+        [first, rest @ ..] => format!("{first} and {} more are viewing", rest.len()),
+    };
+    let more = names.len().saturating_sub(3);
+    Some(
+        div()
+            .id("viewers")
+            .role(Role::Label)
+            .aria_label(label)
+            .flex()
+            .gap_1()
+            .children(names.iter().take(3).map(|name| {
+                div()
+                    .size(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(p.raised)
+                    .border_1()
+                    .border_color(p.accent)
+                    .text_size(px(11.))
+                    .text_color(p.text)
+                    .child(
+                        name.chars()
+                            .next()
+                            .map_or_else(String::new, |c| c.to_uppercase().to_string()),
+                    )
+            }))
+            .when(more > 0, |row| {
+                row.child(div().text_size(px(11.)).child(format!("+{more}")))
+            }),
     )
 }
 

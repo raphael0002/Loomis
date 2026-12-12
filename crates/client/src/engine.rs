@@ -11,8 +11,8 @@ use std::{
 use domain::{IssueId, UserId, WorkspaceId};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
-    ClientMessage, Envelope, MAX_FRAME, Mutation, Op, PROTOCOL_VERSION, RejectCode, Row,
-    ServerMessage, decode, encode,
+    Change, ClientMessage, Envelope, MAX_FRAME, Mutation, NotificationRow, Op, PROTOCOL_VERSION,
+    RejectCode, Row, ServerMessage, decode, encode,
 };
 use reqwest::Url;
 use tokio::{
@@ -127,6 +127,7 @@ pub struct Engine {
     shared: Arc<Shared>,
     commands: Option<mpsc::UnboundedSender<Command>>,
     rejections: mpsc::UnboundedReceiver<Rejection>,
+    arrivals: mpsc::UnboundedReceiver<NotificationRow>,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -153,6 +154,7 @@ impl Engine {
         });
         let (commands, inbox) = mpsc::unbounded_channel();
         let (rejected, rejections) = mpsc::unbounded_channel();
+        let (arrived, arrivals) = mpsc::unbounded_channel();
         let (stop, stopped) = oneshot::channel();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -164,6 +166,7 @@ impl Engine {
             token: config.token,
             inbox,
             rejected,
+            arrived,
             watching: None,
         };
         let thread = std::thread::Builder::new()
@@ -173,6 +176,7 @@ impl Engine {
             shared,
             commands: Some(commands),
             rejections,
+            arrivals,
             stop: Some(stop),
             thread: Some(thread),
         })
@@ -193,6 +197,12 @@ impl Engine {
 
     pub fn rejections(&mut self) -> &mut mpsc::UnboundedReceiver<Rejection> {
         &mut self.rejections
+    }
+
+    /// This user's unread notifications as they arrive live, for toasts; snapshots and the
+    /// cache never add to it.
+    pub fn arrivals(&mut self) -> &mut mpsc::UnboundedReceiver<NotificationRow> {
+        &mut self.arrivals
     }
 
     /// Shows `op` at once and sends it; returns the mutation id `Rejection`s refer to.
@@ -322,7 +332,8 @@ struct SyncTask {
     token: String,
     inbox: mpsc::UnboundedReceiver<Command>,
     rejected: mpsc::UnboundedSender<Rejection>,
-    /// The issue whose history to load on connect.
+    arrived: mpsc::UnboundedSender<NotificationRow>,
+    /// The issue whose history to load, and where this user is shown looking, on connect.
     watching: Option<IssueId>,
 }
 
@@ -347,6 +358,9 @@ impl SyncTask {
             }
             let tried = self.token.clone();
             let (ended, reached) = self.connect().await;
+            // Whoever was looking at what is unknown until the next connection says.
+            self.shared.model().forget_presence();
+            self.shared.changed();
             if reached {
                 attempt = 0;
             }
@@ -421,10 +435,12 @@ impl SyncTask {
         let unacked: Vec<Mutation> = self.shared.model().unacked().cloned().collect();
         let mut greeting = vec![hello];
         greeting.extend(unacked.into_iter().map(ClientMessage::Mutate));
-        greeting.extend(
-            self.watching
-                .map(|issue| ClientMessage::LoadHistory { issue }),
-        );
+        if let Some(issue) = self.watching {
+            greeting.push(ClientMessage::LoadHistory { issue });
+            greeting.push(ClientMessage::Presence {
+                viewing: Some(issue),
+            });
+        }
         for message in greeting {
             if send(&mut socket, message).await.is_err() {
                 return (Ended::Closed(close_code(&mut socket).await), false);
@@ -524,12 +540,27 @@ impl SyncTask {
                     }
                     Some(Command::Watch(issue)) => {
                         self.watching = issue;
-                        if self.reload_history(socket).await.is_err() {
+                        let shown = send(socket, ClientMessage::Presence { viewing: issue }).await;
+                        if shown.is_err() || self.reload_history(socket).await.is_err() {
                             return Ended::Closed(close_code(socket).await);
                         }
                     }
                 },
                 () = sleep_until(heard + IDLE_LIMIT) => return Ended::Closed(None),
+            }
+        }
+    }
+
+    /// Hands on notifications this device sees for the first time, unread.
+    fn announce(&self, fresh: &[Change]) {
+        let model = self.shared.model();
+        for change in fresh {
+            if let Row::Notification(row) = &change.row
+                && !row.read
+                && model.notification(row.id).is_none()
+            {
+                // The UI may have stopped listening; the Inbox still has it.
+                let _ = self.arrived.send(row.clone());
             }
         }
     }
@@ -558,6 +589,7 @@ impl SyncTask {
             ServerMessage::Delta { changes, up_to } => {
                 let cursor = self.shared.model().cursor();
                 let fresh: Vec<_> = changes.into_iter().filter(|c| c.sync_id > cursor).collect();
+                self.announce(&fresh);
                 self.cache.apply(&fresh, up_to)?;
                 self.shared.model().apply(&fresh, up_to);
             }
@@ -582,7 +614,8 @@ impl SyncTask {
                 .shared
                 .model()
                 .load_history(issue, comments, reactions, activity, complete),
-            ServerMessage::Presence { .. } | ServerMessage::Unknown => return Ok(Received::Other),
+            ServerMessage::Presence { user, viewing } => self.shared.model().see(user, viewing),
+            ServerMessage::Unknown => return Ok(Received::Other),
         }
         self.shared.changed();
         Ok(Received::Other)

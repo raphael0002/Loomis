@@ -7,6 +7,7 @@ mod history;
 mod http;
 mod limit;
 mod mutate;
+mod presence;
 mod sync;
 mod view;
 

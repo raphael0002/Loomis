@@ -1,7 +1,8 @@
 //! Client write requests. The server validates, applies and acknowledges each one.
 use domain::{
-    CommentId, Filter, Grouping, IssueId, IssueType, Layout, Order, Priority, ProjectId,
-    ProjectRole, Reaction, SortKey, UserId, ViewId, Visibility, WorkflowStateId, WorkspaceRole,
+    CommentId, Filter, Grouping, IssueId, IssueType, Layout, NotificationId, Order, Priority,
+    ProjectId, ProjectRole, Reaction, SortKey, UserId, ViewId, Visibility, WorkflowStateId,
+    WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -103,6 +104,11 @@ pub enum Op {
         comment: CommentId,
         reaction: Reaction,
         on: bool,
+    },
+    /// Marks the caller's own notifications read or unread.
+    ReadNotifications {
+        ids: Vec<NotificationId>,
+        read: bool,
     },
     /// An operation from a newer client; the server rejects it.
     #[serde(other)]

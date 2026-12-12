@@ -1,8 +1,6 @@
 //! Pins and Recent in the sidebar: Shift+P pins the selected issue (or, with none selected, the
 //! open saved view) to its project; Ctrl+Shift+P files a pin in a folder. Opening an issue puts
 //! it in Recent for a day. Both live in this device's `Prefs`, never on the server.
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use client::PinTarget;
 use domain::{IssueId, ProjectId};
 use gpui_kit::{
@@ -14,7 +12,7 @@ use gpui_kit::{
     px, svg,
 };
 
-use super::{Workspace, sidebar::control};
+use super::{Workspace, sidebar::control, thread::now_ms};
 use crate::theme;
 
 /// The folder-name field while a pin is being filed.
@@ -33,17 +31,13 @@ struct Entry {
 
 /// Seconds since 1970, the clock Recent counts in.
 fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| {
-            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
-        })
+    now_ms() / 1000
 }
 
 impl Workspace {
     /// What Shift+P and Ctrl+Shift+P act on, with its project and its name in toasts.
     fn pin_target(&self) -> Option<(ProjectId, PinTarget, String)> {
-        if self.people.is_some() {
+        if self.screen_open() {
             return None;
         }
         let model = self.engine.model();
