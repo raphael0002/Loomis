@@ -35,23 +35,23 @@ use crate::{
 struct AppState {
     pool: PgPool,
     started: Instant,
-    google: Option<Arc<OidcProvider>>,
+    providers: Arc<[OidcProvider]>,
     http: reqwest::Client,
     hub: Arc<Hub>,
 }
 
-/// Serves until `shutdown` resolves, then drains in-flight requests. Sign-in is off when
-/// `google` is `None`.
+/// Serves until `shutdown` resolves, then drains in-flight requests. Sign-in offers `providers`
+/// in order, the first being the default; none turns sign-in off.
 pub async fn serve(
     listener: TcpListener,
     pool: PgPool,
-    google: Option<OidcProvider>,
+    providers: impl IntoIterator<Item = OidcProvider>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
     let state = AppState {
         pool,
         started: Instant::now(),
-        google: google.map(Arc::new),
+        providers: providers.into_iter().collect(),
         http: auth::http_client().map_err(std::io::Error::other)?,
         hub: Arc::new(Hub::new()),
     };
@@ -172,12 +172,31 @@ async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body)
 }
 
-async fn auth_config(State(state): State<AppState>) -> Result<Json<AuthConfig>, AuthError> {
-    let google = state.google.as_deref().ok_or(AuthError::NotConfigured)?;
+#[derive(Deserialize)]
+struct ConfigQuery {
+    provider: Option<Provider>,
+}
+
+/// The provider asked for, else the default one.
+fn provider(state: &AppState, kind: Option<Provider>) -> Result<&OidcProvider, AuthError> {
+    let mut providers = state.providers.iter();
+    match kind {
+        Some(kind) => providers.find(|p| p.kind == kind),
+        None => providers.next(),
+    }
+    .ok_or(AuthError::NotConfigured)
+}
+
+async fn auth_config(
+    State(state): State<AppState>,
+    Query(query): Query<ConfigQuery>,
+) -> Result<Json<AuthConfig>, AuthError> {
+    let chosen = provider(&state, query.provider)?;
     Ok(Json(AuthConfig {
-        provider: Provider::Google,
-        authorize_url: google.authorize_url.clone(),
-        client_id: google.client_id.clone(),
+        provider: chosen.kind,
+        authorize_url: chosen.authorize_url.clone(),
+        client_id: chosen.client_id.clone(),
+        available: state.providers.iter().map(|p| p.kind).collect(),
     }))
 }
 
@@ -185,9 +204,9 @@ async fn sign_in(
     State(state): State<AppState>,
     Json(request): Json<SignInRequest>,
 ) -> Result<Json<Tokens>, AuthError> {
-    let google = state.google.as_deref().ok_or(AuthError::NotConfigured)?;
+    let chosen = provider(&state, Some(request.provider))?;
     Ok(Json(
-        auth::sign_in(&state.pool, &state.http, google, request).await?,
+        auth::sign_in(&state.pool, &state.hub, &state.http, chosen, request).await?,
     ))
 }
 

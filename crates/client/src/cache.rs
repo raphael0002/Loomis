@@ -1,6 +1,7 @@
 //! Local SQLite copy of the rows this user may read, plus the sync cursor. It lets the app open
 //! with data before the network answers. The server stays the source of truth: a cache from an
 //! unknown schema is dropped and refilled by a snapshot.
+use sha2::{Digest, Sha256};
 use std::{path::Path, time::Duration};
 
 use domain::UserId;
@@ -10,7 +11,7 @@ use uuid::Uuid;
 
 /// Bump when the tables change or `Row` gains a kind this build stores. Older caches are dropped
 /// and refilled, so rows an older build skipped as unknown are fetched again.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 /// Another app instance may hold the write lock briefly.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -144,6 +145,15 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
         Row::Issue(issue) => Some(("issue", issue.id.as_uuid())),
         Row::Member(member) => Some(("member", member.user.as_uuid())),
         Row::View(view) => Some(("view", view.id.as_uuid())),
+        Row::ProjectMember(member) => {
+            let pair = Sha256::new()
+                .chain_update(member.project.as_uuid().as_bytes())
+                .chain_update(member.user.as_uuid().as_bytes())
+                .finalize();
+            let mut id = [0; 16];
+            id.copy_from_slice(&pair[..16]);
+            Some(("project_member", Uuid::from_bytes(id)))
+        }
         Row::Unknown => None,
     }
 }

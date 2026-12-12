@@ -138,7 +138,7 @@ impl Workspace {
             Value::Priority(priority) => toggle(&mut view.filter.priorities, priority),
             Value::Assignee(user) => toggle(&mut view.filter.assignees, user),
             Value::Type(kind) => toggle(&mut view.filter.types, kind),
-            Value::Grouping(_) | Value::Order(_) => {}
+            Value::Grouping(_) | Value::Order(_) | Value::Role(_) | Value::ProjectRole(_) => {}
         });
     }
 
@@ -146,7 +146,12 @@ impl Workspace {
         self.change_view(cx, |view| match value {
             Value::Grouping(grouping) => view.grouping = grouping,
             Value::Order(order) => view.order = order,
-            Value::State(_) | Value::Priority(_) | Value::Assignee(_) | Value::Type(_) => {}
+            Value::State(_)
+            | Value::Priority(_)
+            | Value::Assignee(_)
+            | Value::Type(_)
+            | Value::Role(_)
+            | Value::ProjectRole(_) => {}
         });
     }
 

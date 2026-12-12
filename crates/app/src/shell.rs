@@ -12,7 +12,7 @@ use gpui_kit::{
     Entity, FocusHandle, FontWeight, Role, SharedString, Subscription, Task, Window, div,
     prelude::*, px,
 };
-use protocol::{Me, Tokens};
+use protocol::{Me, Provider, Tokens};
 use tokio::{
     runtime::Handle,
     sync::{Notify, mpsc},
@@ -106,7 +106,14 @@ pub(crate) struct Shell {
     screen: Screen,
     /// The latest access token, for sign-out.
     access: Option<String>,
+    /// The first provider's button; `other` is the second's. `Provider` has two kinds, so two
+    /// buttons cover every server.
     sign_in: FocusHandle,
+    other: FocusHandle,
+    /// What the server signs in with, default first; Google until the server says.
+    providers: Vec<Provider>,
+    /// The provider of the sign-in in progress.
+    chosen: Provider,
     session: Option<Session>,
 }
 
@@ -123,6 +130,9 @@ impl Shell {
             },
             access: None,
             sign_in: cx.focus_handle().tab_stop(true),
+            other: cx.focus_handle().tab_stop(true),
+            providers: vec![Provider::Google],
+            chosen: Provider::Google,
             session: None,
         };
         let refresh = shell.profile.tokens.load().ok().flatten();
@@ -131,7 +141,10 @@ impl Shell {
             (Some(last), Some(refresh)) if shell.open(&last, String::new(), window, cx) => {
                 shell.start_refresh(refresh, 0, window, cx);
             }
-            _ => shell.sign_in.focus(window, cx),
+            _ => {
+                shell.sign_in.focus(window, cx);
+                shell.load_providers(window, cx);
+            }
         }
         shell
     }
@@ -249,10 +262,31 @@ impl Shell {
         });
     }
 
-    fn start_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks the server which providers it has; an older or unreachable server keeps the list.
+    fn load_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let profile = Arc::clone(&self.profile);
+        let asking = self
+            .profile
+            .runtime
+            .spawn(async move { profile.auth.providers().await });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(providers)) = asking.await
+                && !providers.is_empty()
+            {
+                let _ = this.update(cx, |this, cx| {
+                    this.providers = providers;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn start_sign_in(&mut self, provider: Provider, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.screen, Screen::SignIn { busy: true, .. }) {
             return;
         }
+        self.chosen = provider;
         self.screen = Screen::SignIn {
             busy: true,
             error: None,
@@ -261,7 +295,10 @@ impl Shell {
         let profile = Arc::clone(&self.profile);
         let signing_in = self.profile.runtime.spawn(async move {
             let device = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Desktop".into());
-            let tokens = profile.auth.sign_in(&device, open_browser).await?;
+            let tokens = profile
+                .auth
+                .sign_in(provider, &device, open_browser)
+                .await?;
             let me = profile.auth.me(&tokens.access_token).await?;
             Ok::<_, AuthError>((tokens, me))
         });
@@ -327,6 +364,7 @@ impl Shell {
     ) {
         self.screen = Screen::SignIn { busy: false, error };
         self.sign_in.focus(window, cx);
+        self.load_providers(window, cx);
         cx.notify();
     }
 
@@ -441,17 +479,56 @@ fn open_browser(url: &str) -> std::io::Result<()> {
     command.spawn().map(drop)
 }
 
+impl Shell {
+    fn provider_button(
+        &self,
+        provider: Provider,
+        focus: &FocusHandle,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let p = theme::palette(cx);
+        let (id, name) = match provider {
+            Provider::Google => ("sign-in-google", "Google"),
+            Provider::Microsoft => ("sign-in-microsoft", "Microsoft"),
+        };
+        let label: SharedString = if busy && provider == self.chosen {
+            "Waiting for the browser…".into()
+        } else {
+            format!("Continue with {name}").into()
+        };
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .track_focus(focus)
+            .tab_stop(true)
+            .cursor_pointer()
+            .min_w(px(240.))
+            .flex()
+            .justify_center()
+            .px_4()
+            .py_2()
+            .rounded(px(6.))
+            .bg(p.accent)
+            .text_color(p.on_accent)
+            .border_1()
+            .border_color(p.accent)
+            .focus_visible(|style| style.border_color(p.accent_text))
+            .when(busy, |button| button.opacity(0.6))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.start_sign_in(provider, window, cx);
+            }))
+            .child(label)
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(cx);
         let (busy, error) = match &self.screen {
             Screen::Ready { workspace, .. } => return workspace.clone().into_any_element(),
             Screen::SignIn { busy, error } => (*busy, error.clone()),
-        };
-        let label = if busy {
-            "Waiting for the browser…"
-        } else {
-            "Continue with Google"
         };
         div()
             .size_full()
@@ -475,24 +552,12 @@ impl Render for Shell {
                     .child("Sign in to Loomis"),
             )
             .child(
-                div()
-                    .id("sign-in")
-                    .role(Role::Button)
-                    .aria_label(label)
-                    .track_focus(&self.sign_in)
-                    .tab_stop(true)
-                    .cursor_pointer()
-                    .px_4()
-                    .py_2()
-                    .rounded(px(6.))
-                    .bg(p.accent)
-                    .text_color(p.on_accent)
-                    .border_1()
-                    .border_color(p.accent)
-                    .focus_visible(|style| style.border_color(p.accent_text))
-                    .when(busy, |button| button.opacity(0.6))
-                    .on_click(cx.listener(|this, _, window, cx| this.start_sign_in(window, cx)))
-                    .child(label),
+                div().flex().flex_col().gap_2().children(
+                    self.providers
+                        .iter()
+                        .zip([&self.sign_in, &self.other])
+                        .map(|(&provider, focus)| self.provider_button(provider, focus, busy, cx)),
+                ),
             )
             .when_some(error, |screen, error| {
                 screen.child(

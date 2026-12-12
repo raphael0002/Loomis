@@ -3,20 +3,31 @@
 use gpui_kit::{Action, KeyBinding};
 
 use super::{
-    ClearFilters, ColumnLeft, ColumnRight, CreateIssue, CreateProject, DeleteView, Dismiss,
-    EditDescription, FilePin, FocusNext, FocusPrevious, GroupBy, MoveDown, MoveLeft, MoveRight,
-    MoveUp, NextIssue, NextProject, OpenFilter, OpenPalette, OrderBy, PickAssignee, PickPriority,
-    PickStatus, PinToSidebar, PreviousIssue, PreviousProject, Project1, Project2, Project3,
-    Project4, Project5, Project6, Project7, Project8, Project9, SaveView, ToggleChosen,
+    ArchivePerson, ChangeProjectRole, ChangeRole, ClearFilters, ColumnLeft, ColumnRight,
+    CopyInvite, CreateIssue, CreateProject, DeleteView, Dismiss, EditDescription, FilePin,
+    FocusNext, FocusPrevious, GroupBy, InvitePeople, MoveDown, MoveLeft, MoveRight, MoveUp,
+    NextIssue, NextProject, OpenFilter, OpenPalette, OpenPeople, OrderBy, PickAssignee,
+    PickPriority, PickStatus, PinToSidebar, PreviousIssue, PreviousProject, Project1, Project2,
+    Project3, Project4, Project5, Project6, Project7, Project8, Project9, SaveView, ToggleChosen,
     ToggleLayout, ToggleSidebar, Undo,
 };
+
+/// Where a command's keys work.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    /// Anywhere in the workspace, text fields included.
+    Anywhere,
+    /// Outside text fields, as single keys must be.
+    Free,
+    /// On the People screen, outside its fields.
+    People,
+}
 
 pub(super) struct Command {
     pub(super) name: &'static str,
     /// All are bound; the palette shows the first.
     pub(super) keys: &'static [&'static str],
-    /// Bound only outside text fields, as single keys must be.
-    free: bool,
+    scope: Scope,
     /// Shown in Ctrl+K; keys that only move focus are not.
     pub(super) listed: bool,
     pub(super) action: fn() -> Box<dyn Action>,
@@ -24,11 +35,11 @@ pub(super) struct Command {
 }
 
 macro_rules! command {
-    ($name:literal, $action:expr, [$($key:literal),*], free: $free:literal, listed: $listed:literal) => {
+    ($name:literal, $action:expr, [$($key:literal),*], scope: $scope:ident, listed: $listed:literal) => {
         Command {
             name: $name,
             keys: &[$($key),*],
-            free: $free,
+            scope: Scope::$scope,
             listed: $listed,
             action: || Box::new($action),
             bind: |keys, context| KeyBinding::new(keys, $action, context),
@@ -36,56 +47,66 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 41] = [
-    command!("Create issue", CreateIssue, ["c"], free: true, listed: true),
-    command!("Create project", CreateProject, ["ctrl-shift-n"], free: false, listed: true),
-    command!("Change status", PickStatus, ["s"], free: true, listed: true),
-    command!("Change priority", PickPriority, ["p"], free: true, listed: true),
-    command!("Change assignee", PickAssignee, ["a"], free: true, listed: true),
-    command!("Edit description", EditDescription, ["e"], free: true, listed: true),
-    command!("Select issue", ToggleChosen, ["x"], free: true, listed: true),
-    command!("Switch between list and board", ToggleLayout, ["ctrl-b"], free: true, listed: true),
-    command!("Filter issues", OpenFilter, ["f"], free: true, listed: true),
-    command!("Clear filters", ClearFilters, ["shift-f"], free: true, listed: true),
-    command!("Group issues by", GroupBy, ["shift-g"], free: true, listed: true),
-    command!("Order issues by", OrderBy, ["shift-o"], free: true, listed: true),
-    command!("Save view", SaveView, ["ctrl-shift-v"], free: true, listed: true),
-    command!("Delete view", DeleteView, ["ctrl-shift-delete"], free: true, listed: true),
-    command!("Undo", Undo, ["ctrl-z"], free: true, listed: true),
-    command!("Next issue", NextIssue, ["j", "down"], free: true, listed: true),
-    command!("Previous issue", PreviousIssue, ["k", "up"], free: true, listed: true),
-    command!("Column to the left", ColumnLeft, ["h", "left"], free: true, listed: false),
-    command!("Column to the right", ColumnRight, ["l", "right"], free: true, listed: false),
-    command!("Move issue up", MoveUp, ["ctrl-up"], free: true, listed: true),
-    command!("Move issue down", MoveDown, ["ctrl-down"], free: true, listed: true),
-    command!("Move issue to the left column", MoveLeft, ["ctrl-left"], free: true, listed: true),
-    command!("Move issue to the right column", MoveRight, ["ctrl-right"], free: true, listed: true),
-    command!("Close", Dismiss, ["escape"], free: false, listed: false),
-    command!("Next control", FocusNext, ["tab"], free: false, listed: false),
-    command!("Previous control", FocusPrevious, ["shift-tab"], free: false, listed: false),
-    command!("Open command palette", OpenPalette, ["ctrl-k"], free: false, listed: false),
-    command!("Pin to the sidebar", PinToSidebar, ["shift-p"], free: true, listed: true),
-    command!("Move pin to a folder", FilePin, ["ctrl-shift-p"], free: true, listed: true),
-    command!("Show or hide the sidebar", ToggleSidebar, ["ctrl-\\"], free: false, listed: true),
-    command!("Next project", NextProject, ["ctrl-alt-right"], free: false, listed: true),
-    command!("Previous project", PreviousProject, ["ctrl-alt-left"], free: false, listed: true),
-    command!("Go to project 1", Project1, ["ctrl-1"], free: false, listed: false),
-    command!("Go to project 2", Project2, ["ctrl-2"], free: false, listed: false),
-    command!("Go to project 3", Project3, ["ctrl-3"], free: false, listed: false),
-    command!("Go to project 4", Project4, ["ctrl-4"], free: false, listed: false),
-    command!("Go to project 5", Project5, ["ctrl-5"], free: false, listed: false),
-    command!("Go to project 6", Project6, ["ctrl-6"], free: false, listed: false),
-    command!("Go to project 7", Project7, ["ctrl-7"], free: false, listed: false),
-    command!("Go to project 8", Project8, ["ctrl-8"], free: false, listed: false),
-    command!("Go to project 9", Project9, ["ctrl-9"], free: false, listed: false),
+pub(super) static COMMANDS: [Command; 47] = [
+    command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
+    command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
+    command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
+    command!("Change priority", PickPriority, ["p"], scope: Free, listed: true),
+    command!("Change assignee", PickAssignee, ["a"], scope: Free, listed: true),
+    command!("Edit description", EditDescription, ["e"], scope: Free, listed: true),
+    command!("Select issue", ToggleChosen, ["x"], scope: Free, listed: true),
+    command!("Switch between list and board", ToggleLayout, ["ctrl-b"], scope: Free, listed: true),
+    command!("Filter issues", OpenFilter, ["f"], scope: Free, listed: true),
+    command!("Clear filters", ClearFilters, ["shift-f"], scope: Free, listed: true),
+    command!("Group issues by", GroupBy, ["shift-g"], scope: Free, listed: true),
+    command!("Order issues by", OrderBy, ["shift-o"], scope: Free, listed: true),
+    command!("Save view", SaveView, ["ctrl-shift-v"], scope: Free, listed: true),
+    command!("Delete view", DeleteView, ["ctrl-shift-delete"], scope: Free, listed: true),
+    command!("Undo", Undo, ["ctrl-z"], scope: Free, listed: true),
+    command!("Next issue", NextIssue, ["j", "down"], scope: Free, listed: true),
+    command!("Previous issue", PreviousIssue, ["k", "up"], scope: Free, listed: true),
+    command!("Column to the left", ColumnLeft, ["h", "left"], scope: Free, listed: false),
+    command!("Column to the right", ColumnRight, ["l", "right"], scope: Free, listed: false),
+    command!("Move issue up", MoveUp, ["ctrl-up"], scope: Free, listed: true),
+    command!("Move issue down", MoveDown, ["ctrl-down"], scope: Free, listed: true),
+    command!("Move issue to the left column", MoveLeft, ["ctrl-left"], scope: Free, listed: true),
+    command!("Move issue to the right column", MoveRight, ["ctrl-right"], scope: Free, listed: true),
+    command!("Close", Dismiss, ["escape"], scope: Anywhere, listed: false),
+    command!("Next control", FocusNext, ["tab"], scope: Anywhere, listed: false),
+    command!("Previous control", FocusPrevious, ["shift-tab"], scope: Anywhere, listed: false),
+    command!("Open command palette", OpenPalette, ["ctrl-k"], scope: Anywhere, listed: false),
+    command!("Pin to the sidebar", PinToSidebar, ["shift-p"], scope: Free, listed: true),
+    command!("Move pin to a folder", FilePin, ["ctrl-shift-p"], scope: Free, listed: true),
+    command!("Show or hide the sidebar", ToggleSidebar, ["ctrl-\\"], scope: Anywhere, listed: true),
+    command!("Next project", NextProject, ["ctrl-alt-right"], scope: Anywhere, listed: true),
+    command!("Previous project", PreviousProject, ["ctrl-alt-left"], scope: Anywhere, listed: true),
+    command!("Go to project 1", Project1, ["ctrl-1"], scope: Anywhere, listed: false),
+    command!("Go to project 2", Project2, ["ctrl-2"], scope: Anywhere, listed: false),
+    command!("Go to project 3", Project3, ["ctrl-3"], scope: Anywhere, listed: false),
+    command!("Go to project 4", Project4, ["ctrl-4"], scope: Anywhere, listed: false),
+    command!("Go to project 5", Project5, ["ctrl-5"], scope: Anywhere, listed: false),
+    command!("Go to project 6", Project6, ["ctrl-6"], scope: Anywhere, listed: false),
+    command!("Go to project 7", Project7, ["ctrl-7"], scope: Anywhere, listed: false),
+    command!("Go to project 8", Project8, ["ctrl-8"], scope: Anywhere, listed: false),
+    command!("Go to project 9", Project9, ["ctrl-9"], scope: Anywhere, listed: false),
+    command!("People", OpenPeople, ["ctrl-shift-m"], scope: Anywhere, listed: true),
+    command!("Invite people", InvitePeople, ["i"], scope: People, listed: true),
+    command!("Change role", ChangeRole, ["r"], scope: People, listed: false),
+    command!("Change project role", ChangeProjectRole, ["shift-r"], scope: People, listed: false),
+    command!("Archive or restore member", ArchivePerson, ["shift-delete"], scope: People, listed: false),
+    command!("Copy invite", CopyInvite, ["shift-c"], scope: People, listed: false),
 ];
 
-/// Every binding in the table, in the workspace context.
-pub(super) fn bindings(context: &str, free: &str) -> Vec<KeyBinding> {
+/// Every binding in the table, each in the context its scope names.
+pub(super) fn bindings(anywhere: &str, free: &str, people: &str) -> Vec<KeyBinding> {
     COMMANDS
         .iter()
         .flat_map(|command| {
-            let context = if command.free { free } else { context };
+            let context = match command.scope {
+                Scope::Anywhere => anywhere,
+                Scope::Free => free,
+                Scope::People => people,
+            };
             command
                 .keys
                 .iter()

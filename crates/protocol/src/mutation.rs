@@ -1,7 +1,7 @@
 //! Client write requests. The server validates, applies and acknowledges each one.
 use domain::{
-    Filter, Grouping, IssueId, IssueType, Layout, Order, Priority, ProjectId, SortKey, UserId,
-    ViewId, Visibility, WorkflowStateId,
+    Filter, Grouping, IssueId, IssueType, Layout, Order, Priority, ProjectId, ProjectRole, SortKey,
+    UserId, ViewId, Visibility, WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -58,6 +58,29 @@ pub enum Op {
     ArchiveView {
         id: ViewId,
         archived: bool,
+    },
+    /// Lets `email` sign in as a member. `user` is client-made; an email that already has an
+    /// account keeps that account's id. `name` is shown until their first sign-in.
+    InviteMember {
+        user: UserId,
+        email: String,
+        name: String,
+        role: WorkspaceRole,
+    },
+    SetMemberRole {
+        user: UserId,
+        role: WorkspaceRole,
+    },
+    /// Members are never deleted; archiving ends their access and keeps their history.
+    ArchiveMember {
+        user: UserId,
+        archived: bool,
+    },
+    /// `None` takes the member out of the project.
+    SetProjectRole {
+        project: ProjectId,
+        user: UserId,
+        role: Option<ProjectRole>,
     },
     /// An operation from a newer client; the server rejects it.
     #[serde(other)]

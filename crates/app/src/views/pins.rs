@@ -43,6 +43,9 @@ fn now() -> i64 {
 impl Workspace {
     /// What Shift+P and Ctrl+Shift+P act on, with its project and its name in toasts.
     fn pin_target(&self) -> Option<(ProjectId, PinTarget, String)> {
+        if self.people.is_some() {
+            return None;
+        }
         let model = self.engine.model();
         if let Some(issue) = self.target().and_then(|id| model.issue(id)) {
             let key = model.project(issue.project).map_or("", |p| p.key.as_str());

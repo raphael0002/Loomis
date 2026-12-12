@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     Google,
+    Microsoft,
 }
 
 /// Where the client sends the browser; served by the Loomis server so clients need no config.
@@ -15,6 +16,10 @@ pub struct AuthConfig {
     pub provider: Provider,
     pub authorize_url: String,
     pub client_id: String,
+    /// Every provider this server signs in with; `?provider=` picks one. Older servers send
+    /// none, meaning only `provider`.
+    #[serde(default)]
+    pub available: Vec<Provider>,
 }
 
 #[derive(Serialize, Deserialize)]

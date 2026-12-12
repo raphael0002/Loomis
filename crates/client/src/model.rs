@@ -3,10 +3,13 @@
 //! returns to exactly what it showed before.
 use std::collections::HashMap;
 
-use domain::{IssueId, ProjectId, UserId, VIEWS_MAX, ViewId, WorkflowStateId};
+use domain::{
+    Actor, IssueId, MembershipStatus, ProjectId, ProjectRole, UserId, VIEWS_MAX, ViewId,
+    WorkflowStateId, project_role_for,
+};
 use protocol::{
-    Assignee, Change, IssuePatch, IssueRow, MemberRow, Mutation, Op, ProjectRow, Row, StateRow,
-    ViewRow,
+    Assignee, Change, IssuePatch, IssueRow, MemberRow, Mutation, Op, ProjectMemberRow, ProjectRow,
+    Row, StateRow, ViewRow,
 };
 use uuid::Uuid;
 
@@ -21,6 +24,8 @@ struct Rows {
     issues: HashMap<IssueId, IssueRow>,
     members: HashMap<UserId, MemberRow>,
     views: HashMap<ViewId, ViewRow>,
+    /// Only current roles; a member who left a project has no entry.
+    project_roles: HashMap<(ProjectId, UserId), ProjectRole>,
 }
 
 impl Rows {
@@ -49,8 +54,17 @@ impl Rows {
                 Some(Entity::Issue(id))
             }
             Row::Member(member) => {
-                self.members.insert(member.user, member);
-                None
+                let user = member.user;
+                self.members.insert(user, member);
+                Some(Entity::Member(user))
+            }
+            Row::ProjectMember(ProjectMemberRow {
+                project,
+                user,
+                role,
+            }) => {
+                restore(&mut self.project_roles, (project, user), role);
+                Some(Entity::ProjectMember(project, user))
             }
             Row::View(view) => {
                 let id = view.id;
@@ -68,6 +82,8 @@ enum Entity {
     Project(ProjectId),
     Issue(IssueId),
     View(ViewId),
+    Member(UserId),
+    ProjectMember(ProjectId, UserId),
 }
 
 fn entity(op: &Op) -> Option<Entity> {
@@ -77,6 +93,10 @@ fn entity(op: &Op) -> Option<Entity> {
             Some(Entity::Issue(*id))
         }
         Op::SaveView { id, .. } | Op::ArchiveView { id, .. } => Some(Entity::View(*id)),
+        Op::InviteMember { user, .. }
+        | Op::SetMemberRole { user, .. }
+        | Op::ArchiveMember { user, .. } => Some(Entity::Member(*user)),
+        Op::SetProjectRole { project, user, .. } => Some(Entity::ProjectMember(*project, *user)),
         Op::Unknown => None,
     }
 }
@@ -182,8 +202,51 @@ impl Model {
                     archived: was.archived,
                 })
             }
-            Op::CreateProject { .. } | Op::CreateIssue { .. } | Op::Unknown => None,
+            Op::SetMemberRole { user, .. } => Some(Op::SetMemberRole {
+                user: *user,
+                role: self.member(*user)?.role,
+            }),
+            Op::ArchiveMember { user, .. } => Some(Op::ArchiveMember {
+                user: *user,
+                archived: self.member(*user)?.status == MembershipStatus::Archived,
+            }),
+            Op::SetProjectRole { project, user, .. } => Some(Op::SetProjectRole {
+                project: *project,
+                user: *user,
+                role: self.project_role(*project, *user),
+            }),
+            Op::CreateProject { .. }
+            | Op::CreateIssue { .. }
+            | Op::InviteMember { .. }
+            | Op::Unknown => None,
         }
+    }
+
+    pub fn member(&self, user: UserId) -> Option<&MemberRow> {
+        self.shown.members.get(&user)
+    }
+
+    /// The role `user` holds in `project`, as the rules allow it now: a guest never leads, even
+    /// before the server's demoted rows arrive.
+    pub fn project_role(&self, project: ProjectId, user: UserId) -> Option<ProjectRole> {
+        let role = self.shown.project_roles.get(&(project, user)).copied()?;
+        Some(match self.member(user) {
+            Some(member) => project_role_for(member.role, role),
+            None => role,
+        })
+    }
+
+    /// This user as the permission rules see them, in `project` if given; `None` before their
+    /// member row arrives. Money rights are not known here, so they count as absent.
+    pub fn actor(&self, project: Option<ProjectId>) -> Option<Actor> {
+        let me = self.member(self.me)?;
+        Some(Actor {
+            user: self.me,
+            workspace_role: me.role,
+            project_role: project.and_then(|project| self.project_role(project, self.me)),
+            can_view_financials: false,
+            status: me.status,
+        })
     }
 
     /// This user's saved views, archived ones included (Undo restores them).
@@ -315,6 +378,14 @@ impl Model {
                 let confirmed = self.confirmed.views.get(&id).cloned();
                 restore(&mut self.shown.views, id, confirmed);
             }
+            Entity::Member(user) => {
+                let confirmed = self.confirmed.members.get(&user).cloned();
+                restore(&mut self.shown.members, user, confirmed);
+            }
+            Entity::ProjectMember(project, user) => {
+                let confirmed = self.confirmed.project_roles.get(&(project, user)).copied();
+                restore(&mut self.shown.project_roles, (project, user), confirmed);
+            }
         }
         for pending in &self.pending {
             if self::entity(&pending.mutation.op) == Some(entity) {
@@ -413,7 +484,58 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
             }
         }
         Op::SaveView { .. } | Op::ArchiveView { .. } => apply_view_op(me, rows, op),
+        Op::InviteMember { .. }
+        | Op::SetMemberRole { .. }
+        | Op::ArchiveMember { .. }
+        | Op::SetProjectRole { .. } => apply_people_op(rows, op),
         Op::Unknown => {}
+    }
+}
+
+/// An invite never overwrites a member the server already confirmed.
+fn apply_people_op(rows: &mut Rows, op: &Op) {
+    match op {
+        Op::InviteMember {
+            user,
+            email,
+            name,
+            role,
+        } => {
+            rows.members.entry(*user).or_insert_with(|| MemberRow {
+                user: *user,
+                name: name.trim().to_owned(),
+                role: *role,
+                status: MembershipStatus::Active,
+                email: email.trim().to_lowercase(),
+                invited: true,
+            });
+        }
+        Op::SetMemberRole { user, role } => {
+            if let Some(member) = rows.members.get_mut(user) {
+                member.role = *role;
+            }
+        }
+        Op::ArchiveMember { user, archived } => {
+            if let Some(member) = rows.members.get_mut(user) {
+                member.status = if *archived {
+                    MembershipStatus::Archived
+                } else {
+                    MembershipStatus::Active
+                };
+            }
+        }
+        Op::SetProjectRole {
+            project,
+            user,
+            role,
+        } => restore(&mut rows.project_roles, (*project, *user), *role),
+        Op::CreateProject { .. }
+        | Op::CreateIssue { .. }
+        | Op::UpdateIssue { .. }
+        | Op::MoveIssue { .. }
+        | Op::SaveView { .. }
+        | Op::ArchiveView { .. }
+        | Op::Unknown => {}
     }
 }
 
@@ -454,6 +576,10 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::CreateIssue { .. }
         | Op::UpdateIssue { .. }
         | Op::MoveIssue { .. }
+        | Op::InviteMember { .. }
+        | Op::SetMemberRole { .. }
+        | Op::ArchiveMember { .. }
+        | Op::SetProjectRole { .. }
         | Op::Unknown => {}
     }
 }

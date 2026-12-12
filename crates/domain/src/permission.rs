@@ -52,6 +52,56 @@ pub fn can_view_members(actor: &Actor) -> bool {
     actor.status == MembershipStatus::Active
 }
 
+/// Emails in the member directory: active members and admins; guests see names and roles only.
+pub fn can_view_emails(actor: &Actor) -> bool {
+    actor.status == MembershipStatus::Active && actor.workspace_role != WorkspaceRole::Guest
+}
+
+/// Inviting people at all: active admins and owners.
+pub fn can_invite(actor: &Actor) -> bool {
+    actor.status == MembershipStatus::Active && actor.workspace_role >= WorkspaceRole::Admin
+}
+
+/// The role a member with `member` rights may hold in a project: a guest never leads, so a
+/// lead who becomes a guest stays in the project as a member.
+pub fn project_role_for(member: WorkspaceRole, role: ProjectRole) -> ProjectRole {
+    if member == WorkspaceRole::Guest && role == ProjectRole::Lead {
+        ProjectRole::Member
+    } else {
+        role
+    }
+}
+
+/// Inviting (`current` = `None`), re-roling or archiving a member as `new`: admins do it, only
+/// owners touch owners, and nobody acts on themself, so a workspace always keeps an owner.
+pub fn can_manage_member(
+    actor: &Actor,
+    current: Option<WorkspaceRole>,
+    new: WorkspaceRole,
+    target: UserId,
+) -> bool {
+    let owner_touched = current == Some(WorkspaceRole::Owner) || new == WorkspaceRole::Owner;
+    can_invite(actor)
+        && target != actor.user
+        && (!owner_touched || actor.workspace_role == WorkspaceRole::Owner)
+}
+
+/// Giving a `member` a role in a project (`None` removes it): admins or the project's lead;
+/// a guest can never lead.
+pub fn can_set_project_role(
+    actor: &Actor,
+    member: WorkspaceRole,
+    role: Option<ProjectRole>,
+) -> bool {
+    let fits = role.is_none_or(|role| project_role_for(member, role) == role);
+    // `ManageProject` does not depend on visibility: admins or the project's lead, either way.
+    let target = Target {
+        visibility: Visibility::Private,
+        assignee: None,
+    };
+    fits && can(actor, Action::ManageProject, &target)
+}
+
 /// Whether `actor` may perform `action` on `target`. Every rule lives here.
 pub fn can(actor: &Actor, action: Action, target: &Target) -> bool {
     if actor.status == MembershipStatus::Archived {

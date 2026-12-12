@@ -1,6 +1,9 @@
 //! Popover pickers for an issue's status, priority, assignee and type: type to filter, ↑/↓ to
 //! move, Enter to pick, Esc or a click outside to close.
-use domain::{Grouping, IssueType, Order, Priority, StatusCategory, UserId, WorkflowStateId};
+use domain::{
+    Grouping, IssueType, Order, Priority, ProjectRole, StatusCategory, UserId, WorkflowStateId,
+    WorkspaceRole,
+};
 use gpui_kit::{
     Entity, EventEmitter, Role, SharedString, Subscription, Toggled, Window, actions,
     assets::IconName,
@@ -25,6 +28,8 @@ pub(super) enum Value {
     Type(IssueType),
     Grouping(Grouping),
     Order(Order),
+    Role(WorkspaceRole),
+    ProjectRole(Option<ProjectRole>),
 }
 
 pub(super) struct Choice {
@@ -45,7 +50,7 @@ pub(super) enum PickerEvent {
 impl EventEmitter<PickerEvent> for Picker {}
 
 pub(super) struct Picker {
-    title: &'static str,
+    title: SharedString,
     choices: Vec<Choice>,
     /// Indexes into `choices` that match the filter, best first.
     shown: Vec<usize>,
@@ -60,12 +65,13 @@ pub(super) struct Picker {
 impl Picker {
     /// Opens with the filter focused and `current` highlighted.
     pub(super) fn new(
-        title: &'static str,
+        title: impl Into<SharedString>,
         choices: Vec<Choice>,
         current: Value,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let title = title.into();
         let query = cx.new(|cx| InputState::new(window, cx).placeholder(format!("{title}…")));
         query.update(cx, |query, cx| query.focus(window, cx));
         let events = cx.subscribe_in(&query, window, Self::query_event);
@@ -237,7 +243,7 @@ impl Render for Picker {
                 div()
                     .id("options")
                     .role(Role::ListBox)
-                    .aria_label(self.title)
+                    .aria_label(self.title.clone())
                     .max_h(px(320.))
                     .overflow_y_scroll()
                     .py_1()

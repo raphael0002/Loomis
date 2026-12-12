@@ -2,7 +2,7 @@
 //! and edits show at once and are sent through the engine; a refusal rolls them back.
 use domain::{
     DomainError, IssueId, IssueType, Priority, ProjectId, SortKey, StatusCategory, TITLE_MAX,
-    issue_title,
+    UserId, issue_title,
 };
 use gpui_kit::{
     AnyElement, Div, Entity, FocusHandle, Focusable, FontWeight, ImageSource, Resource, Role,
@@ -48,6 +48,10 @@ pub(super) enum Aim {
     Filter,
     Grouping,
     Order,
+    /// A member's workspace role.
+    Member(UserId),
+    /// A member's role in a project.
+    ProjectMember(ProjectId, UserId),
 }
 
 pub(super) struct OpenPicker {
@@ -108,6 +112,9 @@ pub(super) const fn type_label(kind: IssueType) -> &'static str {
 impl Workspace {
     /// The issue S, P, A and E act on: the open one, else the focused row.
     pub(super) fn target(&self) -> Option<IssueId> {
+        if self.people.is_some() {
+            return None;
+        }
         self.panel
             .as_ref()
             .map(|panel| panel.issue)
@@ -176,6 +183,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_people(window, cx);
         let changed = self.selected != Some(project);
         self.selected = Some(project);
         let elsewhere = |issue: IssueId, model: &client::Model| {
@@ -193,7 +201,8 @@ impl Workspace {
             let stale = match &picker.aim {
                 Aim::Issues(ids) => ids.iter().any(|id| elsewhere(*id, &model)),
                 // The filter offers the old project's statuses.
-                Aim::Filter | Aim::Grouping | Aim::Order => true,
+                Aim::Filter | Aim::Grouping | Aim::Order | Aim::ProjectMember(..) => true,
+                Aim::Member(_) => false,
             };
             drop(model);
             if stale {
@@ -405,6 +414,14 @@ impl Workspace {
             // The filter stays open so several options can be toggled in a row.
             Aim::Filter => return self.toggle_filter(value, cx),
             Aim::Grouping | Aim::Order => self.set_arrangement(value, cx),
+            Aim::Member(user) => {
+                let user = *user;
+                self.set_person_role(user, value, cx);
+            }
+            Aim::ProjectMember(project, user) => {
+                let (project, user) = (*project, *user);
+                self.set_person_project_role(project, user, value, cx);
+            }
         }
         self.close_picker(window, cx);
     }
@@ -520,7 +537,9 @@ impl Workspace {
             | Value::Assignee(_)
             | Value::Type(_)
             | Value::Grouping(_)
-            | Value::Order(_) => return None,
+            | Value::Order(_)
+            | Value::Role(_)
+            | Value::ProjectRole(_) => return None,
         };
         Some(op)
     }

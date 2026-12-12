@@ -23,6 +23,8 @@ pub enum DomainError {
     EmptyTitle,
     #[error("issue title is too long")]
     TitleTooLong,
+    #[error("not an email address")]
+    InvalidEmail,
     #[error("a view needs a name")]
     EmptyViewName,
     #[error("the view name is too long")]

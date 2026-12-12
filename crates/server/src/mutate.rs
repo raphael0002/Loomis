@@ -2,17 +2,19 @@
 //! written in one transaction; a mutation id is applied at most once.
 use domain::{
     Action, Actor, DEFAULT_STATES, IssueId, IssueType, MembershipStatus, Priority, ProjectId,
-    SortKey, Stamp, StatusCategory, Target, UserId, VIEWS_MAX, ViewId, Visibility, WorkflowStateId,
-    WorkspaceId, can, can_create_project, view_name,
+    ProjectRole, SortKey, Stamp, StatusCategory, Target, UserId, VIEWS_MAX, ViewId, Visibility,
+    WorkflowStateId, WorkspaceId, can, can_create_project, view_name,
 };
 use protocol::{
-    Assignee, Change, IssuePatch, IssueRow, Mutation, Op, ProjectRow, RejectCode, Row, StateRow,
-    ViewRow,
+    Assignee, Change, IssuePatch, IssueRow, Mutation, Op, ProjectMemberRow, ProjectRow, RejectCode,
+    Row, StateRow, ViewRow,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::db::{self, DbError, IssueRecord, Tx, ViewRecord};
+
+mod people;
 
 /// What a mutation produced. A replay carries its original `sync_id` and no changes.
 #[derive(Debug)]
@@ -217,6 +219,19 @@ impl Write {
                 .await
             }
             Op::ArchiveView { id, archived } => self.archive_view(id, archived).await,
+            Op::InviteMember {
+                user,
+                email,
+                name,
+                role,
+            } => self.invite(user, &email, &name, role).await,
+            Op::SetMemberRole { user, role } => self.set_member_role(user, role).await,
+            Op::ArchiveMember { user, archived } => self.archive_member(user, archived).await,
+            Op::SetProjectRole {
+                project,
+                user,
+                role,
+            } => self.set_project_role(project, user, role).await,
             Op::Unknown => Err(reject(RejectCode::Invalid)),
         }
     }
@@ -364,6 +379,12 @@ impl Write {
         let project_id = project.id;
         self.log(project_id, Row::Project(project), id, "insert")
             .await?;
+        let lead = Row::ProjectMember(ProjectMemberRow {
+            project: project_id,
+            user: self.actor.user,
+            role: Some(ProjectRole::Lead),
+        });
+        self.log(project_id, lead, user, "insert").await?;
         let keys = SortKey::spread(DEFAULT_STATES.len())
             .map_err(|_| DbError::Stored("default state keys"))?;
         for (state, sort_key) in DEFAULT_STATES.iter().zip(keys) {

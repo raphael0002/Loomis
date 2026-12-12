@@ -49,7 +49,8 @@ fn run() -> Result<(), BoxError> {
         let listener = TcpListener::bind(config.listen).await?;
         tracing::info!(address = %config.listen, "listening");
         let (stopping, stopped) = oneshot::channel();
-        let serving = server::serve(listener, pool.clone(), config.google, async move {
+        let providers = config.google.into_iter().chain(config.microsoft);
+        let serving = server::serve(listener, pool.clone(), providers, async move {
             shutdown_signal().await;
             let _ = stopping.send(());
         });

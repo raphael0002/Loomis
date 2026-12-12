@@ -1,9 +1,9 @@
-//! What one connected member may read; every streamed row passes `View::sees`.
-use std::collections::HashMap;
+//! What one connected member may read; every streamed row passes `View::shown`.
+use std::collections::{HashMap, HashSet};
 
 use domain::{
     Action, Actor, MembershipStatus, ProjectId, ProjectRole, Target, UserId, Visibility, can,
-    can_view_members,
+    can_view_emails, can_view_members,
 };
 use protocol::{Change, Row};
 
@@ -59,7 +59,21 @@ impl View {
         self.actor.user
     }
 
-    pub(crate) fn sees(&self, row: &Row) -> bool {
+    /// `row` as this member may read it, or `None`: guests get colleagues' rows without email.
+    pub(crate) fn shown(&self, mut row: Row) -> Option<Row> {
+        if !self.sees(&row) {
+            return None;
+        }
+        if let Row::Member(member) = &mut row
+            && member.user != self.actor.user
+            && !can_view_emails(&self.actor)
+        {
+            member.email.clear();
+        }
+        Some(row)
+    }
+
+    fn sees(&self, row: &Row) -> bool {
         match row {
             Row::Member(_) => can_view_members(&self.actor),
             Row::Project(project) => self.sees_project(project.id),
@@ -67,17 +81,29 @@ impl View {
             Row::Issue(issue) => self.sees_project(issue.project),
             // A saved view is private to its owner, and only while they can see its project.
             Row::View(view) => view.owner == self.actor.user && self.sees_project(view.project),
+            Row::ProjectMember(member) => self.sees_project(member.project),
             Row::Unknown => false,
         }
     }
 
-    /// Whether `changes` may alter what this member sees: a project, or their own membership.
+    /// Whether `changes` may alter what this member sees: a project, or their own membership or
+    /// project roles.
     pub(crate) fn outdated_by(&self, changes: &[Change]) -> bool {
         changes.iter().any(|change| match &change.row {
             Row::Project(_) => true,
             Row::Member(member) => member.user == self.actor.user,
+            Row::ProjectMember(member) => member.user == self.actor.user,
             Row::State(_) | Row::Issue(_) | Row::View(_) | Row::Unknown => false,
         })
+    }
+
+    /// The projects this member may read.
+    pub(crate) fn reach(&self) -> HashSet<ProjectId> {
+        self.projects
+            .keys()
+            .copied()
+            .filter(|&project| self.sees_project(project))
+            .collect()
     }
 
     fn sees_project(&self, project: ProjectId) -> bool {

@@ -1,5 +1,5 @@
 //! Configuration from environment variables. Never logged: it holds the database password and
-//! the Google client secret.
+//! the sign-in client secrets.
 use std::net::SocketAddr;
 
 use crate::auth::OidcProvider;
@@ -9,6 +9,10 @@ pub struct Config {
     pub listen: SocketAddr,
     /// Google sign-in; off unless both `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set.
     pub google: Option<OidcProvider>,
+    /// Microsoft sign-in; off unless `MICROSOFT_CLIENT_ID` is set. Without
+    /// `MICROSOFT_CLIENT_SECRET` it is a public client (PKCE only). `MICROSOFT_TENANT` defaults
+    /// to `common`.
+    pub microsoft: Option<OidcProvider>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -41,6 +45,17 @@ impl Config {
             (Some(_), None) => return Err(ConfigError::Missing("GOOGLE_CLIENT_SECRET")),
             (None, Some(_)) => return Err(ConfigError::Missing("GOOGLE_CLIENT_ID")),
         };
+        let microsoft = match (get("MICROSOFT_CLIENT_ID"), get("MICROSOFT_CLIENT_SECRET")) {
+            (Some(id), secret) => {
+                let tenant = get("MICROSOFT_TENANT").unwrap_or_else(|| "common".into());
+                if !OidcProvider::valid_tenant(&tenant) {
+                    return Err(ConfigError::Invalid("MICROSOFT_TENANT"));
+                }
+                Some(OidcProvider::microsoft(id, secret, &tenant))
+            }
+            (None, None) => None,
+            (None, Some(_)) => return Err(ConfigError::Missing("MICROSOFT_CLIENT_ID")),
+        };
         #[cfg(feature = "dev-oidc")]
         let google = match get("DEV_OIDC_URL") {
             Some(url) if google.is_none() && listen.ip().is_loopback() => {
@@ -56,6 +71,7 @@ impl Config {
             database_url,
             listen,
             google,
+            microsoft,
         })
     }
 }

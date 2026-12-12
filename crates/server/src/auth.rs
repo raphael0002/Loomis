@@ -3,8 +3,8 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use domain::{UserId, WorkspaceId};
-use protocol::{Me, MyWorkspace, Provider, SignInRequest, Tokens};
+use domain::{NAME_MAX, UserId, WorkspaceId};
+use protocol::{Change, Me, MyWorkspace, Provider, Row, SignInRequest, Tokens};
 use reqwest::Url;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -27,16 +27,59 @@ const MAX_DEVICE_NAME: usize = 100;
 
 /// An OIDC provider the server exchanges authorization codes with.
 pub struct OidcProvider {
+    pub kind: Provider,
     pub authorize_url: String,
     pub token_url: String,
+    /// Google's accepted issuers; Microsoft's issuer is built from each token's tenant.
     pub issuers: Vec<String>,
     pub client_id: String,
+    /// Empty for a public client, which proves the code with PKCE alone.
     pub client_secret: String,
+    /// Microsoft only: `common`, `organizations`, `consumers` or one tenant id.
+    pub tenant: String,
 }
 
+/// Microsoft's tenant of personal accounts; they own their email, work accounts must prove it.
+const CONSUMER_TENANT: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
+
 impl OidcProvider {
+    /// `tenant` must be `common`, `organizations`, `consumers` or a tenant id (see
+    /// `valid_tenant`).
+    pub fn microsoft(client_id: String, client_secret: Option<String>, tenant: &str) -> Self {
+        let base = format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0");
+        Self {
+            kind: Provider::Microsoft,
+            authorize_url: format!("{base}/authorize"),
+            token_url: format!("{base}/token"),
+            issuers: Vec::new(),
+            client_id,
+            client_secret: client_secret.unwrap_or_default(),
+            tenant: tenant.to_lowercase(),
+        }
+    }
+
+    /// The tenant forms Microsoft's endpoints take that this server can match against a token's
+    /// `tid`: the three audiences, or a tenant id.
+    pub(crate) fn valid_tenant(tenant: &str) -> bool {
+        matches!(tenant, "common" | "organizations" | "consumers")
+            || Uuid::parse_str(tenant).is_ok()
+    }
+
+    /// Whether a token from tenant `tid` may sign in here.
+    fn admits_tenant(&self, tid: &str) -> bool {
+        let tid = tid.to_lowercase();
+        match self.tenant.as_str() {
+            "common" => true,
+            "organizations" => tid != CONSUMER_TENANT,
+            "consumers" => tid == CONSUMER_TENANT,
+            one => tid == one,
+        }
+    }
+
     pub fn google(client_id: String, client_secret: String) -> Self {
         Self {
+            kind: Provider::Google,
+            tenant: String::new(),
             authorize_url: "https://accounts.google.com/o/oauth2/v2/auth".into(),
             token_url: "https://oauth2.googleapis.com/token".into(),
             issuers: vec![
@@ -63,6 +106,8 @@ impl OidcProvider {
         }
         let base = base.trim_end_matches('/');
         Some(Self {
+            kind: Provider::Google,
+            tenant: String::new(),
             authorize_url: format!("{base}/authorize"),
             token_url: format!("{base}/token"),
             issuers: vec![base.to_owned()],
@@ -107,6 +152,8 @@ impl From<sqlx::Error> for AuthError {
 pub(crate) struct Identity {
     pub(crate) subject: String,
     pub(crate) email: String,
+    /// Display name, when the provider gives a usable one.
+    pub(crate) name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -117,8 +164,18 @@ struct Claims {
     exp: u64,
     nonce: String,
     sub: String,
-    email: String,
-    email_verified: bool,
+    #[serde(default)]
+    email: Option<String>,
+    /// Google.
+    #[serde(default)]
+    email_verified: Option<bool>,
+    /// Microsoft: the tenant, and whether that tenant proved it owns the email's domain.
+    #[serde(default)]
+    tid: Option<String>,
+    #[serde(default)]
+    xms_edov: Option<bool>,
+    #[serde(default)]
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -139,8 +196,8 @@ struct TokenError {
 }
 
 /// Checks the claims of an ID token received straight from the provider's token endpoint.
-/// The signature is not checked: TLS to the provider plus the client secret authenticate it
-/// (OIDC Core 3.1.3.7 step 6).
+/// The signature is not checked: TLS to the provider authenticates it, and the code is bound to
+/// this client by its secret or PKCE verifier (OIDC Core 3.1.3.7 step 6).
 pub(crate) fn verify_id_token(
     token: &str,
     provider: &OidcProvider,
@@ -158,9 +215,25 @@ pub(crate) fn verify_id_token(
         .decode(payload)
         .map_err(|_| InvalidIdToken("encoding"))?;
     let claims: Claims = serde_json::from_slice(&payload).map_err(|_| InvalidIdToken("claims"))?;
-    if !provider.issuers.contains(&claims.iss) {
-        return Err(InvalidIdToken("issuer"));
-    }
+    let email_owned = match provider.kind {
+        Provider::Google => {
+            if !provider.issuers.contains(&claims.iss) {
+                return Err(InvalidIdToken("issuer"));
+            }
+            claims.email_verified == Some(true)
+        }
+        Provider::Microsoft => {
+            let tid = claims.tid.as_deref().ok_or(InvalidIdToken("tenant"))?;
+            if claims.iss != format!("https://login.microsoftonline.com/{tid}/v2.0") {
+                return Err(InvalidIdToken("issuer"));
+            }
+            if !provider.admits_tenant(tid) {
+                return Err(InvalidIdToken("tenant"));
+            }
+            // Work accounts: an admin can set any email, so only a verified domain counts.
+            tid.eq_ignore_ascii_case(CONSUMER_TENANT) || claims.xms_edov == Some(true)
+        }
+    };
     let audience = match &claims.aud {
         Audience::One(aud) => *aud == provider.client_id,
         Audience::Many(auds) => auds.contains(&provider.client_id) && claims.azp.is_some(),
@@ -178,15 +251,21 @@ pub(crate) fn verify_id_token(
     if claims.nonce != nonce {
         return Err(InvalidIdToken("nonce"));
     }
-    if !claims.email_verified {
+    if !email_owned {
         return Err(InvalidIdToken("email not verified"));
     }
     if claims.sub.is_empty() || claims.sub.len() > 255 {
         return Err(InvalidIdToken("subject"));
     }
+    let email = claims.email.ok_or(InvalidIdToken("email"))?;
+    let name = claims
+        .name
+        .map(|name| name.trim().chars().take(NAME_MAX).collect::<String>())
+        .filter(|name| !name.is_empty() && !name.chars().any(char::is_control));
     Ok(Identity {
         subject: claims.sub,
-        email: claims.email.to_lowercase(),
+        email: email.to_lowercase(),
+        name,
     })
 }
 
@@ -228,6 +307,7 @@ pub(crate) fn http_client() -> reqwest::Result<reqwest::Client> {
 
 pub(crate) async fn sign_in(
     pool: &PgPool,
+    hub: &Hub,
     http: &reqwest::Client,
     provider: &OidcProvider,
     request: SignInRequest,
@@ -243,14 +323,16 @@ pub(crate) async fn sign_in(
     if device.chars().count() > MAX_DEVICE_NAME || device.chars().any(char::is_control) {
         return Err(AuthError::BadRequest("device_name"));
     }
-    let form = [
+    let mut form = vec![
         ("grant_type", "authorization_code"),
         ("code", &request.code),
         ("code_verifier", verifier),
         ("redirect_uri", redirect_uri.as_str()),
         ("client_id", &provider.client_id),
-        ("client_secret", &provider.client_secret),
     ];
+    if !provider.client_secret.is_empty() {
+        form.push(("client_secret", &provider.client_secret));
+    }
     let response = http
         .post(&provider.token_url)
         .form(&form)
@@ -276,7 +358,7 @@ pub(crate) async fn sign_in(
     }
     let body: TokenResponse = response.json().await.map_err(|_| AuthError::Provider)?;
     let identity = verify_id_token(&body.id_token, provider, &request.nonce, unix_now())?;
-    let user = link_user(pool, request.provider, &identity).await?;
+    let user = link_user(pool, hub, provider.kind, &identity).await?;
     create_session(pool, user, &request.device_name).await
 }
 
@@ -284,11 +366,13 @@ pub(crate) async fn sign_in(
 /// invited user without an account at this provider yet, and the account is linked to them.
 async fn link_user(
     pool: &PgPool,
+    hub: &Hub,
     provider: Provider,
     identity: &Identity,
 ) -> Result<UserId, AuthError> {
     let provider = match provider {
         Provider::Google => "google",
+        Provider::Microsoft => "microsoft",
     };
     let known = sqlx::query_scalar!(
         "SELECT user_id FROM identities WHERE provider = $1 AND subject = $2",
@@ -304,6 +388,14 @@ async fn link_user(
         .fetch_optional(pool)
         .await?
         .ok_or(AuthError::NotInvited)?;
+    // Linking and the invitee's own name land together; `invited` follows from identities.
+    let mut tx = pool.begin().await?;
+    let first = sqlx::query_scalar!(
+        r#"SELECT NOT EXISTS (SELECT 1 FROM identities WHERE user_id = $1) AS "first!""#,
+        user
+    )
+    .fetch_one(&mut *tx)
+    .await?;
     // Either unique key may conflict: this account was linked concurrently (fine), or the user
     // already has another account at this provider (refused). The owner read settles both.
     sqlx::query!(
@@ -313,17 +405,67 @@ async fn link_user(
         identity.subject,
         user
     )
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
     let owner = sqlx::query_scalar!(
         "SELECT user_id FROM identities WHERE provider = $1 AND subject = $2",
         provider,
         identity.subject
     )
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or(AuthError::NotInvited)?;
+    let joined = first && owner == user;
+    if let (true, Some(name)) = (joined, identity.name.as_deref()) {
+        sqlx::query!("UPDATE users SET name = $2 WHERE id = $1", user, name)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    if joined && let Err(error) = announce_joined(pool, hub, UserId::from_uuid(user)).await {
+        // The sign-in stands; others see the joined row at their next snapshot.
+        tracing::warn!(%error, "joined member row not published");
+    }
     Ok(UserId::from_uuid(owner))
+}
+
+/// After an invited person's first sign-in, every workspace they belong to sees them as joined,
+/// under their own name.
+async fn announce_joined(pool: &PgPool, hub: &Hub, user: UserId) -> Result<(), AuthError> {
+    let mut tx = pool.begin().await?;
+    // RLS `self` policy: this user's own memberships, across workspaces.
+    sqlx::query("SELECT set_config('app.user_id', $1, true)")
+        .bind(user.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let workspaces = sqlx::query_scalar!(
+        "SELECT workspace_id FROM memberships WHERE user_id = $1",
+        user.as_uuid()
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    for workspace in workspaces.into_iter().map(WorkspaceId::from_uuid) {
+        let writer = hub.writer(workspace).await;
+        let mut tx = db::begin_write(pool, workspace).await?;
+        let Some(row) = db::member_row(&mut tx, user).await? else {
+            continue;
+        };
+        let row = Row::Member(row);
+        let sync_id = db::log_change(
+            &mut tx,
+            workspace,
+            None,
+            user,
+            &row,
+            user.as_uuid(),
+            "update",
+        )
+        .await?;
+        tx.commit().await?;
+        writer.publish(vec![Change { sync_id, row }]);
+    }
+    Ok(())
 }
 
 async fn create_session(pool: &PgPool, user: UserId, device: &str) -> Result<Tokens, AuthError> {

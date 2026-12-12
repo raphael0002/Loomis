@@ -105,12 +105,11 @@ pub async fn bootstrap(
     )
     .execute(&mut *tx)
     .await?;
-    let row = Row::Member(MemberRow {
-        user,
-        name,
-        role: WorkspaceRole::Owner,
-        status: MembershipStatus::Active,
-    });
+    let row = Row::Member(
+        member_row(&mut tx, user)
+            .await?
+            .ok_or(DbError::Stored("owner"))?,
+    );
     log_change(
         &mut tx,
         workspace,
@@ -165,6 +164,7 @@ pub(crate) async fn log_change(
         Row::Issue(_) => "issue",
         Row::Member(_) => "member",
         Row::View(_) => "view",
+        Row::ProjectMember(_) => "project_member",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
     let sync_id = sqlx::query_scalar!(
@@ -181,6 +181,30 @@ pub(crate) async fn log_change(
     .fetch_one(&mut **tx)
     .await?;
     Ok(sync_id)
+}
+
+/// `user`'s membership in the transaction's workspace as it streams; `None` for a non-member.
+/// Invited = no sign-in account yet.
+pub(crate) async fn member_row(tx: &mut Tx, user: UserId) -> Result<Option<MemberRow>, DbError> {
+    let Some(found) = sqlx::query!(
+        r#"SELECT u.name, u.email, m.role, m.status,
+               NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS "invited!"
+           FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.user_id = $1"#,
+        user.as_uuid()
+    )
+    .fetch_optional(&mut **tx)
+    .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(MemberRow {
+        user,
+        name: found.name,
+        role: workspace_role(&found.role)?,
+        status: membership_status(&found.status)?,
+        email: found.email,
+        invited: found.invited,
+    }))
 }
 
 /// An `issues` row as selected by the sync paths (`type AS issue_type`, archived as a flag).
@@ -249,6 +273,23 @@ pub(crate) fn membership_status(stored: &str) -> Result<MembershipStatus, DbErro
         "active" => Ok(MembershipStatus::Active),
         "archived" => Ok(MembershipStatus::Archived),
         _ => Err(DbError::Stored("membership status")),
+    }
+}
+
+pub(crate) const fn workspace_role_sql(role: WorkspaceRole) -> &'static str {
+    match role {
+        WorkspaceRole::Guest => "guest",
+        WorkspaceRole::Member => "member",
+        WorkspaceRole::Admin => "admin",
+        WorkspaceRole::Owner => "owner",
+    }
+}
+
+pub(crate) const fn project_role_sql(role: ProjectRole) -> &'static str {
+    match role {
+        ProjectRole::Viewer => "viewer",
+        ProjectRole::Member => "member",
+        ProjectRole::Lead => "lead",
     }
 }
 

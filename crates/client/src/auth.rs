@@ -3,7 +3,7 @@
 use std::{collections::HashMap, io, time::Duration};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use protocol::{AuthConfig, Me, RefreshRequest, SignInRequest, Tokens};
+use protocol::{AuthConfig, Me, Provider, RefreshRequest, SignInRequest, Tokens};
 use reqwest::Url;
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -72,15 +72,32 @@ impl Auth {
         Ok(Self { http, server })
     }
 
-    /// Opens the provider's page with `open_browser` and waits up to five minutes for the user.
-    pub async fn sign_in(
-        &self,
-        device_name: &str,
-        open_browser: impl FnOnce(&str) -> io::Result<()>,
-    ) -> Result<Tokens, AuthError> {
+    /// The providers this server signs in with, default first.
+    pub async fn providers(&self) -> Result<Vec<Provider>, AuthError> {
         let config: AuthConfig = check(self.http.get(self.url("auth/config")?).send().await?)?
             .json()
             .await?;
+        Ok(if config.available.is_empty() {
+            vec![config.provider]
+        } else {
+            config.available
+        })
+    }
+
+    /// Opens `provider`'s page with `open_browser` and waits up to five minutes for the user.
+    pub async fn sign_in(
+        &self,
+        provider: Provider,
+        device_name: &str,
+        open_browser: impl FnOnce(&str) -> io::Result<()>,
+    ) -> Result<Tokens, AuthError> {
+        let name = match provider {
+            Provider::Google => "google",
+            Provider::Microsoft => "microsoft",
+        };
+        let mut url = self.url("auth/config")?;
+        url.query_pairs_mut().append_pair("provider", name);
+        let config: AuthConfig = check(self.http.get(url).send().await?)?.json().await?;
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let redirect_uri = format!(
             "http://127.0.0.1:{}/callback",

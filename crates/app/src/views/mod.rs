@@ -6,6 +6,7 @@ mod list;
 mod new_project;
 mod palette;
 mod panel;
+mod people;
 mod picker;
 mod pins;
 mod sidebar;
@@ -14,7 +15,7 @@ mod view_bar;
 use std::{collections::VecDeque, time::Duration};
 
 use client::{Connection, Engine, EngineError, Prefs};
-use domain::{Layout, ProjectId};
+use domain::{Action, Layout, ProjectId, Target, WorkspaceRole, can};
 use gpui_kit::{
     App, Entity, EventEmitter, FocusHandle, KeyBinding, MouseButton, MouseMoveEvent, Role,
     SharedString, Task, Window, actions, div, prelude::*, px,
@@ -68,7 +69,13 @@ actions!(
         Project6,
         Project7,
         Project8,
-        Project9
+        Project9,
+        OpenPeople,
+        InvitePeople,
+        ChangeRole,
+        ChangeProjectRole,
+        ArchivePerson,
+        CopyInvite
     ]
 );
 
@@ -77,7 +84,11 @@ const TOAST_FOR: Duration = Duration::from_secs(4);
 
 pub(crate) fn bind_keys(cx: &mut App) {
     // Single-key shortcuts must not fire while typing.
-    cx.bind_keys(commands::bindings(CONTEXT, "Workspace && !Input"));
+    cx.bind_keys(commands::bindings(
+        CONTEXT,
+        "Workspace && !Input",
+        "People && !Input",
+    ));
     // A filter field would otherwise take the arrows for its own cursor.
     cx.bind_keys([
         KeyBinding::new("up", picker::Up, Some("Picker > Input")),
@@ -120,6 +131,8 @@ pub(crate) struct Workspace {
     /// The hidden sidebar shows over the content while the pointer is near it.
     peek: bool,
     filing: Option<pins::Filing>,
+    /// The People screen, shown instead of the issues while open.
+    people: Option<people::People>,
     /// Newest last; Ctrl+Z takes back the newest.
     undo: VecDeque<Step>,
     next_step: u64,
@@ -196,6 +209,7 @@ impl Workspace {
             resizing: false,
             peek: false,
             filing: None,
+            people: None,
             undo: VecDeque::new(),
             next_step: 0,
             toasts: VecDeque::new(),
@@ -252,11 +266,31 @@ impl Workspace {
         self.push_toast(text.into(), Some(step), cx);
     }
 
+    /// `ops` without the issue edits this user may not make, saying why once.
+    fn permitted(&mut self, ops: Vec<Op>, cx: &mut Context<Self>) -> Vec<Op> {
+        let mut refusal = None;
+        let kept = {
+            let model = self.engine.model();
+            ops.into_iter()
+                .filter(|op| {
+                    let why = refused(&model, op);
+                    refusal = refusal.or(why);
+                    why.is_none()
+                })
+                .collect()
+        };
+        if let Some(why) = refusal {
+            self.show_toast(why, cx);
+        }
+        kept
+    }
+
     /// Sends `ops` as one step that Ctrl+Z takes back. `None` when nothing could be sent.
     fn edit(&mut self, ops: Vec<Op>, cx: &mut Context<Self>) -> Option<u64> {
         if ops.is_empty() || !self.can_write(cx) {
             return None;
         }
+        let ops = self.permitted(ops, cx);
         // Read before applying: the inverse puts back what the rows show now.
         let paired: Vec<(Op, Option<Op>)> = {
             let model = self.engine.model();
@@ -422,6 +456,7 @@ impl Workspace {
     }
 
     fn create_issue(&mut self, _: &CreateIssue, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_people(window, cx);
         if !self.can_write(cx) {
             return;
         }
@@ -437,6 +472,9 @@ impl Workspace {
 
     /// The selected issue in the current layout, if it is shown.
     fn selection(&self) -> Option<domain::IssueId> {
+        if self.people.is_some() {
+            return None;
+        }
         match self.layout {
             Layout::List => self.list.active(),
             Layout::Board => self.board.active(),
@@ -453,6 +491,9 @@ impl Workspace {
 
     /// J/K, H/L and the arrows; the list has rows only, so sideways does nothing there.
     fn step(&mut self, rows: isize, columns: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.people.is_some() {
+            return self.step_person(rows, window, cx);
+        }
         match self.layout {
             Layout::List if columns == 0 => self.list.step(rows, window, cx),
             Layout::List => return,
@@ -492,6 +533,9 @@ impl Workspace {
         if self.close_palette(window, cx) || self.close_picker(window, cx) {
             return;
         }
+        if self.close_invite() {
+            return self.focus_first_person(window, cx);
+        }
         if self.close_filing()
             || self.dialog.take().is_some()
             || self.list.close_input()
@@ -503,12 +547,45 @@ impl Workspace {
         let closed = self.cancel_description(window, cx)
             || self.revert_title(window, cx)
             || !std::mem::take(&mut self.list.chosen).is_empty()
+            || self.close_people(window, cx)
             || self.close_panel(window, cx)
             || self.toasts.pop_back().is_some();
         if !closed {
             cx.propagate();
         }
     }
+}
+
+/// Why this user may not make `op`, for issue edits the rules forbid; `None` when allowed or
+/// not yet known (the server still checks).
+fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
+    let id = match op {
+        Op::UpdateIssue { id, .. } | Op::MoveIssue { id, .. } => *id,
+        Op::CreateProject { .. }
+        | Op::CreateIssue { .. }
+        | Op::SaveView { .. }
+        | Op::ArchiveView { .. }
+        | Op::InviteMember { .. }
+        | Op::SetMemberRole { .. }
+        | Op::ArchiveMember { .. }
+        | Op::SetProjectRole { .. }
+        | Op::Unknown => return None,
+    };
+    let issue = model.issue(id)?;
+    let project = model.project(issue.project)?;
+    let actor = model.actor(Some(issue.project))?;
+    let target = Target {
+        visibility: project.visibility,
+        assignee: issue.assignee,
+    };
+    if can(&actor, Action::EditIssue, &target) {
+        return None;
+    }
+    Some(if actor.workspace_role == WorkspaceRole::Guest {
+        "You can edit only issues assigned to you."
+    } else {
+        "You can view this project's issues but not edit them."
+    })
 }
 
 /// False when the row an undo op targets is gone: an archived issue, or a row this device
@@ -519,7 +596,16 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
             model.issue(*id).is_some_and(|issue| !issue.archived)
         }
         Op::SaveView { id, .. } | Op::ArchiveView { id, .. } => model.view(*id).is_some(),
-        Op::CreateProject { .. } | Op::CreateIssue { .. } | Op::Unknown => true,
+        Op::SetMemberRole { user, .. } | Op::ArchiveMember { user, .. } => {
+            model.member(*user).is_some()
+        }
+        Op::SetProjectRole { project, user, .. } => {
+            model.member(*user).is_some() && model.project(*project).is_some_and(|p| !p.archived)
+        }
+        Op::InviteMember { .. }
+        | Op::CreateProject { .. }
+        | Op::CreateIssue { .. }
+        | Op::Unknown => true,
     }
 }
 
@@ -571,6 +657,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &EditDescription, window, cx| {
                 this.edit_description(window, cx);
             }))
+            .map(|root| people::actions(root, cx))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .size_full()
@@ -601,8 +688,12 @@ impl Render for Workspace {
                             .min_w_0()
                             .flex()
                             .gap_2()
-                            .child(list::render(self, window, cx))
-                            .children(panel::render(self, window, cx)),
+                            .map(|main| match people::render(self, window, cx) {
+                                Some(people) => main.child(people),
+                                None => main
+                                    .child(list::render(self, window, cx))
+                                    .children(panel::render(self, window, cx)),
+                            }),
                     ),
             )
             .children(peeked)

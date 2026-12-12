@@ -1,7 +1,7 @@
 //! WebSocket sync (ADR 0002). Each connection catches up from its cursor (or gets a snapshot),
 //! then streams every committed change its member may read, in `sync_id` order.
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -10,7 +10,7 @@ use std::{
 };
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use domain::{UserId, WorkspaceId};
+use domain::{ProjectId, UserId, WorkspaceId};
 use protocol::{
     Change, ClientMessage, Envelope, Mutation, PROTOCOL_VERSION, ProtocolError, RejectCode, Row,
     ServerMessage, decode, decode_row, encode, encode_row,
@@ -88,7 +88,24 @@ impl Drop for Slot {
 
 struct Channel {
     changes: broadcast::Sender<Arc<[Change]>>,
-    write: tokio::sync::Mutex<()>,
+    write: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// A workspace writer outside the sync socket: holds the lock from before the transaction until
+/// after `publish`, like a client mutation does.
+pub(crate) struct Writer {
+    channel: Arc<Channel>,
+    _held: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl Writer {
+    /// Call after the commit.
+    pub(crate) fn publish(&self, changes: Vec<Change>) {
+        if !changes.is_empty() {
+            // No receivers means no one to tell.
+            self.channel.changes.send(changes.into()).ok();
+        }
+    }
 }
 
 impl Hub {
@@ -131,9 +148,18 @@ impl Hub {
         Arc::clone(workspaces.entry(workspace).or_insert_with(|| {
             Arc::new(Channel {
                 changes: broadcast::channel(LIVE_BUFFER).0,
-                write: tokio::sync::Mutex::new(()),
+                write: Arc::new(tokio::sync::Mutex::new(())),
             })
         }))
+    }
+
+    pub(crate) async fn writer(&self, workspace: WorkspaceId) -> Writer {
+        let channel = self.channel(workspace);
+        let held = Arc::clone(&channel.write).lock_owned().await;
+        Writer {
+            channel,
+            _held: held,
+        }
     }
 
     /// Closes every socket opened with `session`.
@@ -394,13 +420,25 @@ impl Connection {
         if last.sync_id <= cursor {
             return Ok(None);
         }
-        if self.view.outdated_by(batch) && !self.reload_view().await? {
-            return Ok(Some(End::Close(CLOSE_POLICY, "membership ended")));
+        if self.view.outdated_by(batch) {
+            let before = self.view.reach();
+            if !self.reload_view().await? {
+                return Ok(Some(End::Close(CLOSE_POLICY, "membership ended")));
+            }
+            if self.lost_or_found_history(&before, cursor).await? {
+                return self.catch_up(socket, None).await;
+            }
         }
         let changes: Vec<Change> = batch
             .iter()
-            .filter(|change| change.sync_id > cursor && self.view.sees(&change.row))
-            .cloned()
+            .filter(|change| change.sync_id > cursor)
+            .filter_map(|change| {
+                let row = self.view.shown(change.row.clone())?;
+                Some(Change {
+                    sync_id: change.sync_id,
+                    row,
+                })
+            })
             .collect();
         self.cursor = Some(last.sync_id);
         if !changes.is_empty() {
@@ -410,11 +448,47 @@ impl Connection {
         Ok(None)
     }
 
-    /// Brings the client from `cursor` to the newest commit: missed changes, or a snapshot.
+    /// Whether the member lost a project, or gained one with changes from before `cursor`: either
+    /// way their copy is wrong and only a snapshot fixes it. A project created after `cursor`
+    /// streams in whole.
+    async fn lost_or_found_history(
+        &self,
+        before: &HashSet<ProjectId>,
+        cursor: i64,
+    ) -> Result<bool, SyncError> {
+        let after = self.view.reach();
+        if !before.is_subset(&after) {
+            return Ok(true);
+        }
+        let gained: Vec<Uuid> = after.difference(before).map(|p| p.as_uuid()).collect();
+        if gained.is_empty() {
+            return Ok(false);
+        }
+        let mut tx = db::begin_read(&self.pool, self.workspace).await?;
+        let oldest = sqlx::query_scalar!(
+            "SELECT min(sync_id) FROM change_log WHERE project_id = ANY($1)",
+            &gained
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(oldest.is_some_and(|oldest| oldest <= cursor))
+    }
+
     async fn hello(
         &mut self,
         socket: &mut WebSocket,
         cursor: i64,
+    ) -> Result<Option<End>, SyncError> {
+        self.catch_up(socket, Some(cursor)).await
+    }
+
+    /// Brings the client from `cursor` to the newest commit: missed changes, or a snapshot.
+    /// `None` forces the snapshot.
+    async fn catch_up(
+        &mut self,
+        socket: &mut WebSocket,
+        cursor: Option<i64>,
     ) -> Result<Option<End>, SyncError> {
         let mut tx = db::begin_read(&self.pool, self.workspace).await?;
         // Same instant as the rows below, so the filter matches them exactly.
@@ -426,7 +500,11 @@ impl Connection {
             sqlx::query_scalar!(r#"SELECT COALESCE(max(sync_id), 0) AS "head!" FROM change_log"#)
                 .fetch_one(&mut *tx)
                 .await?;
-        if resumable(&mut tx, cursor, head).await? {
+        let resume = match cursor {
+            Some(cursor) if resumable(&mut tx, cursor, head).await? => Some(cursor),
+            _ => None,
+        };
+        if let Some(cursor) = resume {
             let changes = missed(&mut tx, cursor, &self.view).await?;
             tx.commit().await?;
             send_delta(socket, changes, head).await?;
@@ -477,11 +555,11 @@ async fn missed(tx: &mut Tx, cursor: i64, view: &View) -> Result<Vec<(Change, us
     .await?;
     let mut changes = Vec::with_capacity(rows.len());
     for row in rows {
-        let change = Change {
-            sync_id: row.sync_id,
-            row: decode_row(&row.payload)?,
-        };
-        if view.sees(&change.row) {
+        if let Some(shown) = view.shown(decode_row(&row.payload)?) {
+            let change = Change {
+                sync_id: row.sync_id,
+                row: shown,
+            };
             changes.push((change, row.payload.len()));
         }
     }
@@ -493,8 +571,9 @@ async fn missed(tx: &mut Tx, cursor: i64, view: &View) -> Result<Vec<(Change, us
 async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     let mut rows = Vec::new();
     let members = sqlx::query!(
-        "SELECT m.user_id, u.name, m.role, m.status FROM memberships m \
-         JOIN users u ON u.id = m.user_id ORDER BY m.created_at"
+        r#"SELECT m.user_id, u.name, u.email, m.role, m.status,
+               NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS "invited!"
+           FROM memberships m JOIN users u ON u.id = m.user_id ORDER BY m.created_at"#
     )
     .fetch_all(&mut **tx)
     .await?;
@@ -504,6 +583,8 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
             name: member.name,
             role: db::workspace_role(&member.role)?,
             status: db::membership_status(&member.status)?,
+            email: member.email,
+            invited: member.invited,
         }));
     }
     let projects = sqlx::query!(
@@ -521,6 +602,16 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
             lead: project.lead_id.map(UserId::from_uuid),
             visibility: db::visibility(&project.visibility)?,
             archived: project.archived,
+        }));
+    }
+    let roles = sqlx::query!("SELECT project_id, user_id, role FROM project_members")
+        .fetch_all(&mut **tx)
+        .await?;
+    for role in roles {
+        rows.push(Row::ProjectMember(protocol::ProjectMemberRow {
+            project: ProjectId::from_uuid(role.project_id),
+            user: UserId::from_uuid(role.user_id),
+            role: Some(db::project_role(&role.role)?),
         }));
     }
     let states = sqlx::query!(
@@ -561,8 +652,7 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     for saved in views {
         rows.push(Row::View(saved.try_into()?));
     }
-    rows.retain(|row| view.sees(row));
-    Ok(rows)
+    Ok(rows.into_iter().filter_map(|row| view.shown(row)).collect())
 }
 
 /// Splits `(item, encoded size)` pairs into runs of about `CHUNK_BYTES`; at least one run.
