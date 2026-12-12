@@ -28,6 +28,7 @@ pub(super) fn render(
     project: ProjectId,
     name: SharedString,
     bar: impl IntoElement,
+    wide: bool,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
@@ -42,7 +43,7 @@ pub(super) fn render(
         .pb(px(16.))
         .child(title(this, project, name, &invite, p))
         .child(figures(this, project, p))
-        .child(toolbar(this, bar, p, cx))
+        .child(toolbar(this, bar, wide, p, cx))
 }
 
 /// Workspace › project, the name, the people and Invite.
@@ -224,7 +225,12 @@ fn figure(
         .role(Role::Group)
         .aria_label(label)
         .flex_1()
-        .min_w_0()
+        .min_w(px(190.))
+        .ml(px(-1.))
+        .mt(px(-1.))
+        .border_l_1()
+        .border_t_1()
+        .border_color(p.card_border)
         .flex()
         .flex_col()
         .gap(px(10.))
@@ -320,17 +326,15 @@ fn figures(this: &Workspace, project: ProjectId, p: &Palette) -> Stateful<Div> {
         .rounded(px(12.))
         .border_1()
         .border_color(p.card_border)
+        // Clipping hides the figures' outer hairlines under this border, also when they wrap.
+        .overflow_hidden()
         .bg(p.card)
         .flex()
+        .flex_wrap()
         .child(progress)
-        .child(divided(schedule(dates, p), p))
-        .child(divided(hours, p))
-        .children(money.map(|m| divided(m, p)))
-}
-
-/// A hairline before every figure but the first.
-fn divided(figure: Stateful<Div>, p: &Palette) -> Stateful<Div> {
-    figure.border_l_1().border_color(p.card_border)
+        .child(schedule(dates, p))
+        .child(hours)
+        .children(money)
 }
 
 fn schedule((start, target): (Option<Day>, Option<Day>), p: &Palette) -> Stateful<Div> {
@@ -400,6 +404,7 @@ fn budget_figure(name: &'static str, card: &Card, p: &Palette) -> Stateful<Div> 
 fn toolbar(
     this: &Workspace,
     bar: impl IntoElement,
+    wide: bool,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
@@ -451,39 +456,44 @@ fn toolbar(
         .child(tab(Layout::Board, "Board", &this.layout_tabs[1]))
         .child(tab(Layout::List, "List", &this.layout_tabs[0]));
     let ring = p.accent_text;
+    let new_issue = this.list.can_create().then(|| {
+        div()
+            .id("new-issue")
+            .debug_selector(|| "new-issue".to_owned())
+            .role(Role::Button)
+            .aria_label("New issue")
+            .aria_keyshortcuts("C")
+            .track_focus(&this.list.new_issue)
+            .h(px(36.))
+            .px(px(14.))
+            .rounded(px(9.))
+            .border_1()
+            .border_color(transparent_black())
+            .bg(p.primary)
+            .text_color(p.on_primary)
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .cursor_pointer()
+            .hover(|style| style.opacity(0.88))
+            .focus_visible(move |style| style.border_color(ring))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
+            .child(ui::icon(Icon::Plus, 14., p.on_primary))
+            .child("New issue")
+    });
+    let row = div().flex().items_center().gap(px(10.)).child(tabs);
+    if wide {
+        return row
+            .child(div().flex_1().min_w_0().child(bar))
+            .children(new_issue);
+    }
+    // Too narrow for one row: tabs and New issue, then the view bar under them.
     div()
         .flex()
-        .items_center()
-        .gap(px(10.))
-        .child(tabs)
-        .child(div().flex_1().min_w_0().child(bar))
-        .when(this.list.can_create(), |bar| {
-            bar.child(
-                div()
-                    .id("new-issue")
-                    .debug_selector(|| "new-issue".to_owned())
-                    .role(Role::Button)
-                    .aria_label("New issue")
-                    .aria_keyshortcuts("C")
-                    .track_focus(&this.list.new_issue)
-                    .h(px(36.))
-                    .px(px(14.))
-                    .rounded(px(9.))
-                    .border_1()
-                    .border_color(transparent_black())
-                    .bg(p.primary)
-                    .text_color(p.on_primary)
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .cursor_pointer()
-                    .hover(|style| style.opacity(0.88))
-                    .focus_visible(move |style| style.border_color(ring))
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
-                    .child(ui::icon(Icon::Plus, 14., p.on_primary))
-                    .child("New issue"),
-            )
-        })
+        .flex_col()
+        .gap(px(12.))
+        .child(row.child(div().flex_1()).children(new_issue))
+        .child(bar)
 }

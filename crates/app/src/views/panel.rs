@@ -28,7 +28,7 @@ use super::{
     thread::{self, Thread},
     time,
 };
-use crate::{shell, theme};
+use crate::{shell, theme, ui};
 
 pub(super) struct Panel {
     pub(super) issue: IssueId,
@@ -147,6 +147,16 @@ pub(super) const fn type_label(kind: IssueType) -> &'static str {
 }
 
 impl Workspace {
+    /// Whether the panel is drawn: open on an issue that still belongs to the shown project.
+    pub(super) fn panel_shown(&self) -> bool {
+        self.panel.as_ref().is_some_and(|panel| {
+            self.engine
+                .model()
+                .issue(panel.issue)
+                .is_some_and(|issue| Some(issue.project) == self.selected)
+        })
+    }
+
     /// The issue S, P, A and E act on: the open one, else the focused row.
     pub(super) fn target(&self) -> Option<IssueId> {
         if self.screen_open() {
@@ -971,31 +981,41 @@ pub(super) fn render(
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .p_3()
+                    .px(px(20.))
+                    .py(px(16.))
                     .flex()
                     .flex_col()
-                    .gap_3()
+                    .gap(px(18.))
                     .child(
                         div()
-                            .text_size(px(16.))
+                            .text_size(px(18.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(Input::new(&panel.title).aria_label("Title")),
                     )
                     .child(div().flex().flex_col().children(rows))
                     .children([sections, time])
                     .children(git)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(div().text_color(p.text_muted).child("Description"))
-                            .child(body),
-                    )
+                    .child(titled("Description", body, &p))
                     .child(thread),
             )
             .into_any_element(),
     )
+}
+
+/// A section heading over its content.
+fn titled(name: &'static str, body: impl IntoElement, p: &theme::Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.text_muted)
+                .child(name),
+        )
+        .child(body)
 }
 
 /// Who else has the issue open, by name.
@@ -1014,14 +1034,15 @@ fn viewer_names(model: &client::Model, issue: IssueId) -> Vec<String> {
 /// The issue's key, and who else has it open.
 fn header(number: String, viewers: &[String], p: &theme::Palette) -> impl IntoElement {
     div()
-        .h(px(44.))
-        .px_3()
+        .h(px(48.))
+        .px(px(20.))
         .flex()
         .items_center()
         .border_b_1()
-        .border_color(p.border)
-        .font_features(theme::tabular())
-        .text_color(p.text_muted)
+        .border_color(p.card_border)
+        .font_family(theme::MONO)
+        .text_size(px(12.))
+        .text_color(p.text_faint)
         .child(div().flex_1().child(number))
         .children(viewing(viewers, p))
 }
@@ -1039,26 +1060,15 @@ fn viewing(names: &[String], p: &theme::Palette) -> Option<impl IntoElement> {
             .id("viewers")
             .role(Role::Label)
             .aria_label(label)
+            .font_family(theme::FONT)
             .flex()
             .gap_1()
-            .children(names.iter().take(3).map(|name| {
-                div()
-                    .size(px(22.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(p.raised)
-                    .border_1()
-                    .border_color(p.accent)
-                    .text_size(px(11.))
-                    .text_color(p.text)
-                    .child(
-                        name.chars()
-                            .next()
-                            .map_or_else(String::new, |c| c.to_uppercase().to_string()),
-                    )
-            }))
+            .children(
+                names
+                    .iter()
+                    .take(3)
+                    .map(|name| ui::avatar(name, 22., true, p)),
+            )
             .when(more > 0, |row| {
                 row.child(div().text_size(px(11.)).child(format!("+{more}")))
             }),
@@ -1082,10 +1092,17 @@ fn property_row(
     cx: &mut Context<Workspace>,
 ) -> Div {
     div()
-        .h(px(32.))
+        .h(px(34.))
         .flex()
         .items_center()
-        .child(div().w(px(96.)).text_color(p.text_muted).child(name))
+        .child(
+            div()
+                .w(px(104.))
+                .flex_none()
+                .text_size(px(13.))
+                .text_color(p.text_muted)
+                .child(name),
+        )
         .child(
             control(
                 SharedString::from(format!("property-{name}")),
