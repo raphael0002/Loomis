@@ -1139,7 +1139,7 @@ fn sidebar_actions(
     .on_action(cx.listener(|this, _: &PreviousProject, window, cx| {
         this.step_project(-1, window, cx);
     }))
-    .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+    .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
     .on_action(cx.listener(|this, _: &PinToSidebar, _, cx| this.toggle_pin(cx)))
     .on_action(cx.listener(|this, _: &FilePin, window, cx| this.start_filing(window, cx)))
 }

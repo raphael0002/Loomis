@@ -1,59 +1,111 @@
-//! The Arc-style sidebar: search, the current project and its views, pins, recent issues, all
-//! projects, project dots (Ctrl+1…9) and the account. Ctrl+\ hides it; the left edge then peeks
-//! it over the content. Its right edge drags between `MIN_WIDTH` and `MAX_WIDTH`.
-use std::collections::HashMap;
+//! The sidebar, as in the reference: Create issue and collapse, the main pages, the workspace's
+//! projects as a tree (each opens to its List, Board, saved views, Insights, Time & budget and
+//! GitHub), pins and recent issues, the running timer, project shortcuts (Ctrl+1…9) and the
+//! account. Ctrl+\ collapses it to a 68 px rail; the left edge then peeks the whole sidebar over
+//! the content. Its right edge drags between `MIN_WIDTH` and `MAX_WIDTH`.
+use std::collections::{HashMap, HashSet};
 
 use client::PinTarget;
-use domain::{ProjectId, ViewId};
+use domain::{ProjectId, progress_step};
 use gpui_kit::{
-    AnyElement, Div, ElementId, FocusHandle, FontWeight, MouseButton, Role, SharedString, Stateful,
-    Window, assets::IconName, div, prelude::*, px, svg, transparent_black,
+    AnyElement, Div, ElementId, FocusHandle, FontWeight, MouseButton, Rgba, Role, SharedString,
+    Stateful, Window, component::tooltip::Tooltip, div, prelude::*, px, transparent_black,
 };
 
 use super::{
-    CreateProject, OpenHome, OpenInbox, OpenMyIssues, OpenPalette, Workspace, mine::Kind, pins,
+    ColumnLeft, ColumnRight, CreateIssue, OpenHome, OpenInbox, OpenMyIssues, OpenPeople,
+    ToggleSidebar, Workspace, mine::Kind, pins,
 };
-use crate::theme;
+use crate::{icons::Icon, theme, ui};
 
-pub(super) const WIDTH: f32 = 240.;
+mod rail;
+mod tree;
+
+pub(super) const WIDTH: f32 = 264.;
 const MIN_WIDTH: f32 = 210.;
 const MAX_WIDTH: f32 = 320.;
-/// How close to the left edge the pointer must come to peek a hidden sidebar.
+/// How close to the left edge the pointer must come to peek a collapsed sidebar.
 const EDGE: f32 = 6.;
 /// Projects that get a Ctrl+digit shortcut.
 const SHORTCUTS: usize = 9;
 
+/// Focus for every sidebar control, and which projects the tree shows open.
 pub(super) struct Focus {
-    search: FocusHandle,
-    inbox: FocusHandle,
+    create: FocusHandle,
+    collapse: FocusHandle,
     home: FocusHandle,
+    inbox: FocusHandle,
     my_issues: FocusHandle,
+    settings: FocusHandle,
     new_project: FocusHandle,
     sign_out: FocusHandle,
-    /// The running timer chip.
+    /// The running timer's Stop button.
     pub(super) timer: FocusHandle,
-    projects: HashMap<ProjectId, FocusHandle>,
-    dots: HashMap<ProjectId, FocusHandle>,
-    views: HashMap<ViewId, FocusHandle>,
+    /// Tree rows, project shortcuts and rail buttons, by element id.
+    // ponytail: never pruned; a few bytes per project or view ever shown this run.
+    keyed: HashMap<SharedString, FocusHandle>,
     /// Pinned and Recent rows, by section and target.
     pub(super) entries: HashMap<(String, PinTarget), FocusHandle>,
+    /// Projects other than the selected one that are open in the tree.
+    opened: HashSet<ProjectId>,
+    /// Selected projects their person closed in the tree.
+    closed: HashSet<ProjectId>,
 }
 
 impl Focus {
     pub(super) fn new(cx: &mut Context<Workspace>) -> Self {
+        let stop = || cx.focus_handle().tab_stop(true);
         Self {
-            search: cx.focus_handle().tab_stop(true),
-            inbox: cx.focus_handle().tab_stop(true),
-            home: cx.focus_handle().tab_stop(true),
-            my_issues: cx.focus_handle().tab_stop(true),
-            new_project: cx.focus_handle().tab_stop(true),
-            sign_out: cx.focus_handle().tab_stop(true),
-            timer: cx.focus_handle().tab_stop(true),
-            projects: HashMap::new(),
-            dots: HashMap::new(),
-            views: HashMap::new(),
+            create: stop(),
+            collapse: stop(),
+            home: stop(),
+            inbox: stop(),
+            my_issues: stop(),
+            settings: stop(),
+            new_project: stop(),
+            sign_out: stop(),
+            timer: stop(),
+            keyed: HashMap::new(),
             entries: HashMap::new(),
+            opened: HashSet::new(),
+            closed: HashSet::new(),
         }
+    }
+
+    /// The focus handle for the control `id`, made on first use.
+    fn keyed(&mut self, id: &SharedString, cx: &mut Context<Workspace>) -> FocusHandle {
+        self.keyed
+            .entry(id.clone())
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone()
+    }
+
+    /// Whether `project` shows its pages in the tree: the selected one does until closed.
+    fn is_open(&self, project: ProjectId, selected: Option<ProjectId>) -> bool {
+        if selected == Some(project) {
+            !self.closed.contains(&project)
+        } else {
+            self.opened.contains(&project)
+        }
+    }
+
+    fn set_open(&mut self, project: ProjectId, selected: Option<ProjectId>, open: bool) {
+        self.opened.remove(&project);
+        self.closed.remove(&project);
+        match (selected == Some(project), open) {
+            (true, false) => {
+                self.closed.insert(project);
+            }
+            (false, true) => {
+                self.opened.insert(project);
+            }
+            _ => {}
+        }
+    }
+
+    /// A project chosen from anywhere shows its pages again.
+    pub(super) fn reveal(&mut self, project: ProjectId) {
+        self.closed.remove(&project);
     }
 }
 
@@ -83,17 +135,83 @@ pub(super) fn control(
         .focus_visible(move |style| style.border_color(p.accent_text))
 }
 
-/// Live projects in sidebar order (by name): id, name, colour.
-fn projects(this: &Workspace) -> Vec<(ProjectId, SharedString, SharedString)> {
+/// A sidebar row: 32 px, the open one filled, the others filled under the pointer.
+pub(super) fn row(
+    id: impl Into<ElementId>,
+    role: Role,
+    label: impl Into<SharedString>,
+    focus: &FocusHandle,
+    current: bool,
+    p: &theme::Palette,
+) -> Stateful<Div> {
+    let (fill, ring) = (if current { p.active } else { p.hover }, p.accent_text);
+    div()
+        .id(id)
+        .role(role)
+        .aria_label(label)
+        .aria_selected(current)
+        .track_focus(focus)
+        .h(px(32.))
+        .flex_none()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(transparent_black())
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .when(current, |row| row.bg(p.active))
+        .hover(move |style| style.bg(fill))
+        .focus_visible(move |style| style.border_color(ring))
+}
+
+/// Shows `text` beside the pointer after a moment.
+fn tip(control: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div> {
+    let text = text.into();
+    control.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+}
+
+/// A project's id, name and colour.
+type Project = (ProjectId, SharedString, Rgba);
+
+/// Live projects in sidebar order (by name).
+fn projects(this: &Workspace, p: &theme::Palette) -> Vec<Project> {
     let mut projects: Vec<_> = this
         .engine
         .model()
         .projects()
-        .filter(|p| !p.archived)
-        .map(|p| (p.id, p.name.clone().into(), p.color.clone().into()))
+        .filter(|project| !project.archived)
+        .map(|project| {
+            (
+                project.id,
+                SharedString::from(project.name.clone()),
+                theme::hex(&project.color, p.accent),
+            )
+        })
         .collect();
-    projects.sort_by(|a: &(ProjectId, SharedString, SharedString), b| a.1.cmp(&b.1));
+    projects.sort_by(|a: &Project, b| a.1.cmp(&b.1));
     projects
+}
+
+/// Open issues per project, and this person's open issues: work left, canceled excluded.
+// ponytail: one pass over every issue per sidebar render; cache by sync id if 50k+ issues stutter.
+fn open_counts(this: &Workspace) -> (HashMap<ProjectId, usize>, usize) {
+    let model = this.engine.model();
+    let category: HashMap<_, _> = model.states().map(|s| (s.id, s.category)).collect();
+    let open = |issue: &protocol::IssueRow| {
+        category.get(&issue.state).is_some_and(|c| {
+            let (done, total) = progress_step(*c);
+            total > done
+        })
+    };
+    let mut per_project = HashMap::new();
+    for issue in model
+        .issues()
+        .filter(|issue| !issue.archived && open(issue))
+    {
+        *per_project.entry(issue.project).or_insert(0) += 1;
+    }
+    let mine = model.mine().filter(|issue| open(issue)).count();
+    (per_project, mine)
 }
 
 impl Workspace {
@@ -104,7 +222,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((id, ..)) = projects(self).get(nth.saturating_sub(1)) {
+        let p = theme::palette(cx);
+        if let Some((id, ..)) = projects(self, &p).get(nth.saturating_sub(1)) {
             self.close_palette(window, cx);
             self.close_filing();
             self.list.close_input();
@@ -119,7 +238,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let all = projects(self);
+        let all = projects(self, &theme::palette(cx));
         let Some(last) = all.len().checked_sub(1) else {
             return;
         };
@@ -134,9 +253,19 @@ impl Workspace {
         self.go_to_project(next + 1, window, cx);
     }
 
-    /// Ctrl+\: hides or shows the sidebar on this device.
-    pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+    /// Ctrl+\: collapses the sidebar to its rail, or expands it, on this device.
+    pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hidden = !self.prefs.hidden();
+        let expand = self.sidebar.keyed(&SharedString::from("rail-expand"), cx);
+        let collapse = self.sidebar.collapse.clone();
+        let (from, to) = if hidden {
+            (collapse, expand)
+        } else {
+            (expand, collapse)
+        };
+        if from.is_focused(window) {
+            to.focus(window, cx);
+        }
         if let Err(error) = self.prefs.set_hidden(hidden) {
             self.show_toast(
                 format!("Loomis could not save the sidebar setting: {error}"),
@@ -147,7 +276,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The pointer moved to `x`: drags the edge while resizing, else peeks a hidden sidebar
+    /// The pointer moved to `x`: drags the edge while resizing, else peeks a collapsed sidebar
     /// near the left edge and hides it again once the pointer leaves. A drag whose button came
     /// up outside the window ends here.
     pub(super) fn pointer_moved(&mut self, x: f32, pressed: bool, cx: &mut Context<Self>) {
@@ -178,9 +307,16 @@ impl Workspace {
             );
         }
     }
+
+    /// Opens or closes `project` in the tree.
+    fn show_project_pages(&mut self, project: ProjectId, open: bool, cx: &mut Context<Self>) {
+        self.sidebar.set_open(project, self.selected, open);
+        cx.notify();
+    }
 }
 
-/// The sidebar in its column, or, hidden, the edge strip and the peeked sidebar over the content.
+/// The sidebar in its column, or, collapsed, the rail there and the peeked sidebar over the
+/// content.
 pub(super) fn place(
     this: &mut Workspace,
     window: &mut Window,
@@ -189,8 +325,9 @@ pub(super) fn place(
     if !this.prefs.hidden() {
         return (Some(render(this, window, cx).into_any_element()), None);
     }
+    let rail = rail::render(this, cx).into_any_element();
     if !this.peek {
-        return (None, None);
+        return (Some(rail), None);
     }
     let p = theme::palette(cx);
     let peeked = div()
@@ -199,7 +336,6 @@ pub(super) fn place(
         .left_0()
         .top(px(crate::chrome::HEIGHT))
         .bottom_0()
-        .bg(p.canvas)
         .border_r_1()
         .border_color(p.border)
         .shadow_lg()
@@ -211,287 +347,233 @@ pub(super) fn place(
             }
         }))
         .child(render(this, window, cx));
-    (None, Some(peeked.into_any_element()))
+    (Some(rail), Some(peeked.into_any_element()))
 }
 
 fn render(
     this: &mut Workspace,
     _window: &mut Window,
     cx: &mut Context<Workspace>,
-) -> impl IntoElement {
+) -> Stateful<Div> {
     let p = theme::palette(cx);
-    let all = projects(this);
-    let total = all.len();
-    let tint = this
-        .selected
-        .and_then(|id| all.iter().find(|(project, ..)| *project == id))
-        .map_or(p.accent, |(.., color)| theme::hex(color, p.accent));
-    let rows: Vec<_> = all
-        .iter()
-        .enumerate()
-        .map(|(position, (id, name, color))| {
-            let id = *id;
-            let focus = this
-                .sidebar
-                .projects
-                .entry(id)
-                .or_insert_with(|| cx.focus_handle().tab_stop(true))
-                .clone();
-            let selected = this.selected == Some(id);
-            control(
-                SharedString::from(format!("project-{id}")),
-                Role::ListItem,
-                name.clone(),
-                &focus,
-                &p,
-            )
-            .aria_selected(selected)
-            .aria_position_in_set(position + 1)
-            .aria_size_of_set(total)
-            .h(px(28.))
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_2()
-            .when(selected, |row| row.bg(p.raised))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.list.close_input();
-                this.select_project(id, window, cx);
-            }))
-            .child(
-                div()
-                    .size(px(8.))
-                    .rounded_full()
-                    .bg(theme::hex(color, p.accent)),
-            )
-            .child(div().truncate().child(name.clone()))
-        })
-        .collect();
-    let empty = rows.is_empty();
-    let current = current_project(this, tint, cx);
-    let dots = dots(this, &all, tint, cx);
-
+    let all = projects(this, &p);
+    let (counts, mine) = open_counts(this);
+    let body = div()
+        .id("sidebar-body")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .px(px(10.))
+        .pb(px(12.))
+        .child(nav(this, mine, &p))
+        .child(tree::render(this, &all, &counts, &p, cx))
+        .child(pins::render(this, cx));
+    let bottom = div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .pb(px(8.))
+        .children(super::time::chip(this, &p, cx))
+        .children(shortcuts(this, &all, &p, cx));
     div()
         .id("sidebar")
         .debug_selector(|| "sidebar".to_owned())
+        .role(Role::Navigation)
+        .aria_label("Sidebar")
+        .on_action(|_: &ColumnLeft, _, _| {})
+        .on_action(|_: &ColumnRight, _, _| {})
         .relative()
         .w(px(this.width))
         .h_full()
         .flex_none()
         .flex()
         .flex_col()
-        .gap_1()
-        .p_2()
-        .child(workspace_name(this, cx))
-        .child(search(this, cx))
-        .child(inbox(this, cx))
-        .child(screen_entry(this, Kind::Home, cx))
-        .child(screen_entry(this, Kind::MyIssues, cx))
-        .when_some(current, ParentElement::child)
-        .child(pins::render(this, cx))
-        .child(projects_heading(&this.sidebar.new_project, &p))
-        .child(
-            div()
-                .id("projects")
-                .role(Role::List)
-                .aria_label("Projects")
-                .flex()
-                .flex_col()
-                .gap_0p5()
-                .children(rows),
-        )
-        .when(empty, |sidebar| {
-            let text = "No projects yet. Press Ctrl+Shift+N to create one.";
-            sidebar.child(
-                div()
-                    .id("no-projects")
-                    .role(Role::Label)
-                    .aria_label(text)
-                    .px_2()
-                    .text_color(p.text_muted)
-                    .child(text),
-            )
-        })
-        .child(div().flex_1())
-        .when_some(dots, ParentElement::child)
-        .children(super::time::chip(this, &p, cx))
-        .child(footer(this, cx))
+        .bg(p.canvas)
+        .text_size(px(13.5))
+        .text_color(p.text)
+        .child(top(this, &p))
+        .child(body)
+        .child(bottom)
+        .child(account(this, cx))
         .child(resize_edge(cx))
 }
 
-/// Opens Ctrl+K; the shortcut is on the button.
-fn search(this: &Workspace, cx: &mut Context<Workspace>) -> impl IntoElement {
-    let p = theme::palette(cx);
-    control(
-        "search",
-        Role::Button,
-        "Search, Ctrl+K",
-        &this.sidebar.search,
-        &p,
-    )
-    .debug_selector(|| "search".to_owned())
-    .aria_keyshortcuts("Control+K")
-    .h(px(28.))
-    .px_2()
-    .flex()
-    .items_center()
-    .gap_2()
-    .bg(p.raised)
-    .text_color(p.text_muted)
-    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPalette), cx))
-    .child(
-        svg()
-            .path(IconName::Search.path())
-            .size(px(14.))
-            .flex_none()
-            .text_color(p.text_muted),
-    )
-    .child(div().flex_1().child("Search…"))
-    .child("Ctrl+K")
-}
-
-/// Home or My issues, under the Inbox.
-fn screen_entry(this: &Workspace, kind: Kind, cx: &mut Context<Workspace>) -> impl IntoElement {
-    let p = theme::palette(cx);
-    let (id, name, keys, icon, focus) = match kind {
-        Kind::Home => (
-            "home-entry",
-            "Home",
-            "G then H",
-            IconName::House,
-            &this.sidebar.home,
-        ),
-        Kind::MyIssues => (
-            "my-issues-entry",
-            "My issues",
-            "G then M",
-            IconName::CircleUser,
-            &this.sidebar.my_issues,
-        ),
+/// Create issue, and the button that collapses the sidebar.
+fn top(this: &Workspace, p: &theme::Palette) -> Div {
+    let (over, ring) = (p.raised, p.accent_text);
+    let outlined = |button: Stateful<Div>| {
+        button
+            .h(px(34.))
+            .rounded(px(9.))
+            .border_1()
+            .border_color(p.border_strong)
+            .bg(p.control)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(move |style| style.bg(over))
+            .focus_visible(move |style| style.border_color(ring))
     };
-    let open = this.showing(kind);
-    control(id, Role::Button, format!("{name}, {keys}"), focus, &p)
-        .aria_selected(open)
-        .h(px(28.))
-        .px_2()
+    let create = div()
+        .id("create-issue")
+        .debug_selector(|| "create-issue".to_owned())
+        .role(Role::Button)
+        .aria_label("Create issue, C")
+        .aria_keyshortcuts("C")
+        .track_focus(&this.sidebar.create);
+    let collapse = div()
+        .id("collapse-sidebar")
+        .debug_selector(|| "collapse-sidebar".to_owned())
+        .role(Role::Button)
+        .aria_label("Collapse sidebar, Ctrl+\\")
+        .aria_keyshortcuts("Control+\\")
+        .track_focus(&this.sidebar.collapse);
+    div()
+        .flex_none()
         .flex()
-        .items_center()
-        .gap_2()
-        .when(open, |row| row.bg(p.raised))
-        .on_click(move |_, window, cx| match kind {
-            Kind::Home => window.dispatch_action(Box::new(OpenHome), cx),
-            Kind::MyIssues => window.dispatch_action(Box::new(OpenMyIssues), cx),
-        })
+        .gap(px(6.))
+        .pt(px(14.))
+        .pb(px(14.))
+        .px(px(12.))
         .child(
-            svg()
-                .path(icon.path())
-                .size(px(14.))
-                .flex_none()
-                .text_color(p.text_muted),
+            outlined(create)
+                .flex_1()
+                .gap(px(7.))
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
+                .child(ui::icon(Icon::Plus, 14., p.text))
+                .child("Create issue"),
         )
-        .child(div().flex_1().child(name))
+        .child(tip(
+            outlined(collapse)
+                .w(px(34.))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx))
+                .child(ui::icon(Icon::SidebarCollapse, 16., p.text_muted)),
+            "Collapse sidebar  Ctrl+\\",
+        ))
 }
 
-/// Opens the Inbox; the unread count shows beside it, and in its name.
-fn inbox(this: &Workspace, cx: &mut Context<Workspace>) -> impl IntoElement {
-    let p = theme::palette(cx);
+/// The main pages: Home, Inbox, My issues and Settings.
+fn nav(this: &Workspace, mine: usize, p: &theme::Palette) -> Div {
     let unread = this.engine.model().unread();
-    let label = match unread {
+    let page = |id: &'static str,
+                name: &'static str,
+                label: String,
+                glyph: Icon,
+                current: bool,
+                focus: &FocusHandle| {
+        row(id, Role::Button, label, focus, current, p)
+            .debug_selector(move || id.to_owned())
+            .gap(px(10.))
+            .px(px(10.))
+            .text_color(if current { p.text } else { p.text_2 })
+            .when(current, |row| row.font_weight(FontWeight::MEDIUM))
+            .child(ui::icon(
+                glyph,
+                16.,
+                if current { p.text } else { p.text_muted },
+            ))
+            .child(div().flex_1().child(name))
+    };
+    let count = |n: usize| {
+        if n > 99 {
+            "99+".to_owned()
+        } else {
+            n.to_string()
+        }
+    };
+    let inbox_label = match unread {
         0 => "Inbox, G then I".to_owned(),
         n => format!("Inbox, {n} unread, G then I"),
     };
-    control("inbox-entry", Role::Button, label, &this.sidebar.inbox, &p)
-        .aria_selected(this.inbox.is_some())
-        .h(px(28.))
-        .px_2()
+    let mine_label = match mine {
+        0 => "My issues, G then M".to_owned(),
+        n => format!("My issues, {n} open, G then M"),
+    };
+    let s = &this.sidebar;
+    div()
         .flex()
-        .items_center()
-        .gap_2()
-        .when(this.inbox.is_some(), |row| row.bg(p.raised))
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInbox), cx))
+        .flex_col()
+        .gap(px(1.))
         .child(
-            svg()
-                .path(IconName::Inbox.path())
-                .size(px(14.))
-                .flex_none()
-                .text_color(p.text_muted),
+            page(
+                "home-entry",
+                "Home",
+                "Home, G then H".to_owned(),
+                Icon::Home,
+                this.showing(Kind::Home),
+                &s.home,
+            )
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenHome), cx)),
         )
-        .child(div().flex_1().child("Inbox"))
-        .when(unread > 0, |row| {
-            row.child(
-                div()
-                    .px_1p5()
-                    .rounded(px(8.))
-                    .bg(p.accent)
-                    .text_color(p.on_accent)
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(if unread > 99 {
-                        "99+".to_owned()
-                    } else {
-                        unread.to_string()
-                    }),
+        .child(
+            page(
+                "inbox-entry",
+                "Inbox",
+                inbox_label,
+                Icon::Inbox,
+                this.inbox.is_some(),
+                &s.inbox,
             )
-        })
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInbox), cx))
+            .when(unread > 0, |row| {
+                row.child(ui::badge(
+                    count(unread),
+                    theme::UNREAD_FILL,
+                    gpui_kit::white().into(),
+                ))
+            }),
+        )
+        .child(
+            page(
+                "my-issues-entry",
+                "My issues",
+                mine_label,
+                Icon::Tasks,
+                this.showing(Kind::MyIssues),
+                &s.my_issues,
+            )
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenMyIssues), cx))
+            .when(mine > 0, |row| {
+                row.child(ui::badge(count(mine), p.border_strong, p.text_2))
+            }),
+        )
+        .child(
+            page(
+                "settings-entry",
+                "Settings",
+                "Settings, Ctrl+Shift+M".to_owned(),
+                Icon::Settings,
+                this.people.is_some(),
+                &s.settings,
+            )
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx)),
+        )
 }
 
-/// The selected project's name in its colour, over its saved views.
-fn current_project(
+/// One button per project, like the reference's spaces: the first nine name their Ctrl+digit.
+fn shortcuts(
     this: &mut Workspace,
-    tint: gpui_kit::Rgba,
+    all: &[Project],
+    p: &theme::Palette,
     cx: &mut Context<Workspace>,
-) -> Option<impl IntoElement + use<>> {
-    let name = this
-        .engine
-        .model()
-        .project(this.selected?)
-        .map(|p| SharedString::from(p.name.clone()))?;
-    let views = saved_views(this, cx);
-    Some(
-        div()
-            .flex()
-            .flex_col()
-            .gap_0p5()
-            .pt_2()
-            .child(
-                div()
-                    .id("current-project")
-                    .role(Role::Label)
-                    .aria_label(name.clone())
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(div().size(px(10.)).rounded(px(3.)).bg(tint))
-                    .child(div().truncate().child(name)),
-            )
-            .when_some(views, ParentElement::child),
-    )
-}
-
-/// One dot per project; the first nine name their Ctrl+digit.
-fn dots(
-    this: &mut Workspace,
-    all: &[(ProjectId, SharedString, SharedString)],
-    tint: gpui_kit::Rgba,
-    cx: &mut Context<Workspace>,
-) -> Option<impl IntoElement + use<>> {
+) -> Option<Stateful<Div>> {
     if all.len() < 2 {
         return None;
     }
-    let p = theme::palette(cx);
     let buttons: Vec<_> = all
         .iter()
         .enumerate()
         .map(|(at, (id, name, color))| {
             let id = *id;
-            let focus = this
-                .sidebar
-                .dots
-                .entry(id)
-                .or_insert_with(|| cx.focus_handle().tab_stop(true))
-                .clone();
+            let element = SharedString::from(format!("dot-{id}"));
+            let focus = this.sidebar.keyed(&element, cx);
             let label = if at < SHORTCUTS {
                 format!("{name}, Ctrl+{}", at + 1)
             } else {
@@ -499,33 +581,45 @@ fn dots(
             };
             let selector = format!("dot-{name}");
             let selected = this.selected == Some(id);
-            control(
-                SharedString::from(format!("dot-{id}")),
-                Role::Tab,
-                label,
-                &focus,
-                &p,
-            )
-            .debug_selector(move || selector.clone())
-            .when(at < SHORTCUTS, |dot| {
-                dot.aria_keyshortcuts(format!("Control+{}", at + 1))
-            })
-            .aria_selected(selected)
-            .size(px(22.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(selected, |dot| dot.border_color(tint))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.list.close_input();
-                this.select_project(id, window, cx);
-            }))
-            .child(
-                div()
-                    .size(px(10.))
-                    .rounded_full()
-                    .bg(theme::hex(color, p.accent)),
-            )
+            let (hover, ring) = (p.hover, p.accent_text);
+            let button = div()
+                .id(element)
+                .debug_selector(move || selector.clone())
+                .role(Role::Tab)
+                .aria_label(label.clone())
+                .aria_selected(selected)
+                .when(at < SHORTCUTS, |dot| {
+                    dot.aria_keyshortcuts(format!("Control+{}", at + 1))
+                })
+                .track_focus(&focus)
+                .flex_1()
+                .min_w(px(28.))
+                .h(px(28.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(transparent_black())
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .map(|dot| {
+                    if selected {
+                        dot.bg(p.accent).shadow_xs()
+                    } else {
+                        dot.hover(move |style| style.bg(hover))
+                    }
+                })
+                .focus_visible(move |style| style.border_color(ring))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.list.close_input();
+                    this.select_project(id, window, cx);
+                }))
+                .child(ui::icon(
+                    Icon::Project,
+                    14.,
+                    if selected { p.on_accent } else { *color },
+                ));
+            tip(button, label)
         })
         .collect();
     Some(
@@ -533,12 +627,77 @@ fn dots(
             .id("dots")
             .role(Role::TabList)
             .aria_label("Projects by shortcut")
+            .mx(px(12.))
+            .p(px(3.))
+            .rounded(px(11.))
+            .bg(p.well)
+            .border_1()
+            .border_color(p.card_border)
             .flex()
             .flex_wrap()
-            .gap_1()
-            .px_1()
+            .gap(px(2.))
             .children(buttons),
     )
+}
+
+/// Who is signed in, and Sign out.
+fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
+    let p = theme::palette(cx);
+    let email = {
+        let model = this.engine.model();
+        model
+            .actor(None)
+            .and_then(|actor| model.member(actor.user))
+            .map(|me| SharedString::from(me.email.clone()))
+    };
+    div()
+        .flex_none()
+        .border_t_1()
+        .border_color(p.border)
+        .p(px(8.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .px(px(8.))
+                .py(px(7.))
+                .child(ui::avatar(&this.user_name, 30., true, &p))
+                .child(
+                    div()
+                        .id("account")
+                        .role(Role::Label)
+                        .aria_label(this.user_name.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(this.user_name.clone()),
+                        )
+                        .when_some(email, |who, email| {
+                            who.child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(p.text_muted)
+                                    .child(email),
+                            )
+                        }),
+                )
+                .child(tip(
+                    ui::icon_button("sign-out", "Sign out", Icon::SignOut, p.hover, &p)
+                        .debug_selector(|| "sign-out".to_owned())
+                        .track_focus(&this.sidebar.sign_out)
+                        .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
+                    "Sign out",
+                )),
+        )
 }
 
 /// The right edge: drag to resize.
@@ -560,139 +719,5 @@ fn resize_edge(cx: &mut Context<Workspace>) -> impl IntoElement {
                 this.resizing = true;
                 cx.stop_propagation();
             }),
-        )
-}
-
-/// The selected project's saved views, by name; opening one restores its filter, grouping,
-/// order and layout.
-fn saved_views(
-    this: &mut Workspace,
-    cx: &mut Context<Workspace>,
-) -> Option<impl IntoElement + use<>> {
-    let p = theme::palette(cx);
-    let project = this.selected?;
-    let mut views: Vec<(ViewId, SharedString)> = this
-        .engine
-        .model()
-        .views()
-        .filter(|v| v.project == project && !v.archived)
-        .map(|v| (v.id, v.name.clone().into()))
-        .collect();
-    if views.is_empty() {
-        return None;
-    }
-    views.sort_by(|a, b| a.1.cmp(&b.1));
-    let open_id = this.open_view().map(|(id, _)| id);
-    let total = views.len();
-    let rows: Vec<_> = views
-        .into_iter()
-        .enumerate()
-        .map(|(position, (id, name))| {
-            let focus = this
-                .sidebar
-                .views
-                .entry(id)
-                .or_insert_with(|| cx.focus_handle().tab_stop(true))
-                .clone();
-            let open = open_id == Some(id);
-            control(id.as_uuid(), Role::ListItem, name.clone(), &focus, &p)
-                .debug_selector({
-                    let name = name.clone();
-                    move || format!("view-{name}")
-                })
-                .aria_selected(open)
-                .aria_position_in_set(position + 1)
-                .aria_size_of_set(total)
-                .h(px(28.))
-                .pl_6()
-                .pr_2()
-                .flex()
-                .items_center()
-                .gap_2()
-                .when(open, |row| row.bg(p.raised))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_saved_view(id, window, cx);
-                }))
-                .child(
-                    svg()
-                        .path(IconName::Bookmark.path())
-                        .size(px(14.))
-                        .flex_none()
-                        .text_color(p.text_muted),
-                )
-                .child(div().truncate().child(name))
-        })
-        .collect();
-    Some(
-        div()
-            .id("views")
-            .role(Role::List)
-            .aria_label("Saved views")
-            .flex()
-            .flex_col()
-            .gap_0p5()
-            .children(rows),
-    )
-}
-
-fn workspace_name(this: &Workspace, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
-    div()
-        .id("workspace-name")
-        .role(Role::Heading)
-        .aria_label(this.title.clone())
-        .flex()
-        .items_center()
-        .gap_2()
-        .px_2()
-        .py_1()
-        .text_size(px(14.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(theme::logo(px(18.), &theme::palette(cx)))
-        .child(this.title.clone())
-}
-
-fn projects_heading(new_project: &FocusHandle, p: &theme::Palette) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .pl_2()
-        .pt_3()
-        .text_color(p.text_muted)
-        .child("Projects")
-        .child(
-            control("new-project", Role::Button, "New project", new_project, p)
-                .aria_keyshortcuts("Control+Shift+N")
-                .size(px(24.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateProject), cx))
-                .child("+"),
-        )
-}
-
-fn footer(this: &Workspace, cx: &mut Context<Workspace>) -> impl IntoElement {
-    let p = theme::palette(cx);
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .px_2()
-        .child(div().truncate().child(this.user_name.clone()))
-        .child(
-            control(
-                "sign-out",
-                Role::Button,
-                "Sign out",
-                &this.sidebar.sign_out,
-                &p,
-            )
-            .debug_selector(|| "sign-out".to_owned())
-            .px_2()
-            .py_1()
-            .text_color(p.text_muted)
-            .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx)))
-            .child("Sign out"),
         )
 }

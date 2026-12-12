@@ -230,6 +230,9 @@ impl Workspace {
         self.close_github(window, cx);
         self.close_mine(window, cx);
         let changed = self.selected != Some(project);
+        if changed {
+            self.sidebar.reveal(project);
+        }
         self.selected = Some(project);
         let elsewhere = |issue: IssueId, model: &client::Model| {
             model.issue(issue).is_none_or(|i| i.project != project)

@@ -5,15 +5,14 @@ use client::PinTarget;
 use domain::{IssueId, ProjectId};
 use gpui_kit::{
     Entity, Role, SharedString, Subscription, Window,
-    assets::IconName,
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
-    px, svg,
+    px,
 };
 
-use super::{Workspace, sidebar::control, thread::now_ms};
-use crate::theme;
+use super::{Workspace, sidebar::row, thread::now_ms};
+use crate::{icons::Icon, theme, ui};
 
 /// The folder-name field while a pin is being filed.
 pub(super) struct Filing {
@@ -154,7 +153,7 @@ impl Workspace {
 /// Pinned, folder by folder, then Recent.
 pub(super) fn render(this: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement {
     let p = theme::palette(cx);
-    let mut sections = div().flex().flex_col().gap_1();
+    let mut sections = div().flex().flex_col().gap(px(10.));
     if let Some(project) = this.selected {
         let pins: Vec<(String, Entry)> = this
             .prefs
@@ -174,12 +173,12 @@ pub(super) fn render(this: &mut Workspace, cx: &mut Context<Workspace>) -> impl 
             } else {
                 folder
             };
-            sections = sections.child(section(this, &label, entries, IconName::Pin, cx));
+            sections = sections.child(section(this, &label, entries, Icon::Pin, cx));
         }
         if let Some(filing) = &this.filing {
             sections = sections.child(
                 div()
-                    .px_2()
+                    .px(px(8.))
                     .child(Input::new(&filing.input).aria_label("Folder name")),
             );
         }
@@ -191,7 +190,7 @@ pub(super) fn render(this: &mut Workspace, cx: &mut Context<Workspace>) -> impl 
         .filter_map(|id| this.entry(PinTarget::Issue(id), "recent"))
         .collect();
     if !recent.is_empty() {
-        sections = sections.child(section(this, "Recent", recent, IconName::Clock, cx));
+        sections = sections.child(section(this, "Recent", recent, Icon::Clock, cx));
     }
     sections.text_color(p.text)
 }
@@ -201,7 +200,7 @@ fn section(
     this: &mut Workspace,
     label: &str,
     entries: Vec<Entry>,
-    icon: IconName,
+    icon: Icon,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
     let p = theme::palette(cx);
@@ -218,30 +217,23 @@ fn section(
                 .clone();
             let target = entry.target;
             let selector = entry.selector;
-            control(
+            row(
                 SharedString::from(selector.clone()),
                 Role::ListItem,
                 entry.label.clone(),
                 &focus,
+                false,
                 &p,
             )
             .debug_selector(move || selector.clone())
             .aria_position_in_set(position + 1)
             .aria_size_of_set(total)
-            .h(px(28.))
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_2()
+            .gap(px(10.))
+            .px(px(10.))
+            .text_color(p.text_2)
             .on_click(cx.listener(move |this, _, window, cx| this.go_to(target, window, cx)))
-            .child(
-                svg()
-                    .path(icon.path())
-                    .size(px(14.))
-                    .flex_none()
-                    .text_color(p.text_muted),
-            )
-            .child(div().truncate().child(entry.label))
+            .child(ui::icon(icon, 15., p.text_muted))
+            .child(div().min_w_0().truncate().child(entry.label))
         })
         .collect();
     div()
@@ -250,8 +242,11 @@ fn section(
         .gap_0p5()
         .child(
             div()
-                .pl_2()
-                .pt_2()
+                .h(px(26.))
+                .pl(px(10.))
+                .flex()
+                .items_center()
+                .text_size(px(12.))
                 .text_color(p.text_muted)
                 .child(label.to_owned()),
         )

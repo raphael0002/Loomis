@@ -2,7 +2,7 @@
 //! look and behave the same everywhere. Each returns an element the caller finishes: an id, a
 //! handler, focus.
 use gpui_kit::{
-    Div, ElementId, Rgba, Role, SharedString, Stateful, Svg, div, prelude::*, px, svg,
+    Div, ElementId, FontWeight, Rgba, Role, SharedString, Stateful, Svg, div, prelude::*, px, svg,
     transparent_black,
 };
 
@@ -65,6 +65,64 @@ pub(crate) fn kbd(key: impl Into<SharedString>, p: &Palette) -> Div {
         .items_center()
         .justify_center()
         .child(key.into())
+}
+
+/// A count pill, as on Inbox (red) and My tasks (grey).
+pub(crate) fn badge(text: impl Into<SharedString>, bg: Rgba, fg: Rgba) -> Div {
+    div()
+        .flex_none()
+        .min_w(px(18.))
+        .h(px(18.))
+        .px(px(5.))
+        .rounded(px(9.))
+        .bg(bg)
+        .text_color(fg)
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(text.into())
+}
+
+/// A number in the mono face, as beside a project in the sidebar.
+pub(crate) fn count(n: usize, p: &Palette) -> Div {
+    div()
+        .flex_none()
+        .font_family(theme::MONO)
+        .text_size(px(11.))
+        .text_color(p.text_faint)
+        .child(n.to_string())
+}
+
+/// A round avatar with `name`'s initials; `online` adds the green presence dot.
+pub(crate) fn avatar(name: &str, size: f32, online: bool, p: &Palette) -> Div {
+    div()
+        .relative()
+        .flex_none()
+        .size(px(size))
+        .rounded_full()
+        .bg(p.avatar)
+        .text_color(p.avatar_text)
+        .text_size(px(11.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(theme::initials(name))
+        .when(online, |avatar| {
+            avatar.child(
+                div()
+                    .absolute()
+                    .right(px(-1.))
+                    .bottom(px(-1.))
+                    .size(px(9.))
+                    .rounded_full()
+                    .bg(theme::LIVE)
+                    .border_2()
+                    .border_color(p.canvas),
+            )
+        })
 }
 
 /// A round dot with a soft ring, as on "Synced".

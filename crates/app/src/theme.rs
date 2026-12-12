@@ -84,6 +84,21 @@ pub(crate) struct Palette {
     pub(crate) live_halo: Rgba,
     /// Window close button on hover.
     pub(crate) close: Rgba,
+    /// Sidebar rows under the pointer, and the row that is open.
+    pub(crate) hover: Rgba,
+    pub(crate) active: Rgba,
+    /// Outlined buttons on the sidebar.
+    pub(crate) control: Rgba,
+    /// Cards on the canvas (the timer) and their outline.
+    pub(crate) card: Rgba,
+    pub(crate) card_border: Rgba,
+    /// Avatars without a picture.
+    pub(crate) avatar: Rgba,
+    pub(crate) avatar_text: Rgba,
+    /// Behind the timer's Stop button; the glyph is `bad`.
+    pub(crate) stop_bg: Rgba,
+    /// The recessed track of a segmented control.
+    pub(crate) well: Rgba,
     /// Status icons: backlog, todo, in progress, done, canceled.
     statuses: [Rgba; 5],
 }
@@ -93,6 +108,8 @@ impl Global for Palette {}
 /// The live dot and unread dots.
 pub(crate) const LIVE: Rgba = hex_const(0x22_c5_5e);
 pub(crate) const UNREAD: Rgba = hex_const(0xef_44_44);
+/// Behind a white unread count: the reference's red is 3.8:1 with white, this is 4.8:1.
+pub(crate) const UNREAD_FILL: Rgba = hex_const(0xdc_26_26);
 
 impl Palette {
     pub(crate) fn new(mode: Mode) -> Self {
@@ -131,6 +148,15 @@ impl Palette {
                 popover: c(0xff_ff_ff),
                 live_halo: c(0xdc_fc_e7),
                 close: c(0xc4_2b_1c),
+                hover: c(0xf1_f1_f3),
+                active: c(0xea_ea_ec),
+                control: c(0xff_ff_ff),
+                card: c(0xff_ff_ff),
+                card_border: c(0xe7_e7_ea),
+                avatar: c(0xe0_e7_ff),
+                avatar_text: c(0x37_30_a3),
+                stop_bg: c(0xfe_e2_e2),
+                well: c(0xf1_f1_f3),
                 statuses: statuses(mode),
             },
             Mode::Dark => Self {
@@ -165,6 +191,15 @@ impl Palette {
                 popover: c(0x14_14_18),
                 live_halo: c(0x14_53_2d),
                 close: c(0xc4_2b_1c),
+                hover: c(0x15_15_19),
+                active: c(0x1f_1f_25),
+                control: c(0x14_14_18),
+                card: c(0x11_11_14),
+                card_border: c(0x23_23_29),
+                avatar: c(0x2e_2b_6b),
+                avatar_text: c(0xc7_d2_fe),
+                stop_bg: c(0x3a_16_18),
+                well: c(0x14_14_18),
                 statuses: statuses(mode),
             },
         }

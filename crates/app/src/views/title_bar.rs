@@ -158,6 +158,7 @@ fn search(focus: &FocusHandle, p: &theme::Palette) -> impl IntoElement {
     let (rest, over, border, ring) = (p.field, p.field_on, p.border_strong, p.accent_text);
     div()
         .id("search")
+        .debug_selector(|| "search".to_owned())
         .track_focus(focus)
         .focus_visible(move |style| style.border_color(ring))
         .role(Role::Button)

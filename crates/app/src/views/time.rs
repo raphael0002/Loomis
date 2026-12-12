@@ -19,7 +19,7 @@ use super::{
     sidebar::control,
     thread::now_ms,
 };
-use crate::{theme, tray};
+use crate::{icons::Icon, theme, tray, ui};
 
 /// Presets in the Log time picker, in minutes.
 const PRESETS: [u16; 4] = [15, 30, 60, 120];
@@ -197,7 +197,7 @@ impl Workspace {
     }
 
     /// The running timer's issue key, title and "h:mm".
-    fn timer_text(&self) -> Option<(String, String, String)> {
+    pub(super) fn timer_text(&self) -> Option<(String, String, String)> {
         let model = self.engine.model();
         let entry = model.running_timer()?;
         let issue = model.issue(entry.issue)?;
@@ -533,23 +533,73 @@ pub(super) fn chip(
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
-    let (key, _, clock) = this.timer_text()?;
+    let (key, title, clock) = this.timer_text()?;
     let label = format!("Stop timer on {key}, {clock}");
+    let (over, ring) = (p.border_heavy, p.accent_text);
+    let stop = div()
+        .id("timer-chip")
+        .debug_selector(|| "timer-chip".to_owned())
+        .role(Role::Button)
+        .aria_label(label)
+        .track_focus(&this.sidebar.timer)
+        .flex_none()
+        .size(px(28.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(gpui_kit::transparent_black())
+        .bg(p.stop_bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .focus_visible(move |style| style.border_color(ring))
+        .on_click(cx.listener(|this, _, _, cx| this.stop_running_timer(cx)))
+        .child(ui::icon(Icon::Stop, 11., p.bad));
     Some(
-        control("timer-chip", Role::Button, label, &this.sidebar.timer, p)
-            .debug_selector(|| "timer-chip".to_owned())
-            .mx_2()
-            .px_2()
-            .py_1()
+        div()
+            .id("timer-card")
+            .role(Role::Group)
+            .aria_label("Time tracking")
+            .mx(px(12.))
+            .h(px(40.))
+            .pl(px(12.))
+            .pr(px(6.))
+            .rounded(px(12.))
+            .bg(p.card)
+            .border_1()
+            .border_color(p.card_border)
+            .hover(move |style| style.border_color(over))
             .flex()
             .items_center()
-            .gap_2()
-            .bg(p.raised)
-            .font_features(theme::tabular())
-            .on_click(cx.listener(|this, _, _, cx| this.stop_running_timer(cx)))
-            .child(div().size(px(8.)).rounded_full().bg(p.accent_text))
-            .child(div().flex_1().truncate().child(key))
-            .child(div().text_color(p.text_muted).child(clock))
+            .gap(px(9.))
+            .child(ui::halo_dot(8., theme::LIVE, p.live_halo))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .gap(px(5.))
+                    .text_size(px(12.5))
+                    .text_color(p.text_2)
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(theme::MONO)
+                            .text_color(p.text_muted)
+                            .child(key),
+                    )
+                    .child(div().min_w_0().truncate().child(title)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(theme::MONO)
+                    .text_size(px(13.))
+                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                    .font_features(theme::tabular())
+                    .child(clock),
+            )
+            .child(stop)
             .into_any_element(),
     )
 }
