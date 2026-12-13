@@ -8,8 +8,8 @@ use domain::{
     can_manage_member, can_set_project_role, finance_denied, invite_email, invitee_name,
 };
 use gpui_kit::{
-    AnyElement, ClipboardItem, Entity, FocusHandle, FontWeight, Role, SharedString, Subscription,
-    Window,
+    AnyElement, ClipboardItem, Div, Entity, FocusHandle, FontWeight, Role, SharedString, Stateful,
+    Subscription, Toggled, Window,
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
@@ -19,19 +19,31 @@ use protocol::Op;
 use uuid::Uuid;
 
 use super::{
-    ArchivePerson, ChangeProjectRole, ChangeRole, CopyInvite, InvitePeople, OpenPeople,
-    ToggleFinance, Workspace,
+    ArchivePerson, ChangeCurrency, ChangeProjectRole, ChangeRole, ChangeTimeZone, CopyInvite,
+    InvitePeople, OpenPeople, ToggleFinance, ToggleTheme, Workspace,
     panel::Aim,
     picker::{Choice, Picker, Value},
     sidebar::control,
 };
-use crate::theme;
+use crate::{icons::Icon, theme, ui};
 
 pub(super) struct People {
     /// The screen itself, focused while no row can be, so its keys still work.
     focus: FocusHandle,
     rows: HashMap<UserId, FocusHandle>,
     invite: Option<Invite>,
+    /// The settings section shown.
+    section: Section,
+    /// General, Members.
+    tabs: [FocusHandle; 2],
+    /// Invite people, then General's time zone, currency and theme buttons.
+    buttons: [FocusHandle; 4],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    General,
+    Members,
 }
 
 /// The email field while an invite is typed.
@@ -154,7 +166,13 @@ impl Workspace {
                 focus: cx.focus_handle(),
                 rows: HashMap::new(),
                 invite: None,
+                section: Section::Members,
+                tabs: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+                buttons: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             });
+        }
+        if let Some(people) = &mut self.people {
+            people.section = Section::Members;
         }
         self.focus_first_person(window, cx);
         cx.notify();
@@ -238,6 +256,13 @@ impl Workspace {
 
     /// J/K and ↑/↓ on the People screen.
     pub(super) fn step_person(&mut self, rows: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .people
+            .as_ref()
+            .is_some_and(|people| people.section != Section::Members)
+        {
+            return;
+        }
         let shown = self.people_shown();
         let at = self
             .focused_person(window)
@@ -264,9 +289,7 @@ impl Workspace {
         if !self.may_invite() {
             return self.show_toast("Only admins and owners invite people.", cx);
         }
-        if self.people.is_none() {
-            self.open_people(window, cx);
-        }
+        self.open_people(window, cx);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("name@company.com"));
         input.update(cx, |input, cx| input.focus(window, cx));
         let events = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
@@ -545,7 +568,8 @@ impl Workspace {
     }
 }
 
-/// The People screen in place of the issues, when open.
+/// The settings page in place of the issues, when open: its sections on the left, the picked one
+/// on the right.
 pub(super) fn render(
     this: &mut Workspace,
     _: &mut Window,
@@ -554,27 +578,57 @@ pub(super) fn render(
     this.people.as_ref()?;
     let p = theme::palette(cx);
     let shown = this.people_shown();
-    let project = this
-        .selected
-        .and_then(|id| this.engine.model().project(id).map(|p| p.name.clone()));
+    let (project, zone, currency) = {
+        let model = this.engine.model();
+        let project = this
+            .selected
+            .and_then(|id| model.project(id).map(|p| p.name.clone()));
+        let currency = model.finance().then(|| {
+            model
+                .currency()
+                .map_or_else(|| "Not set".to_owned(), |c| c.to_string())
+        });
+        (project, model.time_zone().to_owned(), currency)
+    };
     let may_invite = this.may_invite();
-    let zone = this.engine.model().time_zone().to_owned();
+    let may_rates = this.may_rates();
+    let title = this.title.clone();
     let people = this.people.as_mut()?;
+    let section = people.section;
     let invite = people.invite.as_ref().map(|invite| invite.input.clone());
     let screen_focus = people.focus.clone();
-    let alone = shown.len() < 2;
-    let rows: Vec<AnyElement> = shown
-        .iter()
-        .map(|person| {
-            let focus = people
-                .rows
-                .entry(person.user)
-                .or_insert_with(|| cx.focus_handle().tab_stop(true))
-                .clone();
-            row(person, project.as_deref(), &focus, &p, cx)
-        })
-        .collect();
-    let active = shown.iter().filter(|person| !person.archived).count();
+    let tabs = people.tabs.clone();
+    let [invite_button, zone_button, currency_button, theme_button] = people.buttons.clone();
+    let body = match section {
+        Section::Members => {
+            let rows: Vec<AnyElement> = shown
+                .iter()
+                .map(|person| {
+                    let focus = people
+                        .rows
+                        .entry(person.user)
+                        .or_insert_with(|| cx.focus_handle().tab_stop(true))
+                        .clone();
+                    row(person, project.as_deref(), &focus, &p, cx)
+                })
+                .collect();
+            members(
+                &shown,
+                rows,
+                (may_invite, &zone, project.as_deref()),
+                (invite, &invite_button),
+                &p,
+                cx,
+            )
+        }
+        Section::General => general(
+            &title,
+            &zone,
+            currency.map(|code| (code, may_rates)),
+            [&zone_button, &currency_button, &theme_button],
+            &p,
+        ),
+    };
     Some(
         div()
             .id("people")
@@ -586,75 +640,188 @@ pub(super) fn render(
             .min_w_0()
             .h_full()
             .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
             .rounded(px(8.))
             .bg(p.surface)
             .border_1()
             .border_color(p.border)
-            .child(header(active, may_invite, &zone, &p))
-            .when_some(invite, |screen, input| screen.child(invite_bar(&input, &p)))
+            .child(nav(
+                section,
+                shown.iter().filter(|person| !person.archived).count(),
+                &tabs,
+                &p,
+                cx,
+            ))
             .child(
                 div()
-                    .id("people-rows")
-                    .role(Role::List)
-                    .aria_label("Members")
+                    .id("settings-page")
                     .flex_1()
-                    .min_h_0()
+                    .min_w_0()
+                    .h_full()
                     .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .children(rows)
-                    .when(alone, |list| {
-                        let text = if may_invite {
-                            "Only you so far. Press I to invite someone by email."
-                        } else {
-                            "Only you so far."
-                        };
-                        list.child(
-                            div()
-                                .id("people-empty")
-                                .role(Role::Label)
-                                .aria_label(text)
-                                .px_2()
-                                .pt_3()
-                                .text_color(p.text_muted)
-                                .child(text),
-                        )
-                    }),
+                    .px(px(36.))
+                    .pt(px(28.))
+                    .pb(px(28.))
+                    .child(body),
             )
             .into_any_element(),
     )
 }
 
-fn header(active: usize, may_invite: bool, zone: &str, p: &theme::Palette) -> impl IntoElement {
-    let days = format!("Days count in {zone}");
-    let hint = if may_invite {
-        "I invite · R role · Shift+R project role · F finance · Shift+Delete archive · Shift+C copy \
-         invite · Shift+Z time zone"
-    } else {
-        "Shift+C copies an invite"
+impl Workspace {
+    fn show_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(people) = &mut self.people {
+            people.section = section;
+            if section == Section::General {
+                people.tabs[0].focus(window, cx);
+            }
+        }
+        if section == Section::Members {
+            self.focus_first_person(window, cx);
+        }
+        if self.people.is_some() {
+            cx.notify();
+        }
+    }
+}
+
+/// Settings' own sections: General and Members.
+fn nav(
+    section: Section,
+    count: usize,
+    tabs: &[FocusHandle; 2],
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let item = |id: &'static str, name: &'static str, glyph: Icon, at: Section, focus| {
+        let current = section == at;
+        control(id, Role::Tab, name, focus, p)
+            .debug_selector(move || id.to_owned())
+            .aria_selected(current)
+            .h(px(34.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .text_size(px(13.5))
+            .when(current, |item| {
+                item.bg(p.active).font_weight(FontWeight::MEDIUM)
+            })
+            .text_color(if current { p.text } else { p.text_2 })
+            .on_click(cx.listener(move |this, _, window, cx| this.show_section(at, window, cx)))
+            .child(ui::icon(
+                glyph,
+                15.,
+                if current { p.text } else { p.text_muted },
+            ))
+            .child(div().flex_1().child(name))
     };
+    let [general, members] = tabs;
     div()
+        .w(px(230.))
+        .flex_none()
+        .h_full()
+        .border_r_1()
+        .border_color(p.border)
+        .px(px(14.))
+        .pt(px(28.))
         .flex()
-        .items_baseline()
-        .gap_2()
+        .flex_col()
+        .gap(px(2.))
         .child(
             div()
-                .id("people-title")
+                .id("settings-title")
                 .role(Role::Heading)
-                .aria_label("People")
-                .text_size(px(16.))
+                .aria_label("Settings")
+                .px(px(10.))
+                .pb(px(18.))
+                .text_size(px(20.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("People"),
+                .child("Settings"),
         )
         .child(
             div()
+                .px(px(10.))
+                .pb(px(6.))
+                .text_size(px(12.))
                 .text_color(p.text_muted)
-                .child(format!("{active} active")),
+                .child("Workspace"),
         )
+        .child(
+            div()
+                .id("settings-sections")
+                .role(Role::TabList)
+                .aria_label("Settings")
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(item(
+                    "settings-general",
+                    "General",
+                    Icon::Settings,
+                    Section::General,
+                    general,
+                ))
+                .child(
+                    item(
+                        "settings-members",
+                        "Members",
+                        Icon::UserPlus,
+                        Section::Members,
+                        members,
+                    )
+                    .child(ui::count(count, p)),
+                ),
+        )
+}
+
+/// A section's title, its line, and an action on the right.
+fn section_head(title: &'static str, line: Div, action: Option<Stateful<Div>>) -> Div {
+    div()
+        .pb(px(20.))
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap(px(16.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(22.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .child(line),
+        )
+        .children(action)
+}
+
+/// Everyone in the workspace as a table: who, role, finance access and status.
+fn members(
+    shown: &[Person],
+    rows: Vec<AnyElement>,
+    (may_invite, zone, project): (bool, &str, Option<&str>),
+    (invite, invite_button): (Option<Entity<InputState>>, &FocusHandle),
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let active = shown
+        .iter()
+        .filter(|person| !person.archived && !person.invited)
+        .count();
+    let invited = shown.iter().filter(|person| person.invited).count();
+    let days = format!("Days count in {zone}");
+    let line = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(6.))
+        .text_size(px(13.))
+        .text_color(p.text_muted)
+        .child(format!(
+            "{active} active, {invited} invited. Finance access shows rates, costs and budgets."
+        ))
         .child(
             div()
                 .id("people-zone")
@@ -662,18 +829,104 @@ fn header(active: usize, may_invite: bool, zone: &str, p: &theme::Palette) -> im
                 .aria_label(days.clone())
                 .text_color(p.text_faint)
                 .child(days),
-        )
-        .child(div().flex_1())
+        );
+    let action = may_invite.then(|| {
+        ui::primary("people-invite", "Invite people", invite_button, p)
+            .on_click(cx.listener(|this, _, window, cx| this.start_invite(window, cx)))
+            .child(ui::icon(Icon::Plus, 14., p.on_primary))
+            .child("Invite people")
+    });
+    let alone = shown.len() < 2;
+    let hint = if may_invite {
+        "J and K pick someone · I invite · R role · Shift+R project role · F finance · \
+         Shift+Delete archive · Shift+C copy invite · Shift+Z time zone"
+    } else {
+        "J and K pick someone · Shift+C copies an invite"
+    };
+    div()
+        .flex()
+        .flex_col()
+        .child(section_head("Members", line, action))
+        .when_some(invite, |page, input| page.child(invite_bar(&input, p)))
+        .child(table(rows, project, p))
+        .when(alone, |page| {
+            let text = if may_invite {
+                "Only you so far. Invite people, or press I, to add someone by email."
+            } else {
+                "Only you so far."
+            };
+            page.child(
+                div()
+                    .id("people-empty")
+                    .role(Role::Label)
+                    .aria_label(text)
+                    .pt(px(14.))
+                    .text_size(px(13.))
+                    .text_color(p.text_muted)
+                    .child(text),
+            )
+        })
         .child(
             div()
-                .text_color(p.text_faint)
+                .pt(px(14.))
                 .text_size(px(12.))
+                .text_color(p.text_faint)
                 .child(hint),
+        )
+}
+
+/// The members' card: column names over the rows.
+fn table(rows: Vec<AnyElement>, project: Option<&str>, p: &theme::Palette) -> Div {
+    let heading = |text: String, width: Option<f32>| {
+        let cell = div()
+            .text_size(px(12.))
+            .text_color(p.text_muted)
+            .child(text);
+        match width {
+            Some(width) => cell.w(px(width)).flex_none(),
+            None => cell.flex_1(),
+        }
+    };
+    div()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(p.card_border)
+        .bg(p.card)
+        .overflow_hidden()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .h(px(40.))
+                .px(px(16.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .border_b_1()
+                .border_color(p.card_border)
+                .child(heading("Member".to_owned(), None))
+                .when_some(project, |row, project| {
+                    row.child(heading(format!("In {project}"), Some(PROJECT)))
+                })
+                .child(heading("Role".to_owned(), Some(ROLE)))
+                .child(heading("Finance access".to_owned(), Some(FINANCE)))
+                .child(heading("Status".to_owned(), Some(STATUS))),
+        )
+        .child(
+            div()
+                .id("people-rows")
+                .role(Role::List)
+                .aria_label("Members")
+                .flex()
+                .flex_col()
+                .children(rows),
         )
 }
 
 fn invite_bar(input: &Entity<InputState>, p: &theme::Palette) -> impl IntoElement {
     div()
+        .pb(px(14.))
         .flex()
         .items_center()
         .gap_2()
@@ -691,6 +944,32 @@ fn invite_bar(input: &Entity<InputState>, p: &theme::Palette) -> impl IntoElemen
         )
 }
 
+const PROJECT: f32 = 110.;
+const ROLE: f32 = 120.;
+const FINANCE: f32 = 120.;
+const STATUS: f32 = 110.;
+
+/// A switch: a pill with a knob, on to the right.
+fn switch(on: bool, p: &theme::Palette) -> Div {
+    div()
+        .w(px(34.))
+        .h(px(20.))
+        .flex_none()
+        .rounded(px(10.))
+        .p(px(2.))
+        .bg(if on { p.accent } else { p.border_strong })
+        .flex()
+        .when(on, Styled::justify_end)
+        .child(
+            div()
+                .size(px(16.))
+                .rounded_full()
+                .bg(gpui_kit::white())
+                .shadow_xs(),
+        )
+}
+
+/// One member: avatar, name and email, project role, role, finance access and status.
 fn row(
     person: &Person,
     project: Option<&str>,
@@ -699,21 +978,12 @@ fn row(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let user = person.user;
-    let initial: SharedString = person
-        .name
-        .chars()
-        .next()
-        .map_or_else(String::new, |c| c.to_uppercase().collect())
-        .into();
-    let chip = |text: &'static str, color| {
-        div()
-            .px_1p5()
-            .rounded(px(4.))
-            .border_1()
-            .border_color(p.border)
-            .text_size(px(11.))
-            .text_color(color)
-            .child(text)
+    let (status, colour) = if person.archived {
+        ("Archived", p.text_faint)
+    } else if person.invited {
+        ("Invited", p.warn)
+    } else {
+        ("Active", theme::LIVE)
     };
     control(
         user.as_uuid(),
@@ -722,64 +992,271 @@ fn row(
         focus,
         p,
     )
+    .min_h(px(58.))
+    .px(px(16.))
+    .rounded_none()
+    .border_b_1()
+    .border_color(p.card_border)
     .flex()
     .items_center()
-    .gap_3()
-    .px_2()
-    .py_1p5()
+    .gap(px(12.))
     .when(person.archived, |row| row.opacity(0.6))
     .on_click(cx.listener(move |this, _, window, cx| this.focus_person(user, window, cx)))
-    .child(
-        div()
-            .size(px(24.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(p.raised)
-            .text_size(px(11.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(initial),
-    )
     .child(
         div()
             .flex_1()
             .min_w_0()
             .flex()
-            .flex_col()
-            .child(div().truncate().child(person.name.clone()))
+            .items_center()
+            .gap(px(12.))
+            .child(ui::avatar(&person.name, 32., false, p))
             .child(
                 div()
-                    .truncate()
-                    .text_size(px(12.))
-                    .text_color(p.text_muted)
-                    .child(person.email.clone()),
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(person.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .font_family(theme::MONO)
+                            .text_size(px(11.5))
+                            .text_color(p.text_muted)
+                            .child(person.email.clone()),
+                    ),
             ),
     )
-    .when(person.invited, |row| {
-        row.child(chip("Invited", p.accent_text))
-    })
-    .when(person.archived, |row| {
-        row.child(chip("Archived", p.text_muted))
-    })
-    .when(person.finance, |row| {
-        row.child(chip("Finance", p.text_muted))
-    })
-    .when_some(person.project_role.zip(project), |row, (role, project)| {
+    .when(project.is_some(), |row| {
         row.child(
             div()
-                .text_size(px(12.))
-                .text_color(p.text_muted)
-                .child(format!("{} in {project}", project_role_label(role))),
+                .w(px(PROJECT))
+                .flex_none()
+                .text_size(px(12.5))
+                .text_color(p.text_2)
+                .child(
+                    person
+                        .project_role
+                        .map_or("Not in project", project_role_label),
+                ),
         )
     })
     .child(
         div()
-            .w(px(64.))
+            .w(px(ROLE))
             .flex_none()
-            .text_size(px(12.))
-            .child(role_label(person.role)),
+            .flex()
+            .child(role_button(person, p, cx)),
+    )
+    .child(
+        div()
+            .w(px(FINANCE))
+            .flex_none()
+            .flex()
+            .child(finance_switch(person, p, cx)),
+    )
+    .child(
+        div()
+            .w(px(STATUS))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(px(12.5))
+            .text_color(colour)
+            .child(div().size(px(6.)).rounded_full().bg(colour))
+            .child(status),
     )
     .into_any_element()
+}
+
+/// A member's role as a small menu button; R does the same on the picked row.
+fn role_button(person: &Person, p: &theme::Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    let user = person.user;
+    div()
+        .id(SharedString::from(format!("role-{}", user.as_uuid())))
+        .role(Role::Button)
+        .aria_label(format!("Role, {}", role_label(person.role)))
+        .h(px(28.))
+        .px(px(10.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(p.border_strong)
+        .bg(p.control)
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(12.5))
+        .cursor_pointer()
+        .hover(|style| style.bg(p.hover))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.focus_person(user, window, cx);
+            this.pick_role(window, cx);
+        }))
+        .child(role_label(person.role))
+        .child(ui::icon(Icon::ChevronDown, 12., p.text_muted))
+}
+
+/// A member's finance access as a switch; F does the same on the picked row.
+fn finance_switch(
+    person: &Person,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let user = person.user;
+    let guest = person.role == WorkspaceRole::Guest;
+    div()
+        .id(SharedString::from(format!("finance-{}", user.as_uuid())))
+        .role(Role::Switch)
+        .aria_label("Finance access")
+        .aria_toggled(if person.finance {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .w(px(34.))
+        .when(guest, |cell| cell.opacity(0.4))
+        .when(!guest, Styled::cursor_pointer)
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.focus_person(user, window, cx);
+            this.toggle_finance(window, cx);
+        }))
+        .child(switch(person.finance, p))
+}
+
+/// One line of General: what it is, its value, and optionally a button to change it.
+fn setting(name: &'static str, value: String, p: &theme::Palette) -> Div {
+    div()
+        .min_h(px(58.))
+        .px(px(16.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .border_b_1()
+        .border_color(p.card_border)
+        .child(
+            div()
+                .w(px(180.))
+                .flex_none()
+                .text_size(px(13.))
+                .text_color(p.text_muted)
+                .child(name),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.5))
+                .child(value),
+        )
+}
+
+/// A small outlined button that runs `action`.
+fn change(
+    id: &'static str,
+    label: &'static str,
+    text: &'static str,
+    action: fn() -> Box<dyn gpui_kit::Action>,
+    focus: &FocusHandle,
+    p: &theme::Palette,
+) -> Stateful<Div> {
+    let ring = p.accent_text;
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .role(Role::Button)
+        .aria_label(label)
+        .h(px(30.))
+        .px(px(12.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(p.border_strong)
+        .bg(p.control)
+        .flex()
+        .items_center()
+        .text_size(px(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .hover(|style| style.bg(p.hover))
+        .track_focus(focus)
+        .focus_visible(move |style| style.border_color(ring))
+        .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
+        .child(text)
+}
+
+/// The workspace's name, time zone, currency (finance members) and the theme.
+fn general(
+    title: &SharedString,
+    zone: &str,
+    currency: Option<(String, bool)>,
+    [zone_button, currency_button, theme_button]: [&FocusHandle; 3],
+    p: &theme::Palette,
+) -> Div {
+    let theme_name = match p.mode {
+        theme::Mode::Dark => "Dark",
+        theme::Mode::Light => "Light",
+    };
+    div()
+        .flex()
+        .flex_col()
+        .child(section_head(
+            "General",
+            div()
+                .text_size(px(13.))
+                .text_color(p.text_muted)
+                .child("How this workspace counts days and money, and how Loomis looks."),
+            None,
+        ))
+        .child(
+            div()
+                .rounded(px(12.))
+                .border_1()
+                .border_color(p.card_border)
+                .bg(p.card)
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .child(setting("Workspace", title.to_string(), p))
+                .child(
+                    setting("Time zone", format!("Days count in {zone}"), p).child(change(
+                        "settings-zone",
+                        "Change the time zone, Shift+Z",
+                        "Change",
+                        || Box::new(ChangeTimeZone),
+                        zone_button,
+                        p,
+                    )),
+                )
+                .children(currency.map(|(code, may_change)| {
+                    setting("Currency", code, p).when(may_change, |line| {
+                        line.child(change(
+                            "settings-currency",
+                            "Change the currency",
+                            "Change",
+                            || Box::new(ChangeCurrency),
+                            currency_button,
+                            p,
+                        ))
+                    })
+                }))
+                .child(
+                    setting("Appearance", theme_name.to_owned(), p).child(change(
+                        "settings-theme",
+                        "Switch light or dark, Ctrl+Shift+L",
+                        "Switch",
+                        || Box::new(ToggleTheme),
+                        theme_button,
+                        p,
+                    )),
+                ),
+        )
 }

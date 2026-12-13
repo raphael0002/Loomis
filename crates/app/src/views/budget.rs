@@ -211,7 +211,7 @@ impl Workspace {
         can(&actor, Action::ManageBudget, &target)
     }
 
-    fn may_rates(&self) -> bool {
+    pub(super) fn may_rates(&self) -> bool {
         let target = Target {
             visibility: Visibility::Private,
             assignee: None,
