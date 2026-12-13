@@ -159,6 +159,7 @@ impl Workspace {
         self.close_insights(window, cx);
         self.close_github(window, cx);
         self.close_mine(window, cx);
+        self.close_timesheet(window, cx);
         self.close_reports(window, cx);
         if self.inbox.is_none() {
             self.close_picker(window, cx);

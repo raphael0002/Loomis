@@ -78,6 +78,14 @@ pub(super) fn now() -> jiff::ZonedDateTime {
     zoned(jiff::Timestamp::now())
 }
 
+/// "09:05": the workspace's wall clock at `ms` (since 1970); empty if it can't be read.
+pub(super) fn clock_at(ms: i64) -> String {
+    jiff::Timestamp::from_millisecond(ms).map_or_else(
+        |_| String::new(),
+        |at| zoned(at).strftime("%H:%M").to_string(),
+    )
+}
+
 /// The calendar day of `at`.
 fn day_of(at: &jiff::ZonedDateTime) -> Option<Day> {
     let date = at.date();
@@ -271,7 +279,7 @@ impl Workspace {
                 current: issue.labels.first().map(|label| Value::Label(*label)),
                 checked: Some(issue.labels.iter().map(|l| Value::Label(*l)).collect()),
                 typed: Some(Typed {
-                    offer: offer_label,
+                    offer: std::rc::Rc::new(offer_label),
                     hint: "Type a name to create a label.",
                 }),
             },
@@ -286,7 +294,7 @@ impl Workspace {
                 );
                 // Only project managers create milestones, so only they are offered it.
                 let typed = Typed {
-                    offer: offer_milestone,
+                    offer: std::rc::Rc::new(offer_milestone),
                     hint: "Type a name to create a milestone.",
                 };
                 Options {
@@ -309,7 +317,7 @@ impl Workspace {
                         .map(|c| plain(cycle_text(c, today), Value::Cycle(Some(c.id)))),
                 );
                 let typed = Typed {
-                    offer: offer_cycle,
+                    offer: std::rc::Rc::new(offer_cycle),
                     hint: "Type its days, such as today to 2027-01-10, to create a cycle.",
                 };
                 Options {
@@ -334,7 +342,7 @@ impl Workspace {
                     current: Some(Value::Estimate(issue.estimate)),
                     checked: None,
                     typed: Some(Typed {
-                        offer: offer_estimate,
+                        offer: std::rc::Rc::new(offer_estimate),
                         hint: "Or type a number of points, up to 1000.",
                     }),
                 }
@@ -759,7 +767,7 @@ fn due_options(issue: &IssueRow) -> Options {
         current: Some(Value::Due(issue.due)),
         checked: None,
         typed: Some(Typed {
-            offer: offer_due,
+            offer: std::rc::Rc::new(offer_due),
             hint: "Or type a date as YYYY-MM-DD.",
         }),
     }

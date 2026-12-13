@@ -66,6 +66,7 @@ impl Workspace {
         self.close_budget(window, cx);
         self.close_insights(window, cx);
         self.close_mine(window, cx);
+        self.close_timesheet(window, cx);
         self.close_reports(window, cx);
         if self.github.is_none() {
             self.close_picker(window, cx);
@@ -114,7 +115,7 @@ impl Workspace {
         self.open_github(window, cx);
         self.show_picker(Aim::Repo(project), window, cx, |window, cx| {
             Picker::new("Connect a GitHub repo", Vec::new(), None, window, cx).typed(Typed {
-                offer: offer_repo,
+                offer: std::rc::Rc::new(offer_repo),
                 hint: "Type the repo as owner/name, or paste its GitHub address.",
             })
         });

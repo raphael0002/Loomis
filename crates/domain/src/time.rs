@@ -32,6 +32,12 @@ pub struct Worklog {
 /// `1h 30m`, `90m`, `90`, `1.5h` or `1:30`, then `today`, `yesterday` or `YYYY-MM-DD`, then a
 /// note. The day defaults to `today`.
 pub fn parse_worklog(text: &str, today: Day) -> Result<Worklog, DomainError> {
+    parse_worklog_on(text, today, today)
+}
+
+/// As [`parse_worklog`], but a worklog naming no day falls on `on`; `today` and `yesterday`
+/// still mean the real ones.
+pub fn parse_worklog_on(text: &str, today: Day, on: Day) -> Result<Worklog, DomainError> {
     let mut words = text.split_whitespace().peekable();
     let mut minutes: u32 = 0;
     let mut first = true;
@@ -67,7 +73,7 @@ pub fn parse_worklog(text: &str, today: Day) -> Result<Worklog, DomainError> {
     }
     Ok(Worklog {
         minutes,
-        day: day.unwrap_or(today),
+        day: day.unwrap_or(on),
         note,
     })
 }

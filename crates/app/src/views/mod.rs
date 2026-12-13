@@ -22,6 +22,7 @@ mod sidebar;
 mod thread;
 mod time;
 mod time_zone;
+mod timesheet;
 mod title_bar;
 mod view_bar;
 
@@ -126,6 +127,7 @@ actions!(
         OpenHome,
         OpenMyIssues,
         OpenReports,
+        OpenTimesheet,
         OpenGithub,
         ConnectRepository,
         DisconnectRepository,
@@ -196,6 +198,8 @@ pub(crate) struct Workspace {
     mine: Option<mine::Screen>,
     /// Reports across projects, shown instead of the issues while open.
     reports: Option<reports::Screen>,
+    /// Your week, shown instead of the issues while open.
+    timesheet: Option<timesheet::Screen>,
     /// A project's connected GitHub repos, shown instead of its issues while open.
     github: Option<github::Screen>,
     /// The places behind and ahead of this one, for Back and Forward.
@@ -295,6 +299,7 @@ impl Workspace {
             insights: None,
             mine: None,
             reports: None,
+            timesheet: None,
             github: None,
             history: history::History::default(),
             title_focus: title_bar::Focus::new(cx),
@@ -596,6 +601,7 @@ impl Workspace {
         self.close_budget(window, cx);
         self.close_insights(window, cx);
         self.close_mine(window, cx);
+        self.close_timesheet(window, cx);
         self.close_reports(window, cx);
         self.close_github(window, cx);
         if !self.list.open_input(window, cx) {
@@ -629,6 +635,7 @@ impl Workspace {
             .or_else(|| insights::render(self, window, cx))
             .or_else(|| mine::render(self, window, cx))
             .or_else(|| reports::render(self, window, cx))
+            .or_else(|| timesheet::render(self, window, cx))
             .or_else(|| github::render(self, window, cx))
     }
 
@@ -640,6 +647,7 @@ impl Workspace {
             || self.insights.is_some()
             || self.mine.is_some()
             || self.reports.is_some()
+            || self.timesheet.is_some()
             || self.github.is_some()
     }
 
@@ -668,7 +676,7 @@ impl Workspace {
         if self.mine.is_some() {
             return self.step_mine(rows, window, cx);
         }
-        if self.reports.is_some() {
+        if self.reports.is_some() || self.timesheet.is_some() {
             return;
         }
         if self.github.is_some() {
@@ -734,6 +742,7 @@ impl Workspace {
             || self.close_insights(window, cx)
             || self.close_mine(window, cx)
             || self.close_reports(window, cx)
+            || self.close_timesheet(window, cx)
             || self.close_github(window, cx)
             || self.close_panel(window, cx)
             || self.toasts.pop_back().is_some();
@@ -1057,6 +1066,7 @@ fn screen_actions(
         insights::actions,
         mine::actions,
         reports::actions,
+        timesheet::actions,
         github::actions,
     ]
     .into_iter()

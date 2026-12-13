@@ -56,11 +56,14 @@ pub(super) struct Choice {
     pub(super) detail: Option<&'static str>,
 }
 
+/// Names the option a query offers; `None` when it offers nothing.
+pub(super) type Offer = std::rc::Rc<dyn Fn(&str) -> Option<String>>;
+
 /// A picker option made from the query: `offer` names it for a query, `None` when the
 /// query offers nothing; `hint` says what may be typed.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Typed {
-    pub(super) offer: fn(&str) -> Option<String>,
+    pub(super) offer: Offer,
     pub(super) hint: &'static str,
 }
 
@@ -177,6 +180,7 @@ impl Picker {
                 let query = text.trim();
                 self.offer = self
                     .typed
+                    .as_ref()
                     .and_then(|typed| (typed.offer)(query))
                     .filter(|offered| {
                         !self.choices.iter().any(|c| {
@@ -324,7 +328,7 @@ impl Render for Picker {
 impl Picker {
     /// What may be typed, while the query offers nothing.
     fn hint_row(&self, p: &theme::Palette) -> Option<gpui_kit::Div> {
-        let typed = self.typed.filter(|_| self.offer.is_none())?;
+        let typed = self.typed.as_ref().filter(|_| self.offer.is_none())?;
         Some(
             div()
                 .px_3()

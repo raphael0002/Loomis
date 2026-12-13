@@ -66,7 +66,8 @@ pub(super) enum Aim {
     /// Reactions on a comment.
     Comment(domain::CommentId),
     /// Time logged by hand on an issue.
-    Log(IssueId),
+    /// Log time on the issue, on the day given unless the text names one.
+    Log(IssueId, domain::Day),
     /// One of your time entries.
     Entry(TimeEntryId),
     /// A project's hours or money budget.
@@ -239,6 +240,7 @@ impl Workspace {
         self.close_insights(window, cx);
         self.close_github(window, cx);
         self.close_mine(window, cx);
+        self.close_timesheet(window, cx);
         self.close_reports(window, cx);
         let changed = self.selected != Some(project);
         if changed {
@@ -262,7 +264,7 @@ impl Workspace {
                 Aim::Issues(ids) | Aim::Field(_, ids) => {
                     ids.iter().any(|id| elsewhere(*id, &model))
                 }
-                Aim::Log(id) => elsewhere(*id, &model),
+                Aim::Log(id, _) => elsewhere(*id, &model),
                 // The filter offers the old project's statuses.
                 Aim::Filter
                 | Aim::Grouping
@@ -319,7 +321,7 @@ impl Workspace {
         if gone {
             if self.picker.as_ref().is_some_and(|picker| {
                 matches!(&picker.aim, Aim::Issues(ids) | Aim::Field(_, ids) if ids.contains(&panel.issue))
-                    || matches!(&picker.aim, Aim::Log(id) if *id == panel.issue)
+                    || matches!(&picker.aim, Aim::Log(id, _) if *id == panel.issue)
             }) {
                 self.picker = None;
             }
@@ -539,10 +541,10 @@ impl Workspace {
                 let comment = *comment;
                 self.toggle_reaction(comment, value, cx);
             }
-            Aim::Log(issue) => {
+            Aim::Log(issue, day) => {
                 if let Value::Minutes(minutes) = value {
                     let issue = *issue;
-                    self.logged_preset(issue, minutes, cx);
+                    self.logged_preset(issue, *day, minutes, cx);
                 }
             }
             Aim::Entry(id) => {
@@ -587,9 +589,10 @@ impl Workspace {
     fn typed(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (property, ids) = match self.picker.as_ref().map(|open| &open.aim) {
             Some(Aim::Field(property, ids)) => (*property, ids.clone()),
-            Some(Aim::Log(issue)) => {
+            Some(Aim::Log(issue, day)) => {
                 let issue = *issue;
-                self.typed_worklog(issue, text, cx);
+                let day = *day;
+                self.typed_worklog(issue, day, text, cx);
                 self.close_picker(window, cx);
                 return;
             }

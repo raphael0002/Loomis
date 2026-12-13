@@ -174,6 +174,7 @@ impl Workspace {
         self.close_insights(window, cx);
         self.close_github(window, cx);
         self.close_mine(window, cx);
+        self.close_timesheet(window, cx);
         self.close_reports(window, cx);
         if self.budget.is_none() {
             self.close_picker(window, cx);
@@ -256,12 +257,12 @@ impl Workspace {
         };
         let typed = if kind == BudgetKind::Money {
             Typed {
-                offer: offers(self.engine.model().currency()).0,
+                offer: std::rc::Rc::new(offers(self.engine.model().currency()).0),
                 hint: "Type an amount such as 5000 or 12,500.50.",
             }
         } else {
             Typed {
-                offer: offer_hours,
+                offer: std::rc::Rc::new(offer_hours),
                 hint: "Type hours such as 40, 37.5 or 40h 30m.",
             }
         };
@@ -364,7 +365,7 @@ impl Workspace {
         let offer = offers(self.engine.model().currency()).1;
         self.show_picker(Aim::Rate(project, user), window, cx, |window, cx| {
             Picker::new(title, Vec::new(), None, window, cx).typed(Typed {
-                offer,
+                offer: std::rc::Rc::new(offer),
                 hint: "Type a cost an hour such as 75, then from and a date, then here for this \
                        project only.",
             })
@@ -476,7 +477,7 @@ impl Workspace {
         self.open_budget(window, cx);
         self.show_picker(Aim::Currency, window, cx, |window, cx| {
             Picker::new("Workspace currency", Vec::new(), None, window, cx).typed(Typed {
-                offer: offer_currency,
+                offer: std::rc::Rc::new(offer_currency),
                 hint: "Type a code such as EUR or INR. It changes only while no rate or money \
                        budget uses the current one.",
             })

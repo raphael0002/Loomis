@@ -36,8 +36,8 @@ pub use github::{
     repo_name, valid_secret,
 };
 pub use home::{
-    HomeCounts, Section, WEEK_TARGET_MINUTES, WeekHours, home_counts, progress_percent,
-    progress_step, section, week_hours,
+    HomeCounts, Section, SheetRow, WEEK_TARGET_MINUTES, WeekHours, home_counts, progress_percent,
+    progress_step, section, timesheet, week_hours, week_start,
 };
 pub use id::{
     AttachmentId, CommentId, CycleId, GitLinkId, IssueId, LabelId, MilestoneId, NotificationId,
@@ -76,6 +76,7 @@ pub use sort_key::SortKey;
 pub use time::{
     AutoTimer, ENTRY_MAX_MINUTES, ENTRY_SNAPSHOT_DAYS, NOTE_MAX, Worklog, auto_timer,
     can_edit_entry, clock_text, duration_text, elapsed_minutes, parse_hours, parse_worklog,
+    parse_worklog_on,
 };
 pub use timeline::{Facts, IssueNow, Rewind, Was, rewind, time_in_status};
 pub use view::{

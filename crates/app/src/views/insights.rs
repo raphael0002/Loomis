@@ -147,6 +147,7 @@ impl Workspace {
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
         self.close_mine(window, cx);
+        self.close_timesheet(window, cx);
         self.close_reports(window, cx);
         self.close_github(window, cx);
         if self.insights.is_none() {
@@ -198,7 +199,7 @@ impl Workspace {
             .map_or_else(String::new, |p| p.key.clone());
         self.show_picker(Aim::Dates(project), window, cx, |window, cx| {
             Picker::new(format!("Dates for {key}"), Vec::new(), None, window, cx).typed(Typed {
-                offer: offer_dates,
+                offer: std::rc::Rc::new(offer_dates),
                 hint: "Type a start and a target such as today to 2027-03-31, to 2027-03-31 for \
                        a target only, or clear.",
             })

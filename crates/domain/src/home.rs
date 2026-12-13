@@ -16,6 +16,11 @@ fn week_end(day: Day) -> Day {
     day.plus(6 - weekday)
 }
 
+/// Monday of `day`'s week.
+pub fn week_start(day: Day) -> Day {
+    week_end(day).plus(-6)
+}
+
 /// The Home section of an issue in `category` due `due`, as of `today`; `None` when it stays
 /// off Home.
 pub fn section(category: StatusCategory, due: Option<Day>, today: Day) -> Option<Section> {
@@ -119,6 +124,44 @@ pub fn home_counts(mine: &[(StatusCategory, Option<Day>)], today: Day) -> HomeCo
         }
     }
     counts
+}
+
+/// One row of a week's timesheet: minutes Monday to Sunday, their sum, and those billable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SheetRow<K> {
+    pub key: K,
+    pub days: [u32; 7],
+    pub total: u32,
+    pub billable: u32,
+}
+
+/// Sums `(key, day, minutes, billable)` entries in the week from `monday` into one row per key,
+/// in key order; entries on other weeks are left out.
+pub fn timesheet<K: Ord + Copy>(entries: &[(K, Day, u16, bool)], monday: Day) -> Vec<SheetRow<K>> {
+    let mut rows = std::collections::BTreeMap::new();
+    for &(key, day, minutes, bill) in entries {
+        let Some(at) = usize::try_from(day.days() - monday.days())
+            .ok()
+            .filter(|at| *at < 7)
+        else {
+            continue;
+        };
+        let row = rows.entry(key).or_insert(SheetRow {
+            key,
+            days: [0; 7],
+            total: 0,
+            billable: 0,
+        });
+        let minutes = u32::from(minutes);
+        if let Some(slot) = row.days.get_mut(at) {
+            *slot = slot.saturating_add(minutes);
+        }
+        row.total = row.total.saturating_add(minutes);
+        if bill {
+            row.billable = row.billable.saturating_add(minutes);
+        }
+    }
+    rows.into_values().collect()
 }
 
 #[cfg(test)]

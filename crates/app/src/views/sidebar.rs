@@ -14,7 +14,7 @@ use gpui_kit::{
 
 use super::{
     ColumnLeft, ColumnRight, CreateIssue, OpenHome, OpenInbox, OpenMyIssues, OpenPeople,
-    OpenReports, ToggleSidebar, Workspace, mine::Kind, pins,
+    OpenReports, OpenTimesheet, ToggleSidebar, Workspace, mine::Kind, pins,
 };
 use crate::{icons::Icon, theme, ui};
 
@@ -36,6 +36,7 @@ pub(super) struct Focus {
     home: FocusHandle,
     inbox: FocusHandle,
     my_issues: FocusHandle,
+    timesheet: FocusHandle,
     reports: FocusHandle,
     settings: FocusHandle,
     new_project: FocusHandle,
@@ -62,6 +63,7 @@ impl Focus {
             home: stop(),
             inbox: stop(),
             my_issues: stop(),
+            timesheet: stop(),
             reports: stop(),
             settings: stop(),
             new_project: stop(),
@@ -552,6 +554,17 @@ fn nav(this: &Workspace, mine: usize, p: &theme::Palette) -> Div {
             .when(mine > 0, |row| {
                 row.child(ui::badge(count(mine), p.border_strong, p.text_2))
             }),
+        )
+        .child(
+            page(
+                "timesheet-entry",
+                "Timesheet",
+                "Timesheet, G then T".to_owned(),
+                Icon::Clock,
+                this.timesheet.is_some(),
+                &s.timesheet,
+            )
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenTimesheet), cx)),
         )
         .child(
             page(

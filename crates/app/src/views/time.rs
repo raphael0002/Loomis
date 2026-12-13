@@ -5,7 +5,7 @@ use std::{collections::HashMap, time::Duration};
 
 use domain::{
     Action, AutoTimer, Day, IssueId, Target, TimeEntryId, Worklog, auto_timer, can, clock_text,
-    duration_text, elapsed_minutes, parse_worklog,
+    duration_text, elapsed_minutes, parse_worklog, parse_worklog_on,
 };
 use gpui_kit::{AnyElement, FocusHandle, Role, SharedString, Window, div, prelude::*, px};
 use protocol::{IssueRow, Op, TimeSource};
@@ -25,10 +25,10 @@ use crate::{icons::Icon, theme, tray, ui};
 const PRESETS: [u16; 4] = [15, 30, 60, 120];
 const MINUTE_MS: i64 = 60_000;
 
-/// "Log 1h 30m today: fixed the redirect".
-fn offer_worklog(query: &str) -> Option<String> {
+/// "Log 1h 30m today: fixed the redirect", the day `on` unless the query names one.
+fn offer_worklog(query: &str, on: Day) -> Option<String> {
     let today = today();
-    let log = parse_worklog(query, today).ok()?;
+    let log = parse_worklog_on(query, today, on).ok()?;
     let mut text = format!(
         "Log {} {}",
         duration_text(log.minutes.into()),
@@ -207,9 +207,19 @@ impl Workspace {
 
     /// Shift+T: the Log time picker for the target issue.
     pub(super) fn open_log_time(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(issue) = self.target() else {
-            return;
-        };
+        if let Some(issue) = self.target() {
+            self.log_time_on(issue, today(), window, cx);
+        }
+    }
+
+    /// The Log time picker for `issue`, logging on `day` unless the text names another.
+    pub(super) fn log_time_on(
+        &mut self,
+        issue: IssueId,
+        day: Day,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.may(issue, Action::EditIssue) {
             return self.show_toast("You can view this issue but not log time on it.", cx);
         }
@@ -223,9 +233,15 @@ impl Workspace {
         let choices = PRESETS
             .map(|minutes| plain(duration_text(minutes.into()), Value::Minutes(minutes)))
             .into();
-        self.show_picker(Aim::Log(issue), window, cx, |window, cx| {
-            Picker::new(format!("Log time on {key}"), choices, None, window, cx).typed(Typed {
-                offer: offer_worklog,
+        let today = today();
+        let title = if day == today {
+            format!("Log time on {key}")
+        } else {
+            format!("Log time on {key} {}", day_text(day, today))
+        };
+        self.show_picker(Aim::Log(issue, day), window, cx, |window, cx| {
+            Picker::new(title, choices, None, window, cx).typed(Typed {
+                offer: std::rc::Rc::new(move |query| offer_worklog(query, day)),
                 hint: "Or type a time such as 1h 30m, then yesterday or a date, then a note.",
             })
         });
@@ -267,28 +283,45 @@ impl Workspace {
     }
 
     /// A typed worklog in the Log time picker; text that is not one does nothing.
-    pub(super) fn typed_worklog(&mut self, issue: IssueId, text: &str, cx: &mut Context<Self>) {
-        if let Ok(log) = parse_worklog(text, today()) {
+    pub(super) fn typed_worklog(
+        &mut self,
+        issue: IssueId,
+        on: Day,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(log) = parse_worklog_on(text, today(), on) {
             self.log_time(issue, log, cx);
         }
     }
 
-    /// A preset in the Log time picker: that long, today, no note.
-    pub(super) fn logged_preset(&mut self, issue: IssueId, minutes: u16, cx: &mut Context<Self>) {
+    /// A preset in the Log time picker: that long, on the picker's day, no note.
+    pub(super) fn logged_preset(
+        &mut self,
+        issue: IssueId,
+        day: Day,
+        minutes: u16,
+        cx: &mut Context<Self>,
+    ) {
         let log = Worklog {
             minutes,
-            day: today(),
+            day,
             note: String::new(),
         };
         self.log_time(issue, log, cx);
     }
 
     /// Enter or a click on an entry: change its duration or remove it.
-    fn open_entry(&mut self, id: TimeEntryId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_entry(
+        &mut self,
+        id: TimeEntryId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let choices = vec![plain("Remove entry", Value::RemoveEntry)];
         self.show_picker(Aim::Entry(id), window, cx, |window, cx| {
             Picker::new("Time entry", choices, None, window, cx).typed(Typed {
-                offer: offer_change,
+                offer: std::rc::Rc::new(offer_change),
                 hint: "Type a new duration, such as 2h.",
             })
         });
