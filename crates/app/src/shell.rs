@@ -9,7 +9,7 @@ use std::{
 use client::{Auth, AuthError, Cache, Config, Engine, Prefs, TokenStore};
 use domain::{UserId, WorkspaceId};
 use gpui_kit::{
-    Entity, FocusHandle, FontWeight, Role, SharedString, Subscription, Task, Window, div,
+    Div, Entity, FocusHandle, FontWeight, Role, SharedString, Subscription, Task, Window, div,
     prelude::*, px,
 };
 use protocol::{Me, Provider, Tokens};
@@ -20,11 +20,14 @@ use tokio::{
 };
 use uuid::Uuid;
 
+mod showcase;
+
 use crate::{
+    icons::Icon,
     paths::{cache_path, prefs_path},
     session::{Ended, forget, keep_fresh},
-    theme,
-    views::{Workspace, WorkspaceEvent},
+    theme, ui,
+    views::{FocusNext, FocusPrevious, ToggleTheme, Workspace, WorkspaceEvent},
 };
 
 /// Everything the session needs that outlives one sign-in.
@@ -503,40 +506,112 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let p = theme::palette(cx);
-        let (id, name) = match provider {
-            Provider::Google => ("sign-in-google", "Google"),
-            Provider::Microsoft => ("sign-in-microsoft", "Microsoft"),
+        let (id, name, icon) = match provider {
+            Provider::Google => ("sign-in-google", "Google", Icon::Google),
+            Provider::Microsoft => ("sign-in-microsoft", "Microsoft", Icon::Microsoft),
         };
         let label: SharedString = if busy && provider == self.chosen {
             "Waiting for the browser…".into()
         } else {
             format!("Continue with {name}").into()
         };
+        let (over, ring) = (p.hover, p.accent_text);
         div()
             .id(id)
+            .debug_selector(move || id.to_owned())
             .role(Role::Button)
             .aria_label(label.clone())
             .track_focus(focus)
-            .tab_stop(true)
-            .cursor_pointer()
-            .min_w(px(240.))
-            .flex()
-            .justify_center()
-            .px_4()
-            .py_2()
-            .rounded(px(6.))
-            .bg(p.accent)
-            .text_color(p.on_accent)
+            .w_full()
+            .h(px(44.))
+            .rounded(px(10.))
             .border_1()
-            .border_color(p.accent)
-            .focus_visible(|style| style.border_color(p.accent_text))
+            .border_color(p.border_strong)
+            .bg(p.control)
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(10.))
+            .text_size(px(14.))
+            .font_weight(FontWeight::MEDIUM)
+            .focus_visible(move |style| style.border_color(ring))
             .when(busy, |button| button.opacity(0.6))
+            .when(!busy, |button| {
+                button.cursor_pointer().hover(move |style| style.bg(over))
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.start_sign_in(provider, window, cx);
             }))
+            .child(ui::icon(icon, 16., p.text))
             .child(label)
     }
+
+    /// The left half: the mark, what signing in does, a button per provider and any error.
+    fn form(&self, busy: bool, error: Option<SharedString>, cx: &mut Context<Self>) -> Div {
+        let p = theme::palette(cx);
+        div()
+            .w(px(380.))
+            .flex()
+            .flex_col()
+            .child(theme::logo(px(44.), &p))
+            .child(
+                div()
+                    .id("title")
+                    .role(Role::Heading)
+                    .aria_label("Sign in to your workspace")
+                    .mt(px(32.))
+                    .text_size(px(26.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Sign in to your workspace"),
+            )
+            .child(
+                div()
+                    .mt(px(10.))
+                    .text_size(px(13.5))
+                    .line_height(px(21.))
+                    .text_color(p.text_muted)
+                    .child(
+                        "Use your company account. Your browser opens to finish signing in \
+                         securely.",
+                    ),
+            )
+            .child(
+                div().mt(px(28.)).flex().flex_col().gap(px(10.)).children(
+                    self.providers
+                        .iter()
+                        .zip([&self.sign_in, &self.other])
+                        .map(|(&provider, focus)| self.provider_button(provider, focus, busy, cx)),
+                ),
+            )
+            .when_some(error, |form, error| {
+                form.child(
+                    div()
+                        .id("sign-in-error")
+                        .role(Role::Alert)
+                        .aria_label(error.clone())
+                        .mt(px(16.))
+                        .px(px(12.))
+                        .py(px(10.))
+                        .rounded(px(8.))
+                        .bg(p.bad_bg)
+                        .text_size(px(13.))
+                        .text_color(p.danger)
+                        .child(error),
+                )
+            })
+            .child(
+                div()
+                    .mt(px(28.))
+                    .text_size(px(12.5))
+                    .line_height(px(19.))
+                    .text_color(p.text_faint)
+                    .child("New to Loomis? Ask your workspace admin for an invite."),
+            )
+    }
 }
+
+/// Wider than this, the sign-in screen shows the showcase beside the form.
+const SHOWCASE_FROM: f32 = 960.;
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -545,53 +620,32 @@ impl Render for Shell {
             Screen::Ready { workspace, .. } => return workspace.clone().into_any_element(),
             Screen::SignIn { busy, error } => (*busy, error.clone()),
         };
+        let wide = window.viewport_size().width >= px(SHOWCASE_FROM);
         let body = div()
             .flex_1()
+            .min_h_0()
             .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_4()
-            .bg(p.canvas)
-            .text_color(p.text)
-            .text_size(px(13.))
-            .font_family(theme::FONT)
-            .child(theme::logo(px(56.), &theme::palette(cx)))
             .child(
                 div()
-                    .id("title")
-                    .role(Role::Heading)
-                    .aria_label("Sign in to Loomis")
-                    .text_size(px(20.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Sign in to Loomis"),
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(self.form(busy, error, cx)),
             )
-            .child(
-                div().flex().flex_col().gap_2().children(
-                    self.providers
-                        .iter()
-                        .zip([&self.sign_in, &self.other])
-                        .map(|(&provider, focus)| self.provider_button(provider, focus, busy, cx)),
-                ),
-            )
-            .when_some(error, |screen, error| {
-                screen.child(
-                    div()
-                        .id("sign-in-error")
-                        .role(Role::Alert)
-                        .aria_label(error.clone())
-                        .max_w(px(420.))
-                        .text_color(p.danger)
-                        .child(error),
-                )
-            });
+            .when(wide, |body| body.child(showcase::panel(&p)));
         div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(p.canvas)
+            .bg(p.surface)
             .text_color(p.text)
+            .text_size(px(13.))
             .font_family(theme::FONT)
+            .key_context("SignIn")
+            .on_action(|_: &ToggleTheme, window, cx| theme::toggle(window, cx))
+            .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+            .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .child(crate::chrome::plain(window, &p))
             .child(body)
             .into_any_element()

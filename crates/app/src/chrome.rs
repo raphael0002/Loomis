@@ -60,8 +60,18 @@ pub(crate) fn bar(
         .child(captions(window, p))
 }
 
-/// The bar before sign-in: the mark and the app's name, then the caption buttons.
+/// The bar before sign-in: the mark and the app's name, then the theme switch and the caption
+/// buttons.
 pub(crate) fn plain(window: &Window, p: &Palette) -> Stateful<Div> {
+    let (label, icon) = match p.mode {
+        theme::Mode::Light => ("Switch to dark theme", Icon::Moon),
+        theme::Mode::Dark => ("Switch to light theme", Icon::Sun),
+    };
+    let right = div().mr(px(8.)).child(
+        button("theme", label, icon, p)
+            .tab_index(0)
+            .on_click(|_, window, cx| theme::toggle(window, cx)),
+    );
     let left = div()
         .ml(px(14.))
         .flex()
@@ -69,7 +79,7 @@ pub(crate) fn plain(window: &Window, p: &Palette) -> Stateful<Div> {
         .gap(px(8.))
         .child(theme::logo(px(20.), p))
         .child(div().font_weight(FontWeight::SEMIBOLD).child("Loomis"));
-    bar(left, None, div(), window, p)
+    bar(left, None, right, window, p)
 }
 
 /// A title bar button: a 30 px icon button that keeps the drag area from taking its clicks.
