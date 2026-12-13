@@ -258,6 +258,71 @@ pub fn burn(actual: i64, budget: i64, thresholds: &[u8]) -> Burn {
     Burn { percent, crossed }
 }
 
+/// One project's logged minutes and cost (minor units), with its budgets if set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spend {
+    pub minutes: i64,
+    pub hours_budget: Option<i64>,
+    pub cost: i64,
+    pub money_budget: Option<i64>,
+}
+
+impl Spend {
+    /// Budgets that are set; zero counts as none.
+    fn budgets(&self) -> (Option<i64>, Option<i64>) {
+        let set = |budget: Option<i64>| budget.filter(|b| *b > 0);
+        (set(self.hours_budget), set(self.money_budget))
+    }
+
+    /// The larger share of a set budget spent, hours or money, as a percent; `None` with no
+    /// budget.
+    pub fn used_percent(&self) -> Option<u32> {
+        let (hours, money) = self.budgets();
+        let hours = hours.map(|b| burn(self.minutes, b, &[]).percent);
+        let money = money.map(|b| burn(self.cost, b, &[]).percent);
+        hours.max(money)
+    }
+}
+
+/// Spend across projects. Only budgeted projects count against budgets, so an unbudgeted
+/// project never inflates "budget used".
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Portfolio {
+    pub minutes: i64,
+    pub cost: i64,
+    /// Minutes logged on projects with an hours budget, and those budgets summed.
+    pub budgeted_minutes: i64,
+    pub hours_budget: i64,
+    /// Cost of projects with a money budget, and those budgets summed.
+    pub budgeted_cost: i64,
+    pub money_budget: i64,
+    /// Positions in the input of projects past a budget, hours or money.
+    pub over: Vec<usize>,
+}
+
+/// Sums `projects` into a [`Portfolio`].
+pub fn portfolio(projects: &[Spend]) -> Portfolio {
+    let mut total = Portfolio::default();
+    for (at, s) in projects.iter().enumerate() {
+        total.minutes = total.minutes.saturating_add(s.minutes);
+        total.cost = total.cost.saturating_add(s.cost);
+        let (hours, money) = s.budgets();
+        if let Some(budget) = hours {
+            total.budgeted_minutes = total.budgeted_minutes.saturating_add(s.minutes);
+            total.hours_budget = total.hours_budget.saturating_add(budget);
+        }
+        if let Some(budget) = money {
+            total.budgeted_cost = total.budgeted_cost.saturating_add(s.cost);
+            total.money_budget = total.money_budget.saturating_add(budget);
+        }
+        let past = |used: i64, budget: Option<i64>| budget.is_some_and(|b| used > b);
+        if past(s.minutes, hours) || past(s.cost, money) {
+            total.over.push(at);
+        }
+    }
+    total
+}
+
 /// A rate as typed: an hourly amount, the day it starts, and whether it is for this project
 /// only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

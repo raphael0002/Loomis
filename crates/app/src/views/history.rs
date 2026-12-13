@@ -182,13 +182,14 @@ impl Workspace {
     }
 
     /// Closes whichever screen shows, so the issues come back.
-    fn close_screens(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_screens(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_people(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
         self.close_insights(window, cx);
         self.close_github(window, cx);
         self.close_mine(window, cx);
+        self.close_reports(window, cx);
     }
 }
 

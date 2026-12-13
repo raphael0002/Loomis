@@ -239,6 +239,7 @@ impl Workspace {
         self.close_insights(window, cx);
         self.close_github(window, cx);
         self.close_mine(window, cx);
+        self.close_reports(window, cx);
         let changed = self.selected != Some(project);
         if changed {
             self.sidebar.reveal(project);

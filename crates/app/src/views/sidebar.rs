@@ -14,7 +14,7 @@ use gpui_kit::{
 
 use super::{
     ColumnLeft, ColumnRight, CreateIssue, OpenHome, OpenInbox, OpenMyIssues, OpenPeople,
-    ToggleSidebar, Workspace, mine::Kind, pins,
+    OpenReports, ToggleSidebar, Workspace, mine::Kind, pins,
 };
 use crate::{icons::Icon, theme, ui};
 
@@ -36,6 +36,7 @@ pub(super) struct Focus {
     home: FocusHandle,
     inbox: FocusHandle,
     my_issues: FocusHandle,
+    reports: FocusHandle,
     settings: FocusHandle,
     new_project: FocusHandle,
     sign_out: FocusHandle,
@@ -61,6 +62,7 @@ impl Focus {
             home: stop(),
             inbox: stop(),
             my_issues: stop(),
+            reports: stop(),
             settings: stop(),
             new_project: stop(),
             sign_out: stop(),
@@ -460,26 +462,33 @@ fn top(this: &Workspace, p: &theme::Palette) -> Div {
 }
 
 /// The main pages: Home, Inbox, My issues and Settings.
+/// One page in the nav: its icon and name, marked when it is the one open.
+fn nav_page(
+    id: &'static str,
+    name: &'static str,
+    label: String,
+    (glyph, current): (Icon, bool),
+    focus: &FocusHandle,
+    p: &theme::Palette,
+) -> Stateful<Div> {
+    row(id, Role::Button, label, focus, current, p)
+        .debug_selector(move || id.to_owned())
+        .gap(px(10.))
+        .px(px(10.))
+        .text_color(if current { p.text } else { p.text_2 })
+        .when(current, |row| row.font_weight(FontWeight::MEDIUM))
+        .child(ui::icon(
+            glyph,
+            16.,
+            if current { p.text } else { p.text_muted },
+        ))
+        .child(div().flex_1().child(name))
+}
+
 fn nav(this: &Workspace, mine: usize, p: &theme::Palette) -> Div {
     let unread = this.engine.model().unread();
-    let page = |id: &'static str,
-                name: &'static str,
-                label: String,
-                glyph: Icon,
-                current: bool,
-                focus: &FocusHandle| {
-        row(id, Role::Button, label, focus, current, p)
-            .debug_selector(move || id.to_owned())
-            .gap(px(10.))
-            .px(px(10.))
-            .text_color(if current { p.text } else { p.text_2 })
-            .when(current, |row| row.font_weight(FontWeight::MEDIUM))
-            .child(ui::icon(
-                glyph,
-                16.,
-                if current { p.text } else { p.text_muted },
-            ))
-            .child(div().flex_1().child(name))
+    let page = |id, name, label, glyph, current, focus: &FocusHandle| {
+        nav_page(id, name, label, (glyph, current), focus, p)
     };
     let count = |n: usize| {
         if n > 99 {
@@ -543,6 +552,17 @@ fn nav(this: &Workspace, mine: usize, p: &theme::Palette) -> Div {
             .when(mine > 0, |row| {
                 row.child(ui::badge(count(mine), p.border_strong, p.text_2))
             }),
+        )
+        .child(
+            page(
+                "reports-entry",
+                "Reports",
+                "Reports, G then R".to_owned(),
+                Icon::Reports,
+                this.reports.is_some(),
+                &s.reports,
+            )
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenReports), cx)),
         )
         .child(
             page(

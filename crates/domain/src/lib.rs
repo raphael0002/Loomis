@@ -53,8 +53,8 @@ pub use issue::{
 };
 pub use member::{NAME_MAX, invite_email, invitee_name};
 pub use money::{
-    AMOUNT_MAX_MINOR, Burn, Cost, Currency, Money, RATE_MAX_MINOR, Rate, RateInput, Work, burn,
-    labor_cost, parse_money, parse_rate,
+    AMOUNT_MAX_MINOR, Burn, Cost, Currency, Money, Portfolio, RATE_MAX_MINOR, Rate, RateInput,
+    Spend, Work, burn, labor_cost, parse_money, parse_rate, portfolio,
 };
 pub use notification::{
     INBOX_MAX, READ_BATCH_MAX, TOAST_WINDOW_MS, notified_assignee, toast_worthy,

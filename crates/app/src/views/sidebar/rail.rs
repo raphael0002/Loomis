@@ -8,7 +8,7 @@ use crate::{
     ui,
     views::{
         ColumnLeft, ColumnRight, CreateIssue, OpenHome, OpenInbox, OpenMyIssues, OpenPeople,
-        ToggleSidebar, mine::Kind,
+        OpenReports, ToggleSidebar, mine::Kind,
     },
 };
 
@@ -85,12 +85,13 @@ fn create_button(focus: &FocusHandle, p: &Palette) -> Stateful<Div> {
 /// Expand, Create issue and the main pages.
 fn pages(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Vec<Stateful<Div>> {
     let mut focus = |id: &'static str| this.sidebar.keyed(&SharedString::from(id), cx);
-    let (expand, create, home, inbox, mine, settings) = (
+    let (expand, create, home, inbox, mine, reports, settings) = (
         focus("rail-expand"),
         focus("rail-create"),
         focus("rail-home"),
         focus("rail-inbox"),
         focus("rail-my-issues"),
+        focus("rail-reports"),
         focus("rail-settings"),
     );
     let unread = this.engine.model().unread() > 0;
@@ -151,6 +152,15 @@ fn pages(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Vec<
             p,
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenMyIssues), cx)),
+        button(
+            "rail-reports",
+            "Reports, G then R",
+            Icon::Reports,
+            this.reports.is_some(),
+            &reports,
+            p,
+        )
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenReports), cx)),
         button(
             "rail-settings",
             "Settings, Ctrl+Shift+M",

@@ -17,6 +17,7 @@ mod picker;
 mod pins;
 mod planning;
 mod project_header;
+mod reports;
 mod sidebar;
 mod thread;
 mod time;
@@ -124,6 +125,7 @@ actions!(
         SetProjectDates,
         OpenHome,
         OpenMyIssues,
+        OpenReports,
         OpenGithub,
         ConnectRepository,
         DisconnectRepository,
@@ -192,6 +194,8 @@ pub(crate) struct Workspace {
     insights: Option<insights::Screen>,
     /// Home or My issues, shown instead of the issues while open.
     mine: Option<mine::Screen>,
+    /// Reports across projects, shown instead of the issues while open.
+    reports: Option<reports::Screen>,
     /// A project's connected GitHub repos, shown instead of its issues while open.
     github: Option<github::Screen>,
     /// The places behind and ahead of this one, for Back and Forward.
@@ -290,6 +294,7 @@ impl Workspace {
             budget: None,
             insights: None,
             mine: None,
+            reports: None,
             github: None,
             history: history::History::default(),
             title_focus: title_bar::Focus::new(cx),
@@ -591,6 +596,7 @@ impl Workspace {
         self.close_budget(window, cx);
         self.close_insights(window, cx);
         self.close_mine(window, cx);
+        self.close_reports(window, cx);
         self.close_github(window, cx);
         if !self.list.open_input(window, cx) {
             self.show_toast(
@@ -622,6 +628,7 @@ impl Workspace {
             .or_else(|| budget::render(self, window, cx))
             .or_else(|| insights::render(self, window, cx))
             .or_else(|| mine::render(self, window, cx))
+            .or_else(|| reports::render(self, window, cx))
             .or_else(|| github::render(self, window, cx))
     }
 
@@ -632,6 +639,7 @@ impl Workspace {
             || self.budget.is_some()
             || self.insights.is_some()
             || self.mine.is_some()
+            || self.reports.is_some()
             || self.github.is_some()
     }
 
@@ -659,6 +667,9 @@ impl Workspace {
         }
         if self.mine.is_some() {
             return self.step_mine(rows, window, cx);
+        }
+        if self.reports.is_some() {
+            return;
         }
         if self.github.is_some() {
             return self.step_repo(rows, window, cx);
@@ -722,6 +733,7 @@ impl Workspace {
             || self.close_budget(window, cx)
             || self.close_insights(window, cx)
             || self.close_mine(window, cx)
+            || self.close_reports(window, cx)
             || self.close_github(window, cx)
             || self.close_panel(window, cx)
             || self.toasts.pop_back().is_some();
@@ -897,13 +909,7 @@ impl Render for Workspace {
             }))
             .map(|root| planning_actions(root, cx))
             .map(|root| time_actions(root, cx))
-            .map(|root| people::actions(root, cx))
-            .map(|root| time_zone::actions(root, cx))
-            .map(|root| inbox::actions(root, cx))
-            .map(|root| budget::actions(root, cx))
-            .map(|root| insights::actions(root, cx))
-            .map(|root| mine::actions(root, cx))
-            .map(|root| github::actions(root, cx))
+            .map(|root| screen_actions(root, cx))
             .map(|root| thread::actions(root, cx))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
@@ -1036,6 +1042,25 @@ fn time_actions(
     root.on_action(cx.listener(|this, _: &ToggleTimer, _, cx| this.toggle_timer(cx)))
         .on_action(cx.listener(|this, _: &LogTime, window, cx| this.open_log_time(window, cx)))
         .on_action(cx.listener(|this, _: &ToggleAutoTimer, _, cx| this.toggle_auto_timer(cx)))
+}
+
+/// Opening each screen shown instead of the issues, and the keys it has.
+fn screen_actions(
+    root: gpui_kit::Stateful<gpui_kit::Div>,
+    cx: &mut Context<Workspace>,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    [
+        people::actions,
+        time_zone::actions,
+        inbox::actions,
+        budget::actions,
+        insights::actions,
+        mine::actions,
+        reports::actions,
+        github::actions,
+    ]
+    .into_iter()
+    .fold(root, |root, actions| actions(root, cx))
 }
 
 /// Filters, the X selection and Undo.

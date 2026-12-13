@@ -379,6 +379,7 @@ impl Workspace {
             Target::Project(project) => (project, None),
         };
         self.close_mine(window, cx);
+        self.close_reports(window, cx);
         self.select_project(project, window, cx);
         if let Some(issue) = issue {
             self.open_panel(issue, window, cx);

@@ -9,13 +9,13 @@ use super::{
     DeleteView, DisconnectRepository, Dismiss, EditComment, EditDescription, FilePin, FocusNext,
     FocusPrevious, GoBack, GoForward, GroupBy, InvitePeople, LogTime, MoveDown, MoveLeft,
     MoveRight, MoveUp, NextIssue, NextProject, OpenBudget, OpenFilter, OpenGithub, OpenHome,
-    OpenInbox, OpenInsights, OpenMyIssues, OpenPalette, OpenPeople, OrderBy, PickAssignee,
-    PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone, PickParent, PickPriority,
-    PickStatus, PinToSidebar, PreviousIssue, PreviousProject, Project1, Project2, Project3,
-    Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue, ReactToComment,
-    ReadAll, RemoveRate, ReplyToComment, SaveView, SetHoursBudget, SetMoneyBudget, SetProjectDates,
-    ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleFinance, ToggleLayout, ToggleRead,
-    ToggleSidebar, ToggleTheme, ToggleTimer, Undo,
+    OpenInbox, OpenInsights, OpenMyIssues, OpenPalette, OpenPeople, OpenReports, OrderBy,
+    PickAssignee, PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone, PickParent,
+    PickPriority, PickStatus, PinToSidebar, PreviousIssue, PreviousProject, Project1, Project2,
+    Project3, Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue,
+    ReactToComment, ReadAll, RemoveRate, ReplyToComment, SaveView, SetHoursBudget, SetMoneyBudget,
+    SetProjectDates, ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleFinance, ToggleLayout,
+    ToggleRead, ToggleSidebar, ToggleTheme, ToggleTimer, Undo,
 };
 
 /// Where a command's keys work.
@@ -63,7 +63,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 87] = [
+pub(super) static COMMANDS: [Command; 88] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -137,6 +137,7 @@ pub(super) static COMMANDS: [Command; 87] = [
     command!("Inbox", OpenInbox, ["g i"], scope: Free, listed: true),
     command!("Home", OpenHome, ["g h"], scope: Free, listed: true),
     command!("My issues", OpenMyIssues, ["g m"], scope: Free, listed: true),
+    command!("Reports", OpenReports, ["g r"], scope: Free, listed: true),
     command!("Mark read or unread", ToggleRead, ["u"], scope: Inbox, listed: false),
     command!("Mark all notifications read", ReadAll, ["shift-u"], scope: Inbox, listed: true),
     command!("Time & budget", OpenBudget, ["ctrl-shift-b"], scope: Anywhere, listed: true),
