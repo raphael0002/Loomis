@@ -422,27 +422,30 @@ impl Apply {
                 self.state_for(step).await?
             };
             if self.move_issue(&issue, target).await? {
-                let (from, to) = match step {
-                    Move::Revert => (None, None),
-                    Move::Start | Move::Review | Move::Finish => (
-                        Some(issue.state.as_uuid()),
-                        target.map(WorkflowStateId::as_uuid),
-                    ),
+                let noted = match step {
+                    // Undone: no pull request of this issue may put it back again.
+                    Move::Revert => sqlx::query!(
+                        "UPDATE git_links SET moved_from = NULL, moved_to = NULL \
+                         WHERE issue_id = $1 AND kind = 'pull'",
+                        issue.id.as_uuid()
+                    )
+                    .execute(&mut *self.tx),
+                    Move::Start | Move::Review | Move::Finish => sqlx::query!(
+                        "UPDATE git_links SET moved_from = $2, moved_to = $3 WHERE id = $1",
+                        id,
+                        issue.state.as_uuid(),
+                        target.map(WorkflowStateId::as_uuid)
+                    )
+                    .execute(&mut *self.tx),
                 };
-                sqlx::query!(
-                    "UPDATE git_links SET moved_from = $2, moved_to = $3 WHERE id = $1",
-                    id,
-                    from,
-                    to
-                )
-                .execute(&mut *self.tx)
-                .await?;
+                noted.await?;
             }
         }
         Ok(())
     }
 
-    /// Where a closed pull request puts its issue back: the state it moved the issue from, if
+    /// Where a closed pull request puts its issue back: the state the issue's pull requests moved
+    /// it from (this one's own move, or a sibling's when this one opened after the move), if
     /// nobody moved the issue since and no other pull request for it is still open.
     async fn revert_to(
         &mut self,
@@ -450,10 +453,22 @@ impl Apply {
         link: Uuid,
         moved: &Moved,
     ) -> Result<Option<WorkflowStateId>, HookError> {
-        let Some(from) = moved
+        let own = moved
             .from
-            .filter(|_| moved.to == Some(issue.state.as_uuid()))
-        else {
+            .filter(|_| moved.to == Some(issue.state.as_uuid()));
+        let from = match own {
+            Some(from) => Some(from),
+            None => sqlx::query_scalar!(
+                "SELECT moved_from FROM git_links WHERE issue_id = $1 AND kind = 'pull' \
+                 AND moved_to = $2 AND moved_from IS NOT NULL LIMIT 1",
+                issue.id.as_uuid(),
+                issue.state.as_uuid()
+            )
+            .fetch_optional(&mut *self.tx)
+            .await?
+            .flatten(),
+        };
+        let Some(from) = from else {
             return Ok(None);
         };
         let others = sqlx::query_scalar!(
