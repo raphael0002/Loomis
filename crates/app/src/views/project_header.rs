@@ -4,10 +4,7 @@
 use std::collections::HashMap;
 
 use domain::{Day, ProjectId, StatusCategory, plan_at, progress_percent, progress_step};
-use gpui_kit::{
-    Div, FocusHandle, FontWeight, Role, SharedString, Stateful, div, prelude::*, px,
-    transparent_black,
-};
+use gpui_kit::{Div, FocusHandle, FontWeight, Role, SharedString, Stateful, div, prelude::*, px};
 
 use super::{
     CreateIssue, Layout, OpenPeople, Workspace,
@@ -268,50 +265,14 @@ fn toolbar(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let tab = |layout: Layout, name: &'static str, focus: &FocusHandle| {
-        let selected = this.layout == layout;
-        let (ring, over) = (p.accent_text, p.text);
-        div()
-            .id(SharedString::from(format!("layout-{name}")))
-            .debug_selector(move || format!("layout-{name}"))
-            .role(Role::Tab)
-            .aria_label(name)
-            .aria_selected(selected)
-            .aria_keyshortcuts("Control+B")
-            .track_focus(focus)
-            .h(px(30.))
+        let id = SharedString::from(format!("layout-{name}"));
+        ui::tab(id, name, this.layout == layout, focus, p)
             .px(px(22.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(transparent_black())
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
-            .cursor_pointer()
-            .map(|tab| {
-                if selected {
-                    tab.bg(p.segment).text_color(p.text).shadow_xs()
-                } else {
-                    tab.text_color(p.text_muted)
-                        .hover(move |style| style.text_color(over))
-                }
-            })
-            .focus_visible(move |style| style.border_color(ring))
+            .aria_keyshortcuts("Control+B")
             .on_click(cx.listener(move |this, _, window, cx| this.set_layout(layout, window, cx)))
             .child(name)
     };
-    let tabs = div()
-        .id("layout")
-        .role(Role::TabList)
-        .aria_label("Layout")
-        .p(px(3.))
-        .rounded(px(10.))
-        .bg(p.well)
-        .border_1()
-        .border_color(p.card_border)
-        .flex()
-        .gap(px(2.))
+    let tabs = ui::tab_list("layout", "Layout", p)
         .child(tab(Layout::Board, "Board", &this.layout_tabs[1]))
         .child(tab(Layout::List, "List", &this.layout_tabs[0]));
     let new_issue = this.list.can_create().then(|| {

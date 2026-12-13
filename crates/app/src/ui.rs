@@ -311,3 +311,58 @@ pub(crate) fn primary(
         .hover(|style| style.opacity(0.88))
         .focus_visible(move |style| style.border_color(ring))
 }
+
+/// A segmented control's frame; hold `tab`s.
+pub(crate) fn tab_list(id: &'static str, label: &'static str, p: &Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::TabList)
+        .aria_label(label)
+        .p(px(3.))
+        .rounded(px(10.))
+        .bg(p.well)
+        .border_1()
+        .border_color(p.card_border)
+        .flex()
+        .gap(px(2.))
+}
+
+/// One segment: raised when `selected`. The caller adds the text and the click.
+pub(crate) fn tab(
+    id: SharedString,
+    label: impl Into<SharedString>,
+    selected: bool,
+    focus: &FocusHandle,
+    p: &Palette,
+) -> Stateful<Div> {
+    let (ring, over) = (p.accent_text, p.text);
+    let selector = id.to_string();
+    div()
+        .id(id)
+        .debug_selector(move || selector.clone())
+        .role(Role::Tab)
+        .aria_label(label)
+        .aria_selected(selected)
+        .track_focus(focus)
+        .h(px(30.))
+        .px(px(14.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(transparent_black())
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .map(|tab| {
+            if selected {
+                tab.bg(p.segment).text_color(p.text).shadow_xs()
+            } else {
+                tab.text_color(p.text_muted)
+                    .hover(move |style| style.text_color(over))
+            }
+        })
+        .focus_visible(move |style| style.border_color(ring))
+}

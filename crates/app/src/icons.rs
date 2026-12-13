@@ -57,6 +57,7 @@ macro_rules! icons {
 
 icons! {
     Mark => stroke "3", "M7 7v10M12 7v6M17 7v8";
+    CheckAll => stroke "1.8", "M18 6L7 17l-5-5M22 10l-7.5 7.5L13 16";
     UpDown => stroke "2", "M8 9l4-4l4 4M8 15l4 4l4-4";
     Back => stroke "1.8", "M15 6l-6 6l6 6";
     Forward => stroke "1.8", "M9 6l6 6l-6 6";

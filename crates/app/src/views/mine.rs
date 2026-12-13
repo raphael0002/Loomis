@@ -174,9 +174,7 @@ fn named(greeting: &str, name: &str) -> String {
 
 /// "Good evening, Ada" and "Saturday, December 12", on the clock `today()` reads.
 fn greeting(name: &str) -> (String, String) {
-    let Some(now) = planning::now() else {
-        return (named("Hello", name), String::new());
-    };
+    let now = planning::now();
     let part = match now.hour() {
         0..12 => "Good morning",
         12..18 => "Good afternoon",

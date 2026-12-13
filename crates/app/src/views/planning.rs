@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     path::Path,
     sync::RwLock,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use client::AuthError;
@@ -64,31 +64,41 @@ pub(super) fn follow_zone(name: &str) {
         .map(|tz| (name.to_owned(), tz));
 }
 
-/// Now in the workspace's time zone; this computer's before the first sync.
-pub(super) fn now() -> Option<jiff::ZonedDateTime> {
+/// `at` in the workspace's time zone; this computer's before the first sync.
+fn zoned(at: jiff::Timestamp) -> jiff::ZonedDateTime {
     let zone = ZONE
         .read()
         .ok()
         .and_then(|zone| zone.as_ref().map(|(_, tz)| tz.clone()));
-    match zone {
-        Some(tz) => Some(jiff::Timestamp::now().to_zoned_datetime(tz)),
-        None => jiff::ZonedDateTime::try_from(SystemTime::now()).ok(),
-    }
+    at.to_zoned_datetime(zone.unwrap_or_else(jiff::tz::TimeZone::system))
 }
 
-/// Today in the workspace's time zone; this computer's before the first sync, UTC if neither
-/// can be read.
+/// Now in the workspace's time zone; this computer's before the first sync.
+pub(super) fn now() -> jiff::ZonedDateTime {
+    zoned(jiff::Timestamp::now())
+}
+
+/// The calendar day of `at`.
+fn day_of(at: &jiff::ZonedDateTime) -> Option<Day> {
+    let date = at.date();
+    Day::from_ymd(
+        i32::from(date.year()),
+        u32::from(date.month().unsigned_abs()),
+        u32::from(date.day().unsigned_abs()),
+    )
+}
+
+/// The workspace day `ms` (since 1970) falls on; UTC's if that can't be read.
+pub(super) fn day_at(ms: i64) -> Day {
+    jiff::Timestamp::from_millisecond(ms)
+        .ok()
+        .and_then(|at| day_of(&zoned(at)))
+        .unwrap_or_else(|| Day::from_ms(ms))
+}
+
+/// Today in the workspace's time zone; this computer's before the first sync.
 pub(super) fn today() -> Day {
-    now()
-        .and_then(|now| {
-            let date = now.date();
-            Day::from_ymd(
-                i32::from(date.year()),
-                u32::from(date.month().unsigned_abs()),
-                u32::from(date.day().unsigned_abs()),
-            )
-        })
-        .unwrap_or_else(|| Day::from_ms(super::thread::now_ms()))
+    day_at(super::thread::now_ms())
 }
 
 /// `day` as people say it: "today", "tomorrow", or "Jan 15".

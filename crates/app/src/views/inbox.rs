@@ -1,8 +1,9 @@
-//! Inbox (G then I): this person's mentions and assignments, newest first. Enter opens the issue
-//! and marks it read, U toggles read, Shift+U marks everything read. New ones also toast.
+//! Inbox (G then I): this person's mentions and assignments, newest first, beside a preview of
+//! the one in focus. Enter opens the issue and marks it read, U toggles read, Shift+U marks
+//! everything read. New ones also toast.
 use std::collections::HashMap;
 
-use domain::{NotificationId, READ_BATCH_MAX, toast_worthy};
+use domain::{Day, IssueId, NotificationId, READ_BATCH_MAX, toast_worthy};
 use gpui_kit::{
     AnyElement, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Window, div,
     prelude::*, px,
@@ -11,24 +12,80 @@ use protocol::{NotificationKind, NotificationRow, Op};
 
 use super::{
     OpenInbox, ReadAll, ToggleRead, Workspace,
+    board::summary,
+    panel::priority_label,
+    planning::{date_text, day_at, today},
     sidebar::control,
     thread::{ago, now_ms},
 };
-use crate::theme;
+use crate::{icons::Icon, theme, ui};
+
+/// Which notifications the list shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    All,
+    Mentions,
+    Assigned,
+}
+
+impl Filter {
+    const ALL: [Self; 3] = [Self::All, Self::Mentions, Self::Assigned];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Mentions => "Mentions",
+            Self::Assigned => "Assigned",
+        }
+    }
+
+    fn keeps(self, kind: NotificationKind) -> bool {
+        match self {
+            Self::All => true,
+            Self::Mentions => kind == NotificationKind::Mention,
+            Self::Assigned => kind == NotificationKind::Assigned,
+        }
+    }
+
+    /// What the list says when this filter leaves it empty.
+    fn empty(self) -> &'static str {
+        match self {
+            Self::All => "You're all caught up. Mentions and assignments land here.",
+            Self::Mentions => "No mentions here.",
+            Self::Assigned => "No assignments here.",
+        }
+    }
+}
 
 pub(super) struct Inbox {
     /// The screen itself, focused while it has no rows, so its keys still work.
     focus: FocusHandle,
     rows: HashMap<NotificationId, FocusHandle>,
+    filter: Filter,
+    /// The notification the preview shows: the focused row, or the last one focused while the
+    /// preview's own buttons hold focus.
+    previewed: Option<NotificationId>,
+    tabs: [FocusHandle; 3],
+    open: FocusHandle,
+    read: FocusHandle,
 }
 
 /// One notification as the screen shows it.
 struct Entry {
     id: NotificationId,
+    issue: IssueId,
+    kind: NotificationKind,
     read: bool,
     /// "Ada mentioned you on WEB-2 Fix login"
     text: String,
     when: String,
+    day: Day,
+    actor: String,
+    /// "WEB-2"
+    key: String,
+    title: String,
+    /// The mention's first line, or "Assigned you".
+    preview: String,
 }
 
 impl Entry {
@@ -45,24 +102,54 @@ pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> State
         .on_action(cx.listener(|this, _: &ReadAll, _, cx| this.read_all(cx)))
 }
 
-/// "Ada mentioned you on WEB-2 Fix login"; `None` while its issue is unknown here.
-fn describe(model: &client::Model, row: &NotificationRow) -> Option<String> {
-    let issue = model.issue(row.issue)?;
-    let key = model.project(issue.project).map_or("", |p| p.key.as_str());
-    let actor = row.actor.map_or_else(
+/// Who acted: a member's name, "A former member", or "An integration".
+fn actor_name(model: &client::Model, row: &NotificationRow) -> String {
+    row.actor.map_or_else(
         || "An integration".to_owned(),
         |user| {
             model
                 .member(user)
                 .map_or_else(|| "A former member".to_owned(), |m| m.name.clone())
         },
-    );
-    let issue = format!("{key}-{} {}", issue.number, issue.title);
-    match row.kind {
-        NotificationKind::Mention => Some(format!("{actor} mentioned you on {issue}")),
-        NotificationKind::Assigned => Some(format!("{actor} assigned {issue} to you")),
-        NotificationKind::Unknown => None,
-    }
+    )
+}
+
+/// "Ada mentioned you on WEB-2 Fix login"; `None` while its issue is unknown here.
+fn describe(model: &client::Model, row: &NotificationRow) -> Option<String> {
+    entry(model, row).map(|entry| entry.text)
+}
+
+fn entry(model: &client::Model, row: &NotificationRow) -> Option<Entry> {
+    let issue = model.issue(row.issue)?;
+    let key = model.project(issue.project).map_or("", |p| p.key.as_str());
+    let actor = actor_name(model, row);
+    let named = format!("{key}-{} {}", issue.number, issue.title);
+    let text = match row.kind {
+        NotificationKind::Mention => format!("{actor} mentioned you on {named}"),
+        NotificationKind::Assigned => format!("{actor} assigned {named} to you"),
+        NotificationKind::Unknown => return None,
+    };
+    let preview = match row.kind {
+        NotificationKind::Mention => row
+            .comment
+            .and_then(|id| model.comment(id))
+            .and_then(|comment| summary(&comment.body_md))
+            .map_or_else(|| "Mentioned you".to_owned(), |line| line.to_string()),
+        NotificationKind::Assigned | NotificationKind::Unknown => "Assigned you".to_owned(),
+    };
+    Some(Entry {
+        id: row.id,
+        issue: row.issue,
+        kind: row.kind,
+        read: row.read,
+        text,
+        when: ago(row.created_ms),
+        day: day_at(row.created_ms),
+        actor,
+        key: format!("{key}-{}", issue.number),
+        title: issue.title.clone(),
+        preview,
+    })
 }
 
 impl Workspace {
@@ -77,6 +164,11 @@ impl Workspace {
             self.inbox = Some(Inbox {
                 focus: cx.focus_handle(),
                 rows: HashMap::new(),
+                filter: Filter::All,
+                previewed: None,
+                tabs: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
+                open: cx.focus_handle().tab_stop(true),
+                read: cx.focus_handle().tab_stop(true),
             });
         }
         match self.inbox_shown().first().map(|entry| entry.id) {
@@ -99,29 +191,54 @@ impl Workspace {
         true
     }
 
-    fn inbox_shown(&self) -> Vec<Entry> {
+    /// Every notification this client can describe, newest first.
+    fn inbox_entries(&self) -> Vec<Entry> {
         let model = self.engine.model();
         model
             .inbox()
             .into_iter()
-            .filter_map(|row| {
-                Some(Entry {
-                    id: row.id,
-                    read: row.read,
-                    text: describe(&model, row)?,
-                    when: ago(row.created_ms),
-                })
-            })
+            .filter_map(|row| entry(&model, row))
             .collect()
     }
 
-    fn focused_notification(&self, window: &Window) -> Option<NotificationId> {
+    /// The entries the filter keeps.
+    fn inbox_shown(&self) -> Vec<Entry> {
+        let filter = self
+            .inbox
+            .as_ref()
+            .map_or(Filter::All, |inbox| inbox.filter);
+        let mut entries = self.inbox_entries();
+        entries.retain(|entry| filter.keeps(entry.kind));
+        entries
+    }
+
+    fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        if let Some(inbox) = &mut self.inbox {
+            inbox.filter = filter;
+            // The preview starts over at the filter's first notification.
+            inbox.previewed = None;
+        }
+        cx.notify();
+    }
+
+    /// The notification whose row has focus.
+    fn focused_row(&self, window: &Window) -> Option<NotificationId> {
         self.inbox
             .as_ref()?
             .rows
             .iter()
             .find(|(_, focus)| focus.is_focused(window))
             .map(|(id, _)| *id)
+    }
+
+    /// The notification the keys act on: the focused row, else the one being previewed (while
+    /// its Open and Mark buttons hold focus).
+    fn focused_notification(&self, window: &Window) -> Option<NotificationId> {
+        self.focused_row(window).or_else(|| {
+            let previewed = self.inbox.as_ref()?.previewed?;
+            let shown = self.inbox_shown();
+            shown.iter().any(|e| e.id == previewed).then_some(previewed)
+        })
     }
 
     fn focus_notification(
@@ -197,16 +314,21 @@ impl Workspace {
         self.open_panel(issue, window, cx);
     }
 
-    /// U: the focused notification becomes unread again, or read.
-    fn toggle_read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.focused_notification(window) else {
-            return self.show_toast("Pick a notification first: J and K move through them.", cx);
-        };
+    /// `id` becomes unread if it was read, and read if it was not.
+    fn flip_read(&mut self, id: NotificationId, cx: &mut Context<Self>) {
         let Some(read) = self.engine.model().notification(id).map(|row| row.read) else {
             return;
         };
         if !self.mark(&[id], !read, cx) {
             self.can_write(cx);
+        }
+    }
+
+    /// U: the focused notification becomes unread again, or read.
+    fn toggle_read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.focused_notification(window) {
+            Some(id) => self.flip_read(id, cx),
+            None => self.show_toast("Pick a notification first: J and K move through them.", cx),
         }
     }
 
@@ -282,39 +404,29 @@ fn desktop_toast(_: &str) -> bool {
     false
 }
 
-/// The Inbox in place of the issues, when open.
+/// The Inbox in place of the issues, when open: the list, and the focused one's preview.
 pub(super) fn render(
     this: &mut Workspace,
-    _: &mut Window,
+    window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     this.inbox.as_ref()?;
     let p = theme::palette(cx);
-    let shown = this.inbox_shown();
-    let unread = shown.iter().filter(|entry| !entry.read).count();
+    let all = this.inbox_entries();
+    let focused = this.focused_row(window);
     let inbox = this.inbox.as_mut()?;
-    // Rows that left the Inbox take their focus handles with them.
-    inbox
-        .rows
-        .retain(|id, _| shown.iter().any(|entry| entry.id == *id));
-    let screen_focus = inbox.focus.clone();
-    let empty = shown.is_empty();
-    let rows: Vec<AnyElement> = shown
-        .into_iter()
-        .map(|entry| {
-            let focus = inbox
-                .rows
-                .entry(entry.id)
-                .or_insert_with(|| cx.focus_handle().tab_stop(true))
-                .clone();
-            row(entry, &focus, &p, cx)
-        })
-        .collect();
-    let count = if unread == 0 {
-        "All read".to_owned()
-    } else {
-        format!("{unread} unread")
-    };
+    if focused.is_some() {
+        inbox.previewed = focused;
+    }
+    let (filter, previewed) = (inbox.filter, inbox.previewed);
+    let mut shown = all.iter().filter(|entry| filter.keeps(entry.kind));
+    let first = shown.clone().next();
+    let preview = shown
+        .find(|entry| Some(entry.id) == previewed)
+        .or(first)
+        .map(|entry| preview_pane(this, entry, &p, cx));
+    let list = list_pane(this, all, &p, cx)?;
+    let screen_focus = this.inbox.as_ref()?.focus.clone();
     Some(
         div()
             .id("inbox")
@@ -326,66 +438,229 @@ pub(super) fn render(
             .min_w_0()
             .h_full()
             .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
             .rounded(px(8.))
             .bg(p.surface)
             .border_1()
             .border_color(p.border)
-            .child(header(count, &p))
+            .overflow_hidden()
+            .child(list)
             .child(
                 div()
-                    .id("inbox-rows")
-                    .role(Role::List)
-                    .aria_label("Notifications")
+                    .id("inbox-preview")
                     .flex_1()
-                    .min_h_0()
+                    .min_w_0()
+                    .h_full()
                     .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .children(rows)
-                    .when(empty, |list| {
-                        let text = "You're all caught up. Mentions and assignments land here.";
-                        list.child(
-                            div()
-                                .id("inbox-empty")
-                                .role(Role::Label)
-                                .aria_label(text)
-                                .px_2()
-                                .pt_3()
-                                .text_color(p.text_muted)
-                                .child(text),
-                        )
+                    .map(|pane| match preview {
+                        Some(preview) => pane.child(preview),
+                        None => pane
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(10.))
+                            .child(ui::icon(Icon::Inbox, 28., p.text_faint))
+                            .child(
+                                div()
+                                    .text_color(p.text_muted)
+                                    .child("Pick a notification to see it here."),
+                            ),
                     }),
             )
             .into_any_element(),
     )
 }
 
-fn header(count: String, p: &theme::Palette) -> impl IntoElement {
+/// The left pane: title, filters, and the notifications grouped by day.
+fn list_pane(
+    this: &mut Workspace,
+    all: Vec<Entry>,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Option<Div> {
+    let unread = all.iter().filter(|entry| !entry.read).count();
+    let counts = Filter::ALL.map(|f| all.iter().filter(|e| f.keeps(e.kind)).count());
+    let inbox = this.inbox.as_mut()?;
+    let filter = inbox.filter;
+    let shown: Vec<Entry> = all.into_iter().filter(|e| filter.keeps(e.kind)).collect();
+    // Rows that left the Inbox take their focus handles with them.
+    inbox
+        .rows
+        .retain(|id, _| shown.iter().any(|entry| entry.id == *id));
+    let tabs = filter_tabs(&inbox.tabs, filter, counts, p, cx);
+    let today = today();
+    let (recent, earlier): (Vec<Entry>, Vec<Entry>) =
+        shown.into_iter().partition(|entry| entry.day >= today);
+    let mut groups = Vec::new();
+    for (name, entries) in [("Today", recent), ("Earlier", earlier)] {
+        if entries.is_empty() {
+            continue;
+        }
+        let rows: Vec<AnyElement> = entries
+            .into_iter()
+            .map(|entry| {
+                let focus = inbox
+                    .rows
+                    .entry(entry.id)
+                    .or_insert_with(|| cx.focus_handle().tab_stop(true))
+                    .clone();
+                row(entry, &focus, p, cx)
+            })
+            .collect();
+        groups.push(group(name, rows, p));
+    }
+    let empty = groups.is_empty().then(|| filter.empty());
+    Some(
+        div()
+            .w(px(380.))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .border_r_1()
+            .border_color(p.card_border)
+            .child(header(unread, p))
+            .child(div().px(px(16.)).pb(px(12.)).child(tabs))
+            .child(
+                div()
+                    .id("inbox-rows")
+                    .role(Role::Group)
+                    .aria_label("Notifications")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(8.))
+                    .pb(px(12.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .children(groups)
+                    .when_some(empty, |list, text| {
+                        list.child(
+                            div()
+                                .id("inbox-empty")
+                                .role(Role::Label)
+                                .aria_label(text)
+                                .px(px(12.))
+                                .pt(px(8.))
+                                .text_color(p.text_muted)
+                                .child(text),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .px(px(16.))
+                    .py(px(10.))
+                    .border_t_1()
+                    .border_color(p.card_border)
+                    .text_size(px(11.5))
+                    .text_color(p.text_faint)
+                    .child("J/K move · Enter open · U read · Shift+U all read"),
+            ),
+    )
+}
+
+/// All, Mentions and Assigned, each with how many it holds.
+fn filter_tabs(
+    focus: &[FocusHandle; 3],
+    filter: Filter,
+    counts: [usize; 3],
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let tabs = Filter::ALL
+        .into_iter()
+        .zip(counts)
+        .zip(focus)
+        .map(|((f, count), focus)| {
+            let name = f.name();
+            ui::tab(
+                SharedString::from(format!("inbox-filter-{name}")),
+                format!("{name}, {count}"),
+                f == filter,
+                focus,
+                p,
+            )
+            .flex_1()
+            .on_click(cx.listener(move |this, _, _, cx| this.set_filter(f, cx)))
+            .child(name)
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(p.text_faint)
+                    .child(count.to_string()),
+            )
+        })
+        .collect::<Vec<_>>();
+    ui::tab_list("inbox-filter", "Show", p).children(tabs)
+}
+
+/// "Inbox", how many are new, and Mark all read.
+fn header(unread: usize, p: &theme::Palette) -> Div {
     div()
+        .px(px(20.))
+        .pt(px(18.))
+        .pb(px(14.))
         .flex()
-        .items_baseline()
-        .gap_2()
+        .items_center()
+        .gap(px(10.))
         .child(
             div()
                 .id("inbox-title")
                 .role(Role::Heading)
                 .aria_label("Inbox")
-                .text_size(px(16.))
+                .text_size(px(20.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Inbox"),
         )
-        .child(div().text_color(p.text_muted).child(count))
+        .when(unread > 0, |row| {
+            row.child(
+                div()
+                    .px(px(8.))
+                    .py(px(1.))
+                    .rounded(px(6.))
+                    .bg(p.info_bg)
+                    .text_color(p.accent_text)
+                    .font_family(theme::MONO)
+                    .text_size(px(11.5))
+                    .child(format!("{unread} new")),
+            )
+        })
         .child(div().flex_1())
         .child(
-            div()
-                .text_color(p.text_faint)
-                .text_size(px(12.))
-                .child("Enter open · U read/unread · Shift+U all read"),
+            ui::icon_button(
+                "inbox-read-all",
+                "Mark all read, Shift+U",
+                Icon::CheckAll,
+                p.hover,
+                p,
+            )
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(ReadAll), cx)),
         )
+}
+
+/// A day's notifications, read as "Today, 2".
+fn group(name: &'static str, rows: Vec<AnyElement>, p: &theme::Palette) -> AnyElement {
+    let count = rows.len();
+    div()
+        .id(name)
+        .role(Role::List)
+        .aria_label(format!("{name}, {count}"))
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(
+            div()
+                .px(px(12.))
+                .pb(px(4.))
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.text_muted)
+                .child(name),
+        )
+        .children(rows)
+        .into_any_element()
 }
 
 fn row(
@@ -395,6 +670,7 @@ fn row(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let id = entry.id;
+    let strong = if entry.read { p.text_muted } else { p.text };
     control(
         SharedString::from(format!("notification-{id}")),
         Role::ListItem,
@@ -403,34 +679,258 @@ fn row(
         p,
     )
     .flex()
-    .items_center()
-    .gap_3()
-    .px_2()
-    .py_1p5()
+    .items_start()
+    .gap(px(12.))
+    .px(px(12.))
+    .py(px(10.))
+    .rounded(px(10.))
     // Enter on a focused row arrives here too, as a keyboard click.
     .on_click(cx.listener(move |this, _, window, cx| this.open_notification(id, window, cx)))
-    .child(
-        div()
-            .size(px(8.))
-            .flex_none()
-            .rounded_full()
-            .when(!entry.read, |dot| dot.bg(p.accent)),
-    )
+    .child(ui::avatar(&entry.actor, 32., false, p))
     .child(
         div()
             .flex_1()
             .min_w_0()
-            .truncate()
-            .when(!entry.read, |text| text.font_weight(FontWeight::SEMIBOLD))
-            .when(entry.read, |text| text.text_color(p.text_muted))
-            .child(entry.text),
-    )
-    .child(
-        div()
-            .flex_none()
-            .text_size(px(12.))
-            .text_color(p.text_faint)
-            .child(entry.when),
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(strong)
+                            .when(!entry.read, |name| name.font_weight(FontWeight::SEMIBOLD))
+                            .child(entry.actor),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(p.text_faint)
+                            .child(entry.when),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .text_size(px(13.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(theme::MONO)
+                            .text_size(px(11.5))
+                            .text_color(p.text_faint)
+                            .child(entry.key),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(strong)
+                            .child(entry.title),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .text_color(p.text_muted)
+                            .child(entry.preview),
+                    )
+                    .when(!entry.read, |line| {
+                        line.child(div().size(px(7.)).flex_none().rounded_full().bg(p.accent))
+                    }),
+            ),
     )
     .into_any_element()
+}
+
+/// The right pane: the issue behind `entry`, its details, what happened, and what to do next.
+fn preview_pane(
+    this: &Workspace,
+    entry: &Entry,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let model = this.engine.model();
+    let issue = model.issue(entry.issue);
+    let project = issue.and_then(|issue| model.project(issue.project));
+    let status = issue.and_then(|issue| model.states().find(|s| s.id == issue.state));
+    let assignee = issue
+        .and_then(|issue| issue.assignee)
+        .and_then(|user| model.member(user))
+        .map_or_else(|| "Unassigned".to_owned(), |m| m.name.clone());
+    let priority = issue.map_or("No priority", |issue| priority_label(issue.priority));
+    let due = issue
+        .and_then(|issue| issue.due)
+        .map_or_else(|| "No due date".to_owned(), |due| date_text(due, today()));
+    let colour = theme::hex(project.map_or("", |p| p.color.as_str()), p.accent);
+    let status = status.map_or_else(String::new, |s| s.name.clone());
+    let place = format!("{} · {status}", project.map_or("", |p| p.name.as_str()));
+    drop(model);
+    let Some(inbox) = this.inbox.as_ref() else {
+        return div().id("inbox-preview-body");
+    };
+    let id = entry.id;
+    let read_label = if entry.read {
+        "Mark as unread, U"
+    } else {
+        "Mark as read, U"
+    };
+    let event = match entry.kind {
+        NotificationKind::Mention => format!("{} mentioned you · {}", entry.actor, entry.when),
+        NotificationKind::Assigned | NotificationKind::Unknown => {
+            format!("{} assigned this to you · {}", entry.actor, entry.when)
+        }
+    };
+    div()
+        .id("inbox-preview-body")
+        .role(Role::Group)
+        .aria_label(format!("Preview, {} {}", entry.key, entry.title))
+        .px(px(28.))
+        .pt(px(22.))
+        .pb(px(28.))
+        .flex()
+        .flex_col()
+        .gap(px(18.))
+        .child(titled(entry, colour, place, p))
+        .child(
+            div()
+                .flex()
+                .gap(px(8.))
+                .child(
+                    ui::primary("inbox-open", "Open issue, Enter", &inbox.open, p)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_notification(id, window, cx);
+                        }))
+                        .child("Open issue"),
+                )
+                .child(
+                    ui::outlined("inbox-read", read_label, &inbox.read, p)
+                        .px(px(14.))
+                        .on_click(cx.listener(move |this, _, _, cx| this.flip_read(id, cx)))
+                        .child(if entry.read {
+                            "Mark as unread"
+                        } else {
+                            "Mark as read"
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .rounded(px(12.))
+                .border_1()
+                .border_color(p.card_border)
+                .bg(p.card)
+                .px(px(16.))
+                .py(px(8.))
+                .children(
+                    [
+                        ("Status", status),
+                        ("Assignee", assignee),
+                        ("Priority", priority.to_owned()),
+                        ("Due", due),
+                    ]
+                    .map(|(name, value)| detail(name, value, p)),
+                ),
+        )
+        .child(happened(entry, event, p))
+}
+
+/// The key, the title, and "Website · In progress".
+fn titled(entry: &Entry, colour: gpui_kit::Rgba, place: String, p: &theme::Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .font_family(theme::MONO)
+                .text_size(px(12.))
+                .text_color(p.text_faint)
+                .child(entry.key.clone()),
+        )
+        .child(
+            div()
+                .text_size(px(20.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(entry.title.clone()),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.5))
+                .text_color(p.text_muted)
+                .child(div().size(px(7.)).rounded_full().bg(colour))
+                .child(place),
+        )
+}
+
+/// Who did what and when, with what they wrote.
+fn happened(entry: &Entry, event: String, p: &theme::Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .text_size(px(12.5))
+                .text_color(p.text_muted)
+                .child(event),
+        )
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(10.))
+                .child(ui::avatar(&entry.actor, 28., false, p))
+                .child(
+                    div()
+                        .id("inbox-said")
+                        .role(Role::Label)
+                        .aria_label(entry.preview.clone())
+                        .max_w(px(520.))
+                        .px(px(14.))
+                        .py(px(10.))
+                        .rounded(px(12.))
+                        .bg(p.well)
+                        .border_1()
+                        .border_color(p.card_border)
+                        .text_size(px(13.5))
+                        .child(entry.preview.clone()),
+                ),
+        )
+}
+
+/// One "Status   In progress" line of the details card.
+fn detail(name: &'static str, value: String, p: &theme::Palette) -> Div {
+    div()
+        .h(px(34.))
+        .flex()
+        .items_center()
+        .text_size(px(13.))
+        .child(
+            div()
+                .w(px(104.))
+                .flex_none()
+                .text_color(p.text_muted)
+                .child(name),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(value))
 }

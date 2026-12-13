@@ -117,7 +117,7 @@ fn sub_issues(
 }
 
 /// The first line of Markdown with its block markers taken off, at most 160 characters.
-fn summary(markdown: &str) -> Option<SharedString> {
+pub(super) fn summary(markdown: &str) -> Option<SharedString> {
     let line = markdown
         .lines()
         .map(|line| line.trim_start_matches(['#', '>', '-', '*', ' ']).trim())
