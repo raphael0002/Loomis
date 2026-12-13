@@ -12,7 +12,7 @@ use protocol::Op;
 use uuid::Uuid;
 
 use super::{FocusNext, FocusPrevious};
-use crate::theme;
+use crate::{theme, ui};
 
 pub(super) struct Submitted(pub(super) Op);
 
@@ -135,7 +135,7 @@ impl Render for NewProject {
             .justify_center()
             .bg(hsla(0., 0., 0., 0.5))
             .child(
-                div()
+                ui::popover(&p)
                     .id("new-project")
                     .role(Role::Dialog)
                     .aria_label("New project")
@@ -150,11 +150,6 @@ impl Render for NewProject {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .rounded(px(8.))
-                    .bg(p.surface)
-                    .border_1()
-                    .border_color(p.border)
-                    .shadow_lg()
                     .child(
                         div()
                             .text_size(px(16.))

@@ -151,7 +151,7 @@ impl Render for DraggedCard {
             .bg(p.card)
             .border_1()
             .border_color(p.accent_text)
-            .shadow_lg()
+            .shadow(ui::lifted(&p))
             .text_color(p.text)
             .text_size(px(13.))
             .font_family(theme::FONT)

@@ -13,7 +13,7 @@ use gpui_kit::{
     px, svg,
 };
 
-use crate::theme;
+use crate::{theme, ui};
 
 actions!(picker, [Up, Down]);
 
@@ -265,9 +265,11 @@ impl Render for Picker {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .rounded(px(6.))
-                    .when(selected, |option| option.bg(p.border))
-                    .hover(move |option| option.bg(p.border))
+                    .rounded(px(7.))
+                    .when(selected, |option| option.bg(p.active))
+                    .when(!selected, |option| {
+                        option.hover(move |option| option.bg(p.hover))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| this.choose(index, cx)))
                     .when_some(checked, |option, checked| option.child(tick(checked, &p)))
                     .when_some(choice.icon, |option, category| {
@@ -280,7 +282,7 @@ impl Render for Picker {
             })
             .collect();
         let offer = self.offer_row(&p, cx);
-        div()
+        ui::popover(&p)
             .id("picker")
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &Up, _, cx| this.step(-1, cx)))
@@ -289,11 +291,6 @@ impl Render for Picker {
             .w(px(320.))
             .flex()
             .flex_col()
-            .rounded(px(8.))
-            .bg(p.raised)
-            .border_1()
-            .border_color(p.border)
-            .shadow_lg()
             .child(
                 div()
                     .p_2()
@@ -360,10 +357,12 @@ impl Picker {
                 .px_2()
                 .flex()
                 .items_center()
-                .rounded(px(6.))
+                .rounded(px(7.))
                 .text_color(p.accent_text)
-                .when(selected, |option| option.bg(p.border))
-                .hover(move |option| option.bg(p.border))
+                .when(selected, |option| option.bg(p.active))
+                .when(!selected, |option| {
+                    option.hover(move |option| option.bg(p.hover))
+                })
                 .on_click(cx.listener(|this, _, _, cx| {
                     let text = this.query.read(cx).value().trim().to_owned();
                     cx.emit(PickerEvent::Typed(text));

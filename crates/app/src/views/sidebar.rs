@@ -342,7 +342,7 @@ pub(super) fn place(
         .bottom_0()
         .border_r_1()
         .border_color(p.border)
-        .shadow_lg()
+        .shadow(ui::lifted(&p))
         // Leaving the window through its edge sends no move to the root.
         .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
             if !*hovered && !this.resizing {

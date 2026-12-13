@@ -39,7 +39,7 @@ use gpui_kit::{
 };
 use protocol::{Op, RejectCode};
 
-use crate::theme;
+use crate::{theme, ui};
 use list::IssueList;
 use new_project::{NewProject, Submitted};
 
@@ -1114,11 +1114,11 @@ fn banner(connection: Connection, waiting: usize, p: &theme::Palette) -> Option<
             .aria_label(text.clone())
             .px_3()
             .py_1p5()
-            .rounded(px(6.))
-            .bg(p.raised)
+            .rounded(px(8.))
+            .bg(p.warn_bg)
             .border_1()
-            .border_color(p.danger)
-            .text_color(p.text)
+            .border_color(p.warn.opacity(0.35))
+            .text_color(p.warn)
             .child(text),
     )
 }
@@ -1128,7 +1128,7 @@ fn toast_view(
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement + use<> {
-    div()
+    ui::popover(p)
         .id(("toast", toast.id))
         .role(Role::Alert)
         .aria_label(toast.text.clone())
@@ -1138,11 +1138,6 @@ fn toast_view(
         .flex()
         .items_center()
         .gap_3()
-        .rounded(px(8.))
-        .bg(p.raised)
-        .border_1()
-        .border_color(p.border)
-        .shadow_lg()
         // A shrinkable box, so long text wraps inside the toast instead of running off it.
         .child(div().flex_1().min_w_0().child(toast.text.clone()))
         .when(toast.undo.is_some(), |row| {

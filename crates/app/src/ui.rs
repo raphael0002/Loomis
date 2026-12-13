@@ -2,8 +2,8 @@
 //! look and behave the same everywhere. Each returns an element the caller finishes: an id, a
 //! handler, focus.
 use gpui_kit::{
-    Div, ElementId, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful, Svg, div,
-    prelude::*, px, relative, svg, transparent_black,
+    BoxShadow, Div, ElementId, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful, Svg,
+    div, hsla, prelude::*, px, relative, svg, transparent_black,
 };
 
 use crate::{
@@ -365,4 +365,23 @@ pub(crate) fn tab(
             }
         })
         .focus_visible(move |style| style.border_color(ring))
+}
+
+/// The reference's floating-layer shadow: `0 16px 40px`, darker on the dark theme.
+pub(crate) fn lifted(p: &Palette) -> Vec<BoxShadow> {
+    let alpha = match p.mode {
+        theme::Mode::Light => 0.14,
+        theme::Mode::Dark => 0.55,
+    };
+    vec![BoxShadow::new(px(0.), px(16.), hsla(0., 0., 0., alpha)).blur_radius(px(40.))]
+}
+
+/// A floating box: palette, pickers, toasts and dialogs.
+pub(crate) fn popover(p: &Palette) -> Div {
+    div()
+        .rounded(px(12.))
+        .bg(p.popover)
+        .border_1()
+        .border_color(p.border_strong)
+        .shadow(lifted(p))
 }

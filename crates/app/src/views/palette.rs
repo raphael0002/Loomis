@@ -15,7 +15,7 @@ use super::{
     commands::{COMMANDS, Command, key_label},
     picker::{CONTEXT, Down, Up, Value, matches},
 };
-use crate::theme;
+use crate::{theme, ui};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Item {
@@ -134,9 +134,11 @@ impl Render for Palette {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .rounded(px(6.))
-                    .when(selected, |option| option.bg(p.border))
-                    .hover(move |option| option.bg(p.border))
+                    .rounded(px(7.))
+                    .when(selected, |option| option.bg(p.active))
+                    .when(!selected, |option| {
+                        option.hover(move |option| option.bg(p.hover))
+                    })
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(PaletteEvent::Chosen(item))))
                     .child(div().flex_1().truncate().child(row.label.clone()))
                     .child(
@@ -147,7 +149,7 @@ impl Render for Palette {
                     )
             })
             .collect();
-        div()
+        ui::popover(&p)
             .id("palette")
             .role(Role::Dialog)
             .aria_label("Command palette")
@@ -161,11 +163,6 @@ impl Render for Palette {
             .w(px(560.))
             .flex()
             .flex_col()
-            .rounded(px(8.))
-            .bg(p.raised)
-            .border_1()
-            .border_color(p.border)
-            .shadow_lg()
             .child(
                 div()
                     .p_2()
