@@ -6,7 +6,7 @@ use std::{collections::HashMap, io, time::Duration};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{AttachmentId, IssueId, WorkspaceId};
 use protocol::{AttachmentLink, AuthConfig, Me, Provider, RefreshRequest, SignInRequest, Tokens};
-use reqwest::{Url, header::CONTENT_TYPE};
+use reqwest::{StatusCode, Url, header::CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -20,6 +20,8 @@ const CALLBACK_TIMEOUT: Duration = Duration::from_mins(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Room for the largest attachment on a slow line.
 const UPLOAD_TIMEOUT: Duration = Duration::from_mins(5);
+/// Sends of one upload when the network fails: the same id each time, so the server keeps one copy.
+const UPLOAD_TRIES: u32 = 3;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REQUEST: usize = 8 * 1024;
 
@@ -177,17 +179,35 @@ impl Auth {
             .append_pair("issue", &issue.to_string())
             .append_pair("id", &id.to_string())
             .append_pair("name", name);
-        let response = self
+        let mut request = self
             .http
             .post(url)
             .bearer_auth(access_token)
             .header(CONTENT_TYPE, mime_for(name))
             .timeout(UPLOAD_TIMEOUT)
-            .body(bytes)
-            .send()
-            .await?;
-        check(response)?;
-        Ok(id)
+            .body(bytes);
+        let mut tries = 1;
+        loop {
+            // A byte body clones cheaply; a resend reuses the id the first send may have stored.
+            let again = request.try_clone().filter(|_| tries < UPLOAD_TRIES);
+            match request.send().await {
+                // An earlier send landed and only its answer was lost.
+                Ok(response) if tries > 1 && response.status() == StatusCode::CONFLICT => {
+                    return Ok(id);
+                }
+                Ok(response) => {
+                    check(response)?;
+                    return Ok(id);
+                }
+                Err(error) => match again {
+                    Some(again) if !error.is_builder() => {
+                        request = again;
+                        tries += 1;
+                    }
+                    _ => return Err(error.into()),
+                },
+            }
+        }
     }
 
     /// A link to the file that a browser can open for the next few minutes.
