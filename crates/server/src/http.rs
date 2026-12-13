@@ -93,10 +93,10 @@ pub async fn serve(
             Arc::clone(&files_limit),
             limited,
         ));
-    // GitHub signs each delivery; the limit and body cap bound what an unsigned flood costs.
+    // GitHub signs each delivery; the limit, and the handler reading at most `BODY_MAX` once the
+    // repo is known, bound what an unsigned flood costs.
     let hooks = Router::new()
         .route("/github/{repo}", post(crate::github::hook))
-        .layer(DefaultBodyLimit::max(crate::github::BODY_MAX))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&hooks_limit),
             limited,

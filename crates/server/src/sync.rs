@@ -550,6 +550,14 @@ impl Connection {
                 })
             }
             Err(MutationError::Rejected(code)) => Ok(ServerMessage::Reject { mutation: id, code }),
+            Err(MutationError::Db(error)) if error.permanent() => {
+                // Retrying would fail the same way, forever: refuse it so the client undoes it.
+                tracing::warn!(%error, "the database refused a mutation");
+                Ok(ServerMessage::Reject {
+                    mutation: id,
+                    code: RejectCode::Invalid,
+                })
+            }
             Err(MutationError::Db(error)) => {
                 // A failed commit may still have committed; without a publish, other sockets
                 // would skip that change. An empty batch makes every socket here resync.

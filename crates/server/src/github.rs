@@ -2,7 +2,7 @@
 //! secret: a delivery is verified before it is parsed, applied at most once, and its links and
 //! status moves reach clients like any other change, made by "an integration".
 use axum::{
-    body::Bytes,
+    body::{Body, to_bytes},
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
 };
@@ -40,6 +40,8 @@ enum HookError {
     Unsigned,
     #[error("malformed delivery")]
     Malformed,
+    #[error("delivery too large")]
+    TooLarge,
     #[error(transparent)]
     Db(#[from] DbError),
 }
@@ -54,13 +56,14 @@ pub(crate) async fn hook(
     State(state): State<AppState>,
     Path(repo): Path<Uuid>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> StatusCode {
-    match receive(&state, RepoId::from_uuid(repo), &headers, &body).await {
+    match receive(&state, RepoId::from_uuid(repo), &headers, body).await {
         Ok(()) => StatusCode::NO_CONTENT,
         Err(HookError::Unknown) => StatusCode::NOT_FOUND,
         Err(HookError::Unsigned) => StatusCode::UNAUTHORIZED,
         Err(HookError::Malformed) => StatusCode::BAD_REQUEST,
+        Err(HookError::TooLarge) => StatusCode::PAYLOAD_TOO_LARGE,
         Err(HookError::Db(error)) => {
             tracing::error!(%error, "a GitHub delivery failed");
             StatusCode::INTERNAL_SERVER_ERROR
@@ -72,7 +75,7 @@ async fn receive(
     state: &AppState,
     repo: RepoId,
     headers: &HeaderMap,
-    body: &[u8],
+    body: Body,
 ) -> Result<(), HookError> {
     // github_repos has no row-level security: the delivery does not know its workspace yet.
     let found = sqlx::query!(
@@ -83,6 +86,11 @@ async fn receive(
     .fetch_optional(&state.pool)
     .await?
     .ok_or(HookError::Unknown)?;
+    // Read only once the repo is known: an unknown address costs one lookup, not a body.
+    let body = to_bytes(body, BODY_MAX)
+        .await
+        .map_err(|_| HookError::TooLarge)?;
+    let body = body.as_ref();
     let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
     if !signed(&found.secret, body, header("x-hub-signature-256")) {
         return Err(HookError::Unsigned);

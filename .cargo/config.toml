@@ -4,5 +4,6 @@ rustflags = ["-C", "target-feature=+crt-static"]
 
 [env]
 # Each app view test runs a GPUI window, a server and a sync client. With one test thread per
-# CPU on a many-core machine they starve each other until sqlx's test pools time out.
-RUST_TEST_THREADS = "8"
+# CPU on a many-core machine they starve each other until sqlx's test pools time out: 8 threads
+# still timed out 1-3 app tests per full run; 4 ran clean three runs in a row.
+RUST_TEST_THREADS = "4"

@@ -57,6 +57,28 @@ impl From<sqlx::Error> for DbError {
     }
 }
 
+impl DbError {
+    /// Whether retrying cannot help: Postgres refused the statement for what it is (bad data, a
+    /// constraint, a missing column or right, an unsupported feature, a trigger's raise), or the
+    /// stored data or payload is bad. Locks, timeouts, I/O and lost connections may pass on a
+    /// retry. The transaction was rolled back, so nothing landed.
+    pub(crate) fn permanent(&self) -> bool {
+        match self {
+            Self::Sql(error) => error
+                .as_database_error()
+                .and_then(sqlx::error::DatabaseError::code)
+                .is_some_and(|code| {
+                    matches!(
+                        code.get(..2),
+                        Some("21" | "22" | "23" | "27" | "42" | "44" | "0A" | "P0")
+                    )
+                }),
+            Self::Stored(_) | Self::Payload(_) => true,
+            Self::Conflict | Self::InvalidReference | Self::Invalid | Self::Migrate(_) => false,
+        }
+    }
+}
+
 pub async fn connect(url: &str) -> Result<PgPool, DbError> {
     let pool = PgPoolOptions::new()
         .max_connections(POOL_SIZE)
