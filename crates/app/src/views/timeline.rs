@@ -77,6 +77,9 @@ pub(super) struct Timeline {
     rows: Vec<FocusHandle>,
     /// Zoom out and in.
     zoom: [FocusHandle; 2],
+    /// The portfolio button, and whether every project is shown rather than one.
+    portfolio_focus: FocusHandle,
+    portfolio: bool,
     active: Option<IssueId>,
     /// Where a dragged bar would land: issue, edge and days from where it started.
     drag: Option<(IssueId, Option<Edge>, i32)>,
@@ -139,6 +142,8 @@ impl Workspace {
                 scale: Scale::Week,
                 rows: Vec::new(),
                 zoom: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+                portfolio_focus: cx.focus_handle().tab_stop(true),
+                portfolio: false,
                 active: None,
                 drag: None,
                 linking: None,
@@ -163,8 +168,18 @@ impl Workspace {
 
     /// The bars: every live issue of the project, earliest first.
     fn bars(&self) -> Vec<Row> {
-        let Some(project) = self.selected else {
+        let Some(selected) = self.selected else {
             return Vec::new();
+        };
+        // The portfolio shows every project the member sees, one lane each.
+        let project = if self
+            .timeline
+            .as_ref()
+            .is_some_and(|screen| screen.portfolio)
+        {
+            None
+        } else {
+            Some(selected)
         };
         let model = self.engine.model();
         let day = today();
@@ -176,7 +191,11 @@ impl Workspace {
         };
         let mut rows: Vec<Row> = model
             .issues()
-            .filter(|issue| issue.project == project && !issue.archived && !issue.triage)
+            .filter(|issue| {
+                project.is_none_or(|project| issue.project == project)
+                    && !issue.archived
+                    && !issue.triage
+            })
             .map(|issue| {
                 let span = Span::from(issue.start, issue.due, day);
                 let waits = model
@@ -204,7 +223,14 @@ impl Workspace {
                 }
             })
             .collect();
-        rows.sort_by_key(|row| (row.span.start, row.key.clone()));
+        // One lane per project: its issues together, earliest first inside.
+        rows.sort_by_key(|row| {
+            (
+                row.key.split('-').next().unwrap_or_default().to_owned(),
+                row.span.start,
+                row.key.clone(),
+            )
+        });
         rows
     }
 
@@ -574,6 +600,40 @@ impl Workspace {
     }
 }
 
+/// Switches the timeline between one project and the portfolio.
+fn portfolio_button(
+    portfolio: bool,
+    focus: &FocusHandle,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    control(
+        "timeline-portfolio",
+        Role::Button,
+        if portfolio {
+            "This project"
+        } else {
+            "All projects"
+        },
+        focus,
+        p,
+    )
+    .h(px(26.))
+    .px_2()
+    .debug_selector(|| "timeline-portfolio".to_owned())
+    .on_click(cx.listener(|this, _, _, cx| {
+        if let Some(screen) = &mut this.timeline {
+            screen.portfolio = !screen.portfolio;
+        }
+        cx.notify();
+    }))
+    .child(div().text_color(p.text_2).child(if portfolio {
+        "This project"
+    } else {
+        "All projects"
+    }))
+}
+
 /// A part of the whole, from 0 to 1.
 fn share(part: i32, whole: i32) -> f32 {
     if whole <= 0 {
@@ -615,6 +675,8 @@ pub(super) fn render(
         screen.rows.clone()
     };
     let scale = this.timeline.as_ref().map_or(Scale::Week, |s| s.scale);
+    let portfolio = this.timeline.as_ref().is_some_and(|s| s.portfolio);
+    let portfolio_focus = this.timeline.as_ref()?.portfolio_focus.clone();
     let [out, into] = match this.timeline.as_ref() {
         Some(screen) => screen.zoom.clone(),
         None => [cx.focus_handle(), cx.focus_handle()],
@@ -628,6 +690,7 @@ pub(super) fn render(
         }),
     )
     .size_full();
+    let switch = portfolio_button(portfolio, &portfolio_focus, &p, cx);
     let zoom = |id: &'static str, label: &'static str, focus: &FocusHandle, step: isize| {
         control(id, Role::Button, label, focus, &p)
             .h(px(26.))
@@ -677,6 +740,7 @@ pub(super) fn render(
                             .child(format!("{count} issues · from {}", date_text(origin, day))),
                     )
                     .child(div().flex_1())
+                    .child(switch)
                     .child(zoom("zoom-out", "Zoom out", &out, -1))
                     .child(
                         div()
