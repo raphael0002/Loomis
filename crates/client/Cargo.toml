@@ -16,6 +16,7 @@ protocol.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
@@ -34,7 +35,7 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 windows-native-keyring-store.workspace = true
 
 [package.metadata.cargo-machete]
-ignored = ["axum", "proptest", "serde_json", "server", "sqlx", "windows-native-keyring-store"]
+ignored = ["axum", "proptest", "server", "sqlx", "windows-native-keyring-store"]
 
 [lints]
 workspace = true

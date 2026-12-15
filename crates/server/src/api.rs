@@ -8,7 +8,7 @@ use axum::{
 };
 use domain::{
     Day, IssueId, IssueType, LabelId, Priority, ProjectId, SortKey, StatusCategory, UserId,
-    WorkspaceId,
+    WorkflowStateId, WorkspaceId,
 };
 use protocol::{Mutation, Op, RejectCode};
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,7 @@ pub(crate) struct ApiIssue {
     pub title: String,
     pub description: String,
     pub state: String,
+    pub state_id: WorkflowStateId,
     pub state_category: StatusCategory,
     #[serde(rename = "type")]
     pub issue_type: IssueType,
@@ -136,6 +137,7 @@ struct IssueRecord {
     title: String,
     description_md: String,
     state_name: String,
+    state_id: Uuid,
     state_category: String,
     issue_type: String,
     priority: i16,
@@ -158,6 +160,7 @@ impl TryFrom<IssueRecord> for ApiIssue {
             title: record.title,
             description: record.description_md,
             state: record.state_name,
+            state_id: WorkflowStateId::from_uuid(record.state_id),
             state_category: db::category(&record.state_category)?,
             issue_type: db::issue_type(&record.issue_type)?,
             priority: u8::try_from(record.priority)
@@ -185,7 +188,8 @@ async fn issue_rows(tx: &mut Tx, id: Option<IssueId>) -> Result<Vec<IssueRecord>
     sqlx::query_as!(
         IssueRecord,
         r#"SELECT i.id, i.project_id, p.key, i.number, i.title, i.description_md,
-               s.name AS state_name, s.category AS state_category, i.type AS issue_type,
+               s.name AS state_name, s.id AS state_id, s.category AS state_category,
+               i.type AS issue_type,
                i.priority, i.assignee_id, i.due_date - DATE '1970-01-01' AS due,
                i.estimate_points AS estimate, i.archived_at IS NOT NULL AS "archived!",
                i.triage,

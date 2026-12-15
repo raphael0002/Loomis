@@ -1,5 +1,6 @@
 //! Loomis client core: sign-in, local cache, sync engine, undo and local search.
 
+pub mod api;
 mod auth;
 mod cache;
 mod engine;

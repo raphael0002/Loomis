@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT i.id, i.project_id, p.key, i.number, i.title, i.description_md,\n               s.name AS state_name, s.category AS state_category, i.type AS issue_type,\n               i.priority, i.assignee_id, i.due_date - DATE '1970-01-01' AS due,\n               i.estimate_points AS estimate, i.archived_at IS NOT NULL AS \"archived!\",\n               i.triage,\n               ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = i.id\n                     ORDER BY label_id) AS \"labels!\",\n               (SELECT COALESCE(sum(minutes), 0) FROM time_entries\n                 WHERE issue_id = i.id AND archived_at IS NULL)::bigint AS \"logged!\"\n           FROM issues i\n           JOIN projects p ON p.id = i.project_id\n           JOIN workflow_states s ON s.id = i.state_id\n           WHERE p.archived_at IS NULL AND ($1::uuid IS NULL OR i.id = $1)\n           ORDER BY p.key, i.number",
+  "query": "SELECT i.id, i.project_id, p.key, i.number, i.title, i.description_md,\n               s.name AS state_name, s.id AS state_id, s.category AS state_category,\n               i.type AS issue_type,\n               i.priority, i.assignee_id, i.due_date - DATE '1970-01-01' AS due,\n               i.estimate_points AS estimate, i.archived_at IS NOT NULL AS \"archived!\",\n               i.triage,\n               ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = i.id\n                     ORDER BY label_id) AS \"labels!\",\n               (SELECT COALESCE(sum(minutes), 0) FROM time_entries\n                 WHERE issue_id = i.id AND archived_at IS NULL)::bigint AS \"logged!\"\n           FROM issues i\n           JOIN projects p ON p.id = i.project_id\n           JOIN workflow_states s ON s.id = i.state_id\n           WHERE p.archived_at IS NULL AND ($1::uuid IS NULL OR i.id = $1)\n           ORDER BY p.key, i.number",
   "describe": {
     "columns": [
       {
@@ -82,6 +82,17 @@
       },
       {
         "ordinal": 7,
+        "name": "state_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "workflow_states",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
         "name": "state_category",
         "type_info": "Text",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "issue_type",
         "type_info": "Text",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "priority",
         "type_info": "Int2",
         "origin": {
@@ -114,7 +125,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "assignee_id",
         "type_info": "Uuid",
         "origin": {
@@ -125,13 +136,13 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "due",
         "type_info": "Int4",
         "origin": "Expression"
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "estimate",
         "type_info": "Int2",
         "origin": {
@@ -142,13 +153,13 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "archived!",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "triage",
         "type_info": "Bool",
         "origin": {
@@ -159,13 +170,13 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "labels!",
         "type_info": "UuidArray",
         "origin": "Expression"
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "logged!",
         "type_info": "Int8",
         "origin": "Expression"
@@ -187,6 +198,7 @@
       false,
       false,
       false,
+      false,
       true,
       null,
       true,
@@ -196,5 +208,5 @@
       null
     ]
   },
-  "hash": "d213cb7d1dfb246c5ca3278734346f799a9ed3f6e807ea5a36c2f84a76d70d98"
+  "hash": "ecaebf88a97e7a189413a71ee028121221372ec37f20ccb222c427738519100b"
 }
