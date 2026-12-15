@@ -78,6 +78,19 @@ struct Rows {
 }
 
 impl Rows {
+    /// Keeps a GitHub link, filed under its issue and repo.
+    fn keep_git_link(&mut self, link: GitLinkRow) {
+        let (id, issue, repo) = (link.id, link.issue, link.repo);
+        self.git_links.insert(id, link);
+        index(&mut self.git_by_issue, issue, id);
+        index(&mut self.git_by_repo, repo, id);
+    }
+
+    /// Drops everything of a purged issue.
+    fn purged(&mut self, issue: IssueId) {
+        self.forget(issue);
+    }
+
     fn from_rows(rows: Vec<Row>) -> Self {
         let mut all = Self::default();
         for row in rows {
@@ -165,10 +178,7 @@ impl Rows {
             Row::Repo(repo) => Some(Entity::Repo(keep(&mut self.repos, repo.id, repo))),
             // Written by GitHub only; no write here changes it.
             Row::GitLink(link) => {
-                let (id, issue, repo) = (link.id, link.issue, link.repo);
-                self.git_links.insert(id, link);
-                index(&mut self.git_by_issue, issue, id);
-                index(&mut self.git_by_repo, repo, id);
+                self.keep_git_link(link);
                 None
             }
             Row::WeekApproval(week) => Some(week_entity(&mut self.week_approvals, week)),
@@ -187,7 +197,7 @@ impl Rows {
                 repeat,
             ))),
             Row::Purged(purged) => {
-                self.forget(purged.issue);
+                self.purged(purged.issue);
                 Some(Entity::Issue(purged.issue))
             }
             Row::Unknown => None,

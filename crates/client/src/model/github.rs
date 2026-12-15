@@ -28,16 +28,15 @@ impl Model {
             GitKind::Branch => 1,
             GitKind::Commit | GitKind::Unknown => 2,
         };
-        let mut links: Vec<&GitLinkRow> = self
-            .shown
-            .git_by_issue
-            .get(&issue)
-            .map(|ids| {
-                ids.iter()
-                    .filter_map(|id| self.shown.git_links.get(id))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut links: Vec<&GitLinkRow> =
+            self.shown
+                .git_by_issue
+                .get(&issue)
+                .map_or_else(Vec::new, |ids| {
+                    ids.iter()
+                        .filter_map(|id| self.shown.git_links.get(id))
+                        .collect()
+                });
         links.sort_by(|a, b| {
             rank(a.kind)
                 .cmp(&rank(b.kind))
