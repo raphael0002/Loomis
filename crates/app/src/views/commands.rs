@@ -3,19 +3,20 @@
 use gpui_kit::{Action, KeyBinding};
 
 use super::{
-    AddRate, ArchiveIssue, ArchivePerson, AttachFile, ChangeCurrency, ChangeProjectRole,
-    ChangeRole, ChangeTimeZone, ClearFilters, ColumnLeft, ColumnRight, CommentOnIssue,
-    ConnectRepository, CopyBranch, CopyInvite, CreateIssue, CreateProject, DeleteComment,
-    DeleteView, DisconnectRepository, Dismiss, EditComment, EditDescription, FilePin, FocusNext,
-    FocusPrevious, GoBack, GoForward, GroupBy, InvitePeople, LogTime, MoveDown, MoveLeft,
-    MoveRight, MoveUp, NextIssue, NextProject, OpenBudget, OpenFilter, OpenGithub, OpenHome,
-    OpenInbox, OpenInsights, OpenMyIssues, OpenPalette, OpenPeople, OpenReports, OpenTimesheet,
-    OrderBy, PickAssignee, PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone, PickParent,
-    PickPriority, PickStatus, PinToSidebar, PreviousIssue, PreviousProject, Project1, Project2,
-    Project3, Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue,
-    ReactToComment, ReadAll, RemoveRate, ReplyToComment, SaveView, SetHoursBudget, SetMoneyBudget,
-    SetProjectDates, ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleFinance, ToggleLayout,
-    ToggleRead, ToggleSidebar, ToggleTheme, ToggleTimer, Undo,
+    AddExpense, AddRate, ArchiveIssue, ArchivePerson, AttachFile, ChangeCurrency,
+    ChangeProjectRole, ChangeRole, ChangeTimeZone, ClearFilters, ColumnLeft, ColumnRight,
+    CommentOnIssue, ConnectRepository, CopyBranch, CopyInvite, CreateIssue, CreateProject,
+    DeleteComment, DeleteView, DisconnectRepository, Dismiss, EditComment, EditDescription,
+    ExportProfit, FilePin, FocusNext, FocusPrevious, GoBack, GoForward, GroupBy, InvitePeople,
+    LogTime, MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject, OpenBudget, OpenFilter,
+    OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMyIssues, OpenPalette, OpenPeople,
+    OpenReports, OpenTimesheet, OrderBy, PickAssignee, PickCycle, PickDue, PickEstimate,
+    PickLabels, PickMilestone, PickParent, PickPriority, PickStatus, PinToSidebar, PreviousIssue,
+    PreviousProject, Project1, Project2, Project3, Project4, Project5, Project6, Project7,
+    Project8, Project9, PurgeIssue, ReactToComment, ReadAll, RemoveExpense, RemoveRate,
+    ReplyToComment, SaveView, SetBilling, SetHoursBudget, SetMoneyBudget, SetProjectDates,
+    ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleExpenseBillable, ToggleFinance,
+    ToggleLayout, ToggleRead, ToggleSidebar, ToggleTheme, ToggleTimer, Undo,
 };
 
 /// Where a command's keys work.
@@ -63,7 +64,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 89] = [
+pub(super) static COMMANDS: [Command; 94] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -147,6 +148,11 @@ pub(super) static COMMANDS: [Command; 89] = [
     command!("Add a rate", AddRate, ["r"], scope: Budget, listed: true),
     command!("Remove rate", RemoveRate, ["shift-delete"], scope: Budget, listed: false),
     command!("Change the workspace currency", ChangeCurrency, ["shift-c"], scope: Budget, listed: true),
+    command!("Add an expense", AddExpense, ["e"], scope: Budget, listed: true),
+    command!("Remove expense", RemoveExpense, ["delete"], scope: Budget, listed: false),
+    command!("Mark expense billable or not", ToggleExpenseBillable, ["shift-b"], scope: Budget, listed: false),
+    command!("Set the project billing", SetBilling, ["b"], scope: Budget, listed: true),
+    command!("Export profitability", ExportProfit, ["shift-x"], scope: Budget, listed: true),
     command!("Insights", OpenInsights, ["ctrl-shift-i"], scope: Anywhere, listed: true),
     command!("Set the project dates", SetProjectDates, ["d"], scope: Insights, listed: true),
     command!("GitHub", OpenGithub, ["ctrl-shift-g"], scope: Anywhere, listed: true),

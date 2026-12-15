@@ -1,9 +1,9 @@
 //! Entity rows streamed to clients. Archive is a field: rows are never deleted.
 use domain::{
-    AttachmentId, CommentId, CycleId, Day, Filter, GitLinkId, Grouping, IssueId, IssueType,
-    LabelId, Layout, MembershipStatus, MilestoneId, NotificationId, Order, Priority, ProjectId,
-    ProjectRole, RateId, Reaction, RepoId, SortKey, StatusCategory, TimeEntryId, UserId, ViewId,
-    Visibility, WorkflowStateId, WorkspaceRole,
+    AttachmentId, CommentId, CycleId, Day, ExpenseId, Filter, GitLinkId, Grouping, IssueId,
+    IssueType, LabelId, Layout, MembershipStatus, MilestoneId, NotificationId, Order, Priority,
+    ProjectId, ProjectRole, RateId, Reaction, RepoId, SortKey, StatusCategory, TimeEntryId, UserId,
+    ViewId, Visibility, WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +40,12 @@ pub enum Row {
     Budget(BudgetRow),
     /// What a project's logged time cost, worked out by the server; finance members only.
     ProjectCost(ProjectCostRow),
+    /// A project expense; finance members only.
+    Expense(ExpenseRow),
+    /// How a project bills, and its fee; finance members only.
+    Billing(BillingRow),
+    /// A project's revenue and cost to date, worked out by the server; finance members only.
+    ProjectProfit(ProjectProfitRow),
     /// The workspace currency, for typing amounts; finance members only.
     Currency(CurrencyRow),
     /// A GitHub repo linked to a project; streamed with the project. Its webhook secret never is.
@@ -451,6 +457,61 @@ pub struct ProjectCostRow {
     pub cost_minor: i64,
     pub currency: String,
     /// Logged minutes with no rate in force on their day.
+    pub unrated_minutes: u32,
+}
+
+/// How a project charges for its work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Billing {
+    NonBillable,
+    TimeMaterials,
+    FixedFee,
+    /// A billing from a newer server.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BillingRow {
+    pub project: ProjectId,
+    pub billing: Billing,
+    /// Set for a fixed fee.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee_minor: Option<i64>,
+    pub currency: String,
+}
+
+/// One cost logged against a project; amounts are minor units of `currency`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExpenseRow {
+    pub id: ExpenseId,
+    pub project: ProjectId,
+    pub day: Day,
+    pub amount_minor: i64,
+    pub currency: String,
+    pub category: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub billable: bool,
+    #[serde(default)]
+    pub archived: bool,
+}
+
+/// A project's revenue and cost to date. The app turns it into profit and a forecast with
+/// `domain`; the client cannot work out revenue itself, as it has only its own time entries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectProfitRow {
+    pub project: ProjectId,
+    pub currency: String,
+    pub labor_cost_minor: i64,
+    pub expenses_minor: i64,
+    pub billable_expenses_minor: i64,
+    /// Billable time at the bill rates; a fixed fee replaces it in the app.
+    pub time_revenue_minor: i64,
+    pub minutes: i64,
+    pub billable_minutes: i64,
+    /// Billable minutes with no bill rate in force.
     pub unrated_minutes: u32,
 }
 

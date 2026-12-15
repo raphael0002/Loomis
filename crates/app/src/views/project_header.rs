@@ -186,11 +186,21 @@ fn figures(this: &Workspace, project: ProjectId, p: &Palette) -> Stateful<Div> {
     let (hours, money) = this.budget_cards(project);
     let hours = budget_figure("Hours", &hours, p);
     let money = money.map(|card| budget_figure("Budget", &card, p));
+    let forecast = this.profit_card(project).map(|card| {
+        ui::figure(
+            "Forecast",
+            card.forecast_profit,
+            Some(format!("{} {}", card.forecast, card.progress)),
+            ui::meter(&[], None, p),
+            p,
+        )
+    });
     ui::strip("figures", p)
         .child(progress)
         .child(schedule(dates, p))
         .child(hours)
         .children(money)
+        .children(forecast)
 }
 
 fn schedule((start, target): (Option<Day>, Option<Day>), p: &Palette) -> Stateful<Div> {

@@ -26,8 +26,9 @@ pub use insights::{
 pub use message::{Change, ClientMessage, RejectCode, ServerMessage};
 pub use mutation::{Assignee, IssuePatch, Mutation, Op, Secret, Set};
 pub use row::{
-    ActivityField, ActivityRow, AttachmentRow, BudgetKind, BudgetRow, CommentRow, CurrencyRow,
-    CycleRow, GitKind, GitLinkRow, GitState, IssueRow, LabelRow, MemberRow, MilestoneRow,
-    NotificationKind, NotificationRow, ProjectCostRow, ProjectMemberRow, ProjectRow, PurgedRow,
-    RateRow, ReactionRow, RepoRow, Row, StateRow, TimeEntryRow, TimeSource, TimeZoneRow, ViewRow,
+    ActivityField, ActivityRow, AttachmentRow, Billing, BillingRow, BudgetKind, BudgetRow,
+    CommentRow, CurrencyRow, CycleRow, ExpenseRow, GitKind, GitLinkRow, GitState, IssueRow,
+    LabelRow, MemberRow, MilestoneRow, NotificationKind, NotificationRow, ProjectCostRow,
+    ProjectMemberRow, ProjectProfitRow, ProjectRow, PurgedRow, RateRow, ReactionRow, RepoRow, Row,
+    StateRow, TimeEntryRow, TimeSource, TimeZoneRow, ViewRow,
 };

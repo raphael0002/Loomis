@@ -120,6 +120,11 @@ actions!(
         AddRate,
         RemoveRate,
         ChangeCurrency,
+        AddExpense,
+        RemoveExpense,
+        ToggleExpenseBillable,
+        SetBilling,
+        ExportProfit,
         ToggleFinance,
         ChangeTimeZone,
         OpenInsights,
@@ -790,6 +795,9 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::ArchiveRate { .. }
         | Op::SetBudget { .. }
         | Op::SetFinanceAccess { .. }
+        | Op::AddExpense { .. }
+        | Op::UpdateExpense { .. }
+        | Op::SetBilling { .. }
         | Op::SetProjectDates { .. }
         | Op::SetCurrency { .. }
         // GitHub: the GitHub screen offers these to project managers only.
@@ -849,6 +857,9 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
             .is_some_and(|p| !p.archived),
         Op::SetRate { .. }
         | Op::ArchiveRate { .. }
+        | Op::AddExpense { .. }
+        | Op::UpdateExpense { .. }
+        | Op::SetBilling { .. }
         | Op::SetCurrency { .. }
         | Op::SetTimeZone { .. }
         | Op::InviteMember { .. }

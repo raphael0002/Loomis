@@ -52,6 +52,9 @@ pub(crate) fn touches(row: &Row, project: ProjectId) -> bool {
         Row::TimeEntry(r) => r.project == project,
         Row::Budget(r) => r.project == project,
         Row::ProjectCost(r) => r.project == project,
+        Row::Expense(r) => r.project == project,
+        Row::Billing(r) => r.project == project,
+        Row::ProjectProfit(r) => r.project == project,
         Row::Purged(r) => r.project == project,
         Row::Cycle(r) => r.project == project,
         // The zone moves which day is today.

@@ -171,8 +171,10 @@ pub fn parse_money(text: &str, currency: Currency) -> Result<Money, DomainError>
 pub struct Rate {
     pub user: UserId,
     pub project: Option<ProjectId>,
-    /// Minor units per hour.
+    /// Cost in minor units per hour.
     pub per_hour: i64,
+    /// What an hour is invoiced at, when the member has a bill rate.
+    pub bill: Option<i64>,
     pub from: Day,
 }
 
@@ -182,6 +184,8 @@ pub struct Work {
     pub user: UserId,
     pub day: Day,
     pub minutes: u32,
+    /// The part of `minutes` flagged billable.
+    pub billable_minutes: u32,
 }
 
 /// What a project's logged time cost, and how much of it had no rate.
@@ -191,18 +195,30 @@ pub struct Cost {
     pub unrated_minutes: u32,
 }
 
-/// `entry`'s cost in minor units × 60, at the rate in force on its day (the project's own rate
-/// first, else the member's default); `None` when no rate applies.
-pub(crate) fn minute_units(project: ProjectId, entry: &Work, rates: &[Rate]) -> Option<i128> {
+/// The rate in force for `entry` on its day: the project's own rate first, else the member's
+/// default.
+fn rate_in_force<'a>(project: ProjectId, entry: &Work, rates: &'a [Rate]) -> Option<&'a Rate> {
     let in_force = |on: Option<ProjectId>| {
         rates
             .iter()
             .filter(|r| r.user == entry.user && r.project == on && r.from <= entry.day)
             .max_by_key(|r| r.from)
-            .map(|r| r.per_hour)
     };
-    let per_hour = in_force(Some(project)).or_else(|| in_force(None))?;
+    in_force(Some(project)).or_else(|| in_force(None))
+}
+
+/// `entry`'s cost in minor units × 60, at the rate in force on its day; `None` when no rate
+/// applies.
+pub(crate) fn minute_units(project: ProjectId, entry: &Work, rates: &[Rate]) -> Option<i128> {
+    let per_hour = rate_in_force(project, entry, rates)?.per_hour;
     Some(i128::from(per_hour) * i128::from(entry.minutes))
+}
+
+/// `entry`'s billable value in minor units × 60, at the bill rate in force on its day; `None`
+/// when no bill rate applies.
+fn bill_units(project: ProjectId, entry: &Work, rates: &[Rate]) -> Option<i128> {
+    let per_hour = rate_in_force(project, entry, rates)?.bill?;
+    Some(i128::from(per_hour) * i128::from(entry.billable_minutes))
 }
 
 /// Minute-units to minor units, half up; saturates past `i64` (only with rates over
@@ -365,6 +381,266 @@ pub fn parse_rate(text: &str, currency: Currency, today: Day) -> Result<RateInpu
         }
     }
     Ok(input)
+}
+
+/// Longest expense category, in characters.
+pub const EXPENSE_CATEGORY_MAX: usize = 40;
+/// Longest expense note, in characters.
+pub const EXPENSE_NOTE_MAX: usize = 200;
+
+/// An expense as typed: what it cost, its category and a note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpenseInput {
+    pub amount: Money,
+    pub category: String,
+    pub note: String,
+}
+
+/// `125.50 Software Adobe licence`: an amount, then an optional category word, then an optional
+/// note. The category is "Other" when only an amount is typed.
+pub fn parse_expense(text: &str, currency: Currency) -> Result<ExpenseInput, DomainError> {
+    let mut words = text.split_whitespace();
+    let amount = parse_money(words.next().ok_or(DomainError::InvalidAmount)?, currency)?;
+    if amount.minor() <= 0 {
+        return Err(DomainError::InvalidAmount);
+    }
+    let category = words.next().unwrap_or("Other").to_owned();
+    let note = words.collect::<Vec<_>>().join(" ");
+    if category.chars().count() > EXPENSE_CATEGORY_MAX || note.chars().count() > EXPENSE_NOTE_MAX {
+        return Err(DomainError::InvalidAmount);
+    }
+    Ok(ExpenseInput {
+        amount,
+        category,
+        note,
+    })
+}
+
+/// How a project charges for its work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Billing {
+    /// Nothing is invoiced for time.
+    #[default]
+    NonBillable,
+    /// Time at the bill rate, plus billable expenses.
+    TimeMaterials,
+    /// One agreed fee, spread over the work, plus billable expenses.
+    FixedFee,
+}
+
+/// One expense, as the formulas read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Expense {
+    pub amount: Money,
+    pub billable: bool,
+}
+
+/// One issue's part in a fixed fee's spread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IssueWork {
+    /// Logged minutes: the weight.
+    pub minutes: u32,
+    pub done: bool,
+}
+
+/// Splits `total` over `weights` so the parts sum exactly to it, by largest remainder: each part
+/// is its exact share rounded down, and the units left over go to the largest remainders (ties to
+/// the earlier weight). Zero weights get nothing; if every weight is zero the first takes all.
+pub fn spread(total: i64, weights: &[u32]) -> Vec<i64> {
+    let sum: i128 = weights.iter().map(|w| i128::from(*w)).sum();
+    let mut parts: Vec<i128> = Vec::with_capacity(weights.len());
+    if weights.is_empty() {
+        return Vec::new();
+    }
+    if sum == 0 {
+        parts.resize(weights.len(), 0);
+        parts[0] = i128::from(total);
+        return parts
+            .into_iter()
+            // Bounded by `total`, so each part fits i64.
+            .map(|p| i64::try_from(p).unwrap_or(0))
+            .collect();
+    }
+    let total = i128::from(total);
+    let mut remainders = Vec::with_capacity(weights.len());
+    let mut given = 0_i128;
+    for weight in weights {
+        let exact = total * i128::from(*weight);
+        let share = exact.div_euclid(sum);
+        parts.push(share);
+        remainders.push(exact.rem_euclid(sum));
+        given += share;
+    }
+    let mut order: Vec<usize> = (0..weights.len()).collect();
+    order.sort_by(|a, b| remainders[*b].cmp(&remainders[*a]).then(a.cmp(b)));
+    for at in order {
+        if given >= total {
+            break;
+        }
+        parts[at] += 1;
+        given += 1;
+    }
+    parts
+        .into_iter()
+        // Every part lies between 0 and `total` (or `total` and 0), so it fits i64.
+        .map(|p| i64::try_from(p).unwrap_or(0))
+        .collect()
+}
+
+/// A project's money to date: what it earned and what it cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Profit {
+    pub labor_cost: Money,
+    pub expenses: Money,
+    pub revenue: Money,
+}
+
+impl Profit {
+    /// Labour plus expenses.
+    pub fn total_cost(&self) -> Money {
+        Money::new(
+            self.labor_cost
+                .minor()
+                .saturating_add(self.expenses.minor()),
+            self.labor_cost.currency(),
+        )
+    }
+
+    pub fn profit(&self) -> Money {
+        Money::new(
+            self.revenue
+                .minor()
+                .saturating_sub(self.total_cost().minor()),
+            self.revenue.currency(),
+        )
+    }
+
+    /// Profit as a percent of revenue, rounded half away from zero; `None` with no revenue.
+    pub fn margin_percent(&self) -> Option<i32> {
+        let revenue = self.revenue.minor();
+        if revenue == 0 {
+            return None;
+        }
+        let share = i128::from(self.profit().minor()) * 200 / i128::from(revenue);
+        // Round half away from zero: 405 tenths is 41 %, -405 is -41 %.
+        let rounded = i128::midpoint(share, share.signum());
+        i32::try_from(rounded).ok()
+    }
+}
+
+/// What billable time is worth, and how much of it had no bill rate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Billed {
+    pub value: Money,
+    pub unrated_minutes: u32,
+}
+
+/// Billable time at the bill rate in force on each day (the project's own rate first, else the
+/// member's default), rounded half up once over the total.
+pub fn billable_value(
+    currency: Currency,
+    project: ProjectId,
+    entries: &[Work],
+    rates: &[Rate],
+) -> Billed {
+    let mut units = 0_i128;
+    let mut unrated_minutes = 0_u32;
+    for entry in entries {
+        if entry.billable_minutes == 0 {
+            continue;
+        }
+        match bill_units(project, entry, rates) {
+            Some(bill) => units = units.saturating_add(bill),
+            None => unrated_minutes = unrated_minutes.saturating_add(entry.billable_minutes),
+        }
+    }
+    Billed {
+        value: Money::new(round_units(units), currency),
+        unrated_minutes,
+    }
+}
+
+/// A fixed fee's earned part: the fee spread over `issues` by logged minutes, counting only done
+/// ones, so a finished project earns exactly the fee.
+pub fn fee_revenue(fee: Money, issues: &[IssueWork]) -> Money {
+    let weights: Vec<u32> = issues.iter().map(|issue| issue.minutes.max(1)).collect();
+    let earned: i64 = issues
+        .iter()
+        .zip(spread(fee.minor(), &weights))
+        .filter(|(issue, _)| issue.done)
+        .map(|(_, part)| part)
+        .fold(0_i64, i64::saturating_add);
+    Money::new(earned, fee.currency())
+}
+
+/// Everything [`profitability`] reads: the parts the server works out from time and rates, and
+/// what the app also has (expenses, issues, billing).
+#[derive(Debug, Clone, Copy)]
+pub struct ProfitInput<'a> {
+    pub labor_cost: Money,
+    /// Billable time at bill rates; unused for a fixed fee.
+    pub time_revenue: Money,
+    pub expenses: &'a [Expense],
+    /// Every issue in the project: a fixed fee is spread over them.
+    pub issues: &'a [IssueWork],
+    pub billing: Billing,
+    pub fee: Option<Money>,
+}
+
+/// A project's revenue and cost to date. Revenue is billable time at the bill rate, or a fixed
+/// fee's earned part, plus billable expenses; cost is labour plus every expense.
+pub fn profitability(currency: Currency, input: &ProfitInput<'_>) -> Profit {
+    let mut expenses = 0_i64;
+    let mut billable_expenses = 0_i64;
+    for expense in input.expenses {
+        expenses = expenses.saturating_add(expense.amount.minor());
+        if expense.billable {
+            billable_expenses = billable_expenses.saturating_add(expense.amount.minor());
+        }
+    }
+    let time = match (input.billing, input.fee) {
+        (Billing::FixedFee, Some(fee)) => fee_revenue(fee, input.issues).minor(),
+        (Billing::TimeMaterials, _) => input.time_revenue.minor(),
+        _ => 0,
+    };
+    Profit {
+        labor_cost: input.labor_cost,
+        expenses: Money::new(expenses, currency),
+        revenue: Money::new(time.saturating_add(billable_expenses), currency),
+    }
+}
+
+/// What a project will end at, if it goes on as it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Forecast {
+    pub cost: Money,
+    pub revenue: Money,
+}
+
+impl Forecast {
+    pub fn profit(&self) -> Money {
+        Money::new(
+            self.revenue.minor().saturating_sub(self.cost.minor()),
+            self.revenue.currency(),
+        )
+    }
+}
+
+/// Projects cost and revenue at completion by progress (a percent): both divided by it once it
+/// is at least 10 %, else as they are today. A fixed fee is known, so it forecasts itself.
+pub fn forecast(profit: &Profit, progress: u32, fixed_fee: Option<Money>) -> Forecast {
+    let scale = |amount: Money| {
+        let minor = if progress >= 10 {
+            i128::from(amount.minor()) * 100 / i128::from(progress)
+        } else {
+            i128::from(amount.minor())
+        };
+        Money::new(i64::try_from(minor).unwrap_or(i64::MAX), amount.currency())
+    };
+    Forecast {
+        cost: scale(profit.total_cost()),
+        revenue: fixed_fee.unwrap_or_else(|| scale(profit.revenue)),
+    }
 }
 
 #[cfg(test)]

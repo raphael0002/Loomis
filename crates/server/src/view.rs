@@ -115,6 +115,9 @@ impl View {
                 BudgetKind::Money | BudgetKind::Unknown => self.sees_money(budget.project),
             },
             Row::ProjectCost(cost) => self.sees_money(cost.project),
+            Row::Expense(expense) => self.sees_money(expense.project),
+            Row::Billing(billing) => self.sees_money(billing.project),
+            Row::ProjectProfit(profit) => self.sees_money(profit.project),
             Row::Currency(_) => self.finance(),
             Row::TimeZone(_) => true,
             Row::Unknown => false,
@@ -142,6 +145,9 @@ impl View {
             | Row::Rate(_)
             | Row::Budget(_)
             | Row::ProjectCost(_)
+            | Row::Expense(_)
+            | Row::Billing(_)
+            | Row::ProjectProfit(_)
             | Row::Currency(_)
             | Row::Repo(_)
             | Row::GitLink(_)

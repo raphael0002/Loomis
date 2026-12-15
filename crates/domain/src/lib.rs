@@ -40,8 +40,9 @@ pub use home::{
     progress_step, section, timesheet, week_hours, week_start,
 };
 pub use id::{
-    AttachmentId, CommentId, CycleId, GitLinkId, IssueId, LabelId, MilestoneId, NotificationId,
-    ProjectId, RateId, RepoId, TimeEntryId, UserId, ViewId, WorkflowStateId, WorkspaceId,
+    AttachmentId, CommentId, CycleId, ExpenseId, GitLinkId, IssueId, LabelId, MilestoneId,
+    NotificationId, ProjectId, RateId, RepoId, TimeEntryId, UserId, ViewId, WorkflowStateId,
+    WorkspaceId,
 };
 pub use insights::{
     Dates, burn_rate, cumulative_cost, cycle_hours, parse_dates, percentile, plan_at,
@@ -53,8 +54,10 @@ pub use issue::{
 };
 pub use member::{NAME_MAX, invite_email, invitee_name};
 pub use money::{
-    AMOUNT_MAX_MINOR, Burn, Cost, Currency, Money, Portfolio, RATE_MAX_MINOR, Rate, RateInput,
-    Spend, Work, burn, labor_cost, parse_money, parse_rate, portfolio,
+    AMOUNT_MAX_MINOR, Billed, Billing, Burn, Cost, Currency, EXPENSE_CATEGORY_MAX,
+    EXPENSE_NOTE_MAX, Expense, ExpenseInput, Forecast, IssueWork, Money, Portfolio, Profit,
+    ProfitInput, RATE_MAX_MINOR, Rate, RateInput, Spend, Work, billable_value, burn, fee_revenue,
+    forecast, labor_cost, parse_expense, parse_money, parse_rate, portfolio, profitability, spread,
 };
 pub use notification::{
     INBOX_MAX, READ_BATCH_MAX, TOAST_WINDOW_MS, notified_assignee, toast_worthy,

@@ -156,7 +156,8 @@ impl Workspace {
             | Value::Minutes(_)
             | Value::RemoveEntry
             | Value::ClearBudget
-            | Value::Zone(_) => {}
+            | Value::Zone(_)
+            | Value::Billing(_) => {}
         });
     }
 
@@ -180,7 +181,8 @@ impl Workspace {
             | Value::Minutes(_)
             | Value::RemoveEntry
             | Value::ClearBudget
-            | Value::Zone(_) => {}
+            | Value::Zone(_)
+            | Value::Billing(_) => {}
         });
     }
 

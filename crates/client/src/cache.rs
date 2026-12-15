@@ -261,6 +261,9 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
             BudgetKind::Money | BudgetKind::Unknown => ("budget_money", budget.project.as_uuid()),
         }),
         Row::ProjectCost(cost) => Some(("project_cost", cost.project.as_uuid())),
+        Row::Expense(expense) => Some(("expense", expense.id.as_uuid())),
+        Row::Billing(billing) => Some(("billing", billing.project.as_uuid())),
+        Row::ProjectProfit(profit) => Some(("project_profit", profit.project.as_uuid())),
         // One per workspace, and each workspace has its own cache.
         Row::Currency(_) => Some(("currency", Uuid::nil())),
         Row::TimeZone(_) => Some(("time_zone", Uuid::nil())),

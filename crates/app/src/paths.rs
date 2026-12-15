@@ -62,5 +62,17 @@ pub(crate) fn prefs_path(cache: &Path) -> PathBuf {
     cache.with_extension("prefs.sqlite")
 }
 
+/// Where exports go: the user's Documents folder, else their home, else the working directory.
+pub(crate) fn documents() -> PathBuf {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from);
+    match home {
+        Some(home) if home.join("Documents").is_dir() => home.join("Documents"),
+        Some(home) => home,
+        None => std::env::current_dir().unwrap_or_default(),
+    }
+}
+
 #[cfg(test)]
 mod tests;

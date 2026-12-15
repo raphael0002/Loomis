@@ -4,15 +4,15 @@
 use std::collections::{HashMap, HashSet};
 
 use domain::{
-    Actor, AttachmentId, CommentId, CycleId, GitLinkId, IssueId, LabelId, MembershipStatus,
-    MilestoneId, NotificationId, ProjectId, ProjectRole, RateId, Reaction, RepoId, TimeEntryId,
-    UserId, VIEWS_MAX, ViewId, WorkflowStateId, project_role_for,
+    Actor, AttachmentId, CommentId, CycleId, ExpenseId, GitLinkId, IssueId, LabelId,
+    MembershipStatus, MilestoneId, NotificationId, ProjectId, ProjectRole, RateId, Reaction,
+    RepoId, TimeEntryId, UserId, VIEWS_MAX, ViewId, WorkflowStateId, project_role_for,
 };
 use protocol::{
-    Assignee, AttachmentRow, BudgetKind, BudgetRow, Change, CommentRow, CycleRow, GitLinkRow,
-    IssuePatch, IssueRow, LabelRow, MemberRow, MilestoneRow, Mutation, NotificationRow, Op,
-    ProjectCostRow, ProjectMemberRow, ProjectRow, RateRow, RepoRow, Row, Set, StateRow,
-    TimeEntryRow, ViewRow,
+    Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, Change, CommentRow, CycleRow,
+    ExpenseRow, GitLinkRow, IssuePatch, IssueRow, LabelRow, MemberRow, MilestoneRow, Mutation,
+    NotificationRow, Op, ProjectCostRow, ProjectMemberRow, ProjectProfitRow, ProjectRow, RateRow,
+    RepoRow, Row, Set, StateRow, TimeEntryRow, ViewRow,
 };
 use uuid::Uuid;
 
@@ -54,6 +54,9 @@ struct Rows {
     rates: HashMap<RateId, RateRow>,
     budgets: HashMap<(ProjectId, BudgetKind), BudgetRow>,
     costs: HashMap<ProjectId, ProjectCostRow>,
+    expenses: HashMap<ExpenseId, ExpenseRow>,
+    billing: HashMap<ProjectId, BillingRow>,
+    profits: HashMap<ProjectId, ProjectProfitRow>,
     currency: Option<String>,
     /// The workspace's IANA zone; absent from servers before it existed.
     time_zone: Option<String>,
@@ -135,6 +138,20 @@ impl Rows {
                 self.costs.insert(cost.project, cost);
                 None
             }
+            Row::Expense(expense) => Some(Entity::Expense(keep(
+                &mut self.expenses,
+                expense.id,
+                expense,
+            ))),
+            Row::Billing(billing) => {
+                let project = billing.project;
+                self.billing.insert(project, billing);
+                Some(Entity::Billing(project))
+            }
+            Row::ProjectProfit(profit) => {
+                self.profits.insert(profit.project, profit);
+                None
+            }
             Row::Currency(currency) => {
                 self.currency = Some(currency.code);
                 Some(Entity::Currency)
@@ -178,6 +195,8 @@ enum Entity {
     Time,
     Rate(RateId),
     Budget(ProjectId, BudgetKind),
+    Expense(ExpenseId),
+    Billing(ProjectId),
     Currency,
     TimeZone,
     Repo(RepoId),
@@ -214,6 +233,8 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         | Op::UpdateTimeEntry { .. } => Some(Entity::Time),
         Op::SetRate { id, .. } | Op::ArchiveRate { id, .. } => Some(Entity::Rate(*id)),
         Op::SetBudget { project, kind, .. } => Some(Entity::Budget(*project, *kind)),
+        Op::AddExpense { id, .. } | Op::UpdateExpense { id, .. } => Some(Entity::Expense(*id)),
+        Op::SetBilling { project, .. } => Some(Entity::Billing(*project)),
         Op::SetCurrency { .. } => Some(Entity::Currency),
         Op::SetTimeZone { .. } => Some(Entity::TimeZone),
         Op::ConnectRepo { id, .. } | Op::ArchiveRepo { id, .. } => Some(Entity::Repo(*id)),
@@ -370,6 +391,9 @@ impl Model {
             | Op::SetRate { .. }
             | Op::SetBudget { .. }
             | Op::SetFinanceAccess { .. }
+            | Op::AddExpense { .. }
+            | Op::UpdateExpense { .. }
+            | Op::SetBilling { .. }
             | Op::SetCurrency { .. } => self.money_inverse(op),
             Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => self.repo_inverse(op),
             Op::SetTimeZone { .. } => Some(Op::SetTimeZone {
@@ -661,6 +685,14 @@ impl Model {
                 let confirmed = self.confirmed.budgets.get(&(project, kind)).cloned();
                 restore(&mut self.shown.budgets, (project, kind), confirmed);
             }
+            Entity::Expense(id) => {
+                let confirmed = self.confirmed.expenses.get(&id).cloned();
+                restore(&mut self.shown.expenses, id, confirmed);
+            }
+            Entity::Billing(project) => {
+                let confirmed = self.confirmed.billing.get(&project).cloned();
+                restore(&mut self.shown.billing, project, confirmed);
+            }
             Entity::Currency => self.shown.currency.clone_from(&self.confirmed.currency),
             Entity::TimeZone => self.shown.time_zone.clone_from(&self.confirmed.time_zone),
             Entity::Repo(id) => {
@@ -791,6 +823,9 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::ArchiveRate { .. }
         | Op::SetBudget { .. }
         | Op::SetFinanceAccess { .. }
+        | Op::AddExpense { .. }
+        | Op::UpdateExpense { .. }
+        | Op::SetBilling { .. }
         | Op::SetCurrency { .. } => money::apply_op(rows, op),
         Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => github::apply_op(rows, op),
         Op::SetTimeZone { name } => rows.time_zone = Some(name.clone()),
@@ -887,6 +922,9 @@ fn apply_people_op(rows: &mut Rows, op: &Op) {
         | Op::ArchiveRate { .. }
         | Op::SetBudget { .. }
         | Op::SetFinanceAccess { .. }
+        | Op::AddExpense { .. }
+        | Op::UpdateExpense { .. }
+        | Op::SetBilling { .. }
         | Op::SetProjectDates { .. }
         | Op::SetCurrency { .. }
         | Op::SetTimeZone { .. }
@@ -956,6 +994,9 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::ArchiveRate { .. }
         | Op::SetBudget { .. }
         | Op::SetFinanceAccess { .. }
+        | Op::AddExpense { .. }
+        | Op::UpdateExpense { .. }
+        | Op::SetBilling { .. }
         | Op::SetProjectDates { .. }
         | Op::SetCurrency { .. }
         | Op::SetTimeZone { .. }

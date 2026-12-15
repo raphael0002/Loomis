@@ -5,28 +5,32 @@
 use std::collections::HashMap;
 
 use domain::{
-    Action, Currency, MembershipStatus, Money, ProjectId, RateId, Target, UserId, Visibility, burn,
-    can, duration_text, parse_hours, parse_money, parse_rate,
+    Action, Billing as DomainBilling, Currency, Expense, ExpenseId, IssueWork, MembershipStatus,
+    Money, ProfitInput, ProjectId, RateId, StatusCategory, Target, UserId, Visibility, burn, can,
+    duration_text, forecast, parse_expense, parse_hours, parse_money, parse_rate, profitability,
+    progress_percent, progress_step,
 };
 use gpui_kit::{
     AnyElement, FocusHandle, FontWeight, Role, SharedString, Window, div, prelude::*, px, relative,
 };
-use protocol::{BudgetKind, Op, RateRow};
+use protocol::{Billing, BudgetKind, Op, RateRow};
 use uuid::Uuid;
 
 use super::{
-    AddRate, ChangeCurrency, OpenBudget, RemoveRate, SetHoursBudget, SetMoneyBudget, Workspace,
+    AddExpense, AddRate, ChangeCurrency, ExportProfit, OpenBudget, RemoveExpense, RemoveRate,
+    SetBilling, SetHoursBudget, SetMoneyBudget, ToggleExpenseBillable, Workspace,
     panel::Aim,
     picker::{Picker, Typed, Value},
     planning::{date_text, plain, today},
     sidebar::control,
 };
-use crate::theme;
+use crate::{export, theme};
 
 pub(super) struct Budget {
     /// The screen itself, focused while no row can be, so its keys still work.
     focus: FocusHandle,
     rows: HashMap<RateId, FocusHandle>,
+    expenses: HashMap<ExpenseId, FocusHandle>,
 }
 
 /// One budget as the screen shows it.
@@ -41,6 +45,20 @@ pub(super) struct Card {
     crossed: Option<u8>,
 }
 
+/// A project's money to date and where it is heading, as the screen shows it.
+pub(super) struct ProfitCard {
+    revenue: String,
+    cost: String,
+    profit: String,
+    margin: String,
+    /// The forecast cost and revenue, at completion.
+    pub(super) forecast: String,
+    /// The forecast profit, at completion.
+    pub(super) forecast_profit: String,
+    pub(super) progress: String,
+    note: Option<String>,
+}
+
 /// Everything the screen reads from the model, taken in one go.
 struct Screen {
     project: ProjectId,
@@ -49,6 +67,10 @@ struct Screen {
     /// Finance members only: the money budget and the time no rate covers.
     money: Option<(Card, Option<String>)>,
     rates: Vec<(RateId, String)>,
+    /// Finance members only: expenses, how the project bills and its profit.
+    expenses: Vec<(ExpenseId, String)>,
+    billing: Option<String>,
+    profit: Option<ProfitCard>,
 }
 
 pub(super) fn actions(
@@ -67,6 +89,15 @@ pub(super) fn actions(
         .on_action(cx.listener(|this, _: &ChangeCurrency, window, cx| {
             this.open_currency(window, cx);
         }))
+        .on_action(cx.listener(|this, _: &AddExpense, window, cx| this.open_expense(window, cx)))
+        .on_action(cx.listener(|this, _: &RemoveExpense, window, cx| {
+            this.remove_expense(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ToggleExpenseBillable, window, cx| {
+            this.toggle_billable(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &SetBilling, window, cx| this.open_billing(window, cx)))
+        .on_action(cx.listener(|this, _: &ExportProfit, _, cx| this.export_profit(cx)))
 }
 
 /// A currency with `E` decimals, to read and preview amounts as the workspace currency will.
@@ -98,6 +129,11 @@ fn offer_money<const E: u32>(query: &str) -> Option<String> {
     Some(format!("Set the budget to {}", amount_text(money)))
 }
 
+fn offer_fee<const E: u32>(query: &str) -> Option<String> {
+    let money = parse_money(query, sample::<E>()?).ok()?;
+    Some(format!("Set the fee to {}", amount_text(money)))
+}
+
 fn offer_rate<const E: u32>(query: &str) -> Option<String> {
     let rate = parse_rate(query, sample::<E>()?, today()).ok()?;
     let scope = if rate.here {
@@ -119,6 +155,15 @@ fn offers(currency: Option<Currency>) -> (Offer, Offer) {
         Some(0) => (offer_money::<0>, offer_rate::<0>),
         Some(3) => (offer_money::<3>, offer_rate::<3>),
         _ => (offer_money::<2>, offer_rate::<2>),
+    }
+}
+
+/// The fee offer for `currency`'s decimals.
+fn fee_offer(currency: Option<Currency>) -> Offer {
+    match currency.map(Currency::exponent) {
+        Some(0) => offer_fee::<0>,
+        Some(3) => offer_fee::<3>,
+        _ => offer_fee::<2>,
     }
 }
 
@@ -181,6 +226,7 @@ impl Workspace {
             self.budget = Some(Budget {
                 focus: cx.focus_handle(),
                 rows: HashMap::new(),
+                expenses: HashMap::new(),
             });
         }
         if let Some(budget) = &self.budget {
@@ -470,6 +516,354 @@ impl Workspace {
         }
     }
 
+    /// Whether this user may log expenses and set billing: as for budgets.
+    fn may_spend(&self, project: ProjectId) -> bool {
+        self.may_budget(project)
+    }
+
+    fn open_expense(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.selected else {
+            return;
+        };
+        if !self.may_spend(project) {
+            return self.show_toast(
+                "Only admins and project leads with finance access log expenses.",
+                cx,
+            );
+        }
+        let currency = self.engine.model().currency();
+        let code = currency.map_or_else(String::new, |c| c.to_string());
+        self.open_budget(window, cx);
+        self.show_picker(Aim::Expense(project), window, cx, |window, cx| {
+            Picker::new(
+                format!("New expense ({code})"),
+                Vec::new(),
+                None,
+                window,
+                cx,
+            )
+            .typed(Typed {
+                offer: std::rc::Rc::new(move |query: &str| {
+                    let input = parse_expense(query, currency?).ok()?;
+                    Some(format!("Log {} for {}", input.amount, input.category))
+                }),
+                hint: "Type an amount, a category and a note: 125.50 Software Adobe licence.",
+            })
+        });
+    }
+
+    /// Logs a typed expense, with Undo.
+    pub(super) fn typed_expense(&mut self, project: ProjectId, text: &str, cx: &mut Context<Self>) {
+        let Some(currency) = self.engine.model().currency() else {
+            return;
+        };
+        let Ok(input) = parse_expense(text, currency) else {
+            return self.show_toast(
+                "That is not an expense. Type 125.50 Software Adobe licence.",
+                cx,
+            );
+        };
+        let op = Op::AddExpense {
+            id: ExpenseId::from_uuid(Uuid::now_v7()),
+            project,
+            day: today(),
+            amount_minor: input.amount.minor(),
+            category: input.category.clone(),
+            note: input.note.clone(),
+            billable: false,
+        };
+        let text = format!("Logged {} for {}.", input.amount, input.category);
+        if let Some(step) = self.edit(vec![op], cx) {
+            self.show_undo(text, step, cx);
+        }
+    }
+
+    fn focused_expense(&self, window: &Window) -> Option<ExpenseId> {
+        self.budget
+            .as_ref()?
+            .expenses
+            .iter()
+            .find(|(_, focus)| focus.is_focused(window))
+            .map(|(id, _)| *id)
+    }
+
+    fn remove_expense(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.focused_expense(window) else {
+            return;
+        };
+        let Some(expense) = self.engine.model().expense(id).cloned() else {
+            return;
+        };
+        if !self.may_spend(expense.project) {
+            return self.show_toast(
+                "Only admins and project leads with finance access remove expenses.",
+                cx,
+            );
+        }
+        let op = Op::UpdateExpense {
+            id,
+            amount_minor: None,
+            category: None,
+            note: None,
+            billable: None,
+            archived: Some(true),
+        };
+        if let Some(step) = self.edit(vec![op], cx) {
+            self.show_undo("Removed an expense.", step, cx);
+        }
+        if let Some(budget) = &self.budget {
+            budget.focus.focus(window, cx);
+        }
+    }
+
+    fn toggle_billable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.focused_expense(window) else {
+            return;
+        };
+        let Some(expense) = self.engine.model().expense(id).cloned() else {
+            return;
+        };
+        if !self.may_spend(expense.project) {
+            return self.show_toast(
+                "Only admins and project leads with finance access change expenses.",
+                cx,
+            );
+        }
+        let billable = !expense.billable;
+        let op = Op::UpdateExpense {
+            id,
+            amount_minor: None,
+            category: None,
+            note: None,
+            billable: Some(billable),
+            archived: None,
+        };
+        let text = if billable {
+            "The expense is now billable."
+        } else {
+            "The expense is no longer billable."
+        };
+        if let Some(step) = self.edit(vec![op], cx) {
+            self.show_undo(text, step, cx);
+        }
+    }
+
+    fn open_billing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.selected else {
+            return;
+        };
+        if !self.may_spend(project) {
+            return self.show_toast(
+                "Only admins and project leads with finance access set billing.",
+                cx,
+            );
+        }
+        let current = self
+            .engine
+            .model()
+            .billing(project)
+            .map_or(Billing::NonBillable, |b| b.billing);
+        let choices = vec![
+            plain("Not billed", Value::Billing(Billing::NonBillable)),
+            plain("Time & materials", Value::Billing(Billing::TimeMaterials)),
+            plain("Fixed fee", Value::Billing(Billing::FixedFee)),
+        ];
+        self.open_budget(window, cx);
+        self.show_picker(Aim::Billing(project), window, cx, |window, cx| {
+            Picker::new(
+                "How the project bills",
+                choices,
+                Some(Value::Billing(current)),
+                window,
+                cx,
+            )
+        });
+    }
+
+    /// Picking a billing type: a fixed fee asks for its amount first.
+    pub(super) fn billing_chosen(
+        &mut self,
+        project: ProjectId,
+        billing: Billing,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if billing != Billing::FixedFee {
+            return self.set_billing(project, billing, None, cx);
+        }
+        let currency = self.engine.model().currency();
+        let code = currency.map_or_else(String::new, |c| c.to_string());
+        let offer = fee_offer(currency);
+        self.show_picker(Aim::Fee(project), window, cx, |window, cx| {
+            Picker::new(
+                format!("The fixed fee ({code})"),
+                Vec::new(),
+                None,
+                window,
+                cx,
+            )
+            .typed(Typed {
+                offer: std::rc::Rc::new(offer),
+                hint: "Type the fee, such as 12000 or 12,000.50.",
+            })
+        });
+    }
+
+    /// Sets the fee typed for a fixed-fee project.
+    pub(super) fn typed_fee(&mut self, project: ProjectId, text: &str, cx: &mut Context<Self>) {
+        let Some(currency) = self.engine.model().currency() else {
+            return;
+        };
+        match parse_money(text, currency) {
+            Ok(fee) => self.set_billing(project, Billing::FixedFee, Some(fee.minor()), cx),
+            Err(_) => self.show_toast("That is not an amount. Type one such as 12000.", cx),
+        }
+    }
+
+    fn set_billing(
+        &mut self,
+        project: ProjectId,
+        billing: Billing,
+        fee_minor: Option<i64>,
+        cx: &mut Context<Self>,
+    ) {
+        let name = match billing {
+            Billing::NonBillable => "Not billed".to_owned(),
+            Billing::TimeMaterials => "Time & materials".to_owned(),
+            Billing::FixedFee => match (fee_minor, self.engine.model().currency()) {
+                (Some(fee), Some(currency)) => {
+                    format!("Fixed fee of {}", Money::new(fee, currency))
+                }
+                _ => "Fixed fee".to_owned(),
+            },
+            Billing::Unknown => return,
+        };
+        let op = Op::SetBilling {
+            project,
+            billing,
+            fee_minor,
+        };
+        if let Some(step) = self.edit(vec![op], cx) {
+            self.show_undo(format!("Billing is now {name}."), step, cx);
+        }
+    }
+
+    /// Writes the profitability report as CSV and PDF in Documents, or says why not.
+    fn export_profit(&mut self, cx: &mut Context<Self>) {
+        let Some(lines) = self.report_lines() else {
+            return self.show_toast("Nothing to export: no project is priced yet.", cx);
+        };
+        let Some(currency) = self.engine.model().currency() else {
+            return;
+        };
+        let day = today();
+        let csv = export::csv(&lines, currency);
+        let pdf = export::pdf("Loomis profitability", day, &lines, currency);
+        let folder = crate::paths::documents();
+        let base = format!("loomis-profitability-{day}");
+        let csv_path = folder.join(format!("{base}.csv"));
+        let pdf_path = folder.join(format!("{base}.pdf"));
+        let written = std::fs::create_dir_all(&folder)
+            .and_then(|()| std::fs::write(&csv_path, csv))
+            .and_then(|()| std::fs::write(&pdf_path, pdf));
+        match written {
+            Ok(()) => self.show_toast(format!("Exported to {}", folder.display()), cx),
+            Err(error) => self.show_toast(format!("Could not export: {error}"), cx),
+        }
+    }
+
+    /// One line per project for the export, or `None` when no project has money rows.
+    fn report_lines(&self) -> Option<Vec<export::Line>> {
+        let model = self.engine.model();
+        let currency = model.currency().filter(|_| model.finance())?;
+        let mut lines = Vec::new();
+        for project in model.projects().filter(|p| !p.archived) {
+            let Some(row) = model.project_profit(project.id) else {
+                continue;
+            };
+            let (profit, done) = self.project_profit(project.id, currency)?;
+            lines.push(export::Line {
+                project: format!("{} {}", project.key, project.name),
+                minutes: row.minutes,
+                cost: row.labor_cost_minor,
+                expenses: row.expenses_minor,
+                revenue: profit.revenue.minor(),
+                profit: profit.profit().minor(),
+                margin: profit.margin_percent(),
+                forecast_cost: done.cost.minor(),
+                forecast_revenue: done.revenue.minor(),
+            });
+        }
+        Some(lines)
+    }
+
+    /// The open project's profit and forecast, from the server's row and what the app knows.
+    fn project_profit(
+        &self,
+        project: ProjectId,
+        currency: Currency,
+    ) -> Option<(domain::Profit, domain::Forecast)> {
+        let model = self.engine.model();
+        let row = model.project_profit(project)?;
+        let billing_row = model.billing(project);
+        let billing = match billing_row.map(|b| b.billing) {
+            Some(Billing::TimeMaterials) => DomainBilling::TimeMaterials,
+            Some(Billing::FixedFee) => DomainBilling::FixedFee,
+            _ => DomainBilling::NonBillable,
+        };
+        let fee = billing_row
+            .and_then(|b| b.fee_minor)
+            .map(|minor| Money::new(minor, currency));
+        let expenses: Vec<Expense> = model
+            .expenses(project)
+            .into_iter()
+            .map(|expense| Expense {
+                amount: Money::new(expense.amount_minor, currency),
+                billable: expense.billable,
+            })
+            .collect();
+        let (issues, progress) = self.issue_work(project);
+        let input = ProfitInput {
+            labor_cost: Money::new(row.labor_cost_minor, currency),
+            time_revenue: Money::new(row.time_revenue_minor, currency),
+            expenses: &expenses,
+            issues: &issues,
+            billing,
+            fee,
+        };
+        let profit = profitability(currency, &input);
+        let fixed_fee = (billing == DomainBilling::FixedFee)
+            .then_some(fee)
+            .flatten();
+        Some((profit, forecast(&profit, progress, fixed_fee)))
+    }
+
+    /// Every issue of `project` for a fee spread, and how far it is done (a percent).
+    fn issue_work(&self, project: ProjectId) -> (Vec<IssueWork>, u32) {
+        let model = self.engine.model();
+        let category: HashMap<_, _> = model.states().map(|s| (s.id, s.category)).collect();
+        let (mut done, mut total) = (0_u32, 0_u32);
+        let mut issues = Vec::new();
+        for issue in model
+            .issues()
+            .filter(|issue| issue.project == project && !issue.archived)
+        {
+            let Some(&category) = category.get(&issue.state) else {
+                continue;
+            };
+            let (d, t) = progress_step(category);
+            done += d;
+            total += t;
+            if category != StatusCategory::Canceled {
+                issues.push(IssueWork {
+                    minutes: issue.logged_minutes,
+                    done: category == StatusCategory::Done,
+                });
+            }
+        }
+        (issues, u32::from(progress_percent(done, total)))
+    }
+
     fn open_currency(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.may_rates() {
             return self.show_toast("Only admins with finance access change the currency.", cx);
@@ -547,7 +941,8 @@ impl Workspace {
         let key = self.engine.model().project(project)?.key.clone();
         let (hours, money) = self.cards(project);
         let model = self.engine.model();
-        let rates = if money.is_some() {
+        let finance = money.is_some();
+        let rates = if finance {
             model
                 .rates()
                 .into_iter()
@@ -557,13 +952,92 @@ impl Workspace {
         } else {
             Vec::new()
         };
+        let currency = model.currency();
+        let expenses = if finance {
+            model
+                .expenses(project)
+                .into_iter()
+                .map(|expense| (expense.id, expense_label(expense, currency)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let billing = finance.then(|| billing_text(&model, project));
+        let profit = self.profit_card(project);
         Some(Screen {
             project,
             key,
             hours,
             money,
             rates,
+            expenses,
+            billing,
+            profit,
         })
+    }
+
+    /// The open project's profit and forecast for the screen, or `None` without finance access
+    /// or a priced project.
+    pub(super) fn profit_card(&self, project: ProjectId) -> Option<ProfitCard> {
+        let model = self.engine.model();
+        let currency = model.currency().filter(|_| model.finance())?;
+        let row = model.project_profit(project)?;
+        let (profit, done) = self.project_profit(project, currency)?;
+        let (_, progress) = self.issue_work(project);
+        Some(ProfitCard {
+            revenue: profit.revenue.to_string(),
+            cost: profit.total_cost().to_string(),
+            profit: profit.profit().to_string(),
+            margin: profit
+                .margin_percent()
+                .map_or_else(|| "–".to_owned(), |m| format!("{m}%")),
+            forecast: format!("cost {} · revenue {}", done.cost, done.revenue),
+            forecast_profit: done.profit().to_string(),
+            progress: format!("at {progress}% done"),
+            note: (row.unrated_minutes > 0).then(|| {
+                format!(
+                    "{} of billable time without a bill rate",
+                    duration_text(row.unrated_minutes)
+                )
+            }),
+        })
+    }
+}
+
+/// One expense as a row: its day, category, note, billable mark and amount.
+fn expense_label(expense: &protocol::ExpenseRow, currency: Option<Currency>) -> String {
+    let amount = currency.map_or_else(
+        || expense.amount_minor.to_string(),
+        |currency| Money::new(expense.amount_minor, currency).to_string(),
+    );
+    let mut label = format!(
+        "{} · {} · {amount}",
+        date_text(expense.day, today()),
+        expense.category
+    );
+    if !expense.note.is_empty() {
+        label.push_str(" · ");
+        label.push_str(&expense.note);
+    }
+    if expense.billable {
+        label.push_str(" · billable");
+    }
+    label
+}
+
+/// How the project bills, as a line.
+fn billing_text(model: &client::Model, project: ProjectId) -> String {
+    let Some(row) = model.billing(project) else {
+        return "Not billed".to_owned();
+    };
+    match row.billing {
+        Billing::NonBillable => "Not billed".to_owned(),
+        Billing::TimeMaterials => "Time & materials".to_owned(),
+        Billing::FixedFee => match (row.fee_minor, row.currency.parse::<Currency>().ok()) {
+            (Some(fee), Some(currency)) => format!("Fixed fee of {}", Money::new(fee, currency)),
+            _ => "Fixed fee".to_owned(),
+        },
+        Billing::Unknown => "Billed another way".to_owned(),
     }
 }
 
@@ -600,31 +1074,12 @@ pub(super) fn render(
     budget
         .rows
         .retain(|id, _| shown.rates.iter().any(|(rate, _)| rate == id));
+    budget
+        .expenses
+        .retain(|id, _| shown.expenses.iter().any(|(expense, _)| expense == id));
     let screen_focus = budget.focus.clone();
-    let rates: Vec<AnyElement> = shown
-        .rates
-        .into_iter()
-        .map(|(id, label)| {
-            let focus = budget
-                .rows
-                .entry(id)
-                .or_insert_with(|| cx.focus_handle().tab_stop(true))
-                .clone();
-            control(
-                SharedString::from(format!("rate-{id}")),
-                Role::ListItem,
-                label.clone(),
-                &focus,
-                &p,
-            )
-            .h(px(30.))
-            .px_2()
-            .flex()
-            .items_center()
-            .child(div().truncate().child(label))
-            .into_any_element()
-        })
-        .collect();
+    let expenses = expense_rows(budget, &shown.expenses, &p, cx);
+    let rates = rate_rows(budget, &shown.rates, &p, cx);
     let mut keys = Vec::new();
     if may_budget {
         keys.push("H hours budget");
@@ -634,6 +1089,9 @@ pub(super) fn render(
     }
     if may_rates {
         keys.extend(["R add a rate", "Shift+Delete remove", "Shift+C currency"]);
+    }
+    if shown.profit.is_some() {
+        keys.extend(["E add an expense", "B billing", "Shift+X export"]);
     }
     let mut cards = vec![card(&shown.hours, None, may_budget.then_some("H"), &p)];
     let finance = shown.money.is_some();
@@ -665,11 +1123,78 @@ pub(super) fn render(
             .border_color(p.border)
             .child(header(&shown.key, &keys.join(" · "), &p))
             .child(div().flex().gap_3().children(cards))
+            .children(shown.profit.as_ref().map(|card| profit_card(card, &p)))
+            .children(shown.billing.as_deref().map(|text| billing_row(text, &p)))
+            .when(finance, |screen| screen.child(expense_list(expenses, &p)))
             .when(finance, |screen| {
                 screen.child(rate_list(rates, may_rates, &p))
             })
             .into_any_element(),
     )
+}
+
+/// One focusable row per expense, keeping each row's focus handle.
+fn expense_rows(
+    budget: &mut Budget,
+    shown: &[(ExpenseId, String)],
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Vec<AnyElement> {
+    shown
+        .iter()
+        .map(|(id, label)| {
+            let focus = budget
+                .expenses
+                .entry(*id)
+                .or_insert_with(|| cx.focus_handle().tab_stop(true))
+                .clone();
+            control(
+                SharedString::from(format!("expense-{id}")),
+                Role::ListItem,
+                label.clone(),
+                &focus,
+                p,
+            )
+            .h(px(30.))
+            .px_2()
+            .flex()
+            .items_center()
+            .child(div().truncate().child(label.clone()))
+            .into_any_element()
+        })
+        .collect()
+}
+
+/// One focusable row per rate, keeping each row's focus handle.
+fn rate_rows(
+    budget: &mut Budget,
+    shown: &[(RateId, String)],
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Vec<AnyElement> {
+    shown
+        .iter()
+        .map(|(id, label)| {
+            let focus = budget
+                .rows
+                .entry(*id)
+                .or_insert_with(|| cx.focus_handle().tab_stop(true))
+                .clone();
+            control(
+                SharedString::from(format!("rate-{id}")),
+                Role::ListItem,
+                label.clone(),
+                &focus,
+                p,
+            )
+            .h(px(30.))
+            .px_2()
+            .flex()
+            .items_center()
+            .child(div().truncate().child(label.clone()))
+            .into_any_element()
+        })
+        .collect()
 }
 
 fn header(key: &str, keys: &str, p: &theme::Palette) -> impl IntoElement {
@@ -694,6 +1219,118 @@ fn header(key: &str, keys: &str, p: &theme::Palette) -> impl IntoElement {
                 .text_size(px(12.))
                 .child(keys.to_owned()),
         )
+}
+
+/// Revenue, cost, profit and the forecast at completion.
+fn profit_card(card: &ProfitCard, p: &theme::Palette) -> AnyElement {
+    let mut label = format!(
+        "Profitability: revenue {}. Cost {}. Profit {}, margin {}. Forecast at completion: {}, {}.",
+        card.revenue, card.cost, card.profit, card.margin, card.forecast, card.progress
+    );
+    if let Some(note) = &card.note {
+        label.push(' ');
+        label.push_str(note);
+        label.push('.');
+    }
+    div()
+        .id("profit")
+        .role(Role::Group)
+        .aria_label(label)
+        .p_3()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(p.border)
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().text_color(p.text_muted).child("Profitability"))
+        .child(
+            div()
+                .flex()
+                .gap_6()
+                .child(stat("Revenue", &card.revenue, p))
+                .child(stat("Cost", &card.cost, p))
+                .child(stat("Profit", &card.profit, p))
+                .child(stat("Margin", &card.margin, p)),
+        )
+        .child(div().text_color(p.text_muted).child(format!(
+            "Forecast at completion: {} · {}",
+            card.forecast, card.progress
+        )))
+        .children(
+            card.note
+                .as_ref()
+                .map(|note| div().text_color(p.text_muted).child(note.clone())),
+        )
+        .into_any_element()
+}
+
+fn stat(name: &str, value: &str, p: &theme::Palette) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(p.text_muted)
+                .child(name.to_owned()),
+        )
+        .child(
+            div()
+                .text_size(px(16.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .font_features(theme::tabular())
+                .child(value.to_owned()),
+        )
+}
+
+/// How the project bills.
+fn billing_row(text: &str, p: &theme::Palette) -> impl IntoElement {
+    div()
+        .id("billing")
+        .role(Role::Label)
+        .aria_label(format!("Billing: {text}"))
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(div().text_color(p.text_muted).child("Billing"))
+        .child(div().child(text.to_owned()))
+        .child(div().flex_1())
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(p.text_faint)
+                .child("B to change"),
+        )
+}
+
+fn expense_list(expenses: Vec<AnyElement>, p: &theme::Palette) -> impl IntoElement {
+    let empty = expenses.is_empty();
+    div()
+        .id("expenses")
+        .role(Role::List)
+        .aria_label("Expenses")
+        .flex_none()
+        .max_h(px(180.))
+        .min_h_0()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .child(div().text_color(p.text_muted).pb_1().child("Expenses"))
+        .children(expenses)
+        .when(empty, |list| {
+            list.child(
+                div()
+                    .id("expenses-empty")
+                    .role(Role::Label)
+                    .aria_label("No expenses yet. Press E to log one.")
+                    .px_2()
+                    .text_color(p.text_muted)
+                    .child("No expenses yet. Press E to log one."),
+            )
+        })
 }
 
 fn rate_list(rates: Vec<AnyElement>, may_rates: bool, p: &theme::Palette) -> impl IntoElement {

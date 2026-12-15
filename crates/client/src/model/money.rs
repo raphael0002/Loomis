@@ -1,7 +1,9 @@
 //! Hours, budgets, rates and costs as the UI reads them. Money rows exist only for finance
 //! members; the server never sends them to anyone else.
-use domain::{Currency, ProjectId, WorkspaceRole};
-use protocol::{BudgetKind, BudgetRow, Op, ProjectCostRow, RateRow};
+use domain::{Currency, ExpenseId, ProjectId, WorkspaceRole};
+use protocol::{
+    BillingRow, BudgetKind, BudgetRow, ExpenseRow, Op, ProjectCostRow, ProjectProfitRow, RateRow,
+};
 
 use super::{Model, Rows};
 
@@ -38,6 +40,32 @@ impl Model {
 
     pub fn project_cost(&self, project: ProjectId) -> Option<&ProjectCostRow> {
         self.shown.costs.get(&project)
+    }
+
+    /// Revenue and cost to date; finance members only.
+    pub fn project_profit(&self, project: ProjectId) -> Option<&ProjectProfitRow> {
+        self.shown.profits.get(&project)
+    }
+
+    /// How `project` bills; `None` until set.
+    pub fn billing(&self, project: ProjectId) -> Option<&BillingRow> {
+        self.shown.billing.get(&project)
+    }
+
+    /// A project's live expenses, newest day first.
+    pub fn expenses(&self, project: ProjectId) -> Vec<&ExpenseRow> {
+        let mut expenses: Vec<&ExpenseRow> = self
+            .shown
+            .expenses
+            .values()
+            .filter(|expense| expense.project == project && !expense.archived)
+            .collect();
+        expenses.sort_by_key(|expense| (std::cmp::Reverse(expense.day), expense.id));
+        expenses
+    }
+
+    pub fn expense(&self, id: ExpenseId) -> Option<&ExpenseRow> {
+        self.shown.expenses.get(&id)
     }
 
     /// Live rates, by member, then project (defaults first), then start day.
@@ -80,6 +108,34 @@ impl Model {
             Op::SetCurrency { .. } => Some(Op::SetCurrency {
                 code: self.shown.currency.clone()?,
             }),
+            // Undo of adding an expense is archiving it.
+            Op::AddExpense { id, .. } => Some(Op::UpdateExpense {
+                id: *id,
+                amount_minor: None,
+                category: None,
+                note: None,
+                billable: None,
+                archived: Some(true),
+            }),
+            Op::UpdateExpense { id, .. } => {
+                let expense = self.shown.expenses.get(id)?;
+                Some(Op::UpdateExpense {
+                    id: *id,
+                    amount_minor: Some(expense.amount_minor),
+                    category: Some(expense.category.clone()),
+                    note: Some(expense.note.clone()),
+                    billable: Some(expense.billable),
+                    archived: Some(expense.archived),
+                })
+            }
+            Op::SetBilling { project, .. } => {
+                let billing = self.shown.billing.get(project);
+                Some(Op::SetBilling {
+                    project: *project,
+                    billing: billing.map_or(protocol::Billing::NonBillable, |b| b.billing),
+                    fee_minor: billing.and_then(|b| b.fee_minor),
+                })
+            }
             _ => None,
         }
     }
@@ -90,6 +146,8 @@ impl Model {
         let money = |rows: &Rows| {
             rows.rates.len()
                 + rows.costs.len()
+                + rows.expenses.len()
+                + rows.billing.len()
                 + usize::from(rows.currency.is_some())
                 + rows
                     .budgets
@@ -168,6 +226,83 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
             }
         }
         Op::SetCurrency { code } => rows.currency = Some(code.clone()),
+        Op::AddExpense { .. } | Op::UpdateExpense { .. } | Op::SetBilling { .. } => {
+            apply_expense_op(rows, op);
+        }
+        _ => {}
+    }
+}
+
+/// The optimistic effect of an expense or billing write.
+fn apply_expense_op(rows: &mut Rows, op: &Op) {
+    match op {
+        Op::AddExpense {
+            id,
+            project,
+            day,
+            amount_minor,
+            category,
+            note,
+            billable,
+        } => {
+            // Without the currency the row would be wrong; the server's answer brings it.
+            let Some(currency) = rows.currency.clone() else {
+                return;
+            };
+            rows.expenses.entry(*id).or_insert_with(|| ExpenseRow {
+                id: *id,
+                project: *project,
+                day: *day,
+                amount_minor: *amount_minor,
+                currency,
+                category: category.trim().to_owned(),
+                note: note.trim().to_owned(),
+                billable: *billable,
+                archived: false,
+            });
+        }
+        Op::UpdateExpense {
+            id,
+            amount_minor,
+            category,
+            note,
+            billable,
+            archived,
+        } => {
+            if let Some(expense) = rows.expenses.get_mut(id) {
+                if let Some(amount) = amount_minor {
+                    expense.amount_minor = *amount;
+                }
+                if let Some(category) = category {
+                    category.trim().clone_into(&mut expense.category);
+                }
+                if let Some(note) = note {
+                    note.trim().clone_into(&mut expense.note);
+                }
+                if let Some(billable) = billable {
+                    expense.billable = *billable;
+                }
+                if let Some(archived) = archived {
+                    expense.archived = *archived;
+                }
+            }
+        }
+        Op::SetBilling {
+            project,
+            billing,
+            fee_minor,
+        } => {
+            let currency = rows.currency.clone().unwrap_or_default();
+            rows.billing.insert(
+                *project,
+                BillingRow {
+                    project: *project,
+                    billing: *billing,
+                    fee_minor: *fee_minor,
+                    currency,
+                },
+            );
+        }
         _ => {}
     }
 }

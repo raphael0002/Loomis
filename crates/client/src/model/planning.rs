@@ -122,6 +122,10 @@ pub(super) fn apply_patch(issue: &mut IssueRow, patch: &IssuePatch) {
     }
 }
 
+fn purge(rows: &mut Rows, id: IssueId) {
+    rows.issues.remove(&id);
+}
+
 /// A create never overwrites a row the server already confirmed.
 pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
     match op {
@@ -190,11 +194,8 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
                 attachment.archived = *archived;
             }
         }
-        // Only the issue goes now: a rejected purge brings it back with nothing else to restore,
-        // and the server's Purged row clears its comments, files and notifications.
-        Op::PurgeIssue { id } => {
-            rows.issues.remove(id);
-        }
+        // Only the issue goes: its comments, files and notifications go with the server's row.
+        Op::PurgeIssue { id } => purge(rows, *id),
         Op::CreateProject { .. }
         | Op::CreateIssue { .. }
         | Op::UpdateIssue { .. }
@@ -218,6 +219,9 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
         | Op::ArchiveRate { .. }
         | Op::SetBudget { .. }
         | Op::SetFinanceAccess { .. }
+        | Op::AddExpense { .. }
+        | Op::UpdateExpense { .. }
+        | Op::SetBilling { .. }
         | Op::SetCurrency { .. }
         | Op::SetTimeZone { .. }
         | Op::ConnectRepo { .. }

@@ -45,6 +45,8 @@ pub(super) enum Value {
     ClearBudget,
     /// A time zone, by its place in the sorted list of names.
     Zone(u16),
+    /// How a project bills.
+    Billing(protocol::Billing),
 }
 
 pub(super) struct Choice {

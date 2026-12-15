@@ -1,12 +1,13 @@
 //! Client write requests. The server validates, applies and acknowledges each one.
 use domain::{
-    AttachmentId, CommentId, CycleId, Day, Filter, Grouping, IssueId, IssueType, LabelId, Layout,
-    MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole, RateId, Reaction, RepoId,
-    SortKey, TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId, WorkspaceRole,
+    AttachmentId, CommentId, CycleId, Day, ExpenseId, Filter, Grouping, IssueId, IssueType,
+    LabelId, Layout, MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole, RateId,
+    Reaction, RepoId, SortKey, TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId,
+    WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::BudgetKind;
+use crate::{Billing, BudgetKind};
 use uuid::Uuid;
 
 /// A credential on the wire: sent as a plain string, never printed by `Debug`, so a logged op
@@ -227,6 +228,39 @@ pub enum Op {
     SetFinanceAccess {
         user: UserId,
         on: bool,
+    },
+    /// Logs a project expense in the workspace currency; finance members only.
+    AddExpense {
+        id: ExpenseId,
+        project: ProjectId,
+        day: Day,
+        amount_minor: i64,
+        category: String,
+        #[serde(default)]
+        note: String,
+        #[serde(default)]
+        billable: bool,
+    },
+    /// Changed fields only; absent = unchanged. `archived` is the Undo of a removal.
+    UpdateExpense {
+        id: ExpenseId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        amount_minor: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        category: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        billable: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        archived: Option<bool>,
+    },
+    /// How a project bills its work, with the fee for a fixed fee; `None` clears the fee.
+    SetBilling {
+        project: ProjectId,
+        billing: Billing,
+        #[serde(default)]
+        fee_minor: Option<i64>,
     },
     /// When a project starts and should finish; project managers only.
     SetProjectDates {

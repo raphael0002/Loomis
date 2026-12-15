@@ -35,6 +35,9 @@ impl Write {
             } => self.set_budget(project, kind, amount).await,
             Op::SetFinanceAccess { user, on } => self.set_finance_access(user, on).await,
             Op::SetCurrency { code } => self.set_currency(&code).await,
+            Op::AddExpense { .. } | Op::UpdateExpense { .. } | Op::SetBilling { .. } => {
+                self.expense_op(op).await
+            }
             _ => Err(reject(RejectCode::Invalid)),
         }
     }
@@ -156,6 +159,16 @@ impl Write {
             let project = cost.project;
             self.log(project, Row::ProjectCost(cost), project.as_uuid(), "update")
                 .await?;
+        }
+        for profit in money::project_profits(&mut self.tx, Some(projects), currency).await? {
+            let project = profit.project;
+            self.log(
+                project,
+                Row::ProjectProfit(profit),
+                project.as_uuid(),
+                "update",
+            )
+            .await?;
         }
         Ok(())
     }

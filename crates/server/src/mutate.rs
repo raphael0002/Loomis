@@ -16,6 +16,7 @@ use crate::db::{self, DbError, Tx, ViewRecord};
 
 mod comments;
 mod cycles;
+mod expense;
 mod github;
 mod money;
 mod notifications;
@@ -192,30 +193,7 @@ impl Write {
     async fn run(&mut self, op: Op) -> Result<(), MutationError> {
         match op {
             Op::CreateProject { .. } => self.create_project_op(op).await,
-            Op::CreateIssue {
-                id,
-                project,
-                title,
-                description_md,
-                state,
-                issue_type,
-                priority,
-                assignee,
-                sort_key,
-            } => {
-                self.create_issue(NewIssue {
-                    id,
-                    project,
-                    title,
-                    description_md,
-                    state,
-                    issue_type,
-                    priority,
-                    assignee,
-                    sort_key,
-                })
-                .await
-            }
+            Op::CreateIssue { .. } => self.create_issue_op(op).await,
             Op::UpdateIssue { id, patch } => self.update_issue(id, patch).await,
             Op::MoveIssue {
                 id,
@@ -275,7 +253,10 @@ impl Write {
             | Op::ArchiveRate { .. }
             | Op::SetBudget { .. }
             | Op::SetFinanceAccess { .. }
-            | Op::SetCurrency { .. } => self.money_op(op).await,
+            | Op::SetCurrency { .. }
+            | Op::AddExpense { .. }
+            | Op::UpdateExpense { .. }
+            | Op::SetBilling { .. } => self.money_op(op).await,
             Op::SetProjectDates {
                 project,
                 start,
@@ -310,6 +291,35 @@ impl Write {
             archived: false,
             start: None,
             target: None,
+        })
+        .await
+    }
+
+    async fn create_issue_op(&mut self, op: Op) -> Result<(), MutationError> {
+        let Op::CreateIssue {
+            id,
+            project,
+            title,
+            description_md,
+            state,
+            issue_type,
+            priority,
+            assignee,
+            sort_key,
+        } = op
+        else {
+            return Err(reject(RejectCode::Invalid));
+        };
+        self.create_issue(NewIssue {
+            id,
+            project,
+            title,
+            description_md,
+            state,
+            issue_type,
+            priority,
+            assignee,
+            sort_key,
         })
         .await
     }

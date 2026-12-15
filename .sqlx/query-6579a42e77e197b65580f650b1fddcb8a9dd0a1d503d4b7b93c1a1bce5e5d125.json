@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT project_id, sum(amount)::bigint AS \"total!\",\n               coalesce(sum(amount) FILTER (WHERE billable), 0)::bigint AS \"billable!\"\n           FROM expenses\n           WHERE archived_at IS NULL AND ($1::uuid[] IS NULL OR project_id = ANY($1))\n           GROUP BY project_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "project_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "expenses",
+            "name": "project_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "billable!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "6579a42e77e197b65580f650b1fddcb8a9dd0a1d503d4b7b93c1a1bce5e5d125"
+}

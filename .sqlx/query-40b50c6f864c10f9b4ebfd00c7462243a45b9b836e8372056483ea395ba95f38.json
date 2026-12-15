@@ -1,0 +1,57 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT project_id, billing_type, fee_amount, currency::text AS \"currency!\"\n           FROM project_financials",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "project_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "project_financials",
+            "name": "project_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "billing_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_financials",
+            "name": "billing_type"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "fee_amount",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "project_financials",
+            "name": "fee_amount"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "currency!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "40b50c6f864c10f9b4ebfd00c7462243a45b9b836e8372056483ea395ba95f38"
+}

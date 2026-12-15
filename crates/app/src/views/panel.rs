@@ -84,6 +84,12 @@ pub(super) enum Aim {
     Repo(ProjectId),
     /// The workspace time zone.
     TimeZone,
+    /// A new expense's amount, category and note.
+    Expense(ProjectId),
+    /// How a project bills.
+    Billing(ProjectId),
+    /// The fee of a fixed-fee project.
+    Fee(ProjectId),
 }
 
 pub(super) struct OpenPicker {
@@ -276,7 +282,10 @@ impl Workspace {
                 | Aim::RateFor(_)
                 | Aim::Rate(..)
                 | Aim::Dates(_)
-                | Aim::Repo(_) => true,
+                | Aim::Repo(_)
+                | Aim::Expense(_)
+                | Aim::Billing(_)
+                | Aim::Fee(_) => true,
                 Aim::Member(_) | Aim::Currency | Aim::TimeZone => false,
             };
             drop(model);
@@ -565,7 +574,21 @@ impl Workspace {
                     return self.open_rate(project, user, window, cx);
                 }
             }
-            Aim::Rate(..) | Aim::Currency | Aim::Dates(_) | Aim::Repo(_) => {}
+            Aim::Billing(project) => {
+                if let Value::Billing(billing) = value {
+                    let project = *project;
+                    if billing == protocol::Billing::FixedFee {
+                        return self.billing_chosen(project, billing, window, cx);
+                    }
+                    self.billing_chosen(project, billing, window, cx);
+                }
+            }
+            Aim::Rate(..)
+            | Aim::Currency
+            | Aim::Dates(_)
+            | Aim::Repo(_)
+            | Aim::Expense(_)
+            | Aim::Fee(_) => {}
         }
         self.close_picker(window, cx);
     }
@@ -628,6 +651,18 @@ impl Workspace {
             Some(Aim::Repo(project)) => {
                 let project = *project;
                 self.typed_repo(project, text, cx);
+                self.close_picker(window, cx);
+                return;
+            }
+            Some(Aim::Expense(project)) => {
+                let project = *project;
+                self.typed_expense(project, text, cx);
+                self.close_picker(window, cx);
+                return;
+            }
+            Some(Aim::Fee(project)) => {
+                let project = *project;
+                self.typed_fee(project, text, cx);
                 self.close_picker(window, cx);
                 return;
             }
@@ -806,7 +841,8 @@ impl Workspace {
             | Value::Minutes(_)
             | Value::RemoveEntry
             | Value::ClearBudget
-            | Value::Zone(_) => return None,
+            | Value::Zone(_)
+            | Value::Billing(_) => return None,
         };
         Some(op)
     }

@@ -172,6 +172,7 @@ async fn work(tx: &mut Tx, project: ProjectId) -> Result<Vec<Work>, DbError> {
         user: UserId::from_uuid(r.user_id),
         day: Day::from_days(r.day),
         minutes: u32::try_from(r.minutes).unwrap_or(u32::MAX),
+        billable_minutes: 0,
     })
     .collect())
 }
