@@ -96,6 +96,8 @@ pub(super) enum Aim {
     RepeatTemplate(ProjectId),
     /// The interval of a repeat, in days.
     RepeatDays(domain::TemplateId),
+    /// The starting role of an invite.
+    InviteRole,
 }
 
 pub(super) struct OpenPicker {
@@ -294,7 +296,8 @@ impl Workspace {
                 | Aim::Fee(_)
                 | Aim::NewIssue(_)
                 | Aim::RepeatTemplate(_)
-                | Aim::RepeatDays(_) => true,
+                | Aim::RepeatDays(_)
+                | Aim::InviteRole => true,
                 Aim::Member(_) | Aim::Currency | Aim::TimeZone => false,
             };
             drop(model);
@@ -610,6 +613,11 @@ impl Workspace {
                 if let Value::Template(template) = value {
                     let project = *project;
                     return self.open_repeat_days(project, template, window, cx);
+                }
+            }
+            Aim::InviteRole => {
+                if let Value::Role(role) = value {
+                    self.set_invite_role(role);
                 }
             }
             Aim::Rate(..)

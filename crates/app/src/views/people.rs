@@ -46,10 +46,33 @@ enum Section {
     Members,
 }
 
-/// The email field while an invite is typed.
+/// Enter in either invite field sends it.
+fn enter_invite(
+    this: &mut Workspace,
+    _: &Entity<InputState>,
+    event: &InputEvent,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if let InputEvent::PressEnter { .. } = event {
+        this.send_invite(window, cx);
+    }
+}
+
+/// The fields while an invite is typed: a name (optional), the email and the starting role.
+type InviteRow = (
+    Entity<InputState>,
+    Entity<InputState>,
+    WorkspaceRole,
+    FocusHandle,
+);
+
 struct Invite {
-    input: Entity<InputState>,
-    _events: Subscription,
+    name: Entity<InputState>,
+    email: Entity<InputState>,
+    role: WorkspaceRole,
+    role_focus: FocusHandle,
+    _events: [Subscription; 2],
 }
 
 /// One member as the screen shows them.
@@ -280,6 +303,40 @@ impl Workspace {
         }
     }
 
+    /// Sets the starting role of the invite being typed.
+    pub(super) fn set_invite_role(&mut self, role: WorkspaceRole) {
+        if let Some(invite) = self
+            .people
+            .as_mut()
+            .and_then(|people| people.invite.as_mut())
+        {
+            invite.role = role;
+        }
+    }
+
+    /// The role chip's click: which role the invite starts with.
+    fn pick_invite_role(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(actor) = self.engine.model().actor(None) else {
+            return;
+        };
+        let choices: Vec<Choice> = ROLES
+            .iter()
+            .filter(|(role, ..)| can_manage_member(&actor, None, *role, actor.user))
+            .map(|&(role, label, detail)| Choice {
+                label: label.into(),
+                value: Value::Role(role),
+                icon: None,
+                detail: Some(detail),
+            })
+            .collect();
+        if choices.len() < 2 {
+            return self.show_toast("Only owners pick the role of an invite.", cx);
+        }
+        self.show_picker(Aim::InviteRole, window, cx, |window, cx| {
+            Picker::new("Invite as", choices, None, window, cx)
+        });
+    }
+
     fn may_invite(&self) -> bool {
         self.engine
             .model()
@@ -292,16 +349,22 @@ impl Workspace {
             return self.show_toast("Only admins and owners invite people.", cx);
         }
         self.open_people(window, cx);
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("name@company.com"));
-        input.update(cx, |input, cx| input.focus(window, cx));
-        let events = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                this.send_invite(window, cx);
-            }
+        let name = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Name (optional): taken from the email")
         });
+        let email = cx.new(|cx| InputState::new(window, cx).placeholder("name@company.com"));
+        email.update(cx, |email, cx| email.focus(window, cx));
+
+        let events = [
+            cx.subscribe_in(&name, window, enter_invite),
+            cx.subscribe_in(&email, window, enter_invite),
+        ];
         if let Some(people) = &mut self.people {
             people.invite = Some(Invite {
-                input,
+                name,
+                email,
+                role: WorkspaceRole::Member,
+                role_focus: cx.focus_handle().tab_stop(true),
                 _events: events,
             });
         }
@@ -316,7 +379,9 @@ impl Workspace {
         else {
             return;
         };
-        let typed = invite.input.read(cx).value().to_string();
+        let typed = invite.email.read(cx).value().to_string();
+        let named = invite.name.read(cx).value().to_string();
+        let role = invite.role;
         let Ok(email) = invite_email(&typed) else {
             return self.show_toast("Type an email address, like dana@example.com.", cx);
         };
@@ -342,9 +407,9 @@ impl Workspace {
         let user = UserId::from_uuid(Uuid::now_v7());
         let op = Op::InviteMember {
             user,
-            name: invitee_name("", &email),
+            name: invitee_name(&named, &email),
             email: email.clone(),
-            role: WorkspaceRole::Member,
+            role,
         };
         if self.mutate(op, cx) {
             self.close_invite();
@@ -597,7 +662,14 @@ pub(super) fn render(
     let title = this.title.clone();
     let people = this.people.as_mut()?;
     let section = people.section;
-    let invite = people.invite.as_ref().map(|invite| invite.input.clone());
+    let invite = people.invite.as_ref().map(|invite| {
+        (
+            invite.name.clone(),
+            invite.email.clone(),
+            invite.role,
+            invite.role_focus.clone(),
+        )
+    });
     let screen_focus = people.focus.clone();
     let tabs = people.tabs.clone();
     let [invite_button, zone_button, currency_button, theme_button] = people.buttons.clone();
@@ -805,7 +877,7 @@ fn members(
     shown: &[Person],
     rows: Vec<AnyElement>,
     (may_invite, zone, project): (bool, &str, Option<&str>),
-    (invite, invite_button): (Option<Entity<InputState>>, &FocusHandle),
+    (invite, invite_button): (Option<InviteRow>, &FocusHandle),
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
@@ -849,7 +921,9 @@ fn members(
         .flex()
         .flex_col()
         .child(section_head("Members", line, action))
-        .when_some(invite, |page, input| page.child(invite_bar(&input, p)))
+        .when_some(invite, |page, invite| {
+            page.child(invite_bar(&invite, p, cx))
+        })
         .child(table(rows, project, p))
         .when(alone, |page| {
             let text = if may_invite {
@@ -926,23 +1000,41 @@ fn table(rows: Vec<AnyElement>, project: Option<&str>, p: &theme::Palette) -> Di
         )
 }
 
-fn invite_bar(input: &Entity<InputState>, p: &theme::Palette) -> impl IntoElement {
+fn invite_bar(
+    (name, email, role, role_focus): &InviteRow,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
     div()
         .pb(px(14.))
         .flex()
         .items_center()
         .gap_2()
-        .child(div().text_color(p.text_muted).child("Invite by email"))
+        .child(div().text_color(p.text_muted).child("Invite"))
+        .child(div().w(px(190.)).child(Input::new(name).aria_label("Name")))
         .child(
             div()
-                .w(px(320.))
-                .child(Input::new(input).aria_label("Email")),
+                .w(px(250.))
+                .child(Input::new(email).aria_label("Email")),
+        )
+        .child(
+            control(
+                "invite-role",
+                Role::Button,
+                format!("Invite as {}", role_label(*role)),
+                role_focus,
+                p,
+            )
+            .h(px(28.))
+            .px_2()
+            .on_click(cx.listener(|this, _, window, cx| this.pick_invite_role(window, cx)))
+            .child(format!("As {}", role_label(*role))),
         )
         .child(
             div()
                 .text_color(p.text_faint)
                 .text_size(px(12.))
-                .child("Enter invites as Member · Esc cancels"),
+                .child("Enter invites � Esc cancels"),
         )
 }
 

@@ -28,6 +28,8 @@ const MAX_WIDTH: f32 = 320.;
 const EDGE: f32 = 6.;
 /// Projects that get a Ctrl+digit shortcut.
 const SHORTCUTS: usize = 9;
+/// How far one arrow key moves the sidebar edge.
+const RESIZE_STEP: f32 = 8.;
 
 /// Focus for every sidebar control, and which projects the tree shows open.
 pub(super) struct Focus {
@@ -43,6 +45,8 @@ pub(super) struct Focus {
     sign_out: FocusHandle,
     /// The running timer's Stop button.
     pub(super) timer: FocusHandle,
+    /// The right edge, which resizes with the arrow keys.
+    splitter: FocusHandle,
     /// Tree rows, project shortcuts and rail buttons, by element id.
     // ponytail: never pruned; a few bytes per project or view ever shown this run.
     keyed: HashMap<SharedString, FocusHandle>,
@@ -69,6 +73,7 @@ impl Focus {
             new_project: stop(),
             sign_out: stop(),
             timer: stop(),
+            splitter: stop(),
             keyed: HashMap::new(),
             entries: HashMap::new(),
             opened: HashSet::new(),
@@ -312,6 +317,18 @@ impl Workspace {
         }
     }
 
+    /// Left or Right on the focused edge: a step narrower or wider, kept.
+    fn nudge_width(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.width = clamp(self.width + delta);
+        if let Err(error) = self.prefs.set_width(self.width) {
+            self.show_toast(
+                format!("Loomis could not save the sidebar width: {error}"),
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
     /// Opens or closes `project` in the tree.
     fn show_project_pages(&mut self, project: ProjectId, open: bool, cx: &mut Context<Self>) {
         self.sidebar.set_open(project, self.selected, open);
@@ -388,8 +405,16 @@ fn render(
         .debug_selector(|| "sidebar".to_owned())
         .role(Role::Navigation)
         .aria_label("Sidebar")
-        .on_action(|_: &ColumnLeft, _, _| {})
-        .on_action(|_: &ColumnRight, _, _| {})
+        .on_action(cx.listener(|this, _: &ColumnLeft, window, cx| {
+            if this.sidebar.splitter.is_focused(window) {
+                this.nudge_width(-RESIZE_STEP, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &ColumnRight, window, cx| {
+            if this.sidebar.splitter.is_focused(window) {
+                this.nudge_width(RESIZE_STEP, cx);
+            }
+        }))
         .relative()
         .w(px(this.width))
         .h_full()
@@ -403,7 +428,7 @@ fn render(
         .child(body)
         .child(bottom)
         .child(account(this, cx))
-        .child(resize_edge(cx))
+        .child(resize_edge(&this.sidebar.splitter, cx))
 }
 
 /// Create issue, and the button that collapses the sidebar.
@@ -733,10 +758,11 @@ fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
         )
 }
 
-/// The right edge: drag to resize.
-fn resize_edge(cx: &mut Context<Workspace>) -> impl IntoElement {
+/// The right edge: drag to resize, or focus it and use Left and Right.
+fn resize_edge(focus: &FocusHandle, cx: &mut Context<Workspace>) -> impl IntoElement {
     div()
         .id("sidebar-resize")
+        .track_focus(focus)
         .debug_selector(|| "sidebar-resize".to_owned())
         .role(Role::Splitter)
         .aria_label("Resize sidebar")
