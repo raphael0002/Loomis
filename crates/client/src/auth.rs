@@ -101,15 +101,27 @@ impl Auth {
         let name = match provider {
             Provider::Google => "google",
             Provider::Microsoft => "microsoft",
+            Provider::GitHub => "github",
         };
         let mut url = self.url("auth/config")?;
         url.query_pairs_mut().append_pair("provider", name);
         let config: AuthConfig = check(self.http.get(url).send().await?)?.json().await?;
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
-        let redirect_uri = format!(
-            "http://127.0.0.1:{}/callback",
-            listener.local_addr()?.port()
-        );
+        // GitHub matches its callback as an exact string, so the server says which one: the
+        // client listens on its port and sends it unchanged. Others take any loopback port.
+        let (listener, redirect_uri) = if let Some(uri) = &config.redirect {
+            let port = Url::parse(uri)
+                .ok()
+                .and_then(|url| url.port())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "redirect"))?;
+            (TcpListener::bind(("127.0.0.1", port)).await?, uri.clone())
+        } else {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+            let uri = format!(
+                "http://127.0.0.1:{}/callback",
+                listener.local_addr()?.port()
+            );
+            (listener, uri)
+        };
         let (verifier, state, nonce) = (random_secret()?, random_secret()?, random_secret()?);
         let url = authorize_url(
             &config,
@@ -287,16 +299,25 @@ pub(crate) fn authorize_url(
     nonce: &str,
 ) -> Result<Url, AuthError> {
     let mut url = Url::parse(&config.authorize_url).map_err(|_| AuthError::BadUrl)?;
-    url.query_pairs_mut()
+    let github = config.provider == Provider::GitHub;
+    let mut pairs = url.query_pairs_mut();
+    pairs
         .append_pair("client_id", &config.client_id)
         .append_pair("redirect_uri", redirect_uri)
         .append_pair("response_type", "code")
-        .append_pair("scope", "openid email profile")
         .append_pair("code_challenge", challenge)
         .append_pair("code_challenge_method", "S256")
-        .append_pair("state", state)
-        .append_pair("nonce", nonce)
-        .append_pair("prompt", "select_account");
+        .append_pair("state", state);
+    if github {
+        // GitHub has no OIDC id token: the server asks its user API instead.
+        pairs.append_pair("scope", "read:user user:email");
+    } else {
+        pairs
+            .append_pair("scope", "openid email profile")
+            .append_pair("nonce", nonce)
+            .append_pair("prompt", "select_account");
+    }
+    drop(pairs);
     Ok(url)
 }
 

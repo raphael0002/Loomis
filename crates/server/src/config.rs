@@ -13,6 +13,9 @@ pub struct Config {
     /// `MICROSOFT_CLIENT_SECRET` it is a public client (PKCE only). `MICROSOFT_TENANT` defaults
     /// to `common`.
     pub microsoft: Option<OidcProvider>,
+    /// GitHub sign-in; off unless `GITHUB_CLIENT_ID` is set. `GITHUB_REDIRECT_URL` is the
+    /// exact callback registered there, which the desktop then reuses.
+    pub github: Option<OidcProvider>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -45,6 +48,13 @@ impl Config {
             (Some(_), None) => return Err(ConfigError::Missing("GOOGLE_CLIENT_SECRET")),
             (None, Some(_)) => return Err(ConfigError::Missing("GOOGLE_CLIENT_ID")),
         };
+        let github = match (get("GITHUB_CLIENT_ID"), get("GITHUB_CLIENT_SECRET")) {
+            (Some(id), secret) => {
+                Some(OidcProvider::github(id, secret, get("GITHUB_REDIRECT_URL")))
+            }
+            (None, None) => None,
+            (None, Some(_)) => return Err(ConfigError::Missing("GITHUB_CLIENT_ID")),
+        };
         let microsoft = match (get("MICROSOFT_CLIENT_ID"), get("MICROSOFT_CLIENT_SECRET")) {
             (Some(id), secret) => {
                 let tenant = get("MICROSOFT_TENANT").unwrap_or_else(|| "common".into());
@@ -72,6 +82,7 @@ impl Config {
             listen,
             google,
             microsoft,
+            github,
         })
     }
 }

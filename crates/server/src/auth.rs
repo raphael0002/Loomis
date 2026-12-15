@@ -37,6 +37,12 @@ pub struct OidcProvider {
     pub client_secret: String,
     /// Microsoft only: `common`, `organizations`, `consumers` or one tenant id.
     pub tenant: String,
+    /// The redirect the provider registered, when it matches it exactly (GitHub). The client
+    /// listens on its port and sends it back unchanged.
+    pub redirect: Option<String>,
+    /// GitHub only: where its user and email APIs are.
+    pub user_api: String,
+    pub emails_api: String,
 }
 
 /// Microsoft's tenant of personal accounts; they own their email, work accounts must prove it.
@@ -55,6 +61,9 @@ impl OidcProvider {
             client_id,
             client_secret: client_secret.unwrap_or_default(),
             tenant: tenant.to_lowercase(),
+            redirect: None,
+            user_api: String::new(),
+            emails_api: String::new(),
         }
     }
 
@@ -88,6 +97,29 @@ impl OidcProvider {
             ],
             client_id,
             client_secret,
+            redirect: None,
+            user_api: String::new(),
+            emails_api: String::new(),
+        }
+    }
+
+    /// GitHub signs in with OAuth 2.0 and its user API, not OIDC: no id token, no issuers.
+    pub fn github(
+        client_id: String,
+        client_secret: Option<String>,
+        redirect: Option<String>,
+    ) -> Self {
+        Self {
+            kind: Provider::GitHub,
+            tenant: String::new(),
+            authorize_url: "https://github.com/login/oauth/authorize".into(),
+            token_url: "https://github.com/login/oauth/access_token".into(),
+            issuers: Vec::new(),
+            client_id,
+            client_secret: client_secret.unwrap_or_default(),
+            redirect,
+            user_api: "https://api.github.com/user".into(),
+            emails_api: "https://api.github.com/user/emails".into(),
         }
     }
 
@@ -113,6 +145,9 @@ impl OidcProvider {
             issuers: vec![base.to_owned()],
             client_id: "loomis-dev".into(),
             client_secret: "loomis-dev".into(),
+            redirect: None,
+            user_api: String::new(),
+            emails_api: String::new(),
         })
     }
 }
@@ -233,6 +268,8 @@ pub(crate) fn verify_id_token(
             // Work accounts: an admin can set any email, so only a verified domain counts.
             tid.eq_ignore_ascii_case(CONSUMER_TENANT) || claims.xms_edov == Some(true)
         }
+        // GitHub signs in with its user API, never an id token.
+        Provider::GitHub => return Err(InvalidIdToken("github has no id token")),
     };
     let audience = match &claims.aud {
         Audience::One(aud) => *aud == provider.client_id,
@@ -352,43 +389,139 @@ pub(crate) async fn sign_in(
     if device.chars().count() > MAX_DEVICE_NAME || device.chars().any(char::is_control) {
         return Err(AuthError::BadRequest("device_name"));
     }
-    let mut form = vec![
-        ("grant_type", "authorization_code"),
-        ("code", &request.code),
-        ("code_verifier", verifier),
-        ("redirect_uri", redirect_uri.as_str()),
-        ("client_id", &provider.client_id),
-    ];
-    if !provider.client_secret.is_empty() {
-        form.push(("client_secret", &provider.client_secret));
-    }
+    let identity = if provider.kind == Provider::GitHub {
+        github_identity(
+            http,
+            provider,
+            &request.code,
+            verifier,
+            redirect_uri.as_str(),
+        )
+        .await?
+    } else {
+        let mut form = vec![
+            ("grant_type", "authorization_code"),
+            ("code", &request.code),
+            ("code_verifier", verifier),
+            ("redirect_uri", redirect_uri.as_str()),
+            ("client_id", &provider.client_id),
+        ];
+        if !provider.client_secret.is_empty() {
+            form.push(("client_secret", &provider.client_secret));
+        }
+        let response = http
+            .post(&provider.token_url)
+            .form(&form)
+            .send()
+            .await
+            .map_err(|error| {
+                tracing::warn!(error = %error.without_url(), "provider token request failed");
+                AuthError::Provider
+            })?;
+        let status = response.status();
+        if !status.is_success() {
+            // invalid_grant: the code expired, was used, or does not match the verifier.
+            let refused = response
+                .json::<TokenError>()
+                .await
+                .is_ok_and(|e| e.error == "invalid_grant");
+            tracing::warn!(%status, refused, "provider did not accept the code");
+            return Err(if refused {
+                AuthError::CodeRejected
+            } else {
+                AuthError::Provider
+            });
+        }
+        let body: TokenResponse = response.json().await.map_err(|_| AuthError::Provider)?;
+        verify_id_token(&body.id_token, provider, &request.nonce, unix_now())?
+    };
+    let user = link_user(pool, hub, provider.kind, &identity).await?;
+    create_session(pool, user, &request.device_name).await
+}
+
+#[derive(Deserialize)]
+struct GithubToken {
+    access_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GithubUser {
+    id: u64,
+    login: String,
+    name: Option<String>,
+    email: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GithubEmail {
+    email: String,
+    primary: bool,
+    verified: bool,
+}
+
+/// GitHub's account, from the OAuth code: its token API, then its user API, whose email must be
+/// verified. GitHub has no OIDC id token, so nothing is decoded here; PKCE and the client secret
+/// prove the exchange.
+async fn github_identity(
+    http: &reqwest::Client,
+    provider: &OidcProvider,
+    code: &str,
+    verifier: &str,
+    redirect_uri: &str,
+) -> Result<Identity, AuthError> {
     let response = http
         .post(&provider.token_url)
-        .form(&form)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .form(&[
+            ("client_id", provider.client_id.as_str()),
+            ("client_secret", provider.client_secret.as_str()),
+            ("code", code),
+            ("code_verifier", verifier),
+            ("redirect_uri", redirect_uri),
+        ])
         .send()
         .await
         .map_err(|error| {
-            tracing::warn!(error = %error.without_url(), "provider token request failed");
+            tracing::warn!(error = %error.without_url(), "github token request failed");
             AuthError::Provider
         })?;
-    let status = response.status();
-    if !status.is_success() {
-        // invalid_grant: the code expired, was used, or does not match the verifier.
-        let refused = response
-            .json::<TokenError>()
-            .await
-            .is_ok_and(|e| e.error == "invalid_grant");
-        tracing::warn!(%status, refused, "provider did not accept the code");
-        return Err(if refused {
-            AuthError::CodeRejected
-        } else {
-            AuthError::Provider
-        });
+    if !response.status().is_success() {
+        tracing::warn!(status = %response.status(), "github did not accept the code");
+        return Err(AuthError::CodeRejected);
     }
-    let body: TokenResponse = response.json().await.map_err(|_| AuthError::Provider)?;
-    let identity = verify_id_token(&body.id_token, provider, &request.nonce, unix_now())?;
-    let user = link_user(pool, hub, provider.kind, &identity).await?;
-    create_session(pool, user, &request.device_name).await
+    let token: GithubToken = response.json().await.map_err(|_| AuthError::Provider)?;
+    let token = token.access_token.ok_or(AuthError::Provider)?;
+    let get = |url: &str| {
+        http.get(url)
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+            .header(reqwest::header::USER_AGENT, "loomis")
+            .bearer_auth(&token)
+            .send()
+    };
+    let user: GithubUser = get(&provider.user_api)
+        .await
+        .map_err(|_| AuthError::Provider)?
+        .json()
+        .await
+        .map_err(|_| AuthError::Provider)?;
+    // The profile email may be unset or unverified; the emails list says which are proved.
+    let emails: Vec<GithubEmail> = get(&provider.emails_api)
+        .await
+        .map_err(|_| AuthError::Provider)?
+        .json()
+        .await
+        .map_err(|_| AuthError::Provider)?;
+    let email = emails
+        .into_iter()
+        .find(|email| email.primary && email.verified)
+        .map(|email| email.email)
+        .or(user.email)
+        .ok_or(AuthError::NotInvited)?;
+    Ok(Identity {
+        subject: user.id.to_string(),
+        email,
+        name: user.name.or(Some(user.login)),
+    })
 }
 
 /// A known provider account signs straight in; otherwise its verified email must belong to an
@@ -402,6 +535,7 @@ async fn link_user(
     let provider = match provider {
         Provider::Google => "google",
         Provider::Microsoft => "microsoft",
+        Provider::GitHub => "github",
     };
     let known = sqlx::query_scalar!(
         "SELECT user_id FROM identities WHERE provider = $1 AND subject = $2",

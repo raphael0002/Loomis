@@ -509,6 +509,7 @@ impl Shell {
         let (id, name, icon) = match provider {
             Provider::Google => ("sign-in-google", "Google", Icon::Google),
             Provider::Microsoft => ("sign-in-microsoft", "Microsoft", Icon::Microsoft),
+            Provider::GitHub => ("sign-in-github", "GitHub", Icon::Github),
         };
         let label: SharedString = if busy && provider == self.chosen {
             "Waiting for the browser…".into()

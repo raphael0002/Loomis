@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 pub enum Provider {
     Google,
     Microsoft,
+    GitHub,
 }
 
 /// Where the client sends the browser; served by the Loomis server so clients need no config.
@@ -20,6 +21,10 @@ pub struct AuthConfig {
     /// none, meaning only `provider`.
     #[serde(default)]
     pub available: Vec<Provider>,
+    /// The exact redirect a provider registered (GitHub matches it as a string); the client
+    /// listens on its port and sends it back unchanged. None: any loopback port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]

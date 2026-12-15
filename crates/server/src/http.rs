@@ -264,6 +264,7 @@ async fn auth_config(
         authorize_url: chosen.authorize_url.clone(),
         client_id: chosen.client_id.clone(),
         available: state.providers.iter().map(|p| p.kind).collect(),
+        redirect: chosen.redirect.clone(),
     }))
 }
 
