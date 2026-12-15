@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM change_log WHERE created_at < now() - make_interval(days => $1)\n         AND sync_id NOT IN (SELECT min(sync_id) FROM change_log GROUP BY project_id)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "404305aeaf5d798ca25a04d6515c34f1bc05c24609fd880eef97dc54c3c4b301"
+}

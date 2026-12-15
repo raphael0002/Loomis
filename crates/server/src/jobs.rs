@@ -164,6 +164,15 @@ async fn nightly(pool: &PgPool, workspace: WorkspaceId) -> Result<(), DbError> {
     )
     .execute(&mut *tx)
     .await?;
+    // Old history goes, but each project keeps its oldest row: a client older than the log is
+    // snapshotted, and a newly visible project is still known to have history before it.
+    sqlx::query!(
+        "DELETE FROM change_log WHERE created_at < now() - make_interval(days => $1)
+         AND sync_id NOT IN (SELECT min(sync_id) FROM change_log GROUP BY project_id)",
+        crate::sync::LOG_KEEP_DAYS
+    )
+    .execute(&mut *tx)
+    .await?;
     sqlx::query!(
         "DELETE FROM github_deliveries d USING github_repos r \
          WHERE d.repo_id = r.id AND r.workspace_id = $1 \

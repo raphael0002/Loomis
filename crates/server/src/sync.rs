@@ -41,6 +41,9 @@ const LIVE_BUFFER: usize = 1024;
 /// Further behind than this many changes, or than `CURSOR_MAX_AGE`, gets a snapshot.
 const SNAPSHOT_GAP: i64 = 10_000;
 const CURSOR_MAX_DAYS: i32 = 7;
+/// Change log rows older than this are pruned nightly, but each project keeps its oldest (the
+/// floor `lost_or_found_history` reads). Past `CURSOR_MAX_DAYS`, a client is snapshotted anyway.
+pub(crate) const LOG_KEEP_DAYS: i32 = 30;
 /// Target payload per frame. A single row can reach ~800 KB and goes alone, under the 1 MiB cap.
 const CHUNK_BYTES: usize = 512 * 1024;
 /// Every beat: ping the client, re-check the session and reload what the member may read.
