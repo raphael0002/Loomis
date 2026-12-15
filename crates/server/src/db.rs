@@ -5,13 +5,13 @@ use std::time::Duration;
 use domain::{
     AttachmentId, CommentId, CycleId, Day, Filter, GitLinkId, Grouping, IssueId, IssueType,
     LabelId, Layout, MembershipStatus, MilestoneId, NotificationId, Order, Priority, ProjectId,
-    ProjectRole, Reaction, RepoId, SortKey, StatusCategory, TimeEntryId, UserId, ViewId,
-    Visibility, WorkflowStateId, WorkspaceId, WorkspaceRole,
+    ProjectRole, Reaction, RecurringId, RepoId, SortKey, StatusCategory, TemplateId, TimeEntryId,
+    UserId, ViewId, Visibility, WorkflowStateId, WorkspaceId, WorkspaceRole,
 };
 use protocol::{
     ActivityField, AttachmentRow, CommentRow, CycleRow, GitKind, GitLinkRow, GitState, IssueRow,
-    MemberRow, MilestoneRow, NotificationKind, NotificationRow, Row, TimeEntryRow, TimeSource,
-    ViewRow, encode_row,
+    MemberRow, MilestoneRow, NotificationKind, NotificationRow, RecurringRow, Row, TemplateRow,
+    TimeEntryRow, TimeSource, ViewRow, encode_row,
 };
 use sqlx::{PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
 use uuid::Uuid;
@@ -226,6 +226,8 @@ pub(crate) async fn log_change(
         Row::TimeZone(_) => "time_zone",
         Row::Cycle(_) => "cycle",
         Row::WeekApproval(_) => "week_approval",
+        Row::Template(_) => "template",
+        Row::Recurring(_) => "recurring",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
     let sync_id = sqlx::query_scalar!(
@@ -291,6 +293,8 @@ pub(crate) struct IssueRecord {
     pub(crate) estimate: Option<i16>,
     /// Live minutes logged on the issue.
     pub(crate) logged: i64,
+    /// Waiting on the Triage page.
+    pub(crate) triage: bool,
 }
 
 impl TryFrom<IssueRecord> for IssueRow {
@@ -324,6 +328,7 @@ impl TryFrom<IssueRecord> for IssueRow {
                 .map_err(|_| DbError::Stored("estimate"))?,
             logged_minutes: u32::try_from(record.logged)
                 .map_err(|_| DbError::Stored("logged minutes"))?,
+            triage: record.triage,
         })
     }
 }
@@ -373,6 +378,72 @@ impl TryFrom<CycleRecord> for CycleRow {
             number: u32::try_from(record.number).map_err(|_| DbError::Stored("cycle number"))?,
             starts: Day::from_days(record.starts),
             ends: Day::from_days(record.ends),
+            archived: record.archived,
+        })
+    }
+}
+
+/// An `issue_templates` row.
+pub(crate) struct TemplateRecord {
+    pub(crate) id: Uuid,
+    pub(crate) project_id: Uuid,
+    pub(crate) name: String,
+    pub(crate) title: String,
+    pub(crate) description_md: String,
+    pub(crate) issue_type: String,
+    pub(crate) priority: i16,
+    pub(crate) labels: Vec<Uuid>,
+    pub(crate) estimate: Option<i16>,
+    pub(crate) archived: bool,
+}
+
+impl TryFrom<TemplateRecord> for TemplateRow {
+    type Error = DbError;
+
+    fn try_from(record: TemplateRecord) -> Result<Self, DbError> {
+        Ok(Self {
+            id: TemplateId::from_uuid(record.id),
+            project: ProjectId::from_uuid(record.project_id),
+            name: record.name,
+            title: record.title,
+            description_md: record.description_md,
+            issue_type: issue_type(&record.issue_type)?,
+            priority: u8::try_from(record.priority)
+                .ok()
+                .and_then(|p| Priority::try_from(p).ok())
+                .ok_or(DbError::Stored("priority"))?,
+            labels: record.labels.into_iter().map(LabelId::from_uuid).collect(),
+            estimate: record
+                .estimate
+                .map(u16::try_from)
+                .transpose()
+                .map_err(|_| DbError::Stored("estimate"))?,
+            archived: record.archived,
+        })
+    }
+}
+
+/// A `recurring_issues` row; `next_on` in days since 1970-01-01.
+pub(crate) struct RecurringRecord {
+    pub(crate) id: Uuid,
+    pub(crate) project_id: Uuid,
+    pub(crate) template_id: Uuid,
+    pub(crate) every_days: i32,
+    pub(crate) next_on: i32,
+    pub(crate) archived: bool,
+}
+
+impl TryFrom<RecurringRecord> for RecurringRow {
+    type Error = DbError;
+
+    fn try_from(record: RecurringRecord) -> Result<Self, DbError> {
+        Ok(Self {
+            id: RecurringId::from_uuid(record.id),
+            project: ProjectId::from_uuid(record.project_id),
+            template: TemplateId::from_uuid(record.template_id),
+            every_days: u32::try_from(record.every_days)
+                .map_err(|_| DbError::Stored("every days"))?,
+            next_on: Day::from_days(record.next_on),
             archived: record.archived,
         })
     }
@@ -510,7 +581,8 @@ pub(crate) async fn issue(tx: &mut Tx, id: IssueId) -> Result<Option<IssueRow>, 
                      ORDER BY label_id) AS "labels!",
                due_date - DATE '1970-01-01' AS due, estimate_points AS estimate,
                (SELECT COALESCE(sum(minutes), 0) FROM time_entries
-                 WHERE issue_id = issues.id AND archived_at IS NULL)::bigint AS "logged!"
+                 WHERE issue_id = issues.id AND archived_at IS NULL)::bigint AS "logged!",
+               triage
            FROM issues WHERE id = $1"#,
         id.as_uuid()
     )

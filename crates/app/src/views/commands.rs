@@ -10,13 +10,14 @@ use super::{
     ExportProfit, FilePin, FocusNext, FocusPrevious, GoBack, GoForward, GroupBy, InvitePeople,
     LogTime, MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject, OpenBudget, OpenFilter,
     OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMyIssues, OpenPalette, OpenPeople,
-    OpenReports, OpenTimesheet, OrderBy, PickAssignee, PickCycle, PickDue, PickEstimate,
-    PickLabels, PickMilestone, PickParent, PickPriority, PickStatus, PinToSidebar, PreviousIssue,
-    PreviousProject, Project1, Project2, Project3, Project4, Project5, Project6, Project7,
-    Project8, Project9, PurgeIssue, ReactToComment, ReadAll, RemoveExpense, RemoveRate,
-    ReplyToComment, SaveView, SetBilling, SetHoursBudget, SetMoneyBudget, SetProjectDates,
-    ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleExpenseBillable, ToggleFinance,
-    ToggleLayout, ToggleRead, ToggleSidebar, ToggleTheme, ToggleTimer, Undo,
+    OpenRepeat, OpenReports, OpenTimesheet, OpenTriage, OrderBy, PickAssignee, PickCycle, PickDue,
+    PickEstimate, PickLabels, PickMilestone, PickParent, PickPriority, PickStatus, PinToSidebar,
+    PreviousIssue, PreviousProject, Project1, Project2, Project3, Project4, Project5, Project6,
+    Project7, Project8, Project9, PurgeIssue, ReactToComment, ReadAll, RemoveExpense, RemoveRate,
+    ReplyToComment, SaveAsTemplate, SaveView, SendToTriage, SetBilling, SetHoursBudget,
+    SetMoneyBudget, SetProjectDates, ToggleArchived, ToggleAutoTimer, ToggleChosen,
+    ToggleExpenseBillable, ToggleFinance, ToggleLayout, ToggleRead, ToggleSidebar, ToggleTheme,
+    ToggleTimer, TriageAccept, TriageDecline, Undo,
 };
 
 /// Where a command's keys work.
@@ -38,6 +39,8 @@ enum Scope {
     Github,
     /// On a focused comment in an issue's thread.
     Comment,
+    /// On a project's Triage page, outside its fields.
+    Triage,
 }
 
 pub(super) struct Command {
@@ -64,7 +67,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 94] = [
+pub(super) static COMMANDS: [Command; 100] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -159,6 +162,12 @@ pub(super) static COMMANDS: [Command; 94] = [
     command!("Connect a GitHub repo", ConnectRepository, ["n"], scope: Github, listed: true),
     command!("Disconnect repo", DisconnectRepository, ["shift-delete"], scope: Github, listed: false),
     command!("Copy branch name", CopyBranch, ["ctrl-shift-.", "shift-b"], scope: Free, listed: true),
+    command!("Triage", OpenTriage, ["g q"], scope: Free, listed: true),
+    command!("Accept from Triage", TriageAccept, ["enter"], scope: Triage, listed: false),
+    command!("Decline from Triage", TriageDecline, ["shift-delete"], scope: Triage, listed: false),
+    command!("Repeat a template", OpenRepeat, ["r"], scope: Triage, listed: true),
+    command!("Send to Triage", SendToTriage, ["ctrl-shift-t"], scope: Free, listed: true),
+    command!("Save as template", SaveAsTemplate, ["ctrl-alt-t"], scope: Free, listed: true),
 ];
 
 /// Every binding in the table, each in the context its scope names: `anywhere` is the
@@ -176,6 +185,7 @@ pub(super) fn bindings(anywhere: &str, comment: &str) -> Vec<KeyBinding> {
                 Scope::Budget => "Budget && !Input",
                 Scope::Insights => "Insights && !Input",
                 Scope::Github => "Github && !Input",
+                Scope::Triage => "Triage && !Input",
             };
             command
                 .keys

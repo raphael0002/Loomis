@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO activity (id, workspace_id, issue_id, actor_id, field) VALUES ($1, (SELECT workspace_id FROM projects WHERE id = $2), $3, $4, 'created')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8318548d0df5f335dc81dccf91057a1eda06b5d71e10f241c6b448e9390b4dce"
+}

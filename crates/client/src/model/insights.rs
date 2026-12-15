@@ -71,6 +71,8 @@ pub(crate) fn touches(row: &Row, project: ProjectId) -> bool {
         | Row::Repo(_)
         | Row::GitLink(_)
         | Row::WeekApproval(_)
+        | Row::Template(_)
+        | Row::Recurring(_)
         | Row::Unknown => false,
     }
 }

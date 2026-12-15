@@ -1,9 +1,58 @@
 //! Labels, milestones, cycles, sub-issues and attachments as the UI reads them, and the optimistic
 //! effect of writing them.
-use domain::{AttachmentId, CycleId, IssueId, LabelId, MilestoneId, ProjectId, issue_labels};
-use protocol::{AttachmentRow, CycleRow, IssuePatch, IssueRow, LabelRow, MilestoneRow, Op};
+use domain::{AttachmentId, CycleId, Day, IssueId, LabelId, MilestoneId, ProjectId, issue_labels};
+use protocol::{
+    AttachmentRow, CycleRow, IssuePatch, IssueRow, LabelRow, MilestoneRow, Op, RecurringRow,
+    TemplateRow, TriageAction,
+};
 
 use super::{Model, Rows};
+
+impl Model {
+    /// `project`'s live templates, by name.
+    pub fn templates(&self, project: ProjectId) -> Vec<&TemplateRow> {
+        let mut templates: Vec<&TemplateRow> = self
+            .shown
+            .templates
+            .values()
+            .filter(|template| template.project == project && !template.archived)
+            .collect();
+        templates.sort_by(|a, b| a.name.cmp(&b.name));
+        templates
+    }
+
+    pub fn template(&self, id: domain::TemplateId) -> Option<&TemplateRow> {
+        self.shown.templates.get(&id)
+    }
+
+    /// `project`'s live recurring issues, by next day.
+    pub fn recurring(&self, project: ProjectId) -> Vec<&RecurringRow> {
+        let mut repeats: Vec<&RecurringRow> = self
+            .shown
+            .recurring
+            .values()
+            .filter(|repeat| repeat.project == project && !repeat.archived)
+            .collect();
+        repeats.sort_by_key(|repeat| repeat.next_on);
+        repeats
+    }
+
+    pub fn recurring_row(&self, id: domain::RecurringId) -> Option<&RecurringRow> {
+        self.shown.recurring.get(&id)
+    }
+
+    /// Issues waiting on Triage, oldest first.
+    pub fn triaged(&self) -> impl Iterator<Item = &IssueRow> {
+        let mut waiting: Vec<&IssueRow> = self
+            .shown
+            .issues
+            .values()
+            .filter(|issue| issue.triage && !issue.archived)
+            .collect();
+        waiting.sort_by_key(|issue| issue.id);
+        waiting.into_iter()
+    }
+}
 
 impl Rows {
     /// Drops a purged issue and everything this client holds about it.
@@ -126,6 +175,13 @@ fn purge(rows: &mut Rows, id: IssueId) {
     rows.issues.remove(&id);
 }
 
+fn set_project_dates(rows: &mut Rows, project: ProjectId, start: Option<Day>, target: Option<Day>) {
+    if let Some(row) = rows.projects.get_mut(&project) {
+        row.start = start;
+        row.target = target;
+    }
+}
+
 fn archive_attachment(rows: &mut Rows, id: AttachmentId, archived: bool) {
     if let Some(attachment) = rows.attachments.get_mut(&id) {
         attachment.archived = archived;
@@ -140,11 +196,14 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
             start,
             target,
         } => {
-            if let Some(row) = rows.projects.get_mut(project) {
-                row.start = *start;
-                row.target = *target;
-            }
+            set_project_dates(rows, *project, *start, *target);
         }
+        Op::CreateTemplate { .. }
+        | Op::ArchiveTemplate { .. }
+        | Op::CreateRecurring { .. }
+        | Op::ArchiveRecurring { .. }
+        | Op::CreateIssueFromTemplate { .. }
+        | Op::TriageIssue { .. } => apply_template_op(rows, op),
         Op::CreateLabel {
             id,
             project,
@@ -231,5 +290,102 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
         | Op::ConnectRepo { .. }
         | Op::ArchiveRepo { .. }
         | Op::Unknown => {}
+    }
+}
+
+/// The optimistic effect of a template, repeat or Triage write.
+fn apply_template_op(rows: &mut Rows, op: &Op) {
+    match op {
+        Op::CreateTemplate {
+            id,
+            project,
+            name,
+            title,
+            description_md,
+            issue_type,
+            priority,
+            labels,
+            estimate,
+        } => {
+            rows.templates.entry(*id).or_insert_with(|| TemplateRow {
+                id: *id,
+                project: *project,
+                name: name.trim().to_owned(),
+                title: title.clone(),
+                description_md: description_md.clone(),
+                issue_type: *issue_type,
+                priority: *priority,
+                labels: labels.clone(),
+                estimate: *estimate,
+                archived: false,
+            });
+        }
+        Op::ArchiveTemplate { id, archived } => {
+            if let Some(template) = rows.templates.get_mut(id) {
+                template.archived = *archived;
+            }
+        }
+        Op::CreateRecurring {
+            id,
+            project,
+            template,
+            starts_on,
+            every_days,
+        } => {
+            rows.recurring.entry(*id).or_insert_with(|| RecurringRow {
+                id: *id,
+                project: *project,
+                template: *template,
+                every_days: *every_days,
+                next_on: *starts_on,
+                archived: false,
+            });
+        }
+        Op::ArchiveRecurring { id, archived } => {
+            if let Some(repeat) = rows.recurring.get_mut(id) {
+                repeat.archived = *archived;
+            }
+        }
+        Op::CreateIssueFromTemplate {
+            id,
+            template,
+            state,
+            sort_key,
+        } => {
+            if let Some(shape) = rows.templates.get(template) {
+                rows.issues.entry(*id).or_insert_with(|| IssueRow {
+                    id: *id,
+                    project: shape.project,
+                    number: 0,
+                    title: shape.title.clone(),
+                    description_md: shape.description_md.clone(),
+                    state: *state,
+                    issue_type: shape.issue_type,
+                    priority: shape.priority,
+                    assignee: None,
+                    sort_key: sort_key.clone(),
+                    archived: false,
+                    parent: None,
+                    milestone: None,
+                    cycle: None,
+                    labels: shape.labels.clone(),
+                    due: None,
+                    estimate: shape.estimate,
+                    logged_minutes: 0,
+                    triage: false,
+                });
+            }
+        }
+        Op::TriageIssue { id, action } => {
+            if let Some(issue) = rows.issues.get_mut(id) {
+                match action {
+                    TriageAction::Send => issue.triage = true,
+                    TriageAction::Accept => issue.triage = false,
+                    TriageAction::Decline => issue.archived = true,
+                    TriageAction::Unknown => {}
+                }
+            }
+        }
+        _ => {}
     }
 }

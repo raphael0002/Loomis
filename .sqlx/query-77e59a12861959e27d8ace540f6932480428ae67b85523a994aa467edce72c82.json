@@ -1,0 +1,112 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT project_id, name, title, description_md, issue_type, priority,\n                   labels, estimate\n               FROM issue_templates WHERE id = $1 AND archived_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "project_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issue_templates",
+            "name": "project_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issue_templates",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "title",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issue_templates",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "description_md",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issue_templates",
+            "name": "description_md"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "issue_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issue_templates",
+            "name": "issue_type"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "priority",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "issue_templates",
+            "name": "priority"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "labels",
+        "type_info": "UuidArray",
+        "origin": {
+          "Table": {
+            "table": "issue_templates",
+            "name": "labels"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "estimate",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "issue_templates",
+            "name": "estimate"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "77e59a12861959e27d8ace540f6932480428ae67b85523a994aa467edce72c82"
+}

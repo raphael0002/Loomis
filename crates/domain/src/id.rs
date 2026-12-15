@@ -58,7 +58,9 @@ ids!(
     RepoId,
     GitLinkId,
     CycleId,
-    ExpenseId
+    ExpenseId,
+    TemplateId,
+    RecurringId
 );
 
 #[cfg(test)]

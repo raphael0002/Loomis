@@ -2,8 +2,8 @@
 use domain::{
     AttachmentId, CommentId, CycleId, Day, ExpenseId, Filter, Grouping, IssueId, IssueType,
     LabelId, Layout, MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole, RateId,
-    Reaction, RepoId, SortKey, TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId,
-    WorkspaceRole,
+    Reaction, RecurringId, RepoId, SortKey, TemplateId, TimeEntryId, UserId, ViewId, Visibility,
+    WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -276,6 +276,54 @@ pub enum Op {
         #[serde(default)]
         note: String,
     },
+    /// A saved shape for new issues in a project; anyone who may create issues there.
+    CreateTemplate {
+        id: TemplateId,
+        project: ProjectId,
+        name: String,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        description_md: String,
+        issue_type: IssueType,
+        priority: Priority,
+        #[serde(default)]
+        labels: Vec<LabelId>,
+        #[serde(default)]
+        estimate: Option<u16>,
+    },
+    /// Removing a template archives it; `archived: false` is its Undo and also archives its
+    /// recurring issues' future work until they are restored.
+    ArchiveTemplate {
+        id: TemplateId,
+        archived: bool,
+    },
+    /// Makes an issue from a template, with all its fields.
+    CreateIssueFromTemplate {
+        id: IssueId,
+        template: TemplateId,
+        state: WorkflowStateId,
+        sort_key: SortKey,
+    },
+    /// Sends an issue to Triage, accepts it into the project's Todo, or declines (archives) it.
+    TriageIssue {
+        id: IssueId,
+        action: TriageAction,
+    },
+    /// Makes an issue from `template` every `every_days` days from `starts_on`; project
+    /// managers only.
+    CreateRecurring {
+        id: RecurringId,
+        project: ProjectId,
+        template: TemplateId,
+        starts_on: Day,
+        every_days: u32,
+    },
+    /// Removing a recurrence archives it; `archived: false` is its Undo.
+    ArchiveRecurring {
+        id: RecurringId,
+        archived: bool,
+    },
     /// When a project starts and should finish; project managers only.
     SetProjectDates {
         project: ProjectId,
@@ -364,4 +412,18 @@ impl<T> Set<T> {
 pub enum Assignee {
     Nobody,
     User(UserId),
+}
+
+/// What happens to an issue on Triage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TriageAction {
+    /// Into Triage, from anywhere.
+    Send,
+    /// Into the project's first Todo state, out of Triage.
+    Accept,
+    /// Archived, still marked for Triage so Undo puts it back there.
+    Decline,
+    /// An action from a newer client; the server rejects it.
+    #[serde(other)]
+    Unknown,
 }

@@ -193,7 +193,7 @@ impl Write {
     }
 
     /// Every label is live and in `project`.
-    async fn require_labels(
+    pub(super) async fn require_labels(
         &mut self,
         project: ProjectId,
         labels: &[LabelId],

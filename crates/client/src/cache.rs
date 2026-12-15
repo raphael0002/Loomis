@@ -264,6 +264,8 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
         Row::Expense(expense) => Some(("expense", expense.id.as_uuid())),
         Row::Billing(billing) => Some(("billing", billing.project.as_uuid())),
         Row::ProjectProfit(profit) => Some(("project_profit", profit.project.as_uuid())),
+        Row::Template(template) => Some(("template", template.id.as_uuid())),
+        Row::Recurring(repeat) => Some(("recurring", repeat.id.as_uuid())),
         Row::WeekApproval(week) => {
             let pair = Sha256::new()
                 .chain_update(week.user.as_uuid().as_bytes())

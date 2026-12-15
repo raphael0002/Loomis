@@ -157,7 +157,9 @@ impl Workspace {
             | Value::RemoveEntry
             | Value::ClearBudget
             | Value::Zone(_)
-            | Value::Billing(_) => {}
+            | Value::Billing(_)
+            | Value::Template(_)
+            | Value::NewIssue => {}
         });
     }
 
@@ -182,7 +184,9 @@ impl Workspace {
             | Value::RemoveEntry
             | Value::ClearBudget
             | Value::Zone(_)
-            | Value::Billing(_) => {}
+            | Value::Billing(_)
+            | Value::Template(_)
+            | Value::NewIssue => {}
         });
     }
 

@@ -2,7 +2,7 @@
 //! Some also take what was typed, such as a new label's name or a date.
 use domain::{
     CycleId, Day, Grouping, IssueId, IssueType, LabelId, MilestoneId, Order, Priority, ProjectRole,
-    Reaction, StatusCategory, UserId, WorkflowStateId, WorkspaceRole,
+    Reaction, StatusCategory, TemplateId, UserId, WorkflowStateId, WorkspaceRole,
 };
 use gpui_kit::{
     Entity, EventEmitter, Role, SharedString, Subscription, Toggled, Window, actions,
@@ -47,6 +47,10 @@ pub(super) enum Value {
     Zone(u16),
     /// How a project bills.
     Billing(protocol::Billing),
+    /// A template to make an issue from, or repeat.
+    Template(TemplateId),
+    /// Start a new issue with no template.
+    NewIssue,
 }
 
 pub(super) struct Choice {

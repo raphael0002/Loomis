@@ -1,0 +1,79 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE recurring_issues SET archived_at = CASE WHEN $2 THEN now() END\n               WHERE id = $1\n               RETURNING id, project_id, template_id, every_days,\n                   next_on - DATE '1970-01-01' AS \"next_on!\", archived_at IS NOT NULL AS \"archived!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "recurring_issues",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "project_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "recurring_issues",
+            "name": "project_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "template_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "recurring_issues",
+            "name": "template_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "every_days",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "recurring_issues",
+            "name": "every_days"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "next_on!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "archived!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "c66ee3143c715eae178bdb591a50137a90c07ab546a8128c6fff892b0df49c57"
+}

@@ -23,6 +23,7 @@ mod money;
 mod notifications;
 mod people;
 mod planning;
+mod template;
 mod time;
 mod workspace;
 
@@ -268,6 +269,12 @@ impl Write {
             Op::CreateCycle { .. } | Op::ArchiveCycle { .. } => self.cycle_op(op).await,
             Op::SetTimeZone { name } => self.set_time_zone(&name).await,
             Op::SubmitWeek { .. } | Op::DecideWeek { .. } => self.approval_op(op).await,
+            Op::CreateTemplate { .. }
+            | Op::ArchiveTemplate { .. }
+            | Op::CreateIssueFromTemplate { .. }
+            | Op::TriageIssue { .. }
+            | Op::CreateRecurring { .. }
+            | Op::ArchiveRecurring { .. } => self.template_op(op).await,
             Op::Unknown => Err(reject(RejectCode::Invalid)),
         }
     }

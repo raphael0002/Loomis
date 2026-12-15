@@ -201,7 +201,7 @@ impl IssueList {
         states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
         let all: Vec<_> = model
             .issues()
-            .filter(|i| i.project == project && (view.archived || !i.archived))
+            .filter(|i| i.project == project && (view.archived || !i.archived) && !i.triage)
             .collect();
         // Filter first: only the shown issues are sorted.
         let mut issues: Vec<_> = all
@@ -289,6 +289,23 @@ impl IssueList {
         let input = input.clone();
         input.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
+        true
+    }
+
+    /// Opens the new-issue input with `title` typed in.
+    pub(super) fn open_input_with(
+        &mut self,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> bool {
+        if !self.open_input(window, cx) {
+            return false;
+        }
+        if let Some((input, _)) = &self.input {
+            let input = input.clone();
+            input.update(cx, |input, cx| input.set_value(title, window, cx));
+        }
         true
     }
 

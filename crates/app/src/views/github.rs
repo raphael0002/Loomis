@@ -68,6 +68,7 @@ impl Workspace {
         self.close_mine(window, cx);
         self.close_timesheet(window, cx);
         self.close_reports(window, cx);
+        self.close_triage(window, cx);
         if self.github.is_none() {
             self.close_picker(window, cx);
             self.github = Some(Screen {

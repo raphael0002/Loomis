@@ -90,6 +90,12 @@ pub(super) enum Aim {
     Billing(ProjectId),
     /// The fee of a fixed-fee project.
     Fee(ProjectId),
+    /// Which template a new issue starts from, in a project.
+    NewIssue(ProjectId),
+    /// The template a repeat is for, in a project.
+    RepeatTemplate(ProjectId),
+    /// The interval of a repeat, in days.
+    RepeatDays(domain::TemplateId),
 }
 
 pub(super) struct OpenPicker {
@@ -285,7 +291,10 @@ impl Workspace {
                 | Aim::Repo(_)
                 | Aim::Expense(_)
                 | Aim::Billing(_)
-                | Aim::Fee(_) => true,
+                | Aim::Fee(_)
+                | Aim::NewIssue(_)
+                | Aim::RepeatTemplate(_)
+                | Aim::RepeatDays(_) => true,
                 Aim::Member(_) | Aim::Currency | Aim::TimeZone => false,
             };
             drop(model);
@@ -583,12 +592,33 @@ impl Workspace {
                     self.billing_chosen(project, billing, window, cx);
                 }
             }
+            Aim::NewIssue(project) => {
+                let project = *project;
+                match value {
+                    Value::Template(template) => {
+                        self.make_issue_from_template(project, template, cx);
+                    }
+                    Value::NewIssue => {
+                        self.close_picker(window, cx);
+                        self.list.open_input(window, cx);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            Aim::RepeatTemplate(project) => {
+                if let Value::Template(template) = value {
+                    let project = *project;
+                    return self.open_repeat_days(project, template, window, cx);
+                }
+            }
             Aim::Rate(..)
             | Aim::Currency
             | Aim::Dates(_)
             | Aim::Repo(_)
             | Aim::Expense(_)
-            | Aim::Fee(_) => {}
+            | Aim::Fee(_)
+            | Aim::RepeatDays(_) => {}
         }
         self.close_picker(window, cx);
     }
@@ -664,6 +694,17 @@ impl Workspace {
                 let project = *project;
                 self.typed_fee(project, text, cx);
                 self.close_picker(window, cx);
+                return;
+            }
+            Some(Aim::RepeatDays(template)) => {
+                let template = *template;
+                self.typed_repeat_days(template, text, cx);
+                self.close_picker(window, cx);
+                return;
+            }
+            Some(Aim::NewIssue(_)) => {
+                self.close_picker(window, cx);
+                self.list.open_input_with(text, window, cx);
                 return;
             }
             _ => return,
@@ -842,7 +883,9 @@ impl Workspace {
             | Value::RemoveEntry
             | Value::ClearBudget
             | Value::Zone(_)
-            | Value::Billing(_) => return None,
+            | Value::Billing(_)
+            | Value::Template(_)
+            | Value::NewIssue => return None,
         };
         Some(op)
     }

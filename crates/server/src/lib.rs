@@ -13,6 +13,7 @@ mod limit;
 mod money;
 mod mutate;
 mod presence;
+mod recurring;
 mod sync;
 mod view;
 

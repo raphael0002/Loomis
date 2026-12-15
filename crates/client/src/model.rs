@@ -6,13 +6,14 @@ use std::collections::{HashMap, HashSet};
 use domain::{
     Actor, AttachmentId, CommentId, CycleId, Day, ExpenseId, GitLinkId, IssueId, LabelId,
     MembershipStatus, MilestoneId, NotificationId, ProjectId, ProjectRole, RateId, Reaction,
-    RepoId, TimeEntryId, UserId, VIEWS_MAX, ViewId, WorkflowStateId, project_role_for,
+    RecurringId, RepoId, TemplateId, TimeEntryId, UserId, VIEWS_MAX, ViewId, WorkflowStateId,
+    project_role_for,
 };
 use protocol::{
     Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, Change, CommentRow, CycleRow,
     ExpenseRow, GitLinkRow, IssuePatch, IssueRow, LabelRow, MemberRow, MilestoneRow, Mutation,
     NotificationRow, Op, ProjectCostRow, ProjectMemberRow, ProjectProfitRow, ProjectRow, RateRow,
-    RepoRow, Row, Set, StateRow, TimeEntryRow, ViewRow, WeekApprovalRow,
+    RecurringRow, RepoRow, Row, Set, StateRow, TemplateRow, TimeEntryRow, ViewRow, WeekApprovalRow,
 };
 use uuid::Uuid;
 
@@ -64,6 +65,8 @@ struct Rows {
     git_links: HashMap<GitLinkId, GitLinkRow>,
     /// One per person and week, keyed by the week's Monday.
     week_approvals: HashMap<(UserId, Day), WeekApprovalRow>,
+    templates: HashMap<TemplateId, TemplateRow>,
+    recurring: HashMap<RecurringId, RecurringRow>,
 }
 
 impl Rows {
@@ -90,25 +93,14 @@ impl Rows {
             Row::Member(member) => {
                 Some(Entity::Member(keep(&mut self.members, member.user, member)))
             }
-            Row::ProjectMember(ProjectMemberRow {
-                project,
-                user,
-                role,
-            }) => {
-                restore(&mut self.project_roles, (project, user), role);
-                Some(Entity::ProjectMember(project, user))
-            }
+            Row::ProjectMember(member) => Some(set_project_role(&mut self.project_roles, &member)),
             Row::View(view) => Some(Entity::View(keep(&mut self.views, view.id, view))),
             Row::Comment(comment) => Some(Entity::Comment(keep(
                 &mut self.comments,
                 comment.id,
                 comment,
             ))),
-            Row::Reaction(reaction) => {
-                let key = (reaction.comment, reaction.user, reaction.reaction);
-                restore_set(&mut self.reactions, key, reaction.on);
-                Some(Entity::Reaction(key))
-            }
+            Row::Reaction(reaction) => Some(set_reaction(&mut self.reactions, &reaction)),
             Row::Notification(notification) => {
                 self.notifications.insert(notification.id, notification);
                 Some(Entity::Inbox)
@@ -169,6 +161,16 @@ impl Rows {
                 None
             }
             Row::WeekApproval(week) => Some(week_entity(&mut self.week_approvals, week)),
+            Row::Template(template) => Some(Entity::Template(keep(
+                &mut self.templates,
+                template.id,
+                template,
+            ))),
+            Row::Recurring(repeat) => Some(Entity::Recurring(keep(
+                &mut self.recurring,
+                repeat.id,
+                repeat,
+            ))),
             Row::Purged(purged) => {
                 self.forget(purged.issue);
                 Some(Entity::Issue(purged.issue))
@@ -202,6 +204,8 @@ enum Entity {
     Billing(ProjectId),
     /// One person's week, by its Monday.
     Week(UserId, Day),
+    Template(TemplateId),
+    Recurring(RecurringId),
     Currency,
     TimeZone,
     Repo(RepoId),
@@ -246,6 +250,15 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         Op::DecideWeek {
             user, week_start, ..
         } => Some(Entity::Week(*user, domain::week_start(*week_start))),
+        Op::CreateTemplate { id, .. } | Op::ArchiveTemplate { id, .. } => {
+            Some(Entity::Template(*id))
+        }
+        Op::CreateRecurring { id, .. } | Op::ArchiveRecurring { id, .. } => {
+            Some(Entity::Recurring(*id))
+        }
+        Op::CreateIssueFromTemplate { id, .. } | Op::TriageIssue { id, .. } => {
+            Some(Entity::Issue(*id))
+        }
         Op::SetCurrency { .. } => Some(Entity::Currency),
         Op::SetTimeZone { .. } => Some(Entity::TimeZone),
         Op::ConnectRepo { id, .. } | Op::ArchiveRepo { id, .. } => Some(Entity::Repo(*id)),
@@ -403,6 +416,11 @@ impl Model {
                 archived: self.shown.attachments.get(id)?.archived,
             }),
             Op::UpdateTimeEntry { .. } => self.entry_inverse(op),
+            Op::CreateTemplate { .. }
+            | Op::ArchiveTemplate { .. }
+            | Op::CreateRecurring { .. }
+            | Op::ArchiveRecurring { .. }
+            | Op::TriageIssue { .. } => self.planning_inverse(op),
             Op::ArchiveRate { .. }
             | Op::SetRate { .. }
             | Op::SetBudget { .. }
@@ -431,7 +449,42 @@ impl Model {
             // A decision is not undone by the app: an admin decides again from submitted.
             | Op::SubmitWeek { .. }
             | Op::DecideWeek { .. }
+            | Op::CreateIssueFromTemplate { .. }
             | Op::Unknown => None,
+        }
+    }
+
+    /// `inverse` for templates, repeats and Triage.
+    fn planning_inverse(&self, op: &Op) -> Option<Op> {
+        match op {
+            Op::CreateTemplate { id, .. } => Some(Op::ArchiveTemplate {
+                id: *id,
+                archived: true,
+            }),
+            Op::ArchiveTemplate { id, .. } => Some(Op::ArchiveTemplate {
+                id: *id,
+                archived: self.shown.templates.get(id)?.archived,
+            }),
+            Op::CreateRecurring { id, .. } => Some(Op::ArchiveRecurring {
+                id: *id,
+                archived: true,
+            }),
+            Op::ArchiveRecurring { id, .. } => Some(Op::ArchiveRecurring {
+                id: *id,
+                archived: self.shown.recurring.get(id)?.archived,
+            }),
+            // Undo of a decline: the issue comes back, still on Triage.
+            Op::TriageIssue {
+                id,
+                action: protocol::TriageAction::Decline,
+            } => Some(Op::UpdateIssue {
+                id: *id,
+                patch: IssuePatch {
+                    archived: Some(false),
+                    ..IssuePatch::default()
+                },
+            }),
+            _ => None,
         }
     }
 
@@ -716,6 +769,14 @@ impl Model {
                 let confirmed = self.confirmed.week_approvals.get(&(user, monday)).cloned();
                 restore(&mut self.shown.week_approvals, (user, monday), confirmed);
             }
+            Entity::Template(id) => {
+                let confirmed = self.confirmed.templates.get(&id).cloned();
+                restore(&mut self.shown.templates, id, confirmed);
+            }
+            Entity::Recurring(id) => {
+                let confirmed = self.confirmed.recurring.get(&id).cloned();
+                restore(&mut self.shown.recurring, id, confirmed);
+            }
             Entity::Currency => self.shown.currency.clone_from(&self.confirmed.currency),
             Entity::TimeZone => self.shown.time_zone.clone_from(&self.confirmed.time_zone),
             Entity::Repo(id) => {
@@ -751,6 +812,23 @@ fn restore<K: Eq + std::hash::Hash, V>(rows: &mut HashMap<K, V>, id: K, confirme
         Some(row) => rows.insert(id, row),
         None => rows.remove(&id),
     };
+}
+
+fn set_project_role(
+    roles: &mut HashMap<(ProjectId, UserId), ProjectRole>,
+    member: &ProjectMemberRow,
+) -> Entity {
+    restore(roles, (member.project, member.user), member.role);
+    Entity::ProjectMember(member.project, member.user)
+}
+
+fn set_reaction(
+    reactions: &mut HashSet<(CommentId, UserId, Reaction)>,
+    reaction: &protocol::ReactionRow,
+) -> Entity {
+    let key = (reaction.comment, reaction.user, reaction.reaction);
+    restore_set(reactions, key, reaction.on);
+    Entity::Reaction(key)
 }
 
 fn restore_set<K: Eq + std::hash::Hash>(set: &mut HashSet<K>, key: K, present: bool) {
@@ -815,6 +893,12 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::ArchiveCycle { .. }
         | Op::ArchiveAttachment { .. }
         | Op::PurgeIssue { .. }
+        | Op::CreateTemplate { .. }
+        | Op::ArchiveTemplate { .. }
+        | Op::CreateRecurring { .. }
+        | Op::ArchiveRecurring { .. }
+        | Op::CreateIssueFromTemplate { .. }
+        | Op::TriageIssue { .. }
         | Op::SetProjectDates { .. } => planning::apply_op(rows, op),
         Op::StartTimer { .. }
         | Op::StopTimer { .. }
@@ -871,6 +955,7 @@ fn apply_create_issue(rows: &mut Rows, op: &Op) {
         due: None,
         estimate: None,
         logged_minutes: 0,
+        triage: false,
     });
 }
 
@@ -955,6 +1040,12 @@ fn apply_people_op(rows: &mut Rows, op: &Op) {
         | Op::ArchiveCycle { .. }
         | Op::ArchiveAttachment { .. }
         | Op::PurgeIssue { .. }
+        | Op::CreateTemplate { .. }
+        | Op::ArchiveTemplate { .. }
+        | Op::CreateIssueFromTemplate { .. }
+        | Op::TriageIssue { .. }
+        | Op::CreateRecurring { .. }
+        | Op::ArchiveRecurring { .. }
         | Op::StartTimer { .. }
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
@@ -1029,6 +1120,12 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::ArchiveCycle { .. }
         | Op::ArchiveAttachment { .. }
         | Op::PurgeIssue { .. }
+        | Op::CreateTemplate { .. }
+        | Op::ArchiveTemplate { .. }
+        | Op::CreateIssueFromTemplate { .. }
+        | Op::TriageIssue { .. }
+        | Op::CreateRecurring { .. }
+        | Op::ArchiveRecurring { .. }
         | Op::StartTimer { .. }
         | Op::StopTimer { .. }
         | Op::LogTime { .. }

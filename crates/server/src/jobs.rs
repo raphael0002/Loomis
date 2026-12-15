@@ -128,6 +128,14 @@ async fn nightly(pool: &PgPool, workspace: WorkspaceId) -> Result<(), DbError> {
     let mut tx = db::begin_job(pool, workspace).await?;
     let zone = db::time_zone(&mut tx).await?;
     replay::snapshots(&mut tx, &zone).await?;
+    // After the replay, so today's new issues do not enter yesterday's snapshots.
+    let today = sqlx::query_scalar!(
+        r#"SELECT (now() AT TIME ZONE $1)::date - DATE '1970-01-01' AS "day!""#,
+        zone
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    crate::recurring::make_due(&mut tx, workspace, domain::Day::from_days(today)).await?;
     sqlx::query!(
         "DELETE FROM mutations WHERE created_at < now() - make_interval(days => $1)",
         RECEIPT_DAYS

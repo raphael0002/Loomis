@@ -190,6 +190,7 @@ impl Workspace {
         self.close_budget(window, cx);
         self.close_insights(window, cx);
         self.close_github(window, cx);
+        self.close_triage(window, cx);
         if self.mine.as_ref().map(|screen| screen.kind) != Some(kind) {
             self.close_picker(window, cx);
             self.mine = Some(Screen {

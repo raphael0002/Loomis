@@ -26,7 +26,10 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    db::{self, DbError, IssueRecord, NotificationRecord, TimeEntryRecord, Tx, ViewRecord},
+    db::{
+        self, DbError, IssueRecord, NotificationRecord, RecurringRecord, TemplateRecord,
+        TimeEntryRecord, Tx, ViewRecord,
+    },
     history, insights, money,
     mutate::{self, MutationError},
     presence::{Board, Seen},
@@ -814,7 +817,8 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
                      ORDER BY label_id) AS "labels!",
                due_date - DATE '1970-01-01' AS due, estimate_points AS estimate,
                (SELECT COALESCE(sum(minutes), 0) FROM time_entries
-                 WHERE issue_id = issues.id AND archived_at IS NULL)::bigint AS "logged!"
+                 WHERE issue_id = issues.id AND archived_at IS NULL)::bigint AS "logged!",
+               triage
            FROM issues ORDER BY project_id, number"#
     )
     .fetch_all(&mut **tx)
@@ -883,6 +887,7 @@ async fn planning(tx: &mut Tx) -> Result<Vec<Row>, SyncError> {
     for attachment in attachments {
         rows.push(Row::Attachment(attachment.try_into()?));
     }
+    rows.extend(templates_and_repeats(tx).await?);
     // github_repos has no row-level security: the transaction's workspace is named.
     let repos = sqlx::query!(
         "SELECT id, project_id, full_name FROM github_repos \
@@ -910,6 +915,34 @@ async fn planning(tx: &mut Tx) -> Result<Vec<Row>, SyncError> {
     .await?;
     for link in links {
         rows.push(Row::GitLink(link.try_into()?));
+    }
+    Ok(rows)
+}
+
+/// Live issue templates and recurring issues, with their projects.
+async fn templates_and_repeats(tx: &mut Tx) -> Result<Vec<Row>, SyncError> {
+    let mut rows = Vec::new();
+    let templates = sqlx::query_as!(
+        TemplateRecord,
+        r#"SELECT id, project_id, name, title, description_md, issue_type, priority,
+               labels, estimate, false AS "archived!"
+           FROM issue_templates WHERE archived_at IS NULL ORDER BY project_id, name"#
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for template in templates {
+        rows.push(Row::Template(template.try_into()?));
+    }
+    let recurring = sqlx::query_as!(
+        RecurringRecord,
+        r#"SELECT id, project_id, template_id, every_days,
+               next_on - DATE '1970-01-01' AS "next_on!", false AS "archived!"
+           FROM recurring_issues WHERE archived_at IS NULL ORDER BY project_id, next_on"#
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for repeat in recurring {
+        rows.push(Row::Recurring(repeat.try_into()?));
     }
     Ok(rows)
 }

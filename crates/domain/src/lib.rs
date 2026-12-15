@@ -41,8 +41,8 @@ pub use home::{
 };
 pub use id::{
     AttachmentId, CommentId, CycleId, ExpenseId, GitLinkId, IssueId, LabelId, MilestoneId,
-    NotificationId, ProjectId, RateId, RepoId, TimeEntryId, UserId, ViewId, WorkflowStateId,
-    WorkspaceId,
+    NotificationId, ProjectId, RateId, RecurringId, RepoId, TemplateId, TimeEntryId, UserId,
+    ViewId, WorkflowStateId, WorkspaceId,
 };
 pub use insights::{
     Dates, burn_rate, cumulative_cost, cycle_hours, parse_dates, percentile, plan_at,
@@ -70,8 +70,9 @@ pub use permission::{
 };
 pub use planning::{
     ATTACHMENT_LINK_SECS, ATTACHMENT_MAX_BYTES, ATTACHMENT_NAME_MAX, ESTIMATE_MAX, LABEL_NAME_MAX,
-    LABELS_PER_ISSUE_MAX, MILESTONE_NAME_MAX, attachment_mime, attachment_name, creates_cycle,
-    estimate, issue_labels, label_color, label_name, milestone_name,
+    LABELS_PER_ISSUE_MAX, MILESTONE_NAME_MAX, RECURRENCE_EVERY_MAX, RECURRENCE_PER_RUN_MAX,
+    TEMPLATE_NAME_MAX, attachment_mime, attachment_name, creates_cycle, estimate, issue_labels,
+    label_color, label_name, milestone_name, recurrence_due, template_name,
 };
 pub use project::{Visibility, suggest_key, valid_key};
 pub use role::{MembershipStatus, ProjectRole, WorkspaceRole};

@@ -24,6 +24,7 @@ mod time;
 mod time_zone;
 mod timesheet;
 mod title_bar;
+mod triage;
 mod view_bar;
 
 use std::{
@@ -32,7 +33,7 @@ use std::{
 };
 
 use client::{Connection, Engine, EngineError, Prefs};
-use domain::{Action, IssueId, Layout, ProjectId, Target, WorkspaceRole, can};
+use domain::{Action, IssueId, Layout, ProjectId, Target, TemplateId, WorkspaceRole, can};
 use gpui_kit::{
     AnyWindowHandle, App, Entity, EventEmitter, FocusHandle, KeyBinding, MouseButton,
     MouseMoveEvent, Role, SharedString, Task, Window, actions, div, prelude::*, px,
@@ -137,6 +138,12 @@ actions!(
         ConnectRepository,
         DisconnectRepository,
         CopyBranch,
+        OpenTriage,
+        TriageAccept,
+        TriageDecline,
+        OpenRepeat,
+        SendToTriage,
+        SaveAsTemplate,
         GoBack,
         GoForward,
         ToggleTheme
@@ -211,6 +218,8 @@ pub(crate) struct Workspace {
     timesheet: Option<timesheet::Screen>,
     /// A project's connected GitHub repos, shown instead of its issues while open.
     github: Option<github::Screen>,
+    /// A project's Triage queue, shown instead of its issues while open.
+    triage: Option<triage::Triage>,
     /// The places behind and ahead of this one, for Back and Forward.
     history: history::History,
     title_focus: title_bar::Focus,
@@ -310,6 +319,7 @@ impl Workspace {
             reports: None,
             timesheet: None,
             github: None,
+            triage: None,
             history: history::History::default(),
             title_focus: title_bar::Focus::new(cx),
             undo: VecDeque::new(),
@@ -601,10 +611,10 @@ impl Workspace {
         if !self.can_write(cx) {
             return;
         }
-        if self.selected.is_none() {
+        let Some(project) = self.selected else {
             self.show_toast("Create a project first: press Ctrl+Shift+N.", cx);
             return;
-        }
+        };
         self.close_people(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
@@ -613,6 +623,25 @@ impl Workspace {
         self.close_timesheet(window, cx);
         self.close_reports(window, cx);
         self.close_github(window, cx);
+        self.close_triage(window, cx);
+        // A project with templates offers them first; the empty issue is one option.
+        let templates: Vec<(TemplateId, String)> = self
+            .engine
+            .model()
+            .templates(project)
+            .into_iter()
+            .map(|template| (template.id, template.name.clone()))
+            .collect();
+        if !templates.is_empty() {
+            let choices = templates
+                .into_iter()
+                .map(|(id, name)| planning::plain(name, picker::Value::Template(id)))
+                .chain([planning::plain("Empty issue", picker::Value::NewIssue)])
+                .collect();
+            return self.show_picker(panel::Aim::NewIssue(project), window, cx, |window, cx| {
+                picker::Picker::new("New issue from", choices, None, window, cx)
+            });
+        }
         if !self.list.open_input(window, cx) {
             self.show_toast(
                 "This project is still being set up. Try again in a moment.",
@@ -646,6 +675,7 @@ impl Workspace {
             .or_else(|| reports::render(self, window, cx))
             .or_else(|| timesheet::render(self, window, cx))
             .or_else(|| github::render(self, window, cx))
+            .or_else(|| triage::render(self, window, cx))
     }
 
     /// People, the Inbox, Time & budget, Insights, Home or My issues is shown instead of the issues.
@@ -658,6 +688,7 @@ impl Workspace {
             || self.reports.is_some()
             || self.timesheet.is_some()
             || self.github.is_some()
+            || self.triage.is_some()
     }
 
     /// Selects and focuses `id` in the current layout.
@@ -690,6 +721,9 @@ impl Workspace {
         }
         if self.github.is_some() {
             return self.step_repo(rows, window, cx);
+        }
+        if self.triage.is_some() {
+            return self.step_triage(rows, window, cx);
         }
         match self.layout {
             Layout::List if columns == 0 => self.list.step(rows, window, cx),
@@ -753,6 +787,7 @@ impl Workspace {
             || self.close_reports(window, cx)
             || self.close_timesheet(window, cx)
             || self.close_github(window, cx)
+            || self.close_triage(window, cx)
             || self.close_panel(window, cx)
             || self.toasts.pop_back().is_some();
         if !closed {
@@ -811,6 +846,12 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         // Approval is checked against the stored week; nobody else's time is edited here.
         | Op::SubmitWeek { .. }
         | Op::DecideWeek { .. }
+        | Op::CreateTemplate { .. }
+        | Op::ArchiveTemplate { .. }
+        | Op::CreateIssueFromTemplate { .. }
+        | Op::TriageIssue { .. }
+        | Op::CreateRecurring { .. }
+        | Op::ArchiveRecurring { .. }
         | Op::Unknown => return None,
     };
     let issue = model.issue(id)?;
@@ -867,6 +908,12 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::SetTimeZone { .. }
         | Op::SubmitWeek { .. }
         | Op::DecideWeek { .. }
+        | Op::CreateTemplate { .. }
+        | Op::ArchiveTemplate { .. }
+        | Op::CreateIssueFromTemplate { .. }
+        | Op::TriageIssue { .. }
+        | Op::CreateRecurring { .. }
+        | Op::ArchiveRecurring { .. }
         | Op::InviteMember { .. }
         | Op::CreateProject { .. }
         | Op::CreateIssue { .. }
@@ -1088,6 +1135,7 @@ fn screen_actions(
         reports::actions,
         timesheet::actions,
         github::actions,
+        triage::actions,
     ]
     .into_iter()
     .fold(root, |root, actions| actions(root, cx))

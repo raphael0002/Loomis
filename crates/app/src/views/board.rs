@@ -104,7 +104,7 @@ fn sub_issues(
     let mut subs: HashMap<IssueId, (u32, u32)> = HashMap::new();
     for child in model
         .issues()
-        .filter(|i| i.project == project && !i.archived)
+        .filter(|i| i.project == project && !i.archived && !i.triage)
     {
         if let (Some(parent), Some(&c)) = (child.parent, category.get(&child.state)) {
             let (done, counted) = domain::progress_step(c);
@@ -222,7 +222,7 @@ impl Board {
             .issues()
             .filter(|i| {
                 i.project == project
-                    && (view.archived || !i.archived)
+                    && (view.archived || !i.archived) && !i.triage
                     && view.filter.matches(&facets(i))
             })
             .collect();

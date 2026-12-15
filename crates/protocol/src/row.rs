@@ -2,8 +2,8 @@
 use domain::{
     AttachmentId, CommentId, CycleId, Day, ExpenseId, Filter, GitLinkId, Grouping, IssueId,
     IssueType, LabelId, Layout, MembershipStatus, MilestoneId, NotificationId, Order, Priority,
-    ProjectId, ProjectRole, RateId, Reaction, RepoId, SortKey, StatusCategory, TimeEntryId, UserId,
-    ViewId, Visibility, WorkflowStateId, WorkspaceRole,
+    ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, SortKey, StatusCategory,
+    TemplateId, TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -58,6 +58,10 @@ pub enum Row {
     TimeZone(TimeZoneRow),
     /// A week's timesheet approval; its owner, and admins for deciding it.
     WeekApproval(WeekApprovalRow),
+    /// A project's issue template; streamed with the project.
+    Template(TemplateRow),
+    /// A repeating issue source; streamed with the project.
+    Recurring(RecurringRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -121,6 +125,9 @@ pub struct IssueRow {
     /// Minutes everyone logged on the issue (live entries).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub logged_minutes: u32,
+    /// Waiting on the Triage page: not accepted into the project's work yet.
+    #[serde(default)]
+    pub triage: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -526,6 +533,38 @@ pub struct TimeZoneRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CurrencyRow {
     pub code: String,
+}
+
+/// A saved shape for new issues in a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateRow {
+    pub id: TemplateId,
+    pub project: ProjectId,
+    pub name: String,
+    pub title: String,
+    #[serde(default)]
+    pub description_md: String,
+    pub issue_type: IssueType,
+    pub priority: Priority,
+    #[serde(default)]
+    pub labels: Vec<LabelId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<u16>,
+    #[serde(default)]
+    pub archived: bool,
+}
+
+/// A template made into an issue every `every_days` days.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecurringRow {
+    pub id: RecurringId,
+    pub project: ProjectId,
+    pub template: TemplateId,
+    pub every_days: u32,
+    /// The next day an issue is made.
+    pub next_on: Day,
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// One person's timesheet for one week, Monday to Sunday.

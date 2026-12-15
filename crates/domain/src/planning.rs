@@ -1,7 +1,7 @@
 //! Labels, milestones, sub-issues, estimates and attachments: the rules every writer checks.
 use std::collections::HashSet;
 
-use crate::{DomainError, IssueId};
+use crate::{Day, DomainError, IssueId};
 
 pub const LABEL_NAME_MAX: usize = 40;
 pub const MILESTONE_NAME_MAX: usize = 80;
@@ -21,6 +21,34 @@ pub fn label_name(raw: &str) -> Result<&str, DomainError> {
 /// A milestone name: trimmed, 1–80 characters.
 pub fn milestone_name(raw: &str) -> Result<&str, DomainError> {
     name(raw, MILESTONE_NAME_MAX)
+}
+
+/// Longest template name, in characters.
+pub const TEMPLATE_NAME_MAX: usize = 60;
+
+/// A template name: trimmed, 1–60 characters.
+pub fn template_name(raw: &str) -> Result<&str, DomainError> {
+    name(raw, TEMPLATE_NAME_MAX)
+}
+
+/// Longest gap between two occurrences of a recurring issue, in days.
+pub const RECURRENCE_EVERY_MAX: u32 = 365;
+/// Most issues one recurrence may make in one nightly run.
+pub const RECURRENCE_PER_RUN_MAX: u32 = 100;
+
+/// How many occurrences of a recurrence are due by `today` starting at `next`, and the first day
+/// after them: at most [`RECURRENCE_PER_RUN_MAX`] in one run, the rest next run.
+pub fn recurrence_due(next: Day, today: Day, every: u32) -> (u32, Day) {
+    let every = every.clamp(1, RECURRENCE_EVERY_MAX);
+    let span = i64::from(today.days()) - i64::from(next.days());
+    if span < 0 {
+        return (0, next);
+    }
+    let total = u64::try_from(span / i64::from(every) + 1).unwrap_or(u64::MAX);
+    let made = u32::try_from(total.min(u64::from(RECURRENCE_PER_RUN_MAX)))
+        .unwrap_or(RECURRENCE_PER_RUN_MAX);
+    let step = i32::try_from(i64::from(made) * i64::from(every)).unwrap_or(i32::MAX);
+    (made, next.plus(step))
 }
 
 fn name(raw: &str, max: usize) -> Result<&str, DomainError> {

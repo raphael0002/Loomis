@@ -23,6 +23,7 @@ enum Page {
     Insights,
     Budget,
     Github,
+    Triage,
 }
 
 impl Page {
@@ -35,6 +36,7 @@ impl Page {
             Self::Insights => ("insights", Icon::Reports),
             Self::Budget => ("budget", Icon::Budget),
             Self::Github => ("github", Icon::Github),
+            Self::Triage => ("triage", Icon::Inbox),
         }
     }
 }
@@ -47,6 +49,8 @@ fn current_page(this: &Workspace) -> Option<Page> {
         Some(Page::Budget)
     } else if this.github.is_some() {
         Some(Page::Github)
+    } else if this.triage.is_some() {
+        Some(Page::Triage)
     } else if this.screen_open() {
         None
     } else if let Some((view, _)) = this.open_view() {
@@ -74,6 +78,7 @@ impl Workspace {
             Page::Insights => self.open_insights(window, cx),
             Page::Budget => self.open_budget(window, cx),
             Page::Github => self.open_github(window, cx),
+            Page::Triage => self.open_triage(window, cx),
             Page::View(_) => {}
         }
     }
@@ -324,6 +329,7 @@ fn pages(
     let insights = page(Page::Insights, "Insights".into());
     let budget = page(Page::Budget, "Time & budget".into());
     let github = page(Page::Github, "GitHub".into());
+    let triage = page(Page::Triage, "Triage".into());
     div()
         .id(SharedString::from(format!("pages-{project}")))
         .role(Role::Group)
@@ -350,6 +356,7 @@ fn pages(
             )
         })
         .child(insights)
+        .child(triage)
         .child(budget)
         .child(github)
 }
