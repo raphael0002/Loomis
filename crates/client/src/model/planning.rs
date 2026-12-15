@@ -1,10 +1,11 @@
 //! Labels, milestones, cycles, sub-issues and attachments as the UI reads them, and the optimistic
 //! effect of writing them.
-use domain::{AttachmentId, CycleId, Day, IssueId, LabelId, MilestoneId, ProjectId, issue_labels};
+use domain::{AttachmentId, CycleId, IssueId, LabelId, MilestoneId, ProjectId, issue_labels};
 use protocol::{
-    AttachmentRow, CycleRow, IssuePatch, IssueRow, LabelRow, MilestoneRow, Op, RecurringRow,
-    TemplateRow, TriageAction,
+    AttachmentRow, CycleRow, DependencyRow, IssuePatch, IssueRow, LabelRow, MilestoneRow, Op,
+    RecurringRow, TemplateRow, TriageAction,
 };
+use uuid::Uuid;
 
 use super::{Model, Rows};
 
@@ -39,6 +40,32 @@ impl Model {
 
     pub fn recurring_row(&self, id: domain::RecurringId) -> Option<&RecurringRow> {
         self.shown.recurring.get(&id)
+    }
+
+    /// Issues `issue` waits on, live ones only.
+    pub fn blockers(&self, issue: IssueId) -> Vec<IssueId> {
+        let mut ids: Vec<IssueId> = self
+            .shown
+            .dependencies
+            .values()
+            .filter(|edge| edge.blocked == issue && !edge.removed)
+            .map(|edge| edge.blocker)
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// Issues waiting on `issue`, live ones only.
+    pub fn blocking(&self, issue: IssueId) -> Vec<IssueId> {
+        let mut ids: Vec<IssueId> = self
+            .shown
+            .dependencies
+            .values()
+            .filter(|edge| edge.blocker == issue && !edge.removed)
+            .map(|edge| edge.blocked)
+            .collect();
+        ids.sort();
+        ids
     }
 
     /// Issues waiting on Triage, oldest first.
@@ -166,6 +193,9 @@ pub(super) fn apply_patch(issue: &mut IssueRow, patch: &IssuePatch) {
     if let Some(due) = patch.due {
         issue.due = due.into_option();
     }
+    if let Some(start) = patch.start {
+        issue.start = start.into_option();
+    }
     if let Some(estimate) = patch.estimate {
         issue.estimate = estimate.into_option();
     }
@@ -175,10 +205,18 @@ fn purge(rows: &mut Rows, id: IssueId) {
     rows.issues.remove(&id);
 }
 
-fn set_project_dates(rows: &mut Rows, project: ProjectId, start: Option<Day>, target: Option<Day>) {
-    if let Some(row) = rows.projects.get_mut(&project) {
-        row.start = start;
-        row.target = target;
+fn set_project_dates(rows: &mut Rows, op: &Op) {
+    let Op::SetProjectDates {
+        project,
+        start,
+        target,
+    } = op
+    else {
+        return;
+    };
+    if let Some(row) = rows.projects.get_mut(project) {
+        row.start = *start;
+        row.target = *target;
     }
 }
 
@@ -191,19 +229,14 @@ fn archive_attachment(rows: &mut Rows, id: AttachmentId, archived: bool) {
 /// A create never overwrites a row the server already confirmed.
 pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
     match op {
-        Op::SetProjectDates {
-            project,
-            start,
-            target,
-        } => {
-            set_project_dates(rows, *project, *start, *target);
-        }
+        Op::SetProjectDates { .. } => set_project_dates(rows, op),
         Op::CreateTemplate { .. }
         | Op::ArchiveTemplate { .. }
         | Op::CreateRecurring { .. }
         | Op::ArchiveRecurring { .. }
         | Op::CreateIssueFromTemplate { .. }
         | Op::TriageIssue { .. } => apply_template_op(rows, op),
+        Op::AddDependency { .. } | Op::RemoveDependency { .. } => apply_dependency_op(rows, op),
         Op::CreateLabel {
             id,
             project,
@@ -293,7 +326,7 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
     }
 }
 
-/// The optimistic effect of a template, repeat or Triage write.
+/// The optimistic effect of a template, repeat, Triage or dependency write.
 fn apply_template_op(rows: &mut Rows, op: &Op) {
     match op {
         Op::CreateTemplate {
@@ -370,6 +403,7 @@ fn apply_template_op(rows: &mut Rows, op: &Op) {
                     cycle: None,
                     labels: shape.labels.clone(),
                     due: None,
+                    start: None,
                     estimate: shape.estimate,
                     logged_minutes: 0,
                     triage: false,
@@ -384,6 +418,38 @@ fn apply_template_op(rows: &mut Rows, op: &Op) {
                     TriageAction::Decline => issue.archived = true,
                     TriageAction::Unknown => {}
                 }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The optimistic effect of a dependency write.
+fn apply_dependency_op(rows: &mut Rows, op: &Op) {
+    match op {
+        Op::AddDependency { blocker, blocked } => {
+            if let Some(edge) = rows.dependencies.get_mut(&(*blocker, *blocked)) {
+                edge.removed = false;
+            } else {
+                rows.dependencies.insert(
+                    (*blocker, *blocked),
+                    DependencyRow {
+                        project: rows
+                            .issues
+                            .get(blocker)
+                            .map_or(domain::ProjectId::from_uuid(Uuid::nil()), |issue| {
+                                issue.project
+                            }),
+                        blocker: *blocker,
+                        blocked: *blocked,
+                        removed: false,
+                    },
+                );
+            }
+        }
+        Op::RemoveDependency { blocker, blocked } => {
+            if let Some(edge) = rows.dependencies.get_mut(&(*blocker, *blocked)) {
+                edge.removed = true;
             }
         }
         _ => {}

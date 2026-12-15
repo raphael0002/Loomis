@@ -816,6 +816,7 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
                ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id
                      ORDER BY label_id) AS "labels!",
                due_date - DATE '1970-01-01' AS due, estimate_points AS estimate,
+               start_date - DATE '1970-01-01' AS start,
                (SELECT COALESCE(sum(minutes), 0) FROM time_entries
                  WHERE issue_id = issues.id AND archived_at IS NULL)::bigint AS "logged!",
                triage
@@ -888,6 +889,20 @@ async fn planning(tx: &mut Tx) -> Result<Vec<Row>, SyncError> {
         rows.push(Row::Attachment(attachment.try_into()?));
     }
     rows.extend(templates_and_repeats(tx).await?);
+    let dependencies = sqlx::query!(
+        r#"SELECT project_id, blocker_id, blocked_id, removed_at IS NOT NULL AS "removed!"
+           FROM issue_dependencies ORDER BY project_id, blocker_id, blocked_id"#
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for dependency in dependencies {
+        rows.push(Row::Dependency(protocol::DependencyRow {
+            project: ProjectId::from_uuid(dependency.project_id),
+            blocker: domain::IssueId::from_uuid(dependency.blocker_id),
+            blocked: domain::IssueId::from_uuid(dependency.blocked_id),
+            removed: dependency.removed,
+        }));
+    }
     // github_repos has no row-level security: the transaction's workspace is named.
     let repos = sqlx::query!(
         "SELECT id, project_id, full_name FROM github_repos \

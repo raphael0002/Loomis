@@ -8,7 +8,8 @@ use domain::{
     label_name, milestone_name,
 };
 use protocol::{
-    AttachmentRow, IssuePatch, IssueRow, LabelRow, MilestoneRow, PurgedRow, RejectCode, Row, Set,
+    AttachmentRow, DependencyRow, IssuePatch, IssueRow, LabelRow, MilestoneRow, PurgedRow,
+    RejectCode, Row, Set,
 };
 use uuid::Uuid;
 
@@ -21,6 +22,7 @@ pub(super) struct Plan {
     pub(super) milestone: Option<Set<Uuid>>,
     pub(super) labels: Option<Vec<LabelId>>,
     pub(super) due: Option<Set<i32>>,
+    pub(super) start: Option<Set<i32>>,
     pub(super) estimate: Option<Set<i16>>,
     pub(super) cycle: Option<Set<Uuid>>,
 }
@@ -56,8 +58,79 @@ impl Write {
             }
             Op::ArchiveAttachment { id, archived } => self.archive_attachment(id, archived).await,
             Op::PurgeIssue { id } => self.purge_issue(id).await,
+            Op::AddDependency { blocker, blocked } => {
+                self.set_dependency(blocker, blocked, true).await
+            }
+            Op::RemoveDependency { blocker, blocked } => {
+                self.set_dependency(blocker, blocked, false).await
+            }
             _ => Err(reject(RejectCode::Invalid)),
         }
+    }
+
+    /// Adds (`on`) or removes a dependency, both issues in one project the actor may edit. A
+    /// dependency that would close a loop is refused.
+    async fn set_dependency(
+        &mut self,
+        blocker: IssueId,
+        waits: IssueId,
+        on: bool,
+    ) -> Result<(), MutationError> {
+        if blocker == waits {
+            return Err(reject(RejectCode::Invalid));
+        }
+        let (first, _) = self.editable(blocker).await?;
+        let (second, _) = self.editable(waits).await?;
+        if first.project != second.project {
+            return Err(reject(RejectCode::Invalid));
+        }
+        let project = first.project;
+        if on {
+            let edges = sqlx::query!(
+                "SELECT blocker_id, blocked_id FROM issue_dependencies \
+                 WHERE project_id = $1 AND removed_at IS NULL",
+                project.as_uuid()
+            )
+            .fetch_all(&mut *self.tx)
+            .await?;
+            let edges: Vec<(IssueId, IssueId)> = edges
+                .into_iter()
+                .map(|edge| {
+                    (
+                        IssueId::from_uuid(edge.blocker_id),
+                        IssueId::from_uuid(edge.blocked_id),
+                    )
+                })
+                .collect();
+            if domain::would_cycle(&edges, blocker, waits) {
+                return Err(reject(RejectCode::Conflict));
+            }
+        }
+        let removed = sqlx::query!(
+            r#"INSERT INTO issue_dependencies (workspace_id, project_id, blocker_id, blocked_id,
+                   removed_at)
+               VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN NULL ELSE now() END)
+               ON CONFLICT (blocker_id, blocked_id) DO UPDATE
+                   SET removed_at = CASE WHEN $5 THEN NULL ELSE COALESCE(issue_dependencies.removed_at, now()) END
+                   WHERE issue_dependencies.removed_at IS DISTINCT FROM
+                         (CASE WHEN $5 THEN NULL::timestamptz ELSE now() END)
+               RETURNING removed_at IS NOT NULL AS "removed!""#,
+            self.workspace.as_uuid(),
+            project.as_uuid(),
+            blocker.as_uuid(),
+            waits.as_uuid(),
+            on
+        )
+        .fetch_optional(&mut *self.tx)
+        .await?
+        .ok_or(reject(RejectCode::Conflict))?;
+        let row = Row::Dependency(DependencyRow {
+            project,
+            blocker,
+            blocked: waits,
+            removed: removed.removed,
+        });
+        self.log(project, row, waits.as_uuid(), "update").await
     }
 
     /// The issue as it now streams; it must exist.
@@ -121,6 +194,15 @@ impl Write {
             milestone,
             labels,
             due: match patch.due {
+                Some(Set::To(day)) => Some(Set::To(
+                    day.checked()
+                        .map_err(|_| reject(RejectCode::Invalid))?
+                        .days(),
+                )),
+                Some(Set::Clear) => Some(Set::Clear),
+                None => None,
+            },
+            start: match patch.start {
                 Some(Set::To(day)) => Some(Set::To(
                     day.checked()
                         .map_err(|_| reject(RejectCode::Invalid))?

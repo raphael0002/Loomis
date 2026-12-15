@@ -192,6 +192,7 @@ impl Workspace {
         self.close_timesheet(window, cx);
         self.close_reports(window, cx);
         self.close_triage(window, cx);
+        self.close_timeline(window, cx);
     }
 }
 

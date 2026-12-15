@@ -73,6 +73,7 @@ pub(crate) fn touches(row: &Row, project: ProjectId) -> bool {
         | Row::WeekApproval(_)
         | Row::Template(_)
         | Row::Recurring(_)
+        | Row::Dependency(_)
         | Row::Unknown => false,
     }
 }

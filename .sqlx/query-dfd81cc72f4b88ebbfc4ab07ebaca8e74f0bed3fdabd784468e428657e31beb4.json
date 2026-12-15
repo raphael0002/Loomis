@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, project_id, number, title, description_md, state_id, type AS issue_type,\n               priority, assignee_id, sort_key, archived_at IS NOT NULL AS \"archived!\",\n               parent_id, milestone_id, cycle_id,\n               ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id\n                     ORDER BY label_id) AS \"labels!\",\n               due_date - DATE '1970-01-01' AS due, estimate_points AS estimate,\n               (SELECT COALESCE(sum(minutes), 0) FROM time_entries\n                 WHERE issue_id = issues.id AND archived_at IS NULL)::bigint AS \"logged!\",\n               triage\n           FROM issues WHERE id = $1",
+  "query": "SELECT id, project_id, number, title, description_md, state_id, type AS issue_type,\n               priority, assignee_id, sort_key, archived_at IS NOT NULL AS \"archived!\",\n               parent_id, milestone_id, cycle_id,\n               ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id\n                     ORDER BY label_id) AS \"labels!\",\n               due_date - DATE '1970-01-01' AS due, estimate_points AS estimate,\n               start_date - DATE '1970-01-01' AS start,\n               (SELECT COALESCE(sum(minutes), 0) FROM time_entries\n                 WHERE issue_id = issues.id AND archived_at IS NULL)::bigint AS \"logged!\",\n               triage\n           FROM issues ORDER BY project_id, number",
   "describe": {
     "columns": [
       {
@@ -177,12 +177,18 @@
       },
       {
         "ordinal": 17,
+        "name": "start",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 18,
         "name": "logged!",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 18,
+        "ordinal": 19,
         "name": "triage",
         "type_info": "Bool",
         "origin": {
@@ -194,9 +200,7 @@
       }
     ],
     "parameters": {
-      "Left": [
-        "Uuid"
-      ]
+      "Left": []
     },
     "nullable": [
       false,
@@ -217,8 +221,9 @@
       null,
       true,
       null,
+      null,
       false
     ]
   },
-  "hash": "5e309673c048310f59b93a661b4b224ae8b2ebecf85cdcbfb1fc56c97f3ed1c4"
+  "hash": "dfd81cc72f4b88ebbfc4ab07ebaca8e74f0bed3fdabd784468e428657e31beb4"
 }

@@ -1,0 +1,57 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT project_id, blocker_id, blocked_id, removed_at IS NOT NULL AS \"removed!\"\n           FROM issue_dependencies ORDER BY project_id, blocker_id, blocked_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "project_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issue_dependencies",
+            "name": "project_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "blocker_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issue_dependencies",
+            "name": "blocker_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "blocked_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issue_dependencies",
+            "name": "blocked_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "removed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "3a62a20479676e4da3e8006e50482823fa735864750e3faa7853c2f22674f296"
+}

@@ -5,6 +5,7 @@ mod comment;
 mod cycles;
 mod day;
 mod error;
+mod gantt;
 mod github;
 mod home;
 mod id;
@@ -32,6 +33,7 @@ pub use cycles::{
 };
 pub use day::Day;
 pub use error::DomainError;
+pub use gantt::{Edge, Scale, Span, violated, would_cycle};
 pub use github::{
     GitEvent, IssueRef, Move, PullDelivery, automation, branch_name, issue_refs, pull_event,
     repo_name, valid_secret,

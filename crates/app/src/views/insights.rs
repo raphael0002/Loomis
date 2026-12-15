@@ -151,6 +151,7 @@ impl Workspace {
         self.close_reports(window, cx);
         self.close_github(window, cx);
         self.close_triage(window, cx);
+        self.close_timeline(window, cx);
         if self.insights.is_none() {
             self.close_picker(window, cx);
             self.insights = Some(Screen {

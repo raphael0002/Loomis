@@ -22,6 +22,7 @@ mod sidebar;
 mod thread;
 mod time;
 mod time_zone;
+mod timeline;
 mod timesheet;
 mod title_bar;
 mod triage;
@@ -144,6 +145,7 @@ actions!(
         OpenRepeat,
         SendToTriage,
         SaveAsTemplate,
+        OpenTimeline,
         GoBack,
         GoForward,
         ToggleTheme
@@ -220,6 +222,8 @@ pub(crate) struct Workspace {
     github: Option<github::Screen>,
     /// A project's Triage queue, shown instead of its issues while open.
     triage: Option<triage::Triage>,
+    /// A project's timeline, shown instead of its issues while open.
+    timeline: Option<timeline::Timeline>,
     /// The places behind and ahead of this one, for Back and Forward.
     history: history::History,
     title_focus: title_bar::Focus,
@@ -320,6 +324,7 @@ impl Workspace {
             timesheet: None,
             github: None,
             triage: None,
+            timeline: None,
             history: history::History::default(),
             title_focus: title_bar::Focus::new(cx),
             undo: VecDeque::new(),
@@ -624,6 +629,7 @@ impl Workspace {
         self.close_reports(window, cx);
         self.close_github(window, cx);
         self.close_triage(window, cx);
+        self.close_timeline(window, cx);
         // A project with templates offers them first; the empty issue is one option.
         let templates: Vec<(TemplateId, String)> = self
             .engine
@@ -676,6 +682,7 @@ impl Workspace {
             .or_else(|| timesheet::render(self, window, cx))
             .or_else(|| github::render(self, window, cx))
             .or_else(|| triage::render(self, window, cx))
+            .or_else(|| timeline::render(self, window, cx))
     }
 
     /// People, the Inbox, Time & budget, Insights, Home or My issues is shown instead of the issues.
@@ -689,6 +696,7 @@ impl Workspace {
             || self.timesheet.is_some()
             || self.github.is_some()
             || self.triage.is_some()
+            || self.timeline.is_some()
     }
 
     /// Selects and focuses `id` in the current layout.
@@ -724,6 +732,12 @@ impl Workspace {
         }
         if self.triage.is_some() {
             return self.step_triage(rows, window, cx);
+        }
+        if self.timeline.is_some() {
+            if columns == 0 {
+                return self.step_timeline(rows, window, cx);
+            }
+            return self.shift_bar(i32::try_from(columns).unwrap_or(0), cx);
         }
         match self.layout {
             Layout::List if columns == 0 => self.list.step(rows, window, cx),
@@ -788,6 +802,7 @@ impl Workspace {
             || self.close_timesheet(window, cx)
             || self.close_github(window, cx)
             || self.close_triage(window, cx)
+            || self.close_timeline(window, cx)
             || self.close_panel(window, cx)
             || self.toasts.pop_back().is_some();
         if !closed {
@@ -852,6 +867,8 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::TriageIssue { .. }
         | Op::CreateRecurring { .. }
         | Op::ArchiveRecurring { .. }
+        | Op::AddDependency { .. }
+        | Op::RemoveDependency { .. }
         | Op::Unknown => return None,
     };
     let issue = model.issue(id)?;
@@ -914,6 +931,8 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::TriageIssue { .. }
         | Op::CreateRecurring { .. }
         | Op::ArchiveRecurring { .. }
+        | Op::AddDependency { .. }
+        | Op::RemoveDependency { .. }
         | Op::InviteMember { .. }
         | Op::CreateProject { .. }
         | Op::CreateIssue { .. }
@@ -1136,6 +1155,7 @@ fn screen_actions(
         timesheet::actions,
         github::actions,
         triage::actions,
+        timeline::actions,
     ]
     .into_iter()
     .fold(root, |root, actions| actions(root, cx))

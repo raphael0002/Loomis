@@ -10,14 +10,14 @@ use super::{
     ExportProfit, FilePin, FocusNext, FocusPrevious, GoBack, GoForward, GroupBy, InvitePeople,
     LogTime, MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject, OpenBudget, OpenFilter,
     OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMyIssues, OpenPalette, OpenPeople,
-    OpenRepeat, OpenReports, OpenTimesheet, OpenTriage, OrderBy, PickAssignee, PickCycle, PickDue,
-    PickEstimate, PickLabels, PickMilestone, PickParent, PickPriority, PickStatus, PinToSidebar,
-    PreviousIssue, PreviousProject, Project1, Project2, Project3, Project4, Project5, Project6,
-    Project7, Project8, Project9, PurgeIssue, ReactToComment, ReadAll, RemoveExpense, RemoveRate,
-    ReplyToComment, SaveAsTemplate, SaveView, SendToTriage, SetBilling, SetHoursBudget,
-    SetMoneyBudget, SetProjectDates, ToggleArchived, ToggleAutoTimer, ToggleChosen,
-    ToggleExpenseBillable, ToggleFinance, ToggleLayout, ToggleRead, ToggleSidebar, ToggleTheme,
-    ToggleTimer, TriageAccept, TriageDecline, Undo,
+    OpenRepeat, OpenReports, OpenTimeline, OpenTimesheet, OpenTriage, OrderBy, PickAssignee,
+    PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone, PickParent, PickPriority,
+    PickStatus, PinToSidebar, PreviousIssue, PreviousProject, Project1, Project2, Project3,
+    Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue, ReactToComment,
+    ReadAll, RemoveExpense, RemoveRate, ReplyToComment, SaveAsTemplate, SaveView, SendToTriage,
+    SetBilling, SetHoursBudget, SetMoneyBudget, SetProjectDates, ToggleArchived, ToggleAutoTimer,
+    ToggleChosen, ToggleExpenseBillable, ToggleFinance, ToggleLayout, ToggleRead, ToggleSidebar,
+    ToggleTheme, ToggleTimer, TriageAccept, TriageDecline, Undo,
 };
 
 /// Where a command's keys work.
@@ -67,7 +67,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 100] = [
+pub(super) static COMMANDS: [Command; 101] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -163,6 +163,7 @@ pub(super) static COMMANDS: [Command; 100] = [
     command!("Disconnect repo", DisconnectRepository, ["shift-delete"], scope: Github, listed: false),
     command!("Copy branch name", CopyBranch, ["ctrl-shift-.", "shift-b"], scope: Free, listed: true),
     command!("Triage", OpenTriage, ["g q"], scope: Free, listed: true),
+    command!("Timeline", OpenTimeline, ["g a"], scope: Free, listed: true),
     command!("Accept from Triage", TriageAccept, ["enter"], scope: Triage, listed: false),
     command!("Decline from Triage", TriageDecline, ["shift-delete"], scope: Triage, listed: false),
     command!("Repeat a template", OpenRepeat, ["r"], scope: Triage, listed: true),

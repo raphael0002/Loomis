@@ -228,6 +228,7 @@ pub(crate) async fn log_change(
         Row::WeekApproval(_) => "week_approval",
         Row::Template(_) => "template",
         Row::Recurring(_) => "recurring",
+        Row::Dependency(_) => "dependency",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
     let sync_id = sqlx::query_scalar!(
@@ -290,6 +291,8 @@ pub(crate) struct IssueRecord {
     pub(crate) labels: Vec<Uuid>,
     /// Days since 1970-01-01.
     pub(crate) due: Option<i32>,
+    /// Days since 1970-01-01.
+    pub(crate) start: Option<i32>,
     pub(crate) estimate: Option<i16>,
     /// Live minutes logged on the issue.
     pub(crate) logged: i64,
@@ -321,6 +324,7 @@ impl TryFrom<IssueRecord> for IssueRow {
             cycle: record.cycle_id.map(CycleId::from_uuid),
             labels: record.labels.into_iter().map(LabelId::from_uuid).collect(),
             due: record.due.map(Day::from_days),
+            start: record.start.map(Day::from_days),
             estimate: record
                 .estimate
                 .map(u16::try_from)
@@ -580,6 +584,7 @@ pub(crate) async fn issue(tx: &mut Tx, id: IssueId) -> Result<Option<IssueRow>, 
                ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id
                      ORDER BY label_id) AS "labels!",
                due_date - DATE '1970-01-01' AS due, estimate_points AS estimate,
+               start_date - DATE '1970-01-01' AS start,
                (SELECT COALESCE(sum(minutes), 0) FROM time_entries
                  WHERE issue_id = issues.id AND archived_at IS NULL)::bigint AS "logged!",
                triage

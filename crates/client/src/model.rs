@@ -11,9 +11,10 @@ use domain::{
 };
 use protocol::{
     Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, Change, CommentRow, CycleRow,
-    ExpenseRow, GitLinkRow, IssuePatch, IssueRow, LabelRow, MemberRow, MilestoneRow, Mutation,
-    NotificationRow, Op, ProjectCostRow, ProjectMemberRow, ProjectProfitRow, ProjectRow, RateRow,
-    RecurringRow, RepoRow, Row, Set, StateRow, TemplateRow, TimeEntryRow, ViewRow, WeekApprovalRow,
+    DependencyRow, ExpenseRow, GitLinkRow, IssuePatch, IssueRow, LabelRow, MemberRow, MilestoneRow,
+    Mutation, NotificationRow, Op, ProjectCostRow, ProjectMemberRow, ProjectProfitRow, ProjectRow,
+    RateRow, RecurringRow, RepoRow, Row, Set, StateRow, TemplateRow, TimeEntryRow, ViewRow,
+    WeekApprovalRow,
 };
 use uuid::Uuid;
 
@@ -67,6 +68,8 @@ struct Rows {
     week_approvals: HashMap<(UserId, Day), WeekApprovalRow>,
     templates: HashMap<TemplateId, TemplateRow>,
     recurring: HashMap<RecurringId, RecurringRow>,
+    /// Keyed by (blocker, blocked); removed ones stay with their flag.
+    dependencies: HashMap<(IssueId, IssueId), DependencyRow>,
 }
 
 impl Rows {
@@ -166,6 +169,9 @@ impl Rows {
                 template.id,
                 template,
             ))),
+            Row::Dependency(dependency) => {
+                Some(dependency_entity(&mut self.dependencies, dependency))
+            }
             Row::Recurring(repeat) => Some(Entity::Recurring(keep(
                 &mut self.recurring,
                 repeat.id,
@@ -206,6 +212,7 @@ enum Entity {
     Week(UserId, Day),
     Template(TemplateId),
     Recurring(RecurringId),
+    Dependency(IssueId, IssueId),
     Currency,
     TimeZone,
     Repo(RepoId),
@@ -255,6 +262,9 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         }
         Op::CreateRecurring { id, .. } | Op::ArchiveRecurring { id, .. } => {
             Some(Entity::Recurring(*id))
+        }
+        Op::AddDependency { blocker, blocked } | Op::RemoveDependency { blocker, blocked } => {
+            Some(Entity::Dependency(*blocker, *blocked))
         }
         Op::CreateIssueFromTemplate { id, .. } | Op::TriageIssue { id, .. } => {
             Some(Entity::Issue(*id))
@@ -394,14 +404,7 @@ impl Model {
             }),
             Op::React {
                 comment, reaction, ..
-            } => Some(Op::React {
-                comment: *comment,
-                reaction: *reaction,
-                on: self
-                    .shown
-                    .reactions
-                    .contains(&(*comment, self.me, *reaction)),
-            }),
+            } => Some(self.reaction_inverse(*comment, *reaction)),
             // A cycle made by mistake goes by archiving it.
             Op::CreateCycle { id, .. } => Some(Op::ArchiveCycle {
                 id: *id,
@@ -420,7 +423,9 @@ impl Model {
             | Op::ArchiveTemplate { .. }
             | Op::CreateRecurring { .. }
             | Op::ArchiveRecurring { .. }
-            | Op::TriageIssue { .. } => self.planning_inverse(op),
+            | Op::TriageIssue { .. }
+            | Op::AddDependency { .. }
+            | Op::RemoveDependency { .. } => self.planning_inverse(op),
             Op::ArchiveRate { .. }
             | Op::SetRate { .. }
             | Op::SetBudget { .. }
@@ -484,6 +489,14 @@ impl Model {
                     ..IssuePatch::default()
                 },
             }),
+            Op::AddDependency { blocker, blocked } => Some(Op::RemoveDependency {
+                blocker: *blocker,
+                blocked: *blocked,
+            }),
+            Op::RemoveDependency { blocker, blocked } => Some(Op::AddDependency {
+                blocker: *blocker,
+                blocked: *blocked,
+            }),
             _ => None,
         }
     }
@@ -493,6 +506,14 @@ impl Model {
     }
 
     /// `inverse` for an issue edit: the patched fields as they are now.
+    fn reaction_inverse(&self, comment: CommentId, reaction: Reaction) -> Op {
+        Op::React {
+            comment,
+            reaction,
+            on: self.shown.reactions.contains(&(comment, self.me, reaction)),
+        }
+    }
+
     fn issue_inverse(&self, id: IssueId, patch: &IssuePatch) -> Option<Op> {
         let was = self.issue(id)?;
         let patch = IssuePatch {
@@ -511,6 +532,7 @@ impl Model {
             milestone: patch.milestone.map(|_| Set::from_option(was.milestone)),
             labels: patch.labels.as_ref().map(|_| was.labels.clone()),
             due: patch.due.map(|_| Set::from_option(was.due)),
+            start: patch.start.map(|_| Set::from_option(was.start)),
             estimate: patch.estimate.map(|_| Set::from_option(was.estimate)),
             cycle: patch.cycle.map(|_| Set::from_option(was.cycle)),
         };
@@ -777,6 +799,11 @@ impl Model {
                 let confirmed = self.confirmed.recurring.get(&id).cloned();
                 restore(&mut self.shown.recurring, id, confirmed);
             }
+            Entity::Dependency(from, to) => {
+                let key = (from, to);
+                let confirmed = self.confirmed.dependencies.get(&key).cloned();
+                restore(&mut self.shown.dependencies, key, confirmed);
+            }
             Entity::Currency => self.shown.currency.clone_from(&self.confirmed.currency),
             Entity::TimeZone => self.shown.time_zone.clone_from(&self.confirmed.time_zone),
             Entity::Repo(id) => {
@@ -799,6 +826,14 @@ fn keep<K: Copy + Eq + std::hash::Hash, V>(rows: &mut HashMap<K, V>, id: K, row:
 }
 
 /// Keeps a week approval under its person and Monday, and names it.
+fn dependency_entity(
+    edges: &mut HashMap<(IssueId, IssueId), DependencyRow>,
+    edge: DependencyRow,
+) -> Entity {
+    let key = keep(edges, (edge.blocker, edge.blocked), edge);
+    Entity::Dependency(key.0, key.1)
+}
+
 fn week_entity(
     weeks: &mut HashMap<(UserId, Day), WeekApprovalRow>,
     week: WeekApprovalRow,
@@ -893,6 +928,8 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::ArchiveCycle { .. }
         | Op::ArchiveAttachment { .. }
         | Op::PurgeIssue { .. }
+        | Op::AddDependency { .. }
+        | Op::RemoveDependency { .. }
         | Op::CreateTemplate { .. }
         | Op::ArchiveTemplate { .. }
         | Op::CreateRecurring { .. }
@@ -953,6 +990,7 @@ fn apply_create_issue(rows: &mut Rows, op: &Op) {
         cycle: None,
         labels: Vec::new(),
         due: None,
+        start: None,
         estimate: None,
         logged_minutes: 0,
         triage: false,
@@ -1040,6 +1078,8 @@ fn apply_people_op(rows: &mut Rows, op: &Op) {
         | Op::ArchiveCycle { .. }
         | Op::ArchiveAttachment { .. }
         | Op::PurgeIssue { .. }
+        | Op::AddDependency { .. }
+        | Op::RemoveDependency { .. }
         | Op::CreateTemplate { .. }
         | Op::ArchiveTemplate { .. }
         | Op::CreateIssueFromTemplate { .. }
@@ -1120,6 +1160,8 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::ArchiveCycle { .. }
         | Op::ArchiveAttachment { .. }
         | Op::PurgeIssue { .. }
+        | Op::AddDependency { .. }
+        | Op::RemoveDependency { .. }
         | Op::CreateTemplate { .. }
         | Op::ArchiveTemplate { .. }
         | Op::CreateIssueFromTemplate { .. }

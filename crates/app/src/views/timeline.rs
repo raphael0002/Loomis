@@ -1,0 +1,697 @@
+//! Timeline (Gantt): a project's issues as bars from start to due, with a today line, zoom by
+//! day/week/month/quarter, drag to move a bar or resize its ends, and a drag from a bar's link dot
+//! to another issue to make it a dependency. Chips on a row name what it waits on, in the danger
+//! colour when the successor starts before its blocker ends.
+use std::{collections::HashMap, fmt::Write as _};
+
+use domain::{Day, Edge, IssueId, Scale, Span, StatusCategory, violated};
+use gpui_kit::{
+    AnyElement, Div, DragMoveEvent, FocusHandle, FontWeight, Role, SharedString, Stateful, Window,
+    div, prelude::*, px, relative, uniform_list,
+};
+use protocol::{IssuePatch, Op, Set};
+
+use super::{
+    OpenTimeline, Workspace,
+    planning::{date_text, today},
+    sidebar::control,
+};
+use crate::theme;
+
+/// Width of the issue column on the left.
+const TREE: f32 = 280.;
+/// Height of one row, and of the bars in it.
+const ROW: f32 = 34.;
+const BAR: f32 = 18.;
+
+/// A bar being dragged: which issue, and which end (a `Start` grip resizes the start, an `End`
+/// grip the end, and the body moves both by resizing neither: see `moved`).
+#[derive(Clone)]
+struct BarDrag {
+    issue: IssueId,
+    edge: Option<Edge>,
+}
+
+/// A dependency being drawn: from this issue's end to whichever issue is dropped on.
+#[derive(Clone)]
+struct LinkDrag {
+    from: IssueId,
+}
+
+impl Render for BarDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = theme::palette(cx);
+        div()
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(px(5.))
+            .bg(p.accent)
+            .text_color(p.on_accent)
+            .text_size(px(11.))
+            .child(if self.edge.is_some() {
+                "Resize"
+            } else {
+                "Move"
+            })
+    }
+}
+
+impl Render for LinkDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = theme::palette(cx);
+        div()
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(px(5.))
+            .bg(p.raised)
+            .text_size(px(11.))
+            .child("Link")
+    }
+}
+
+pub(super) struct Timeline {
+    /// The screen itself, focused while no row can be, so its keys still work.
+    focus: FocusHandle,
+    scale: Scale,
+    /// One per row, in order.
+    rows: Vec<FocusHandle>,
+    /// Zoom out and in.
+    zoom: [FocusHandle; 2],
+    active: Option<IssueId>,
+    /// Where a dragged bar would land: issue, edge and days from where it started.
+    drag: Option<(IssueId, Option<Edge>, i32)>,
+    /// The issue a dependency is being drawn from, and the row under the pointer.
+    linking: Option<(IssueId, Option<IssueId>)>,
+}
+
+/// One issue's row as the timeline draws it.
+struct Row {
+    issue: IssueId,
+    key: String,
+    title: String,
+    span: Span,
+    category: StatusCategory,
+    /// What it waits on: key, and whether that blocker overlaps it.
+    waits: Vec<(String, bool)>,
+}
+
+impl Row {
+    fn label(&self) -> String {
+        let mut label = format!(
+            "{} {}, {} to {}",
+            self.key, self.title, self.span.start, self.span.end
+        );
+        for (blocker, broken) in &self.waits {
+            let _ = if *broken {
+                write!(label, ", waits on {blocker}, starts too early")
+            } else {
+                write!(label, ", waits on {blocker}")
+            };
+        }
+        label
+    }
+}
+
+pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    root.on_action(cx.listener(|this, _: &OpenTimeline, window, cx| {
+        this.open_timeline(window, cx);
+    }))
+}
+
+impl Workspace {
+    pub(super) fn open_timeline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected.is_none() {
+            return self.show_toast("Create a project first: press Ctrl+Shift+N.", cx);
+        }
+        self.close_people(window, cx);
+        self.close_inbox(window, cx);
+        self.close_budget(window, cx);
+        self.close_insights(window, cx);
+        self.close_mine(window, cx);
+        self.close_timesheet(window, cx);
+        self.close_reports(window, cx);
+        self.close_github(window, cx);
+        self.close_triage(window, cx);
+        if self.timeline.is_none() {
+            self.close_picker(window, cx);
+            let screen = Timeline {
+                focus: cx.focus_handle(),
+                scale: Scale::Week,
+                rows: Vec::new(),
+                zoom: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+                active: None,
+                drag: None,
+                linking: None,
+            };
+            screen.focus.focus(window, cx);
+            self.timeline = Some(screen);
+        }
+        if let Some(screen) = &self.timeline {
+            screen.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// True if the screen was open; the issues come back.
+    pub(super) fn close_timeline(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.timeline.take().is_none() {
+            return false;
+        }
+        self.focus.focus(window, cx);
+        true
+    }
+
+    /// The bars: every live issue of the project, earliest first.
+    fn bars(&self) -> Vec<Row> {
+        let Some(project) = self.selected else {
+            return Vec::new();
+        };
+        let model = self.engine.model();
+        let day = today();
+        let states: HashMap<_, _> = model.states().map(|s| (s.id, s.category)).collect();
+        let key = |project| {
+            model
+                .project(project)
+                .map_or_else(String::new, |row| row.key.clone())
+        };
+        let mut rows: Vec<Row> = model
+            .issues()
+            .filter(|issue| issue.project == project && !issue.archived && !issue.triage)
+            .map(|issue| {
+                let span = Span::from(issue.start, issue.due, day);
+                let waits = model
+                    .blockers(issue.id)
+                    .into_iter()
+                    .filter_map(|id| {
+                        let other = model.issue(id)?;
+                        let other_span = Span::from(other.start, other.due, day);
+                        Some((
+                            format!("{} {}", key(other.project), other.number),
+                            violated(other_span, span),
+                        ))
+                    })
+                    .collect();
+                Row {
+                    issue: issue.id,
+                    key: format!("{}-{}", key(issue.project), issue.number),
+                    title: issue.title.clone(),
+                    span,
+                    category: states
+                        .get(&issue.state)
+                        .copied()
+                        .unwrap_or(StatusCategory::Todo),
+                    waits,
+                }
+            })
+            .collect();
+        rows.sort_by_key(|row| (row.span.start, row.key.clone()));
+        rows
+    }
+
+    /// The day range the bars cover, with a little room either side, and its length.
+    fn range(&self) -> (Day, i32) {
+        let bars = self.bars();
+        let day = today();
+        let first = bars.iter().map(|row| row.span.start).min().unwrap_or(day);
+        let last = bars.iter().map(|row| row.span.end).max().unwrap_or(day);
+        let start = first.min(day).plus(-2);
+        let days = (last.max(day).days() - start.days() + 3).max(7);
+        (start, days)
+    }
+
+    /// J/K between rows.
+    pub(super) fn step_timeline(
+        &mut self,
+        step: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let count = self.bars().len();
+        if count == 0 {
+            return;
+        }
+        let at = self
+            .timeline
+            .as_ref()
+            .and_then(|screen| {
+                screen
+                    .rows
+                    .iter()
+                    .position(|focus| focus.is_focused(window))
+            })
+            .unwrap_or(0);
+        let next = at.saturating_add_signed(step).min(count.saturating_sub(1));
+        let issue = self.bars().get(next).map(|row| row.issue);
+        if let Some(screen) = &mut self.timeline
+            && let Some(focus) = screen.rows.get(next)
+        {
+            focus.focus(window, cx);
+            screen.active = issue;
+        }
+    }
+
+    /// Left/Right shifts the active bar by that many days.
+    pub(super) fn shift_bar(&mut self, days: i32, cx: &mut Context<Self>) {
+        let Some(issue) = self.timeline.as_ref().and_then(|screen| screen.active) else {
+            return;
+        };
+        let span = {
+            let model = self.engine.model();
+            let Some(row) = model.issue(issue) else {
+                return;
+            };
+            Span::from(row.start, row.due, today()).moved(days)
+        };
+        self.write_span(issue, span, cx);
+    }
+
+    /// Writes both dates of a bar, as dragged or keyed: one undo step.
+    fn write_span(&mut self, issue: IssueId, span: Span, cx: &mut Context<Self>) {
+        let op = Op::UpdateIssue {
+            id: issue,
+            patch: IssuePatch {
+                start: Some(Set::To(span.start)),
+                due: Some(Set::To(span.end)),
+                ..IssuePatch::default()
+            },
+        };
+        if let Some(step) = self.edit(vec![op], cx) {
+            self.show_undo("Moved the bar.", step, cx);
+        }
+    }
+
+    fn zoom_timeline(&mut self, step: isize, cx: &mut Context<Self>) {
+        if let Some(screen) = &mut self.timeline {
+            screen.scale = screen.scale.zoomed(step);
+        }
+        cx.notify();
+    }
+
+    /// A bar was dropped: where the drag said it would land.
+    fn drop_bar(&mut self, drag: &BarDrag, cx: &mut Context<Self>) {
+        let Some((_, _, delta)) = self.timeline.as_ref().and_then(|screen| screen.drag) else {
+            return;
+        };
+        if let Some(screen) = &mut self.timeline {
+            screen.drag = None;
+        }
+        let span = {
+            let model = self.engine.model();
+            let Some(row) = model.issue(drag.issue) else {
+                return;
+            };
+            Span::from(row.start, row.due, today())
+        };
+        let span = match drag.edge {
+            Some(edge) => span.resized(edge, delta),
+            None => span.moved(delta),
+        };
+        self.write_span(drag.issue, span, cx);
+    }
+
+    /// A dependency drag ended on `blocked`: `from` now blocks it.
+    fn drop_link(&mut self, from: IssueId, blocked: IssueId, cx: &mut Context<Self>) {
+        if let Some(screen) = &mut self.timeline {
+            screen.linking = None;
+        }
+        if from == blocked {
+            return;
+        }
+        let op = Op::AddDependency {
+            blocker: from,
+            blocked,
+        };
+        if let Some(step) = self.edit(vec![op], cx) {
+            self.show_undo("Linked the issues.", step, cx);
+        }
+    }
+
+    /// The day under `x` pixels from the row's left edge, with `width` the row's whole width.
+    fn day_at(&self, x: f32, width: f32) -> Day {
+        let (origin, days) = self.range();
+        let per_day = (width - TREE).max(1.) / span_f32(days);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a day count is far inside i32"
+        )]
+        let offset = ((x - TREE) / per_day).round() as i32;
+        origin.plus(offset)
+    }
+
+    /// Tracks where a dragged bar would land.
+    fn drag_over_bar(&mut self, event: &DragMoveEvent<BarDrag>, cx: &mut Context<Workspace>) {
+        if !event.bounds.contains(&event.event.position) {
+            return;
+        }
+        let x = f32::from(event.event.position.x - event.bounds.left());
+        let day = self.day_at(x, f32::from(event.bounds.size.width));
+        let drag = event.drag(cx).clone();
+        let span = {
+            let model = self.engine.model();
+            let Some(row) = model.issue(drag.issue) else {
+                return;
+            };
+            Span::from(row.start, row.due, today())
+        };
+        let delta = match drag.edge {
+            Some(Edge::End) => day.days() - span.end.days(),
+            Some(Edge::Start) | None => day.days() - span.start.days(),
+        };
+        if let Some(screen) = &mut self.timeline
+            && screen.drag != Some((drag.issue, drag.edge, delta))
+        {
+            screen.drag = Some((drag.issue, drag.edge, delta));
+            cx.notify();
+        }
+    }
+
+    /// Tracks the row under a dependency drag.
+    fn drag_over_link(
+        &mut self,
+        blocked: IssueId,
+        event: &DragMoveEvent<LinkDrag>,
+        cx: &mut Context<Workspace>,
+    ) {
+        if !event.bounds.contains(&event.event.position) {
+            return;
+        }
+        let from = event.drag(cx).from;
+        if let Some(screen) = &mut self.timeline
+            && screen.linking != Some((from, Some(blocked)))
+        {
+            screen.linking = Some((from, Some(blocked)));
+            cx.notify();
+        }
+    }
+
+    /// One row per issue, for the virtualized list.
+    fn timeline_slots(
+        &mut self,
+        range: std::ops::Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let p = theme::palette(cx);
+        let bars = self.bars();
+        let (origin, days) = self.range();
+        let active = self.timeline.as_ref().and_then(|screen| screen.active);
+        let handles: Vec<FocusHandle> = self
+            .timeline
+            .as_ref()
+            .map_or_else(Vec::new, |screen| screen.rows.clone());
+        range
+            .filter_map(|at| {
+                let row = bars.get(at)?;
+                let focus = handles.get(at)?.clone();
+                Some(Self::bar_row(
+                    row,
+                    at,
+                    origin,
+                    days,
+                    active == Some(row.issue),
+                    &focus,
+                    &p,
+                    cx,
+                ))
+            })
+            .collect()
+    }
+
+    /// A row: the issue on the left, its bar (with grips and a link dot) on the right.
+    #[allow(clippy::too_many_arguments)]
+    fn bar_row(
+        row: &Row,
+        at: usize,
+        origin: Day,
+        days: i32,
+        active: bool,
+        focus: &FocusHandle,
+        p: &theme::Palette,
+        cx: &mut Context<Workspace>,
+    ) -> AnyElement {
+        let left = share(row.span.start.days() - origin.days(), days);
+        let width = share(row.span.days().try_into().unwrap_or(i32::MAX), days);
+        let issue = row.issue;
+        let waits: Vec<Div> = row
+            .waits
+            .iter()
+            .map(|(blocker, broken)| {
+                div()
+                    .text_size(px(11.))
+                    .px(px(5.))
+                    .rounded(px(4.))
+                    .bg(p.raised)
+                    .text_color(if *broken { p.bad } else { p.text_muted })
+                    .child(if *broken {
+                        format!("! {blocker}")
+                    } else {
+                        blocker.clone()
+                    })
+            })
+            .collect();
+        let bar = Self::bar(row, at, left, width, focus, p);
+        div()
+            .id(SharedString::from(format!("row-{at}")))
+            .role(Role::ListItem)
+            .aria_label(row.label())
+            .aria_selected(active)
+            .h(px(ROW))
+            .flex()
+            .items_center()
+            .border_b_1()
+            .border_color(p.border)
+            .on_drag_move::<BarDrag>(cx.listener(move |this, event, _, cx| {
+                this.drag_over_bar(event, cx);
+            }))
+            .on_drag_move::<LinkDrag>(cx.listener(move |this, event, _, cx| {
+                this.drag_over_link(issue, event, cx);
+            }))
+            .on_drop::<BarDrag>(cx.listener(move |this, drag, _, cx| this.drop_bar(drag, cx)))
+            .on_drop::<LinkDrag>(cx.listener(move |this, drag: &LinkDrag, _, cx| {
+                this.drop_link(drag.from, issue, cx);
+            }))
+            .child(
+                div()
+                    .w(px(TREE))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(p.text_faint)
+                            .child(row.key.clone()),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
+                    .children(waits),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .relative()
+                    .child(
+                        div()
+                            .absolute()
+                            .left(relative(share(today().days() - origin.days(), days)))
+                            .top_0()
+                            .h_full()
+                            .w(px(1.))
+                            .bg(p.accent),
+                    )
+                    .child(bar),
+            )
+            .into_any_element()
+    }
+
+    /// The bar: drag the body to move it, the grips to resize, the dot to link it.
+    fn bar(
+        row: &Row,
+        at: usize,
+        left: f32,
+        width: f32,
+        focus: &FocusHandle,
+        p: &theme::Palette,
+    ) -> Stateful<Div> {
+        let issue = row.issue;
+        let colour = p.status(row.category);
+        let grip = |which: Edge, left: f32| {
+            let name = match which {
+                Edge::Start => "start",
+                Edge::End => "end",
+            };
+            div()
+                .id(SharedString::from(format!("grip-{name}-{at}")))
+                .absolute()
+                .left(relative(left))
+                .w(px(8.))
+                .h_full()
+                .cursor_pointer()
+                .on_drag(
+                    BarDrag {
+                        issue,
+                        edge: Some(which),
+                    },
+                    |drag, _, _, cx| cx.new(|_| drag.clone()),
+                )
+        };
+        div()
+            .absolute()
+            .left(relative(left))
+            .w(relative(width))
+            .min_w(px(6.))
+            .h(px(BAR))
+            .top(px((ROW - BAR) / 2.))
+            .id(SharedString::from(format!("bar-{at}")))
+            .rounded(px(5.))
+            .bg(colour)
+            .cursor_pointer()
+            .on_drag(BarDrag { issue, edge: None }, |drag, _, _, cx| {
+                cx.new(|_| drag.clone())
+            })
+            .track_focus(focus)
+            .debug_selector(move || format!("bar-{at}"))
+            .child(grip(Edge::Start, 0.))
+            .child(grip(Edge::End, 0.92))
+            .child(
+                div()
+                    .id(SharedString::from(format!("link-{at}")))
+                    .absolute()
+                    .right(px(-4.))
+                    .top(px(5.))
+                    .size(px(8.))
+                    .rounded_full()
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.border)
+                    .cursor_pointer()
+                    .on_drag(LinkDrag { from: issue }, |drag, _, _, cx| {
+                        cx.new(|_| drag.clone())
+                    }),
+            )
+    }
+}
+
+/// A part of the whole, from 0 to 1.
+fn share(part: i32, whole: i32) -> f32 {
+    if whole <= 0 {
+        return 0.;
+    }
+    let part = part.clamp(0, whole);
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "day counts are far inside f32's exact integers"
+    )]
+    let value = part as f32 / whole as f32;
+    value.clamp(0., 1.)
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "day counts are far inside f32's exact integers"
+)]
+fn span_f32(days: i32) -> f32 {
+    days as f32
+}
+
+pub(super) fn render(
+    this: &mut Workspace,
+    _: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<AnyElement> {
+    this.timeline.as_ref()?;
+    let p = theme::palette(cx);
+    let count = this.bars().len();
+    let (origin, days) = this.range();
+    let day = today();
+    let starts: Vec<FocusHandle> = {
+        let screen = this.timeline.as_mut()?;
+        while screen.rows.len() < count {
+            screen.rows.push(cx.focus_handle().tab_stop(true));
+        }
+        screen.rows.truncate(count);
+        screen.rows.clone()
+    };
+    let scale = this.timeline.as_ref().map_or(Scale::Week, |s| s.scale);
+    let [out, into] = match this.timeline.as_ref() {
+        Some(screen) => screen.zoom.clone(),
+        None => [cx.focus_handle(), cx.focus_handle()],
+    };
+    let screen_focus = this.timeline.as_ref()?.focus.clone();
+    let list = uniform_list(
+        "timeline-rows",
+        count,
+        cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+            this.timeline_slots(range, cx)
+        }),
+    )
+    .size_full();
+    let zoom = |id: &'static str, label: &'static str, focus: &FocusHandle, step: isize| {
+        control(id, Role::Button, label, focus, &p)
+            .h(px(26.))
+            .px_2()
+            .on_click(cx.listener(move |this, _, _, cx| this.zoom_timeline(step, cx)))
+            .child(div().text_color(p.text_2).child(label))
+    };
+    let _ = starts;
+    let _ = days;
+    Some(
+        div()
+            .id("timeline")
+            .key_context("Timeline")
+            .track_focus(&screen_focus)
+            .role(Role::Region)
+            .aria_label("Timeline")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .py_3()
+                    .border_b_1()
+                    .border_color(p.border)
+                    .child(
+                        div()
+                            .id("timeline-title")
+                            .role(Role::Heading)
+                            .aria_label("Timeline")
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Timeline"),
+                    )
+                    .child(
+                        div()
+                            .text_color(p.text_muted)
+                            .child(format!("{count} issues · from {}", date_text(origin, day))),
+                    )
+                    .child(div().flex_1())
+                    .child(zoom("zoom-out", "Zoom out", &out, -1))
+                    .child(
+                        div()
+                            .id("timeline-scale")
+                            .role(Role::Label)
+                            .aria_label(format!("Zoom: {}", scale.name()))
+                            .text_color(p.text_muted)
+                            .child(scale.name()),
+                    )
+                    .child(zoom("zoom-in", "Zoom in", &into, 1)),
+            )
+            .child(div().flex_1().min_h_0().child(list))
+            .into_any_element(),
+    )
+}
+
+#[cfg(test)]
+mod tests;

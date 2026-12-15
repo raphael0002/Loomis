@@ -102,6 +102,7 @@ impl View {
             Row::Cycle(cycle) => self.sees_project(cycle.project),
             Row::Template(template) => self.sees_project(template.project),
             Row::Recurring(recurring) => self.sees_project(recurring.project),
+            Row::Dependency(dependency) => self.sees_project(dependency.project),
             // Private to the person who logged it (finance views come with rates).
             Row::TimeEntry(entry) => {
                 entry.user == self.actor.user && self.sees_project(entry.project)
@@ -162,6 +163,7 @@ impl View {
             | Row::WeekApproval(_)
             | Row::Template(_)
             | Row::Recurring(_)
+            | Row::Dependency(_)
             | Row::Unknown => false,
         })
     }

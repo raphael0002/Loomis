@@ -265,6 +265,15 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
         Row::Billing(billing) => Some(("billing", billing.project.as_uuid())),
         Row::ProjectProfit(profit) => Some(("project_profit", profit.project.as_uuid())),
         Row::Template(template) => Some(("template", template.id.as_uuid())),
+        Row::Dependency(edge) => {
+            let pair = Sha256::new()
+                .chain_update(edge.blocker.as_uuid().as_bytes())
+                .chain_update(edge.blocked.as_uuid().as_bytes())
+                .finalize();
+            let mut id = [0; 16];
+            id.copy_from_slice(&pair[..16]);
+            Some(("dependency", Uuid::from_bytes(id)))
+        }
         Row::Recurring(repeat) => Some(("recurring", repeat.id.as_uuid())),
         Row::WeekApproval(week) => {
             let pair = Sha256::new()

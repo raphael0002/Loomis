@@ -62,6 +62,8 @@ pub enum Row {
     Template(TemplateRow),
     /// A repeating issue source; streamed with the project.
     Recurring(RecurringRow),
+    /// One issue blocking another; streamed with the project.
+    Dependency(DependencyRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -119,6 +121,9 @@ pub struct IssueRow {
     pub labels: Vec<LabelId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<Day>,
+    /// When work starts; the timeline's bar runs from here to due.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<Day>,
     /// Story points.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate: Option<u16>,
@@ -533,6 +538,17 @@ pub struct TimeZoneRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CurrencyRow {
     pub code: String,
+}
+
+/// One issue blocking another, both in project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DependencyRow {
+    pub project: ProjectId,
+    pub blocker: IssueId,
+    pub blocked: IssueId,
+    /// Removed dependencies stay as rows, like every archive; `false` restores one.
+    #[serde(default)]
+    pub removed: bool,
 }
 
 /// A saved shape for new issues in a project.

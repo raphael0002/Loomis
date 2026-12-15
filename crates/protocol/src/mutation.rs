@@ -324,6 +324,16 @@ pub enum Op {
         id: RecurringId,
         archived: bool,
     },
+    /// `blocked` waits on `blocker`, both in one project; a dependency that would close a loop
+    /// is refused.
+    AddDependency {
+        blocker: IssueId,
+        blocked: IssueId,
+    },
+    RemoveDependency {
+        blocker: IssueId,
+        blocked: IssueId,
+    },
     /// When a project starts and should finish; project managers only.
     SetProjectDates {
         project: ProjectId,
@@ -382,6 +392,8 @@ pub struct IssuePatch {
     pub labels: Option<Vec<LabelId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<Set<Day>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<Set<Day>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate: Option<Set<u16>>,
 }
