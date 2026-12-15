@@ -5,8 +5,8 @@ use std::collections::HashMap;
 
 use domain::{Day, IssueId, NotificationId, READ_BATCH_MAX, toast_worthy};
 use gpui_kit::{
-    AnyElement, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Window, div,
-    prelude::*, px,
+    AnyElement, Div, FocusHandle, FontWeight, Role, ScrollStrategy, SharedString, Stateful,
+    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 use protocol::{NotificationKind, NotificationRow, Op};
 
@@ -68,9 +68,12 @@ pub(super) struct Inbox {
     tabs: [FocusHandle; 3],
     open: FocusHandle,
     read: FocusHandle,
+    /// Keeps the focused row in view in the virtualized list.
+    scroll: UniformListScrollHandle,
 }
 
 /// One notification as the screen shows it.
+#[derive(Clone)]
 struct Entry {
     id: NotificationId,
     issue: IssueId,
@@ -173,6 +176,7 @@ impl Workspace {
                 tabs: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
                 open: cx.focus_handle().tab_stop(true),
                 read: cx.focus_handle().tab_stop(true),
+                scroll: UniformListScrollHandle::new(),
             });
         }
         match self.inbox_shown().first().map(|entry| entry.id) {
@@ -206,6 +210,35 @@ impl Workspace {
     }
 
     /// The entries the filter keeps.
+    /// One virtualized row per shown notification in `range`.
+    fn inbox_rows(
+        &mut self,
+        range: std::ops::Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let p = theme::palette(cx);
+        let shown = self.inbox_shown();
+        let today = today();
+        let Some(inbox) = self.inbox.as_mut() else {
+            return Vec::new();
+        };
+        range
+            .filter_map(|at| {
+                let mut entry = shown.get(at)?.clone();
+                // The day used to be a group heading; older rows name it instead.
+                if entry.day < today {
+                    entry.when = date_text(entry.day, today);
+                }
+                let focus = inbox
+                    .rows
+                    .entry(entry.id)
+                    .or_insert_with(|| cx.focus_handle().tab_stop(true))
+                    .clone();
+                Some(row(entry, &focus, &p, cx))
+            })
+            .collect()
+    }
+
     fn inbox_shown(&self) -> Vec<Entry> {
         let filter = self
             .inbox
@@ -279,6 +312,9 @@ impl Workspace {
         };
         if let Some(entry) = shown.get(next) {
             self.focus_notification(entry.id, window, cx);
+        }
+        if let Some(scroll) = self.inbox.as_ref().map(|inbox| inbox.scroll.clone()) {
+            scroll.scroll_to_item(next, ScrollStrategy::Nearest);
         }
     }
 
@@ -492,28 +528,9 @@ fn list_pane(
         .rows
         .retain(|id, _| shown.iter().any(|entry| entry.id == *id));
     let tabs = filter_tabs(&inbox.tabs, filter, counts, p, cx);
-    let today = today();
-    let (recent, earlier): (Vec<Entry>, Vec<Entry>) =
-        shown.into_iter().partition(|entry| entry.day >= today);
-    let mut groups = Vec::new();
-    for (name, entries) in [("Today", recent), ("Earlier", earlier)] {
-        if entries.is_empty() {
-            continue;
-        }
-        let rows: Vec<AnyElement> = entries
-            .into_iter()
-            .map(|entry| {
-                let focus = inbox
-                    .rows
-                    .entry(entry.id)
-                    .or_insert_with(|| cx.focus_handle().tab_stop(true))
-                    .clone();
-                row(entry, &focus, p, cx)
-            })
-            .collect();
-        groups.push(group(name, rows, p));
-    }
-    let empty = groups.is_empty().then(|| filter.empty());
+    let scroll = inbox.scroll.clone();
+    let count = shown.len();
+    let empty = (count == 0).then(|| filter.empty());
     Some(
         div()
             .w(px(380.))
@@ -538,7 +555,6 @@ fn list_pane(
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .children(groups)
                     .when_some(empty, |list, text| {
                         list.child(
                             div()
@@ -550,7 +566,19 @@ fn list_pane(
                                 .text_color(p.text_muted)
                                 .child(text),
                         )
-                    }),
+                    })
+                    // Only the rows in view are drawn; 500 of them cost what 10 do.
+                    .child(
+                        div().flex_1().min_h_0().child(
+                            uniform_list(
+                                "inbox-list",
+                                count,
+                                cx.processor(|this, range, _, cx| this.inbox_rows(range, cx)),
+                            )
+                            .track_scroll(&scroll)
+                            .size_full(),
+                        ),
+                    ),
             )
             .child(
                 div()
@@ -644,29 +672,6 @@ fn header(unread: usize, p: &theme::Palette) -> Div {
         )
 }
 
-/// A day's notifications, read as "Today, 2".
-fn group(name: &'static str, rows: Vec<AnyElement>, p: &theme::Palette) -> AnyElement {
-    let count = rows.len();
-    div()
-        .id(name)
-        .role(Role::List)
-        .aria_label(format!("{name}, {count}"))
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .child(
-            div()
-                .px(px(12.))
-                .pb(px(4.))
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(p.text_muted)
-                .child(name),
-        )
-        .children(rows)
-        .into_any_element()
-}
-
 fn row(
     entry: Entry,
     focus: &FocusHandle,
@@ -687,6 +692,8 @@ fn row(
     .gap(px(12.))
     .px(px(12.))
     .py(px(10.))
+    .h(px(60.))
+    .overflow_hidden()
     .rounded(px(10.))
     // Enter on a focused row arrives here too, as a keyboard click.
     .on_click(cx.listener(move |this, _, window, cx| this.open_notification(id, window, cx)))
