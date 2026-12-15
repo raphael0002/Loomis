@@ -1,14 +1,16 @@
 //! Timesheet (G then T): your week, one row per issue you logged time on, Monday to Sunday.
 //! A cell logs time on its day; Left and Right pick the day whose entries show below.
+use std::collections::HashMap;
+
 use domain::{
-    Day, IssueId, ProjectId, SheetRow, TimeEntryId, WEEK_TARGET_MINUTES, WeekHours,
+    Day, IssueId, ProjectId, SheetRow, TimeEntryId, UserId, WEEK_TARGET_MINUTES, WeekHours,
     progress_percent, timesheet, week_hours, week_start,
 };
 use gpui_kit::{
     AnyElement, Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful, Window, div,
     prelude::*, px,
 };
-use protocol::TimeSource;
+use protocol::{Op, TimeSource};
 
 use super::{
     ColumnLeft, ColumnRight, OpenTimesheet, Workspace,
@@ -46,6 +48,17 @@ pub(super) struct Screen {
     rows: Vec<FocusHandle>,
     /// One per entry of the picked day.
     entries: Vec<FocusHandle>,
+    /// Submits the shown week.
+    submit: FocusHandle,
+    /// Approve and reject, per submitted week.
+    decisions: HashMap<(UserId, Day), [FocusHandle; 2]>,
+}
+
+/// A week waiting for an admin's decision.
+struct Waiting {
+    user: UserId,
+    monday: Day,
+    label: String,
 }
 
 /// One issue's row.
@@ -86,6 +99,10 @@ struct Sheet {
     entries: Vec<Entry>,
     /// Key, title and "h:mm" of your running timer.
     timer: Option<(String, String, String)>,
+    /// Your week's approval and who decided it.
+    approval: Option<(domain::Approval, Option<String>)>,
+    /// Submitted weeks someone else owns, for an admin to decide.
+    waiting: Vec<Waiting>,
 }
 
 impl Sheet {
@@ -127,6 +144,8 @@ impl Workspace {
                 days: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
                 rows: Vec::new(),
                 entries: Vec::new(),
+                submit: cx.focus_handle().tab_stop(true),
+                decisions: HashMap::new(),
             };
             screen.focus.focus(window, cx);
             self.timesheet = Some(screen);
@@ -272,6 +291,7 @@ impl Workspace {
             })
             .collect();
         drop(model);
+        let (approval, waiting) = self.approvals(monday);
         Sheet {
             monday,
             today: today(),
@@ -280,6 +300,83 @@ impl Workspace {
             week,
             entries,
             timer: self.timer_text(),
+            approval,
+            waiting,
+        }
+    }
+
+    /// Your week's approval, and the submitted weeks someone else owns.
+    fn approvals(&self, monday: Day) -> (Option<(domain::Approval, Option<String>)>, Vec<Waiting>) {
+        let model = self.engine.model();
+        let me = model.me();
+        let approval = model.week_approval(me, monday).map(|week| {
+            let by = week.decided_by.and_then(|user| {
+                model.member(user).map(|member| {
+                    if user == me {
+                        "you".to_owned()
+                    } else {
+                        member.name.clone()
+                    }
+                })
+            });
+            (week.status, by)
+        });
+        let waiting = model
+            .week_approvals()
+            .into_iter()
+            .filter(|week| week.user != me && week.status == domain::Approval::Submitted)
+            .map(|week| Waiting {
+                user: week.user,
+                monday: week.week_start,
+                label: format!(
+                    "{} · week of {}",
+                    model
+                        .member(week.user)
+                        .map_or("Someone", |m| m.name.as_str()),
+                    date_text(week.week_start, today())
+                ),
+            })
+            .collect();
+        (approval, waiting)
+    }
+
+    /// Sends the shown week for approval.
+    pub(super) fn submit_week(&mut self, cx: &mut Context<Self>) {
+        let Some(monday) = self.timesheet.as_ref().map(|s| s.monday) else {
+            return;
+        };
+        let op = Op::SubmitWeek {
+            week_start: monday,
+            note: String::new(),
+        };
+        if self.edit(vec![op], cx).is_some() {
+            self.show_toast("Week submitted for approval.", cx);
+        }
+    }
+
+    /// Approves or rejects someone's submitted week.
+    pub(super) fn decide_week(
+        &mut self,
+        user: UserId,
+        monday: Day,
+        approved: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let op = Op::DecideWeek {
+            user,
+            week_start: monday,
+            approved,
+            note: String::new(),
+        };
+        if self.edit(vec![op], cx).is_some() {
+            self.show_toast(
+                if approved {
+                    "Week approved."
+                } else {
+                    "Week sent back."
+                },
+                cx,
+            );
         }
     }
 }
@@ -316,6 +413,9 @@ pub(super) fn render(
         screen.stop.clone(),
         screen.days.clone(),
     );
+    let submit = screen.submit.clone();
+    let decisions = decision_handles(screen, &sheet.waiting, cx);
+    let waiting = waiting_rows(&decisions, &p, cx);
     Some(
         div()
             .id("timesheet")
@@ -352,6 +452,7 @@ pub(super) fn render(
                     .child(header(workspace, &sheet, &week, &p, cx))
                     .children(timer(&sheet, &stop, &p, cx))
                     .child(figures(&sheet, &p))
+                    .child(approval_strip(&sheet, &submit, &p, cx))
                     .child(grid(&sheet, &rows, &p, cx))
                     .child(div().text_size(px(12.)).text_color(p.text_muted).child(
                         "Click a cell, or pick a row and press Enter, to log time on that \
@@ -365,7 +466,24 @@ pub(super) fn render(
                             .gap(px(18.))
                             .child(day_entries(&sheet, &days, &entries, &p, cx))
                             .child(by_project(&sheet, &p)),
-                    ),
+                    )
+                    .children((!waiting.is_empty()).then(|| {
+                        div()
+                            .id("waiting")
+                            .role(Role::List)
+                            .aria_label("Waiting for approval")
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(p.text_muted)
+                                    .pb_1()
+                                    .child("Waiting for approval"),
+                            )
+                            .children(waiting)
+                    })),
             )
             .into_any_element(),
     )
@@ -384,6 +502,120 @@ fn week_text(monday: Day) -> String {
             date_text(sunday, sunday)
         )
     }
+}
+
+/// Your week's approval and the Submit button, while it may still be submitted.
+fn approval_strip(
+    sheet: &Sheet,
+    submit: &FocusHandle,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
+    let (text, by, can_submit) = match &sheet.approval {
+        None => ("Not submitted".to_owned(), None, true),
+        Some((domain::Approval::Submitted, _)) => {
+            ("Submitted, waiting for approval".to_owned(), None, false)
+        }
+        Some((domain::Approval::Approved, by)) => ("Approved".to_owned(), by.clone(), false),
+        Some((domain::Approval::Rejected, by)) => (
+            "Sent back: change it and submit again".to_owned(),
+            by.clone(),
+            true,
+        ),
+    };
+    let label = match &by {
+        Some(by) => format!("Week approval: {text}, by {by}"),
+        None => format!("Week approval: {text}"),
+    };
+    div()
+        .id("week-approval")
+        .role(Role::Group)
+        .aria_label(label)
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(div().text_color(p.text_muted).child(text))
+        .children(by.map(|by| div().text_color(p.text_faint).child(format!("by {by}"))))
+        .when(can_submit, |row| {
+            row.child(
+                ui::outlined("sheet-submit", "Submit week", submit, p)
+                    .px(px(12.))
+                    .on_click(cx.listener(|this, _, _, cx| this.submit_week(cx)))
+                    .child("Submit week"),
+            )
+        })
+}
+
+/// A label and two focus handles (approve, send back) per submitted week, keeping the handles
+/// of weeks still waiting.
+fn decision_handles(
+    screen: &mut Screen,
+    waiting: &[Waiting],
+    cx: &mut Context<Workspace>,
+) -> Vec<(String, UserId, Day, [FocusHandle; 2])> {
+    screen
+        .decisions
+        .retain(|key, _| waiting.iter().any(|w| (w.user, w.monday) == *key));
+    waiting
+        .iter()
+        .map(|waiting| {
+            let handles = screen
+                .decisions
+                .entry((waiting.user, waiting.monday))
+                .or_insert_with(|| std::array::from_fn(|_| cx.focus_handle().tab_stop(true)));
+            (
+                waiting.label.clone(),
+                waiting.user,
+                waiting.monday,
+                handles.clone(),
+            )
+        })
+        .collect()
+}
+
+/// One row per submitted week, with Approve and Send back.
+fn waiting_rows(
+    rows: &[(String, UserId, Day, [FocusHandle; 2])],
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Vec<AnyElement> {
+    rows.iter()
+        .map(|(label, user, monday, handles)| {
+            let (user, monday) = (*user, *monday);
+            let button = |which: usize, name: &'static str| {
+                let approved = which == 0;
+                control(
+                    SharedString::from(format!("week-{which}-{user}-{}", monday.days())),
+                    Role::Button,
+                    name,
+                    &handles[which],
+                    p,
+                )
+                .h(px(26.))
+                .px_2()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.decide_week(user, monday, approved, cx);
+                }))
+                .child(name)
+            };
+            div()
+                .id(SharedString::from(format!(
+                    "waiting-{user}-{}",
+                    monday.days()
+                )))
+                .role(Role::ListItem)
+                .aria_label(label.clone())
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(34.))
+                .px_2()
+                .child(div().flex_1().truncate().child(label.clone()))
+                .child(button(0, "Approve"))
+                .child(button(1, "Send back"))
+                .into_any_element()
+        })
+        .collect()
 }
 
 /// A small square button with one icon.

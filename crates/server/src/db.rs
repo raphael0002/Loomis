@@ -225,6 +225,7 @@ pub(crate) async fn log_change(
         Row::GitLink(_) => "git_link",
         Row::TimeZone(_) => "time_zone",
         Row::Cycle(_) => "cycle",
+        Row::WeekApproval(_) => "week_approval",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
     let sync_id = sqlx::query_scalar!(

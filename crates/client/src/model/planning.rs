@@ -1,6 +1,6 @@
 //! Labels, milestones, cycles, sub-issues and attachments as the UI reads them, and the optimistic
 //! effect of writing them.
-use domain::{CycleId, IssueId, LabelId, MilestoneId, ProjectId, issue_labels};
+use domain::{AttachmentId, CycleId, IssueId, LabelId, MilestoneId, ProjectId, issue_labels};
 use protocol::{AttachmentRow, CycleRow, IssuePatch, IssueRow, LabelRow, MilestoneRow, Op};
 
 use super::{Model, Rows};
@@ -126,6 +126,12 @@ fn purge(rows: &mut Rows, id: IssueId) {
     rows.issues.remove(&id);
 }
 
+fn archive_attachment(rows: &mut Rows, id: AttachmentId, archived: bool) {
+    if let Some(attachment) = rows.attachments.get_mut(&id) {
+        attachment.archived = archived;
+    }
+}
+
 /// A create never overwrites a row the server already confirmed.
 pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
     match op {
@@ -189,11 +195,7 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
                 cycle.archived = *archived;
             }
         }
-        Op::ArchiveAttachment { id, archived } => {
-            if let Some(attachment) = rows.attachments.get_mut(id) {
-                attachment.archived = *archived;
-            }
-        }
+        Op::ArchiveAttachment { id, archived } => archive_attachment(rows, *id, *archived),
         // Only the issue goes: its comments, files and notifications go with the server's row.
         Op::PurgeIssue { id } => purge(rows, *id),
         Op::CreateProject { .. }
@@ -224,6 +226,8 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
         | Op::SetBilling { .. }
         | Op::SetCurrency { .. }
         | Op::SetTimeZone { .. }
+        | Op::SubmitWeek { .. }
+        | Op::DecideWeek { .. }
         | Op::ConnectRepo { .. }
         | Op::ArchiveRepo { .. }
         | Op::Unknown => {}

@@ -970,6 +970,17 @@ async fn own(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
         // As the stream does: time in a project you no longer see stays on the server.
         rows.extend(view.shown(Row::TimeEntry(entry.try_into()?)));
     }
+    // Everyone's weeks go out; the view keeps your own, and every one for admins.
+    let approvals = sqlx::query_as!(
+        crate::mutate::ApprovalRecord,
+        r#"SELECT user_id, week_start - DATE '1970-01-01' AS "week_start!", status, note, decided_by
+           FROM week_approvals ORDER BY week_start, user_id"#
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for record in approvals {
+        rows.extend(view.shown(Row::WeekApproval(record.try_into()?)));
+    }
     Ok(rows)
 }
 

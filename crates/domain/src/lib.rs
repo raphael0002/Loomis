@@ -77,9 +77,9 @@ pub use project::{Visibility, suggest_key, valid_key};
 pub use role::{MembershipStatus, ProjectRole, WorkspaceRole};
 pub use sort_key::SortKey;
 pub use time::{
-    AutoTimer, ENTRY_MAX_MINUTES, ENTRY_SNAPSHOT_DAYS, NOTE_MAX, Worklog, auto_timer,
-    can_edit_entry, clock_text, duration_text, elapsed_minutes, parse_hours, parse_worklog,
-    parse_worklog_on,
+    APPROVAL_NOTE_MAX, Approval, AutoTimer, ENTRY_MAX_MINUTES, ENTRY_SNAPSHOT_DAYS, NOTE_MAX,
+    Worklog, auto_timer, can_approve_week, can_edit_entry, clock_text, duration_text,
+    elapsed_minutes, parse_hours, parse_worklog, parse_worklog_on,
 };
 pub use timeline::{Facts, IssueNow, Rewind, Was, rewind, time_in_status};
 pub use view::{

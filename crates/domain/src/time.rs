@@ -1,5 +1,5 @@
 //! Time tracking: timers, worklogs and the auto timer.
-use crate::{Actor, Day, DomainError, MembershipStatus, StatusCategory, UserId};
+use crate::{Actor, Day, DomainError, MembershipStatus, StatusCategory, UserId, WorkspaceRole};
 
 /// One entry holds at most a day.
 pub const ENTRY_MAX_MINUTES: u16 = 1440;
@@ -174,6 +174,33 @@ pub fn auto_timer(from: StatusCategory, to: StatusCategory, timer_here: bool) ->
 pub fn can_edit_entry(actor: &Actor, owner: UserId) -> bool {
     actor.status == MembershipStatus::Active && actor.user == owner
 }
+
+/// How a week's timesheet stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Approval {
+    /// Waiting for an admin's decision.
+    Submitted,
+    Approved,
+    /// Sent back: the week's time may change again and be resubmitted.
+    Rejected,
+}
+
+impl Approval {
+    /// A submitted or approved week keeps its time as submitted.
+    pub fn locks(self) -> bool {
+        matches!(self, Self::Submitted | Self::Approved)
+    }
+}
+
+/// Who may decide a week: an active admin or owner, never the person whose week it is.
+pub fn can_approve_week(actor: &Actor, owner: UserId) -> bool {
+    actor.status == MembershipStatus::Active
+        && actor.workspace_role >= WorkspaceRole::Admin
+        && actor.user != owner
+}
+
+/// Longest note on a week's approval.
+pub const APPROVAL_NOTE_MAX: usize = 200;
 
 #[cfg(test)]
 mod tests;

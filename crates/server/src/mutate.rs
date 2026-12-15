@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::db::{self, DbError, Tx, ViewRecord};
 
+mod approval;
 mod comments;
 mod cycles;
 mod expense;
@@ -25,6 +26,7 @@ mod planning;
 mod time;
 mod workspace;
 
+pub(crate) use approval::ApprovalRecord;
 pub(crate) use planning::NewAttachment;
 
 /// What a mutation produced. A replay carries its original `sync_id` and no changes.
@@ -265,6 +267,7 @@ impl Write {
             Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => self.github_op(op).await,
             Op::CreateCycle { .. } | Op::ArchiveCycle { .. } => self.cycle_op(op).await,
             Op::SetTimeZone { name } => self.set_time_zone(&name).await,
+            Op::SubmitWeek { .. } | Op::DecideWeek { .. } => self.approval_op(op).await,
             Op::Unknown => Err(reject(RejectCode::Invalid)),
         }
     }

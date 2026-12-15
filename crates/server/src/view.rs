@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 use domain::{
     Action, Actor, MembershipStatus, ProjectId, ProjectRole, Target, UserId, Visibility,
-    WorkspaceRole, can, can_view_emails, can_view_members,
+    WorkspaceRole, can, can_approve_week, can_view_emails, can_view_members,
 };
 use protocol::{BudgetKind, Change, Row};
 
@@ -108,6 +108,10 @@ impl View {
             Row::Notification(notification) => {
                 notification.user == self.actor.user && self.sees_project(notification.project)
             }
+            // Your own weeks; admins also see everyone's, to decide them.
+            Row::WeekApproval(week) => {
+                week.user == self.actor.user || can_approve_week(&self.actor, week.user)
+            }
             // Money: finance members only, and per project only where they see it.
             Row::Rate(rate) => self.finance() && rate.project.is_none_or(|p| self.sees_money(p)),
             Row::Budget(budget) => match budget.kind {
@@ -153,6 +157,7 @@ impl View {
             | Row::GitLink(_)
             | Row::Cycle(_)
             | Row::TimeZone(_)
+            | Row::WeekApproval(_)
             | Row::Unknown => false,
         })
     }

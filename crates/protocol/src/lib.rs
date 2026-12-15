@@ -30,5 +30,5 @@ pub use row::{
     CommentRow, CurrencyRow, CycleRow, ExpenseRow, GitKind, GitLinkRow, GitState, IssueRow,
     LabelRow, MemberRow, MilestoneRow, NotificationKind, NotificationRow, ProjectCostRow,
     ProjectMemberRow, ProjectProfitRow, ProjectRow, PurgedRow, RateRow, ReactionRow, RepoRow, Row,
-    StateRow, TimeEntryRow, TimeSource, TimeZoneRow, ViewRow,
+    StateRow, TimeEntryRow, TimeSource, TimeZoneRow, ViewRow, WeekApprovalRow,
 };

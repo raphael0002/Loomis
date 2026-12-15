@@ -262,6 +262,20 @@ pub enum Op {
         #[serde(default)]
         fee_minor: Option<i64>,
     },
+    /// Sends your own week (Monday to Sunday) for approval; its time locks until decided.
+    SubmitWeek {
+        week_start: Day,
+        #[serde(default)]
+        note: String,
+    },
+    /// An admin's decision on someone's submitted week: approving or rejecting it.
+    DecideWeek {
+        user: UserId,
+        week_start: Day,
+        approved: bool,
+        #[serde(default)]
+        note: String,
+    },
     /// When a project starts and should finish; project managers only.
     SetProjectDates {
         project: ProjectId,

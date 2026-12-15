@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use domain::{
-    Actor, AttachmentId, CommentId, CycleId, ExpenseId, GitLinkId, IssueId, LabelId,
+    Actor, AttachmentId, CommentId, CycleId, Day, ExpenseId, GitLinkId, IssueId, LabelId,
     MembershipStatus, MilestoneId, NotificationId, ProjectId, ProjectRole, RateId, Reaction,
     RepoId, TimeEntryId, UserId, VIEWS_MAX, ViewId, WorkflowStateId, project_role_for,
 };
@@ -12,7 +12,7 @@ use protocol::{
     Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, Change, CommentRow, CycleRow,
     ExpenseRow, GitLinkRow, IssuePatch, IssueRow, LabelRow, MemberRow, MilestoneRow, Mutation,
     NotificationRow, Op, ProjectCostRow, ProjectMemberRow, ProjectProfitRow, ProjectRow, RateRow,
-    RepoRow, Row, Set, StateRow, TimeEntryRow, ViewRow,
+    RepoRow, Row, Set, StateRow, TimeEntryRow, ViewRow, WeekApprovalRow,
 };
 use uuid::Uuid;
 
@@ -62,6 +62,8 @@ struct Rows {
     time_zone: Option<String>,
     repos: HashMap<RepoId, RepoRow>,
     git_links: HashMap<GitLinkId, GitLinkRow>,
+    /// One per person and week, keyed by the week's Monday.
+    week_approvals: HashMap<(UserId, Day), WeekApprovalRow>,
 }
 
 impl Rows {
@@ -166,6 +168,7 @@ impl Rows {
                 self.git_links.insert(link.id, link);
                 None
             }
+            Row::WeekApproval(week) => Some(week_entity(&mut self.week_approvals, week)),
             Row::Purged(purged) => {
                 self.forget(purged.issue);
                 Some(Entity::Issue(purged.issue))
@@ -197,6 +200,8 @@ enum Entity {
     Budget(ProjectId, BudgetKind),
     Expense(ExpenseId),
     Billing(ProjectId),
+    /// One person's week, by its Monday.
+    Week(UserId, Day),
     Currency,
     TimeZone,
     Repo(RepoId),
@@ -235,6 +240,12 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         Op::SetBudget { project, kind, .. } => Some(Entity::Budget(*project, *kind)),
         Op::AddExpense { id, .. } | Op::UpdateExpense { id, .. } => Some(Entity::Expense(*id)),
         Op::SetBilling { project, .. } => Some(Entity::Billing(*project)),
+        Op::SubmitWeek { week_start, .. } => {
+            Some(Entity::Week(me, domain::week_start(*week_start)))
+        }
+        Op::DecideWeek {
+            user, week_start, ..
+        } => Some(Entity::Week(*user, domain::week_start(*week_start))),
         Op::SetCurrency { .. } => Some(Entity::Currency),
         Op::SetTimeZone { .. } => Some(Entity::TimeZone),
         Op::ConnectRepo { id, .. } | Op::ArchiveRepo { id, .. } => Some(Entity::Repo(*id)),
@@ -277,6 +288,11 @@ impl Model {
             presence: HashMap::new(),
             insights: None,
         }
+    }
+
+    /// This user, whose rows these are.
+    pub fn me(&self) -> UserId {
+        self.me
     }
 
     pub fn projects(&self) -> impl Iterator<Item = &ProjectRow> {
@@ -412,6 +428,9 @@ impl Model {
             | Op::LogTime { .. }
             // Read state is no undo step: U toggles it back.
             | Op::ReadNotifications { .. }
+            // A decision is not undone by the app: an admin decides again from submitted.
+            | Op::SubmitWeek { .. }
+            | Op::DecideWeek { .. }
             | Op::Unknown => None,
         }
     }
@@ -693,6 +712,10 @@ impl Model {
                 let confirmed = self.confirmed.billing.get(&project).cloned();
                 restore(&mut self.shown.billing, project, confirmed);
             }
+            Entity::Week(user, monday) => {
+                let confirmed = self.confirmed.week_approvals.get(&(user, monday)).cloned();
+                restore(&mut self.shown.week_approvals, (user, monday), confirmed);
+            }
             Entity::Currency => self.shown.currency.clone_from(&self.confirmed.currency),
             Entity::TimeZone => self.shown.time_zone.clone_from(&self.confirmed.time_zone),
             Entity::Repo(id) => {
@@ -712,6 +735,15 @@ impl Model {
 fn keep<K: Copy + Eq + std::hash::Hash, V>(rows: &mut HashMap<K, V>, id: K, row: V) -> K {
     rows.insert(id, row);
     id
+}
+
+/// Keeps a week approval under its person and Monday, and names it.
+fn week_entity(
+    weeks: &mut HashMap<(UserId, Day), WeekApprovalRow>,
+    week: WeekApprovalRow,
+) -> Entity {
+    let (user, monday) = keep(weeks, (week.user, week.week_start), week);
+    Entity::Week(user, monday)
 }
 
 fn restore<K: Eq + std::hash::Hash, V>(rows: &mut HashMap<K, V>, id: K, confirmed: Option<V>) {
@@ -751,38 +783,7 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
                 target: None,
             });
         }
-        Op::CreateIssue {
-            id,
-            project,
-            title,
-            description_md,
-            state,
-            issue_type,
-            priority,
-            assignee,
-            sort_key,
-        } => {
-            rows.issues.entry(*id).or_insert_with(|| IssueRow {
-                id: *id,
-                project: *project,
-                number: 0,
-                title: title.clone(),
-                description_md: description_md.clone(),
-                state: *state,
-                issue_type: *issue_type,
-                priority: *priority,
-                assignee: *assignee,
-                sort_key: sort_key.clone(),
-                archived: false,
-                parent: None,
-                milestone: None,
-                cycle: None,
-                labels: Vec::new(),
-                due: None,
-                estimate: None,
-                logged_minutes: 0,
-            });
-        }
+        Op::CreateIssue { .. } => apply_create_issue(rows, op),
         Op::UpdateIssue { id, patch } => {
             if let Some(issue) = rows.issues.get_mut(id) {
                 patch_issue(issue, patch);
@@ -818,7 +819,9 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         Op::StartTimer { .. }
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
-        | Op::UpdateTimeEntry { .. } => time::apply_op(me, rows, op),
+        | Op::UpdateTimeEntry { .. }
+        | Op::SubmitWeek { .. }
+        | Op::DecideWeek { .. } => time::apply_op(me, rows, op),
         Op::SetRate { .. }
         | Op::ArchiveRate { .. }
         | Op::SetBudget { .. }
@@ -831,6 +834,44 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         Op::SetTimeZone { name } => rows.time_zone = Some(name.clone()),
         Op::Unknown => {}
     }
+}
+
+/// Shows a new issue at once, under the fields the server will fill in.
+fn apply_create_issue(rows: &mut Rows, op: &Op) {
+    let Op::CreateIssue {
+        id,
+        project,
+        title,
+        description_md,
+        state,
+        issue_type,
+        priority,
+        assignee,
+        sort_key,
+    } = op
+    else {
+        return;
+    };
+    rows.issues.entry(*id).or_insert_with(|| IssueRow {
+        id: *id,
+        project: *project,
+        number: 0,
+        title: title.clone(),
+        description_md: description_md.clone(),
+        state: *state,
+        issue_type: *issue_type,
+        priority: *priority,
+        assignee: *assignee,
+        sort_key: sort_key.clone(),
+        archived: false,
+        parent: None,
+        milestone: None,
+        cycle: None,
+        labels: Vec::new(),
+        due: None,
+        estimate: None,
+        logged_minutes: 0,
+    });
 }
 
 /// Writes the patched fields only.
@@ -928,6 +969,8 @@ fn apply_people_op(rows: &mut Rows, op: &Op) {
         | Op::SetProjectDates { .. }
         | Op::SetCurrency { .. }
         | Op::SetTimeZone { .. }
+        | Op::SubmitWeek { .. }
+        | Op::DecideWeek { .. }
         | Op::ConnectRepo { .. }
         | Op::ArchiveRepo { .. }
         | Op::Unknown => {}
@@ -1000,6 +1043,8 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::SetProjectDates { .. }
         | Op::SetCurrency { .. }
         | Op::SetTimeZone { .. }
+        | Op::SubmitWeek { .. }
+        | Op::DecideWeek { .. }
         | Op::ConnectRepo { .. }
         | Op::ArchiveRepo { .. }
         | Op::Unknown => {}

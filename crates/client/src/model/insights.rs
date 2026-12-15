@@ -70,6 +70,7 @@ pub(crate) fn touches(row: &Row, project: ProjectId) -> bool {
         | Row::Attachment(_)
         | Row::Repo(_)
         | Row::GitLink(_)
+        | Row::WeekApproval(_)
         | Row::Unknown => false,
     }
 }

@@ -264,6 +264,15 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
         Row::Expense(expense) => Some(("expense", expense.id.as_uuid())),
         Row::Billing(billing) => Some(("billing", billing.project.as_uuid())),
         Row::ProjectProfit(profit) => Some(("project_profit", profit.project.as_uuid())),
+        Row::WeekApproval(week) => {
+            let pair = Sha256::new()
+                .chain_update(week.user.as_uuid().as_bytes())
+                .chain_update(week.week_start.days().to_be_bytes())
+                .finalize();
+            let mut id = [0; 16];
+            id.copy_from_slice(&pair[..16]);
+            Some(("week_approval", Uuid::from_bytes(id)))
+        }
         // One per workspace, and each workspace has its own cache.
         Row::Currency(_) => Some(("currency", Uuid::nil())),
         Row::TimeZone(_) => Some(("time_zone", Uuid::nil())),

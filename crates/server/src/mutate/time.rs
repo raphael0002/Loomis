@@ -14,6 +14,7 @@ struct Stored {
     running: bool,
     project: ProjectId,
     minutes: i32,
+    day: Day,
 }
 
 impl Write {
@@ -50,6 +51,7 @@ impl Write {
         day: Day,
     ) -> Result<(), MutationError> {
         let day = day.checked().map_err(|_| reject(RejectCode::Invalid))?;
+        self.week_must_be_open(day).await?;
         let project = self.may_log_on(issue).await?;
         let running = sqlx::query_scalar!(
             "SELECT id FROM time_entries WHERE user_id = $1 AND source = 'timer' \
@@ -131,6 +133,7 @@ impl Write {
         if !(1..=ENTRY_MAX_MINUTES).contains(&minutes) || note.chars().count() > NOTE_MAX {
             return Err(reject(RejectCode::Invalid));
         }
+        self.week_must_be_open(day).await?;
         let project = self.may_log_on(issue).await?;
         let record = sqlx::query_as!(
             TimeEntryRecord,
@@ -167,6 +170,7 @@ impl Write {
         let stored = self.own_entry(id).await?;
         // Time in a project the actor can no longer see is out of reach, as the project is.
         self.in_project(stored.project).await?;
+        self.week_must_be_open(stored.day).await?;
         // A running timer is stopped, never edited; a timer that logged nothing has nothing to
         // bring back.
         let refused = stored.running && (minutes.is_some() || archived.is_some())
@@ -214,6 +218,7 @@ impl Write {
     async fn own_entry(&mut self, id: TimeEntryId) -> Result<Stored, MutationError> {
         let found = sqlx::query!(
             r#"SELECT user_id, project_id, minutes,
+                   work_date - DATE '1970-01-01' AS "day!",
                    (source = 'timer' AND ended_at IS NULL AND archived_at IS NULL) AS "running!"
                FROM time_entries WHERE id = $1 FOR UPDATE"#,
             id.as_uuid()
@@ -228,7 +233,29 @@ impl Write {
             running: found.running,
             project: ProjectId::from_uuid(found.project_id),
             minutes: found.minutes,
+            day: Day::from_days(found.day),
         })
+    }
+
+    /// Refuses a write in a week that was submitted or approved: its time is as submitted until
+    /// an admin rejects it.
+    async fn week_must_be_open(&mut self, day: Day) -> Result<(), MutationError> {
+        let locked = sqlx::query_scalar!(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM week_approvals
+                   WHERE user_id = $1 AND status IN ('submitted', 'approved')
+                     AND week_start = date_trunc('week', DATE '1970-01-01' + $2::integer)::date
+               ) AS "locked!""#,
+            self.actor.user.as_uuid(),
+            day.days()
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        if locked {
+            Err(reject(RejectCode::Forbidden))
+        } else {
+            Ok(())
+        }
     }
 
     /// Logs the entry, and its issue too when the issue's total may have moved.

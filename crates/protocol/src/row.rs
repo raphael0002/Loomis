@@ -56,6 +56,8 @@ pub enum Row {
     Cycle(CycleRow),
     /// The workspace time zone, whose days the charts count in; every member.
     TimeZone(TimeZoneRow),
+    /// A week's timesheet approval; its owner, and admins for deciding it.
+    WeekApproval(WeekApprovalRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -524,4 +526,17 @@ pub struct TimeZoneRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CurrencyRow {
     pub code: String,
+}
+
+/// One person's timesheet for one week, Monday to Sunday.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WeekApprovalRow {
+    pub user: UserId,
+    pub week_start: Day,
+    pub status: domain::Approval,
+    #[serde(default)]
+    pub note: String,
+    /// Who decided it; absent while submitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<UserId>,
 }

@@ -3,7 +3,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use domain::{IssueId, TimeEntryId, UserId, elapsed_minutes};
-use protocol::{Op, TimeEntryRow, TimeSource};
+use protocol::{Op, TimeEntryRow, TimeSource, WeekApprovalRow};
 
 use super::{Model, Rows};
 
@@ -19,6 +19,18 @@ impl Model {
     /// One of your entries, archived or not.
     pub fn time_entry(&self, id: TimeEntryId) -> Option<&TimeEntryRow> {
         self.shown.time_entries.get(&id)
+    }
+
+    /// The approval of `user`'s week that starts on `monday`.
+    pub fn week_approval(&self, user: UserId, monday: domain::Day) -> Option<&WeekApprovalRow> {
+        self.shown.week_approvals.get(&(user, monday))
+    }
+
+    /// Every week approval held, in week then person order.
+    pub fn week_approvals(&self) -> Vec<&WeekApprovalRow> {
+        let mut weeks: Vec<&WeekApprovalRow> = self.shown.week_approvals.values().collect();
+        weeks.sort_by_key(|week| (week.week_start, week.user));
+        weeks
     }
 
     /// The update that puts back what `op` (an entry update) changes.
@@ -156,6 +168,46 @@ pub(super) fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
                 if let Some(archived) = archived {
                     entry.archived = *archived;
                 }
+            }
+        }
+        Op::SubmitWeek { .. } | Op::DecideWeek { .. } => apply_approval(rows, me, op),
+        _ => {}
+    }
+}
+
+/// The optimistic effect of a week approval write.
+fn apply_approval(rows: &mut Rows, me: UserId, op: &Op) {
+    match op {
+        Op::SubmitWeek { week_start, note } => {
+            let key = (me, domain::week_start(*week_start));
+            rows.week_approvals.insert(
+                key,
+                WeekApprovalRow {
+                    user: me,
+                    week_start: key.1,
+                    status: domain::Approval::Submitted,
+                    note: note.trim().to_owned(),
+                    decided_by: None,
+                },
+            );
+        }
+        Op::DecideWeek {
+            user,
+            week_start,
+            approved,
+            note,
+        } => {
+            let key = (*user, domain::week_start(*week_start));
+            if let Some(week) = rows.week_approvals.get_mut(&key)
+                && week.status == domain::Approval::Submitted
+            {
+                week.status = if *approved {
+                    domain::Approval::Approved
+                } else {
+                    domain::Approval::Rejected
+                };
+                week.decided_by = Some(me);
+                note.trim().clone_into(&mut week.note);
             }
         }
         _ => {}

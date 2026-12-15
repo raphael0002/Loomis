@@ -808,6 +808,9 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::ArchiveCycle { .. }
         // People offers the time zone to owners and admins only.
         | Op::SetTimeZone { .. }
+        // Approval is checked against the stored week; nobody else's time is edited here.
+        | Op::SubmitWeek { .. }
+        | Op::DecideWeek { .. }
         | Op::Unknown => return None,
     };
     let issue = model.issue(id)?;
@@ -862,6 +865,8 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::SetBilling { .. }
         | Op::SetCurrency { .. }
         | Op::SetTimeZone { .. }
+        | Op::SubmitWeek { .. }
+        | Op::DecideWeek { .. }
         | Op::InviteMember { .. }
         | Op::CreateProject { .. }
         | Op::CreateIssue { .. }
