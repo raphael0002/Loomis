@@ -3,30 +3,48 @@
 //! directly (its format is fixed since Win32), so no resource compiler is needed.
 use std::{env, error::Error, fs, path::PathBuf};
 
-const ICON: &str = "assets/app.ico";
+/// Icon files, their group icon id, and the first image id (image ids are shared, so each
+/// group starts past the last).
+const ICONS: [(&str, u16, u16); 3] = [
+    ("assets/app.ico", 1, 1),
+    // White ink: for a dark taskbar.
+    ("assets/tray-light.ico", 2, 101),
+    // Near-black ink: for a light taskbar.
+    ("assets/tray-dark.ico", 3, 201),
+];
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
 const LANG_EN_US: u16 = 0x0409;
 const MOVEABLE_PURE_DISCARDABLE: u16 = 0x1030;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    println!("cargo:rerun-if-changed={ICON}");
     let windows = env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows");
     let msvc = env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|target| target == "msvc");
     if !(windows && msvc) {
         return Ok(());
     }
-    let res = PathBuf::from(env::var("OUT_DIR")?).join("app.res");
-    fs::write(&res, icon_resources(&fs::read(ICON)?)?)?;
-    println!("cargo:rustc-link-arg-bins={}", res.display());
+    let mut res = Vec::new();
+    for (path, group, first) in ICONS {
+        println!("cargo:rerun-if-changed={path}");
+        res.extend(icon_resources(&fs::read(path)?, path, group, first)?);
+    }
+    let out = PathBuf::from(env::var("OUT_DIR")?).join("app.res");
+    fs::write(&out, res)?;
+    println!("cargo:rustc-link-arg-bins={}", out.display());
     Ok(())
 }
 
-/// One `RT_ICON` per image in the `.ico`, then the `RT_GROUP_ICON` (id 1) that lists them.
-fn icon_resources(ico: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
+/// One `RT_ICON` per image in the `.ico`, then the `RT_GROUP_ICON` `group_id` that lists them;
+/// image ids start at `first`.
+fn icon_resources(
+    ico: &[u8],
+    name: &str,
+    group_id: u16,
+    first: u16,
+) -> Result<Vec<u8>, Box<dyn Error>> {
     let field = |at: usize, len: usize| {
         ico.get(at..at + len)
-            .ok_or_else(|| format!("{ICON} is cut short at byte {at}"))
+            .ok_or_else(|| format!("{name} is cut short at byte {at}"))
     };
     let u16_at = |at: usize| -> Result<u16, Box<dyn Error>> {
         Ok(u16::from_le_bytes(field(at, 2)?.try_into()?))
@@ -35,7 +53,7 @@ fn icon_resources(ico: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
         Ok(u32::from_le_bytes(field(at, 4)?.try_into()?))
     };
     if u16_at(0)? != 0 || u16_at(2)? != 1 {
-        return Err(format!("{ICON} is not an icon file").into());
+        return Err(format!("{name} is not an icon file").into());
     }
     let count = u16_at(4)?;
     // A .res file opens with an empty entry (size 0, header 32, type 0, name 0) that marks it
@@ -52,7 +70,7 @@ fn icon_resources(ico: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
         let size = u32_at(entry + 8)?;
         let offset = usize::try_from(u32_at(entry + 12)?)?;
         let image = field(offset, usize::try_from(size)?)?;
-        let id = index + 1;
+        let id = first + index;
         append(&mut res, RT_ICON, id, image)?;
         // Width, height, colours, reserved; planes (at least 1), bit count; size; resource id.
         group.extend_from_slice(field(entry, 4)?);
@@ -61,7 +79,7 @@ fn icon_resources(ico: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
         group.extend_from_slice(&size.to_le_bytes());
         group.extend_from_slice(&id.to_le_bytes());
     }
-    append(&mut res, RT_GROUP_ICON, 1, &group)?;
+    append(&mut res, RT_GROUP_ICON, group_id, &group)?;
     Ok(res)
 }
 
