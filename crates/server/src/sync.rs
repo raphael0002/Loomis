@@ -233,6 +233,9 @@ pub(crate) struct Connection {
     told: HashMap<UserId, IssueId>,
     /// When this client was last sent a report, to pace the next.
     reported: Option<Instant>,
+    /// The last report sent: its project, the cursor it was made at, and the answer. A report
+    /// is only as fresh as the rows, so the same cursor gets the same answer without the work.
+    report: Option<(ProjectId, Option<i64>, ServerMessage)>,
 }
 
 impl Drop for Connection {
@@ -266,6 +269,7 @@ impl Connection {
             looking: None,
             told: HashMap::new(),
             reported: None,
+            report: None,
         }
     }
 
@@ -423,10 +427,21 @@ impl Connection {
                 if let Some(last) = self.reported {
                     tokio::time::sleep_until(last + REPORT_EVERY).await;
                 }
+                // Nothing changed since the last report: the same answer, without the work.
+                if let Some((was, cursor, reply)) = &self.report
+                    && *was == project
+                    && *cursor == self.cursor
+                {
+                    let reply = reply.clone();
+                    self.reported = Some(Instant::now());
+                    send(socket, reply).await?;
+                    return Ok(None);
+                }
                 let mut tx = db::begin_read(&self.pool, self.workspace).await?;
                 let reply = insights::load(&mut tx, &self.view, project).await?;
                 tx.commit().await?;
                 self.reported = Some(Instant::now());
+                self.report = Some((project, self.cursor, reply.clone()));
                 send(socket, reply).await?;
                 Ok(None)
             }
