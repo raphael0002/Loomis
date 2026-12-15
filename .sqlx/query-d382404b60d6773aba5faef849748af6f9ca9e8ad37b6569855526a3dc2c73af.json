@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO jobs (id, workspace_id, kind, run_at) VALUES ($1, $2, 'mail', now()) ON CONFLICT (workspace_id, kind) DO UPDATE SET run_at = least(jobs.run_at, now())",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d382404b60d6773aba5faef849748af6f9ca9e8ad37b6569855526a3dc2c73af"
+}

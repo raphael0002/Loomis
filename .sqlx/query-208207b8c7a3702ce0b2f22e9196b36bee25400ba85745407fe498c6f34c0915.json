@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE jobs SET run_at = COALESCE(\n                     (SELECT min(next_at) FROM mail_outbox WHERE sent_at IS NULL),\n                     now() + interval '1 day')\n                 WHERE workspace_id = $1 AND kind = 'mail'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "208207b8c7a3702ce0b2f22e9196b36bee25400ba85745407fe498c6f34c0915"
+}

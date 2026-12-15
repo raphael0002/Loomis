@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE invite_tokens SET opened_at = COALESCE(opened_at, now()) WHERE token_hash = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6804a00b7523791822eed80b77dec02d6757ecb90cc42b7ad55dc09d8b13d818"
+}

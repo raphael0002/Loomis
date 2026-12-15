@@ -6,6 +6,8 @@ use domain::{
 };
 use protocol::{ProjectMemberRow, RejectCode, Row};
 
+use uuid::Uuid;
+
 use super::{MutationError, Write, reject};
 use crate::db::{self, DbError};
 
@@ -42,7 +44,67 @@ impl Write {
         )
         .execute(&mut *self.tx)
         .await?;
+        self.queue_invite(user).await?;
         self.log_member(user, "insert").await
+    }
+
+    /// Makes (or remakes) the invite token and queues its email, in the invite's transaction: an
+    /// invite that cannot be mailed is not made (Copy invite covers a person already in).
+    async fn queue_invite(&mut self, user: UserId) -> Result<(), MutationError> {
+        let token = crate::auth::new_token()
+            .map_err(|_| MutationError::Db(DbError::Stored("invite token")))?;
+        sqlx::query!(
+            r#"INSERT INTO invite_tokens (workspace_id, user_id, token_hash, expires_at)
+               VALUES ($1, $2, $3, now() + interval '14 days')
+               ON CONFLICT (workspace_id, user_id) DO UPDATE
+                   SET token_hash = EXCLUDED.token_hash, created_at = now(),
+                       expires_at = EXCLUDED.expires_at, opened_at = NULL"#,
+            self.workspace.as_uuid(),
+            user.as_uuid(),
+            crate::auth::hash_token(&token)
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        let named = sqlx::query!(
+            r#"SELECT w.name AS workspace, u.name AS inviter, i.email AS "email!"
+               FROM workspaces w, users u, users i
+               WHERE w.id = $1 AND u.id = $2 AND i.id = $3"#,
+            self.workspace.as_uuid(),
+            self.actor.user.as_uuid(),
+            user.as_uuid()
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        let base = std::env::var("LOOMIS_PUBLIC_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:8080".to_owned());
+        let link = format!("{}/auth/invite/{token}", base.trim_end_matches('/'));
+        let (subject, text, html) = crate::mail::invite_message(&crate::mail::Invite {
+            workspace: &named.workspace,
+            inviter: &named.inviter,
+            email: &named.email,
+            link: &link,
+        });
+        sqlx::query!(
+            r#"INSERT INTO mail_outbox (id, workspace_id, to_email, subject, text_body, html_body)
+               VALUES ($1, $2, $3, $4, $5, $6)"#,
+            Uuid::now_v7(),
+            self.workspace.as_uuid(),
+            named.email,
+            subject,
+            text,
+            html
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        sqlx::query!(
+            "INSERT INTO jobs (id, workspace_id, kind, run_at) VALUES ($1, $2, 'mail', now()) \
+             ON CONFLICT (workspace_id, kind) DO UPDATE SET run_at = least(jobs.run_at, now())",
+            Uuid::now_v7(),
+            self.workspace.as_uuid()
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
     }
 
     /// A member who becomes a guest stops leading projects: guests never lead.

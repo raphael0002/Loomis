@@ -33,12 +33,20 @@ pub(crate) async fn work(pool: PgPool) -> Infallible {
 
 /// Runs every job due now, one at a time; returns how many ran, failed ones included.
 pub async fn run_due_jobs(pool: &PgPool) -> Result<u32, DbError> {
+    run_due_jobs_with(pool, crate::mail::Mailer::from_env()).await
+}
+
+/// `run_due_jobs` with the mailer given: tests read what was "sent" from a folder.
+pub async fn run_due_jobs_with(pool: &PgPool, mailer: crate::mail::Mailer) -> Result<u32, DbError> {
     let mut ran = 0;
     while let Some(job) = claim(pool).await? {
         let outcome = match job.kind.as_str() {
             "nightly" => nightly(pool, WorkspaceId::from_uuid(job.workspace_id)).await,
             "webhooks" => {
                 crate::webhooks::deliver(pool, WorkspaceId::from_uuid(job.workspace_id)).await
+            }
+            "mail" => {
+                crate::mail::deliver(pool, WorkspaceId::from_uuid(job.workspace_id), &mailer).await
             }
             _ => Err(DbError::Stored("job kind")),
         };
@@ -87,8 +95,8 @@ async fn claim(pool: &PgPool) -> Result<Option<Claimed>, DbError> {
 /// lock, so a zone change made while the job ran is read here rather than overwritten.
 async fn done(pool: &PgPool, id: Uuid, workspace: WorkspaceId, kind: &str) -> Result<(), DbError> {
     let mut tx = db::begin_write(pool, workspace).await?;
-    // A webhook run set its own next time (the earliest retry); it only has to let go.
-    if kind == "webhooks" {
+    // A webhook or mail run set its own next time (the earliest retry); it only has to let go.
+    if kind == "webhooks" || kind == "mail" {
         sqlx::query!(
             "UPDATE jobs SET attempts = 0, locked_until = NULL, last_error = NULL WHERE id = $1",
             id

@@ -10,7 +10,8 @@ use std::{
 use axum::{
     Json, Router,
     extract::{
-        ConnectInfo, DefaultBodyLimit, FromRequestParts, Query, Request, State, WebSocketUpgrade,
+        ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, Request, State,
+        WebSocketUpgrade,
     },
     http::{StatusCode, header, request::Parts},
     middleware::{self, Next},
@@ -73,6 +74,7 @@ pub async fn serve(
         .route("/auth/refresh", post(refresh))
         .route("/auth/sign-out", post(sign_out))
         .route("/auth/me", get(me))
+        .route("/auth/invite/{token}", get(invite_link))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&auth_limit),
             limited,
@@ -94,29 +96,7 @@ pub async fn serve(
             Arc::clone(&files_limit),
             limited,
         ));
-    // The public API: issues and tokens, under the same per-client bucket as the app.
-    let api = Router::new()
-        .route(
-            "/api/v1/tokens",
-            get(crate::api::list_tokens).post(crate::api::create_token),
-        )
-        .route("/api/v1/tokens/{id}", delete(crate::api::revoke_token))
-        .route(
-            "/api/v1/workspaces/{workspace}/issues",
-            get(crate::api::list_issues).post(crate::api::create_issue),
-        )
-        .route(
-            "/api/v1/workspaces/{workspace}/issues/{id}",
-            get(crate::api::get_issue).patch(crate::api::update_issue),
-        )
-        .route(
-            "/api/v1/workspaces/{workspace}/projects/{project}/import",
-            post(crate::api::import_issues),
-        )
-        .route_layer(middleware::from_fn_with_state(
-            Arc::clone(&api_limit),
-            limited,
-        ));
+    let api = api_routes(Arc::clone(&api_limit));
     // GitHub signs each delivery; the limit, and the handler reading at most `BODY_MAX` once the
     // repo is known, bound what an unsigned flood costs.
     let hooks = Router::new()
@@ -156,6 +136,29 @@ pub async fn serve(
         never = housekeeping => match never {},
         never = jobs => match never {},
     }
+}
+
+/// The public API's routes, under the per-client limit.
+fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/tokens",
+            get(crate::api::list_tokens).post(crate::api::create_token),
+        )
+        .route("/api/v1/tokens/{id}", delete(crate::api::revoke_token))
+        .route(
+            "/api/v1/workspaces/{workspace}/issues",
+            get(crate::api::list_issues).post(crate::api::create_issue),
+        )
+        .route(
+            "/api/v1/workspaces/{workspace}/issues/{id}",
+            get(crate::api::get_issue).patch(crate::api::update_issue),
+        )
+        .route(
+            "/api/v1/workspaces/{workspace}/projects/{project}/import",
+            post(crate::api::import_issues),
+        )
+        .route_layer(middleware::from_fn_with_state(limit, limited))
 }
 
 /// Sized for an office of about 40 people behind one address all starting the app at once.
@@ -297,6 +300,94 @@ async fn sign_out(
 
 async fn me(State(state): State<AppState>, session: Authenticated) -> Result<Json<Me>, AuthError> {
     Ok(Json(auth::me(&state.pool, session.user).await?))
+}
+
+/// Opens an invite link: marks the token opened and says how to join. The token grants nothing
+/// itself; signing in with the invited email does.
+async fn invite_link(State(state): State<AppState>, Path(token): Path<String>) -> Response {
+    match opened_invite(&state, &token).await {
+        Ok(Some((workspace, email))) => page(
+            StatusCode::OK,
+            "Your invite is ready",
+            &format!(
+                "Open Loomis and sign in with <strong>{}</strong> to join {}.",
+                crate::mail::escape(&email),
+                crate::mail::escape(&workspace)
+            ),
+        ),
+        Ok(None) => page(
+            StatusCode::NOT_FOUND,
+            "This invite link is not valid",
+            "It may have expired. Ask an admin in your workspace to send it again.",
+        ),
+        Err(error) => {
+            tracing::warn!(%error, "invite link failed");
+            page(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Something went wrong",
+                "Try again in a moment.",
+            )
+        }
+    }
+}
+
+/// The workspace and email of a live invite token, marking it opened; `None` for an unknown or
+/// expired one.
+async fn opened_invite(
+    state: &AppState,
+    token: &str,
+) -> Result<Option<(String, String)>, db::DbError> {
+    let hash = auth::hash_token(token);
+    let found = sqlx::query!(
+        r#"SELECT workspace_id, user_id, expires_at <= now() AS "expired!"
+           FROM invite_tokens WHERE token_hash = $1"#,
+        &hash
+    )
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    if found.expired {
+        return Ok(None);
+    }
+    let mut tx = db::begin_read(&state.pool, WorkspaceId::from_uuid(found.workspace_id)).await?;
+    let workspace = sqlx::query_scalar!("SELECT name FROM workspaces")
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let email = sqlx::query_scalar!("SELECT email FROM users WHERE id = $1", found.user_id)
+        .fetch_one(&state.pool)
+        .await?;
+    sqlx::query!(
+        "UPDATE invite_tokens SET opened_at = COALESCE(opened_at, now()) WHERE token_hash = $1",
+        &hash
+    )
+    .execute(&state.pool)
+    .await?;
+    Ok(Some((workspace, email)))
+}
+
+/// A small page in the app's colours; `body` is already escaped HTML.
+fn page(status: StatusCode, title: &str, body: &str) -> Response {
+    let html = format!(
+        r#"<!doctype html>
+<html><head><meta charset="utf-8"><title>{title}</title></head>
+<body style="margin:0;background:#F4F4F5;font-family:Segoe UI,Helvetica,Arial,sans-serif;color:#18181B">
+  <div style="max-width:440px;margin:15vh auto;background:#FFFFFF;border:1px solid #E4E4E7;border-radius:12px;padding:32px">
+    <div style="font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#71717A">Loomis</div>
+    <h1 style="font-size:20px;margin:12px 0 8px">{title}</h1>
+    <p style="font-size:14px;line-height:1.5;color:#3F3F46;margin:0">{body}</p>
+  </div>
+</body></html>"#,
+        title = crate::mail::escape(title),
+    );
+    (
+        status,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        html,
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
