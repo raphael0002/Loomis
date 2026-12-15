@@ -101,6 +101,13 @@ impl Rows {
     /// Drops a purged issue and everything this client holds about it.
     pub(super) fn forget(&mut self, issue: IssueId) {
         self.issues.remove(&issue);
+        for id in self.git_by_issue.remove(&issue).unwrap_or_default() {
+            if let Some(link) = self.git_links.remove(&id)
+                && let Some(list) = self.git_by_repo.get_mut(&link.repo)
+            {
+                list.retain(|kept| *kept != id);
+            }
+        }
         self.notifications.retain(|_, n| n.issue != issue);
         self.attachments.retain(|_, a| a.issue != issue);
         self.time_entries.retain(|_, e| e.issue != issue);

@@ -30,10 +30,14 @@ impl Model {
         };
         let mut links: Vec<&GitLinkRow> = self
             .shown
-            .git_links
-            .values()
-            .filter(|link| link.issue == issue)
-            .collect();
+            .git_by_issue
+            .get(&issue)
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(|id| self.shown.git_links.get(id))
+                    .collect()
+            })
+            .unwrap_or_default();
         links.sort_by(|a, b| {
             rank(a.kind)
                 .cmp(&rank(b.kind))
@@ -45,11 +49,7 @@ impl Model {
 
     /// How many branches, pull requests and commits the repo links to issues.
     pub fn repo_link_count(&self, repo: RepoId) -> usize {
-        self.shown
-            .git_links
-            .values()
-            .filter(|link| link.repo == repo)
-            .count()
+        self.shown.git_by_repo.get(&repo).map_or(0, Vec::len)
     }
 
     /// Undo for a connect is disconnecting; for a disconnect, connecting again.

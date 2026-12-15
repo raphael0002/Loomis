@@ -64,6 +64,10 @@ struct Rows {
     time_zone: Option<String>,
     repos: HashMap<RepoId, RepoRow>,
     git_links: HashMap<GitLinkId, GitLinkRow>,
+    /// The links of each issue and repo, by id: the panel and GitHub screen read these, not
+    /// every link.
+    git_by_issue: HashMap<IssueId, Vec<GitLinkId>>,
+    git_by_repo: HashMap<RepoId, Vec<GitLinkId>>,
     /// One per person and week, keyed by the week's Monday.
     week_approvals: HashMap<(UserId, Day), WeekApprovalRow>,
     templates: HashMap<TemplateId, TemplateRow>,
@@ -161,7 +165,10 @@ impl Rows {
             Row::Repo(repo) => Some(Entity::Repo(keep(&mut self.repos, repo.id, repo))),
             // Written by GitHub only; no write here changes it.
             Row::GitLink(link) => {
-                self.git_links.insert(link.id, link);
+                let (id, issue, repo) = (link.id, link.issue, link.repo);
+                self.git_links.insert(id, link);
+                index(&mut self.git_by_issue, issue, id);
+                index(&mut self.git_by_repo, repo, id);
                 None
             }
             Row::WeekApproval(week) => Some(week_entity(&mut self.week_approvals, week)),
@@ -832,6 +839,18 @@ fn keep<K: Copy + Eq + std::hash::Hash, V>(rows: &mut HashMap<K, V>, id: K, row:
 }
 
 /// Keeps a week approval under its person and Monday, and names it.
+/// Adds `id` to a per-key list once.
+fn index<K: Eq + std::hash::Hash, V: Copy + PartialEq>(
+    map: &mut HashMap<K, Vec<V>>,
+    key: K,
+    id: V,
+) {
+    let list = map.entry(key).or_default();
+    if !list.contains(&id) {
+        list.push(id);
+    }
+}
+
 fn dependency_entity(
     edges: &mut HashMap<(IssueId, IssueId), DependencyRow>,
     edge: DependencyRow,
