@@ -258,6 +258,7 @@ impl Render for Picker {
                     .role(Role::ListBoxOption)
                     .aria_label(label)
                     .aria_selected(selected)
+                    .when(selected, |option| option.aria_active_descendant())
                     .when_some(checked, |option, checked| {
                         option.aria_toggled(if checked {
                             Toggled::True
