@@ -130,7 +130,7 @@ impl Render for Palette {
                     .aria_selected(selected)
                     // The row the input points at: GPUI honors it once the focused input is
                     // an ancestor of it (it is a sibling today), so it is set here anyway.
-                    .when(selected, |option| option.aria_active_descendant())
+                    .when(selected, gpui_kit::StatefulInteractiveElement::aria_active_descendant)
                     .h(px(32.))
                     .mx_1()
                     .px_2()
