@@ -23,4 +23,4 @@ pub use config::{Config, ConfigError};
 pub use db::{DbError, bootstrap, connect, migrate};
 pub use http::serve;
 pub use jobs::run_due_jobs;
-pub use mutate::{Applied, MutationError, apply};
+pub use mutate::{Applied, Imported, MutationError, apply, import};

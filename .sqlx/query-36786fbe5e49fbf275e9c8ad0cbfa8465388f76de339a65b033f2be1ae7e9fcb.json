@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.user_id FROM memberships m JOIN users u ON u.id = m.user_id\n               WHERE m.status = 'active'\n                 AND (lower(u.email) = lower($1) OR lower(u.name) = lower($1))\n               ORDER BY lower(u.email) = lower($1) DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "memberships",
+            "name": "user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "36786fbe5e49fbf275e9c8ad0cbfa8465388f76de339a65b033f2be1ae7e9fcb"
+}

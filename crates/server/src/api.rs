@@ -236,6 +236,13 @@ async fn read_issue(
         .ok_or(ApiError::NotFound)
 }
 
+fn rejection(error: crate::MutationError) -> ApiError {
+    match error {
+        crate::MutationError::Rejected(code) => ApiError::Rejected(code),
+        crate::MutationError::Db(error) => ApiError::Db(error),
+    }
+}
+
 /// Applies one write as `user`, under every rule the app's writes follow.
 async fn write(
     state: &AppState,
@@ -250,10 +257,51 @@ async fn write(
     apply(&state.pool, workspace, user, mutation)
         .await
         .map(|_| ())
-        .map_err(|error| match error {
-            crate::MutationError::Rejected(code) => ApiError::Rejected(code),
-            crate::MutationError::Db(error) => ApiError::Db(error),
-        })
+        .map_err(rejection)
+}
+
+/// An import: the export's format and its text.
+#[derive(Deserialize)]
+pub(crate) struct ImportBody {
+    /// "jira", "linear" or "csv".
+    pub format: String,
+    pub csv: String,
+}
+
+/// What an import did.
+#[derive(Serialize)]
+pub(crate) struct ImportDone {
+    pub made: u32,
+    /// Rows that were imported before and are kept as they are.
+    pub kept: u32,
+}
+
+pub(crate) async fn import_issues(
+    State(state): State<AppState>,
+    user: ApiUser,
+    Path((workspace, project)): Path<(WorkspaceId, ProjectId)>,
+    Json(body): Json<ImportBody>,
+) -> Result<Json<ImportDone>, ApiError> {
+    let format = match body.format.as_str() {
+        "jira" => domain::ImportFormat::Jira,
+        "linear" => domain::ImportFormat::Linear,
+        "csv" => domain::ImportFormat::Csv,
+        _ => return Err(ApiError::Invalid("format")),
+    };
+    let done = crate::import(
+        &state.pool,
+        workspace,
+        user.user,
+        project,
+        format,
+        &body.csv,
+    )
+    .await
+    .map_err(rejection)?;
+    Ok(Json(ImportDone {
+        made: done.made,
+        kept: done.kept,
+    }))
 }
 
 pub(crate) async fn list_issues(

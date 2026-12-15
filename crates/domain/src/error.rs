@@ -55,4 +55,6 @@ pub enum DomainError {
     NoteTooLong,
     #[error("not an amount")]
     InvalidAmount,
+    #[error("not an issue export")]
+    InvalidExport,
 }

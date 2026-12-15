@@ -109,6 +109,10 @@ pub async fn serve(
             "/api/v1/workspaces/{workspace}/issues/{id}",
             get(crate::api::get_issue).patch(crate::api::update_issue),
         )
+        .route(
+            "/api/v1/workspaces/{workspace}/projects/{project}/import",
+            post(crate::api::import_issues),
+        )
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&api_limit),
             limited,

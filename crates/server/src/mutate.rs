@@ -19,6 +19,7 @@ mod comments;
 mod cycles;
 mod expense;
 mod github;
+mod import;
 mod money;
 mod notifications;
 mod people;
@@ -28,6 +29,7 @@ mod time;
 mod workspace;
 
 pub(crate) use approval::ApprovalRecord;
+pub use import::Imported;
 pub(crate) use planning::NewAttachment;
 
 /// What a mutation produced. A replay carries its original `sync_id` and no changes.
@@ -156,6 +158,38 @@ pub(crate) async fn attach(
     let Write { tx, changes, .. } = write;
     tx.commit().await?;
     Ok(changes)
+}
+
+/// Imports an export's issues into `project` as `user`, in one transaction: either the whole file
+/// lands or none of it. Rows imported before are kept as they are.
+pub async fn import(
+    pool: &PgPool,
+    workspace: WorkspaceId,
+    user: UserId,
+    project: ProjectId,
+    format: domain::ImportFormat,
+    text: &str,
+) -> Result<Imported, MutationError> {
+    let issues = domain::import(format, text).map_err(|_| reject(RejectCode::Invalid))?;
+    let mut tx = db::begin_write(pool, workspace).await?;
+    let found = sqlx::query!(
+        "SELECT role, can_view_financials, status FROM memberships WHERE user_id = $1",
+        user.as_uuid()
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(reject(RejectCode::Forbidden))?;
+    let actor = active(user, &found.role, found.can_view_financials, &found.status)?;
+    let mut write = Write {
+        tx,
+        workspace,
+        actor,
+        changes: Vec::new(),
+    };
+    let done = write.import_rows(project, format, &issues).await?;
+    let Write { tx, .. } = write;
+    tx.commit().await?;
+    Ok(done)
 }
 
 /// Only active members write.

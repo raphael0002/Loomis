@@ -8,6 +8,7 @@ mod error;
 mod github;
 mod home;
 mod id;
+mod import;
 mod insights;
 mod issue;
 mod member;
@@ -43,6 +44,9 @@ pub use id::{
     AttachmentId, CommentId, CycleId, ExpenseId, GitLinkId, IssueId, LabelId, MilestoneId,
     NotificationId, ProjectId, RateId, RecurringId, RepoId, TemplateId, TimeEntryId, UserId,
     ViewId, WorkflowStateId, WorkspaceId,
+};
+pub use import::{
+    ImportFormat, ImportedIssue, Record, import, import_priority, parse_records, status_category,
 };
 pub use insights::{
     Dates, burn_rate, cumulative_cost, cycle_hours, parse_dates, percentile, plan_at,
