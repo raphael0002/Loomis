@@ -869,6 +869,8 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::ArchiveRecurring { .. }
         | Op::AddDependency { .. }
         | Op::RemoveDependency { .. }
+        | Op::ConnectWebhook { .. }
+        | Op::ArchiveWebhook { .. }
         | Op::Unknown => return None,
     };
     let issue = model.issue(id)?;
@@ -933,6 +935,8 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::ArchiveRecurring { .. }
         | Op::AddDependency { .. }
         | Op::RemoveDependency { .. }
+        | Op::ConnectWebhook { .. }
+        | Op::ArchiveWebhook { .. }
         | Op::InviteMember { .. }
         | Op::CreateProject { .. }
         | Op::CreateIssue { .. }

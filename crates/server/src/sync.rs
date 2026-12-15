@@ -974,6 +974,21 @@ async fn templates_and_repeats(tx: &mut Tx) -> Result<Vec<Row>, SyncError> {
     for repeat in recurring {
         rows.push(Row::Recurring(repeat.try_into()?));
     }
+    let hooks = sqlx::query!(
+        r#"SELECT id, project_id, kind, url, archived_at IS NOT NULL AS "archived!"
+           FROM webhooks ORDER BY project_id, created_at"#
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for hook in hooks {
+        rows.push(Row::Webhook(protocol::WebhookRow {
+            id: domain::WebhookId::from_uuid(hook.id),
+            project: ProjectId::from_uuid(hook.project_id),
+            kind: db::webhook_kind(&hook.kind)?,
+            url: hook.url,
+            archived: hook.archived,
+        }));
+    }
     Ok(rows)
 }
 

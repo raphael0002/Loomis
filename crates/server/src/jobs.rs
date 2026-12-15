@@ -37,10 +37,21 @@ pub async fn run_due_jobs(pool: &PgPool) -> Result<u32, DbError> {
     while let Some(job) = claim(pool).await? {
         let outcome = match job.kind.as_str() {
             "nightly" => nightly(pool, WorkspaceId::from_uuid(job.workspace_id)).await,
+            "webhooks" => {
+                crate::webhooks::deliver(pool, WorkspaceId::from_uuid(job.workspace_id)).await
+            }
             _ => Err(DbError::Stored("job kind")),
         };
         match outcome {
-            Ok(()) => done(pool, job.id, WorkspaceId::from_uuid(job.workspace_id)).await?,
+            Ok(()) => {
+                done(
+                    pool,
+                    job.id,
+                    WorkspaceId::from_uuid(job.workspace_id),
+                    &job.kind,
+                )
+                .await?;
+            }
             Err(error) => {
                 tracing::warn!(%error, kind = job.kind, attempts = job.attempts, "job failed");
                 failed(pool, job.id, &error.to_string()).await?;
@@ -74,8 +85,19 @@ async fn claim(pool: &PgPool) -> Result<Option<Claimed>, DbError> {
 
 /// A recurring job comes back at the next 00:05 in the workspace's zone. It takes the writer
 /// lock, so a zone change made while the job ran is read here rather than overwritten.
-async fn done(pool: &PgPool, id: Uuid, workspace: WorkspaceId) -> Result<(), DbError> {
+async fn done(pool: &PgPool, id: Uuid, workspace: WorkspaceId, kind: &str) -> Result<(), DbError> {
     let mut tx = db::begin_write(pool, workspace).await?;
+    // A webhook run set its own next time (the earliest retry); it only has to let go.
+    if kind == "webhooks" {
+        sqlx::query!(
+            "UPDATE jobs SET attempts = 0, locked_until = NULL, last_error = NULL WHERE id = $1",
+            id
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Ok(());
+    }
     sqlx::query!(
         "UPDATE jobs SET run_at = (date_trunc('day', now() AT TIME ZONE w.time_zone) \
                                    + interval '1 day 5 minutes') AT TIME ZONE w.time_zone, \

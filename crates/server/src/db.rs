@@ -11,7 +11,7 @@ use domain::{
 use protocol::{
     ActivityField, AttachmentRow, CommentRow, CycleRow, GitKind, GitLinkRow, GitState, IssueRow,
     MemberRow, MilestoneRow, NotificationKind, NotificationRow, RecurringRow, Row, TemplateRow,
-    TimeEntryRow, TimeSource, ViewRow, encode_row,
+    TimeEntryRow, TimeSource, ViewRow, WebhookKind, encode_row,
 };
 use sqlx::{PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
 use uuid::Uuid;
@@ -229,6 +229,7 @@ pub(crate) async fn log_change(
         Row::Template(_) => "template",
         Row::Recurring(_) => "recurring",
         Row::Dependency(_) => "dependency",
+        Row::Webhook(_) => "webhook",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
     let sync_id = sqlx::query_scalar!(
@@ -704,6 +705,23 @@ pub(crate) const fn issue_type_sql(issue_type: IssueType) -> &'static str {
         IssueType::Bug => "bug",
         IssueType::Feature => "feature",
         IssueType::Improvement => "improvement",
+    }
+}
+
+pub(crate) fn webhook_kind(stored: &str) -> Result<WebhookKind, DbError> {
+    match stored {
+        "slack" => Ok(WebhookKind::Slack),
+        "teams" => Ok(WebhookKind::Teams),
+        "generic" => Ok(WebhookKind::Generic),
+        _ => Err(DbError::Stored("webhook kind")),
+    }
+}
+
+pub(crate) const fn webhook_kind_sql(kind: WebhookKind) -> &'static str {
+    match kind {
+        WebhookKind::Slack => "slack",
+        WebhookKind::Teams => "teams",
+        WebhookKind::Generic | WebhookKind::Unknown => "generic",
     }
 }
 

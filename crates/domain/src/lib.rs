@@ -45,7 +45,7 @@ pub use home::{
 pub use id::{
     AttachmentId, CommentId, CycleId, ExpenseId, GitLinkId, IssueId, LabelId, MilestoneId,
     NotificationId, ProjectId, RateId, RecurringId, RepoId, TemplateId, TimeEntryId, UserId,
-    ViewId, WorkflowStateId, WorkspaceId,
+    ViewId, WebhookId, WorkflowStateId, WorkspaceId,
 };
 pub use import::{
     ImportFormat, ImportedIssue, Record, import, import_priority, parse_records, status_category,

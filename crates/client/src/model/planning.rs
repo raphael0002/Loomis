@@ -68,6 +68,22 @@ impl Model {
         ids
     }
 
+    /// project's live outgoing webhooks.
+    pub fn webhooks(&self, project: ProjectId) -> Vec<&protocol::WebhookRow> {
+        let mut hooks: Vec<&protocol::WebhookRow> = self
+            .shown
+            .webhooks
+            .values()
+            .filter(|hook| hook.project == project && !hook.archived)
+            .collect();
+        hooks.sort_by_key(|hook| hook.id);
+        hooks
+    }
+
+    pub fn webhook(&self, id: domain::WebhookId) -> Option<&protocol::WebhookRow> {
+        self.shown.webhooks.get(&id)
+    }
+
     /// Issues waiting on Triage, oldest first.
     pub fn triaged(&self) -> impl Iterator<Item = &IssueRow> {
         let mut waiting: Vec<&IssueRow> = self
@@ -322,6 +338,8 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
         | Op::DecideWeek { .. }
         | Op::ConnectRepo { .. }
         | Op::ArchiveRepo { .. }
+        | Op::ConnectWebhook { .. }
+        | Op::ArchiveWebhook { .. }
         | Op::Unknown => {}
     }
 }

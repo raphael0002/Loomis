@@ -26,6 +26,7 @@ mod people;
 mod planning;
 mod template;
 mod time;
+mod webhook;
 mod workspace;
 
 pub(crate) use approval::ApprovalRecord;
@@ -311,6 +312,7 @@ impl Write {
             | Op::TriageIssue { .. }
             | Op::CreateRecurring { .. }
             | Op::ArchiveRecurring { .. } => self.template_op(op).await,
+            Op::ConnectWebhook { .. } | Op::ArchiveWebhook { .. } => self.webhook_op(op).await,
             Op::Unknown => Err(reject(RejectCode::Invalid)),
         }
     }
@@ -387,6 +389,11 @@ impl Write {
             op,
         )
         .await?;
+        // A changed issue is an event for the project's webhooks, in this same transaction.
+        if let Row::Issue(issue) = &row {
+            crate::webhooks::queue_issue(&mut self.tx, self.workspace, issue, "issue.changed")
+                .await?;
+        }
         self.changes.push(Change { sync_id, row });
         Ok(())
     }

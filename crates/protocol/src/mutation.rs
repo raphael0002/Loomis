@@ -3,11 +3,11 @@ use domain::{
     AttachmentId, CommentId, CycleId, Day, ExpenseId, Filter, Grouping, IssueId, IssueType,
     LabelId, Layout, MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole, RateId,
     Reaction, RecurringId, RepoId, SortKey, TemplateId, TimeEntryId, UserId, ViewId, Visibility,
-    WorkflowStateId, WorkspaceRole,
+    WebhookId, WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Billing, BudgetKind};
+use crate::{Billing, BudgetKind, WebhookKind};
 use uuid::Uuid;
 
 /// A credential on the wire: sent as a plain string, never printed by `Debug`, so a logged op
@@ -333,6 +333,20 @@ pub enum Op {
     RemoveDependency {
         blocker: IssueId,
         blocked: IssueId,
+    },
+    /// Posts a project's issue events to `url`; project managers only. `secret` signs the body
+    /// and is never sent back.
+    ConnectWebhook {
+        id: WebhookId,
+        project: ProjectId,
+        kind: WebhookKind,
+        url: String,
+        secret: Secret,
+    },
+    /// Removing a webhook archives it; `archived: false` is its Undo.
+    ArchiveWebhook {
+        id: WebhookId,
+        archived: bool,
     },
     /// When a project starts and should finish; project managers only.
     SetProjectDates {

@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO webhook_deliveries (id, workspace_id, webhook_id, event, payload) VALUES ($1, $2, $3, $4, $5::text::jsonb)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "715db74e4ff1bea465dabfdf9705acf5b0b29dd73b47566ac7d9fd9ef94735e6"
+}

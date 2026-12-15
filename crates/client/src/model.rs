@@ -6,15 +6,15 @@ use std::collections::{HashMap, HashSet};
 use domain::{
     Actor, AttachmentId, CommentId, CycleId, Day, ExpenseId, GitLinkId, IssueId, LabelId,
     MembershipStatus, MilestoneId, NotificationId, ProjectId, ProjectRole, RateId, Reaction,
-    RecurringId, RepoId, TemplateId, TimeEntryId, UserId, VIEWS_MAX, ViewId, WorkflowStateId,
-    project_role_for,
+    RecurringId, RepoId, TemplateId, TimeEntryId, UserId, VIEWS_MAX, ViewId, WebhookId,
+    WorkflowStateId, project_role_for,
 };
 use protocol::{
     Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, Change, CommentRow, CycleRow,
     DependencyRow, ExpenseRow, GitLinkRow, IssuePatch, IssueRow, LabelRow, MemberRow, MilestoneRow,
     Mutation, NotificationRow, Op, ProjectCostRow, ProjectMemberRow, ProjectProfitRow, ProjectRow,
     RateRow, RecurringRow, RepoRow, Row, Set, StateRow, TemplateRow, TimeEntryRow, ViewRow,
-    WeekApprovalRow,
+    WebhookRow, WeekApprovalRow,
 };
 use uuid::Uuid;
 
@@ -70,6 +70,7 @@ struct Rows {
     recurring: HashMap<RecurringId, RecurringRow>,
     /// Keyed by (blocker, blocked); removed ones stay with their flag.
     dependencies: HashMap<(IssueId, IssueId), DependencyRow>,
+    webhooks: HashMap<WebhookId, WebhookRow>,
 }
 
 impl Rows {
@@ -172,6 +173,7 @@ impl Rows {
             Row::Dependency(dependency) => {
                 Some(dependency_entity(&mut self.dependencies, dependency))
             }
+            Row::Webhook(hook) => Some(Entity::Webhook(keep(&mut self.webhooks, hook.id, hook))),
             Row::Recurring(repeat) => Some(Entity::Recurring(keep(
                 &mut self.recurring,
                 repeat.id,
@@ -213,6 +215,7 @@ enum Entity {
     Template(TemplateId),
     Recurring(RecurringId),
     Dependency(IssueId, IssueId),
+    Webhook(WebhookId),
     Currency,
     TimeZone,
     Repo(RepoId),
@@ -266,6 +269,7 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         Op::AddDependency { blocker, blocked } | Op::RemoveDependency { blocker, blocked } => {
             Some(Entity::Dependency(*blocker, *blocked))
         }
+        Op::ConnectWebhook { id, .. } | Op::ArchiveWebhook { id, .. } => Some(Entity::Webhook(*id)),
         Op::CreateIssueFromTemplate { id, .. } | Op::TriageIssue { id, .. } => {
             Some(Entity::Issue(*id))
         }
@@ -433,6 +437,8 @@ impl Model {
             | Op::AddExpense { .. }
             | Op::UpdateExpense { .. }
             | Op::SetBilling { .. }
+            | Op::ConnectWebhook { .. }
+            | Op::ArchiveWebhook { .. }
             | Op::SetCurrency { .. } => self.money_inverse(op),
             Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => self.repo_inverse(op),
             Op::SetTimeZone { .. } => Some(Op::SetTimeZone {
@@ -771,10 +777,7 @@ impl Model {
                 .shown
                 .time_entries
                 .clone_from(&self.confirmed.time_entries),
-            Entity::Rate(id) => {
-                let confirmed = self.confirmed.rates.get(&id).cloned();
-                restore(&mut self.shown.rates, id, confirmed);
-            }
+            Entity::Rate(id) => restore_map(&mut self.shown.rates, &self.confirmed.rates, id),
             Entity::Budget(project, kind) => {
                 let confirmed = self.confirmed.budgets.get(&(project, kind)).cloned();
                 restore(&mut self.shown.budgets, (project, kind), confirmed);
@@ -784,13 +787,13 @@ impl Model {
                 restore(&mut self.shown.expenses, id, confirmed);
             }
             Entity::Billing(project) => {
-                let confirmed = self.confirmed.billing.get(&project).cloned();
-                restore(&mut self.shown.billing, project, confirmed);
+                restore_map(&mut self.shown.billing, &self.confirmed.billing, project);
             }
-            Entity::Week(user, monday) => {
-                let confirmed = self.confirmed.week_approvals.get(&(user, monday)).cloned();
-                restore(&mut self.shown.week_approvals, (user, monday), confirmed);
-            }
+            Entity::Week(user, monday) => restore_map(
+                &mut self.shown.week_approvals,
+                &self.confirmed.week_approvals,
+                (user, monday),
+            ),
             Entity::Template(id) => {
                 let confirmed = self.confirmed.templates.get(&id).cloned();
                 restore(&mut self.shown.templates, id, confirmed);
@@ -803,6 +806,9 @@ impl Model {
                 let key = (from, to);
                 let confirmed = self.confirmed.dependencies.get(&key).cloned();
                 restore(&mut self.shown.dependencies, key, confirmed);
+            }
+            Entity::Webhook(id) => {
+                restore_map(&mut self.shown.webhooks, &self.confirmed.webhooks, id);
             }
             Entity::Currency => self.shown.currency.clone_from(&self.confirmed.currency),
             Entity::TimeZone => self.shown.time_zone.clone_from(&self.confirmed.time_zone),
@@ -840,6 +846,15 @@ fn week_entity(
 ) -> Entity {
     let (user, monday) = keep(weeks, (week.user, week.week_start), week);
     Entity::Week(user, monday)
+}
+
+fn restore_map<K: Copy + Eq + std::hash::Hash, V: Clone>(
+    shown: &mut HashMap<K, V>,
+    confirmed: &HashMap<K, V>,
+    id: K,
+) {
+    let row = confirmed.get(&id).cloned();
+    restore(shown, id, row);
 }
 
 fn restore<K: Eq + std::hash::Hash, V>(rows: &mut HashMap<K, V>, id: K, confirmed: Option<V>) {
@@ -950,6 +965,8 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::AddExpense { .. }
         | Op::UpdateExpense { .. }
         | Op::SetBilling { .. }
+        | Op::ConnectWebhook { .. }
+        | Op::ArchiveWebhook { .. }
         | Op::SetCurrency { .. } => money::apply_op(rows, op),
         Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => github::apply_op(rows, op),
         Op::SetTimeZone { name } => rows.time_zone = Some(name.clone()),
@@ -1104,6 +1121,8 @@ fn apply_people_op(rows: &mut Rows, op: &Op) {
         | Op::DecideWeek { .. }
         | Op::ConnectRepo { .. }
         | Op::ArchiveRepo { .. }
+        | Op::ConnectWebhook { .. }
+        | Op::ArchiveWebhook { .. }
         | Op::Unknown => {}
     }
 }
@@ -1186,6 +1205,8 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::DecideWeek { .. }
         | Op::ConnectRepo { .. }
         | Op::ArchiveRepo { .. }
+        | Op::ConnectWebhook { .. }
+        | Op::ArchiveWebhook { .. }
         | Op::Unknown => {}
     }
 }

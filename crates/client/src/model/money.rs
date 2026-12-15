@@ -3,6 +3,7 @@
 use domain::{Currency, ExpenseId, ProjectId, WorkspaceRole};
 use protocol::{
     BillingRow, BudgetKind, BudgetRow, ExpenseRow, Op, ProjectCostRow, ProjectProfitRow, RateRow,
+    WebhookRow,
 };
 
 use super::{Model, Rows};
@@ -136,6 +137,14 @@ impl Model {
                     fee_minor: billing.and_then(|b| b.fee_minor),
                 })
             }
+            Op::ConnectWebhook { id, .. } => Some(Op::ArchiveWebhook {
+                id: *id,
+                archived: true,
+            }),
+            Op::ArchiveWebhook { id, .. } => Some(Op::ArchiveWebhook {
+                id: *id,
+                archived: self.shown.webhooks.get(id)?.archived,
+            }),
             _ => None,
         }
     }
@@ -228,6 +237,26 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
         Op::SetCurrency { code } => rows.currency = Some(code.clone()),
         Op::AddExpense { .. } | Op::UpdateExpense { .. } | Op::SetBilling { .. } => {
             apply_expense_op(rows, op);
+        }
+        Op::ConnectWebhook {
+            id,
+            project,
+            kind,
+            url,
+            ..
+        } => {
+            rows.webhooks.entry(*id).or_insert_with(|| WebhookRow {
+                id: *id,
+                project: *project,
+                kind: *kind,
+                url: url.clone(),
+                archived: false,
+            });
+        }
+        Op::ArchiveWebhook { id, archived } => {
+            if let Some(hook) = rows.webhooks.get_mut(id) {
+                hook.archived = *archived;
+            }
         }
         _ => {}
     }

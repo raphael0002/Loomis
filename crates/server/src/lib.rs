@@ -17,6 +17,7 @@ mod presence;
 mod recurring;
 mod sync;
 mod view;
+mod webhooks;
 
 pub use auth::{OidcProvider, purge_sessions};
 pub use config::{Config, ConfigError};

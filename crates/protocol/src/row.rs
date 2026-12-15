@@ -3,7 +3,7 @@ use domain::{
     AttachmentId, CommentId, CycleId, Day, ExpenseId, Filter, GitLinkId, Grouping, IssueId,
     IssueType, LabelId, Layout, MembershipStatus, MilestoneId, NotificationId, Order, Priority,
     ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, SortKey, StatusCategory,
-    TemplateId, TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId, WorkspaceRole,
+    TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId, WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -64,6 +64,8 @@ pub enum Row {
     Recurring(RecurringRow),
     /// One issue blocking another; streamed with the project.
     Dependency(DependencyRow),
+    /// An outgoing webhook; only project managers receive it, as it holds a secret URL.
+    Webhook(WebhookRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -538,6 +540,31 @@ pub struct TimeZoneRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CurrencyRow {
     pub code: String,
+}
+
+/// Where a webhook posts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WebhookKind {
+    /// A Slack incoming webhook: a text message.
+    Slack,
+    /// A Teams incoming webhook: a `MessageCard`.
+    Teams,
+    /// Anywhere: the event as JSON, signed.
+    Generic,
+    /// A kind from a newer server.
+    #[serde(other)]
+    Unknown,
+}
+
+/// An outgoing webhook of a project. Its secret never streams.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebhookRow {
+    pub id: WebhookId,
+    pub project: ProjectId,
+    pub kind: WebhookKind,
+    pub url: String,
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// One issue blocking another, both in project.

@@ -265,6 +265,7 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
         Row::Billing(billing) => Some(("billing", billing.project.as_uuid())),
         Row::ProjectProfit(profit) => Some(("project_profit", profit.project.as_uuid())),
         Row::Template(template) => Some(("template", template.id.as_uuid())),
+        Row::Webhook(hook) => Some(("webhook", hook.id.as_uuid())),
         Row::Dependency(edge) => {
             let pair = Sha256::new()
                 .chain_update(edge.blocker.as_uuid().as_bytes())

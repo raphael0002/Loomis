@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO jobs (id, workspace_id, kind, run_at) VALUES ($1, $2, 'webhooks', now()) ON CONFLICT (workspace_id, kind) DO UPDATE SET run_at = least(jobs.run_at, now())",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "eb9ce337d2bd18cd75e3b8c0b1263c075fb8683e4e24d89ec4537e502934c7a7"
+}

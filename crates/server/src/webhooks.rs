@@ -1,0 +1,205 @@
+//! Outgoing webhooks: what a delivery posts, how it is signed, and the job that sends it with
+//! retries. A hook is per project; deliveries wait in a table until they are sent.
+use std::{fmt::Write as _, time::Duration};
+
+use hmac::{Hmac, KeyInit, Mac};
+use protocol::{IssueRow, WebhookKind};
+use serde_json::json;
+use sha2::Sha256;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::db::{self, DbError};
+
+/// Longest one delivery may take.
+const TIMEOUT: Duration = Duration::from_secs(10);
+/// Deliveries tried in one run, so a dead endpoint cannot hold the job.
+const BATCH: i64 = 50;
+/// Attempts before a delivery is given up.
+const TRIES_MAX: i32 = 8;
+
+/// The `X-Loomis-Signature` value: `sha256=` and the HMAC-SHA256 of `body` under `secret`, hex.
+pub(crate) fn signature(secret: &str, body: &[u8]) -> String {
+    let Ok(mut mac) = <Hmac<Sha256> as KeyInit>::new_from_slice(secret.as_bytes()) else {
+        return String::new();
+    };
+    mac.update(body);
+    let tag = mac.finalize().into_bytes();
+    let hex = tag
+        .iter()
+        .fold(String::with_capacity(64), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        });
+    format!("sha256={hex}")
+}
+
+/// The body a hook of `kind` posts: Slack a text, Teams a ``MessageCard``, anything else the event.
+pub(crate) fn body(
+    kind: WebhookKind,
+    event: &str,
+    text: &str,
+    detail: &serde_json::Value,
+) -> String {
+    match kind {
+        WebhookKind::Slack => json!({ "text": text }).to_string(),
+        WebhookKind::Teams => json!({
+            "@type": "MessageCard",
+            "@context": "http://schema.org/extensions",
+            "summary": text,
+            "themeColor": "6366F1",
+            "title": event,
+            "text": text,
+        })
+        .to_string(),
+        WebhookKind::Generic | WebhookKind::Unknown => json!({
+            "event": event,
+            "text": text,
+            "detail": detail,
+        })
+        .to_string(),
+    }
+}
+
+/// Queues one delivery per live hook of `project` for a changed issue, and wakes the sending
+/// job. Nothing is read beyond the hooks when a project has none.
+pub(crate) async fn queue_issue(
+    tx: &mut db::Tx,
+    workspace: domain::WorkspaceId,
+    issue: &IssueRow,
+    event: &str,
+) -> Result<(), DbError> {
+    let hooks = sqlx::query!(
+        "SELECT id, kind FROM webhooks WHERE project_id = $1 AND archived_at IS NULL",
+        issue.project.as_uuid()
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    if hooks.is_empty() {
+        return Ok(());
+    }
+    let named = sqlx::query!(
+        r#"SELECT p.key, s.name AS state
+           FROM projects p JOIN workflow_states s ON s.project_id = p.id AND s.id = $2
+           WHERE p.id = $1"#,
+        issue.project.as_uuid(),
+        issue.state.as_uuid()
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    let text = format!(
+        "{}-{}: {} ({})",
+        named.key, issue.number, issue.title, named.state
+    );
+    let detail = json!({
+        "issue": issue.id,
+        "project": issue.project,
+        "state": issue.state,
+        "priority": issue.priority,
+    });
+    for hook in hooks {
+        let kind = db::webhook_kind(&hook.kind)?;
+        let payload = body(kind, event, &text, &detail);
+        sqlx::query!(
+            "INSERT INTO webhook_deliveries (id, workspace_id, webhook_id, event, payload) \
+             VALUES ($1, $2, $3, $4, $5::text::jsonb)",
+            Uuid::now_v7(),
+            workspace.as_uuid(),
+            hook.id,
+            event,
+            payload
+        )
+        .execute(&mut **tx)
+        .await?;
+    }
+    sqlx::query!(
+        "INSERT INTO jobs (id, workspace_id, kind, run_at) VALUES ($1, $2, 'webhooks', now()) \
+         ON CONFLICT (workspace_id, kind) DO UPDATE SET run_at = least(jobs.run_at, now())",
+        Uuid::now_v7(),
+        workspace.as_uuid()
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Sends every due delivery of `workspace`, then sets the job's next run: the earliest retry, or
+/// a day of quiet. A failed delivery backs off (2^attempts minutes, an hour at most) and is given
+/// up after `TRIES_MAX`.
+pub(crate) async fn deliver(pool: &PgPool, workspace: domain::WorkspaceId) -> Result<(), DbError> {
+    let http = reqwest::Client::builder()
+        .timeout(TIMEOUT)
+        .build()
+        .map_err(|_| DbError::Stored("http client"))?;
+    loop {
+        let mut tx = db::begin_job(pool, workspace).await?;
+        let due = sqlx::query!(
+            r#"SELECT d.id, d.payload::text AS "payload!", w.url, w.secret
+               FROM webhook_deliveries d JOIN webhooks w ON w.id = d.webhook_id
+               WHERE d.sent_at IS NULL AND d.next_at <= now()
+               ORDER BY d.next_at LIMIT $1
+               FOR UPDATE OF d SKIP LOCKED"#,
+            BATCH
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        if due.is_empty() {
+            sqlx::query!(
+                "UPDATE jobs SET run_at = COALESCE(
+                     (SELECT min(next_at) FROM webhook_deliveries WHERE sent_at IS NULL),
+                     now() + interval '1 day')
+                 WHERE workspace_id = $1 AND kind = 'webhooks'",
+                workspace.as_uuid()
+            )
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            return Ok(());
+        }
+        tx.commit().await?;
+        for delivery in due {
+            let posted = http
+                .post(&delivery.url)
+                .header("content-type", "application/json")
+                .header(
+                    "x-loomis-signature",
+                    signature(&delivery.secret, delivery.payload.as_bytes()),
+                )
+                .body(delivery.payload)
+                .send()
+                .await;
+            let outcome = match posted {
+                Ok(response) if response.status().is_success() => Ok(()),
+                Ok(response) => Err(format!("status {}", response.status())),
+                Err(error) => Err(error.without_url().to_string()),
+            };
+            let mut tx = db::begin_job(pool, workspace).await?;
+            match outcome {
+                Ok(()) => {
+                    sqlx::query!(
+                        "UPDATE webhook_deliveries SET sent_at = now(), attempts = attempts + 1 \
+                         WHERE id = $1",
+                        delivery.id
+                    )
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                Err(error) => {
+                    sqlx::query!(
+                        r#"UPDATE webhook_deliveries SET attempts = attempts + 1,
+                               next_at = now() + least(power(2, attempts + 1), 60) * interval '1 minute',
+                               last_error = $2,
+                               sent_at = CASE WHEN attempts + 1 >= $3 THEN now() END
+                           WHERE id = $1"#,
+                        delivery.id,
+                        error.chars().take(500).collect::<String>(),
+                        TRIES_MAX
+                    )
+                    .execute(&mut *tx)
+                    .await?;
+                }
+            }
+            tx.commit().await?;
+        }
+    }
+}

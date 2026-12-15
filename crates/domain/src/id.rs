@@ -60,7 +60,8 @@ ids!(
     CycleId,
     ExpenseId,
     TemplateId,
-    RecurringId
+    RecurringId,
+    WebhookId
 );
 
 #[cfg(test)]
