@@ -53,6 +53,26 @@ impl Workspace {
         Some((project, PinTarget::View(id), format!("view “{name}”")))
     }
 
+    /// Alt+Up/Down: reorders the focused pin within its folder.
+    pub(super) fn move_pin(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self
+            .sidebar
+            .entries
+            .iter()
+            .find(|(_, focus)| focus.is_focused(window))
+            .map(|((label, target), _)| (label.clone(), *target));
+        let Some((label, target)) = focused else {
+            return self.show_toast("Focus a pinned item first: Tab to it.", cx);
+        };
+        if label == "Recent" {
+            return self.show_toast("Recent items cannot be reordered.", cx);
+        }
+        if let Err(error) = self.prefs.move_pin(target, step) {
+            return self.show_toast(format!("Loomis could not save the pin order: {error}"), cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn toggle_pin(&mut self, cx: &mut Context<Self>) {
         let Some((project, target, name)) = self.pin_target() else {
             return self.show_toast("Select an issue or open a saved view to pin it.", cx);

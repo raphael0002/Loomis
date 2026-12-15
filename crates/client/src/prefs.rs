@@ -196,6 +196,53 @@ impl Prefs {
         Ok(())
     }
 
+    /// Moves a pin `step` places within its folder (or the loose group). Out of range does
+    /// nothing. The folder's pins are renumbered in the new order.
+    pub fn move_pin(&mut self, target: PinTarget, step: isize) -> Result<(), CacheError> {
+        self.sort_pins();
+        let Some(folder) = self
+            .pins
+            .iter()
+            .find(|(pin, _)| pin.target == target)
+            .map(|(pin, _)| pin.folder.clone())
+        else {
+            return Ok(());
+        };
+        let group: Vec<usize> = self
+            .pins
+            .iter()
+            .enumerate()
+            .filter(|(_, (pin, _))| pin.folder == folder)
+            .map(|(at, _)| at)
+            .collect();
+        let Some(place) = group
+            .iter()
+            .position(|at| self.pins[*at].0.target == target)
+        else {
+            return Ok(());
+        };
+        let Some(other) = place
+            .checked_add_signed(step)
+            .filter(|to| *to < group.len())
+        else {
+            return Ok(());
+        };
+        let mut order = group.clone();
+        order.swap(place, other);
+        let base = group.iter().map(|at| self.pins[*at].1).min().unwrap_or(0);
+        for (n, at) in order.iter().enumerate() {
+            let when = base + i64::try_from(n).unwrap_or(0);
+            let (kind, id) = self.pins[*at].0.target.key();
+            self.conn.execute(
+                "UPDATE pins SET at = ?3 WHERE kind = ?1 AND target = ?2",
+                params![kind, id, when],
+            )?;
+            self.pins[*at].1 = when;
+        }
+        self.sort_pins();
+        Ok(())
+    }
+
     /// Records that `issue` was opened at `now` (seconds).
     pub fn touch(&mut self, issue: IssueId, now: i64) -> Result<(), CacheError> {
         let mut recent = self.recent.clone();

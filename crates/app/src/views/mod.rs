@@ -78,6 +78,8 @@ actions!(
         ToggleSidebar,
         PinToSidebar,
         FilePin,
+        PinUp,
+        PinDown,
         NextProject,
         PreviousProject,
         Project1,
@@ -1271,6 +1273,8 @@ fn sidebar_actions(
     .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
     .on_action(cx.listener(|this, _: &PinToSidebar, _, cx| this.toggle_pin(cx)))
     .on_action(cx.listener(|this, _: &FilePin, window, cx| this.start_filing(window, cx)))
+    .on_action(cx.listener(|this, _: &PinUp, window, cx| this.move_pin(-1, window, cx)))
+    .on_action(cx.listener(|this, _: &PinDown, window, cx| this.move_pin(1, window, cx)))
 }
 
 /// A floating view, centred across the window, `top` pixels down.

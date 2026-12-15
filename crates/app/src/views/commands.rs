@@ -12,12 +12,12 @@ use super::{
     OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMyIssues, OpenPalette, OpenPeople,
     OpenRepeat, OpenReports, OpenTimeline, OpenTimesheet, OpenTriage, OrderBy, PickAssignee,
     PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone, PickParent, PickPriority,
-    PickStatus, PinToSidebar, PreviousIssue, PreviousProject, Project1, Project2, Project3,
-    Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue, ReactToComment,
-    ReadAll, RemoveExpense, RemoveRate, ReplyToComment, SaveAsTemplate, SaveView, SendToTriage,
-    SetBilling, SetHoursBudget, SetMoneyBudget, SetProjectDates, ToggleArchived, ToggleAutoTimer,
-    ToggleChosen, ToggleExpenseBillable, ToggleFinance, ToggleLayout, ToggleRead, ToggleSidebar,
-    ToggleTheme, ToggleTimer, TriageAccept, TriageDecline, Undo,
+    PickStatus, PinDown, PinToSidebar, PinUp, PreviousIssue, PreviousProject, Project1, Project2,
+    Project3, Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue,
+    ReactToComment, ReadAll, RemoveExpense, RemoveRate, ReplyToComment, SaveAsTemplate, SaveView,
+    SendToTriage, SetBilling, SetHoursBudget, SetMoneyBudget, SetProjectDates, ToggleArchived,
+    ToggleAutoTimer, ToggleChosen, ToggleExpenseBillable, ToggleFinance, ToggleLayout, ToggleRead,
+    ToggleSidebar, ToggleTheme, ToggleTimer, TriageAccept, TriageDecline, Undo,
 };
 
 /// Where a command's keys work.
@@ -67,7 +67,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 101] = [
+pub(super) static COMMANDS: [Command; 103] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -114,6 +114,8 @@ pub(super) static COMMANDS: [Command; 101] = [
     command!("Switch light or dark theme", ToggleTheme, ["ctrl-shift-l"], scope: Anywhere, listed: true),
     command!("Pin to the sidebar", PinToSidebar, ["shift-p"], scope: Free, listed: true),
     command!("Move pin to a folder", FilePin, ["ctrl-shift-p"], scope: Free, listed: true),
+    command!("Move pin up", PinUp, ["alt-up"], scope: Free, listed: true),
+    command!("Move pin down", PinDown, ["alt-down"], scope: Free, listed: true),
     command!("Show or hide the sidebar", ToggleSidebar, ["ctrl-\\"], scope: Anywhere, listed: true),
     command!("Next project", NextProject, ["ctrl-alt-right"], scope: Anywhere, listed: true),
     command!("Previous project", PreviousProject, ["ctrl-alt-left"], scope: Anywhere, listed: true),
