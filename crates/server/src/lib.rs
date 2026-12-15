@@ -1,5 +1,6 @@
 //! Loomis server: HTTP API, WebSocket sync, jobs and integrations.
 
+mod api;
 mod auth;
 mod config;
 mod db;

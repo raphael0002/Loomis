@@ -298,6 +298,35 @@ pub(crate) fn hash_token(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
 }
 
+/// The user a bearer credential names for the REST API: a session access token, or an API token
+/// (looked up by its hash, which is all the server keeps).
+pub(crate) async fn api_user(pool: &PgPool, token: &str) -> Result<UserId, AuthError> {
+    if let Ok((_, user)) = authenticate(pool, token).await {
+        return Ok(user);
+    }
+    let hash = hash_token(token);
+    let found = sqlx::query!(
+        "SELECT id, user_id FROM api_tokens WHERE token_hash = $1 AND revoked_at IS NULL",
+        &hash
+    )
+    .fetch_optional(pool)
+    .await?;
+    let Some(found) = found else {
+        return Err(AuthError::Unauthorized);
+    };
+    // The last use is bookkeeping; it never refuses the request.
+    if let Err(error) = sqlx::query!(
+        "UPDATE api_tokens SET last_used_at = now() WHERE id = $1",
+        found.id
+    )
+    .execute(pool)
+    .await
+    {
+        tracing::warn!(%error, "api token last use not recorded");
+    }
+    Ok(UserId::from_uuid(found.user_id))
+}
+
 pub(crate) fn http_client() -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
         .timeout(PROVIDER_TIMEOUT)

@@ -222,7 +222,8 @@ impl Board {
             .issues()
             .filter(|i| {
                 i.project == project
-                    && (view.archived || !i.archived) && !i.triage
+                    && (view.archived || !i.archived)
+                    && !i.triage
                     && view.filter.matches(&facets(i))
             })
             .collect();

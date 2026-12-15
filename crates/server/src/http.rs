@@ -15,7 +15,7 @@ use axum::{
     http::{StatusCode, header, request::Parts},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
     serve::ListenerExt,
 };
 use domain::{ATTACHMENT_MAX_BYTES, UserId, WorkspaceId};
@@ -60,11 +60,12 @@ pub async fn serve(
         hub: Arc::new(Hub::new()),
         signer: Arc::new(Signer::new()?),
     };
-    let (auth_limit, sync_limit, files_limit, hooks_limit) = (
+    let (auth_limit, sync_limit, files_limit, hooks_limit, api_limit) = (
         Arc::new(per_client()),
         Arc::new(per_client()),
         Arc::new(per_client()),
         Arc::new(hooks()),
+        Arc::new(per_client()),
     );
     let auth = Router::new()
         .route("/auth/config", get(auth_config))
@@ -93,6 +94,25 @@ pub async fn serve(
             Arc::clone(&files_limit),
             limited,
         ));
+    // The public API: issues and tokens, under the same per-client bucket as the app.
+    let api = Router::new()
+        .route(
+            "/api/v1/tokens",
+            get(crate::api::list_tokens).post(crate::api::create_token),
+        )
+        .route("/api/v1/tokens/{id}", delete(crate::api::revoke_token))
+        .route(
+            "/api/v1/workspaces/{workspace}/issues",
+            get(crate::api::list_issues).post(crate::api::create_issue),
+        )
+        .route(
+            "/api/v1/workspaces/{workspace}/issues/{id}",
+            get(crate::api::get_issue).patch(crate::api::update_issue),
+        )
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&api_limit),
+            limited,
+        ));
     // GitHub signs each delivery; the limit, and the handler reading at most `BODY_MAX` once the
     // repo is known, bound what an unsigned flood costs.
     let hooks = Router::new()
@@ -103,7 +123,7 @@ pub async fn serve(
         ));
     let housekeeping = housekeeping(
         state.pool.clone(),
-        [auth_limit, sync_limit, files_limit, hooks_limit],
+        [auth_limit, sync_limit, files_limit, hooks_limit, api_limit],
     );
     let jobs = crate::jobs::work(state.pool.clone());
     let app = Router::new()
@@ -113,6 +133,7 @@ pub async fn serve(
         .merge(sockets)
         .merge(attachments)
         .merge(hooks)
+        .merge(api)
         .with_state(state);
     // Sync frames are small and latency-bound: never let Nagle hold one back.
     let listener = listener.tap_io(|stream| {
@@ -166,7 +187,7 @@ async fn limited(
 }
 
 /// Every minute: forget refilled rate-limit buckets. Every hour: purge dead sessions.
-async fn housekeeping(pool: PgPool, limiters: [Arc<Limiter>; 4]) -> std::convert::Infallible {
+async fn housekeeping(pool: PgPool, limiters: [Arc<Limiter>; 5]) -> std::convert::Infallible {
     const SWEEP: Duration = Duration::from_secs(60);
     const SWEEPS_PER_PURGE: u32 = 60;
     let mut ticks = tokio::time::interval(SWEEP);
