@@ -11,7 +11,7 @@ use gpui_kit::{
 use protocol::Op;
 use uuid::Uuid;
 
-use super::{FocusNext, FocusPrevious};
+use super::{Dismiss, FocusNext, FocusPrevious};
 use crate::{theme, ui};
 
 pub(super) struct Submitted(pub(super) Op);
@@ -24,6 +24,8 @@ pub(super) struct NewProject {
     color: &'static str,
     private: bool,
     private_focus: FocusHandle,
+    create_focus: FocusHandle,
+    cancel_focus: FocusHandle,
     error: Option<&'static str>,
     _events: [Subscription; 2],
 }
@@ -67,6 +69,8 @@ impl NewProject {
             color: theme::PROJECT_COLORS[taken % theme::PROJECT_COLORS.len()],
             private: false,
             private_focus: cx.focus_handle().tab_stop(true),
+            create_focus: cx.focus_handle().tab_stop(true),
+            cancel_focus: cx.focus_handle().tab_stop(true),
             error: None,
             _events: events,
         }
@@ -99,18 +103,20 @@ impl NewProject {
         }));
     }
 
-    /// Tab stays inside the dialog: name, key, visibility, then round again.
+    /// Tab stays inside the dialog: name, key, visibility, Create, Cancel, then round again.
     fn cycle(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         let stops = [
             self.name.focus_handle(cx),
             self.key.focus_handle(cx),
             self.private_focus.clone(),
+            self.create_focus.clone(),
+            self.cancel_focus.clone(),
         ];
         let at = stops
             .iter()
             .position(|stop| stop.is_focused(window))
             .unwrap_or(0);
-        let next = (at.cast_signed() + step).rem_euclid(3).cast_unsigned();
+        let next = (at.cast_signed() + step).rem_euclid(5).cast_unsigned();
         stops[next].focus(window, cx);
     }
 }
@@ -171,8 +177,33 @@ impl Render for NewProject {
                     })
                     .child(
                         div()
-                            .text_color(p.text_faint)
-                            .child("Enter to create · Esc to cancel"),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_color(p.text_faint)
+                                    .child("Enter to create · Esc to cancel"),
+                            )
+                            .child(
+                                ui::outlined("cancel-project", "Cancel", &self.cancel_focus, &p)
+                                    .px(px(14.))
+                                    .on_click(cx.listener(|_, _, window, cx| {
+                                        window.dispatch_action(Box::new(Dismiss), cx);
+                                    }))
+                                    .child("Cancel"),
+                            )
+                            .child(
+                                ui::primary(
+                                    "create-project",
+                                    "Create project",
+                                    &self.create_focus,
+                                    &p,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
+                                .child("Create project"),
+                            ),
                     ),
             )
     }
