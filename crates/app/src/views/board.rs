@@ -17,11 +17,11 @@ use super::{
 };
 use crate::{icons::Icon, motion, theme, ui};
 
-/// A card is 168 px tall with a 10 px gap below it; every slot in a column has this height.
+/// A card is 112 px tall with a 10 px gap below it; every slot in a column has this height.
 // ponytail: fixed height keeps columns virtualised; measure text if short cards look hollow.
-const SLOT: f32 = 178.;
-const CARD: f32 = 168.;
-const COLUMN: f32 = 232.;
+const SLOT: f32 = 122.;
+const CARD: f32 = 112.;
+const COLUMN: f32 = 272.;
 
 struct Card {
     id: IssueId,
@@ -29,8 +29,6 @@ struct Card {
     label: SharedString,
     number: SharedString,
     title: SharedString,
-    /// The description's first line, as plain text.
-    summary: Option<SharedString>,
     priority: Priority,
     /// The assignee's name.
     assignee: Option<SharedString>,
@@ -85,7 +83,6 @@ fn card_of(
         label: label.into(),
         number: number.into(),
         title: issue.title.clone().into(),
-        summary: summary(&issue.description_md),
         priority: issue.priority,
         assignee,
         due,
@@ -706,16 +703,9 @@ impl Board {
                 .when(card.archived, |title| title.text_color(p.text_muted))
                 .child(card.title.clone()),
         )
-        .children(card.summary.clone().map(|summary| {
-            div()
-                .line_clamp(1)
-                .text_size(px(12.5))
-                .text_color(p.text_muted)
-                .child(summary)
-        }))
         .child(div().flex_1())
-        .child(meta(card, row, p))
-        .child(footer(card, row, p))
+        .child(meta(card, row, p).child(footer(card, row, p)))
+        .into_any_element()
         .into_any_element()
     }
 }
@@ -833,6 +823,18 @@ fn column(
     let count = column.cards.len();
     let slots = count + usize::from(board.gap(index).is_some());
     let name = column.name.clone();
+    let may_create = this.list.can_create();
+    let state = column.state;
+    let add = ui::icon_button(
+        ("column-add", index),
+        format!("New issue in {name}"),
+        Icon::Plus,
+        p,
+    )
+    .debug_selector(move || format!("column-add-{index}"))
+    .on_click(cx.listener(move |this, _, window, cx| {
+        this.open_new_issue("", Some(state), window, cx);
+    }));
     let scroll = board
         .scrolls
         .get(&column.state)
@@ -909,13 +911,15 @@ fn column(
                         .font_weight(FontWeight::NORMAL)
                         .text_color(p.text_muted)
                         .child(count.to_string()),
-                ),
+                )
+                .child(div().flex_1())
+                .when(may_create, |head| head.child(add)),
         )
         .child(body)
         .into_any_element()
 }
 
-/// The due date and the sub-issues done.
+/// The card's bottom row: due date and sub-issues done; the caller adds the footer.
 fn meta(card: &Card, row: usize, p: &theme::Palette) -> Div {
     div()
         .h(px(22.))
@@ -972,44 +976,28 @@ fn meta(card: &Card, row: usize, p: &theme::Palette) -> Div {
         })
 }
 
-/// Who has it, and the time logged on it.
+/// The time logged on it, then who has it: an avatar, or a dashed ring when nobody does.
 fn footer(card: &Card, row: usize, p: &theme::Palette) -> Div {
+    let assignee = match card.assignee.clone() {
+        Some(name) => div()
+            .id(("assignee", row))
+            .role(Role::Image)
+            .aria_label(format!("Assigned to {name}"))
+            .child(ui::avatar(&name, 22., false, p)),
+        None => div()
+            .id(("assignee", row))
+            .role(Role::Image)
+            .aria_label("Unassigned")
+            .size(px(22.))
+            .rounded_full()
+            .border_1()
+            .border_dashed()
+            .border_color(p.border_strong),
+    };
     div()
-        .pt(px(8.))
-        .border_t_1()
-        .border_color(p.card_border)
         .flex()
         .items_center()
         .gap(px(8.))
-        .map(|footer| match card.assignee.clone() {
-            Some(name) => footer.child(
-                div()
-                    .id(("assignee", row))
-                    .role(Role::Image)
-                    .aria_label(format!("Assigned to {name}"))
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .child(ui::avatar(&name, 20., false, p))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.5))
-                            .text_color(p.text_muted)
-                            .child(name),
-                    ),
-            ),
-            None => footer.child(
-                div()
-                    .flex_1()
-                    .text_size(px(12.5))
-                    .text_color(p.text_faint)
-                    .child("Unassigned"),
-            ),
-        })
         .when(card.logged > 0, |footer| {
             let logged = super::budget::hours_text(i64::from(card.logged));
             footer.child(
@@ -1027,6 +1015,7 @@ fn footer(card: &Card, row: usize, p: &theme::Palette) -> Div {
                     .child(logged),
             )
         })
+        .child(assignee)
 }
 
 /// An empty column says how a card gets there.

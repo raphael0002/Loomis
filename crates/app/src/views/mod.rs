@@ -646,8 +646,15 @@ impl Workspace {
 
     /// Opens the New issue dialog with `title` typed in. False while the project has no state to
     /// put issues in yet (its states are syncing).
-    fn open_new_issue(&mut self, title: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let (Some(project), Some(start)) = (self.selected, self.list.start_state()) else {
+    pub(super) fn open_new_issue(
+        &mut self,
+        title: &str,
+        state: Option<domain::WorkflowStateId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (Some(project), Some(start)) = (self.selected, state.or(self.list.start_state()))
+        else {
             return false;
         };
         let (states, people) = {
@@ -765,7 +772,7 @@ impl Workspace {
                 picker::Picker::new("New issue from", choices, None, window, cx)
             });
         }
-        if !self.open_new_issue("", window, cx) {
+        if !self.open_new_issue("", None, window, cx) {
             self.show_toast(
                 "This project is still being set up. Try again in a moment.",
                 cx,

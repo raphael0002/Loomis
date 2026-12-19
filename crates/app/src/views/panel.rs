@@ -602,7 +602,7 @@ impl Workspace {
                     }
                     Value::NewIssue => {
                         self.close_picker(window, cx);
-                        self.open_new_issue("", window, cx);
+                        self.open_new_issue("", None, window, cx);
                         return;
                     }
                     _ => {}
@@ -711,7 +711,7 @@ impl Workspace {
             }
             Some(Aim::NewIssue(_)) => {
                 self.close_picker(window, cx);
-                self.open_new_issue(text, window, cx);
+                self.open_new_issue(text, None, window, cx);
                 return;
             }
             _ => return,
