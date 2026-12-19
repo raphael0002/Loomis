@@ -240,6 +240,8 @@ pub(crate) struct Workspace {
     github: Option<github::Screen>,
     /// The project's documents, shown instead of the issues while open.
     docs: Option<docs::Screen>,
+    /// This device's GitHub sign-in and the repos it reaches.
+    github_connect: Option<github::Connect>,
     /// The backlog and sprints, shown instead of the issues while open.
     sprints: Option<sprints::Screen>,
     /// A project's Triage queue, shown instead of its issues while open.
@@ -348,6 +350,7 @@ impl Workspace {
             timesheet: None,
             github: None,
             docs: None,
+            github_connect: None,
             sprints: None,
             triage: None,
             timeline: None,

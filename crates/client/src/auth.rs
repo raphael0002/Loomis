@@ -79,6 +79,26 @@ impl Auth {
         Ok(Self { http, server })
     }
 
+    /// The OAuth client id this server uses with `provider`: the desktop app signs in to GitHub
+    /// with the same app to list and hook repos.
+    pub async fn client_id(&self, provider: Provider) -> Result<String, AuthError> {
+        let name = match provider {
+            Provider::Google => "google",
+            Provider::Microsoft => "microsoft",
+            Provider::GitHub => "github",
+        };
+        let mut url = self.url("auth/config")?;
+        url.query_pairs_mut().append_pair("provider", name);
+        let config: AuthConfig = check(self.http.get(url).send().await?)?.json().await?;
+        if config.provider == provider {
+            Ok(config.client_id)
+        } else {
+            Err(AuthError::Denied(format!(
+                "this server does not sign in with {name}"
+            )))
+        }
+    }
+
     /// The providers this server signs in with, default first.
     pub async fn providers(&self) -> Result<Vec<Provider>, AuthError> {
         let config: AuthConfig = check(self.http.get(self.url("auth/config")?).send().await?)?

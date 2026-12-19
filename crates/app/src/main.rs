@@ -136,11 +136,13 @@ fn prepare(args: &Args) -> Result<Ready, String> {
             args.server
         )
     })?;
-    let tokens = TokenStore::new(
-        &credential_store()?,
-        &format!("{}@{}", args.profile, args.server),
-    )
-    .map_err(|error| format!("Loomis could not reach the Windows credential store: {error}"))?;
+    let store = credential_store()?;
+    let unreachable =
+        |error| format!("Loomis could not reach the Windows credential store: {error}");
+    let tokens = TokenStore::new(&store, &format!("{}@{}", args.profile, args.server))
+        .map_err(unreachable)?;
+    let github = TokenStore::new(&store, &format!("github:{}@{}", args.profile, args.server))
+        .map_err(unreachable)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -151,6 +153,7 @@ fn prepare(args: &Args) -> Result<Ready, String> {
         dir,
         auth,
         tokens,
+        github,
         runtime: runtime.handle().clone(),
     };
     Ok(Ready {

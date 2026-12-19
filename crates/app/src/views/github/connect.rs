@@ -1,0 +1,594 @@
+//! Connect with GitHub: sign in once on this device (GitHub's device flow: a code to enter on
+//! github.com), then pick repos from a list and connect any of them to the open project. Loomis
+//! adds the webhook itself; when GitHub refuses (a server on localhost, no admin rights), the
+//! setup goes to the clipboard as before. The GitHub token stays in this device's credential
+//! store.
+use std::sync::Arc;
+
+use client::{Device, GitHub, GitHubRepo};
+use gpui_kit::{
+    AnyElement, ClipboardItem, Div, Entity, FontWeight, Role, SharedString, Subscription, Window,
+    component::input::{Input, InputEvent, InputState},
+    div,
+    prelude::*,
+    px,
+};
+use protocol::Provider;
+
+use super::super::Workspace;
+use crate::{icons::Icon, shell::Profile, theme, ui};
+use gpui_kit::component::{Sizable as _, button::ButtonVariants as _};
+
+/// Where this device's GitHub link stands.
+enum Link {
+    /// Not signed in to GitHub, or between steps.
+    Idle,
+    /// Asking GitHub for a code, or for the repos.
+    Busy,
+    /// Waiting for the person to enter the code on GitHub.
+    Waiting(Device),
+    /// Signed in, with the repos the token reaches.
+    Ready(Vec<GitHubRepo>),
+    /// Something went wrong; the message says what.
+    Failed(String),
+}
+
+pub(in crate::views) struct Connect {
+    profile: Arc<Profile>,
+    api: Arc<GitHub>,
+    token: Option<String>,
+    link: Link,
+    search: Entity<InputState>,
+    query: String,
+    _search: Subscription,
+}
+
+/// A task's result, or that Loomis stopped before it ended.
+fn settled<T, E: std::fmt::Display>(
+    joined: Result<Result<T, E>, tokio::task::JoinError>,
+) -> Result<T, String> {
+    joined
+        .map_err(|_| "Loomis stopped.".to_owned())
+        .and_then(|done| done.map_err(|error| error.to_string()))
+}
+
+impl Workspace {
+    /// Called once the workspace opens: reads this device's GitHub sign-in, if any.
+    pub(crate) fn attach_github(
+        &mut self,
+        profile: Arc<Profile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(api) = GitHub::new() else {
+            return;
+        };
+        let token = profile.github.load().ok().flatten();
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search your repos"));
+        let events = cx.subscribe_in(&search, window, |this, search, event, _, cx| {
+            if let InputEvent::Change = event
+                && let Some(connect) = &mut this.github_connect
+            {
+                connect.query = search.read(cx).value().trim().to_lowercase();
+                cx.notify();
+            }
+        });
+        let signed_in = token.is_some();
+        self.github_connect = Some(Connect {
+            profile,
+            api: Arc::new(api),
+            token,
+            link: Link::Idle,
+            search,
+            query: String::new(),
+            _search: events,
+        });
+        if signed_in {
+            self.load_github_repos(cx);
+        }
+    }
+
+    fn set_link(&mut self, link: Link, cx: &mut Context<Self>) {
+        if let Some(connect) = &mut self.github_connect {
+            connect.link = link;
+        }
+        cx.notify();
+    }
+
+    /// Connect with GitHub: gets a code, puts it on the clipboard, opens GitHub to enter it, then
+    /// waits for the approval and lists the repos.
+    fn start_github_sign_in(&mut self, cx: &mut Context<Self>) {
+        let Some(connect) = &self.github_connect else {
+            return;
+        };
+        let (profile, api) = (connect.profile.clone(), connect.api.clone());
+        self.set_link(Link::Busy, cx);
+        let started = profile.runtime.spawn({
+            let (profile, api) = (profile.clone(), api.clone());
+            async move {
+                let client_id = profile
+                    .auth
+                    .client_id(Provider::GitHub)
+                    .await
+                    .map_err(|_| "This Loomis server has no GitHub app set up.".to_owned())?;
+                let device = api
+                    .start(&client_id)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok::<_, String>((client_id, device))
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let (client_id, device) = match settled(started.await) {
+                Ok(started) => started,
+                Err(said) => {
+                    let _ = this.update(cx, |this, cx| this.set_link(Link::Failed(said), cx));
+                    return;
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(device.user_code.clone()));
+                if crate::shell::browsable(&device.verification_uri) {
+                    cx.open_url(&device.verification_uri);
+                }
+                this.set_link(Link::Waiting(device.clone()), cx);
+            });
+            let waited = profile
+                .runtime
+                .spawn(async move { api.wait(&client_id, &device).await });
+            let token = settled(waited.await);
+            let _ = this.update(cx, |this, cx| match token {
+                Ok(token) => {
+                    if let Err(error) = profile.github.save(&token) {
+                        this.show_toast(
+                            format!("Loomis could not keep the GitHub sign-in: {error}"),
+                            cx,
+                        );
+                    }
+                    if let Some(connect) = &mut this.github_connect {
+                        connect.token = Some(token);
+                    }
+                    this.show_toast("Connected to GitHub.", cx);
+                    this.load_github_repos(cx);
+                }
+                Err(said) => this.set_link(Link::Failed(said), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Loads every repo the GitHub token reaches.
+    fn load_github_repos(&mut self, cx: &mut Context<Self>) {
+        let Some(connect) = &self.github_connect else {
+            return;
+        };
+        let Some(token) = connect.token.clone() else {
+            return;
+        };
+        let api = connect.api.clone();
+        let loading = connect
+            .profile
+            .runtime
+            .spawn(async move { api.repos(&token).await });
+        self.set_link(Link::Busy, cx);
+        cx.spawn(async move |this, cx| {
+            let repos = settled(loading.await);
+            let _ = this.update(cx, |this, cx| match repos {
+                Ok(repos) => this.set_link(Link::Ready(repos), cx),
+                Err(said) => this.set_link(Link::Failed(said), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Forgets this device's GitHub sign-in. Connected repos stay connected.
+    fn sign_out_of_github(&mut self, cx: &mut Context<Self>) {
+        let Some(connect) = &mut self.github_connect else {
+            return;
+        };
+        if let Err(error) = connect.profile.github.clear() {
+            return self.show_toast(format!("Loomis could not forget the sign-in: {error}"), cx);
+        }
+        connect.token = None;
+        self.set_link(Link::Idle, cx);
+        self.show_toast(
+            "Disconnected GitHub on this computer. Connected repos keep working.",
+            cx,
+        );
+    }
+
+    /// Connects a listed repo to the open project and adds its webhook on GitHub.
+    fn connect_listed(&mut self, name: SharedString, cx: &mut Context<Self>) {
+        let Some(project) = self.selected else {
+            return;
+        };
+        if !self.may_connect(project) {
+            return self.show_toast("Only project leads and admins connect repos.", cx);
+        }
+        let Some((step, setup)) = self.connect_named(project, &name, cx) else {
+            return;
+        };
+        let Some(connect) = &self.github_connect else {
+            return;
+        };
+        let Some(token) = connect.token.clone() else {
+            return;
+        };
+        let api = connect.api.clone();
+        let (repo, url, secret) = (setup.name.clone(), setup.url.clone(), setup.secret.clone());
+        let hooking = connect
+            .profile
+            .runtime
+            .spawn(async move { api.add_hook(&token, &repo, &url, &secret).await });
+        cx.spawn(async move |this, cx| {
+            let hooked = settled(hooking.await);
+            let _ = this.update(cx, |this, cx| {
+                let text = match hooked {
+                    Ok(()) => format!("Connected {name} and added its webhook on GitHub."),
+                    Err(said) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(setup.text()));
+                        format!(
+                            "Connected {name}. GitHub did not take the webhook ({said}); its \
+                             setup is on the clipboard."
+                        )
+                    }
+                };
+                this.show_undo(text, step, cx);
+            });
+        })
+        .detach();
+    }
+}
+
+/// The GitHub account part of the page: Connect with GitHub, the code to enter, or the list of
+/// repos to connect.
+pub(super) fn render(this: &Workspace, cx: &mut Context<Workspace>) -> Option<AnyElement> {
+    let p = theme::palette(cx);
+    let project = this.selected?;
+    let connected: Vec<String> = this
+        .engine
+        .model()
+        .repos(project)
+        .iter()
+        .map(|repo| repo.full_name.to_lowercase())
+        .collect();
+    let may = this.may_connect(project);
+    let connect = this.github_connect.as_ref()?;
+    let signed_in = connect.token.is_some();
+    let body = match &connect.link {
+        Link::Idle if !signed_in => sign_in_card(&p, cx),
+        Link::Idle | Link::Busy => busy_card(&p),
+        Link::Waiting(device) => code_card(device, &p),
+        Link::Failed(said) => failed_card(said, &p, cx),
+        Link::Ready(repos) => {
+            let list = Listed {
+                repos,
+                connected: &connected,
+                query: &connect.query,
+                may,
+            };
+            repo_list(&list, &connect.search, &p, cx)
+        }
+    };
+    Some(
+        div()
+            .id("github-account")
+            .role(Role::Group)
+            .aria_label("Your GitHub repositories")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(account_head(signed_in, cx))
+            .child(body)
+            .into_any_element(),
+    )
+}
+
+/// The section title, and Refresh and Disconnect GitHub once signed in.
+fn account_head(signed_in: bool, cx: &mut Context<Workspace>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .child("Your GitHub repositories"),
+        )
+        .child(div().flex_1())
+        .when(signed_in, |head| {
+            head.child(
+                ui::Button::new("github-refresh")
+                    .debug_selector(|| "github-refresh".to_owned())
+                    .label("Refresh")
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| this.load_github_repos(cx))),
+            )
+            .child(
+                ui::Button::new("github-sign-out")
+                    .debug_selector(|| "github-sign-out".to_owned())
+                    .label("Disconnect GitHub")
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| this.sign_out_of_github(cx))),
+            )
+        })
+}
+
+fn card(p: &theme::Palette) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_4()
+        .p_4()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(p.border)
+        .bg(p.raised.opacity(0.4))
+}
+
+fn busy_card(p: &theme::Palette) -> AnyElement {
+    let text = "Talking to GitHub…";
+    card(p)
+        .child(
+            div()
+                .id("github-busy")
+                .role(Role::Status)
+                .aria_label(text)
+                .text_color(p.text_muted)
+                .child(text),
+        )
+        .into_any_element()
+}
+
+fn sign_in_card(p: &theme::Palette, cx: &mut Context<Workspace>) -> AnyElement {
+    card(p)
+        .child(ui::icon(Icon::Github, 28., p.text))
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("Pick repos from a list"),
+                )
+                .child(div().text_size(px(12.5)).text_color(p.text_muted).child(
+                    "Connect your GitHub account once on this computer; Loomis lists \
+                             your repos and adds each webhook for you.",
+                )),
+        )
+        .child(
+            ui::Button::new("github-connect")
+                .debug_selector(|| "github-connect".to_owned())
+                .label("Connect with GitHub")
+                .primary()
+                .on_click(cx.listener(|this, _, _, cx| this.start_github_sign_in(cx))),
+        )
+        .into_any_element()
+}
+
+fn code_card(device: &Device, p: &theme::Palette) -> AnyElement {
+    let (code, uri) = (device.user_code.clone(), device.verification_uri.clone());
+    let copied = code.clone();
+    card(p)
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(p.text_muted)
+                        .child("Enter this code on GitHub; it is on your clipboard."),
+                )
+                .child(
+                    div()
+                        .id("github-code")
+                        .role(Role::Label)
+                        .aria_label(format!("Code {code}"))
+                        .font_family(theme::MONO)
+                        .text_size(px(24.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(code),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(p.text_faint)
+                        .child("Waiting for GitHub…"),
+                ),
+        )
+        .child(
+            ui::Button::new("github-copy-code")
+                .label("Copy code")
+                .ghost()
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                }),
+        )
+        .child(
+            ui::Button::new("github-open")
+                .label("Open GitHub")
+                .primary()
+                .on_click(move |_, _, cx| {
+                    if crate::shell::browsable(&uri) {
+                        cx.open_url(&uri);
+                    }
+                }),
+        )
+        .into_any_element()
+}
+
+fn failed_card(said: &str, p: &theme::Palette, cx: &mut Context<Workspace>) -> AnyElement {
+    card(p)
+        .child(
+            div()
+                .id("github-failed")
+                .role(Role::Alert)
+                .aria_label(said.to_owned())
+                .flex_1()
+                .text_color(p.bad)
+                .child(said.to_owned()),
+        )
+        .child(
+            ui::Button::new("github-retry")
+                .debug_selector(|| "github-retry".to_owned())
+                .label("Try again")
+                .outline()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let signed_in = this
+                        .github_connect
+                        .as_ref()
+                        .is_some_and(|connect| connect.token.is_some());
+                    if signed_in {
+                        this.load_github_repos(cx);
+                    } else {
+                        this.start_github_sign_in(cx);
+                    }
+                })),
+        )
+        .into_any_element()
+}
+
+/// What the repo list shows.
+struct Listed<'a> {
+    repos: &'a [GitHubRepo],
+    /// Repos connected to the open project, lowercase.
+    connected: &'a [String],
+    /// The search, lowercase.
+    query: &'a str,
+    /// Whether this person may connect repos to the project.
+    may: bool,
+}
+
+/// The repos the token reaches, narrowed by the search, each with Connect or Connected.
+fn repo_list(
+    list: &Listed,
+    search: &Entity<InputState>,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let shown: Vec<&GitHubRepo> = list
+        .repos
+        .iter()
+        .filter(|repo| list.query.is_empty() || repo.full_name.to_lowercase().contains(list.query))
+        .take(50)
+        .collect();
+    let count = shown.len();
+    let rows: Vec<AnyElement> = shown
+        .into_iter()
+        .enumerate()
+        .map(|(at, repo)| repo_row(at, repo, list, p, cx))
+        .collect();
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .w(px(320.))
+                .debug_selector(|| "github-search".to_owned())
+                .child(Input::new(search).aria_label("Search your repos")),
+        )
+        .child(
+            div()
+                .id("github-repos")
+                .role(Role::List)
+                .aria_label(format!("GitHub repos, {count}"))
+                .flex()
+                .flex_col()
+                .children(rows)
+                .when(count == 0, |empty| {
+                    empty.child(
+                        div()
+                            .px_3()
+                            .py_2()
+                            .text_color(p.text_muted)
+                            .child("No repo matches."),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+fn repo_row(
+    at: usize,
+    repo: &GitHubRepo,
+    list: &Listed,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let name: SharedString = repo.full_name.clone().into();
+    let linked = list.connected.contains(&repo.full_name.to_lowercase());
+    let hover = p.hover;
+    div()
+        .id(("github-repo", at))
+        .role(Role::ListItem)
+        .aria_label(if linked {
+            format!("{name}, connected")
+        } else {
+            name.to_string()
+        })
+        .h(px(44.))
+        .px_3()
+        .flex()
+        .items_center()
+        .gap_3()
+        .rounded(px(8.))
+        .hover(move |row| row.bg(hover))
+        .child(ui::icon(
+            if repo.private {
+                Icon::Lock
+            } else {
+                Icon::Github
+            },
+            15.,
+            p.text_muted,
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(name.clone()),
+                )
+                .children(repo.description.clone().map(|text| {
+                    div()
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(p.text_muted)
+                        .child(text)
+                })),
+        )
+        .map(|row| {
+            if linked {
+                row.child(ui::badge("Connected", p.raised, p.text_muted))
+            } else if list.may {
+                let selector = format!("github-connect-{name}");
+                row.child(
+                    ui::Button::new(("github-connect-repo", at))
+                        .debug_selector(move || selector.clone())
+                        .label("Connect")
+                        .outline()
+                        .small()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.connect_listed(name.clone(), cx);
+                        })),
+                )
+            } else {
+                row
+            }
+        })
+        .into_any_element()
+}

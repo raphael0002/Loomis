@@ -37,6 +37,8 @@ pub(crate) struct Profile {
     pub(crate) dir: PathBuf,
     pub(crate) auth: Auth,
     pub(crate) tokens: TokenStore,
+    /// This device's GitHub sign-in, for listing and hooking repos; never sent to the server.
+    pub(crate) github: TokenStore,
     pub(crate) runtime: Handle,
 }
 
@@ -200,6 +202,10 @@ impl Shell {
                 window,
                 cx,
             )
+        });
+        let profile = self.profile.clone();
+        workspace.update(cx, |workspace, cx| {
+            workspace.attach_github(profile, window, cx);
         });
         let events = cx.subscribe_in(
             &workspace,

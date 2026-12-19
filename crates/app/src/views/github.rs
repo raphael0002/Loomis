@@ -3,6 +3,9 @@
 //! lists the branches, pull requests and commits that name the issue; Shift+B copies a branch
 //! name for it. GitHub does the linking: this file only shows it.
 mod activity;
+mod connect;
+
+pub(in crate::views) use connect::Connect;
 
 use std::collections::HashMap;
 
@@ -54,13 +57,23 @@ fn offer_repo(query: &str) -> Option<String> {
     repo_name(query).map(|name| format!("Connect {name}"))
 }
 
-/// The clipboard text that sets up a repo's webhook on GitHub.
-fn setup_text(name: &str, url: &str, secret: &str) -> String {
-    format!(
-        "Webhook for {name}: on GitHub open the repo's Settings, then Webhooks, then Add \
-         webhook.\nPayload URL: {url}\nContent type: application/json\nSecret: {secret}\n\
-         Events: {EVENTS}\n"
-    )
+/// What a connected repo's webhook needs: where it posts and the secret it signs with.
+struct Setup {
+    name: String,
+    url: String,
+    secret: String,
+}
+
+impl Setup {
+    /// The clipboard text that sets the webhook up by hand on GitHub.
+    fn text(&self) -> String {
+        let Self { name, url, secret } = self;
+        format!(
+            "Webhook for {name}: on GitHub open the repo's Settings, then Webhooks, then Add \
+             webhook.\nPayload URL: {url}\nContent type: application/json\nSecret: {secret}\n\
+             Events: {EVENTS}\n"
+        )
+    }
 }
 
 impl Workspace {
@@ -135,6 +148,43 @@ impl Workspace {
         });
     }
 
+    /// Connects `name` to `project` unless it is already: the undo step and what its webhook
+    /// needs.
+    fn connect_named(
+        &mut self,
+        project: ProjectId,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<(u64, Setup)> {
+        let connected = self
+            .engine
+            .model()
+            .repos(project)
+            .iter()
+            .any(|repo| repo.full_name.eq_ignore_ascii_case(name));
+        if connected {
+            self.show_toast(format!("{name} is connected already."), cx);
+            return None;
+        }
+        let Ok(secret) = client::random_secret() else {
+            self.show_toast("Loomis could not make a webhook secret. Try again.", cx);
+            return None;
+        };
+        let id = RepoId::from_uuid(Uuid::now_v7());
+        let setup = Setup {
+            name: name.to_owned(),
+            url: self.engine.hook_url(id),
+            secret: secret.clone(),
+        };
+        let op = Op::ConnectRepo {
+            id,
+            project,
+            full_name: name.to_owned(),
+            secret: Secret::new(secret),
+        };
+        self.edit(vec![op], cx).map(|step| (step, setup))
+    }
+
     /// Connects the typed repo and puts its webhook setup on the clipboard, with Undo.
     pub(super) fn typed_repo(&mut self, project: ProjectId, text: &str, cx: &mut Context<Self>) {
         let Some(name) = repo_name(text).map(str::to_owned) else {
@@ -143,28 +193,8 @@ impl Workspace {
                 cx,
             );
         };
-        let connected = self
-            .engine
-            .model()
-            .repos(project)
-            .iter()
-            .any(|repo| repo.full_name.eq_ignore_ascii_case(&name));
-        if connected {
-            return self.show_toast(format!("{name} is connected already."), cx);
-        }
-        let Ok(secret) = client::random_secret() else {
-            return self.show_toast("Loomis could not make a webhook secret. Try again.", cx);
-        };
-        let id = RepoId::from_uuid(Uuid::now_v7());
-        let setup = setup_text(&name, &self.engine.hook_url(id), &secret);
-        let op = Op::ConnectRepo {
-            id,
-            project,
-            full_name: name.clone(),
-            secret: Secret::new(secret),
-        };
-        if let Some(step) = self.edit(vec![op], cx) {
-            cx.write_to_clipboard(ClipboardItem::new_string(setup));
+        if let Some((step, setup)) = self.connect_named(project, &name, cx) {
+            cx.write_to_clipboard(ClipboardItem::new_string(setup.text()));
             self.show_undo(
                 format!("Connected {name}. Its webhook setup is on the clipboard for GitHub."),
                 step,
@@ -429,6 +459,7 @@ pub(super) fn render(
         (key, repos)
     };
     let activity = activity::render(this, project, &p, cx);
+    let account = connect::render(this, cx);
     let screen = this.github.as_mut()?;
     screen
         .rows
@@ -474,7 +505,8 @@ pub(super) fn render(
             .overflow_y_scroll()
             .child(header(&key, may, &p))
             .children(activity)
-            .child(section_title("Repositories"))
+            .children(account)
+            .child(section_title("Connected to this project"))
             .child(repo_list(rows, may, &p))
             .child(how_it_works(&key, &p))
             .into_any_element(),
