@@ -126,6 +126,10 @@ pub(super) struct Timeline {
     drag: Option<(IssueId, Option<Edge>, i32)>,
     /// Where (window x) a bar's body was pressed: it moves by the days dragged from there.
     pressed: Option<f32>,
+    /// While a bar is dragged: the pointer's x on the chart, so the bar follows it exactly.
+    pointer: Option<f32>,
+    /// While a dependency is drawn: the pointer on the chart (x, and y down the rows).
+    link_to: Option<(f32, f32)>,
     /// The issue a dependency is being drawn from, and the row under the pointer.
     linking: Option<(IssueId, Option<IssueId>)>,
     /// The issue grid's width.
@@ -301,6 +305,8 @@ impl Workspace {
                 active: None,
                 drag: None,
                 pressed: None,
+                pointer: None,
+                link_to: None,
                 linking: None,
                 grid: GRID,
                 left: day_f32(today()) - 6.,
@@ -528,6 +534,7 @@ impl Workspace {
             return;
         };
         screen.pressed = None;
+        screen.pointer = None;
         let Some((_, _, delta)) = screen.drag.take() else {
             return;
         };
@@ -552,6 +559,7 @@ impl Workspace {
     fn drop_link(&mut self, from: IssueId, blocked: IssueId, cx: &mut Context<Self>) {
         if let Some(screen) = &mut self.timeline {
             screen.linking = None;
+            screen.link_to = None;
         }
         if from == blocked {
             return;
@@ -602,9 +610,10 @@ impl Workspace {
             Some(Edge::Start) => day.days() - span.start.days(),
             None => day.days() - grabbed.days(),
         };
-        if let Some(screen) = &mut self.timeline
-            && screen.drag != Some((drag.issue, drag.edge, delta))
-        {
+        // Every move redraws: the bar follows the pointer, the ghost snaps to whole days.
+        if let Some(screen) = &mut self.timeline {
+            let (chart_x, _) = screen.chart.get();
+            screen.pointer = Some(f32::from(event.event.position.x) - chart_x);
             screen.drag = Some((drag.issue, drag.edge, delta));
             cx.notify();
         }
@@ -613,17 +622,22 @@ impl Workspace {
     /// Tracks the row under a dependency drag.
     fn drag_over_link(
         &mut self,
-        blocked: IssueId,
+        (blocked, at): (IssueId, usize),
         event: &DragMoveEvent<LinkDrag>,
         cx: &mut Context<Workspace>,
     ) {
-        if !event.bounds.contains(&event.event.position) {
+        let position = event.event.position;
+        if !event.bounds.contains(&position) {
             return;
         }
         let from = event.drag(cx).from;
-        if let Some(screen) = &mut self.timeline
-            && screen.linking != Some((from, Some(blocked)))
-        {
+        if let Some(screen) = &mut self.timeline {
+            // The live arrow ends at the pointer: x on the chart, y down the rows.
+            let (chart_x, _) = screen.chart.get();
+            #[expect(clippy::cast_precision_loss, reason = "row counts are far inside f32")]
+            let row_top = at as f32 * ROW;
+            let y = row_top + f32::from(position.y - event.bounds.top());
+            screen.link_to = Some((f32::from(position.x) - chart_x, y));
             screen.linking = Some((from, Some(blocked)));
             cx.notify();
         }
@@ -646,6 +660,14 @@ impl Workspace {
             grid: screen.grid,
             active: screen.active,
             linking: screen.linking.and_then(|(_, to)| to),
+            live: screen
+                .drag
+                .zip(screen.pointer)
+                .map(|((issue, edge, _), pointer)| {
+                    let (chart_x, _) = screen.chart.get();
+                    let pressed = screen.pressed.map_or(pointer, |pressed| pressed - chart_x);
+                    (issue, edge, pointer, pressed)
+                }),
         };
         let drag = screen.drag;
         let handles = screen.rows.clone();
@@ -673,6 +695,28 @@ struct View {
     active: Option<IssueId>,
     /// The row a dependency drag is over.
     linking: Option<IssueId>,
+    /// The bar being dragged: its issue, which end (none: the body), and the pointer's x now
+    /// and where it was pressed, both on the chart.
+    live: Option<(IssueId, Option<Edge>, f32, f32)>,
+}
+
+/// Where the bar from `x`, `width` wide, is drawn while dragged: the body follows the pointer
+/// from where it was pressed; a grip puts its end under the pointer, never past the other end.
+fn live_place(
+    (x, width): (f32, f32),
+    edge: Option<Edge>,
+    (pointer, pressed): (f32, f32),
+    dw: f32,
+) -> (f32, f32) {
+    match edge {
+        None => (x + pointer - pressed, width),
+        Some(Edge::End) => (x, (pointer - x).max(dw)),
+        Some(Edge::Start) => {
+            let end = x + width;
+            let start = pointer.min(end - dw);
+            (start, end - start)
+        }
+    }
 }
 
 /// A row: the issue's grid cells on the left, its bar on the chart.
@@ -689,7 +733,15 @@ fn bar_row(
     let active = view.active == Some(issue);
     let target = view.linking == Some(issue);
     let ghost = preview.map(|span| ghost(span, view, p.status(row.category), p));
-    let bar = bar(row, at, view, ghost.is_some(), p).on_mouse_down(
+    let base = (
+        day_x(row.span.start, view.left, view.dw),
+        days_wide(row.span.days(), view.dw),
+    );
+    let live = view
+        .live
+        .filter(|(dragged, ..)| *dragged == issue)
+        .map(|(_, edge, pointer, pressed)| live_place(base, edge, (pointer, pressed), view.dw));
+    let bar = bar(row, at, live.unwrap_or(base), live.is_some(), p).on_mouse_down(
         gpui_kit::MouseButton::Left,
         cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, _| {
             if let Some(screen) = &mut this.timeline {
@@ -727,7 +779,7 @@ fn bar_row(
             this.drag_over_bar(event, cx);
         }))
         .on_drag_move::<LinkDrag>(cx.listener(move |this, event, _, cx| {
-            this.drag_over_link(issue, event, cx);
+            this.drag_over_link((issue, at), event, cx);
         }))
         .on_drop::<BarDrag>(cx.listener(move |this, drag, _, cx| this.drop_bar(drag, cx)))
         .on_drop::<LinkDrag>(cx.listener(move |this, drag: &LinkDrag, _, cx| {
@@ -801,10 +853,14 @@ fn grid_cells(row: &Row, grid: f32, p: &theme::Palette) -> Div {
 
 /// The bar: drag the body to move it, the grips to resize, the dot to link it. An issue with no
 /// dates is a dashed placeholder on today; dragging it gives it dates.
-fn bar(row: &Row, at: usize, view: &View, dimmed: bool, p: &theme::Palette) -> Stateful<Div> {
+fn bar(
+    row: &Row,
+    at: usize,
+    (x, width): (f32, f32),
+    lifted: bool,
+    p: &theme::Palette,
+) -> Stateful<Div> {
     let issue = row.issue;
-    let x = day_x(row.span.start, view.left, view.dw);
-    let width = days_wide(row.span.days(), view.dw);
     let colour = p.status(row.category);
     let group = SharedString::from(format!("bar-group-{at}"));
     let inside = width >= LABEL_INSIDE;
@@ -844,7 +900,8 @@ fn bar(row: &Row, at: usize, view: &View, dimmed: bool, p: &theme::Palette) -> S
                     .bg(colour.opacity(0.08))
             }
         })
-        .when(dimmed, |bar| bar.opacity(0.35))
+        // A dragged bar rises over the rows and follows the pointer; the ghost shows the dates.
+        .when(lifted, |bar| bar.shadow_lg().cursor_grabbing())
         .cursor_grab()
         .hover(gpui_kit::Styled::shadow_sm)
         .on_drag(BarDrag { issue, edge: None }, |drag, _, _, cx| {
@@ -1387,14 +1444,9 @@ pub(super) fn render(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
-    // A drag let go anywhere but on a row ends without a drop: forget where it would have landed.
-    if !cx.has_active_drag()
-        && let Some(screen) = this.timeline.as_mut()
-    {
-        screen.drag = None;
-        screen.linking = None;
+    if !cx.has_active_drag() {
+        forget_drag(this);
     }
-    this.timeline.as_ref()?;
     let p = theme::palette(cx);
     let bars = this.bars();
     let count = bars.len();
@@ -1428,7 +1480,16 @@ pub(super) fn render(
     .size_full();
     let lane = (!milestones.is_empty()).then(|| milestone_lane(&milestones, left, dw, &p));
     let backdrop = backdrop(left, dw, scale, width, &milestones, &p);
-    let arrows = arrows(arrow_routes(&bars, left, dw, top, &p));
+    let link = this
+        .timeline
+        .as_ref()
+        .and_then(|screen| live_link(screen, &bars, (left, dw, top), p.accent));
+    let arrows = arrows(
+        arrow_routes(&bars, left, dw, top, &p)
+            .into_iter()
+            .chain(link)
+            .collect(),
+    );
     let body = body(grid, list, backdrop, arrows, chart);
     Some(
         div()
@@ -1597,4 +1658,30 @@ fn body(
                 .size_full()
                 .child(list),
         )
+}
+
+/// The arrow being drawn from a bar's end to the pointer, while a dependency is dragged.
+fn live_link(
+    screen: &Timeline,
+    bars: &[Row],
+    (left, dw, top): (f32, f32, f32),
+    colour: Rgba,
+) -> Option<(Vec<(f32, f32)>, Rgba)> {
+    let (to_x, to_y) = screen.link_to?;
+    let (from, _) = screen.linking?;
+    let at = bars.iter().position(|row| row.issue == from)?;
+    #[expect(clippy::cast_precision_loss, reason = "row counts are far inside f32")]
+    let y = (at as f32).mul_add(ROW, ROW / 2. + top);
+    let start = (day_x(bars[at].span.end.plus(1), left, dw), y);
+    Some((route(start, (to_x, to_y + top)), colour))
+}
+
+/// A drag let go anywhere but on a row ends without a drop: forget where it would have landed.
+fn forget_drag(this: &mut Workspace) {
+    if let Some(screen) = this.timeline.as_mut() {
+        screen.drag = None;
+        screen.linking = None;
+        screen.pointer = None;
+        screen.link_to = None;
+    }
 }

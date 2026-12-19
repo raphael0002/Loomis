@@ -67,6 +67,9 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+# GPUI, the kit and the rest run optimized even in dev builds: unoptimized layout and text
+# shaping drop frames while dragging. Workspace crates stay at -O0 for quick rebuilds.
+opt-level = 2
 
 [profile.release]
 lto = "fat"

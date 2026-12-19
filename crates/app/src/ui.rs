@@ -60,6 +60,8 @@ fn icon_button_in(
         .tooltip(label)
         .flex_none()
         .size(px(30.))
+        // The kit pads a button with children as if it held a label; an icon alone fills it.
+        .px_0()
         .rounded(px(8.))
         .child(icon(glyph, 16., ink))
 }
