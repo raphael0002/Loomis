@@ -119,91 +119,92 @@ impl Palette {
         match mode {
             Mode::Light => Self {
                 mode,
-                canvas: c(0xfa_fa_fa),
+                // Cool, faintly blue-tinted neutrals around a violet brand accent: lively without
+                // tinting the content.
+                canvas: c(0xf5_f6_fa),
                 surface: c(0xff_ff_ff),
-                raised: c(0xf4_f4_f5),
-                border: c(0xec_ec_ee),
-                text: c(0x0a_0a_0b),
-                // #71717A in the reference; one step darker keeps 4.5:1 on hover fills.
-                text_muted: c(0x6b_6b_74),
-                text_faint: c(0x80_80_89),
-                accent: c(0x5b_5b_d6),
-                accent_text: c(0x4f_46_e5),
+                raised: c(0xf0_f1_f7),
+                border: c(0xe7_e8_f0),
+                text: c(0x0e_10_1c),
+                text_muted: c(0x5c_61_76),
+                text_faint: c(0x72_77_8c),
+                accent: c(0x5b_4c_f0),
+                accent_text: c(0x4c_3b_dd),
                 on_accent: c(0xff_ff_ff),
-                danger: c(0xb9_1c_1c),
-                bar: c(0xf9_f9_fa),
-                bar_hover: c(0xef_ef_f1),
-                border_strong: c(0xe4_e4_e7),
-                border_heavy: c(0xd4_d4_d8),
-                text_2: c(0x3f_3f_46),
-                disabled: c(0xc4_c4_ca),
-                primary: c(0x0a_0a_0b),
+                danger: c(0xbe_12_3c),
+                bar: c(0xf8_f9_fc),
+                bar_hover: c(0xec_ed_f5),
+                border_strong: c(0xdf_e1_eb),
+                border_heavy: c(0xcd_d0_de),
+                text_2: c(0x36_3a_4e),
+                disabled: c(0xc2_c5_d3),
+                primary: c(0x5b_4c_f0),
                 on_primary: c(0xff_ff_ff),
                 warn: c(0xb4_53_09),
-                warn_bg: c(0xff_f7_ed),
-                bad: c(0xb9_1c_1c),
-                bad_bg: c(0xfe_f2_f2),
-                info_bg: c(0xee_f2_ff),
+                warn_bg: c(0xff_f5_e6),
+                bad: c(0xbe_12_3c),
+                bad_bg: c(0xff_f1_f3),
+                info_bg: c(0xef_ec_ff),
                 key: c(0xff_ff_ff),
-                field: c(0xf1_f1_f3),
+                field: c(0xf0_f1_f7),
                 field_on: c(0xff_ff_ff),
                 popover: c(0xff_ff_ff),
-                live_halo: c(0xdc_fc_e7),
+                live_halo: c(0xd1_fa_e5),
                 close: c(0xc4_2b_1c),
-                hover: c(0xf1_f1_f3),
-                active: c(0xea_ea_ec),
+                hover: c(0xee_ef_f7),
+                active: c(0xe9_e6_ff),
                 control: c(0xff_ff_ff),
                 card: c(0xff_ff_ff),
-                card_border: c(0xe7_e7_ea),
-                avatar: c(0xe0_e7_ff),
-                avatar_text: c(0x37_30_a3),
-                stop_bg: c(0xfe_e2_e2),
-                well: c(0xf1_f1_f3),
+                card_border: c(0xe3_e5_ef),
+                avatar: c(0xe6_e2_ff),
+                avatar_text: c(0x3b_2f_b0),
+                stop_bg: c(0xff_e4_e8),
+                well: c(0xee_ef_f6),
                 segment: c(0xff_ff_ff),
                 statuses: statuses(mode),
             },
             Mode::Dark => Self {
                 mode,
-                canvas: c(0x0b_0b_0d),
-                surface: c(0x09_09_0b),
-                raised: c(0x1b_1b_20),
-                border: c(0x1f_1f_25),
-                text: c(0xf4_f4_f5),
-                text_muted: c(0xa1_a1_aa),
-                text_faint: c(0x8b_8b_95),
-                accent: c(0x5b_5b_d6),
-                accent_text: c(0x81_8c_f8),
+                canvas: c(0x0b_0c_12),
+                surface: c(0x0e_0f_17),
+                raised: c(0x1b_1d_28),
+                border: c(0x1f_21_2c),
+                text: c(0xf3_f4_f9),
+                text_muted: c(0xa4_a8_bb),
+                text_faint: c(0x8c_91_a6),
+                accent: c(0x68_58_ee),
+                accent_text: c(0xa3_97_ff),
                 on_accent: c(0xff_ff_ff),
-                danger: c(0xf8_71_71),
-                bar: c(0x0d_0d_10),
-                bar_hover: c(0x1b_1b_20),
-                border_strong: c(0x2a_2a_31),
-                border_heavy: c(0x3a_3a_42),
-                text_2: c(0xd4_d4_d8),
-                disabled: c(0x3f_3f_46),
-                primary: c(0xf4_f4_f5),
-                on_primary: c(0x0a_0a_0b),
+                danger: c(0xfb_71_85),
+                bar: c(0x0a_0b_10),
+                bar_hover: c(0x1b_1d_28),
+                border_strong: c(0x2a_2d_3b),
+                border_heavy: c(0x3b_3f_52),
+                text_2: c(0xd5_d8_e4),
+                disabled: c(0x3e_42_54),
+                primary: c(0x68_58_ee),
+                on_primary: c(0xff_ff_ff),
                 warn: c(0xfb_bf_24),
                 warn_bg: rgba(0xf5_9e_0b, 0.14),
-                bad: c(0xfc_a5_a5),
-                bad_bg: rgba(0xef_44_44, 0.14),
-                info_bg: rgba(0x63_66_f1, 0.16),
-                key: c(0x1f_1f_25),
-                field: c(0x16_16_1a),
-                field_on: c(0x1b_1b_20),
-                popover: c(0x14_14_18),
+                bad: c(0xfd_a4_af),
+                bad_bg: rgba(0xf4_3f_5e, 0.14),
+                info_bg: rgba(0x6e_5f_f2, 0.18),
+                key: c(0x1f_21_2c),
+                field: c(0x15_17_20),
+                field_on: c(0x1b_1d_28),
+                popover: c(0x14_16_1f),
                 live_halo: c(0x14_53_2d),
                 close: c(0xc4_2b_1c),
-                hover: c(0x15_15_19),
-                active: c(0x1f_1f_25),
-                control: c(0x14_14_18),
-                card: c(0x11_11_14),
-                card_border: c(0x23_23_29),
-                avatar: c(0x2e_2b_6b),
-                avatar_text: c(0xc7_d2_fe),
-                stop_bg: c(0x3a_16_18),
-                well: c(0x14_14_18),
-                segment: c(0x26_26_2d),
+                hover: c(0x17_19_23),
+                active: c(0x23_21_3d),
+                control: c(0x14_16_1f),
+                card: c(0x13_15_1d),
+                card_border: c(0x24_27_34),
+                avatar: c(0x30_2a_70),
+                avatar_text: c(0xd8_d3_ff),
+                stop_bg: c(0x3a_14_1c),
+                well: c(0x12_14_1c),
+                segment: c(0x27_2a_3a),
                 statuses: statuses(mode),
             },
         }
@@ -222,11 +223,11 @@ impl Palette {
     }
 }
 
-/// Status icon colours from the reference's board, darkened where light mode needs 3:1.
+/// Status colours: grey backlog, blue todo, amber in progress, green done; light mode keeps 3:1.
 fn statuses(mode: Mode) -> [Rgba; 5] {
     match mode {
-        Mode::Light => [0x78_78_81, 0x6b_6b_74, 0xb4_53_09, 0x15_80_3d, 0x78_78_81],
-        Mode::Dark => [0x8b_8b_95, 0xa1_a1_aa, 0xf5_9e_0b, 0x22_c5_5e, 0x8b_8b_95],
+        Mode::Light => [0x72_77_8c, 0x2f_6b_e0, 0xb4_53_09, 0x0f_7f_4a, 0x72_77_8c],
+        Mode::Dark => [0x8c_91_a6, 0x7c_a6_ff, 0xf5_a5_24, 0x34_d3_99, 0x6f_74_88],
     }
     .map(hex_const)
 }
@@ -286,7 +287,7 @@ pub(crate) fn sync(window: &mut Window, cx: &mut App) {
     theme.input = p.border_strong.into();
     theme.ring = p.accent.into();
     theme.caret = p.text.into();
-    theme.selection = rgba(0x63_66_f1, 0.28).into();
+    theme.selection = p.accent.opacity(0.28).into();
     theme.muted = p.raised.into();
     theme.muted_foreground = p.text_muted.into();
     theme.popover = p.popover.into();
@@ -298,6 +299,11 @@ pub(crate) fn sync(window: &mut Window, cx: &mut App) {
     // The reference dims the main button on hover: 12 % of its text colour over the fill.
     theme.primary_hover = crate::motion::lerp_color(p.primary, p.on_primary, 0.12).into();
     theme.primary_active = crate::motion::lerp_color(p.primary, p.on_primary, 0.2).into();
+    // Kit buttons read their own tokens, not `primary`.
+    theme.button_primary = theme.primary;
+    theme.button_primary_foreground = theme.primary_foreground;
+    theme.button_primary_hover = theme.primary_hover;
+    theme.button_primary_active = theme.primary_active;
     theme.accent = p.hover.into();
     theme.accent_foreground = p.text.into();
     theme.secondary = p.raised.into();
@@ -313,6 +319,9 @@ pub(crate) fn sync(window: &mut Window, cx: &mut App) {
     theme.link_active = p.accent_text.into();
     theme.scrollbar_thumb = p.border_heavy.into();
     theme.scrollbar_thumb_hover = p.text_faint.into();
+    // Kit components draw from tokens, which follow `colors` only when a theme loads: copy
+    // every colour set above into them.
+    theme.tokens = gpui_kit::component::ThemeTokens::from(theme.colors);
     cx.refresh_windows();
 }
 
