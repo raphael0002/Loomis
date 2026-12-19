@@ -22,6 +22,8 @@ use crate::{icons::Icon, motion, theme, ui};
 const SLOT: f32 = 122.;
 const CARD: f32 = 112.;
 const COLUMN: f32 = 272.;
+/// Columns share the board's width between these, so a wide window gets wide cards.
+const COLUMN_MAX: f32 = 440.;
 
 struct Card {
     id: IssueId,
@@ -34,6 +36,10 @@ struct Card {
     assignee: Option<SharedString>,
     /// "Jan 15", and whether it is overdue.
     due: Option<(SharedString, bool)>,
+    /// Its labels' names and `#RRGGBB` colours.
+    labels: Vec<(SharedString, String)>,
+    /// Its estimate, in points.
+    points: Option<u16>,
     /// Sub-issues done and counted, when it has any.
     subs: Option<(u32, u32)>,
     logged: u32,
@@ -48,6 +54,7 @@ fn card_of(
     closed: bool,
     today: Day,
     subs: Option<(u32, u32)>,
+    labels: Vec<(SharedString, String)>,
 ) -> Card {
     // Number 0 means the server has not confirmed the issue yet.
     let (number, label) = if issue.number == 0 {
@@ -87,6 +94,8 @@ fn card_of(
         assignee,
         due,
         subs: subs.filter(|(_, counted)| *counted > 0),
+        labels,
+        points: issue.estimate,
         logged: issue.logged_minutes,
         archived: issue.archived,
     }
@@ -338,6 +347,13 @@ impl Board {
                 closed,
                 today,
                 subs.get(&issue.id).copied(),
+                issue
+                    .labels
+                    .iter()
+                    .filter_map(|id| model.label(*id))
+                    .filter(|label| !label.archived)
+                    .map(|label| (label.name.clone().into(), label.color.clone()))
+                    .collect(),
             );
             self.columns[column].cards.push(card);
         }
@@ -668,6 +684,10 @@ impl Board {
         .border_color(p.card_border)
         .rounded(px(10.))
         .shadow_xs()
+        .hover({
+            let strong = p.border_strong;
+            move |card| card.border_color(strong).shadow_md()
+        })
         // Enter on a focused card arrives here too, as a keyboard click.
         .on_click(cx.listener({
             let focus = focus.clone();
@@ -686,12 +706,13 @@ impl Board {
                 .gap_2()
                 .child(
                     div()
-                        .flex_1()
+                        .flex_none()
                         .font_family(theme::MONO)
                         .text_color(p.text_faint)
                         .text_size(px(11.))
                         .child(card.number.clone()),
                 )
+                .child(label_chips(&card.labels, p))
                 .when(card.archived, |line| line.child(planning::archived_tag(p)))
                 .children(theme::priority_icon(("priority", row), card.priority, cx)),
         )
@@ -882,8 +903,9 @@ fn column(
         )
     };
     div()
-        .w(px(COLUMN))
-        .flex_none()
+        .flex_1()
+        .min_w(px(COLUMN))
+        .max_w(px(COLUMN_MAX))
         .h_full()
         .flex()
         .flex_col()
@@ -947,6 +969,27 @@ fn meta(card: &Card, row: usize, p: &theme::Palette) -> Div {
             )
         })
         .child(div().flex_1())
+        .when_some(card.points, |meta, points| {
+            let unit = if points == 1 { "point" } else { "points" };
+            meta.child(
+                div()
+                    .id(("card-points", row))
+                    .role(Role::Label)
+                    .aria_label(format!("{points} {unit}"))
+                    .h(px(20.))
+                    .min_w(px(20.))
+                    .px(px(6.))
+                    .rounded(px(5.))
+                    .bg(p.raised)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(11.))
+                    .font_family(theme::MONO)
+                    .text_color(p.text_muted)
+                    .child(points.to_string()),
+            )
+        })
         .when_some(card.subs, |meta, (done, counted)| {
             let percent = domain::progress_percent(done, counted);
             let ink = if done == counted {
@@ -1019,7 +1062,45 @@ fn footer(card: &Card, row: usize, p: &theme::Palette) -> Div {
 }
 
 /// An empty column says how a card gets there.
-const EMPTY_COLUMN: &str = "No issues. Ctrl+← or Ctrl+→ moves the selected card here.";
+const EMPTY_COLUMN: &str = "No issues";
 
 #[cfg(test)]
 mod tests;
+
+/// Up to two of the card's labels as coloured chips, then how many more there are.
+fn label_chips(labels: &[(SharedString, String)], p: &theme::Palette) -> Div {
+    let more = labels.len().saturating_sub(2);
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap_1()
+        .overflow_hidden()
+        .children(labels.iter().take(2).map(|(name, colour)| {
+            let colour = theme::hex(colour, p.text_muted);
+            div()
+                .flex_none()
+                .max_w(px(110.))
+                .h(px(18.))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .rounded_full()
+                .bg(colour.opacity(0.14))
+                .text_size(px(11.))
+                .text_color(p.text_2)
+                .child(div().flex_none().size(px(6.)).rounded_full().bg(colour))
+                .child(div().truncate().child(name.clone()))
+        }))
+        .when(more > 0, |chips| {
+            chips.child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.))
+                    .text_color(p.text_faint)
+                    .child(format!("+{more}")),
+            )
+        })
+}
