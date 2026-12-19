@@ -1086,11 +1086,11 @@ pub(super) fn render(
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(Input::new(&panel.title).aria_label("Title")),
                     )
-                    .child(div().flex().flex_col().children(rows).children(add))
-                    .children([sections, time])
-                    .children(git)
-                    .child(titled("Description", body, &p))
-                    .child(thread),
+                    .child(details(rows, add, &p))
+                    .child(divided(titled("Description", body, &p), &p))
+                    .children([sections, time].map(|section| divided(section, &p)))
+                    .children(git.map(|section| divided(section, &p)))
+                    .child(divided(thread, &p)),
             )
             .into_any_element(),
     )
@@ -1123,6 +1123,7 @@ fn add_property(unset: &[Property], focus: &FocusHandle) -> Option<AnyElement> {
     Some(
         div()
             .pt_1()
+            .flex()
             .child(
                 ui::Button::new("add-property")
                     .debug_selector(|| "add-property".to_owned())
@@ -1513,4 +1514,27 @@ impl Leads {
             _ => None,
         }
     }
+}
+
+/// The issue's properties in one card, with Add property under them.
+fn details(rows: Vec<impl IntoElement>, add: Option<AnyElement>, p: &theme::Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .p(px(6.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(p.card_border)
+        .bg(p.raised.opacity(0.35))
+        .children(rows)
+        .children(add.map(|add| div().px(px(4.)).pb(px(2.)).child(add)))
+}
+
+/// A section under the details, set apart by a hairline above it.
+fn divided(section: impl IntoElement, p: &theme::Palette) -> Div {
+    div()
+        .pt(px(16.))
+        .border_t_1()
+        .border_color(p.border)
+        .child(section)
 }

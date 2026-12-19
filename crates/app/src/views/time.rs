@@ -554,6 +554,7 @@ pub(super) fn render_section(
         .children(entries)
         .child(
             div()
+                .flex()
                 .text_color(p.text_faint)
                 .text_size(px(12.))
                 .child(ui::action_button("log-time", "Log time", "Shift+T", LogTime).ghost()),

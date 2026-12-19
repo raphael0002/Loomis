@@ -910,7 +910,7 @@ pub(super) fn render_sections(
                 .gap_1()
                 .child(heading("Attachments"))
                 .children(files)
-                .child(div().child(
+                .child(div().flex().child(
                     ui::action_button("attach-file", "Attach file", "Shift+A", AttachFile).ghost(),
                 )),
         )
