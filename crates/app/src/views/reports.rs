@@ -123,6 +123,27 @@ impl Workspace {
         }
     }
 
+    /// Writes hours per project as CSV in Documents, or says why not.
+    fn export_report(&mut self, cx: &mut Context<Self>) {
+        let rows: Vec<(String, i64, Option<u32>)> = self
+            .report()
+            .lines
+            .into_iter()
+            .map(|line| (line.name, line.minutes, line.percent))
+            .collect();
+        if rows.is_empty() {
+            return self.show_toast("Nothing to export: there is no project yet.", cx);
+        }
+        let folder = crate::paths::documents();
+        let path = folder.join(format!("loomis-time-{}.csv", super::planning::today()));
+        let written = std::fs::create_dir_all(&folder)
+            .and_then(|()| std::fs::write(&path, crate::export::time_csv(&rows)));
+        match written {
+            Ok(()) => self.show_toast(format!("Exported to {}", path.display()), cx),
+            Err(error) => self.show_toast(format!("Could not export: {error}"), cx),
+        }
+    }
+
     /// A row's click or Enter: the project's Time & budget.
     fn open_report_line(
         &mut self,
@@ -178,7 +199,7 @@ pub(super) fn render(
                     .flex()
                     .flex_col()
                     .gap(px(18.))
-                    .child(header(workspace, &p))
+                    .child(header(workspace, &p, cx))
                     .child(figures(&report, &p))
                     .child(
                         div()
@@ -194,8 +215,24 @@ pub(super) fn render(
     )
 }
 
+/// The breadcrumb and title, with Export report on the right.
+fn header(workspace: SharedString, p: &theme::Palette, cx: &mut Context<Workspace>) -> Div {
+    let export = ui::Button::new("export-report")
+        .debug_selector(|| "export-report".to_owned())
+        .label("Export report")
+        .outline()
+        .tooltip("Hours per project as CSV, in Documents")
+        .on_click(cx.listener(|this, _, _, cx| this.export_report(cx)));
+    div()
+        .flex()
+        .items_end()
+        .justify_between()
+        .child(title(workspace, p))
+        .child(export)
+}
+
 /// Workspace › Reports, and the title.
-fn header(workspace: SharedString, p: &theme::Palette) -> Div {
+fn title(workspace: SharedString, p: &theme::Palette) -> Div {
     div()
         .flex()
         .flex_col()

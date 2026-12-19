@@ -74,6 +74,21 @@ pub(super) fn csv(lines: &[Line], currency: Currency) -> String {
     out
 }
 
+/// Time per project as CSV: project, hours, and how much of its budget is used, if it has one.
+pub(super) fn time_csv(rows: &[(String, i64, Option<u32>)]) -> String {
+    let mut out = "project,hours,budget_used_percent\r\n".to_owned();
+    for (project, minutes, used) in rows {
+        let used = used.map_or_else(String::new, |used| used.to_string());
+        let _ = write!(
+            out,
+            "{},{},{used}\r\n",
+            field(project),
+            hours_text(*minutes)
+        );
+    }
+    out
+}
+
 /// Escapes a string for a PDF literal: `\`, `(` and `)`.
 fn pdf_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
