@@ -1,31 +1,70 @@
-//! Timeline (Gantt): a project's issues as bars from start to due, with a today line, zoom by
-//! day/week/month/quarter, drag to move a bar or resize its ends, and a drag from a bar's link dot
-//! to another issue to make it a dependency. Chips on a row name what it waits on, in the danger
-//! colour when the successor starts before its blocker ends.
-use std::{collections::HashMap, fmt::Write as _};
+//! Timeline (Gantt, G then A): an issue grid beside a chart, split by a draggable edge. The chart
+//! has a fixed width per day at each zoom (Days, Weeks, Months, Quarters) and scrolls sideways
+//! with Shift+wheel or a sideways swipe; Ctrl+wheel zooms around the pointer. Bars move by their
+//! body and resize by their ends, with a ghost and the new dates shown until the drop; the dot at
+//! a bar's end draws a finish-to-start dependency, drawn as an arrow, red when the successor
+//! starts too early. Rows keep outline order (sub-issues under their parent), so a moved bar
+//! stays in its row.
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    fmt::Write as _,
+    rc::Rc,
+};
 
 use domain::{Day, Edge, IssueId, Scale, Span, StatusCategory, violated};
 use gpui_kit::{
-    AnyElement, Div, DragMoveEvent, FocusHandle, FontWeight, Role, SharedString, Stateful, Window,
-    div, prelude::*, px, relative, uniform_list,
+    AnyElement, Bounds, Div, DragMoveEvent, FocusHandle, FontWeight, PathBuilder, Pixels, Rgba,
+    Role, ScrollEvent, SharedString, Stateful, UniformListScrollHandle, Window, canvas, div, point,
+    prelude::*, px, uniform_list,
 };
 use protocol::{IssuePatch, Op, Set};
 
 use super::{
     OpenTimeline, Workspace,
-    planning::{self, date_text, today},
+    planning::{MONTHS, date_text, today},
     sidebar::control,
 };
-use crate::theme;
+use crate::{icons::Icon, theme, ui};
 
-/// Width of the issue column on the left.
-const TREE: f32 = 280.;
+/// The issue grid's width at first, and how far its edge may be dragged.
+const GRID: f32 = 360.;
+const GRID_MIN: f32 = 220.;
+const GRID_MAX: f32 = 680.;
+/// The Start and Due columns show once the grid is this wide.
+const GRID_DATES: f32 = 420.;
 /// Height of one row, and of the bars in it.
-const ROW: f32 = 34.;
-const BAR: f32 = 18.;
+const ROW: f32 = 36.;
+const BAR: f32 = 22.;
+/// One tier of the date header, and the milestone lane under it.
+const TIER: f32 = 24.;
+const LANE: f32 = 24.;
+/// Bars this wide or wider carry their title inside.
+const LABEL_INSIDE: f32 = 72.;
+
+/// Pixels per day at each zoom.
+const fn day_width(scale: Scale) -> f32 {
+    match scale {
+        Scale::Day => 48.,
+        Scale::Week => 24.,
+        Scale::Month => 8.,
+        Scale::Quarter => 3.,
+    }
+}
+
+const SCALES: [Scale; 4] = [Scale::Day, Scale::Week, Scale::Month, Scale::Quarter];
+
+const fn scale_label(scale: Scale) -> &'static str {
+    match scale {
+        Scale::Day => "Days",
+        Scale::Week => "Weeks",
+        Scale::Month => "Months",
+        Scale::Quarter => "Quarters",
+    }
+}
 
 /// A bar being dragged: which issue, and which end (a `Start` grip resizes the start, an `End`
-/// grip the end, and the body moves both by resizing neither: see `moved`).
+/// grip the end, and the body moves both).
 #[derive(Clone)]
 struct BarDrag {
     issue: IssueId,
@@ -38,8 +77,18 @@ struct LinkDrag {
     from: IssueId,
 }
 
+/// The grid's edge being dragged.
+#[derive(Clone)]
+struct GridEdge;
+
 /// The ghost bar on the chart is the drag's picture, so nothing follows the pointer.
 impl Render for BarDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+impl Render for GridEdge {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
     }
@@ -51,10 +100,12 @@ impl Render for LinkDrag {
         div()
             .px(px(8.))
             .py(px(3.))
-            .rounded(px(5.))
-            .bg(p.raised)
+            .rounded(px(6.))
+            .bg(p.text)
+            .text_color(p.surface)
             .text_size(px(11.))
-            .child("Link")
+            .shadow_sm()
+            .child("Drop on the issue that waits")
     }
 }
 
@@ -64,8 +115,9 @@ pub(super) struct Timeline {
     scale: Scale,
     /// One per row, in order.
     rows: Vec<FocusHandle>,
-    /// Zoom out and in.
-    zoom: [FocusHandle; 2],
+    /// The zoom tabs and Today.
+    scales: [FocusHandle; 4],
+    today_focus: FocusHandle,
     /// The portfolio button, and whether every project is shown rather than one.
     portfolio_focus: FocusHandle,
     portfolio: bool,
@@ -76,6 +128,13 @@ pub(super) struct Timeline {
     pressed: Option<f32>,
     /// The issue a dependency is being drawn from, and the row under the pointer.
     linking: Option<(IssueId, Option<IssueId>)>,
+    /// The issue grid's width.
+    grid: f32,
+    /// The day (days since 1970, fractional) at the chart's left edge.
+    left: f32,
+    /// The chart's window x and width, as last laid out.
+    chart: Rc<Cell<(f32, f32)>>,
+    scroll: UniformListScrollHandle,
 }
 
 /// One issue's row as the timeline draws it.
@@ -84,17 +143,26 @@ struct Row {
     key: String,
     title: String,
     span: Span,
+    /// False for an issue with no dates: its bar is a dashed placeholder on today.
+    scheduled: bool,
     category: StatusCategory,
+    /// Sub-issue depth in the outline.
+    depth: usize,
     /// What it waits on: key, and whether that blocker overlaps it.
     waits: Vec<(String, bool)>,
+    blockers: Vec<IssueId>,
 }
 
 impl Row {
     fn label(&self) -> String {
-        let mut label = format!(
-            "{} {}, {} to {}",
-            self.key, self.title, self.span.start, self.span.end
-        );
+        let mut label = if self.scheduled {
+            format!(
+                "{} {}, {} to {}",
+                self.key, self.title, self.span.start, self.span.end
+            )
+        } else {
+            format!("{} {}, no dates", self.key, self.title)
+        };
         for (blocker, broken) in &self.waits {
             let _ = if *broken {
                 write!(label, ", waits on {blocker}, starts too early")
@@ -104,6 +172,98 @@ impl Row {
         }
         label
     }
+}
+
+/// Indices of `items` (id, parent, order key) in outline order with their depth: each issue
+/// right after its parent, siblings by key. An issue whose parent is not listed is a root; one
+/// caught in a parent loop is listed last, at the top level.
+fn outline<K: Ord>(items: &[(IssueId, Option<IssueId>, K)]) -> Vec<(usize, usize)> {
+    let ids: HashSet<IssueId> = items.iter().map(|item| item.0).collect();
+    let mut children: HashMap<Option<IssueId>, Vec<usize>> = HashMap::new();
+    for (at, (_, parent, _)) in items.iter().enumerate() {
+        let parent = parent.filter(|parent| ids.contains(parent));
+        children.entry(parent).or_default().push(at);
+    }
+    for list in children.values_mut() {
+        list.sort_by(|a, b| items[*a].2.cmp(&items[*b].2));
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let mut seen = vec![false; items.len()];
+    let mut stack: Vec<(usize, usize)> = children.get(&None).map_or_else(Vec::new, |roots| {
+        roots.iter().rev().map(|at| (*at, 0)).collect()
+    });
+    while let Some((at, depth)) = stack.pop() {
+        if std::mem::replace(&mut seen[at], true) {
+            continue;
+        }
+        out.push((at, depth));
+        if let Some(kids) = children.get(&Some(items[at].0)) {
+            stack.extend(kids.iter().rev().map(|kid| (*kid, depth + 1)));
+        }
+    }
+    let mut loose: Vec<usize> = (0..items.len()).filter(|at| !seen[*at]).collect();
+    loose.sort_by(|a, b| items[*a].2.cmp(&items[*b].2));
+    out.extend(loose.into_iter().map(|at| (at, 0)));
+    out
+}
+
+/// A dependency arrow's corners, from the blocker's end at `from` to the successor's start at
+/// `to`: out to the right, down the rows, and in from the left. When the successor starts
+/// before the blocker ends, the arrow turns back between the rows.
+fn route(from: (f32, f32), to: (f32, f32)) -> Vec<(f32, f32)> {
+    const OUT: f32 = 10.;
+    let (x0, y0) = from;
+    let (x1, y1) = to;
+    if x1 - OUT >= x0 + OUT {
+        vec![(x0, y0), (x0 + OUT, y0), (x0 + OUT, y1), (x1, y1)]
+    } else {
+        let between = y0 + (y1 - y0).signum() * ROW / 2.;
+        vec![
+            (x0, y0),
+            (x0 + OUT, y0),
+            (x0 + OUT, between),
+            (x1 - OUT, between),
+            (x1 - OUT, y1),
+            (x1, y1),
+        ]
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "day counts are far inside f32's exact integers"
+)]
+const fn day_f32(day: Day) -> f32 {
+    day.days() as f32
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a chart spans a few thousand days at most"
+)]
+fn floor_day(at: f32) -> Day {
+    Day::from_days(at.floor() as i32)
+}
+
+/// How far `day`'s left edge sits from the chart's left edge, `left` being the day there.
+fn day_x(day: Day, left: f32, dw: f32) -> f32 {
+    (day_f32(day) - left) * dw
+}
+
+/// A width of `days` days.
+fn days_wide(days: u32, dw: f32) -> f32 {
+    (f32::from(u16::try_from(days).unwrap_or(u16::MAX)) * dw).max(6.)
+}
+
+/// 0 for Monday … 6 for Sunday; day 0 (1970-01-01) was a Thursday.
+const fn weekday(day: Day) -> i32 {
+    (day.days() + 3).rem_euclid(7)
+}
+
+fn month_name(month: u32) -> &'static str {
+    MONTHS[usize::try_from(month.saturating_sub(1))
+        .unwrap_or(0)
+        .min(11)]
 }
 
 pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
@@ -134,15 +294,19 @@ impl Workspace {
                 focus: cx.focus_handle(),
                 scale: Scale::Week,
                 rows: Vec::new(),
-                zoom: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+                scales: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+                today_focus: cx.focus_handle().tab_stop(true),
                 portfolio_focus: cx.focus_handle().tab_stop(true),
                 portfolio: false,
                 active: None,
                 drag: None,
                 pressed: None,
                 linking: None,
+                grid: GRID,
+                left: day_f32(today()) - 6.,
+                chart: Rc::new(Cell::new((0., 0.))),
+                scroll: UniformListScrollHandle::new(),
             };
-            screen.focus.focus(window, cx);
             self.timeline = Some(screen);
         }
         if let Some(screen) = &self.timeline {
@@ -160,12 +324,12 @@ impl Workspace {
         true
     }
 
-    /// The bars: every live issue of the project, earliest first.
+    /// The rows: every live issue of the project (of every project in the portfolio), in
+    /// outline order.
     fn bars(&self) -> Vec<Row> {
         let Some(selected) = self.selected else {
             return Vec::new();
         };
-        // The portfolio shows every project the member sees, one lane each.
         let project = if self
             .timeline
             .as_ref()
@@ -183,23 +347,31 @@ impl Workspace {
                 .project(project)
                 .map_or_else(String::new, |row| row.key.clone())
         };
-        let mut rows: Vec<Row> = model
+        let issues: Vec<_> = model
             .issues()
             .filter(|issue| {
                 project.is_none_or(|project| issue.project == project)
                     && !issue.archived
                     && !issue.triage
             })
-            .map(|issue| {
+            .collect();
+        let items: Vec<_> = issues
+            .iter()
+            .map(|issue| (issue.id, issue.parent, (key(issue.project), issue.number)))
+            .collect();
+        outline(&items)
+            .into_iter()
+            .map(|(at, depth)| {
+                let issue = issues[at];
                 let span = Span::from(issue.start, issue.due, day);
-                let waits = model
-                    .blockers(issue.id)
-                    .into_iter()
+                let blockers = model.blockers(issue.id);
+                let waits = blockers
+                    .iter()
                     .filter_map(|id| {
-                        let other = model.issue(id)?;
+                        let other = model.issue(*id)?;
                         let other_span = Span::from(other.start, other.due, day);
                         Some((
-                            format!("{} {}", key(other.project), other.number),
+                            format!("{}-{}", key(other.project), other.number),
                             violated(other_span, span),
                         ))
                     })
@@ -209,34 +381,17 @@ impl Workspace {
                     key: format!("{}-{}", key(issue.project), issue.number),
                     title: issue.title.clone(),
                     span,
+                    scheduled: issue.start.is_some() || issue.due.is_some(),
                     category: states
                         .get(&issue.state)
                         .copied()
                         .unwrap_or(StatusCategory::Todo),
+                    depth,
                     waits,
+                    blockers,
                 }
             })
-            .collect();
-        // One lane per project: its issues together, earliest first inside.
-        rows.sort_by_key(|row| {
-            (
-                row.key.split('-').next().unwrap_or_default().to_owned(),
-                row.span.start,
-                row.key.clone(),
-            )
-        });
-        rows
-    }
-
-    /// The day range the bars cover, with a little room either side, and its length.
-    fn range(&self) -> (Day, i32) {
-        let bars = self.bars();
-        let day = today();
-        let first = bars.iter().map(|row| row.span.start).min().unwrap_or(day);
-        let last = bars.iter().map(|row| row.span.end).max().unwrap_or(day);
-        let start = first.min(day).plus(-2);
-        let days = (last.max(day).days() - start.days() + 3).max(7);
-        (start, days)
+            .collect()
     }
 
     /// J/K between rows.
@@ -262,12 +417,16 @@ impl Workspace {
             .unwrap_or(0);
         let next = at.saturating_add_signed(step).min(count.saturating_sub(1));
         let issue = self.bars().get(next).map(|row| row.issue);
-        if let Some(screen) = &mut self.timeline
-            && let Some(focus) = screen.rows.get(next)
-        {
-            focus.focus(window, cx);
-            screen.active = issue;
+        if let Some(screen) = &mut self.timeline {
+            screen
+                .scroll
+                .scroll_to_item(next, gpui_kit::ScrollStrategy::Center);
+            if let Some(focus) = screen.rows.get(next) {
+                focus.focus(window, cx);
+                screen.active = issue;
+            }
         }
+        cx.notify();
     }
 
     /// Left/Right shifts the active bar by that many days.
@@ -282,15 +441,11 @@ impl Workspace {
             };
             Span::from(row.start, row.due, today()).moved(days)
         };
-        self.write_span(issue, span, cx);
+        self.write_span(issue, span, "Moved the bar.", cx);
     }
 
     /// Writes both dates of a bar, as dragged or keyed: one undo step.
-    fn write_span(&mut self, issue: IssueId, span: Span, cx: &mut Context<Self>) {
-        self.write_span_saying(issue, span, "Moved the bar.", cx);
-    }
-
-    fn write_span_saying(
+    fn write_span(
         &mut self,
         issue: IssueId,
         span: Span,
@@ -310,10 +465,60 @@ impl Workspace {
         }
     }
 
-    fn zoom_timeline(&mut self, step: isize, cx: &mut Context<Self>) {
+    /// Picks a zoom, keeping the day at `anchor` (a fraction of the chart's width) in place.
+    fn set_scale(&mut self, scale: Scale, anchor: f32, cx: &mut Context<Self>) {
         if let Some(screen) = &mut self.timeline {
-            screen.scale = screen.scale.zoomed(step);
+            let (_, width) = screen.chart.get();
+            let width = if width > 0. { width } else { 800. };
+            let (old, new) = (day_width(screen.scale), day_width(scale));
+            let pinned = screen.left + width * anchor / old;
+            screen.left = pinned - width * anchor / new;
+            screen.scale = scale;
         }
+        cx.notify();
+    }
+
+    /// Scrolls the chart so today sits near its left.
+    fn go_to_today(&mut self, cx: &mut Context<Self>) {
+        if let Some(screen) = &mut self.timeline {
+            let (_, width) = screen.chart.get();
+            let shown = (if width > 0. { width } else { 800. }) / day_width(screen.scale);
+            screen.left = day_f32(today()) - (shown * 0.2).max(1.);
+        }
+        cx.notify();
+    }
+
+    /// Shift+wheel or a sideways swipe scrolls the chart; Ctrl+wheel zooms around the pointer.
+    fn scroll_chart(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let Some(screen) = &mut self.timeline else {
+            return;
+        };
+        let delta = event.delta.pixel_delta(px(20.));
+        let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
+        if event.modifiers.control {
+            let (chart_x, width) = screen.chart.get();
+            if dy == 0. || width <= 0. {
+                return;
+            }
+            let anchor = ((f32::from(event.position.x) - chart_x) / width).clamp(0., 1.);
+            let at = SCALES.iter().position(|s| *s == screen.scale).unwrap_or(1);
+            let next = if dy > 0. {
+                at.saturating_sub(1)
+            } else {
+                (at + 1).min(SCALES.len() - 1)
+            };
+            cx.stop_propagation();
+            return self.set_scale(SCALES[next], anchor, cx);
+        }
+        let sideways = if event.modifiers.shift {
+            dy
+        } else if dx.abs() > dy.abs() {
+            dx
+        } else {
+            return;
+        };
+        cx.stop_propagation();
+        screen.left -= sideways / day_width(screen.scale);
         cx.notify();
     }
 
@@ -326,6 +531,9 @@ impl Workspace {
         let Some((_, _, delta)) = screen.drag.take() else {
             return;
         };
+        if delta == 0 {
+            return cx.notify();
+        }
         let span = {
             let model = self.engine.model();
             let Some(row) = model.issue(drag.issue) else {
@@ -333,14 +541,11 @@ impl Workspace {
             };
             Span::from(row.start, row.due, today())
         };
-        if delta == 0 {
-            return cx.notify();
-        }
         let (span, said) = match drag.edge {
             Some(edge) => (span.resized(edge, delta), "Resized the bar."),
             None => (span.moved(delta), "Moved the bar."),
         };
-        self.write_span_saying(drag.issue, span, said, cx);
+        self.write_span(drag.issue, span, said, cx);
     }
 
     /// A dependency drag ended on `blocked`: `from` now blocks it.
@@ -360,17 +565,13 @@ impl Workspace {
         }
     }
 
-    /// The day under `x` pixels from the row's left edge, with `width` the row's whole width.
-    fn day_at(&self, x: f32, width: f32) -> Day {
-        let (origin, days) = self.range();
-        let per_day = (width - TREE).max(1.) / span_f32(days);
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "a day count is far inside i32"
-        )]
-        // The day whose column holds x: its floor, not the nearest edge.
-        let offset = ((x - TREE) / per_day).floor() as i32;
-        origin.plus(offset)
+    /// The day under window x `x`.
+    fn day_at(&self, x: f32) -> Option<Day> {
+        let screen = self.timeline.as_ref()?;
+        let (chart_x, _) = screen.chart.get();
+        Some(floor_day(
+            screen.left + (x - chart_x) / day_width(screen.scale),
+        ))
     }
 
     /// Tracks where a dragged bar would land.
@@ -378,8 +579,9 @@ impl Workspace {
         if !event.bounds.contains(&event.event.position) {
             return;
         }
-        let x = f32::from(event.event.position.x - event.bounds.left());
-        let day = self.day_at(x, f32::from(event.bounds.size.width));
+        let Some(day) = self.day_at(f32::from(event.event.position.x)) else {
+            return;
+        };
         let drag = event.drag(cx).clone();
         let span = {
             let model = self.engine.model();
@@ -392,10 +594,8 @@ impl Workspace {
             .timeline
             .as_ref()
             .and_then(|screen| screen.pressed)
-            .map_or(day, |pressed| {
-                let x = pressed - f32::from(event.bounds.left());
-                self.day_at(x, f32::from(event.bounds.size.width))
-            });
+            .and_then(|pressed| self.day_at(pressed))
+            .unwrap_or(day);
         // A grip follows the pointer; the body moves by how far it was dragged.
         let delta = match drag.edge {
             Some(Edge::End) => day.days() - span.end.days(),
@@ -437,13 +637,18 @@ impl Workspace {
     ) -> Vec<AnyElement> {
         let p = theme::palette(cx);
         let bars = self.bars();
-        let (origin, days) = self.range();
-        let active = self.timeline.as_ref().and_then(|screen| screen.active);
-        let drag = self.timeline.as_ref().and_then(|screen| screen.drag);
-        let handles: Vec<FocusHandle> = self
-            .timeline
-            .as_ref()
-            .map_or_else(Vec::new, |screen| screen.rows.clone());
+        let Some(screen) = self.timeline.as_ref() else {
+            return Vec::new();
+        };
+        let view = View {
+            left: screen.left,
+            dw: day_width(screen.scale),
+            grid: screen.grid,
+            active: screen.active,
+            linking: screen.linking.and_then(|(_, to)| to),
+        };
+        let drag = screen.drag;
+        let handles = screen.rows.clone();
         range
             .filter_map(|at| {
                 let row = bars.get(at)?;
@@ -454,274 +659,236 @@ impl Workspace {
                         None => row.span.moved(delta),
                     },
                 );
-                Some(Self::bar_row(
-                    row,
-                    at,
-                    (origin, days),
-                    active == Some(row.issue),
-                    preview,
-                    &focus,
-                    &p,
-                    cx,
-                ))
+                Some(bar_row(row, at, &view, preview, &focus, &p, cx))
             })
             .collect()
     }
-
-    /// A row: the issue on the left, its bar (with grips and a link dot) on the right.
-    #[allow(clippy::too_many_arguments)]
-    fn bar_row(
-        row: &Row,
-        at: usize,
-        (origin, days): (Day, i32),
-        active: bool,
-        preview: Option<Span>,
-        focus: &FocusHandle,
-        p: &theme::Palette,
-        cx: &mut Context<Workspace>,
-    ) -> AnyElement {
-        let place = |span: Span| {
-            (
-                share(span.start.days() - origin.days(), days),
-                share(span.days().try_into().unwrap_or(i32::MAX), days),
-            )
-        };
-        let (left, width) = place(row.span);
-        let issue = row.issue;
-        let ghost = preview.map(|span| {
-            let (left, width) = place(span);
-            ghost(span, left, width, p.status(row.category), p)
-        });
-        let waits: Vec<Div> = row
-            .waits
-            .iter()
-            .map(|(blocker, broken)| {
-                div()
-                    .text_size(px(11.))
-                    .px(px(5.))
-                    .rounded(px(4.))
-                    .bg(p.raised)
-                    .text_color(if *broken { p.bad } else { p.text_muted })
-                    .child(if *broken {
-                        format!("! {blocker}")
-                    } else {
-                        blocker.clone()
-                    })
-            })
-            .collect();
-        let bar = Self::bar(row, at, left, width, focus, p)
-            .when(ghost.is_some(), |bar| bar.opacity(0.35))
-            .on_mouse_down(
-                gpui_kit::MouseButton::Left,
-                cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, _| {
-                    if let Some(screen) = &mut this.timeline {
-                        screen.pressed = Some(f32::from(event.position.x));
-                    }
-                }),
-            );
-        div()
-            .id(SharedString::from(format!("row-{at}")))
-            .debug_selector(move || format!("timeline-row-{at}"))
-            .role(Role::ListItem)
-            .aria_label(row.label())
-            .aria_selected(active)
-            // A list row is as wide as its content unless told otherwise; without this the chart
-            // column had no width and every bar and the today line sat on its left edge.
-            .w_full()
-            .h(px(ROW))
-            .flex()
-            .items_center()
-            .border_b_1()
-            .border_color(p.border)
-            .on_drag_move::<BarDrag>(cx.listener(move |this, event, _, cx| {
-                this.drag_over_bar(event, cx);
-            }))
-            .on_drag_move::<LinkDrag>(cx.listener(move |this, event, _, cx| {
-                this.drag_over_link(issue, event, cx);
-            }))
-            .on_drop::<BarDrag>(cx.listener(move |this, drag, _, cx| this.drop_bar(drag, cx)))
-            .on_drop::<LinkDrag>(cx.listener(move |this, drag: &LinkDrag, _, cx| {
-                this.drop_link(drag.from, issue, cx);
-            }))
-            .child(
-                div()
-                    .w(px(TREE))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(p.text_faint)
-                            .child(row.key.clone()),
-                    )
-                    .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
-                    .children(waits),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .relative()
-                    .child(
-                        div()
-                            .absolute()
-                            .left(relative(share(today().days() - origin.days(), days)))
-                            .top_0()
-                            .h_full()
-                            .w(px(1.))
-                            .bg(p.accent),
-                    )
-                    .child(bar)
-                    .children(ghost),
-            )
-            .into_any_element()
-    }
-
-    /// The bar: drag the body to move it, the grips to resize, the dot to link it.
-    fn bar(
-        row: &Row,
-        at: usize,
-        left: f32,
-        width: f32,
-        focus: &FocusHandle,
-        p: &theme::Palette,
-    ) -> Stateful<Div> {
-        let issue = row.issue;
-        let colour = p.status(row.category);
-        let group = SharedString::from(format!("bar-group-{at}"));
-        // A grip is a handle inside each end: faint until the bar is hovered, then plain, with
-        // the resize cursor, which stays for the whole drag.
-        let grip = |which: Edge| {
-            let name = match which {
-                Edge::Start => "start",
-                Edge::End => "end",
-            };
-            let selector = format!("grip-{name}-{at}");
-            div()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector.clone())
-                .absolute()
-                .top_0()
-                .h_full()
-                .w(px(10.))
-                .map(|grip| match which {
-                    Edge::Start => grip.left_0(),
-                    Edge::End => grip.right_0(),
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_ew_resize()
-                .on_drag(
-                    BarDrag {
-                        issue,
-                        edge: Some(which),
-                    },
-                    |drag, _, _, cx| cx.new(|_| drag.clone()),
-                )
-                .child(
-                    div()
-                        .w(px(3.))
-                        .h(px(10.))
-                        .rounded(px(2.))
-                        .bg(p.on_accent)
-                        .opacity(0.)
-                        .group_hover(group.clone(), |handle| handle.opacity(0.9)),
-                )
-        };
-        div()
-            .absolute()
-            .left(relative(left))
-            .w(relative(width))
-            .min_w(px(6.))
-            .h(px(BAR))
-            .top(px((ROW - BAR) / 2.))
-            .id(SharedString::from(format!("bar-{at}")))
-            .group(group.clone())
-            .rounded(px(5.))
-            .bg(colour)
-            .cursor_grab()
-            .hover(gpui_kit::Styled::shadow_sm)
-            .on_drag(BarDrag { issue, edge: None }, |drag, _, _, cx| {
-                cx.new(|_| drag.clone())
-            })
-            .track_focus(focus)
-            .debug_selector(move || format!("bar-{at}"))
-            .child(grip(Edge::Start))
-            .child(grip(Edge::End))
-            .child(
-                div()
-                    .id(SharedString::from(format!("link-{at}")))
-                    .absolute()
-                    .right(px(-4.))
-                    .top(px(5.))
-                    .size(px(8.))
-                    .rounded_full()
-                    .bg(p.surface)
-                    .border_1()
-                    .border_color(p.border)
-                    .cursor_pointer()
-                    .on_drag(LinkDrag { from: issue }, |drag, _, _, cx| {
-                        cx.new(|_| drag.clone())
-                    }),
-            )
-    }
 }
 
-/// Switches the timeline between one project and the portfolio.
-fn portfolio_button(
-    portfolio: bool,
+/// What every row needs to place itself.
+struct View {
+    left: f32,
+    dw: f32,
+    grid: f32,
+    active: Option<IssueId>,
+    /// The row a dependency drag is over.
+    linking: Option<IssueId>,
+}
+
+/// A row: the issue's grid cells on the left, its bar on the chart.
+fn bar_row(
+    row: &Row,
+    at: usize,
+    view: &View,
+    preview: Option<Span>,
     focus: &FocusHandle,
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
-) -> Stateful<Div> {
-    control(
-        "timeline-portfolio",
-        Role::Button,
-        if portfolio {
-            "This project"
-        } else {
-            "All projects"
-        },
-        focus,
-        p,
-    )
-    .h(px(26.))
-    .px_2()
-    .debug_selector(|| "timeline-portfolio".to_owned())
-    .on_click(cx.listener(|this, _, _, cx| {
-        if let Some(screen) = &mut this.timeline {
-            screen.portfolio = !screen.portfolio;
-        }
-        cx.notify();
-    }))
-    .child(div().text_color(p.text_2).child(if portfolio {
-        "This project"
+) -> AnyElement {
+    let issue = row.issue;
+    let active = view.active == Some(issue);
+    let target = view.linking == Some(issue);
+    let ghost = preview.map(|span| ghost(span, view, p.status(row.category), p));
+    let bar = bar(row, at, view, ghost.is_some(), p).on_mouse_down(
+        gpui_kit::MouseButton::Left,
+        cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, _| {
+            if let Some(screen) = &mut this.timeline {
+                screen.pressed = Some(f32::from(event.position.x));
+            }
+        }),
+    );
+    let (hover, selected, linked) = (
+        p.text.opacity(0.035),
+        p.accent_text.opacity(0.08),
+        p.accent_text.opacity(0.14),
+    );
+    div()
+        .id(SharedString::from(format!("row-{at}")))
+        .debug_selector(move || format!("timeline-row-{at}"))
+        .role(Role::ListItem)
+        .aria_label(row.label())
+        .aria_selected(active)
+        .track_focus(focus)
+        .w_full()
+        .h(px(ROW))
+        .flex()
+        .border_b_1()
+        .border_color(p.border.opacity(0.6))
+        .when(active, |line| line.bg(selected))
+        .when(target, |line| line.bg(linked))
+        .hover(move |line| line.bg(hover))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if let Some(screen) = &mut this.timeline {
+                screen.active = Some(issue);
+            }
+            this.open_panel(issue, window, cx);
+        }))
+        .on_drag_move::<BarDrag>(cx.listener(move |this, event, _, cx| {
+            this.drag_over_bar(event, cx);
+        }))
+        .on_drag_move::<LinkDrag>(cx.listener(move |this, event, _, cx| {
+            this.drag_over_link(issue, event, cx);
+        }))
+        .on_drop::<BarDrag>(cx.listener(move |this, drag, _, cx| this.drop_bar(drag, cx)))
+        .on_drop::<LinkDrag>(cx.listener(move |this, drag: &LinkDrag, _, cx| {
+            this.drop_link(drag.from, issue, cx);
+        }))
+        .child(grid_cells(row, view.grid, p))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .relative()
+                .overflow_hidden()
+                .child(bar)
+                .children(ghost),
+        )
+        .into_any_element()
+}
+
+/// The issue's status dot, key and title, and its dates when the grid is wide enough.
+fn grid_cells(row: &Row, grid: f32, p: &theme::Palette) -> Div {
+    let dates = grid >= GRID_DATES;
+    let day = today();
+    let date = |text: Option<String>| {
+        div()
+            .w(px(62.))
+            .flex_none()
+            .text_size(px(12.))
+            .font_features(theme::tabular())
+            .text_color(p.text_muted)
+            .child(text.unwrap_or_else(|| "—".to_owned()))
+    };
+    let depth = f32::from(u16::try_from(row.depth.min(6)).unwrap_or(6));
+    let colour = p.status(row.category);
+    div()
+        .w(px(grid))
+        .flex_none()
+        .h_full()
+        .flex()
+        .items_center()
+        .gap_2()
+        .pl(px(depth.mul_add(16., 12.)))
+        .pr_2()
+        .border_r_1()
+        .border_color(p.border)
+        .child(ui::halo_dot(7., colour, colour.opacity(0.22)))
+        .child(
+            div()
+                .flex_none()
+                .font_family(theme::MONO)
+                .text_size(px(11.))
+                .text_color(p.text_faint)
+                .child(row.key.clone()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .when(row.depth == 0, |title| {
+                    title.font_weight(FontWeight::MEDIUM)
+                })
+                .child(row.title.clone()),
+        )
+        .when(dates, |cells| {
+            cells
+                .child(date(row.scheduled.then(|| date_text(row.span.start, day))))
+                .child(date(row.scheduled.then(|| date_text(row.span.end, day))))
+        })
+}
+
+/// The bar: drag the body to move it, the grips to resize, the dot to link it. An issue with no
+/// dates is a dashed placeholder on today; dragging it gives it dates.
+fn bar(row: &Row, at: usize, view: &View, dimmed: bool, p: &theme::Palette) -> Stateful<Div> {
+    let issue = row.issue;
+    let x = day_x(row.span.start, view.left, view.dw);
+    let width = days_wide(row.span.days(), view.dw);
+    let colour = p.status(row.category);
+    let group = SharedString::from(format!("bar-group-{at}"));
+    let inside = width >= LABEL_INSIDE;
+    let handle = if row.scheduled { p.on_accent } else { colour };
+    let text = if row.scheduled {
+        row.title.clone()
     } else {
-        "All projects"
-    }))
+        format!("{} · no dates", row.title)
+    };
+    let label = div()
+        .text_size(px(11.5))
+        .whitespace_nowrap()
+        .font_weight(FontWeight::MEDIUM)
+        .child(text);
+    let ink = if row.scheduled {
+        p.on_accent
+    } else {
+        p.text_muted
+    };
+    div()
+        .absolute()
+        .left(px(x))
+        .w(px(width))
+        .h(px(BAR))
+        .top(px((ROW - BAR) / 2.))
+        .id(SharedString::from(format!("bar-{at}")))
+        .debug_selector(move || format!("bar-{at}"))
+        .group(group.clone())
+        .rounded(px(6.))
+        .map(|bar| {
+            if row.scheduled {
+                bar.bg(colour).shadow_xs()
+            } else {
+                bar.border_1()
+                    .border_dashed()
+                    .border_color(colour)
+                    .bg(colour.opacity(0.08))
+            }
+        })
+        .when(dimmed, |bar| bar.opacity(0.35))
+        .cursor_grab()
+        .hover(gpui_kit::Styled::shadow_sm)
+        .on_drag(BarDrag { issue, edge: None }, |drag, _, _, cx| {
+            cx.new(|_| drag.clone())
+        })
+        .flex()
+        .items_center()
+        .map(|bar| {
+            if inside {
+                // A bar that starts off the chart keeps its title at the chart's edge.
+                bar.pr(px(10.))
+                    .pl(px((10. - x).clamp(10., (width - LABEL_INSIDE).max(10.))))
+                    .overflow_hidden()
+                    .child(label.truncate().text_color(ink))
+            } else {
+                bar.child(
+                    label
+                        .absolute()
+                        .left(px(width + 16.))
+                        .text_color(p.text_muted),
+                )
+            }
+        })
+        .child(grip(Edge::Start, issue, at, &group, handle))
+        .child(grip(Edge::End, issue, at, &group, handle))
+        .child(link_dot(issue, at, colour, group, p))
 }
 
 /// Where a dragged bar will land: a dashed outline over the new days, and beside it the dates
 /// it will hold. Nothing is written until the drop.
-fn ghost(span: Span, left: f32, width: f32, colour: gpui_kit::Rgba, p: &theme::Palette) -> Div {
+fn ghost(span: Span, view: &View, colour: Rgba, p: &theme::Palette) -> Div {
     let day = today();
     let count = span.days();
     let unit = if count == 1 { "day" } else { "days" };
     let (from, to) = (date_text(span.start, day), date_text(span.end, day));
     let said = format!("{from} to {to}, {count} {unit}");
+    let width = days_wide(count, view.dw);
     div()
         .absolute()
-        .left(relative(left))
-        .w(relative(width))
-        .min_w(px(6.))
+        .left(px(day_x(span.start, view.left, view.dw)))
+        .w(px(width))
         .h(px(BAR))
         .top(px((ROW - BAR) / 2.))
-        .rounded(px(5.))
+        .rounded(px(6.))
         .border_1()
         .border_dashed()
         .border_color(colour)
@@ -733,8 +900,7 @@ fn ghost(span: Span, left: f32, width: f32, colour: gpui_kit::Rgba, p: &theme::P
                 .role(Role::Status)
                 .aria_label(said)
                 .absolute()
-                .left(relative(1.))
-                .ml(px(8.))
+                .left(px(width + 8.))
                 .top(px(-1.))
                 .px(px(6.))
                 .py(px(1.))
@@ -748,31 +914,477 @@ fn ghost(span: Span, left: f32, width: f32, colour: gpui_kit::Rgba, p: &theme::P
         )
 }
 
-/// A part of the whole, from 0 to 1.
-fn share(part: i32, whole: i32) -> f32 {
-    if whole <= 0 {
-        return 0.;
-    }
-    let part = part.clamp(0, whole);
+/// How many days a chart `width` wide shows, plus one either side.
+fn days_shown(width: f32, dw: f32) -> i32 {
     #[expect(
-        clippy::cast_precision_loss,
-        reason = "day counts are far inside f32's exact integers"
+        clippy::cast_possible_truncation,
+        reason = "a chart shows a few thousand days at most"
     )]
-    let value = part as f32 / whole as f32;
-    value.clamp(0., 1.)
+    let days = (width / dw).ceil() as i32;
+    days + 2
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "day counts are far inside f32's exact integers"
-)]
-fn span_f32(days: i32) -> f32 {
-    days as f32
+/// One mark of the date header: a line on its left and its text.
+fn tick(x: f32, text: String, strong: bool, p: &theme::Palette) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(x))
+        .pl(px(5.))
+        .flex()
+        .items_center()
+        .border_l_1()
+        .border_color(p.border)
+        .whitespace_nowrap()
+        .font_features(theme::tabular())
+        .text_size(px(11.))
+        .text_color(if strong { p.text } else { p.text_faint })
+        .when(strong, |tick| tick.font_weight(FontWeight::MEDIUM))
+        .child(text)
+}
+
+/// The bottom tier's text for `day`, if the zoom marks it.
+fn day_mark(scale: Scale, day: Day) -> Option<String> {
+    const WEEKDAYS: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+    let (_, month, date) = day.ymd();
+    match scale {
+        Scale::Day => Some(format!(
+            "{} {date}",
+            WEEKDAYS[usize::try_from(weekday(day)).unwrap_or(0)]
+        )),
+        Scale::Week => Some(date.to_string()),
+        Scale::Month => (weekday(day) == 0).then(|| date.to_string()),
+        Scale::Quarter => (date == 1).then(|| month_name(month).to_owned()),
+    }
+}
+
+/// The chart's two-tier date header: months (years when zoomed out) over days, weeks or months,
+/// today marked.
+fn date_header(left: f32, dw: f32, scale: Scale, width: f32, p: &theme::Palette) -> Div {
+    let today = today();
+    let first = floor_day(left);
+    let wide = matches!(scale, Scale::Day | Scale::Week);
+    let mut top = Vec::new();
+    let mut bottom = Vec::new();
+    for offset in 0..days_shown(width, dw) {
+        let day = first.plus(offset);
+        let (year, month, date) = day.ymd();
+        let x = day_x(day, left, dw);
+        // Top tier: the month (the year, zoomed out) where it starts, and once at the left.
+        let starts = date == 1 && (wide || month == 1);
+        if starts || offset == 0 {
+            let text = if wide {
+                format!("{} {year}", month_name(month))
+            } else {
+                year.to_string()
+            };
+            top.push(tick(x.max(0.), text, true, p));
+        }
+        if let Some(text) = day_mark(scale, day) {
+            let current = day == today && wide;
+            let weekend = weekday(day) >= 5 && wide;
+            bottom.push(
+                tick(x, text, false, p)
+                    .when(wide, |tick| tick.w(px(dw)))
+                    .when(weekend, |tick| tick.bg(p.raised))
+                    .when(current, |tick| {
+                        tick.bg(p.accent)
+                            .text_color(p.on_accent)
+                            .font_weight(FontWeight::SEMIBOLD)
+                    }),
+            );
+        }
+    }
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .h(px(TIER))
+                .relative()
+                .overflow_hidden()
+                .border_b_1()
+                .border_color(p.border)
+                .children(top),
+        )
+        .child(
+            div()
+                .h(px(TIER))
+                .relative()
+                .overflow_hidden()
+                .children(bottom),
+        )
+}
+
+/// Behind the rows: weekends, the day, week or month lines, milestones and today.
+fn backdrop(
+    left: f32,
+    dw: f32,
+    scale: Scale,
+    width: f32,
+    milestones: &[(Day, String)],
+    p: &theme::Palette,
+) -> Div {
+    let first = floor_day(left);
+    let wide = matches!(scale, Scale::Day | Scale::Week);
+    let column = |x: f32, w: f32, fill: Rgba| {
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(x))
+            .w(px(w))
+            .bg(fill)
+    };
+    let mut layer = Vec::new();
+    for offset in 0..days_shown(width, dw) {
+        let day = first.plus(offset);
+        let x = day_x(day, left, dw);
+        let (_, _, date) = day.ymd();
+        if wide && weekday(day) >= 5 {
+            layer.push(column(x, dw, p.text.opacity(0.025)));
+        }
+        let line = match scale {
+            Scale::Day => true,
+            Scale::Week | Scale::Month => weekday(day) == 0,
+            Scale::Quarter => date == 1,
+        };
+        if line {
+            layer.push(column(x, 1., p.border.opacity(0.5)));
+        }
+    }
+    for (day, _) in milestones {
+        layer.push(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(day_x(*day, left, dw) + dw / 2.))
+                .border_l_1()
+                .border_dashed()
+                .border_color(p.accent_text.opacity(0.55)),
+        );
+    }
+    let x = day_x(today(), left, dw);
+    if wide {
+        layer.push(column(x, dw, p.accent_text.opacity(0.06)));
+    }
+    layer.push(column(x + dw / 2. - 1., 2., p.accent));
+    div().absolute().inset_0().children(layer)
+}
+
+/// The project's dated milestones as diamonds with their names.
+fn milestone_lane(
+    milestones: &[(Day, String)],
+    left: f32,
+    dw: f32,
+    p: &theme::Palette,
+) -> Stateful<Div> {
+    let day = today();
+    let marks = milestones.iter().enumerate().map(|(at, (target, name))| {
+        let label = format!("Milestone {name}, {}", date_text(*target, day));
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(day_x(*target, left, dw) + dw / 2. - 6.))
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .id(("milestone", at))
+                    .role(Role::Label)
+                    .aria_label(label)
+                    .child(ui::icon(Icon::Diamond, 12., p.accent_text)),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .whitespace_nowrap()
+                    .text_color(p.text_2)
+                    .child(name.clone()),
+            )
+    });
+    div()
+        .id("timeline-milestones")
+        .role(Role::Group)
+        .aria_label("Milestones")
+        .h(px(LANE))
+        .relative()
+        .overflow_hidden()
+        .border_t_1()
+        .border_color(p.border)
+        .children(marks)
+}
+
+/// The dependency arrows over the chart: corners per arrow and its colour.
+fn arrow_routes(
+    bars: &[Row],
+    left: f32,
+    dw: f32,
+    top: f32,
+    p: &theme::Palette,
+) -> Vec<(Vec<(f32, f32)>, Rgba)> {
+    let index: HashMap<IssueId, usize> = bars
+        .iter()
+        .enumerate()
+        .map(|(at, row)| (row.issue, at))
+        .collect();
+    let centre = |at: usize| {
+        #[expect(clippy::cast_precision_loss, reason = "row counts are far inside f32")]
+        let y = (at as f32).mul_add(ROW, ROW / 2. + top);
+        y
+    };
+    let mut lines = Vec::new();
+    for (to, row) in bars.iter().enumerate() {
+        for blocker in &row.blockers {
+            let Some(&from) = index.get(blocker) else {
+                continue;
+            };
+            let before = &bars[from];
+            let start = (day_x(before.span.end.plus(1), left, dw), centre(from));
+            let end = (day_x(row.span.start, left, dw), centre(to));
+            let colour = if violated(before.span, row.span) {
+                p.bad
+            } else {
+                p.text_faint
+            };
+            lines.push((route(start, end), colour));
+        }
+    }
+    lines
+}
+
+/// Paints `lines` as arrows, each pointing into its last corner.
+fn arrows(lines: Vec<(Vec<(f32, f32)>, Rgba)>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds: Bounds<Pixels>, (), window, _| {
+            let at = |(x, y): (f32, f32)| point(bounds.left() + px(x), bounds.top() + px(y));
+            for (corners, colour) in &lines {
+                let (Some(first), Some(last)) = (corners.first(), corners.last()) else {
+                    continue;
+                };
+                let mut path = PathBuilder::stroke(px(1.5));
+                path.move_to(at(*first));
+                for corner in &corners[1..] {
+                    path.line_to(at(*corner));
+                }
+                path.move_to(at((last.0 - 5., last.1 - 4.)));
+                path.line_to(at(*last));
+                path.line_to(at((last.0 - 5., last.1 + 4.)));
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, *colour);
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Switches the timeline between one project and the portfolio.
+fn portfolio_button(
+    portfolio: bool,
+    focus: &FocusHandle,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let text = if portfolio {
+        "This project"
+    } else {
+        "All projects"
+    };
+    control("timeline-portfolio", Role::Button, text, focus, p)
+        .h(px(30.))
+        .px_3()
+        .flex()
+        .items_center()
+        .debug_selector(|| "timeline-portfolio".to_owned())
+        .on_click(cx.listener(|this, _, _, cx| {
+            if let Some(screen) = &mut this.timeline {
+                screen.portfolio = !screen.portfolio;
+            }
+            cx.notify();
+        }))
+        .child(div().text_color(p.text_2).child(text))
+}
+
+/// The title, the portfolio switch, Today and the zoom tabs.
+fn toolbar(
+    screen: &Timeline,
+    count: usize,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let tabs: Vec<AnyElement> = SCALES
+        .iter()
+        .zip(screen.scales.iter())
+        .map(|(scale, focus)| {
+            let scale = *scale;
+            let name = scale_label(scale);
+            ui::tab(
+                SharedString::from(format!("zoom-{}", name.to_lowercase())),
+                name,
+                scale == screen.scale,
+                focus,
+                p,
+            )
+            .h(px(26.))
+            .px(px(10.))
+            .on_click(cx.listener(move |this, _, _, cx| this.set_scale(scale, 0.4, cx)))
+            .child(name)
+            .into_any_element()
+        })
+        .collect();
+    let today_button = control(
+        "timeline-today",
+        Role::Button,
+        "Today",
+        &screen.today_focus,
+        p,
+    )
+    .debug_selector(|| "timeline-today".to_owned())
+    .h(px(30.))
+    .px_3()
+    .flex()
+    .items_center()
+    .on_click(cx.listener(|this, _, _, cx| this.go_to_today(cx)))
+    .child(div().text_color(p.text_2).child("Today"));
+    let issues = if count == 1 {
+        "1 issue".to_owned()
+    } else {
+        format!("{count} issues")
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_4()
+        .py(px(10.))
+        .border_b_1()
+        .border_color(p.border)
+        .child(
+            div()
+                .id("timeline-title")
+                .role(Role::Heading)
+                .aria_label("Timeline")
+                .text_size(px(16.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Timeline"),
+        )
+        .child(div().text_color(p.text_muted).child(issues))
+        .child(div().flex_1())
+        .child(portfolio_button(
+            screen.portfolio,
+            &screen.portfolio_focus,
+            p,
+            cx,
+        ))
+        .child(today_button)
+        .child(
+            div()
+                .id("timeline-scale")
+                .role(Role::Label)
+                .aria_label(format!("Zoom: {}", scale_label(screen.scale)))
+                .child(ui::tab_list("timeline-zoom", "Zoom", p).children(tabs)),
+        )
+}
+
+/// The column titles over the grid, and the dates (and milestones) over the chart.
+fn head(
+    grid: f32,
+    header: Div,
+    lane: Option<Stateful<Div>>,
+    p: &theme::Palette,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_none()
+        .border_b_1()
+        .border_color(p.border)
+        .child(
+            div()
+                .w(px(grid))
+                .flex_none()
+                .flex()
+                .items_end()
+                .gap_2()
+                .px_3()
+                .pb(px(6.))
+                .border_r_1()
+                .border_color(p.border)
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.text_muted)
+                .child(div().flex_1().child("Issue"))
+                .when(grid >= GRID_DATES, |head| {
+                    head.child(div().w(px(62.)).child("Start"))
+                        .child(div().w(px(62.)).child("Due"))
+                }),
+        )
+        .child(
+            div()
+                .id("timeline-dates")
+                .role(Role::Group)
+                .aria_label("Dates")
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().h(px(TIER * 2.)).child(header))
+                .children(lane),
+        )
+}
+
+/// The edge between the grid and the chart; drag it to resize the grid.
+fn splitter(grid: f32, p: &theme::Palette) -> impl IntoElement {
+    let (accent, line) = (p.accent, p.border);
+    div()
+        .id("timeline-splitter")
+        .debug_selector(|| "timeline-splitter".to_owned())
+        .role(Role::Splitter)
+        .aria_label("Resize the issue column")
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(grid - 3.))
+        .w(px(6.))
+        .flex()
+        .justify_center()
+        .cursor_col_resize()
+        .group("timeline-splitter")
+        .on_drag(GridEdge, |edge, _, _, cx| cx.new(|_| edge.clone()))
+        .child(
+            div()
+                .w(px(1.))
+                .h_full()
+                .bg(line)
+                .group_hover("timeline-splitter", move |rule| rule.w(px(2.)).bg(accent)),
+        )
+}
+
+/// The project's dated, live milestones (every project's in the portfolio), by date.
+fn milestones(this: &Workspace) -> Vec<(Day, String)> {
+    let model = this.engine.model();
+    let portfolio = this.timeline.as_ref().is_some_and(|s| s.portfolio);
+    let mut shown: Vec<(Day, String)> = model
+        .projects()
+        .filter(|project| portfolio || Some(project.id) == this.selected)
+        .flat_map(|project| model.milestones(project.id))
+        .filter(|milestone| !milestone.archived)
+        .filter_map(|milestone| Some((milestone.target?, milestone.name.clone())))
+        .collect();
+    shown.sort();
+    shown
 }
 
 pub(super) fn render(
     this: &mut Workspace,
-    _: &mut Window,
+    window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     // A drag let go anywhere but on a row ends without a drop: forget where it would have landed.
@@ -784,25 +1396,27 @@ pub(super) fn render(
     }
     this.timeline.as_ref()?;
     let p = theme::palette(cx);
-    let count = this.bars().len();
-    let (origin, days) = this.range();
-    let day = today();
-    let starts: Vec<FocusHandle> = {
-        let screen = this.timeline.as_mut()?;
-        while screen.rows.len() < count {
-            screen.rows.push(cx.focus_handle().tab_stop(true));
-        }
-        screen.rows.truncate(count);
-        screen.rows.clone()
+    let bars = this.bars();
+    let count = bars.len();
+    let milestones = milestones(this);
+    let screen = this.timeline.as_mut()?;
+    while screen.rows.len() < count {
+        screen.rows.push(cx.focus_handle().tab_stop(true));
+    }
+    screen.rows.truncate(count);
+    let (left, scale, grid) = (screen.left, screen.scale, screen.grid);
+    let dw = day_width(scale);
+    let (_, measured) = screen.chart.get();
+    let width = if measured > 0. {
+        measured
+    } else {
+        f32::from(window.viewport_size().width)
     };
-    let scale = this.timeline.as_ref().map_or(Scale::Week, |s| s.scale);
-    let portfolio = this.timeline.as_ref().is_some_and(|s| s.portfolio);
-    let portfolio_focus = this.timeline.as_ref()?.portfolio_focus.clone();
-    let [out, into] = match this.timeline.as_ref() {
-        Some(screen) => screen.zoom.clone(),
-        None => [cx.focus_handle(), cx.focus_handle()],
-    };
-    let screen_focus = this.timeline.as_ref()?.focus.clone();
+    let top = f32::from(screen.scroll.0.borrow().base_handle.offset().y);
+    let chart = screen.chart.clone();
+    let scroll = screen.scroll.clone();
+    let screen_focus = screen.focus.clone();
+    let toolbar = toolbar(screen, count, &p, cx);
     let list = uniform_list(
         "timeline-rows",
         count,
@@ -810,16 +1424,12 @@ pub(super) fn render(
             this.timeline_slots(range, cx)
         }),
     )
+    .track_scroll(&scroll)
     .size_full();
-    let switch = portfolio_button(portfolio, &portfolio_focus, &p, cx);
-    let zoom = |id: &'static str, label: &'static str, focus: &FocusHandle, step: isize| {
-        control(id, Role::Button, label, focus, &p)
-            .h(px(26.))
-            .px_2()
-            .on_click(cx.listener(move |this, _, _, cx| this.zoom_timeline(step, cx)))
-            .child(div().text_color(p.text_2).child(label))
-    };
-    let _ = starts;
+    let lane = (!milestones.is_empty()).then(|| milestone_lane(&milestones, left, dw, &p));
+    let backdrop = backdrop(left, dw, scale, width, &milestones, &p);
+    let arrows = arrows(arrow_routes(&bars, left, dw, top, &p));
+    let body = body(grid, list, backdrop, arrows, chart);
     Some(
         div()
             .id("timeline")
@@ -836,44 +1446,37 @@ pub(super) fn render(
             .bg(p.surface)
             .border_1()
             .border_color(p.border)
+            .overflow_hidden()
+            .child(toolbar)
             .child(
                 div()
+                    .id("timeline-split")
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
                     .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_4()
-                    .py_3()
-                    .border_b_1()
-                    .border_color(p.border)
-                    .child(
-                        div()
-                            .id("timeline-title")
-                            .role(Role::Heading)
-                            .aria_label("Timeline")
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Timeline"),
-                    )
-                    .child(
-                        div()
-                            .text_color(p.text_muted)
-                            .child(format!("{count} issues · from {}", date_text(origin, day))),
-                    )
-                    .child(div().flex_1())
-                    .child(switch)
-                    .child(zoom("zoom-out", "Zoom out", &out, -1))
-                    .child(
-                        div()
-                            .id("timeline-scale")
-                            .role(Role::Label)
-                            .aria_label(format!("Zoom: {}", scale.name()))
-                            .text_color(p.text_muted)
-                            .child(scale.name()),
-                    )
-                    .child(zoom("zoom-in", "Zoom in", &into, 1)),
+                    .flex_col()
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                        this.scroll_chart(event, cx);
+                    }))
+                    .on_drag_move::<GridEdge>(cx.listener(
+                        |this, event: &DragMoveEvent<GridEdge>, _, cx| {
+                            let x = f32::from(event.event.position.x - event.bounds.left());
+                            if let Some(screen) = &mut this.timeline {
+                                screen.grid = x.clamp(GRID_MIN, GRID_MAX);
+                            }
+                            cx.notify();
+                        },
+                    ))
+                    .child(head(
+                        grid,
+                        date_header(left, dw, scale, width, &p),
+                        lane,
+                        &p,
+                    ))
+                    .child(body)
+                    .child(splitter(grid, &p)),
             )
-            .child(date_header(origin, days, &p))
-            .child(div().flex_1().min_h_0().child(list))
             .into_any_element(),
     )
 }
@@ -881,95 +1484,117 @@ pub(super) fn render(
 #[cfg(test)]
 mod tests;
 
-/// 0 for Monday … 6 for Sunday; day 0 (1970-01-01) was a Thursday.
-const fn weekday(day: Day) -> i32 {
-    (day.days() + 3).rem_euclid(7)
-}
-
-/// The chart's date header: a mark per day (per Monday when the range is long), the month where
-/// it starts or changes, weekends shaded and today in the accent.
-fn date_header(origin: Day, days: i32, p: &theme::Palette) -> Stateful<Div> {
-    let today = today();
-    let daily = days <= 45;
-    let mut marks = Vec::new();
-    let mut month = None;
-    for offset in 0..days {
-        let day = origin.plus(offset);
-        let (_, m, date) = day.ymd();
-        let left = relative(share(offset, days));
-        let width = relative(share(1, days));
-        if weekday(day) >= 5 && daily {
-            marks.push(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(left)
-                    .w(width)
-                    .bg(p.raised),
-            );
-        }
-        if !(daily || weekday(day) == 0) {
-            continue;
-        }
-        let new_month = month != Some(m);
-        month = Some(m);
-        let text = if new_month {
-            let name = planning::MONTHS[usize::try_from(m - 1).unwrap_or(0)];
-            format!("{name} {date}")
-        } else {
-            date.to_string()
-        };
-        let current = day == today;
-        marks.push(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(left)
-                .pl(px(3.))
-                .flex()
-                .items_center()
-                .text_size(px(11.))
-                .whitespace_nowrap()
-                .font_features(theme::tabular())
-                .text_color(if current { p.accent_text } else { p.text_faint })
-                .when(new_month || current, |mark| {
-                    mark.font_weight(FontWeight::MEDIUM)
-                })
-                .border_l_1()
-                .border_color(p.border)
-                .child(text),
-        );
-    }
+/// A resize handle inside one end of bar `at`: faint until the bar is hovered, with the resize
+/// cursor, which stays for the whole drag.
+fn grip(
+    which: Edge,
+    issue: IssueId,
+    at: usize,
+    group: &SharedString,
+    handle: Rgba,
+) -> Stateful<Div> {
+    let name = match which {
+        Edge::Start => "start",
+        Edge::End => "end",
+    };
+    let selector = format!("grip-{name}-{at}");
     div()
-        .id("timeline-dates")
-        .role(Role::Group)
-        .aria_label("Dates")
-        .w_full()
-        .h(px(30.))
-        .flex_none()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .absolute()
+        .top_0()
+        .h_full()
+        .w(px(10.))
+        .map(|grip| match which {
+            Edge::Start => grip.left_0(),
+            Edge::End => grip.right_0(),
+        })
         .flex()
-        .border_b_1()
-        .border_color(p.border)
-        .child(
-            div()
-                .w(px(TREE))
-                .flex_none()
-                .px_3()
-                .flex()
-                .items_center()
-                .text_size(px(11.5))
-                .text_color(p.text_muted)
-                .child("Issue"),
+        .items_center()
+        .justify_center()
+        .cursor_ew_resize()
+        .on_drag(
+            BarDrag {
+                issue,
+                edge: Some(which),
+            },
+            |drag, _, _, cx| cx.new(|_| drag.clone()),
         )
         .child(
             div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .relative()
-                .overflow_hidden()
-                .children(marks),
+                .w(px(3.))
+                .h(px(10.))
+                .rounded(px(2.))
+                .bg(handle)
+                .opacity(0.)
+                .group_hover(group.clone(), |handle| handle.opacity(0.9)),
+        )
+}
+
+/// The dot past a bar's end: drag it onto another row to make that issue wait on this one.
+fn link_dot(
+    issue: IssueId,
+    at: usize,
+    colour: Rgba,
+    group: SharedString,
+    p: &theme::Palette,
+) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(format!("link-{at}")))
+        .debug_selector(move || format!("link-{at}"))
+        .absolute()
+        .right(px(-13.))
+        .top(px((BAR - 10.) / 2.))
+        .size(px(10.))
+        .rounded_full()
+        .bg(p.surface)
+        .border_2()
+        .border_color(colour)
+        .cursor_crosshair()
+        .opacity(0.)
+        .group_hover(group, |dot| dot.opacity(1.))
+        .on_drag(LinkDrag { from: issue }, |drag, _, _, cx| {
+            cx.new(|_| drag.clone())
+        })
+}
+
+/// The rows over the chart's backdrop and the dependency arrows, which pass under the bars. The backdrop also
+/// measures the chart, for the pointer maths of drags and zooms.
+fn body(
+    grid: f32,
+    list: impl IntoElement,
+    backdrop: Div,
+    arrows: impl IntoElement,
+    chart: Rc<Cell<(f32, f32)>>,
+) -> Div {
+    let measure = canvas(
+        move |bounds, _, _| {
+            chart.set((f32::from(bounds.left()), f32::from(bounds.size.width)));
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0();
+    let chart_area = || {
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right_0()
+            .left(px(grid))
+            .overflow_hidden()
+    };
+    div()
+        .flex_1()
+        .min_h_0()
+        .relative()
+        .child(chart_area().child(measure).child(backdrop).child(arrows))
+        .child(
+            div()
+                .id("timeline-list")
+                .role(Role::List)
+                .aria_label("Issues on the timeline")
+                .size_full()
+                .child(list),
         )
 }
