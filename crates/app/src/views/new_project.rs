@@ -1,18 +1,25 @@
-//! New project dialog: name, then a key suggested from it (editable). Enter creates, Esc cancels.
+//! New project dialog: name, then a key suggested from it (editable), and who can see it. Enter
+//! in a field or Ctrl+Enter anywhere creates, as the Create project button does; Esc cancels.
 use domain::{ProjectId, Visibility, suggest_key, valid_key};
 use gpui_kit::{
-    ClickEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyboardButton,
-    KeyboardClickEvent, Role, Subscription, Toggled, Window,
-    component::input::{Input, InputEvent, InputState},
-    div, hsla,
+    Entity, EventEmitter, FocusHandle, Focusable, Subscription, Window, actions,
+    component::{
+        input::{Input, InputEvent, InputState},
+        switch::Switch,
+    },
     prelude::*,
-    px,
 };
 use protocol::Op;
 use uuid::Uuid;
 
-use super::{Dismiss, FocusNext, FocusPrevious};
+use super::{FocusNext, FocusPrevious};
 use crate::{theme, ui};
+
+actions!(loomis, [SubmitProject]);
+
+/// The dialog's key context. `Input` keeps the workspace's single-key shortcuts quiet while it
+/// is open, whichever control has the focus.
+pub(super) const CONTEXT: &str = "NewProject Input";
 
 pub(super) struct Submitted(pub(super) Op);
 
@@ -23,7 +30,6 @@ pub(super) struct NewProject {
     key_edited: bool,
     color: &'static str,
     private: bool,
-    private_focus: FocusHandle,
     create_focus: FocusHandle,
     cancel_focus: FocusHandle,
     error: Option<&'static str>,
@@ -42,10 +48,14 @@ impl NewProject {
                 &name,
                 window,
                 |this, name, event: &InputEvent, window, cx| match event {
-                    InputEvent::Change if !this.key_edited => {
-                        let suggested = suggest_key(&name.read(cx).value()).unwrap_or_default();
-                        this.key
-                            .update(cx, |key, cx| key.set_value(suggested, window, cx));
+                    InputEvent::Change => {
+                        this.error = None;
+                        if !this.key_edited {
+                            let suggested = suggest_key(&name.read(cx).value()).unwrap_or_default();
+                            this.key
+                                .update(cx, |key, cx| key.set_value(suggested, window, cx));
+                        }
+                        cx.notify();
                     }
                     InputEvent::PressEnter { .. } => this.submit(cx),
                     _ => {}
@@ -68,7 +78,6 @@ impl NewProject {
             key_edited: false,
             color: theme::PROJECT_COLORS[taken % theme::PROJECT_COLORS.len()],
             private: false,
-            private_focus: cx.focus_handle().tab_stop(true),
             create_focus: cx.focus_handle().tab_stop(true),
             cancel_focus: cx.focus_handle().tab_stop(true),
             error: None,
@@ -103,154 +112,73 @@ impl NewProject {
         }));
     }
 
-    /// Tab stays inside the dialog: name, key, visibility, Create, Cancel, then round again.
+    /// Tab stays inside the dialog: name, key, visibility, Cancel, Create, then round again.
     fn cycle(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        // The switch keeps its own focus handle, so it is the stop that matches none of these.
+        const SWITCH: usize = 2;
         let stops = [
-            self.name.focus_handle(cx),
-            self.key.focus_handle(cx),
-            self.private_focus.clone(),
-            self.create_focus.clone(),
-            self.cancel_focus.clone(),
+            Some(self.name.focus_handle(cx)),
+            Some(self.key.focus_handle(cx)),
+            None,
+            Some(self.cancel_focus.clone()),
+            Some(self.create_focus.clone()),
         ];
         let at = stops
             .iter()
-            .position(|stop| stop.is_focused(window))
-            .unwrap_or(0);
-        let next = (at.cast_signed() + step).rem_euclid(5).cast_unsigned();
-        stops[next].focus(window, cx);
+            .position(|stop| {
+                stop.as_ref()
+                    .is_some_and(|stop| stop.contains_focused(window, cx))
+            })
+            .unwrap_or(SWITCH);
+        let count = stops.len().cast_signed();
+        let next = (at.cast_signed() + step).rem_euclid(count).cast_unsigned();
+        match &stops[next] {
+            Some(handle) => handle.focus(window, cx),
+            None if step > 0 => window.focus_next(cx),
+            None => window.focus_prev(cx),
+        }
     }
-}
-
-fn field(label: &'static str, input: &Entity<InputState>, p: &theme::Palette) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(div().text_color(p.text_muted).child(label))
-        .child(Input::new(input).aria_label(label))
 }
 
 impl Render for NewProject {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(cx);
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(hsla(0., 0., 0., 0.5))
-            .child(
-                ui::popover(&p)
-                    .id("new-project")
-                    .role(Role::Dialog)
-                    .aria_label("New project")
-                    .on_action(
-                        cx.listener(|this, _: &FocusNext, window, cx| this.cycle(1, window, cx)),
-                    )
-                    .on_action(cx.listener(|this, _: &FocusPrevious, window, cx| {
-                        this.cycle(-1, window, cx);
-                    }))
-                    .w(px(400.))
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("New project"),
-                    )
-                    .child(field("Project name", &self.name, &p))
-                    .child(field("Project key", &self.key, &p))
-                    .child(private_toggle(self.private, &self.private_focus, &p, cx))
-                    .when_some(self.error, |dialog, error| {
-                        dialog.child(
-                            div()
-                                .id("project-error")
-                                .role(Role::Alert)
-                                .aria_label(error)
-                                .text_color(p.danger)
-                                .child(error),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_color(p.text_faint)
-                                    .child("Enter to create · Esc to cancel"),
-                            )
-                            .child(
-                                ui::outlined("cancel-project", "Cancel", &self.cancel_focus, &p)
-                                    .px(px(14.))
-                                    .on_click(cx.listener(|_, _, window, cx| {
-                                        window.dispatch_action(Box::new(Dismiss), cx);
-                                    }))
-                                    .child("Cancel"),
-                            )
-                            .child(
-                                ui::primary(
-                                    "create-project",
-                                    "Create project",
-                                    &self.create_focus,
-                                    &p,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
-                                .child("Create project"),
-                            ),
-                    ),
-            )
-    }
-}
-
-fn private_toggle(
-    on: bool,
-    focus: &FocusHandle,
-    p: &theme::Palette,
-    cx: &mut Context<NewProject>,
-) -> impl IntoElement {
-    let label = "Private project (only members you add can see it)";
-    div()
-        .id("private")
-        .role(Role::CheckBox)
-        .aria_label(label)
-        .aria_toggled(if on { Toggled::True } else { Toggled::False })
-        .track_focus(focus)
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .gap_2()
-        .p_1()
-        .rounded(px(6.))
-        .border_1()
-        .border_color(p.surface)
-        .focus_visible(move |style| style.border_color(p.accent_text))
-        .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-            // Enter creates from anywhere in the dialog; Space and the mouse tick the box.
-            if let ClickEvent::Keyboard(KeyboardClickEvent {
-                button: KeyboardButton::Enter,
-                ..
-            }) = event
-            {
-                this.submit(cx);
-            } else {
-                this.private = !this.private;
+        let private = Switch::new("private")
+            .label("Private project (only members you add can see it)")
+            .checked(self.private)
+            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                this.private = *on;
                 cx.notify();
-            }
-        }))
-        .child(
-            div()
-                .size(px(14.))
-                .rounded(px(3.))
-                .border_1()
-                .border_color(p.text_muted)
-                .when(on, |box_| box_.bg(p.accent).border_color(p.accent)),
+            }));
+        let footer = ui::dialog_footer(
+            None,
+            ui::cancel_button("cancel-project", &self.cancel_focus),
+            ui::main_button("create-project", "Create project", &self.create_focus)
+                .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+        );
+        ui::scrim(
+            ui::dialog("new-project", "New project", 420., &p)
+                .key_context(CONTEXT)
+                .on_action(cx.listener(|this, _: &FocusNext, window, cx| this.cycle(1, window, cx)))
+                .on_action(cx.listener(|this, _: &FocusPrevious, window, cx| {
+                    this.cycle(-1, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &SubmitProject, _, cx| this.submit(cx)))
+                .child(ui::field(
+                    "Project name",
+                    Input::new(&self.name).aria_label("Project name"),
+                    &p,
+                ))
+                .child(ui::field(
+                    "Project key",
+                    Input::new(&self.key).aria_label("Project key"),
+                    &p,
+                ))
+                .when_some(self.error, |dialog, error| {
+                    dialog.child(ui::field_error("project-error", error, &p))
+                })
+                .child(private)
+                .child(footer),
         )
-        .child(label)
+    }
 }

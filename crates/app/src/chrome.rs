@@ -3,12 +3,13 @@
 //! drag on empty space moves the window, a double click maximizes it, and hovering Maximize
 //! offers the Snap layouts.
 use gpui_kit::{
-    AnyElement, Div, FontWeight, IntoElement, Role, Stateful, Window, WindowControlArea, div,
-    prelude::*, px,
+    AnyElement, Div, ElementId, FontWeight, IntoElement, Role, Stateful, Window, WindowControlArea,
+    div, prelude::*, px,
 };
 
 use crate::{
     icons::Icon,
+    motion,
     theme::{self, Palette},
     ui,
 };
@@ -88,9 +89,12 @@ pub(crate) fn button(
     label: impl Into<gpui_kit::SharedString>,
     icon: Icon,
     p: &Palette,
-) -> Stateful<Div> {
-    ui::icon_button(id, label, icon, p.bar_hover, p).occlude()
+) -> ui::Button {
+    ui::icon_button(id, label, icon, p).occlude()
 }
+
+/// The Restore button's id: shown in place of Maximize while the window is maximized.
+const RESTORE: &str = "caption-restore";
 
 /// Minimize, Maximize or Restore, and Close, drawn as Windows 11 draws them.
 fn captions(window: &Window, p: &Palette) -> Div {
@@ -114,7 +118,7 @@ fn captions(window: &Window, p: &Palette) -> Div {
             p,
         ))
         .child(caption(
-            "caption-max",
+            if maximized { RESTORE } else { "caption-max" },
             max_label,
             max_icon,
             WindowControlArea::Max,
@@ -148,14 +152,44 @@ fn caption(
         .role(Role::Button)
         .aria_label(label)
         .window_control_area(area)
+        // Windows presses these itself on a mouse click. A screen reader's press is not a mouse
+        // click, so it is answered here, without touching the mouse path. GPUI cannot restore a
+        // maximized window, so Restore leaves that to Win+Down and Alt+Space.
+        .when(id == RESTORE, |caption| {
+            caption.aria_description("Win+Down restores the window")
+        })
+        .when(id != RESTORE, |caption| {
+            caption.on_a11y_action(gpui_kit::accesskit::Action::Click, move |_, window, _| {
+                match area {
+                    WindowControlArea::Min => window.minimize_window(),
+                    WindowControlArea::Max => window.zoom_window(),
+                    _ => window.remove_window(),
+                }
+            })
+        })
         .occlude()
         .w(px(46.))
         .h_full()
+        .relative()
         .flex()
         .items_center()
         .justify_center()
-        .hover(move |style| style.bg(hover))
-        .child(
-            ui::icon(icon, 10., p.text_2).group_hover(id, move |style| style.text_color(hover_fg)),
-        )
+        .child(motion::hover_bg(
+            (ElementId::from(id), "fill"),
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    ui::icon(icon, 10., p.text_2)
+                        .group_hover(id, move |style| style.text_color(hover_fg)),
+                ),
+            hover.opacity(0.),
+            hover,
+        ))
 }

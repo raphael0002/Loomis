@@ -8,8 +8,8 @@ use domain::{
     duration_text, home_counts, progress_percent, progress_step, section, week_hours,
 };
 use gpui_kit::{
-    AnyElement, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Window, div,
-    prelude::*, px,
+    AnimationExt, AnyElement, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Window,
+    div, prelude::*, px,
 };
 use protocol::IssueRow;
 
@@ -18,7 +18,7 @@ use super::{
     planning::{self, date_text, day_text, today},
     sidebar::control,
 };
-use crate::{icons::Icon, theme, ui};
+use crate::{icons::Icon, motion, theme, ui};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -278,7 +278,7 @@ impl Workspace {
                 "Nothing needs you right now. Issues assigned to you show here when they are \
                  overdue, due this week or in progress."
             }
-            Kind::MyIssues => "Nothing is assigned to you. Press A on an issue to take it on.",
+            Kind::MyIssues => "Nothing is assigned to you.",
         });
         let projects = if kind == Kind::Home {
             self.project_progress()
@@ -677,9 +677,16 @@ fn hours_by_day(week: &WeekHours, p: &theme::Palette) -> Stateful<Div> {
                         .child(
                             div()
                                 .w(px(34.))
-                                .h(px(CHART * ui::share(minutes.into(), top.into())))
                                 .rounded(px(6.))
-                                .bg(if now { p.accent } else { p.border_heavy }),
+                                .bg(if now { p.accent } else { p.border_heavy })
+                                .with_animation(
+                                    ("hours-bar-fill", at),
+                                    gpui_kit::Animation::new(motion::GROW)
+                                        .with_easing(motion::ease_standard),
+                                    move |el, t| {
+                                        el.h(px(CHART * ui::share(minutes.into(), top.into()) * t))
+                                    },
+                                ),
                         ),
                 )
                 .child(
@@ -791,17 +798,7 @@ fn header(title: String, subtitle: String, new_issue: &FocusHandle, p: &theme::P
                 ),
         )
         .child(
-            div()
-                .flex_none()
-                .whitespace_nowrap()
-                .pb(px(10.))
-                .text_color(p.text_faint)
-                .text_size(px(12.))
-                .child("J/K move · Enter open · Esc close"),
-        )
-        .child(
             ui::primary("home-new-issue", "New issue", new_issue, p)
-                .aria_keyshortcuts("C")
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
                 .child(ui::icon(Icon::Plus, 14., p.on_primary))
                 .child("New issue"),

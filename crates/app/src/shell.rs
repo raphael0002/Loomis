@@ -9,8 +9,8 @@ use std::{
 use client::{Auth, AuthError, Cache, Config, Engine, Prefs, TokenStore};
 use domain::{UserId, WorkspaceId};
 use gpui_kit::{
-    Div, Entity, FocusHandle, FontWeight, Role, SharedString, Subscription, Task, Window, div,
-    prelude::*, px,
+    Div, ElementId, Entity, FocusHandle, FontWeight, Role, SharedString, Subscription, Task,
+    Window, div, prelude::*, px,
 };
 use protocol::{Me, Provider, Tokens};
 use tokio::{
@@ -24,6 +24,7 @@ mod showcase;
 
 use crate::{
     icons::Icon,
+    motion,
     paths::{cache_path, prefs_path},
     session::{Ended, forget, keep_fresh},
     theme, ui,
@@ -537,8 +538,20 @@ impl Shell {
             .font_weight(FontWeight::MEDIUM)
             .focus_visible(move |style| style.border_color(ring))
             .when(busy, |button| button.opacity(0.6))
+            .relative()
             .when(!busy, |button| {
-                button.cursor_pointer().hover(move |style| style.bg(over))
+                button.cursor_pointer().child(motion::hover_bg(
+                    (ElementId::from(id), "fill"),
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .rounded(px(10.)),
+                    p.control,
+                    over,
+                ))
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.start_sign_in(provider, window, cx);

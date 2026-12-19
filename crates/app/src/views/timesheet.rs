@@ -7,8 +7,8 @@ use domain::{
     progress_percent, timesheet, week_hours, week_start,
 };
 use gpui_kit::{
-    AnyElement, Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful, Window, div,
-    prelude::*, px,
+    AnimationExt, AnyElement, Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful,
+    Window, div, prelude::*, px,
 };
 use protocol::{Op, TimeSource};
 
@@ -18,7 +18,7 @@ use super::{
     planning::{clock_at, date_text, issue_key, today},
     sidebar::control,
 };
-use crate::{icons::Icon, theme, ui};
+use crate::{icons::Icon, motion, theme, ui};
 
 const WEEKDAYS: [&str; 7] = [
     "Monday",
@@ -449,10 +449,9 @@ pub(super) fn render(
                     .flex()
                     .flex_col()
                     .gap(px(18.))
-                    .child(header(workspace, &sheet, &week, &p, cx))
+                    .child(header(workspace, &sheet, (&week, &submit), &p, cx))
                     .children(timer(&sheet, &stop, &p, cx))
                     .child(figures(&sheet, &p))
-                    .child(approval_strip(&sheet, &submit, &p, cx))
                     .child(grid(&sheet, &rows, &p, cx))
                     .child(div().text_size(px(12.)).text_color(p.text_muted).child(
                         "Click a cell, or pick a row and press Enter, to log time on that \
@@ -504,24 +503,25 @@ fn week_text(monday: Day) -> String {
     }
 }
 
-/// Your week's approval and the Submit button, while it may still be submitted.
-fn approval_strip(
-    sheet: &Sheet,
-    submit: &FocusHandle,
-    p: &theme::Palette,
-    cx: &mut Context<Workspace>,
-) -> impl IntoElement {
-    let (text, by, can_submit) = match &sheet.approval {
-        None => ("Not submitted".to_owned(), None, true),
-        Some((domain::Approval::Submitted, _)) => {
-            ("Submitted, waiting for approval".to_owned(), None, false)
-        }
-        Some((domain::Approval::Approved, by)) => ("Approved".to_owned(), by.clone(), false),
-        Some((domain::Approval::Rejected, by)) => (
-            "Sent back: change it and submit again".to_owned(),
-            by.clone(),
-            true,
-        ),
+/// Your week's approval: what it reads, who decided, and whether it may be submitted.
+fn approval(sheet: &Sheet) -> (&'static str, Option<String>, bool) {
+    match &sheet.approval {
+        None => ("Not submitted", None, true),
+        Some((domain::Approval::Submitted, _)) => ("Submitted", None, false),
+        Some((domain::Approval::Approved, by)) => ("Approved", by.clone(), false),
+        Some((domain::Approval::Rejected, by)) => ("Sent back", by.clone(), true),
+    }
+}
+
+/// The week's approval as a pill beside the title, as the reference's "Draft".
+fn approval_pill(sheet: &Sheet, p: &theme::Palette) -> Stateful<Div> {
+    let (text, by, _) = approval(sheet);
+    // (dot, text, fill): the palette's tested text-on-fill pairs.
+    let (dot, ink, fill) = match &sheet.approval {
+        None => (p.text_faint, p.text_2, p.raised),
+        Some((domain::Approval::Submitted, _)) => (p.accent_text, p.accent_text, p.info_bg),
+        Some((domain::Approval::Approved, _)) => (theme::LIVE, p.text_2, p.raised),
+        Some((domain::Approval::Rejected, _)) => (p.warn, p.warn, p.warn_bg),
     };
     let label = match &by {
         Some(by) => format!("Week approval: {text}, by {by}"),
@@ -531,18 +531,20 @@ fn approval_strip(
         .id("week-approval")
         .role(Role::Group)
         .aria_label(label)
+        .h(px(24.))
+        .px(px(9.))
+        .rounded(px(12.))
+        .bg(fill)
+        .text_color(ink)
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
         .flex()
         .items_center()
-        .gap(px(10.))
-        .child(div().text_color(p.text_muted).child(text))
-        .children(by.map(|by| div().text_color(p.text_faint).child(format!("by {by}"))))
-        .when(can_submit, |row| {
-            row.child(
-                ui::outlined("sheet-submit", "Submit week", submit, p)
-                    .px(px(12.))
-                    .on_click(cx.listener(|this, _, _, cx| this.submit_week(cx)))
-                    .child("Submit week"),
-            )
+        .gap(px(6.))
+        .child(div().size(px(6.)).rounded_full().bg(dot))
+        .child(match by {
+            Some(by) => format!("{text} by {by}"),
+            None => text.to_owned(),
         })
 }
 
@@ -649,7 +651,7 @@ fn square(
 fn header(
     workspace: SharedString,
     sheet: &Sheet,
-    week: &[FocusHandle; 3],
+    (week, submit): (&[FocusHandle; 3], &FocusHandle),
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
@@ -661,32 +663,7 @@ fn header(
         .items_end()
         .justify_between()
         .gap(px(16.))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .text_size(px(13.))
-                        .text_color(p.text_muted)
-                        .child(workspace)
-                        .child(ui::icon(Icon::Chevron, 12., p.text_faint))
-                        .child(div().text_color(p.text).child("Timesheet")),
-                )
-                .child(
-                    div()
-                        .id("timesheet-title")
-                        .role(Role::Heading)
-                        .aria_label("Timesheet")
-                        .text_size(px(24.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Timesheet"),
-                ),
-        )
+        .child(title(workspace, sheet, p))
         .child(
             div()
                 .flex()
@@ -744,7 +721,15 @@ fn header(
                                     this.move_week(Some(1), window, cx);
                                 })),
                         ),
-                ),
+                )
+                .when(approval(sheet).2, |row| {
+                    row.child(
+                        ui::primary("sheet-submit", "Submit week", submit, p)
+                            .on_click(cx.listener(|this, _, _, cx| this.submit_week(cx)))
+                            .child(ui::icon(Icon::Check, 14., p.on_primary))
+                            .child("Submit week"),
+                    )
+                }),
         )
 }
 
@@ -844,16 +829,18 @@ fn figures(sheet: &Sheet, p: &theme::Palette) -> Stateful<Div> {
         } else {
             p.border_heavy
         };
+        let share = ui::share(i64::from(*minutes), i64::from(busiest));
         div().flex_1().h_full().flex().items_end().child(
             div()
                 .w_full()
-                .h(gpui_kit::relative(ui::share(
-                    i64::from(*minutes),
-                    i64::from(busiest),
-                )))
                 .min_h(px(2.))
                 .rounded(px(2.))
-                .bg(fill),
+                .bg(fill)
+                .with_animation(
+                    ("sheet-bar", at),
+                    gpui_kit::Animation::new(motion::GROW).with_easing(motion::ease_standard),
+                    move |el, t| el.h(gpui_kit::relative(share * t)),
+                ),
         )
     });
     let picked = week.days.get(sheet.day).copied().unwrap_or(0);
@@ -1065,6 +1052,63 @@ fn group_row(group: &Group, p: &theme::Palette) -> Div {
 }
 
 /// One issue: its title and key, a cell per day, its total and how much is billable.
+/// One day of a task row: a click logs time on that day, which also highlights the day
+/// picked on the sheet.
+fn day_cell(
+    at: usize,
+    day: usize,
+    task: &Task,
+    sheet: &Sheet,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let minutes = task.row.days.get(day).copied().unwrap_or(0);
+    let logged = if minutes == 0 {
+        "nothing logged".to_owned()
+    } else {
+        hours_text(minutes.into())
+    };
+    let picked = day == sheet.day;
+    let issue = task.issue;
+    let id = format!("sheet-cell-{at}-{day}");
+    let selector = id.clone();
+    let fill = SharedString::from(format!("{id}-fill"));
+    div()
+        .id(SharedString::from(id))
+        .debug_selector(move || selector.clone())
+        .role(Role::Button)
+        .aria_label(format!("{} on {}, {logged}", task.key, sheet.day_name(day)))
+        .w(px(DAY))
+        .h(px(32.))
+        .flex_none()
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_family(theme::MONO)
+        .font_features(theme::tabular())
+        .text_size(px(12.5))
+        .text_color(if minutes == 0 { p.text_faint } else { p.text })
+        .cursor_pointer()
+        .relative()
+        .when(picked, |cell| cell.bg(p.hover))
+        .child(ui::hover_fill(
+            fill,
+            6.,
+            if picked {
+                p.hover
+            } else {
+                p.raised.opacity(0.)
+            },
+            p.raised,
+        ))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.log_on(issue, day, window, cx);
+        }))
+        .child(minutes_text(minutes))
+}
+
 fn task_row(
     at: usize,
     task: &Task,
@@ -1075,41 +1119,9 @@ fn task_row(
 ) -> Stateful<Div> {
     let issue = task.issue;
     let row = &task.row;
-    let picked = sheet.day;
-    let cells = (0..7).map(|day| {
-        let minutes = row.days.get(day).copied().unwrap_or(0);
-        let logged = if minutes == 0 {
-            "nothing logged".to_owned()
-        } else {
-            hours_text(minutes.into())
-        };
-        let id = format!("sheet-cell-{at}-{day}");
-        let selector = id.clone();
-        div()
-            .id(SharedString::from(id))
-            .debug_selector(move || selector.clone())
-            .role(Role::Button)
-            .aria_label(format!("{} on {}, {logged}", task.key, sheet.day_name(day)))
-            .w(px(DAY))
-            .h(px(32.))
-            .flex_none()
-            .rounded(px(6.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .font_family(theme::MONO)
-            .font_features(theme::tabular())
-            .text_size(px(12.5))
-            .text_color(if minutes == 0 { p.text_faint } else { p.text })
-            .cursor_pointer()
-            .when(day == picked, |cell| cell.bg(p.hover))
-            .hover(|style| style.bg(p.raised))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.log_on(issue, day, window, cx);
-            }))
-            .child(minutes_text(minutes))
-    });
+    let cells: Vec<_> = (0..7)
+        .map(|day| day_cell(at, day, task, sheet, p, cx))
+        .collect();
     let (billable, colour) = match (row.billable, row.total) {
         (0, _) => ("Non-billable", p.text_faint),
         (b, t) if b == t => ("Billable", p.accent_text),
@@ -1446,5 +1458,40 @@ fn by_project(sheet: &Sheet, p: &theme::Palette) -> Stateful<Div> {
             )
             .child(ui::meter(&parts, None, p))
             .children(lines),
+        )
+}
+
+/// The breadcrumb, then the title with the week's approval beside it.
+fn title(workspace: SharedString, sheet: &Sheet, p: &theme::Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(13.))
+                .text_color(p.text_muted)
+                .child(workspace)
+                .child(ui::icon(Icon::Chevron, 12., p.text_faint))
+                .child(div().text_color(p.text).child("Timesheet")),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .id("timesheet-title")
+                        .role(Role::Heading)
+                        .aria_label("Timesheet")
+                        .text_size(px(24.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Timesheet"),
+                )
+                .child(approval_pill(sheet, p)),
         )
 }

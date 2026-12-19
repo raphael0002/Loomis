@@ -21,7 +21,7 @@ use super::{
     picker::{Picker, Typed},
     planning::{date_text, day_text, today},
 };
-use crate::theme;
+use crate::{theme, ui};
 
 mod cycles;
 mod waits;
@@ -471,7 +471,7 @@ fn burn_chart(
         (Some(budget), None) => {
             plot.dashed.push(vec![(0., y(budget)), (1., y(budget))]);
             format!(
-                "{title}: {} of {} logged. Press D to set the project's dates and see the plan.",
+                "{title}: {} of {} logged. Set the project's dates to see the plan.",
                 text(last),
                 text(budget)
             )
@@ -639,11 +639,6 @@ pub(super) fn render(
     let focus = this.insights.as_ref()?.focus.clone();
     let p = theme::palette(cx);
     let (shown, loading) = this.insights_shown()?;
-    let hints = if shown.may_dates {
-        "D dates · Esc close"
-    } else {
-        "Esc close"
-    };
     let mut screen = div()
         .id("insights")
         .key_context("Insights")
@@ -663,7 +658,7 @@ pub(super) fn render(
         .bg(p.surface)
         .border_1()
         .border_color(p.border)
-        .child(header(&shown.key, &shown.dates, hints, &p));
+        .child(header(&shown.key, &shown.dates, shown.may_dates, &p));
     if shown.tiles.is_empty() {
         let text = if loading {
             "Working out the figures…"
@@ -712,7 +707,7 @@ pub(super) fn render(
     Some(screen.into_any_element())
 }
 
-fn header(key: &str, dates: &str, hints: &str, p: &theme::Palette) -> impl IntoElement {
+fn header(key: &str, dates: &str, may_dates: bool, p: &theme::Palette) -> impl IntoElement {
     div()
         .flex()
         .items_baseline()
@@ -729,12 +724,14 @@ fn header(key: &str, dates: &str, hints: &str, p: &theme::Palette) -> impl IntoE
         .child(div().text_color(p.text_muted).child(key.to_owned()))
         .child(div().text_color(p.text_faint).child(dates.to_owned()))
         .child(div().flex_1())
-        .child(
-            div()
-                .text_color(p.text_faint)
-                .text_size(px(12.))
-                .child(hints.to_owned()),
-        )
+        .when(may_dates, |row| {
+            row.child(ui::action_button(
+                "set-dates",
+                "Project dates",
+                "D",
+                SetProjectDates,
+            ))
+        })
 }
 
 fn tile_element(tile: &Tile, p: &theme::Palette) -> AnyElement {

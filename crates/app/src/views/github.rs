@@ -18,7 +18,8 @@ use super::{
     picker::{Picker, Typed},
     sidebar::control,
 };
-use crate::{shell, theme};
+use crate::{shell, theme, ui};
+use gpui_kit::component::button::ButtonVariants as _;
 
 pub(super) struct Screen {
     /// The screen itself, focused while it has no rows, so its keys still work.
@@ -437,35 +438,9 @@ pub(super) fn render(
                 .or_insert_with(|| cx.focus_handle())
                 .clone()
                 .tab_stop(roving == Some(repo.id));
-            let label = format!("{}, {}", repo.name, repo.links);
-            control(
-                SharedString::from(format!("repo-{}", repo.id)),
-                Role::ListItem,
-                label,
-                &focus,
-                &p,
-            )
-            .h(px(32.))
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                svg()
-                    .path(IconName::GitBranch.path())
-                    .size(px(14.))
-                    .text_color(p.text_muted),
-            )
-            .child(div().flex_1().truncate().child(repo.name))
-            .child(div().text_color(p.text_muted).child(repo.links))
-            .into_any_element()
+            repo_row(repo, &focus, may, &p)
         })
         .collect();
-    let keys = if may {
-        "N connect · Shift+Delete disconnect · J/K move · Esc close"
-    } else {
-        "J/K move · Esc close"
-    };
     Some(
         div()
             .id("github")
@@ -484,17 +459,17 @@ pub(super) fn render(
             .bg(p.surface)
             .border_1()
             .border_color(p.border)
-            .child(header(&key, keys, &p))
+            .child(header(&key, may, &p))
             .child(repo_list(rows, may, &p))
             .child(how_it_works(&key, &p))
             .into_any_element(),
     )
 }
 
-fn header(key: &str, keys: &str, p: &theme::Palette) -> impl IntoElement {
+fn header(key: &str, may: bool, p: &theme::Palette) -> impl IntoElement {
     div()
         .flex()
-        .items_baseline()
+        .items_center()
         .gap_2()
         .child(
             div()
@@ -507,12 +482,18 @@ fn header(key: &str, keys: &str, p: &theme::Palette) -> impl IntoElement {
         )
         .child(div().text_color(p.text_muted).child(key.to_owned()))
         .child(div().flex_1())
-        .child(
-            div()
-                .text_color(p.text_faint)
-                .text_size(px(12.))
-                .child(keys.to_owned()),
-        )
+        .when(may, |row| {
+            row.child(
+                ui::Button::new("repo-connect")
+                    .debug_selector(|| "repo-connect".to_owned())
+                    .label("Connect repository")
+                    .primary()
+                    .tooltip("Connect repository, N")
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(ConnectRepository), cx);
+                    }),
+            )
+        })
 }
 
 fn repo_list(rows: Vec<AnyElement>, may: bool, p: &theme::Palette) -> impl IntoElement {
@@ -527,8 +508,7 @@ fn repo_list(rows: Vec<AnyElement>, may: bool, p: &theme::Palette) -> impl IntoE
         .children(rows)
         .when(empty, |list| {
             let text = if may {
-                "No repo connected. Press N to connect one; Loomis copies its webhook setup for \
-                 you."
+                "No repo connected yet. Connect one and Loomis copies its webhook setup for you."
             } else {
                 "No repo connected. Project leads and admins connect repos."
             };
@@ -558,4 +538,42 @@ fn how_it_works(key: &str, p: &theme::Palette) -> impl IntoElement {
         .text_color(p.text_muted)
         .text_size(px(13.))
         .child(text)
+}
+
+/// One connected repo: its name, how many links it holds, and Disconnect for those who may.
+fn repo_row(repo: Repo, focus: &FocusHandle, may: bool, p: &theme::Palette) -> AnyElement {
+    let label = format!("{}, {}", repo.name, repo.links);
+    control(
+        SharedString::from(format!("repo-{}", repo.id)),
+        Role::ListItem,
+        label,
+        focus,
+        p,
+    )
+    .h(px(32.))
+    .px_2()
+    .flex()
+    .items_center()
+    .gap_2()
+    .child(
+        svg()
+            .path(IconName::GitBranch.path())
+            .size(px(14.))
+            .text_color(p.text_muted),
+    )
+    .child(div().flex_1().truncate().child(repo.name))
+    .child(div().text_color(p.text_muted).child(repo.links))
+    .when(may, |row| {
+        let focus = focus.clone();
+        row.child(
+            ui::form_button("repo-disconnect", "Disconnect", false).on_click(
+                move |_, window, cx| {
+                    // The row first, so the action knows which repo.
+                    focus.focus(window, cx);
+                    window.dispatch_action(Box::new(DisconnectRepository), cx);
+                },
+            ),
+        )
+    })
+    .into_any_element()
 }

@@ -24,7 +24,7 @@ use super::{
     planning::{date_text, plain, today},
     sidebar::control,
 };
-use crate::{export, theme};
+use crate::{export, theme, ui};
 
 pub(super) struct Budget {
     /// The screen itself, focused while no row can be, so its keys still work.
@@ -1081,19 +1081,34 @@ pub(super) fn render(
         .retain(|id, _| shown.expenses.iter().any(|(expense, _)| expense == id));
     let screen_focus = budget.focus.clone();
     let expenses = expense_rows(budget, &shown.expenses, &p, cx);
-    let rates = rate_rows(budget, &shown.rates, &p, cx);
-    let mut keys = Vec::new();
+    let rates = rate_rows(budget, &shown.rates, may_rates, &p, cx);
+    // Every action of the screen as a button; each keeps its key, named in the tooltip.
+    let mut buttons = Vec::new();
     if may_budget {
-        keys.push("H hours budget");
+        buttons.push(ui::action_button(
+            "set-hours",
+            "Hours budget",
+            "H",
+            SetHoursBudget,
+        ));
     }
     if may_budget && shown.money.is_some() {
-        keys.push("M money budget");
+        buttons.push(ui::action_button(
+            "set-money",
+            "Money budget",
+            "M",
+            SetMoneyBudget,
+        ));
     }
-    if may_rates {
-        keys.extend(["R add a rate", "Shift+Delete remove", "Shift+C currency"]);
-    }
-    if shown.profit.is_some() {
-        keys.extend(["E add an expense", "B billing", "Shift+X export"]);
+    // Finance users may bill and log costs from the start, before any profit is known.
+    if shown.money.is_some() {
+        buttons.push(ui::action_button("set-billing", "Billing", "B", SetBilling));
+        buttons.push(ui::action_button(
+            "export-profit",
+            "Export",
+            "Shift+X",
+            ExportProfit,
+        ));
     }
     let mut cards = vec![card(&shown.hours, None, may_budget.then_some("H"), &p)];
     let finance = shown.money.is_some();
@@ -1123,7 +1138,7 @@ pub(super) fn render(
             .bg(p.surface)
             .border_1()
             .border_color(p.border)
-            .child(header(&shown.key, &keys.join(" · "), &p))
+            .child(header(&shown.key, buttons, &p))
             .child(div().flex().gap_3().children(cards))
             .children(shown.profit.as_ref().map(|card| profit_card(card, &p)))
             .children(shown.billing.as_deref().map(|text| billing_row(text, &p)))
@@ -1162,6 +1177,21 @@ fn expense_rows(
             .flex()
             .items_center()
             .child(div().truncate().child(label.clone()))
+            .child(div().flex_1())
+            .child(ui::row_action_button(
+                SharedString::from(format!("expense-billable-{id}")),
+                "expense-billable",
+                "Billable",
+                &focus,
+                ToggleExpenseBillable,
+            ))
+            .child(ui::row_action_button(
+                SharedString::from(format!("expense-remove-{id}")),
+                "expense-remove",
+                "Remove",
+                &focus,
+                RemoveExpense,
+            ))
             .into_any_element()
         })
         .collect()
@@ -1171,6 +1201,7 @@ fn expense_rows(
 fn rate_rows(
     budget: &mut Budget,
     shown: &[(RateId, String)],
+    may_rates: bool,
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Vec<AnyElement> {
@@ -1194,15 +1225,25 @@ fn rate_rows(
             .flex()
             .items_center()
             .child(div().truncate().child(label.clone()))
+            .child(div().flex_1())
+            .when(may_rates, |row| {
+                row.child(ui::row_action_button(
+                    SharedString::from(format!("rate-remove-{id}")),
+                    "rate-remove",
+                    "Remove",
+                    &focus,
+                    RemoveRate,
+                ))
+            })
             .into_any_element()
         })
         .collect()
 }
 
-fn header(key: &str, keys: &str, p: &theme::Palette) -> impl IntoElement {
+fn header(key: &str, buttons: Vec<ui::Button>, p: &theme::Palette) -> impl IntoElement {
     div()
         .flex()
-        .items_baseline()
+        .items_center()
         .gap_2()
         .child(
             div()
@@ -1215,12 +1256,7 @@ fn header(key: &str, keys: &str, p: &theme::Palette) -> impl IntoElement {
         )
         .child(div().text_color(p.text_muted).child(key.to_owned()))
         .child(div().flex_1())
-        .child(
-            div()
-                .text_color(p.text_faint)
-                .text_size(px(12.))
-                .child(keys.to_owned()),
-        )
+        .children(buttons)
 }
 
 /// Revenue, cost, profit and the forecast at completion.
@@ -1298,13 +1334,6 @@ fn billing_row(text: &str, p: &theme::Palette) -> impl IntoElement {
         .gap_2()
         .child(div().text_color(p.text_muted).child("Billing"))
         .child(div().child(text.to_owned()))
-        .child(div().flex_1())
-        .child(
-            div()
-                .text_size(px(12.))
-                .text_color(p.text_faint)
-                .child("B to change"),
-        )
 }
 
 fn expense_list(expenses: Vec<AnyElement>, p: &theme::Palette) -> impl IntoElement {
@@ -1320,17 +1349,27 @@ fn expense_list(expenses: Vec<AnyElement>, p: &theme::Palette) -> impl IntoEleme
         .flex()
         .flex_col()
         .gap_0p5()
-        .child(div().text_color(p.text_muted).pb_1().child("Expenses"))
+        .child(list_head(
+            "Expenses",
+            Some(ui::action_button(
+                "add-expense",
+                "Add expense",
+                "E",
+                AddExpense,
+            )),
+            None,
+            p,
+        ))
         .children(expenses)
         .when(empty, |list| {
             list.child(
                 div()
                     .id("expenses-empty")
                     .role(Role::Label)
-                    .aria_label("No expenses yet. Press E to log one.")
+                    .aria_label("No expenses yet.")
                     .px_2()
                     .text_color(p.text_muted)
-                    .child("No expenses yet. Press E to log one."),
+                    .child("No expenses yet."),
             )
         })
 }
@@ -1347,11 +1386,18 @@ fn rate_list(rates: Vec<AnyElement>, may_rates: bool, p: &theme::Palette) -> imp
         .flex()
         .flex_col()
         .gap_0p5()
-        .child(div().text_color(p.text_muted).pb_1().child("Rates"))
+        .child(list_head(
+            "Rates",
+            may_rates.then(|| ui::action_button("add-rate", "Add rate", "R", AddRate)),
+            may_rates.then(|| {
+                ui::action_button("change-currency", "Currency", "Shift+C", ChangeCurrency)
+            }),
+            p,
+        ))
         .children(rates)
         .when(empty, |list| {
             let text = if may_rates {
-                "No rates yet. Press R to add what someone costs an hour."
+                "No rates yet. Add what each person costs an hour."
             } else {
                 "No rates yet. Admins with finance access add them."
             };
@@ -1381,7 +1427,7 @@ fn card(
     };
     let fill = f32::from(u16::try_from(burned.percent.min(100)).unwrap_or(100)) / 100.;
     let line = match (burned.set, key) {
-        (false, Some(key)) => format!("{} Press {key} to set one.", burned.line),
+        (false, Some(_)) => format!("{} Set one above.", burned.line),
         _ => burned.line.clone(),
     };
     let used = format!("{} so far", burned.used);
@@ -1420,4 +1466,21 @@ fn card(
         )
         .child(div().text_color(p.text_muted).child(line))
         .into_any_element()
+}
+
+/// A list's name, with its Add button on the right when there is one.
+fn list_head(
+    name: &'static str,
+    add: Option<ui::Button>,
+    more: Option<ui::Button>,
+    p: &theme::Palette,
+) -> impl IntoElement {
+    div()
+        .pb_1()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(div().flex_1().text_color(p.text_muted).child(name))
+        .children(more)
+        .children(add)
 }

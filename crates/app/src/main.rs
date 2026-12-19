@@ -4,6 +4,7 @@
 mod chrome;
 mod export;
 mod icons;
+mod motion;
 mod paths;
 mod session;
 mod shell;

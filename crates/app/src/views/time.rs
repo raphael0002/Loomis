@@ -12,14 +12,15 @@ use protocol::{IssueRow, Op, TimeSource};
 use uuid::Uuid;
 
 use super::{
-    Workspace,
+    LogTime, Workspace,
     panel::Aim,
     picker::{Picker, Typed, Value},
     planning::{date_text, issue_key, plain, today},
     sidebar::control,
     thread::now_ms,
 };
-use crate::{icons::Icon, theme, tray, ui};
+use crate::{icons::Icon, motion, theme, tray, ui};
+use gpui_kit::component::button::ButtonVariants as _;
 
 /// Presets in the Log time picker, in minutes.
 const PRESETS: [u16; 4] = [15, 30, 60, 120];
@@ -555,7 +556,7 @@ pub(super) fn render_section(
             div()
                 .text_color(p.text_faint)
                 .text_size(px(12.))
-                .child("T starts or stops a timer. Shift+T logs time by hand."),
+                .child(ui::action_button("log-time", "Log time", "Shift+T", LogTime).ghost()),
         )
         .into_any_element()
 }
@@ -568,6 +569,7 @@ pub(super) fn chip(
 ) -> Option<AnyElement> {
     let (key, title, clock) = this.timer_text()?;
     let label = format!("Stop timer on {key}, {clock}");
+    let p = *p;
     let (over, ring) = (p.border_heavy, p.accent_text);
     let stop = div()
         .id("timer-chip")
@@ -588,52 +590,54 @@ pub(super) fn chip(
         .focus_visible(move |style| style.border_color(ring))
         .on_click(cx.listener(|this, _, _, cx| this.stop_running_timer(cx)))
         .child(ui::icon(Icon::Stop, 11., p.bad));
+    let card = div()
+        .id("timer-card")
+        .role(Role::Group)
+        .aria_label("Time tracking")
+        .mx(px(12.))
+        .h(px(40.))
+        .pl(px(12.))
+        .pr(px(6.))
+        .rounded(px(12.))
+        .bg(p.card)
+        .border_1()
+        .border_color(p.card_border)
+        .flex()
+        .items_center()
+        .gap(px(9.))
+        .child(motion::pulse(8., theme::LIVE, p.live_halo))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .gap(px(5.))
+                .text_size(px(12.5))
+                .text_color(p.text_2)
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(theme::MONO)
+                        .text_color(p.text_muted)
+                        .child(key),
+                )
+                .child(div().min_w_0().truncate().child(title)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .font_family(theme::MONO)
+                .text_size(px(13.))
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .font_features(theme::tabular())
+                .child(clock),
+        )
+        .child(stop);
     Some(
-        div()
-            .id("timer-card")
-            .role(Role::Group)
-            .aria_label("Time tracking")
-            .mx(px(12.))
-            .h(px(40.))
-            .pl(px(12.))
-            .pr(px(6.))
-            .rounded(px(12.))
-            .bg(p.card)
-            .border_1()
-            .border_color(p.card_border)
-            .hover(move |style| style.border_color(over))
-            .flex()
-            .items_center()
-            .gap(px(9.))
-            .child(ui::halo_dot(8., theme::LIVE, p.live_halo))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .gap(px(5.))
-                    .text_size(px(12.5))
-                    .text_color(p.text_2)
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_family(theme::MONO)
-                            .text_color(p.text_muted)
-                            .child(key),
-                    )
-                    .child(div().min_w_0().truncate().child(title)),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .font_family(theme::MONO)
-                    .text_size(px(13.))
-                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                    .font_features(theme::tabular())
-                    .child(clock),
-            )
-            .child(stop)
-            .into_any_element(),
+        motion::hover("timer-card-hover", card, move |el, t| {
+            el.border_color(motion::lerp_color(p.card_border, over, t))
+        })
+        .into_any_element(),
     )
 }
 

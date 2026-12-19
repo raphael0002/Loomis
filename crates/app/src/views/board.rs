@@ -564,12 +564,16 @@ impl Board {
         .rounded(px(10.))
         .shadow_xs()
         // Enter on a focused card arrives here too, as a keyboard click.
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.board.active = Some(id);
-            focus.focus(window, cx);
-            this.open_panel(id, window, cx);
+        .on_click(cx.listener({
+            let focus = focus.clone();
+            move |this, _, window, cx| {
+                this.board.active = Some(id);
+                focus.focus(window, cx);
+                this.open_panel(id, window, cx);
+            }
         }))
         .on_drag(dragged, |card, _, _, cx| cx.new(|_| card.clone()))
+        .map(|card| super::list::with_issue_menu(card, id, &focus, |this, id| this.board.active = Some(id), cx))
         .child(
             div()
                 .flex()

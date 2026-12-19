@@ -58,6 +58,10 @@ macro_rules! icons {
 icons! {
     Mark => stroke "3", "M7 7v10M12 7v6M17 7v8";
     CheckAll => stroke "1.8", "M18 6L7 17l-5-5M22 10l-7.5 7.5L13 16";
+    Branch => stroke "1.8", "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9";
+    Archive => stroke "1.8", "M3 4h18v4H3zM5 8v12h14V8M10 12h4";
+    X => stroke "2", "M18 6L6 18M6 6l12 12";
+    Check => stroke "2", "M5 12.5l4.5 4.5L19 7.5";
     UpDown => stroke "2", "M8 9l4-4l4 4M8 15l4 4l4-4";
     Back => stroke "1.8", "M15 6l-6 6l6 6";
     Forward => stroke "1.8", "M9 6l6 6l-6 6";
@@ -99,6 +103,7 @@ icons! {
     Microsoft => stroke "1.7", "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z";
     Lock => stroke "1.8", "M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4";
     StatusCanceled => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2"/><path d="M9.5 9.5l5 5M14.5 9.5l-5 5" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round"/>"##;
+    Dot => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="12" fill="#000"/>"##;
 }
 
 #[cfg(test)]

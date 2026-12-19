@@ -20,19 +20,20 @@ use protocol::{CycleRow, IssuePatch, IssueRow, Op, Set};
 use uuid::Uuid;
 
 use super::{
-    Workspace,
+    AttachFile, Workspace,
     panel::Property,
     picker::{Choice, Typed, Value},
     sidebar::control,
 };
-use crate::{shell, theme};
+use crate::{shell, theme, ui};
+use gpui_kit::component::button::ButtonVariants as _;
 
 /// A second Shift+Delete on the same issue within this long deletes it for good.
 const PURGE_CONFIRM: Duration = Duration::from_secs(5);
 /// How the first Shift+Delete's toast starts; the second press clears it by this.
 const PURGE_AGAIN: &str = "Press Shift+Delete again";
 
-const MONTHS: [&str; 12] = [
+pub(super) const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
@@ -887,12 +888,9 @@ pub(super) fn render_sections(
                 .gap_1()
                 .child(heading("Attachments"))
                 .children(files)
-                .child(
-                    div()
-                        .text_color(p.text_faint)
-                        .text_size(px(12.))
-                        .child("Shift+A attaches a file, up to 25 MB."),
-                ),
+                .child(div().child(
+                    ui::action_button("attach-file", "Attach file", "Shift+A", AttachFile).ghost(),
+                )),
         )
         .into_any_element()
 }

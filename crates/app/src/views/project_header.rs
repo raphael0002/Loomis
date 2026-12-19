@@ -287,7 +287,6 @@ fn toolbar(
         .child(tab(Layout::List, "List", &this.layout_tabs[0]));
     let new_issue = this.list.can_create().then(|| {
         ui::primary("new-issue", "New issue", &this.list.new_issue, p)
-            .aria_keyshortcuts("C")
             .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
             .child(ui::icon(Icon::Plus, 14., p.on_primary))
             .child("New issue")

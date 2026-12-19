@@ -15,7 +15,7 @@ use super::{
     planning::{date_text, today},
     sidebar::control,
 };
-use crate::theme;
+use crate::{theme, ui};
 
 pub(super) struct Triage {
     /// The screen itself, focused while no row can be, so its keys still work.
@@ -421,11 +421,7 @@ pub(super) fn render(
     let screen_focus = screen.focus.clone();
     let rows = row_elements(screen, &shown.rows, &p);
     let empty = shown.rows.is_empty();
-    let hint = if shown.waiting == 0 && shown.repeats == 0 {
-        "Nothing waits. Press C on an issue to send it here, or R to repeat a template."
-    } else {
-        "Enter accepts a waiting issue · Shift+Delete declines it or stops a repeat · J/K move"
-    };
+    let hint = "Nothing waits here. Issues sent to Triage and repeating templates show here.";
     Some(
         div()
             .id("triage")
@@ -468,7 +464,13 @@ pub(super) fn render(
                                 "{} waiting · {} repeating",
                                 shown.waiting, shown.repeats
                             )),
-                    ),
+                    )
+                    .child(ui::action_button(
+                        "repeat-template",
+                        "Repeat a template",
+                        "R",
+                        OpenRepeat,
+                    )),
             )
             .child(
                 div()
@@ -494,12 +496,6 @@ pub(super) fn render(
                         )
                     }),
             )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(p.text_faint)
-                    .child(hint),
-            )
             .into_any_element(),
     )
 }
@@ -522,7 +518,31 @@ fn row_elements(screen: &Triage, shown: &[Row], p: &theme::Palette) -> Vec<AnyEl
             .px_2()
             .flex()
             .items_center()
-            .child(div().truncate().child(row.label.clone()))
+            .child(div().flex_1().truncate().child(row.label.clone()))
+            .map(|line| match row.what {
+                RowWhat::Issue(_) => line
+                    .child(ui::row_action_button(
+                        SharedString::from(format!("triage-accept-{at}")),
+                        "triage-accept",
+                        "Accept",
+                        &focus,
+                        TriageAccept,
+                    ))
+                    .child(ui::row_action_button(
+                        SharedString::from(format!("triage-decline-{at}")),
+                        "triage-decline",
+                        "Decline",
+                        &focus,
+                        TriageDecline,
+                    )),
+                RowWhat::Repeat(_) => line.child(ui::row_action_button(
+                    SharedString::from(format!("triage-stop-{at}")),
+                    "triage-stop",
+                    "Stop repeating",
+                    &focus,
+                    TriageDecline,
+                )),
+            })
             .into_any_element()
         })
         .collect()

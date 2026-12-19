@@ -9,6 +9,7 @@ mod inbox;
 mod insights;
 mod list;
 mod mine;
+mod new_issue;
 mod new_project;
 mod palette;
 mod panel;
@@ -35,13 +36,14 @@ use std::{
 
 use client::{Connection, Engine, EngineError, Prefs};
 use domain::{Action, IssueId, Layout, ProjectId, Target, TemplateId, WorkspaceRole, can};
+use gpui_kit::component::{Sizable as _, button::ButtonVariants as _};
 use gpui_kit::{
-    AnyWindowHandle, App, Entity, EventEmitter, FocusHandle, KeyBinding, MouseButton,
+    AnyWindowHandle, App, ElementId, Entity, EventEmitter, FocusHandle, KeyBinding, MouseButton,
     MouseMoveEvent, Role, SharedString, Task, Window, actions, div, prelude::*, px,
 };
 use protocol::{Op, RejectCode};
 
-use crate::{theme, ui};
+use crate::{motion, theme, ui};
 use list::IssueList;
 use new_project::{NewProject, Submitted};
 
@@ -162,6 +164,13 @@ pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys(commands::bindings(CONTEXT, thread::CONTEXT));
     // A filter field would otherwise take the arrows for its own cursor.
     cx.bind_keys([
+        KeyBinding::new("ctrl-enter", new_issue::SubmitIssue, Some("NewIssue")),
+        KeyBinding::new("ctrl-enter", new_project::SubmitProject, Some("NewProject")),
+        KeyBinding::new("tab", FocusNext, Some("NewProject > Input")),
+        KeyBinding::new("shift-tab", FocusPrevious, Some("NewProject > Input")),
+        // The description would otherwise indent on Tab and trap the keyboard in the dialog.
+        KeyBinding::new("tab", FocusNext, Some("NewIssue > Input")),
+        KeyBinding::new("shift-tab", FocusPrevious, Some("NewIssue > Input")),
         KeyBinding::new("up", picker::Up, Some("Picker > Input")),
         KeyBinding::new("down", picker::Down, Some("Picker > Input")),
         // Before sign-in there is no workspace, so the sign-in screen takes these keys itself.
@@ -187,6 +196,7 @@ pub(crate) struct Workspace {
     selected: Option<ProjectId>,
     sidebar: sidebar::Focus,
     dialog: Option<Entity<NewProject>>,
+    issue_dialog: Option<Entity<new_issue::NewIssue>>,
     list: IssueList,
     board: board::Board,
     layout: Layout,
@@ -201,6 +211,8 @@ pub(crate) struct Workspace {
     prefs: Prefs,
     /// The sidebar width now, kept in `prefs` when a drag ends.
     width: f32,
+    /// The sidebar folding to or from its rail after Ctrl+\, drawn for a moment.
+    fold: Option<sidebar::Fold>,
     /// The right edge is being dragged.
     resizing: bool,
     /// The hidden sidebar shows over the content while the pointer is near it.
@@ -300,6 +312,7 @@ impl Workspace {
             selected,
             sidebar: sidebar::Focus::new(cx),
             dialog: None,
+            issue_dialog: None,
             list: IssueList::new(cx),
             board: board::Board::new(),
             layout: Layout::List,
@@ -313,6 +326,7 @@ impl Workspace {
             picker: None,
             palette: None,
             width: prefs.width().map_or(sidebar::WIDTH, sidebar::clamp),
+            fold: None,
             prefs,
             resizing: false,
             peek: false,
@@ -613,6 +627,95 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The open dialog over its scrim, if any: one at a time.
+    fn dialog_layer(&self) -> Option<gpui_kit::AnyElement> {
+        let issue = self.issue_dialog.clone().map(gpui_kit::AnyView::from);
+        let dialog = issue.or_else(|| self.dialog.clone().map(gpui_kit::AnyView::from))?;
+        Some(motion::overlay_in("dialog-in", dialog).into_any_element())
+    }
+
+    /// Opens the New issue dialog with `title` typed in. False while the project has no state to
+    /// put issues in yet (its states are syncing).
+    fn open_new_issue(&mut self, title: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (Some(project), Some(start)) = (self.selected, self.list.start_state()) else {
+            return false;
+        };
+        let (states, people) = {
+            let model = self.engine.model();
+            let mut states: Vec<_> = model.states().filter(|s| s.project == project).collect();
+            states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+            let states: Vec<_> = states
+                .into_iter()
+                .map(|state| new_issue::Choice {
+                    name: state.name.clone().into(),
+                    value: state.id,
+                })
+                .collect();
+            let mut members: Vec<_> = model
+                .members()
+                .filter(|m| m.status == domain::MembershipStatus::Active)
+                .collect();
+            members.sort_by(|a, b| a.name.cmp(&b.name));
+            let nobody = new_issue::Choice {
+                name: "No assignee".into(),
+                value: None,
+            };
+            let people: Vec<_> = std::iter::once(nobody)
+                .chain(members.into_iter().map(|member| new_issue::Choice {
+                    name: member.name.clone().into(),
+                    value: Some(member.user),
+                }))
+                .collect();
+            (states, people)
+        };
+        let at = states.iter().position(|s| s.value == start).unwrap_or(0);
+        let dialog = cx.new(|cx| new_issue::NewIssue::new(title, states, at, people, window, cx));
+        cx.subscribe_in(&dialog, window, move |this, _, made, window, cx| {
+            this.make_issue(project, made, cx);
+            if !made.more {
+                this.issue_dialog = None;
+                this.focus.focus(window, cx);
+            }
+        })
+        .detach();
+        self.issue_dialog = Some(dialog);
+        cx.notify();
+        true
+    }
+
+    /// Adds the dialog's issue at the end of the state it starts in.
+    fn make_issue(
+        &mut self,
+        project: ProjectId,
+        made: &new_issue::Submitted,
+        cx: &mut Context<Self>,
+    ) {
+        let last = self
+            .engine
+            .model()
+            .issues()
+            .filter(|i| i.project == project && i.state == made.state)
+            .map(|i| i.sort_key.clone())
+            .max();
+        let Ok(sort_key) = domain::SortKey::between(last.as_ref(), None) else {
+            return;
+        };
+        self.mutate(
+            Op::CreateIssue {
+                id: IssueId::from_uuid(uuid::Uuid::now_v7()),
+                project,
+                title: made.title.clone(),
+                description_md: made.description.clone(),
+                state: made.state,
+                issue_type: domain::IssueType::Task,
+                priority: made.priority,
+                assignee: made.assignee,
+                sort_key,
+            },
+            cx,
+        );
+    }
+
     fn create_issue(&mut self, _: &CreateIssue, window: &mut Window, cx: &mut Context<Self>) {
         // Checked first, so a screen the issue can't be made from stays open.
         if !self.can_write(cx) {
@@ -650,7 +753,7 @@ impl Workspace {
                 picker::Picker::new("New issue from", choices, None, window, cx)
             });
         }
-        if !self.list.open_input(window, cx) {
+        if !self.open_new_issue("", window, cx) {
             self.show_toast(
                 "This project is still being set up. Try again in a moment.",
                 cx,
@@ -669,22 +772,40 @@ impl Workspace {
         }
     }
 
-    /// The screen shown instead of the issues, if one is open.
+    /// The screen shown instead of the issues, if one is open. It eases in when the screen
+    /// changes, not on every redraw of the same one.
     fn screen(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::AnyElement> {
-        people::render(self, window, cx)
-            .or_else(|| inbox::render(self, window, cx))
-            .or_else(|| budget::render(self, window, cx))
-            .or_else(|| insights::render(self, window, cx))
-            .or_else(|| mine::render(self, window, cx))
-            .or_else(|| reports::render(self, window, cx))
-            .or_else(|| timesheet::render(self, window, cx))
-            .or_else(|| github::render(self, window, cx))
-            .or_else(|| triage::render(self, window, cx))
-            .or_else(|| timeline::render(self, window, cx))
+        let (id, shown) = if let Some(shown) = people::render(self, window, cx) {
+            ("people", shown)
+        } else if let Some(shown) = inbox::render(self, window, cx) {
+            ("inbox", shown)
+        } else if let Some(shown) = budget::render(self, window, cx) {
+            ("budget", shown)
+        } else if let Some(shown) = insights::render(self, window, cx) {
+            ("insights", shown)
+        } else if let Some(shown) = mine::render(self, window, cx) {
+            ("mine", shown)
+        } else if let Some(shown) = reports::render(self, window, cx) {
+            ("reports", shown)
+        } else if let Some(shown) = timesheet::render(self, window, cx) {
+            ("timesheet", shown)
+        } else if let Some(shown) = github::render(self, window, cx) {
+            ("github", shown)
+        } else if let Some(shown) = triage::render(self, window, cx) {
+            ("triage", shown)
+        } else {
+            let shown = timeline::render(self, window, cx)?;
+            ("timeline", shown)
+        };
+        Some(
+            motion::fade_rise((ElementId::from("screen"), id), shown, 4.)
+                .map_element(|el| el.flex_1().min_w_0().h_full())
+                .into_any_element(),
+        )
     }
 
     /// People, the Inbox, Time & budget, Insights, Home or My issues is shown instead of the issues.
@@ -785,7 +906,7 @@ impl Workspace {
         }
         if self.close_filing()
             || self.dialog.take().is_some()
-            || self.list.close_input()
+            || self.issue_dialog.take().is_some()
             || self.bar.close_naming()
         {
             self.focus.focus(window, cx);
@@ -1040,22 +1161,24 @@ impl Render for Workspace {
                         .child(div().flex_1().min_h_0().min_w_0().flex().map(|main| {
                             match self.screen(window, cx) {
                                 Some(screen) => main.child(screen),
-                                None => main
-                                    .child(list::render(self, window, cx))
-                                    .children(panel::render(self, window, cx)),
+                                None => main.child(list::render(self, window, cx)).children(
+                                    panel::render(self, window, cx).map(|panel| {
+                                        motion::panel_in("issue-panel", panel).into_any_element()
+                                    }),
+                                ),
                             }
                         })),
                 ),
             )
             .children(peeked)
-            .when_some(self.dialog.clone(), ParentElement::child)
+            .children(self.dialog_layer())
             .when_some(
                 self.picker.as_ref().map(panel::OpenPicker::view),
-                |root, picker| root.child(centered(96., picker)),
+                |root, picker| root.child(centered(96., motion::pop_in("picker-in", picker))),
             )
             .when_some(
                 self.palette.as_ref().map(palette::Shown::view),
-                |root, palette| root.child(centered(80., palette)),
+                |root, palette| root.child(centered(80., motion::pop_in("palette-in", palette))),
             )
             .when(!self.toasts.is_empty(), |root| {
                 root.child(
@@ -1066,7 +1189,9 @@ impl Render for Workspace {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .children(self.toasts.iter().map(|toast| toast_view(toast, &p, cx))),
+                        .children(self.toasts.iter().map(|toast| {
+                            motion::pop_in(("toast-in", toast.id), toast_view(toast, &p, cx))
+                        })),
                 )
             })
     }
@@ -1234,18 +1359,14 @@ fn toast_view(
             let id = toast.id;
             // Ctrl+Z does the same from the keyboard, so this is not a Tab stop.
             row.child(
-                div()
-                    .id("undo")
-                    .role(Role::Button)
-                    .aria_label("Undo")
-                    .aria_keyshortcuts("Control+Z")
-                    .cursor_pointer()
-                    .px_2()
-                    .rounded(px(4.))
+                ui::Button::new(("undo", id))
+                    .label("Undo")
+                    .ghost()
+                    .small()
+                    .tooltip("Undo, Ctrl+Z")
+                    .tab_stop(false)
                     .text_color(p.accent_text)
-                    .hover(move |style| style.bg(p.border))
-                    .on_click(cx.listener(move |this, _, _, cx| this.undo_toast(id, cx)))
-                    .child("Undo"),
+                    .on_click(cx.listener(move |this, _, _, cx| this.undo_toast(id, cx))),
             )
         })
 }

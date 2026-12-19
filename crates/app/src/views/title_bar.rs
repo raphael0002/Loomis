@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 
 use super::{GoBack, GoForward, OpenInbox, OpenPalette, OpenPeople, ToggleTheme, Workspace};
-use crate::{chrome, icons::Icon, theme, ui};
+use crate::{chrome, icons::Icon, motion, theme, ui};
 
 /// Tab reaches every title bar control; Enter or Space presses it.
 pub(super) struct Focus {
@@ -107,8 +107,14 @@ fn switcher(name: SharedString, focus: &FocusHandle, p: &theme::Palette) -> impl
         .items_center()
         .gap(px(8.))
         .cursor_pointer()
-        .hover(move |style| style.bg(hover))
+        .relative()
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))
+        .child(ui::hover_fill(
+            "workspace-switcher-fill",
+            8.,
+            hover.opacity(0.),
+            hover,
+        ))
         .child(theme::logo(px(20.), p))
         .child(
             div()
@@ -127,17 +133,9 @@ fn arrow(
     p: &theme::Palette,
 ) -> AnyElement {
     let Some(focus) = focus else {
-        // Greyed and inert, like the reference's disabled Forward: Tab skips it and the window
-        // still drags from it.
-        return div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(format!("{label}, nothing there"))
-            .size(px(30.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(ui::icon(icon, 16., p.disabled))
+        // Greyed and inert, like the reference's disabled Forward: announced as unavailable, and
+        // Tab skips it.
+        return ui::icon_button_off(id, format!("{label}, nothing there"), icon, p)
             .into_any_element();
     };
     chrome::button(id, label, icon, p)
@@ -179,8 +177,24 @@ fn search(focus: &FocusHandle, p: &theme::Palette) -> impl IntoElement {
         .text_color(p.text_muted)
         .text_size(px(12.5))
         .cursor_pointer()
-        .hover(move |style| style.bg(over).border_color(border))
+        .relative()
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPalette), cx))
+        .child(motion::hover(
+            "search-fill",
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(gpui_kit::transparent_black()),
+            move |el, t| {
+                el.bg(motion::lerp_color(rest, over, t))
+                    .border_color(motion::lerp_color(border.opacity(0.), border, t))
+            },
+        ))
         .child(ui::icon(Icon::Search, 14., p.text_muted))
         .child(
             div()

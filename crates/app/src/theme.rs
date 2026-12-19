@@ -295,12 +295,13 @@ pub(crate) fn sync(window: &mut Window, cx: &mut App) {
     theme.primary_foreground = p.on_primary.into();
     theme.danger = p.danger.into();
     theme.danger_foreground = p.on_accent.into();
-    theme.primary_hover = p.primary.into();
-    theme.primary_active = p.primary.into();
-    theme.accent = p.raised.into();
+    // The reference dims the main button on hover: 12 % of its text colour over the fill.
+    theme.primary_hover = crate::motion::lerp_color(p.primary, p.on_primary, 0.12).into();
+    theme.primary_active = crate::motion::lerp_color(p.primary, p.on_primary, 0.2).into();
+    theme.accent = p.hover.into();
     theme.accent_foreground = p.text.into();
     theme.secondary = p.raised.into();
-    theme.secondary_hover = p.raised.into();
+    theme.secondary_hover = p.hover.into();
     theme.secondary_active = p.border.into();
     theme.secondary_foreground = p.text.into();
     theme.colors.list = p.surface.into();

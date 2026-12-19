@@ -21,14 +21,14 @@ use protocol::{Assignee, BudgetKind, IssuePatch, Op, Set};
 use uuid::Uuid;
 
 use super::{
-    Layout, Workspace, github,
+    ArchiveIssue, CopyBranch, Layout, Workspace, github,
     picker::{Choice, Picker, PickerEvent, Value},
     planning::{self, Options},
     sidebar::control,
     thread::{self, Thread},
     time,
 };
-use crate::{shell, theme, ui};
+use crate::{icons::Icon, shell, theme, ui};
 
 pub(super) struct Panel {
     pub(super) issue: IssueId,
@@ -603,7 +603,7 @@ impl Workspace {
                     }
                     Value::NewIssue => {
                         self.close_picker(window, cx);
-                        self.list.open_input(window, cx);
+                        self.open_new_issue("", window, cx);
                         return;
                     }
                     _ => {}
@@ -712,7 +712,7 @@ impl Workspace {
             }
             Some(Aim::NewIssue(_)) => {
                 self.close_picker(window, cx);
-                self.list.open_input_with(text, window, cx);
+                self.open_new_issue(text, window, cx);
                 return;
             }
             _ => return,
@@ -1019,6 +1019,14 @@ pub(super) fn render(
             .update(cx, |input, cx| input.set_value(title, window, cx));
     }
     let (properties, category) = properties(&model, issue);
+    let leads = Leads {
+        category,
+        priority: issue.priority,
+        assignee: issue
+            .assignee
+            .and_then(|user| model.members().find(|m| m.user == user))
+            .map(|member| member.name.clone()),
+    };
     let mut chips = (!issue.labels.is_empty()).then(|| label_chips(&model, issue, &p));
     let sections = planning::sections(&model, issue);
     let git = github::section(&model, issue);
@@ -1032,12 +1040,12 @@ pub(super) fn render(
         .into_iter()
         .zip(&panel.properties)
         .map(|((property, name, value), focus)| {
-            let icon = category.filter(|_| matches!(property, Property::Status));
+            let lead = leads.of(property, &p, cx);
             let shown = match property {
                 Property::Labels => chips.take(),
                 _ => None,
             };
-            property_row(property, name, value, icon, shown, focus, &p, cx)
+            property_row(property, name, value, lead, shown, focus, &p, cx)
         })
         .collect();
     let body = description_view(
@@ -1065,7 +1073,7 @@ pub(super) fn render(
             .bg(p.surface)
             .border_1()
             .border_color(p.border)
-            .child(header(number, &viewers, &p))
+            .child(header(number, &viewers, &p, cx))
             .child(
                 div()
                     .id("panel-body")
@@ -1123,19 +1131,61 @@ fn viewer_names(model: &client::Model, issue: IssueId) -> Vec<String> {
 }
 
 /// The issue's key, and who else has it open.
-fn header(number: String, viewers: &[String], p: &theme::Palette) -> impl IntoElement {
+/// The issue's key and who else is viewing it, then its quick actions and Close.
+fn header(
+    number: String,
+    viewers: &[String],
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
+    let action =
+        |id: &'static str, label: &'static str, glyph, action: Box<dyn gpui_kit::Action>| {
+            ui::icon_button(id, label, glyph, p)
+                .debug_selector(move || id.to_owned())
+                // Each has its key, so Tab goes from the issue straight to its title.
+                .tab_stop(false)
+                .on_click(move |_, window, cx| {
+                    window.dispatch_action(action.boxed_clone(), cx);
+                })
+        };
     div()
         .h(px(48.))
-        .px(px(20.))
+        .pl(px(20.))
+        .pr(px(10.))
         .flex()
         .items_center()
+        .gap(px(4.))
         .border_b_1()
         .border_color(p.card_border)
-        .font_family(theme::MONO)
-        .text_size(px(12.))
-        .text_color(p.text_faint)
-        .child(div().flex_1().child(number))
+        .child(
+            div()
+                .flex_1()
+                .font_family(theme::MONO)
+                .text_size(px(12.))
+                .text_color(p.text_faint)
+                .child(number),
+        )
         .children(viewing(viewers, p))
+        .child(action(
+            "panel-branch",
+            "Copy branch name, Shift+B",
+            Icon::Branch,
+            Box::new(CopyBranch),
+        ))
+        .child(action(
+            "panel-archive",
+            "Archive or restore, Ctrl+Delete",
+            Icon::Archive,
+            Box::new(ArchiveIssue),
+        ))
+        .child(
+            ui::icon_button("panel-close", "Close, Esc", Icon::X, p)
+                .debug_selector(|| "panel-close".to_owned())
+                .tab_stop(false)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close_panel(window, cx);
+                })),
+        )
 }
 
 /// Who else has this issue open: up to three initials, the rest as "+N".
@@ -1176,7 +1226,7 @@ fn property_row(
     property: Property,
     name: &'static str,
     value: String,
-    icon: Option<StatusCategory>,
+    lead: Option<AnyElement>,
     shown: Option<Div>,
     focus: &FocusHandle,
     p: &theme::Palette,
@@ -1211,9 +1261,7 @@ fn property_row(
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_picker(property, window, cx);
             }))
-            .when_some(icon, |button, category| {
-                button.child(theme::status_icon("panel-status", category, cx))
-            })
+            .children(lead)
             .map(|button| match shown {
                 Some(shown) => button.child(shown),
                 None => button.child(value),
@@ -1236,10 +1284,19 @@ fn description_view(
             .gap_1()
             .child(Textarea::new(&editing.editor).aria_label("Description"))
             .child(
-                div()
-                    .text_color(p.text_faint)
-                    .text_size(px(12.))
-                    .child("Ctrl+Enter to save, Esc to cancel"),
+                ui::form_actions("Ctrl+Enter saves · Esc cancels", p)
+                    .child(
+                        ui::form_button("description-cancel", "Cancel", false).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.cancel_description(window, cx);
+                            }),
+                        ),
+                    )
+                    .child(ui::form_button("description-save", "Save", true).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.save_description(true, window, cx);
+                        }),
+                    )),
             )
             .into_any_element();
     }
@@ -1382,4 +1439,29 @@ fn label_chips(model: &client::Model, issue: &protocol::IssueRow, p: &theme::Pal
                     .child(label.name.clone())
             }),
     )
+}
+
+/// What the reference shows before a property's value: the status icon, the priority icon, the
+/// assignee's avatar.
+struct Leads {
+    category: Option<StatusCategory>,
+    priority: domain::Priority,
+    assignee: Option<String>,
+}
+
+impl Leads {
+    fn of(&self, property: Property, p: &theme::Palette, cx: &gpui_kit::App) -> Option<AnyElement> {
+        match property {
+            Property::Status => self.category.map(|category| {
+                theme::status_icon("panel-status", category, cx).into_any_element()
+            }),
+            Property::Priority => theme::priority_icon("panel-priority", self.priority, cx)
+                .map(IntoElement::into_any_element),
+            Property::Assignee => self
+                .assignee
+                .as_deref()
+                .map(|name| ui::avatar(name, 20., false, p).into_any_element()),
+            _ => None,
+        }
+    }
 }

@@ -11,8 +11,8 @@ use domain::{
     can_delete_comment, can_edit_comment, comment_body,
 };
 use gpui_kit::{
-    AnyElement, Div, Entity, FocusHandle, Focusable, FontWeight, ImageSource, Resource, Role,
-    SharedString, Stateful, Subscription, Window,
+    AnyElement, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, ImageSource, Resource,
+    Role, SharedString, Stateful, Subscription, Window,
     component::{
         input::{InputEvent, Textarea, TextareaState},
         text::TextView,
@@ -31,7 +31,7 @@ use super::{
     planning,
     sidebar::control,
 };
-use crate::{shell, theme};
+use crate::{motion, shell, theme, ui};
 
 /// Key context of a focused comment.
 pub(super) const CONTEXT: &str = "Comment";
@@ -681,11 +681,7 @@ pub(super) fn render(
         });
     }
     if view.load != Load::Loading && !view.any_comment {
-        list = list.child(note(
-            "thread-empty",
-            "No comments yet. Press M to write one.",
-            p,
-        ));
+        list = list.child(note("thread-empty", "No comments yet.", p));
     }
     let composer = if view.may_comment {
         let (label, hint) = view.composing;
@@ -703,10 +699,28 @@ pub(super) fn render(
             })
             .child(Textarea::new(&thread.composer).aria_label(label))
             .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(p.text_faint)
-                    .child("Ctrl+Enter to send"),
+                ui::form_actions("Ctrl+Enter sends", p)
+                    .when(thread.mode != Mode::New, |actions| {
+                        actions.child(ui::form_button("comment-cancel", "Cancel", false).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.leave_composer(window, cx);
+                            }),
+                        ))
+                    })
+                    .child(
+                        ui::form_button(
+                            "comment-send",
+                            match thread.mode {
+                                Mode::New => "Comment",
+                                Mode::Reply(_) => "Reply",
+                                Mode::Edit(_) => "Save",
+                            },
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.send_comment(window, cx);
+                        })),
+                    ),
             )
             .into_any_element()
     } else {
@@ -839,6 +853,8 @@ fn comment_actions(
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
+    let p = *p;
+    let fill = |name: &'static str| (ElementId::from(name), id.as_uuid().to_string());
     let button = |name: &'static str, text: &'static str| {
         div()
             .id(name)
@@ -846,9 +862,11 @@ fn comment_actions(
             .aria_label(text)
             .cursor_pointer()
             .text_size(px(12.))
-            .text_color(p.text_faint)
-            .hover(move |style| style.text_color(p.text))
-            .child(text)
+            .child(motion::hover(
+                fill(name),
+                div().text_color(p.text_faint).child(text),
+                move |el, t| el.text_color(motion::lerp_color(p.text_faint, p.text, t)),
+            ))
     };
     div()
         .flex()

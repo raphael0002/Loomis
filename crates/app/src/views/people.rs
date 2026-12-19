@@ -8,9 +8,14 @@ use domain::{
     can_manage_member, can_set_project_role, finance_denied, invite_email, invitee_name,
 };
 use gpui_kit::{
-    AnyElement, ClipboardItem, Div, Entity, FocusHandle, FontWeight, Role, SharedString, Stateful,
-    Subscription, Toggled, Window,
-    component::input::{Input, InputEvent, InputState},
+    AnyElement, ClipboardItem, Div, ElementId, Entity, FocusHandle, FontWeight, Role, SharedString,
+    Stateful, Subscription, Window,
+    component::{
+        Sizable,
+        button::{Button, ButtonVariants},
+        input::{Input, InputEvent, InputState},
+        switch::Switch,
+    },
     div,
     prelude::*,
     px,
@@ -849,7 +854,7 @@ fn nav(
 }
 
 /// A section's title, its line, and an action on the right.
-fn section_head(title: &'static str, line: Div, action: Option<Stateful<Div>>) -> Div {
+fn section_head(title: &'static str, line: Div, action: Option<ui::Button>) -> Div {
     div()
         .pb(px(20.))
         .flex()
@@ -911,12 +916,6 @@ fn members(
             .child("Invite people")
     });
     let alone = shown.len() < 2;
-    let hint = if may_invite {
-        "J and K pick someone · I invite · R role · Shift+R project role · F finance · \
-         Shift+Delete archive · Shift+C copy invite · Shift+Z time zone"
-    } else {
-        "J and K pick someone · Shift+C copies an invite"
-    };
     div()
         .flex()
         .flex_col()
@@ -926,11 +925,7 @@ fn members(
         })
         .child(table(rows, project, p))
         .when(alone, |page| {
-            let text = if may_invite {
-                "Only you so far. Invite people, or press I, to add someone by email."
-            } else {
-                "Only you so far."
-            };
+            let text = "Only you so far.";
             page.child(
                 div()
                     .id("people-empty")
@@ -942,13 +937,6 @@ fn members(
                     .child(text),
             )
         })
-        .child(
-            div()
-                .pt(px(14.))
-                .text_size(px(12.))
-                .text_color(p.text_faint)
-                .child(hint),
-        )
 }
 
 /// The members' card: column names over the rows.
@@ -1031,10 +1019,22 @@ fn invite_bar(
             .child(format!("As {}", role_label(*role))),
         )
         .child(
-            div()
-                .text_color(p.text_faint)
-                .text_size(px(12.))
-                .child("Enter invites � Esc cancels"),
+            Button::new("invite-cancel")
+                .debug_selector(|| "invite-cancel".to_owned())
+                .label("Cancel")
+                .outline()
+                .small()
+                .tab_stop(false)
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(super::Dismiss), cx)),
+        )
+        .child(
+            Button::new("invite-send")
+                .debug_selector(|| "invite-send".to_owned())
+                .label("Send invite")
+                .primary()
+                .small()
+                .tab_stop(false)
+                .on_click(cx.listener(|this, _, window, cx| this.send_invite(window, cx))),
         )
 }
 
@@ -1042,26 +1042,6 @@ const PROJECT: f32 = 110.;
 const ROLE: f32 = 120.;
 const FINANCE: f32 = 120.;
 const STATUS: f32 = 110.;
-
-/// A switch: a pill with a knob, on to the right.
-fn switch(on: bool, p: &theme::Palette) -> Div {
-    div()
-        .w(px(34.))
-        .h(px(20.))
-        .flex_none()
-        .rounded(px(10.))
-        .p(px(2.))
-        .bg(if on { p.accent } else { p.border_strong })
-        .flex()
-        .when(on, Styled::justify_end)
-        .child(
-            div()
-                .size(px(16.))
-                .rounded_full()
-                .bg(gpui_kit::white())
-                .shadow_xs(),
-        )
-}
 
 /// One member: avatar, name and email, project role, role, finance access and status.
 fn row(
@@ -1173,8 +1153,9 @@ fn row(
 /// A member's role as a small menu button; R does the same on the picked row.
 fn role_button(person: &Person, p: &theme::Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {
     let user = person.user;
+    let id = SharedString::from(format!("role-{}", user.as_uuid()));
     div()
-        .id(SharedString::from(format!("role-{}", user.as_uuid())))
+        .id(id.clone())
         .role(Role::Button)
         .aria_label(format!("Role, {}", role_label(person.role)))
         .h(px(28.))
@@ -1188,12 +1169,18 @@ fn role_button(person: &Person, p: &theme::Palette, cx: &mut Context<Workspace>)
         .gap(px(6.))
         .text_size(px(12.5))
         .cursor_pointer()
-        .hover(|style| style.bg(p.hover))
+        .relative()
         .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
             this.focus_person(user, window, cx);
             this.pick_role(window, cx);
         }))
+        .child(ui::hover_fill(
+            (ElementId::from(id), "fill"),
+            7.,
+            p.hover.opacity(0.),
+            p.hover,
+        ))
         .child(role_label(person.role))
         .child(ui::icon(Icon::ChevronDown, 12., p.text_muted))
 }
@@ -1203,27 +1190,26 @@ fn finance_switch(
     person: &Person,
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
-) -> Stateful<Div> {
+) -> impl IntoElement {
     let user = person.user;
     let guest = person.role == WorkspaceRole::Guest;
+    // Guests never see money: the switch stays pressable so the refusal can say why.
     div()
-        .id(SharedString::from(format!("finance-{}", user.as_uuid())))
-        .role(Role::Switch)
-        .aria_label("Finance access")
-        .aria_toggled(if person.finance {
-            Toggled::True
-        } else {
-            Toggled::False
-        })
         .w(px(34.))
         .when(guest, |cell| cell.opacity(0.4))
-        .when(!guest, Styled::cursor_pointer)
-        .on_click(cx.listener(move |this, _, window, cx| {
-            cx.stop_propagation();
-            this.focus_person(user, window, cx);
-            this.toggle_finance(window, cx);
-        }))
-        .child(switch(person.finance, p))
+        .child(
+            Switch::new(SharedString::from(format!("finance-{}", user.as_uuid())))
+            .checked(person.finance)
+            .color(p.accent)
+            .accessibility_label("Finance access")
+            // The row is the Tab stop; F switches it from the keyboard.
+            .tab_stop(false)
+            .on_click(cx.listener(move |this, _: &bool, window, cx| {
+                cx.stop_propagation();
+                this.focus_person(user, window, cx);
+                this.toggle_finance(window, cx);
+            })),
+        )
 }
 
 /// One line of General: what it is, its value, and optionally a button to change it.
@@ -1280,10 +1266,16 @@ fn change(
         .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
-        .hover(|style| style.bg(p.hover))
+        .relative()
         .track_focus(focus)
         .focus_visible(move |style| style.border_color(ring))
         .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
+        .child(ui::hover_fill(
+            (ElementId::from(id), "fill"),
+            8.,
+            p.hover.opacity(0.),
+            p.hover,
+        ))
         .child(text)
 }
 

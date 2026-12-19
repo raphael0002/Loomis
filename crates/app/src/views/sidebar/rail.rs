@@ -1,5 +1,5 @@
 //! The collapsed sidebar: a 68 px rail of icons, each named in a tooltip.
-use gpui_kit::{Div, FocusHandle, Role, SharedString, Stateful, div, prelude::*, px};
+use gpui_kit::{Div, ElementId, FocusHandle, Role, SharedString, Stateful, div, prelude::*, px};
 
 use super::{Workspace, projects, tip};
 use crate::{
@@ -27,7 +27,7 @@ fn button(
         .debug_selector(move || id.to_owned())
         .role(Role::Button)
         .aria_label(label)
-        .aria_selected(current)
+        .when(current, |control| control.aria_description("Current page"))
         .track_focus(focus)
         .relative()
         .flex_none()
@@ -41,7 +41,12 @@ fn button(
         .justify_center()
         .cursor_pointer()
         .when(current, |b| b.bg(p.active))
-        .hover(move |style| style.bg(fill))
+        .child(ui::hover_fill(
+            (ElementId::from(id), "fill"),
+            9.,
+            fill.opacity(0.),
+            fill,
+        ))
         .focus_visible(move |style| style.border_color(ring))
         .child(ui::icon(
             glyph,
@@ -69,14 +74,19 @@ fn create_button(focus: &FocusHandle, p: &Palette) -> Stateful<Div> {
             .rounded(px(9.))
             .border_1()
             .border_color(gpui_kit::transparent_black())
-            .bg(p.primary)
+            .relative()
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(|style| style.opacity(0.88))
             .focus_visible(move |style| style.border_color(ring))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
+            .child(ui::hover_fill(
+                "rail-create-fill",
+                9.,
+                p.primary,
+                crate::motion::lerp_color(p.primary, p.on_primary, 0.12),
+            ))
             .child(ui::icon(Icon::Plus, 16., p.on_primary)),
         "Create issue",
     )
@@ -202,7 +212,9 @@ fn shortcuts(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> 
                 .debug_selector(move || selector.clone())
                 .role(Role::Button)
                 .aria_label(name.clone())
-                .aria_selected(current)
+                .when(current, |control| {
+                    control.aria_description("Current project")
+                })
                 .track_focus(&focus)
                 .flex_none()
                 .w(px(40.))
@@ -215,10 +227,18 @@ fn shortcuts(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> 
                 .justify_center()
                 .cursor_pointer()
                 .when(current, |b| b.bg(p.active))
-                .hover(move |style| style.bg(fill))
+                .child(ui::hover_fill(
+                    (
+                        ElementId::from(SharedString::from(format!("rail-project-{id}"))),
+                        "fill",
+                    ),
+                    9.,
+                    fill.opacity(0.),
+                    fill,
+                ))
                 .focus_visible(move |style| style.border_color(ring))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.list.close_input();
+                    this.issue_dialog = None;
                     this.select_project(id, window, cx);
                 }))
                 .child(ui::icon(Icon::Project, 16., color));

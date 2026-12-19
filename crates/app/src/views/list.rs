@@ -7,28 +7,28 @@ use std::{
 
 use client::Engine;
 use domain::{
-    Grouping, IssueId, IssueType, MembershipStatus, Priority, ProjectId, Ranked, SortKey,
-    StatusCategory, UserId, WorkflowStateId, priority_rank,
+    Grouping, IssueId, MembershipStatus, Priority, ProjectId, Ranked, StatusCategory, UserId,
+    WorkflowStateId, priority_rank,
 };
 use gpui_kit::{
-    AnyElement, Div, Entity, FocusHandle, Role, ScrollStrategy, SharedString, Stateful,
-    Subscription, Toggled, UniformListScrollHandle, Window,
-    component::input::{Input, InputEvent, InputState},
+    AnyElement, Div, ElementId, FocusHandle, MouseButton, Role, ScrollStrategy, SharedString,
+    Stateful, Toggled, UniformListScrollHandle, Window,
+    component::menu::{ContextMenu, ContextMenuExt, PopupMenu},
     div,
     prelude::*,
     px, uniform_list,
 };
-use protocol::{IssueRow, Op, StateRow};
-use uuid::Uuid;
+use protocol::{IssueRow, StateRow};
 
 use super::{
-    Layout, Workspace, board,
+    ArchiveIssue, CopyBranch, Layout, PickAssignee, PickDue, PickLabels, PickPriority, PickStatus,
+    PinToSidebar, ToggleTimer, Workspace, board,
     panel::{PRIORITIES, Property, priority_label},
     planning, project_header,
     sidebar::control,
     view_bar::{self, ViewState, facets},
 };
-use crate::theme;
+use crate::{theme, ui};
 
 const ROW: f32 = 32.;
 
@@ -144,25 +144,18 @@ fn ranked(issue: &IssueRow) -> Ranked<'_> {
     }
 }
 
-/// Where a new issue goes: the project's first "to do" state, after its last issue.
-struct Target {
-    state: WorkflowStateId,
-    sort_key: Option<SortKey>,
-}
-
 pub(super) struct IssueList {
     /// (model version, project, view revision) the entries were built for.
     built: Option<(u64, ProjectId, u64)>,
     /// Issues picked with X, in the order they were picked; S, P and A change them all.
     pub(super) chosen: Vec<IssueId>,
     entries: Vec<Entry>,
-    target: Option<Target>,
+    target: Option<WorkflowStateId>,
     rows: HashMap<IssueId, FocusHandle>,
     active: Option<IssueId>,
     /// First issue in the list: the Tab stop while none is active.
     first: Option<IssueId>,
     scroll: UniformListScrollHandle,
-    input: Option<(Entity<InputState>, Subscription)>,
     pub(super) new_issue: FocusHandle,
 }
 
@@ -177,7 +170,6 @@ impl IssueList {
             active: None,
             first: None,
             scroll: UniformListScrollHandle::new(),
-            input: None,
             new_issue: cx.focus_handle().tab_stop(true),
         }
     }
@@ -244,14 +236,6 @@ impl IssueList {
         }
         let shown: HashSet<IssueId> = self.issue_ids().collect();
         self.chosen.retain(|id| shown.contains(id));
-        // New issues go at the end of the "to do" state, whatever the filter shows.
-        let mut by_state: HashMap<WorkflowStateId, &SortKey> = HashMap::new();
-        for issue in &all {
-            let last = by_state.entry(issue.state).or_insert(&issue.sort_key);
-            if issue.sort_key > **last {
-                *last = &issue.sort_key;
-            }
-        }
         match self.active_index() {
             // Gone (archived, another project): the list's Tab stop goes back to its first row.
             None => self.active = None,
@@ -267,56 +251,17 @@ impl IssueList {
             .iter()
             .find(|s| s.category == StatusCategory::Todo)
             .or(states.first());
-        self.target = todo.map(|state| Target {
-            state: state.id,
-            sort_key: by_state.get(&state.id).map(|&key| key.clone()),
-        });
+        self.target = todo.map(|state| state.id);
     }
 
-    /// False while the project has no state to put issues in yet (its states are syncing).
-    pub(super) fn open_input(&mut self, window: &mut Window, cx: &mut Context<Workspace>) -> bool {
-        if self.target.is_none() {
-            return false;
-        }
-        if self.input.is_none() {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Issue title"));
-            let events = cx.subscribe_in(&input, window, Workspace::issue_input);
-            self.input = Some((input, events));
-        }
-        let Some((input, _)) = &self.input else {
-            return false;
-        };
-        let input = input.clone();
-        input.update(cx, |input, cx| input.focus(window, cx));
-        cx.notify();
-        true
-    }
-
-    /// Opens the new-issue input with `title` typed in.
-    pub(super) fn open_input_with(
-        &mut self,
-        title: &str,
-        window: &mut Window,
-        cx: &mut Context<Workspace>,
-    ) -> bool {
-        if !self.open_input(window, cx) {
-            return false;
-        }
-        if let Some((input, _)) = &self.input {
-            let input = input.clone();
-            input.update(cx, |input, cx| input.set_value(title, window, cx));
-        }
-        true
+    /// The state new issues start in; none while the project's states are syncing.
+    pub(super) const fn start_state(&self) -> Option<WorkflowStateId> {
+        self.target
     }
 
     /// Whether New issue has a project to add to.
     pub(super) fn can_create(&self) -> bool {
         self.target.is_some()
-    }
-
-    /// True if the input was open.
-    pub(super) fn close_input(&mut self) -> bool {
-        self.input.take().is_some()
     }
 
     /// The selected issue; `refresh` clears it when its row leaves the list.
@@ -462,11 +407,15 @@ impl IssueList {
                     .gap_3()
                     .when(chosen, |row| row.bg(p.raised).border_color(p.accent))
                     // Enter on a focused row arrives here too, as a keyboard click.
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.list.active = Some(id);
-                        focus.focus(window, cx);
-                        this.open_panel(id, window, cx);
+                    .on_click(cx.listener({
+                        let focus = focus.clone();
+                        move |this, _, window, cx| {
+                            this.list.active = Some(id);
+                            focus.focus(window, cx);
+                            this.open_panel(id, window, cx);
+                        }
                     }))
+                    .map(|row| with_issue_menu(row, id, &focus, |this, id| this.list.active = Some(id), cx))
                     .child(
                         cell(id, number, "priority", Property::Priority, "Change priority", cx)
                             .child(priority_icon),
@@ -633,6 +582,7 @@ fn cell(
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let p = theme::palette(cx);
+    let fill = (ElementId::from(name), number.clone());
     let number = number.clone();
     div()
         .id(name)
@@ -645,53 +595,15 @@ fn cell(
         .items_center()
         .justify_center()
         .rounded(px(4.))
+        .relative()
         .cursor_pointer()
-        .hover(move |style| style.bg(p.border))
         .on_click(cx.listener(move |this, _, window, cx| {
             // The row underneath would open the panel too.
             cx.stop_propagation();
             this.list.active = Some(id);
             this.open_picker_on(vec![id], property, window, cx);
         }))
-}
-
-impl Workspace {
-    fn issue_input(
-        &mut self,
-        input: &Entity<InputState>,
-        event: &InputEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let InputEvent::PressEnter { .. } = event else {
-            return;
-        };
-        let title = input.read(cx).value().trim().to_owned();
-        let (Some(project), Some(target)) = (self.selected, self.list.target.as_ref()) else {
-            return;
-        };
-        if title.is_empty() {
-            return;
-        }
-        let Ok(sort_key) = SortKey::between(target.sort_key.as_ref(), None) else {
-            return;
-        };
-        let op = Op::CreateIssue {
-            id: IssueId::from_uuid(Uuid::now_v7()),
-            project,
-            title,
-            description_md: String::new(),
-            state: target.state,
-            issue_type: IssueType::Task,
-            priority: Priority::None,
-            assignee: None,
-            sort_key,
-        };
-        if self.mutate(op, cx) {
-            // Ready for the next one, like Linear's inline create.
-            input.update(cx, |input, cx| input.set_value("", window, cx));
-        }
-    }
+        .child(ui::hover_fill(fill, 4., p.border.opacity(0.), p.border))
 }
 
 pub(super) fn render(
@@ -739,21 +651,8 @@ pub(super) fn render(
     let filtered = !this.view.filter.is_empty();
     let list = &this.list;
     let count = list.entries.len();
-    let input = list.input.as_ref().map(|(input, _)| input.clone());
     let has_target = list.target.is_some();
-    let card = card
-        .child(header)
-        .children(view_bar::naming(this))
-        .when_some(input, |card, input| {
-            card.child(
-                div()
-                    .px(px(28.))
-                    .py_2()
-                    .border_b_1()
-                    .border_color(p.border)
-                    .child(Input::new(&input).aria_label("Issue title")),
-            )
-        });
+    let card = card.child(header).children(view_bar::naming(this));
     if this.layout == Layout::Board {
         return card.child(board::body(this, cx));
     }
@@ -761,7 +660,7 @@ pub(super) fn render(
         let text = if filtered {
             "No issues match these filters. Press Shift+F to clear them."
         } else {
-            "No issues yet. Press C to create one."
+            "No issues yet."
         };
         card.child(
             div()
@@ -792,4 +691,46 @@ pub(super) fn render(
                 .size_full(),
             ),
     )
+}
+
+/// The issue menu, from a right-click or Shift+F10 on a row or card. Each item is the action
+/// its key runs on the selected issue, so the menu shows that key too.
+pub(super) fn issue_menu(menu: PopupMenu, focus: FocusHandle) -> PopupMenu {
+    menu.action_context(focus)
+        .menu("Status…", Box::new(PickStatus))
+        .menu("Priority…", Box::new(PickPriority))
+        .menu("Assignee…", Box::new(PickAssignee))
+        .menu("Labels…", Box::new(PickLabels))
+        .menu("Due date…", Box::new(PickDue))
+        .separator()
+        .menu("Start or stop timer", Box::new(ToggleTimer))
+        .menu("Copy branch name", Box::new(CopyBranch))
+        .menu("Pin to sidebar", Box::new(PinToSidebar))
+        .separator()
+        .menu("Archive or restore", Box::new(ArchiveIssue))
+}
+
+/// The issue menu on a row or card. A right-press first selects the issue with `select` and
+/// focuses `focus`, so the menu acts on it.
+pub(super) fn with_issue_menu(
+    element: Stateful<Div>,
+    id: IssueId,
+    focus: &FocusHandle,
+    select: fn(&mut Workspace, IssueId),
+    cx: &mut Context<Workspace>,
+) -> ContextMenu<Stateful<Div>> {
+    let target = focus.clone();
+    element
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _, window, cx| {
+                select(this, id);
+                target.focus(window, cx);
+                cx.notify();
+            }),
+        )
+        .context_menu({
+            let focus = focus.clone();
+            move |menu, _, _| issue_menu(menu, focus.clone())
+        })
 }

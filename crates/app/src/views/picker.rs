@@ -5,9 +5,13 @@ use domain::{
     Reaction, StatusCategory, TemplateId, UserId, WorkflowStateId, WorkspaceRole,
 };
 use gpui_kit::{
-    Entity, EventEmitter, Role, SharedString, Subscription, Toggled, Window, actions,
+    ElementId, Entity, EventEmitter, Role, SharedString, Subscription, Toggled, Window, actions,
     assets::IconName,
-    component::input::{Input, InputEvent, InputState},
+    component::{
+        Disableable, Sizable,
+        button::{Button, ButtonVariants},
+        input::{Input, InputEvent, InputState},
+    },
     div,
     prelude::*,
     px, svg,
@@ -276,9 +280,15 @@ impl Render for Picker {
                     .items_center()
                     .gap_2()
                     .rounded(px(7.))
+                    .relative()
                     .when(selected, |option| option.bg(p.active))
                     .when(!selected, |option| {
-                        option.hover(move |option| option.bg(p.hover))
+                        option.child(ui::hover_fill(
+                            (ElementId::from(("option", index)), "fill"),
+                            7.,
+                            p.hover.opacity(0.),
+                            p.hover,
+                        ))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| this.choose(index, cx)))
                     .when_some(checked, |option, checked| option.child(tick(checked, &p)))
@@ -329,6 +339,7 @@ impl Render for Picker {
                     }),
             )
             .children(self.hint_row(&p))
+            .children(self.footer(&p, cx))
     }
 }
 
@@ -345,6 +356,54 @@ impl Picker {
                 .text_size(px(12.))
                 .text_color(p.text_muted)
                 .child(typed.hint),
+        )
+    }
+
+    /// Buttons for the pickers that take typed text or stay open: Cancel, and the one thing
+    /// Enter would do. Mouse users need no key; the keyboard order is unchanged.
+    fn footer(&self, p: &theme::Palette, cx: &mut Context<Self>) -> Option<gpui_kit::Div> {
+        let confirm = if self.checked.is_some() {
+            Button::new("picker-confirm")
+                .label("Done")
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(super::Dismiss), cx))
+        } else {
+            self.typed.as_ref()?;
+            let label = self.offer.clone().unwrap_or_else(|| "Confirm".into());
+            Button::new("picker-confirm")
+                .label(label)
+                .disabled(self.offer.is_none())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let text = this.query.read(cx).value().trim().to_owned();
+                    cx.emit(PickerEvent::Typed(text));
+                }))
+        };
+        Some(
+            div()
+                .p_2()
+                .border_t_1()
+                .border_color(p.border)
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(
+                    Button::new("picker-cancel")
+                        .debug_selector(|| "picker-cancel".to_owned())
+                        .label("Cancel")
+                        .outline()
+                        .small()
+                        .tab_stop(false)
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(super::Dismiss), cx);
+                        }),
+                )
+                .child(
+                    confirm
+                        .debug_selector(|| "picker-confirm".to_owned())
+                        .primary()
+                        .small()
+                        .tab_stop(false)
+                        .max_w(px(220.)),
+                ),
         )
     }
 
@@ -370,8 +429,14 @@ impl Picker {
                 .rounded(px(7.))
                 .text_color(p.accent_text)
                 .when(selected, |option| option.bg(p.active))
+                .relative()
                 .when(!selected, |option| {
-                    option.hover(move |option| option.bg(p.hover))
+                    option.child(ui::hover_fill(
+                        "typed-fill",
+                        7.,
+                        p.hover.opacity(0.),
+                        p.hover,
+                    ))
                 })
                 .on_click(cx.listener(|this, _, _, cx| {
                     let text = this.query.read(cx).value().trim().to_owned();

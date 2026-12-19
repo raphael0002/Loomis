@@ -5,8 +5,12 @@ use std::collections::HashMap;
 
 use domain::{Day, IssueId, NotificationId, READ_BATCH_MAX, toast_worthy};
 use gpui_kit::{
-    AnyElement, Div, FocusHandle, FontWeight, Role, ScrollStrategy, SharedString, Stateful,
-    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    AnyElement, Div, Entity, FocusHandle, FontWeight, Role, ScrollStrategy, SharedString, Stateful,
+    Subscription, UniformListScrollHandle, Window,
+    component::input::{Input, InputEvent, InputState},
+    div,
+    prelude::*,
+    px, uniform_list,
 };
 use protocol::{NotificationKind, NotificationRow, Op};
 
@@ -70,6 +74,10 @@ pub(super) struct Inbox {
     read: FocusHandle,
     /// Keeps the focused row in view in the virtualized list.
     scroll: UniformListScrollHandle,
+    /// The search field, and what it holds: only notifications that mention it are shown.
+    search: Entity<InputState>,
+    query: String,
+    _search: Subscription,
 }
 
 /// One notification as the screen shows it.
@@ -168,6 +176,16 @@ impl Workspace {
         self.close_timeline(window, cx);
         if self.inbox.is_none() {
             self.close_picker(window, cx);
+            let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search inbox"));
+            let events = cx.subscribe_in(&search, window, |this, search, event, _, cx| {
+                if let InputEvent::Change = event
+                    && let Some(inbox) = &mut this.inbox
+                {
+                    inbox.query = search.read(cx).value().trim().to_lowercase();
+                    inbox.previewed = None;
+                    cx.notify();
+                }
+            });
             self.inbox = Some(Inbox {
                 focus: cx.focus_handle(),
                 rows: HashMap::new(),
@@ -177,6 +195,9 @@ impl Workspace {
                 open: cx.focus_handle().tab_stop(true),
                 read: cx.focus_handle().tab_stop(true),
                 scroll: UniformListScrollHandle::new(),
+                search,
+                query: String::new(),
+                _search: events,
             });
         }
         match self.inbox_shown().first().map(|entry| entry.id) {
@@ -240,12 +261,10 @@ impl Workspace {
     }
 
     fn inbox_shown(&self) -> Vec<Entry> {
-        let filter = self
-            .inbox
-            .as_ref()
-            .map_or(Filter::All, |inbox| inbox.filter);
         let mut entries = self.inbox_entries();
-        entries.retain(|entry| filter.keeps(entry.kind));
+        if let Some(inbox) = &self.inbox {
+            entries.retain(|entry| inbox.shows(entry));
+        }
         entries
     }
 
@@ -522,15 +541,23 @@ fn list_pane(
     let counts = Filter::ALL.map(|f| all.iter().filter(|e| f.keeps(e.kind)).count());
     let inbox = this.inbox.as_mut()?;
     let filter = inbox.filter;
-    let shown: Vec<Entry> = all.into_iter().filter(|e| filter.keeps(e.kind)).collect();
+    let shown: Vec<Entry> = all.into_iter().filter(|e| inbox.shows(e)).collect();
     // Rows that left the Inbox take their focus handles with them.
     inbox
         .rows
         .retain(|id, _| shown.iter().any(|entry| entry.id == *id));
     let tabs = filter_tabs(&inbox.tabs, filter, counts, p, cx);
+    let inbox_search = inbox.search.clone();
     let scroll = inbox.scroll.clone();
     let count = shown.len();
-    let empty = (count == 0).then(|| filter.empty());
+    let searching = !inbox.query.is_empty();
+    let empty = (count == 0).then(|| {
+        if searching {
+            "Nothing matches your search."
+        } else {
+            filter.empty()
+        }
+    });
     Some(
         div()
             .w(px(380.))
@@ -541,6 +568,13 @@ fn list_pane(
             .border_r_1()
             .border_color(p.card_border)
             .child(header(unread, p))
+            .child(
+                div()
+                    .px(px(16.))
+                    .pb(px(10.))
+                    .debug_selector(|| "inbox-search".to_owned())
+                    .child(Input::new(&inbox_search).aria_label("Search inbox")),
+            )
             .child(div().px(px(16.)).pb(px(12.)).child(tabs))
             .child(
                 div()
@@ -579,16 +613,6 @@ fn list_pane(
                             .size_full(),
                         ),
                     ),
-            )
-            .child(
-                div()
-                    .px(px(16.))
-                    .py(px(10.))
-                    .border_t_1()
-                    .border_color(p.card_border)
-                    .text_size(px(11.5))
-                    .text_color(p.text_faint)
-                    .child("J/K move · Enter open · U read · Shift+U all read"),
             ),
     )
 }
@@ -665,7 +689,6 @@ fn header(unread: usize, p: &theme::Palette) -> Div {
                 "inbox-read-all",
                 "Mark all read, Shift+U",
                 Icon::CheckAll,
-                p.hover,
                 p,
             )
             .on_click(|_, window, cx| window.dispatch_action(Box::new(ReadAll), cx)),
@@ -944,4 +967,21 @@ fn detail(name: &'static str, value: String, p: &theme::Palette) -> Div {
                 .child(name),
         )
         .child(div().flex_1().min_w_0().truncate().child(value))
+}
+
+impl Inbox {
+    /// Whether `entry` passes the filter tab and the search.
+    fn shows(&self, entry: &Entry) -> bool {
+        self.filter.keeps(entry.kind) && entry.mentions(&self.query)
+    }
+}
+
+impl Entry {
+    /// Whether `query` (lowercase) is in who acted, the issue's key or title, or the text.
+    fn mentions(&self, query: &str) -> bool {
+        query.is_empty()
+            || [&self.actor, &self.key, &self.title, &self.text]
+                .iter()
+                .any(|field| field.to_lowercase().contains(query))
+    }
 }

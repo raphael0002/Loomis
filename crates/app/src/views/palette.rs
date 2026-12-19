@@ -3,7 +3,8 @@
 use client::Hit;
 use domain::{IssueId, ProjectId, ViewId, WorkflowStateId};
 use gpui_kit::{
-    Entity, EventEmitter, FocusHandle, Role, ScrollHandle, SharedString, Subscription, Window,
+    ElementId, Entity, EventEmitter, FocusHandle, Role, ScrollHandle, SharedString, Subscription,
+    Window,
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
@@ -138,9 +139,15 @@ impl Render for Palette {
                     .items_center()
                     .gap_2()
                     .rounded(px(7.))
+                    .relative()
                     .when(selected, |option| option.bg(p.active))
                     .when(!selected, |option| {
-                        option.hover(move |option| option.bg(p.hover))
+                        option.child(ui::hover_fill(
+                            (ElementId::from(("result", at)), "fill"),
+                            7.,
+                            p.hover.opacity(0.),
+                            p.hover,
+                        ))
                     })
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(PaletteEvent::Chosen(item))))
                     .child(div().flex_1().truncate().child(row.label.clone()))

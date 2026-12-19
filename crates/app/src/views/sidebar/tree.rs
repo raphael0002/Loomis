@@ -4,12 +4,14 @@ use std::collections::HashMap;
 
 use domain::{Layout, ProjectId, ViewId};
 use gpui_kit::{
-    AnyElement, Div, FontWeight, Rgba, Role, SharedString, Window, div, prelude::*, px,
+    AnimationExt, AnyElement, Div, FontWeight, Rgba, Role, SharedString, Window, div, prelude::*,
+    px,
 };
 
 use super::{Project, Workspace, row, tip};
 use crate::{
     icons::Icon,
+    motion,
     theme::{self, Palette},
     ui,
     views::{ColumnLeft, ColumnRight, CreateProject},
@@ -72,7 +74,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.list.close_input();
+        self.issue_dialog = None;
         if let Page::View(view) = page {
             return self.open_saved_view(view, window, cx);
         }
@@ -120,13 +122,19 @@ pub(super) fn render(
         .rounded(px(6.))
         .border_1()
         .border_color(gpui_kit::transparent_black())
+        .relative()
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(move |style| style.bg(over))
         .focus_visible(move |style| style.border_color(ring))
         .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateProject), cx))
+        .child(ui::hover_fill(
+            "new-project-fill",
+            6.,
+            over.opacity(0.),
+            over,
+        ))
         .child(ui::icon(Icon::Plus, 13., p.text_muted));
     let header = div()
         .flex()
@@ -171,7 +179,7 @@ pub(super) fn render(
                 .children(items),
         )
         .when(empty, |tree| {
-            let text = "No projects yet. Press Ctrl+Shift+N to create one.";
+            let text = "No projects yet.";
             tree.child(
                 div()
                     .id("no-projects")
@@ -216,14 +224,19 @@ fn item(
                 cx.stop_propagation();
                 this.show_project_pages(id, !open, cx);
             }))
-            .child(ui::icon(
+            .child(ui::icon(Icon::Chevron, 14., p.text_faint).with_animation(
                 if open {
-                    Icon::ChevronDown
+                    "chevron-open"
                 } else {
-                    Icon::Chevron
+                    "chevron-closed"
                 },
-                14.,
-                p.text_faint,
+                gpui_kit::Animation::new(motion::QUICK).with_easing(motion::ease_standard),
+                move |el, t| {
+                    let turn = if open { t } else { 1.0 - t };
+                    el.with_transformation(gpui_kit::Transformation::rotate(gpui_kit::radians(
+                        90.0 * turn,
+                    )))
+                },
             ))
     };
     let head = row(
@@ -243,7 +256,7 @@ fn item(
     .pl(px(2.))
     .pr(px(8.))
     .on_click(cx.listener(move |this, _, window, cx| {
-        this.list.close_input();
+        this.issue_dialog = None;
         this.select_project(id, window, cx);
         this.show_project_pages(id, true, cx);
     }))

@@ -3,7 +3,10 @@
 //! GitHub), pins and recent issues, the running timer, project shortcuts (Ctrl+1…9) and the
 //! account. Ctrl+\ collapses it to a 68 px rail; the left edge then peeks the whole sidebar over
 //! the content. Its right edge drags between `MIN_WIDTH` and `MAX_WIDTH`.
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
 use client::PinTarget;
 use domain::{ProjectId, progress_step};
@@ -16,12 +19,14 @@ use super::{
     ColumnLeft, ColumnRight, CreateIssue, OpenHome, OpenInbox, OpenMyIssues, OpenPeople,
     OpenReports, OpenTimesheet, ToggleSidebar, Workspace, mine::Kind, pins,
 };
-use crate::{icons::Icon, theme, ui};
+use crate::{icons::Icon, motion, theme, ui};
 
 mod rail;
 mod tree;
 
 pub(super) const WIDTH: f32 = 264.;
+/// The collapsed rail's width.
+pub(super) const RAIL: f32 = 68.;
 const MIN_WIDTH: f32 = 210.;
 const MAX_WIDTH: f32 = 320.;
 /// How close to the left edge the pointer must come to peek a collapsed sidebar.
@@ -30,6 +35,13 @@ const EDGE: f32 = 6.;
 const SHORTCUTS: usize = 9;
 /// How far one arrow key moves the sidebar edge.
 const RESIZE_STEP: f32 = 8.;
+
+/// The sidebar folding between the rail and its full width after Ctrl+\.
+pub(super) struct Fold {
+    pub(super) from: f32,
+    pub(super) to: f32,
+    pub(super) started: Instant,
+}
 
 /// Focus for every sidebar control, and which projects the tree shows open.
 pub(super) struct Focus {
@@ -130,8 +142,9 @@ pub(super) fn control(
     focus: &FocusHandle,
     p: &theme::Palette,
 ) -> Stateful<Div> {
+    let id = id.into();
     div()
-        .id(id)
+        .id(id.clone())
         .role(role)
         .aria_label(label)
         // The handle decides whether this is a Tab stop.
@@ -140,7 +153,8 @@ pub(super) fn control(
         .rounded(px(6.))
         .border_1()
         .border_color(transparent_black())
-        .hover(move |style| style.bg(p.raised))
+        .relative()
+        .child(ui::hover_fill((id, "fill"), 6., p.raised.opacity(0.), p.raised))
         .focus_visible(move |style| style.border_color(p.accent_text))
 }
 
@@ -153,12 +167,21 @@ pub(super) fn row(
     current: bool,
     p: &theme::Palette,
 ) -> Stateful<Div> {
+    let id = id.into();
     let (fill, ring) = (if current { p.active } else { p.hover }, p.accent_text);
     div()
-        .id(id)
+        .id(id.clone())
         .role(role)
         .aria_label(label)
-        .aria_selected(current)
+        // A selected state makes a button unpressable for screen readers (accesskit counts it
+        // as a selection control), so a page button says it is the open one instead.
+        .map(|row| {
+            if role == Role::Button {
+                row.when(current, |row| row.aria_description("Current page"))
+            } else {
+                row.aria_selected(current)
+            }
+        })
         .track_focus(focus)
         .h(px(32.))
         .flex_none()
@@ -168,8 +191,9 @@ pub(super) fn row(
         .flex()
         .items_center()
         .cursor_pointer()
+        .relative()
         .when(current, |row| row.bg(p.active))
-        .hover(move |style| style.bg(fill))
+        .child(ui::hover_fill((id, "fill"), 8., fill.opacity(0.), fill))
         .focus_visible(move |style| style.border_color(ring))
 }
 
@@ -235,7 +259,7 @@ impl Workspace {
         if let Some((id, ..)) = projects(self, &p).get(nth.saturating_sub(1)) {
             self.close_palette(window, cx);
             self.close_filing();
-            self.list.close_input();
+            self.issue_dialog = None;
             self.select_project(*id, window, cx);
         }
     }
@@ -265,6 +289,16 @@ impl Workspace {
     /// Ctrl+\: collapses the sidebar to its rail, or expands it, on this device.
     pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hidden = !self.prefs.hidden();
+        let now = self.fold_frame().unwrap_or(if self.prefs.hidden() {
+            RAIL
+        } else {
+            self.width
+        });
+        self.fold = Some(Fold {
+            from: now,
+            to: if hidden { RAIL } else { self.width },
+            started: Instant::now(),
+        });
         let expand = self.sidebar.keyed(&SharedString::from("rail-expand"), cx);
         let collapse = self.sidebar.collapse.clone();
         let (from, to) = if hidden {
@@ -293,11 +327,16 @@ impl Workspace {
             self.end_resize(cx);
         }
         if self.resizing {
+            self.fold = None;
             self.width = clamp(x);
             cx.notify();
         } else if self.prefs.hidden() {
             let peek = x < if self.peek { self.width } else { EDGE };
             if peek != self.peek {
+                // Asking for the peek ends a fold in progress; the peek shows the sidebar.
+                if peek {
+                    self.fold = None;
+                }
                 self.peek = peek;
                 cx.notify();
             }
@@ -336,6 +375,24 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// The sidebar's width this frame while it folds to or from the rail; None once it has
+    /// landed (or never started).
+    pub(super) fn fold_frame(&mut self) -> Option<f32> {
+        let fold = self.fold.as_ref()?;
+        let progress = fold.started.elapsed().as_secs_f32() / motion::SIDEBAR.as_secs_f32();
+        if progress >= 1.0 {
+            self.fold = None;
+            return None;
+        }
+        Some(motion::lerp(
+            fold.from,
+            fold.to,
+            motion::ease_standard(progress),
+        ))
+    }
+}
+
 /// The sidebar in its column, or, collapsed, the rail there and the peeked sidebar over the
 /// content.
 pub(super) fn place(
@@ -343,6 +400,31 @@ pub(super) fn place(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> (Option<AnyElement>, Option<AnyElement>) {
+    if let Some(width) = this.fold_frame() {
+        window.request_animation_frame();
+        let p = theme::palette(cx);
+        // The state being folded to, so the tree never holds both sidebars at once.
+        let shown: AnyElement = if this.prefs.hidden() {
+            rail::render(this, cx).into_any_element()
+        } else {
+            div()
+                .w(px(this.width))
+                .h_full()
+                .flex_none()
+                .child(render(this, window, cx))
+                .into_any_element()
+        };
+        let column = div()
+            .id("sidebar-fold")
+            .debug_selector(|| "sidebar-fold".to_owned())
+            .w(px(width))
+            .h_full()
+            .flex_none()
+            .overflow_hidden()
+            .bg(p.canvas)
+            .child(shown);
+        return (Some(column.into_any_element()), None);
+    }
     if !this.prefs.hidden() {
         return (Some(render(this, window, cx).into_any_element()), None);
     }
@@ -351,23 +433,27 @@ pub(super) fn place(
         return (Some(rail), None);
     }
     let p = theme::palette(cx);
-    let peeked = div()
-        .id("peek")
-        .absolute()
-        .left_0()
-        .top(px(crate::chrome::HEIGHT))
-        .bottom_0()
-        .border_r_1()
-        .border_color(p.border)
-        .shadow(ui::lifted(&p))
-        // Leaving the window through its edge sends no move to the root.
-        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-            if !*hovered && !this.resizing {
-                this.peek = false;
-                cx.notify();
-            }
-        }))
-        .child(render(this, window, cx));
+    let peeked = motion::enter(
+        "peek-in",
+        div()
+            .id("peek")
+            .absolute()
+            .left_0()
+            .top(px(crate::chrome::HEIGHT))
+            .bottom_0()
+            .border_r_1()
+            .border_color(p.border)
+            .shadow(ui::lifted(&p))
+            // Leaving the window through its edge sends no move to the root.
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered && !this.resizing {
+                    this.peek = false;
+                    cx.notify();
+                }
+            })),
+        |el, t| el.opacity(t).left(px(-10.0 * (1.0 - t))),
+    )
+    .child(render(this, window, cx));
     (Some(rail), Some(peeked.into_any_element()))
 }
 
@@ -397,7 +483,11 @@ fn render(
         .flex()
         .flex_col()
         .gap(px(8.))
+        .pt(px(8.))
         .pb(px(8.))
+        // The list above scrolls under this edge; a hairline ends it instead of a cut-off row.
+        .border_t_1()
+        .border_color(p.border)
         .children(super::time::chip(this, &p, cx))
         .children(shortcuts(this, &all, &p, cx));
     div()
@@ -434,18 +524,23 @@ fn render(
 /// Create issue, and the button that collapses the sidebar.
 fn top(this: &Workspace, p: &theme::Palette) -> Div {
     let (over, ring) = (p.raised, p.accent_text);
-    let outlined = |button: Stateful<Div>| {
+    let outlined = |button: Stateful<Div>, id: &'static str| {
         button
             .h(px(34.))
             .rounded(px(9.))
             .border_1()
             .border_color(p.border_strong)
-            .bg(p.control)
+            .relative()
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(move |style| style.bg(over))
+            .child(ui::hover_fill(
+                (ElementId::from(id), "fill"),
+                9.,
+                p.control,
+                over,
+            ))
             .focus_visible(move |style| style.border_color(ring))
     };
     let create = div()
@@ -470,7 +565,7 @@ fn top(this: &Workspace, p: &theme::Palette) -> Div {
         .pb(px(14.))
         .px(px(12.))
         .child(
-            outlined(create)
+            outlined(create, "create-issue")
                 .flex_1()
                 .gap(px(7.))
                 .text_size(px(13.))
@@ -480,7 +575,7 @@ fn top(this: &Workspace, p: &theme::Palette) -> Div {
                 .child("Create issue"),
         )
         .child(tip(
-            outlined(collapse)
+            outlined(collapse, "collapse-sidebar")
                 .w(px(34.))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx))
                 .child(ui::icon(Icon::SidebarCollapse, 16., p.text_muted)),
@@ -640,6 +735,7 @@ fn shortcuts(
             let selector = format!("dot-{name}");
             let selected = this.selected == Some(id);
             let (hover, ring) = (p.hover, p.accent_text);
+            let fill = (ElementId::from(element.clone()), "fill");
             let button = div()
                 .id(element)
                 .debug_selector(move || selector.clone())
@@ -664,12 +760,13 @@ fn shortcuts(
                     if selected {
                         dot.bg(p.accent).shadow_xs()
                     } else {
-                        dot.hover(move |style| style.bg(hover))
+                        dot.relative()
+                            .child(ui::hover_fill(fill, 8., hover.opacity(0.), hover))
                     }
                 })
                 .focus_visible(move |style| style.border_color(ring))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.list.close_input();
+                    this.issue_dialog = None;
                     this.select_project(id, window, cx);
                 }))
                 .child(ui::icon(
@@ -748,13 +845,12 @@ fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
                             )
                         }),
                 )
-                .child(tip(
-                    ui::icon_button("sign-out", "Sign out", Icon::SignOut, p.hover, &p)
+                .child(
+                    ui::icon_button("sign-out", "Sign out", Icon::SignOut, &p)
                         .debug_selector(|| "sign-out".to_owned())
                         .track_focus(&this.sidebar.sign_out)
                         .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
-                    "Sign out",
-                )),
+                ),
         )
 }
 

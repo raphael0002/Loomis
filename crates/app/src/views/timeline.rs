@@ -13,7 +13,7 @@ use protocol::{IssuePatch, Op, Set};
 
 use super::{
     OpenTimeline, Workspace,
-    planning::{date_text, today},
+    planning::{self, date_text, today},
     sidebar::control,
 };
 use crate::theme;
@@ -83,6 +83,8 @@ pub(super) struct Timeline {
     active: Option<IssueId>,
     /// Where a dragged bar would land: issue, edge and days from where it started.
     drag: Option<(IssueId, Option<Edge>, i32)>,
+    /// Where (window x) a bar's body was pressed: it moves by the days dragged from there.
+    pressed: Option<f32>,
     /// The issue a dependency is being drawn from, and the row under the pointer.
     linking: Option<(IssueId, Option<IssueId>)>,
 }
@@ -146,6 +148,7 @@ impl Workspace {
                 portfolio: false,
                 active: None,
                 drag: None,
+                pressed: None,
                 linking: None,
             };
             screen.focus.focus(window, cx);
@@ -315,12 +318,13 @@ impl Workspace {
 
     /// A bar was dropped: where the drag said it would land.
     fn drop_bar(&mut self, drag: &BarDrag, cx: &mut Context<Self>) {
-        let Some((_, _, delta)) = self.timeline.as_ref().and_then(|screen| screen.drag) else {
+        let Some(screen) = &mut self.timeline else {
             return;
         };
-        if let Some(screen) = &mut self.timeline {
-            screen.drag = None;
-        }
+        screen.pressed = None;
+        let Some((_, _, delta)) = screen.drag.take() else {
+            return;
+        };
         let span = {
             let model = self.engine.model();
             let Some(row) = model.issue(drag.issue) else {
@@ -360,7 +364,8 @@ impl Workspace {
             clippy::cast_possible_truncation,
             reason = "a day count is far inside i32"
         )]
-        let offset = ((x - TREE) / per_day).round() as i32;
+        // The day whose column holds x: its floor, not the nearest edge.
+        let offset = ((x - TREE) / per_day).floor() as i32;
         origin.plus(offset)
     }
 
@@ -379,9 +384,19 @@ impl Workspace {
             };
             Span::from(row.start, row.due, today())
         };
+        let grabbed = self
+            .timeline
+            .as_ref()
+            .and_then(|screen| screen.pressed)
+            .map_or(day, |pressed| {
+                let x = pressed - f32::from(event.bounds.left());
+                self.day_at(x, f32::from(event.bounds.size.width))
+            });
+        // A grip follows the pointer; the body moves by how far it was dragged.
         let delta = match drag.edge {
             Some(Edge::End) => day.days() - span.end.days(),
-            Some(Edge::Start) | None => day.days() - span.start.days(),
+            Some(Edge::Start) => day.days() - span.start.days(),
+            None => day.days() - grabbed.days(),
         };
         if let Some(screen) = &mut self.timeline
             && screen.drag != Some((drag.issue, drag.edge, delta))
@@ -474,12 +489,23 @@ impl Workspace {
                     })
             })
             .collect();
-        let bar = Self::bar(row, at, left, width, focus, p);
+        let bar = Self::bar(row, at, left, width, focus, p).on_mouse_down(
+            gpui_kit::MouseButton::Left,
+            cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, _| {
+                if let Some(screen) = &mut this.timeline {
+                    screen.pressed = Some(f32::from(event.position.x));
+                }
+            }),
+        );
         div()
             .id(SharedString::from(format!("row-{at}")))
+            .debug_selector(move || format!("timeline-row-{at}"))
             .role(Role::ListItem)
             .aria_label(row.label())
             .aria_selected(active)
+            // A list row is as wide as its content unless told otherwise; without this the chart
+            // column had no width and every bar and the today line sat on its left edge.
+            .w_full()
             .h(px(ROW))
             .flex()
             .items_center()
@@ -699,7 +725,6 @@ pub(super) fn render(
             .child(div().text_color(p.text_2).child(label))
     };
     let _ = starts;
-    let _ = days;
     Some(
         div()
             .id("timeline")
@@ -752,6 +777,7 @@ pub(super) fn render(
                     )
                     .child(zoom("zoom-in", "Zoom in", &into, 1)),
             )
+            .child(date_header(origin, days, &p))
             .child(div().flex_1().min_h_0().child(list))
             .into_any_element(),
     )
@@ -759,3 +785,96 @@ pub(super) fn render(
 
 #[cfg(test)]
 mod tests;
+
+/// 0 for Monday … 6 for Sunday; day 0 (1970-01-01) was a Thursday.
+const fn weekday(day: Day) -> i32 {
+    (day.days() + 3).rem_euclid(7)
+}
+
+/// The chart's date header: a mark per day (per Monday when the range is long), the month where
+/// it starts or changes, weekends shaded and today in the accent.
+fn date_header(origin: Day, days: i32, p: &theme::Palette) -> Stateful<Div> {
+    let today = today();
+    let daily = days <= 45;
+    let mut marks = Vec::new();
+    let mut month = None;
+    for offset in 0..days {
+        let day = origin.plus(offset);
+        let (_, m, date) = day.ymd();
+        let left = relative(share(offset, days));
+        let width = relative(share(1, days));
+        if weekday(day) >= 5 && daily {
+            marks.push(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(left)
+                    .w(width)
+                    .bg(p.raised),
+            );
+        }
+        if !(daily || weekday(day) == 0) {
+            continue;
+        }
+        let new_month = month != Some(m);
+        month = Some(m);
+        let text = if new_month {
+            let name = planning::MONTHS[usize::try_from(m - 1).unwrap_or(0)];
+            format!("{name} {date}")
+        } else {
+            date.to_string()
+        };
+        let current = day == today;
+        marks.push(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(left)
+                .pl(px(3.))
+                .flex()
+                .items_center()
+                .text_size(px(11.))
+                .whitespace_nowrap()
+                .font_features(theme::tabular())
+                .text_color(if current { p.accent_text } else { p.text_faint })
+                .when(new_month || current, |mark| {
+                    mark.font_weight(FontWeight::MEDIUM)
+                })
+                .border_l_1()
+                .border_color(p.border)
+                .child(text),
+        );
+    }
+    div()
+        .id("timeline-dates")
+        .role(Role::Group)
+        .aria_label("Dates")
+        .w_full()
+        .h(px(30.))
+        .flex_none()
+        .flex()
+        .border_b_1()
+        .border_color(p.border)
+        .child(
+            div()
+                .w(px(TREE))
+                .flex_none()
+                .px_3()
+                .flex()
+                .items_center()
+                .text_size(px(11.5))
+                .text_color(p.text_muted)
+                .child("Issue"),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .relative()
+                .overflow_hidden()
+                .children(marks),
+        )
+}
