@@ -11,8 +11,9 @@ use std::{
 use client::PinTarget;
 use domain::{ProjectId, progress_step};
 use gpui_kit::{
-    AnyElement, Div, ElementId, FocusHandle, FontWeight, MouseButton, Rgba, Role, SharedString,
-    Stateful, Window, component::tooltip::Tooltip, div, prelude::*, px, transparent_black,
+    AnimationExt, AnyElement, Div, ElementId, FocusHandle, FontWeight, MouseButton, Rgba, Role,
+    SharedString, Stateful, Window, component::tooltip::Tooltip, div, prelude::*, px,
+    transparent_black,
 };
 
 use super::{
@@ -192,9 +193,35 @@ pub(super) fn row(
         .items_center()
         .cursor_pointer()
         .relative()
-        .when(current, |row| row.bg(p.active))
+        .when(current, |row| row.child(current_mark(id.clone(), p)))
         .child(ui::hover_fill((id, "fill"), 8., fill.opacity(0.), fill))
         .focus_visible(move |style| style.border_color(ring))
+}
+
+/// The open row's fill and accent mark: they ease in when a row becomes the open one, so the
+/// eye follows the change.
+fn current_mark(id: ElementId, p: &theme::Palette) -> impl IntoElement {
+    let (fill, accent) = (p.active, p.accent_text);
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(px(8.))
+        .bg(fill)
+        .child(
+            div()
+                .absolute()
+                .left(px(-1.))
+                .top(px(9.))
+                .bottom(px(9.))
+                .w(px(3.))
+                .rounded_full()
+                .bg(accent),
+        )
+        .with_animation(
+            (id, "current"),
+            gpui_kit::Animation::new(motion::QUICK).with_easing(motion::ease_standard),
+            |mark, t| mark.opacity(t).left(px(4. * (1. - t))),
+        )
 }
 
 /// Shows `text` beside the pointer after a moment.
