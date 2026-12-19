@@ -209,7 +209,7 @@ fn forget(tx: &Transaction<'_>, issue: IssueId) -> Result<(), CacheError> {
         let payload: Vec<u8> = row.get(2)?;
         let on_issue = match decode_row(&payload)? {
             Row::Notification(notification) => notification.issue == issue,
-            Row::Attachment(attachment) => attachment.issue == issue,
+            Row::Attachment(attachment) => attachment.issue == Some(issue),
             Row::TimeEntry(entry) => entry.issue == issue,
             Row::GitLink(link) => link.issue == issue,
             _ => false,

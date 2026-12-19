@@ -30,7 +30,7 @@ pub(super) struct Plan {
 /// A file to attach, already read and size-checked by the caller.
 pub(crate) struct NewAttachment {
     pub(crate) id: AttachmentId,
-    pub(crate) issue: IssueId,
+    pub(crate) to: protocol::AttachTo,
     pub(crate) name: String,
     pub(crate) mime: String,
     pub(crate) bytes: axum::body::Bytes,
@@ -397,15 +397,22 @@ impl Write {
         self.log(project, row, id.as_uuid(), "insert").await
     }
 
-    /// Stores a file on an issue the actor may comment on.
+    /// Stores a file on an issue the actor may comment on, or as a document of a project whose
+    /// issues the actor may edit.
     pub(super) async fn attach(&mut self, file: NewAttachment) -> Result<(), MutationError> {
-        let (project, assignee) = self.issue_owner(file.issue).await?;
+        let (project, issue, assignee, action) = match file.to {
+            protocol::AttachTo::Issue(issue) => {
+                let (project, assignee) = self.issue_owner(issue).await?;
+                (project, Some(issue), assignee, Action::Comment)
+            }
+            protocol::AttachTo::Project(project) => (project, None, None, Action::EditIssue),
+        };
         let (actor, visibility) = self.in_project(project).await?;
         let target = Target {
             visibility,
             assignee,
         };
-        if !can(&actor, Action::Comment, &target) {
+        if !can(&actor, action, &target) {
             return Err(reject(RejectCode::Forbidden));
         }
         let size = i64::try_from(file.bytes.len()).map_err(|_| reject(RejectCode::Invalid))?;
@@ -420,7 +427,7 @@ impl Write {
             file.id.as_uuid(),
             self.workspace.as_uuid(),
             project.as_uuid(),
-            file.issue.as_uuid(),
+            issue.map(IssueId::as_uuid),
             attachment_name(&file.name),
             size,
             file.mime,
@@ -447,20 +454,25 @@ impl Write {
         archived: bool,
     ) -> Result<(), MutationError> {
         let found = sqlx::query!(
-            "SELECT issue_id, uploader_id FROM attachments WHERE id = $1 FOR UPDATE",
+            "SELECT issue_id, project_id, uploader_id FROM attachments WHERE id = $1 FOR UPDATE",
             id.as_uuid()
         )
         .fetch_optional(&mut *self.tx)
         .await?
         .ok_or(reject(RejectCode::NotFound))?;
-        let (project, assignee) = self.issue_owner(IssueId::from_uuid(found.issue_id)).await?;
+        let (project, assignee) = match found.issue_id {
+            Some(issue) => self.issue_owner(IssueId::from_uuid(issue)).await?,
+            None => (ProjectId::from_uuid(found.project_id), None),
+        };
         let (actor, visibility) = self.in_project(project).await?;
         let target = Target {
             visibility,
             assignee,
         };
-        let own =
-            found.uploader_id == actor.user.as_uuid() && can(&actor, Action::Comment, &target);
+        // A project document has no issue to comment on: only editors take it down.
+        let own = found.issue_id.is_some()
+            && found.uploader_id == actor.user.as_uuid()
+            && can(&actor, Action::Comment, &target);
         if !own && !can(&actor, Action::EditIssue, &target) {
             return Err(reject(RejectCode::Forbidden));
         }

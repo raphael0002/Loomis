@@ -311,17 +311,18 @@ struct Files {
 }
 
 impl Engine {
-    /// Uploads `bytes` as a file on `issue`. Its row arrives through sync like any change.
+    /// Uploads `bytes` as a file on an issue or as a project document. Its row arrives through
+    /// sync like any change.
     pub fn upload(
         &self,
-        issue: IssueId,
+        to: protocol::AttachTo,
         name: String,
         bytes: Vec<u8>,
     ) -> oneshot::Receiver<Result<AttachmentId, AuthError>> {
         let (done, result) = oneshot::channel();
         let (auth, workspace, token) = self.files.call();
         self.files.runtime.spawn(async move {
-            let uploaded = auth.upload(&token, workspace, issue, &name, bytes).await;
+            let uploaded = auth.upload(&token, workspace, to, &name, bytes).await;
             // Nobody waiting means the window closed; the upload still counts.
             let _ = done.send(uploaded);
         });

@@ -109,7 +109,7 @@ impl Rows {
             }
         }
         self.notifications.retain(|_, n| n.issue != issue);
-        self.attachments.retain(|_, a| a.issue != issue);
+        self.attachments.retain(|_, a| a.issue != Some(issue));
         self.time_entries.retain(|_, e| e.issue != issue);
         let gone: Vec<_> = self
             .comments
@@ -190,9 +190,21 @@ impl Model {
             .shown
             .attachments
             .values()
-            .filter(|a| a.issue == issue && !a.archived)
+            .filter(|a| a.issue == Some(issue) && !a.archived)
             .collect();
         files.sort_by_key(|a| (a.created_ms, a.id));
+        files
+    }
+
+    /// The project's own documents that are not removed, newest first.
+    pub fn documents(&self, project: ProjectId) -> Vec<&AttachmentRow> {
+        let mut files: Vec<_> = self
+            .shown
+            .attachments
+            .values()
+            .filter(|a| a.project == project && a.issue.is_none() && !a.archived)
+            .collect();
+        files.sort_by_key(|a| std::cmp::Reverse((a.created_ms, a.id)));
         files
     }
 }

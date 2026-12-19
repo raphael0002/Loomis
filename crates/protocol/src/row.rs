@@ -294,7 +294,8 @@ pub struct CycleRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentRow {
     pub id: AttachmentId,
-    pub issue: IssueId,
+    /// `None` for a project document, which belongs to the project alone.
+    pub issue: Option<IssueId>,
     pub project: ProjectId,
     pub name: String,
     pub size: u64,

@@ -457,7 +457,7 @@ impl TryFrom<RecurringRecord> for RecurringRow {
 /// An `attachments` row, times in Unix milliseconds.
 pub(crate) struct AttachmentRecord {
     pub(crate) id: Uuid,
-    pub(crate) issue_id: Uuid,
+    pub(crate) issue_id: Option<Uuid>,
     pub(crate) project_id: Uuid,
     pub(crate) filename: String,
     pub(crate) size: i64,
@@ -473,7 +473,7 @@ impl TryFrom<AttachmentRecord> for AttachmentRow {
     fn try_from(record: AttachmentRecord) -> Result<Self, DbError> {
         Ok(Self {
             id: AttachmentId::from_uuid(record.id),
-            issue: IssueId::from_uuid(record.issue_id),
+            issue: record.issue_id.map(IssueId::from_uuid),
             project: ProjectId::from_uuid(record.project_id),
             name: record.filename,
             size: u64::try_from(record.size).map_err(|_| DbError::Stored("attachment size"))?,

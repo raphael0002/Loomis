@@ -12,7 +12,8 @@ mod mutation;
 mod row;
 
 pub use auth::{
-    AttachmentLink, AuthConfig, Me, MyWorkspace, Provider, RefreshRequest, SignInRequest, Tokens,
+    AttachTo, AttachmentLink, AuthConfig, Me, MyWorkspace, Provider, RefreshRequest, SignInRequest,
+    Tokens,
 };
 pub use codec::{
     MAX_DEPTH, MAX_FRAME, ProtocolError, decode, decode_mutation, decode_row, encode,

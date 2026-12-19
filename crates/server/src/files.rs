@@ -15,7 +15,7 @@ use domain::{
     ATTACHMENT_LINK_SECS, AttachmentId, IssueId, ProjectId, WorkspaceId, attachment_mime,
 };
 use hmac::{Hmac, KeyInit, Mac};
-use protocol::{AttachmentLink, RejectCode};
+use protocol::{AttachTo, AttachmentLink, RejectCode};
 use serde::Deserialize;
 use sha2::Sha256;
 
@@ -70,12 +70,15 @@ fn now_secs() -> i64 {
 #[derive(Deserialize)]
 pub(crate) struct UploadQuery {
     workspace: WorkspaceId,
-    issue: IssueId,
+    /// The issue the file goes on; without one, `project` takes it as a document.
+    issue: Option<IssueId>,
+    project: Option<ProjectId>,
     id: AttachmentId,
     name: String,
 }
 
-/// Stores the request body as a file on the issue; the row streams to clients through sync.
+/// Stores the request body as a file on the issue, or as a project document; the row streams to
+/// clients through sync.
 pub(crate) async fn upload(
     State(state): State<AppState>,
     session: Authenticated,
@@ -88,9 +91,14 @@ pub(crate) async fn upload(
             .get(header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok()),
     );
+    let to = match (query.issue, query.project) {
+        (Some(_), Some(_)) | (None, None) => return Err(StatusCode::BAD_REQUEST),
+        (Some(issue), None) => AttachTo::Issue(issue),
+        (None, Some(project)) => AttachTo::Project(project),
+    };
     let file = NewAttachment {
         id: query.id,
-        issue: query.issue,
+        to,
         name: query.name,
         mime,
         bytes: body,

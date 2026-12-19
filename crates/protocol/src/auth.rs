@@ -1,6 +1,6 @@
 //! Sign-in messages. They travel as JSON over HTTPS, outside the sync stream. Types that carry
 //! secrets do not implement `Debug`, so they cannot end up in logs.
-use domain::{UserId, WorkspaceId, WorkspaceRole};
+use domain::{IssueId, ProjectId, UserId, WorkspaceId, WorkspaceRole};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +66,24 @@ pub struct MyWorkspace {
     pub name: String,
     pub slug: String,
     pub role: WorkspaceRole,
+}
+
+/// What `POST /attachments` stores a file on: an issue, or the project itself as a document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachTo {
+    Issue(IssueId),
+    Project(ProjectId),
+}
+
+impl AttachTo {
+    /// The upload's query parameter: its name and value.
+    #[must_use]
+    pub fn query(self) -> (&'static str, String) {
+        match self {
+            Self::Issue(issue) => ("issue", issue.to_string()),
+            Self::Project(project) => ("project", project.to_string()),
+        }
+    }
 }
 
 /// `GET /attachments/{id}/link`: a download path on the server, valid for a few minutes.

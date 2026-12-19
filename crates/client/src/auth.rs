@@ -4,7 +4,7 @@
 use std::{collections::HashMap, io, time::Duration};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use domain::{AttachmentId, IssueId, WorkspaceId};
+use domain::{AttachmentId, WorkspaceId};
 use protocol::{AttachmentLink, AuthConfig, Me, Provider, RefreshRequest, SignInRequest, Tokens};
 use reqwest::{StatusCode, Url, header::CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
@@ -180,7 +180,7 @@ impl Auth {
         &self,
         access_token: &str,
         workspace: WorkspaceId,
-        issue: IssueId,
+        to: protocol::AttachTo,
         name: &str,
         bytes: Vec<u8>,
     ) -> Result<AttachmentId, AuthError> {
@@ -188,7 +188,7 @@ impl Auth {
         let mut url = self.url("attachments")?;
         url.query_pairs_mut()
             .append_pair("workspace", &workspace.to_string())
-            .append_pair("issue", &issue.to_string())
+            .append_pair(to.query().0, &to.query().1)
             .append_pair("id", &id.to_string())
             .append_pair("name", name);
         let mut request = self

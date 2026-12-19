@@ -16,7 +16,7 @@ use domain::{
 use gpui_kit::{
     AnyElement, FocusHandle, PathPromptOptions, Role, SharedString, Window, div, prelude::*, px,
 };
-use protocol::{CycleRow, IssuePatch, IssueRow, Op, Set};
+use protocol::{AttachTo, CycleRow, IssuePatch, IssueRow, Op, Set};
 use uuid::Uuid;
 
 use super::{
@@ -142,7 +142,7 @@ pub(super) fn points_text(points: u16) -> String {
 }
 
 /// "12 KB": whole units, rounded up, as a file manager shows them.
-fn size_text(bytes: u64) -> String {
+pub(super) fn size_text(bytes: u64) -> String {
     match bytes {
         0..1_024 => format!("{bytes} B"),
         1_024..1_048_576 => format!("{} KB", bytes.div_ceil(1_024)),
@@ -646,16 +646,38 @@ impl Workspace {
         if !self.may(issue, Action::Comment) {
             return self.show_toast("You can view this issue but not add files to it.", cx);
         }
+        Self::pick_and_upload(AttachTo::Issue(issue), "Attach", window, cx);
+    }
+
+    /// Asks for files, then uploads each to `to`, saying how each went.
+    pub(super) fn pick_and_upload(
+        to: AttachTo,
+        prompt: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Attach".into()),
+            prompt: Some(prompt.into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else {
                 return;
             };
+            let _ = this.update(cx, |_, cx| Self::upload_paths(to, paths, cx));
+        })
+        .detach();
+    }
+
+    /// Reads and uploads each file to `to`, one after another, saying how each went.
+    pub(super) fn upload_paths(
+        to: AttachTo,
+        paths: Vec<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
             for path in paths {
                 let name = path.file_name().map_or_else(
                     || "file".to_owned(),
@@ -668,10 +690,10 @@ impl Workspace {
                 let sent = this.update(cx, |this, cx| match read {
                     Ok(bytes) => {
                         this.show_toast(format!("Uploading {name}…"), cx);
-                        Some(this.engine.upload(issue, name.clone(), bytes))
+                        Some(this.engine.upload(to, name.clone(), bytes))
                     }
                     Err(reason) => {
-                        this.show_toast(format!("Could not attach {name}: {reason}."), cx);
+                        this.show_toast(format!("Could not upload {name}: {reason}."), cx);
                         None
                     }
                 });
@@ -682,9 +704,9 @@ impl Workspace {
                 // The window may have closed meanwhile; the upload still counts.
                 let _ = this.update(cx, |this, cx| {
                     let text = match outcome {
-                        Ok(Ok(_)) => format!("Attached {name}."),
+                        Ok(Ok(_)) => format!("Uploaded {name}."),
                         Ok(Err(error)) => {
-                            format!("Could not attach {name}: {}.", file_error(&error))
+                            format!("Could not upload {name}: {}.", file_error(&error))
                         }
                         Err(_) => return,
                     };
@@ -696,7 +718,7 @@ impl Workspace {
     }
 
     /// Asks for a short-lived link to the file and opens it in the browser.
-    fn open_attachment(
+    pub(super) fn open_attachment(
         &mut self,
         id: AttachmentId,
         name: SharedString,
