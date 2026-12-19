@@ -1,5 +1,5 @@
-//! This device's sidebar settings for one user in one workspace: width, hidden, pins and recent
-//! issues. Kept in a file beside the cache and owned by the UI thread; never sent to the server.
+//! This device's sidebar settings for one user in one workspace: width, hidden and pins. Kept
+//! in a file beside the cache and owned by the UI thread; never sent to the server.
 use std::path::Path;
 
 use domain::{IssueId, ProjectId, ViewId};
@@ -8,10 +8,6 @@ use uuid::Uuid;
 
 use crate::cache::CacheError;
 
-/// Recent issues shown at most.
-pub(crate) const RECENT_MAX: usize = 8;
-/// Seconds an opened issue stays in Recent.
-pub(crate) const RECENT_FOR: i64 = 24 * 60 * 60;
 /// Characters kept of a folder name.
 pub(crate) const FOLDER_MAX: usize = 40;
 
@@ -46,8 +42,6 @@ pub struct Prefs {
     auto_timer: bool,
     /// Loose pins first, then by folder name; pinning order inside each. With pinning time.
     pins: Vec<(Pin, i64)>,
-    /// Newest first, at most `RECENT_MAX`.
-    recent: Vec<(IssueId, i64)>,
 }
 
 impl Prefs {
@@ -55,23 +49,13 @@ impl Prefs {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        // Recent from before it kept its order holds only a day of history: it starts over.
-        let unordered: bool = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'recent') \
-             AND NOT EXISTS (SELECT 1 FROM pragma_table_info('recent') WHERE name = 'rank')",
-            [],
-            |row| row.get(0),
-        )?;
-        if unordered {
-            conn.execute_batch("DROP TABLE recent;")?;
-        }
+        // The sidebar no longer keeps a Recent list: drop what older builds stored.
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value NOT NULL);
+            "DROP TABLE IF EXISTS recent;
+             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value NOT NULL);
              CREATE TABLE IF NOT EXISTS pins (kind TEXT NOT NULL, target BLOB NOT NULL,
                  project BLOB NOT NULL, folder TEXT NOT NULL, at INTEGER NOT NULL,
-                 PRIMARY KEY (kind, target)) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS recent (issue BLOB PRIMARY KEY, at INTEGER NOT NULL,
-                 rank INTEGER NOT NULL) WITHOUT ROWID;",
+                 PRIMARY KEY (kind, target)) WITHOUT ROWID;",
         )?;
         let setting = |key: &str| {
             conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
@@ -93,10 +77,8 @@ impl Prefs {
             hidden,
             auto_timer,
             pins: load_pins(&conn)?,
-            recent: Vec::new(),
             conn,
         };
-        prefs.recent = load_recent(&prefs.conn)?;
         prefs.sort_pins();
         Ok(prefs)
     }
@@ -243,52 +225,16 @@ impl Prefs {
         Ok(())
     }
 
-    /// Records that `issue` was opened at `now` (seconds).
-    pub fn touch(&mut self, issue: IssueId, now: i64) -> Result<(), CacheError> {
-        let mut recent = self.recent.clone();
-        recent.retain(|(id, _)| *id != issue);
-        recent.insert(0, (issue, now));
-        recent.truncate(RECENT_MAX);
-        // The table mirrors the list in order, so issues opened in the same second keep theirs.
-        let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM recent", [])?;
-        for (rank, (id, at)) in (0_i64..).zip(&recent) {
-            tx.execute(
-                "INSERT INTO recent (issue, at, rank) VALUES (?1, ?2, ?3)",
-                params![id.as_uuid().into_bytes(), at, rank],
-            )?;
-        }
-        tx.commit()?;
-        self.recent = recent;
-        Ok(())
-    }
-
-    /// Drops `issue`'s pin and Recent entry once it is deleted for good.
+    /// Drops `issue`'s pin once it is deleted for good.
     pub fn forget(&mut self, issue: IssueId) -> Result<(), CacheError> {
         let target = PinTarget::Issue(issue);
         let (kind, id) = target.key();
-        let tx = self.conn.transaction()?;
-        tx.execute(
+        self.conn.execute(
             "DELETE FROM pins WHERE kind = ?1 AND target = ?2",
             params![kind, id],
         )?;
-        tx.execute(
-            "DELETE FROM recent WHERE issue = ?1",
-            params![issue.as_uuid().into_bytes()],
-        )?;
-        tx.commit()?;
         self.pins.retain(|(pin, _)| pin.target != target);
-        self.recent.retain(|(recent, _)| *recent != issue);
         Ok(())
-    }
-
-    /// Issues opened in the last day, newest first.
-    pub fn recent(&self, now: i64) -> Vec<IssueId> {
-        self.recent
-            .iter()
-            .take_while(|(_, at)| now - at < RECENT_FOR)
-            .map(|(id, _)| *id)
-            .collect()
     }
 
     fn set(&self, key: &str, value: f64) -> Result<(), CacheError> {
@@ -326,19 +272,6 @@ fn load_pins(conn: &Connection) -> Result<Vec<(Pin, i64)>, CacheError> {
         .filter_map(Result::transpose)
         .collect::<Result<_, _>>()?;
     Ok(pins)
-}
-
-fn load_recent(conn: &Connection) -> Result<Vec<(IssueId, i64)>, CacheError> {
-    let mut statement = conn.prepare("SELECT issue, at FROM recent ORDER BY rank")?;
-    let recent = statement
-        .query_map([], |row| {
-            Ok((
-                IssueId::from_uuid(Uuid::from_bytes(row.get(0)?)),
-                row.get(1)?,
-            ))
-        })?
-        .collect::<Result<_, _>>()?;
-    Ok(recent)
 }
 
 #[cfg(test)]

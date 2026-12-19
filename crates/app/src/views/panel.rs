@@ -187,7 +187,7 @@ impl Workspace {
             .or(self.selection())
     }
 
-    /// Opens `issue` in the panel on purpose (Enter, a click, Ctrl+K, a pin): it joins Recent.
+    /// Opens `issue` in the panel on purpose (Enter, a click, Ctrl+K, a pin).
     pub(super) fn open_panel(
         &mut self,
         issue: IssueId,
@@ -195,13 +195,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.show_panel(issue, window, cx);
-        if self
-            .panel
-            .as_ref()
-            .is_some_and(|panel| panel.issue == issue)
-        {
-            self.touch_recent(issue, cx);
-        }
     }
 
     /// Shows `issue` in the panel, opening it if needed.

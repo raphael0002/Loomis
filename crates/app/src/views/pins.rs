@@ -1,8 +1,8 @@
-//! Pins and Recent in the sidebar: Shift+P pins the selected issue (or, with none selected, the
-//! open saved view) to its project; Ctrl+Shift+P files a pin in a folder. Opening an issue puts
-//! it in Recent for a day. Both live in this device's `Prefs`, never on the server.
+//! Pins in the sidebar: Shift+P pins the selected issue (or, with none selected, the open saved
+//! view) to its project; Ctrl+Shift+P files a pin in a folder. Pins live in this device's `Prefs`,
+//! never on the server.
 use client::PinTarget;
-use domain::{IssueId, ProjectId};
+use domain::ProjectId;
 use gpui_kit::{
     Entity, Role, SharedString, Subscription, Window,
     component::input::{Input, InputEvent, InputState},
@@ -21,14 +21,14 @@ pub(super) struct Filing {
     _events: Subscription,
 }
 
-/// One row in Pinned or Recent.
+/// One pinned row.
 struct Entry {
     target: PinTarget,
     label: SharedString,
     selector: String,
 }
 
-/// Seconds since 1970, the clock Recent counts in.
+/// Seconds since 1970, the clock pins are ordered by.
 fn now() -> i64 {
     now_ms() / 1000
 }
@@ -60,13 +60,10 @@ impl Workspace {
             .entries
             .iter()
             .find(|(_, focus)| focus.is_focused(window))
-            .map(|((label, target), _)| (label.clone(), *target));
-        let Some((label, target)) = focused else {
+            .map(|((_, target), _)| *target);
+        let Some(target) = focused else {
             return self.show_toast("Focus a pinned item first: Tab to it.", cx);
         };
-        if label == "Recent" {
-            return self.show_toast("Recent items cannot be reordered.", cx);
-        }
         if let Err(error) = self.prefs.move_pin(target, step) {
             return self.show_toast(format!("Loomis could not save the pin order: {error}"), cx);
         }
@@ -127,13 +124,6 @@ impl Workspace {
         self.filing.take().is_some()
     }
 
-    /// Opening an issue puts it at the top of Recent.
-    pub(super) fn touch_recent(&mut self, issue: IssueId, cx: &mut Context<Self>) {
-        if let Err(error) = self.prefs.touch(issue, now()) {
-            self.show_toast(format!("Loomis could not update Recent: {error}"), cx);
-        }
-    }
-
     fn go_to(&mut self, target: PinTarget, window: &mut Window, cx: &mut Context<Self>) {
         match target {
             PinTarget::Issue(id) => {
@@ -170,7 +160,7 @@ impl Workspace {
     }
 }
 
-/// Pinned, folder by folder, then Recent.
+/// Pinned, folder by folder.
 pub(super) fn render(this: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement {
     let p = theme::palette(cx);
     let mut sections = div().flex().flex_col().gap(px(10.));
@@ -202,15 +192,6 @@ pub(super) fn render(this: &mut Workspace, cx: &mut Context<Workspace>) -> impl 
                     .child(Input::new(&filing.input).aria_label("Folder name")),
             );
         }
-    }
-    let recent: Vec<Entry> = this
-        .prefs
-        .recent(now())
-        .into_iter()
-        .filter_map(|id| this.entry(PinTarget::Issue(id), "recent"))
-        .collect();
-    if !recent.is_empty() {
-        sections = sections.child(section(this, "Recent", recent, Icon::Clock, cx));
     }
     sections.text_color(p.text)
 }
