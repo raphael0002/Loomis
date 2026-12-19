@@ -5,8 +5,8 @@ use std::{collections::HashMap, ops::Range};
 use client::Engine;
 use domain::{Day, IssueId, Priority, ProjectId, SortKey, StatusCategory, UserId, WorkflowStateId};
 use gpui_kit::{
-    AnyElement, Div, DragMoveEvent, FocusHandle, FontWeight, Role, ScrollStrategy, SharedString,
-    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    AnimationExt, AnyElement, Div, DragMoveEvent, FocusHandle, FontWeight, Role, ScrollStrategy,
+    SharedString, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 use protocol::{IssueRow, Op};
 
@@ -15,7 +15,7 @@ use super::{
     sidebar::control,
     view_bar::{ViewState, facets},
 };
-use crate::{icons::Icon, theme, ui};
+use crate::{icons::Icon, motion, theme, ui};
 
 /// A card is 168 px tall with a 10 px gap below it; every slot in a column has this height.
 // ponytail: fixed height keeps columns virtualised; measure text if short cards look hollow.
@@ -183,8 +183,18 @@ pub(super) struct Board {
     first: Option<IssueId>,
     /// While a card is dragged over a column: that column and the slot it would land in.
     hover: Option<(WorkflowStateId, usize)>,
+    /// The gap before `hover`, so the cards between them slide instead of jumping.
+    was: Option<(WorkflowStateId, usize)>,
     dragging: Option<IssueId>,
+    /// While a held card is near a column's top or bottom edge: that column and the way it
+    /// scrolls (-1 up, 1 down); the task that scrolls it lives as long as this is set.
+    edge: Option<(WorkflowStateId, f32)>,
+    autoscroll: Option<gpui_kit::Task<()>>,
 }
+
+/// How near a column's edge a held card starts scrolling it, and how far each frame goes.
+const EDGE: f32 = 32.;
+const EDGE_STEP: f32 = 12.;
 
 impl Board {
     pub(super) fn new() -> Self {
@@ -196,8 +206,77 @@ impl Board {
             active: None,
             first: None,
             hover: None,
+            was: None,
             dragging: None,
+            edge: None,
+            autoscroll: None,
         }
+    }
+
+    /// Forgets a drag that ended: no gap, no slide, no scrolling.
+    fn end_drag(&mut self) {
+        self.hover = None;
+        self.was = None;
+        self.dragging = None;
+        self.edge = None;
+        self.autoscroll = None;
+    }
+
+    /// Scrolls the column under a card held near its edge, a step per frame, until the card
+    /// leaves the edge or the drag ends.
+    fn scroll_near_edge(
+        &mut self,
+        state: WorkflowStateId,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+        cx: &mut Context<Workspace>,
+    ) {
+        let y = f32::from(position.y - bounds.top());
+        let height = f32::from(bounds.size.height);
+        let way = if y < EDGE {
+            -1.
+        } else if y > height - EDGE {
+            1.
+        } else {
+            0.
+        };
+        if way == 0. {
+            self.edge = None;
+            self.autoscroll = None;
+            return;
+        }
+        self.edge = Some((state, way));
+        if self.autoscroll.is_some() {
+            return;
+        }
+        self.autoscroll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(16))
+                    .await;
+                let going = this.update(cx, |this, cx| {
+                    let board = &mut this.board;
+                    let Some((state, way)) = board.edge.filter(|_| cx.has_active_drag()) else {
+                        return false;
+                    };
+                    if let Some(scroll) = board.scrolls.get(&state) {
+                        let handle = scroll.0.borrow().base_handle.clone();
+                        let (now, max) = (handle.offset(), handle.max_offset());
+                        let y = (f32::from(now.y) - way * EDGE_STEP).clamp(-f32::from(max.y), 0.);
+                        handle.set_offset(gpui_kit::point(now.x, px(y)));
+                    }
+                    cx.notify();
+                    true
+                });
+                if !matches!(going, Ok(true)) {
+                    let _ = this.update(cx, |this, _| {
+                        this.board.edge = None;
+                        this.board.autoscroll = None;
+                    });
+                    break;
+                }
+            }
+        }));
     }
 
     /// Rebuilds the columns when the model or the project changed since the last frame.
@@ -439,7 +518,12 @@ impl Board {
             return;
         }
         let mut hover = None;
+        if !event.bounds.contains(&position) && self.edge.is_some_and(|(at, _)| at == state) {
+            self.edge = None;
+            self.autoscroll = None;
+        }
         if event.bounds.contains(&position) {
+            self.scroll_near_edge(state, position, event.bounds, cx);
             let scrolled = self.scrolls.get(&state).map_or(0., |scroll| {
                 f32::from(scroll.0.borrow().base_handle.offset().y)
             });
@@ -458,6 +542,7 @@ impl Board {
             hover = Some((state, slot.min(self.columns[column].cards.len())));
         }
         if hover != self.hover {
+            self.was = self.hover;
             self.hover = hover;
             cx.notify();
         }
@@ -472,10 +557,14 @@ impl Board {
     ) -> Vec<AnyElement> {
         let p = theme::palette(cx);
         let gap = self.gap(column);
+        let was = self.was.and_then(|(state, slot)| {
+            (Some(state) == self.columns.get(column).map(|c| c.state)).then_some(slot)
+        });
         let dragging = self.dragging.filter(|_| cx.has_active_drag());
         range
             .map(|slot| {
                 let row = match gap {
+                    // The room the card will land in fades in as the cards below make way.
                     Some(gap) if slot == gap => {
                         return div()
                             .h(px(SLOT))
@@ -484,29 +573,48 @@ impl Board {
                             .child(
                                 div()
                                     .h(px(CARD))
-                                    .rounded(px(8.))
+                                    .rounded(px(10.))
                                     .border_1()
                                     .border_dashed()
-                                    .border_color(p.accent_text),
+                                    .border_color(p.accent_text)
+                                    .bg(p.accent_text.opacity(0.06))
+                                    .with_animation(
+                                        SharedString::from(format!("gap-{column}-{gap}")),
+                                        gpui_kit::Animation::new(motion::QUICK)
+                                            .with_easing(motion::ease_standard),
+                                        gpui_kit::Styled::opacity,
+                                    ),
                             )
                             .into_any_element();
                     }
                     Some(gap) if slot > gap => slot - 1,
                     _ => slot,
                 };
+                // Where this card sat before the gap last moved, in slots from where it is now.
+                let below = |gap: Option<usize>| gap.is_some_and(|gap| row >= gap);
+                let shift = f32::from(u8::from(below(was))) - f32::from(u8::from(below(gap)));
                 let dimmed = dragging.is_some_and(|id| {
                     self.columns[column]
                         .cards
                         .get(row)
                         .is_some_and(|c| c.id == id)
                 });
-                div()
+                let card = div()
                     .h(px(SLOT))
                     .px_2()
                     .pb(px(10.))
+                    .relative()
                     .when(dimmed, |slot| slot.opacity(0.4))
-                    .child(self.card(column, row, &p, cx))
-                    .into_any_element()
+                    .child(self.card(column, row, &p, cx));
+                if shift == 0. || dragging.is_none() {
+                    return card.into_any_element();
+                }
+                card.with_animation(
+                    SharedString::from(format!("room-{column}-{row}-{gap:?}-{was:?}")),
+                    gpui_kit::Animation::new(motion::QUICK).with_easing(motion::ease_standard),
+                    move |card, t| card.top(px(shift * SLOT * (1. - t))),
+                )
+                .into_any_element()
             })
             .collect()
     }
@@ -665,8 +773,7 @@ impl Workspace {
     ) {
         // The slot comes from the last move over this column; a drop without one lands nowhere.
         let slot = self.board.gap(column);
-        self.board.hover = None;
-        self.board.dragging = None;
+        self.board.end_drag();
         cx.notify();
         let Some(slot) = slot else {
             return;
@@ -695,8 +802,7 @@ pub(super) fn body(this: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
     let p = theme::palette(cx);
     // A drag that ended outside every column leaves no gap behind.
     if !cx.has_active_drag() {
-        this.board.hover = None;
-        this.board.dragging = None;
+        this.board.end_drag();
     }
     let columns: Vec<_> = (0..this.board.columns.len())
         .map(|index| column(this, index, &p, cx))
