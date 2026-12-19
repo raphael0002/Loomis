@@ -245,16 +245,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_people(window, cx);
-        self.close_inbox(window, cx);
-        self.close_budget(window, cx);
-        self.close_insights(window, cx);
-        self.close_github(window, cx);
-        self.close_docs(window, cx);
-        self.close_sprints(window, cx);
-        self.close_mine(window, cx);
-        self.close_timesheet(window, cx);
-        self.close_reports(window, cx);
+        // Every screen closes, the timeline and triage too: a page picked in the sidebar is
+        // what shows next.
+        self.close_screens(window, cx);
         let changed = self.selected != Some(project);
         if changed {
             self.sidebar.reveal(project);

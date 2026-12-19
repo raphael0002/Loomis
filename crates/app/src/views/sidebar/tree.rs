@@ -88,9 +88,13 @@ impl Workspace {
         }
         self.select_project(project, window, cx);
         match page {
+            // Every issue of the project: a saved view that was open steps aside.
             Page::Issues => {
-                self.close_screens(window, cx);
-                self.set_layout(self.layout, window, cx);
+                if self.view.saved.is_some() {
+                    self.reset_view();
+                }
+                self.focus.focus(window, cx);
+                cx.notify();
             }
             Page::Sprints => self.open_sprints(window, cx),
             Page::Insights => self.open_insights(window, cx),
