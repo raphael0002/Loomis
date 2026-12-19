@@ -5,7 +5,12 @@ use std::collections::HashMap;
 
 use domain::{Action, CycleId, Day, IssueId, ProjectId, StatusCategory, Target, can, overlaps};
 use gpui_kit::{
-    AnyElement, ElementId, FocusHandle, FontWeight, Role, SharedString, Window, div, prelude::*, px,
+    AnyElement, ElementId, Entity, FocusHandle, FontWeight, Role, SharedString, Subscription,
+    Window,
+    component::input::{Input, InputEvent, InputState},
+    div,
+    prelude::*,
+    px,
 };
 use protocol::{IssuePatch, Op, Set};
 use uuid::Uuid;
@@ -25,6 +30,10 @@ pub(super) struct Screen {
     /// The screen itself, focused while it has no rows, so its keys still work.
     focus: FocusHandle,
     rows: HashMap<IssueId, FocusHandle>,
+    /// Narrows the backlog and every sprint to issues whose key or title holds it.
+    search: Entity<InputState>,
+    query: String,
+    _search: Subscription,
 }
 
 pub(super) fn actions(
@@ -42,6 +51,15 @@ struct Item {
     title: String,
     category: StatusCategory,
     points: Option<u16>,
+}
+
+impl Item {
+    /// Whether the key or title holds `query` (already lowercase); an empty query holds all.
+    fn matches(&self, query: &str) -> bool {
+        query.is_empty()
+            || self.key.to_lowercase().contains(query)
+            || self.title.to_lowercase().contains(query)
+    }
 }
 
 /// One sprint with its issues.
@@ -90,9 +108,21 @@ impl Workspace {
         if self.sprints.is_none() {
             self.close_screens(window, cx);
             self.close_picker(window, cx);
+            let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search issues"));
+            let events = cx.subscribe_in(&search, window, |this, search, event, _, cx| {
+                if let InputEvent::Change = event
+                    && let Some(screen) = &mut this.sprints
+                {
+                    screen.query = search.read(cx).value().trim().to_lowercase();
+                    cx.notify();
+                }
+            });
             let screen = Screen {
                 focus: cx.focus_handle(),
                 rows: HashMap::new(),
+                search,
+                query: String::new(),
+                _search: events,
             };
             screen.focus.focus(window, cx);
             self.sprints = Some(screen);
@@ -264,7 +294,15 @@ pub(super) fn render(
     let p = theme::palette(cx);
     let project = this.selected?;
     let (may_plan, may_start) = this.may_plan(project);
-    let (backlog, sprints) = this.plan_board(project);
+    let (mut backlog, mut sprints) = this.plan_board(project);
+    let query = this
+        .sprints
+        .as_ref()
+        .map_or_else(String::new, |s| s.query.clone());
+    backlog.retain(|item| item.matches(&query));
+    for sprint in &mut sprints {
+        sprint.items.retain(|item| item.matches(&query));
+    }
     // Planning from the backlog goes to the running sprint, else the next one.
     let target = sprints
         .iter()
@@ -273,6 +311,7 @@ pub(super) fn render(
         .map(|sprint| (sprint.id, sprint.name.clone()));
     let screen = this.sprints.as_mut()?;
     let screen_focus = screen.focus.clone();
+    let search = screen.search.clone();
     let mut focus_of = |id: IssueId, cx: &mut Context<Workspace>| {
         screen
             .rows
@@ -322,7 +361,7 @@ pub(super) fn render(
             .bg(p.surface)
             .border_1()
             .border_color(p.border)
-            .child(header(may_start, &p, cx))
+            .child(header(may_start, &search, &p, cx))
             .child(body(backlog_rows, cards, may_start, &p))
             .into_any_element(),
     )
@@ -577,7 +616,12 @@ fn item_row(
 }
 
 /// The title, and New sprint for those who may start one.
-fn header(may_start: bool, p: &theme::Palette, cx: &mut Context<Workspace>) -> impl IntoElement {
+fn header(
+    may_start: bool,
+    search: &Entity<InputState>,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
     div()
         .flex()
         .items_center()
@@ -592,6 +636,12 @@ fn header(may_start: bool, p: &theme::Palette, cx: &mut Context<Workspace>) -> i
                 .child("Sprints"),
         )
         .child(div().flex_1())
+        .child(
+            div()
+                .w(px(240.))
+                .debug_selector(|| "sprints-search".to_owned())
+                .child(Input::new(search).aria_label("Search issues")),
+        )
         .when(may_start, |header| {
             header.child(
                 ui::Button::new("sprint-new")
