@@ -143,7 +143,7 @@ fn title(
         )
 }
 
-/// Progress, schedule, hours and, for finance members, money.
+/// Progress, schedule, and the budget: money for finance members, hours for the rest.
 fn figures(this: &Workspace, project: ProjectId, p: &Palette) -> Stateful<Div> {
     let model = this.engine.model();
     let category: HashMap<_, _> = model.states().map(|s| (s.id, s.category)).collect();
@@ -183,24 +183,17 @@ fn figures(this: &Workspace, project: ProjectId, p: &Palette) -> Stateful<Div> {
         ),
         p,
     );
+    // Three figures: the money budget for finance members, the hours budget for everyone else.
+    // Hours, the forecast and profit stay on the Time page.
     let (hours, money) = this.budget_cards(project);
-    let hours = budget_figure("Hours", &hours, p);
-    let money = money.map(|card| budget_figure("Budget", &card, p));
-    let forecast = this.profit_card(project).map(|card| {
-        ui::figure(
-            "Forecast",
-            card.forecast_profit,
-            Some(format!("{} {}", card.forecast, card.progress)),
-            ui::meter(&[], None, p),
-            p,
-        )
-    });
+    let budget = money.map_or_else(
+        || budget_figure("Hours", &hours, p),
+        |card| budget_figure("Budget", &card, p),
+    );
     ui::strip("figures", p)
         .child(progress)
         .child(schedule(dates, p))
-        .child(hours)
-        .children(money)
-        .children(forecast)
+        .child(budget)
 }
 
 fn schedule((start, target): (Option<Day>, Option<Day>), p: &Palette) -> Stateful<Div> {

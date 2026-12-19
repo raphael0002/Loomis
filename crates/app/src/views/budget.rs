@@ -53,8 +53,6 @@ pub(super) struct ProfitCard {
     margin: String,
     /// The forecast cost and revenue, at completion.
     pub(super) forecast: String,
-    /// The forecast profit, at completion.
-    pub(super) forecast_profit: String,
     pub(super) progress: String,
     note: Option<String>,
 }
@@ -218,6 +216,8 @@ impl Workspace {
         self.close_inbox(window, cx);
         self.close_insights(window, cx);
         self.close_github(window, cx);
+        self.close_docs(window, cx);
+        self.close_sprints(window, cx);
         self.close_mine(window, cx);
         self.close_timesheet(window, cx);
         self.close_reports(window, cx);
@@ -994,7 +994,6 @@ impl Workspace {
                 .margin_percent()
                 .map_or_else(|| "–".to_owned(), |m| format!("{m}%")),
             forecast: format!("cost {} · revenue {}", done.cost, done.revenue),
-            forecast_profit: done.profit().to_string(),
             progress: format!("at {progress}% done"),
             note: (row.unrated_minutes > 0).then(|| {
                 format!(

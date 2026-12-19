@@ -10,7 +10,10 @@ use domain::{
 use gpui_kit::{
     Div, Entity, FocusHandle, Role, SharedString, Stateful, Subscription, Toggled, Window,
     assets::IconName,
-    component::input::{Input, InputEvent, InputState},
+    component::{
+        input::{Input, InputEvent, InputState},
+        tooltip::Tooltip,
+    },
     div,
     prelude::*,
     px, svg,
@@ -407,6 +410,30 @@ impl Workspace {
     }
 }
 
+/// A rarely used bar action as its icon alone; its name is its tooltip and accessible label.
+fn quiet(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    icon: IconName,
+    focus: &FocusHandle,
+    p: &theme::Palette,
+) -> Stateful<Div> {
+    let label = label.into();
+    control(id, Role::Button, label.clone(), focus, p)
+        .debug_selector(move || id.to_owned())
+        .size(px(28.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+        .child(
+            svg()
+                .path(icon.path())
+                .size(px(15.))
+                .text_color(p.text_muted),
+        )
+}
+
 /// A labelled bar button with an icon.
 fn button(
     id: &'static str,
@@ -445,7 +472,7 @@ fn archived_toggle(
     } else {
         "Show archived"
     };
-    button("archived", label, IconName::Archive, focus, p)
+    quiet("archived", label, IconName::Archive, focus, p)
         .aria_keyshortcuts("Alt+A")
         .aria_toggled(if shown { Toggled::True } else { Toggled::False })
         .when(shown, |toggle| toggle.bg(p.raised).text_color(p.text))
@@ -531,7 +558,6 @@ pub(super) fn render(
                     .on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx))),
                 )
             })
-            .child(archived_toggle(this.view.archived, &bar.archived, &p, cx))
             .child(div().flex_1())
             .when(chosen > 0, |row| {
                 let text = format!("{chosen} selected · S, P or A changes them · Esc clears");
@@ -639,8 +665,9 @@ fn arrangement(
             )
             .on_click(cx.listener(|this, _, window, cx| this.open_order(window, cx))),
         )
+        .child(archived_toggle(this.view.archived, &bar.archived, &p, cx))
         .child(
-            button(
+            quiet(
                 "save-view",
                 if open { "Update view" } else { "Save view" },
                 IconName::Bookmark,
@@ -651,7 +678,7 @@ fn arrangement(
         )
         .when(open, |row| {
             row.child(
-                button(
+                quiet(
                     "delete-view",
                     "Delete view",
                     IconName::Trash,
