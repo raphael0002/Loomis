@@ -3,6 +3,7 @@
 //! (Shift+Delete); anyone copies an invite (Shift+C). Who may do what comes from `domain`.
 use std::collections::HashMap;
 
+use crate::scale::px;
 use domain::{
     FinanceDenied, MembershipStatus, ProjectId, ProjectRole, UserId, WorkspaceRole, can_invite,
     can_manage_member, can_set_project_role, finance_denied, invite_email, invitee_name,
@@ -18,7 +19,6 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px,
 };
 use protocol::Op;
 use uuid::Uuid;

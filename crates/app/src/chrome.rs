@@ -2,9 +2,10 @@
 //! still moves, snaps and maximizes the window: each area tells the hit test what it is, so a
 //! drag on empty space moves the window, a double click maximizes it, and hovering Maximize
 //! offers the Snap layouts.
+use crate::scale::px;
 use gpui_kit::{
     AnyElement, Div, ElementId, FontWeight, IntoElement, Role, Stateful, Window, WindowControlArea,
-    div, prelude::*, px,
+    div, prelude::*,
 };
 
 use crate::{

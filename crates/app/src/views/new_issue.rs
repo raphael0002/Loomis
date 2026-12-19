@@ -1,5 +1,6 @@
 //! New issue dialog: a title, a description and where the issue starts. Enter in the title or
 //! Ctrl+Enter anywhere creates, as the Create issue button does; Esc cancels.
+use crate::scale::px;
 use domain::{Priority, UserId, WorkflowStateId};
 use gpui_kit::{
     Entity, EventEmitter, FocusHandle, Focusable, SharedString, Subscription, Window, actions,
@@ -12,7 +13,6 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px,
 };
 
 use super::{FocusNext, FocusPrevious, panel::priority_label};

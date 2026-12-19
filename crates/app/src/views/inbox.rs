@@ -3,6 +3,7 @@
 //! everything read. New ones also toast.
 use std::collections::HashMap;
 
+use crate::scale::px;
 use domain::{Day, IssueId, NotificationId, READ_BATCH_MAX, toast_worthy};
 use gpui_kit::{
     AnyElement, Div, Entity, FocusHandle, FontWeight, Role, ScrollStrategy, SharedString, Stateful,
@@ -10,7 +11,7 @@ use gpui_kit::{
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
-    px, uniform_list,
+    uniform_list,
 };
 use protocol::{NotificationKind, NotificationRow, Op};
 

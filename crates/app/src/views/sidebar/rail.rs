@@ -1,5 +1,6 @@
 //! The collapsed sidebar: a 68 px rail of icons, each named in a tooltip.
-use gpui_kit::{Div, ElementId, FocusHandle, Role, SharedString, Stateful, div, prelude::*, px};
+use crate::scale::px;
+use gpui_kit::{Div, ElementId, FocusHandle, Role, SharedString, Stateful, div, prelude::*};
 
 use super::{Workspace, projects, tip};
 use crate::{

@@ -3,6 +3,7 @@
 //! grouping, order and layout that syncs to the owner's other devices.
 use std::collections::HashMap;
 
+use crate::scale::px;
 use domain::{
     DomainError, Facets, Filter, Grouping, MembershipStatus, Order, VIEW_NAME_MAX, VIEWS_MAX,
     ViewId, priority_rank, view_name,
@@ -16,7 +17,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, svg,
+    svg,
 };
 use protocol::{IssueRow, Op};
 use uuid::Uuid;

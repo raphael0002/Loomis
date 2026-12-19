@@ -40,6 +40,8 @@ pub struct Prefs {
     hidden: bool,
     /// Moving your issue into or out of a started status starts or stops your timer.
     auto_timer: bool,
+    /// How much larger than its fit the interface is drawn; 1 by default.
+    zoom: f64,
     /// Loose pins first, then by folder name; pinning order inside each. With pinning time.
     pins: Vec<(Pin, i64)>,
 }
@@ -72,10 +74,14 @@ impl Prefs {
             .filter(|width| width.is_finite());
         let hidden = setting("hidden")?.is_some_and(|hidden| hidden != 0.0);
         let auto_timer = setting("auto_timer")?.is_some_and(|on| on != 0.0);
+        let zoom = setting("zoom")?
+            .filter(|zoom| zoom.is_finite() && (0.5..=2.0).contains(zoom))
+            .unwrap_or(1.0);
         let mut prefs = Self {
             width,
             hidden,
             auto_timer,
+            zoom,
             pins: load_pins(&conn)?,
             conn,
         };
@@ -106,6 +112,17 @@ impl Prefs {
     /// Whether moving your issue into or out of a started status starts or stops your timer.
     pub fn auto_timer(&self) -> bool {
         self.auto_timer
+    }
+
+    pub fn zoom(&self) -> f64 {
+        self.zoom
+    }
+
+    /// Keeps the interface zoom for this and later runs.
+    pub fn set_zoom(&mut self, zoom: f64) -> Result<(), CacheError> {
+        self.set("zoom", zoom)?;
+        self.zoom = zoom;
+        Ok(())
     }
 
     /// Turns the auto timer on or off, for this and later runs.

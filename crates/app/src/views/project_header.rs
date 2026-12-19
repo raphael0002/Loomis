@@ -3,8 +3,9 @@
 //! New issue. Figures come from `domain` and the same model reads as Time & budget.
 use std::collections::HashMap;
 
+use crate::scale::px;
 use domain::{Day, ProjectId, StatusCategory, plan_at, progress_percent, progress_step};
-use gpui_kit::{Div, FocusHandle, FontWeight, Role, SharedString, Stateful, div, prelude::*, px};
+use gpui_kit::{Div, FocusHandle, FontWeight, Role, SharedString, Stateful, div, prelude::*};
 
 use super::{
     CreateIssue, Layout, OpenPeople, Workspace,

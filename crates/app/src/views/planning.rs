@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::scale::px;
 use client::AuthError;
 use domain::{
     ATTACHMENT_MAX_BYTES, Action, AttachmentId, CYCLE_DAYS_MAX, CycleId, Day, IssueId, LabelId,
@@ -14,7 +15,7 @@ use domain::{
     issue_labels, label_name, milestone_name, overlaps, parse_dates,
 };
 use gpui_kit::{
-    AnyElement, FocusHandle, PathPromptOptions, Role, SharedString, Window, div, prelude::*, px,
+    AnyElement, FocusHandle, PathPromptOptions, Role, SharedString, Window, div, prelude::*,
 };
 use protocol::{AttachTo, CycleRow, IssuePatch, IssueRow, Op, Set};
 use uuid::Uuid;

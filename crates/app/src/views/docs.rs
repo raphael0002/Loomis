@@ -3,10 +3,10 @@
 //! dropped from Explorer onto the page upload too.
 use std::collections::HashMap;
 
+use crate::scale::px;
 use domain::{Action, AttachmentId, Day, ProjectId, Target, can};
 use gpui_kit::{
-    AnyElement, ExternalPaths, FocusHandle, FontWeight, Role, SharedString, Window, div,
-    prelude::*, px,
+    AnyElement, ExternalPaths, FocusHandle, FontWeight, Role, SharedString, Window, div, prelude::*,
 };
 use protocol::{AttachTo, Op};
 

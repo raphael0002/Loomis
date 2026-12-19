@@ -3,11 +3,12 @@
 //! engine.
 use std::{collections::HashMap, time::Duration};
 
+use crate::scale::px;
 use domain::{
     Action, AutoTimer, Day, IssueId, Target, TimeEntryId, Worklog, auto_timer, can, clock_text,
     duration_text, elapsed_minutes, parse_worklog, parse_worklog_on,
 };
-use gpui_kit::{AnyElement, FocusHandle, Role, SharedString, Window, div, prelude::*, px};
+use gpui_kit::{AnyElement, FocusHandle, Role, SharedString, Window, div, prelude::*};
 use protocol::{IssueRow, Op, TimeSource};
 use uuid::Uuid;
 

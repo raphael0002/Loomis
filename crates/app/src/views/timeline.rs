@@ -12,11 +12,12 @@ use std::{
     rc::Rc,
 };
 
+use crate::scale::px;
 use domain::{Day, Edge, IssueId, Scale, Span, StatusCategory, violated};
 use gpui_kit::{
     AnyElement, Bounds, Div, DragMoveEvent, FocusHandle, FontWeight, PathBuilder, Pixels, Rgba,
     Role, ScrollEvent, SharedString, Stateful, UniformListScrollHandle, Window, canvas, div, point,
-    prelude::*, px, uniform_list,
+    prelude::*, uniform_list,
 };
 use protocol::{IssuePatch, Op, Set};
 
@@ -500,13 +501,13 @@ impl Workspace {
             return;
         };
         let delta = event.delta.pixel_delta(px(20.));
-        let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
+        let (dx, dy) = (crate::scale::design(delta.x), crate::scale::design(delta.y));
         if event.modifiers.control {
             let (chart_x, width) = screen.chart.get();
             if dy == 0. || width <= 0. {
                 return;
             }
-            let anchor = ((f32::from(event.position.x) - chart_x) / width).clamp(0., 1.);
+            let anchor = ((crate::scale::design(event.position.x) - chart_x) / width).clamp(0., 1.);
             let at = SCALES.iter().position(|s| *s == screen.scale).unwrap_or(1);
             let next = if dy > 0. {
                 at.saturating_sub(1)
@@ -587,7 +588,7 @@ impl Workspace {
         if !event.bounds.contains(&event.event.position) {
             return;
         }
-        let Some(day) = self.day_at(f32::from(event.event.position.x)) else {
+        let Some(day) = self.day_at(crate::scale::design(event.event.position.x)) else {
             return;
         };
         let drag = event.drag(cx).clone();
@@ -613,7 +614,7 @@ impl Workspace {
         // Every move redraws: the bar follows the pointer, the ghost snaps to whole days.
         if let Some(screen) = &mut self.timeline {
             let (chart_x, _) = screen.chart.get();
-            screen.pointer = Some(f32::from(event.event.position.x) - chart_x);
+            screen.pointer = Some(crate::scale::design(event.event.position.x) - chart_x);
             screen.drag = Some((drag.issue, drag.edge, delta));
             cx.notify();
         }
@@ -636,8 +637,8 @@ impl Workspace {
             let (chart_x, _) = screen.chart.get();
             #[expect(clippy::cast_precision_loss, reason = "row counts are far inside f32")]
             let row_top = at as f32 * ROW;
-            let y = row_top + f32::from(position.y - event.bounds.top());
-            screen.link_to = Some((f32::from(position.x) - chart_x, y));
+            let y = row_top + crate::scale::design(position.y - event.bounds.top());
+            screen.link_to = Some((crate::scale::design(position.x) - chart_x, y));
             screen.linking = Some((from, Some(blocked)));
             cx.notify();
         }
@@ -745,7 +746,7 @@ fn bar_row(
         gpui_kit::MouseButton::Left,
         cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, _| {
             if let Some(screen) = &mut this.timeline {
-                screen.pressed = Some(f32::from(event.position.x));
+                screen.pressed = Some(crate::scale::design(event.position.x));
             }
         }),
     );
@@ -1462,9 +1463,9 @@ pub(super) fn render(
     let width = if measured > 0. {
         measured
     } else {
-        f32::from(window.viewport_size().width)
+        crate::scale::design(window.viewport_size().width)
     };
-    let top = f32::from(screen.scroll.0.borrow().base_handle.offset().y);
+    let top = crate::scale::design(screen.scroll.0.borrow().base_handle.offset().y);
     let chart = screen.chart.clone();
     let scroll = screen.scroll.clone();
     let screen_focus = screen.focus.clone();
@@ -1522,7 +1523,8 @@ pub(super) fn render(
                     }))
                     .on_drag_move::<GridEdge>(cx.listener(
                         |this, event: &DragMoveEvent<GridEdge>, _, cx| {
-                            let x = f32::from(event.event.position.x - event.bounds.left());
+                            let x =
+                                crate::scale::design(event.event.position.x - event.bounds.left());
                             if let Some(screen) = &mut this.timeline {
                                 screen.grid = x.clamp(GRID_MIN, GRID_MAX);
                             }
@@ -1630,7 +1632,10 @@ fn body(
 ) -> Div {
     let measure = canvas(
         move |bounds, _, _| {
-            chart.set((f32::from(bounds.left()), f32::from(bounds.size.width)));
+            chart.set((
+                crate::scale::design(bounds.left()),
+                crate::scale::design(bounds.size.width),
+            ));
         },
         |_, (), _, _| {},
     )

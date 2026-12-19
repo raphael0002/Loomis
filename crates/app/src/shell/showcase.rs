@@ -1,6 +1,7 @@
 //! The sign-in screen's right half: a still of the app's cards over what Loomis does.
 
-use gpui_kit::{Div, FontWeight, Rgba, div, prelude::*, px};
+use crate::scale::px;
+use gpui_kit::{Div, FontWeight, Rgba, div, prelude::*};
 
 use crate::{icons::Icon, theme, ui};
 

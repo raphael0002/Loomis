@@ -8,11 +8,12 @@ use std::{
     time::Instant,
 };
 
+use crate::scale::px;
 use client::PinTarget;
 use domain::{ProjectId, progress_step};
 use gpui_kit::{
     AnimationExt, AnyElement, Div, ElementId, FocusHandle, FontWeight, MouseButton, Rgba, Role,
-    SharedString, Stateful, Window, component::tooltip::Tooltip, div, prelude::*, px,
+    SharedString, Stateful, Window, component::tooltip::Tooltip, div, prelude::*,
     transparent_black,
 };
 

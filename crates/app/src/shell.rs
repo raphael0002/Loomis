@@ -6,11 +6,12 @@ use std::{
     time::Duration,
 };
 
+use crate::scale::px;
 use client::{Auth, AuthError, Cache, Config, Engine, Prefs, TokenStore};
 use domain::{UserId, WorkspaceId};
 use gpui_kit::{
     Div, ElementId, Entity, FocusHandle, FontWeight, Role, SharedString, Subscription, Task,
-    Window, div, prelude::*, px,
+    Window, div, prelude::*,
 };
 use protocol::{Me, Provider, Tokens};
 use tokio::{
@@ -635,6 +636,10 @@ const SHOWCASE_FROM: f32 = 960.;
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The scale follows the monitor the window is on and the chosen zoom.
+        if crate::scale::apply(window, cx) {
+            window.refresh();
+        }
         let p = theme::palette(cx);
         let (busy, error) = match &self.screen {
             Screen::Ready { workspace, .. } => return workspace.clone().into_any_element(),

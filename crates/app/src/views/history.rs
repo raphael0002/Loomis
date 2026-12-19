@@ -3,7 +3,7 @@
 use domain::ProjectId;
 use gpui_kit::{Div, MouseButton, NavigationDirection, Stateful, Window, prelude::*};
 
-use super::{GoBack, GoForward, ToggleTheme, Workspace, mine::Kind};
+use super::{GoBack, GoForward, ToggleTheme, Workspace, ZoomIn, ZoomOut, ZoomReset, mine::Kind};
 use crate::theme;
 
 /// Back and Forward from the keys and the mouse's side buttons, and the theme switch.
@@ -11,6 +11,9 @@ pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> State
     root.on_action(cx.listener(|this, _: &GoBack, window, cx| this.go_back(window, cx)))
         .on_action(cx.listener(|this, _: &GoForward, window, cx| this.go_forward(window, cx)))
         .on_action(|_: &ToggleTheme, window, cx| theme::toggle(window, cx))
+        .on_action(cx.listener(|this, _: &ZoomIn, window, cx| this.zoom(Some(1), window, cx)))
+        .on_action(cx.listener(|this, _: &ZoomOut, window, cx| this.zoom(Some(-1), window, cx)))
+        .on_action(cx.listener(|this, _: &ZoomReset, window, cx| this.zoom(None, window, cx)))
         .on_mouse_down(
             MouseButton::Navigate(NavigationDirection::Back),
             cx.listener(|this, _, window, cx| this.go_back(window, cx)),
@@ -200,3 +203,21 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests;
+
+impl Workspace {
+    /// Ctrl+= and Ctrl+- step the interface zoom; Ctrl+0 (`None`) puts it back to 1. Kept on this
+    /// device.
+    fn zoom(&mut self, step: Option<isize>, window: &mut Window, cx: &mut Context<Self>) {
+        let now = cx
+            .try_global::<crate::scale::Zoom>()
+            .map_or(1., |zoom| zoom.0);
+        let zoom = step.map_or(1., |step| crate::scale::zoomed(now, step));
+        cx.set_global(crate::scale::Zoom(zoom));
+        if let Err(error) = self.prefs.set_zoom(f64::from(zoom)) {
+            self.show_toast(format!("Loomis could not keep the zoom: {error}"), cx);
+        }
+        let percent = (zoom * 100.).round();
+        self.show_toast(format!("Zoom {percent}%"), cx);
+        window.refresh();
+    }
+}

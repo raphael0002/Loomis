@@ -2,11 +2,12 @@
 //! by Ctrl+arrows; either way one `MoveIssue` with one new sort key is written.
 use std::{collections::HashMap, ops::Range};
 
+use crate::scale::px;
 use client::Engine;
 use domain::{Day, IssueId, Priority, ProjectId, SortKey, StatusCategory, UserId, WorkflowStateId};
 use gpui_kit::{
     AnimationExt, AnyElement, Div, DragMoveEvent, FocusHandle, FontWeight, Role, ScrollStrategy,
-    SharedString, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    SharedString, UniformListScrollHandle, Window, div, prelude::*, uniform_list,
 };
 use protocol::{IssueRow, Op};
 
@@ -269,7 +270,7 @@ impl Board {
                         let handle = scroll.0.borrow().base_handle.clone();
                         let (now, max) = (handle.offset(), handle.max_offset());
                         let y = (f32::from(now.y) - way * EDGE_STEP).clamp(-f32::from(max.y), 0.);
-                        handle.set_offset(gpui_kit::point(now.x, px(y)));
+                        handle.set_offset(gpui_kit::point(now.x, gpui_kit::px(y)));
                     }
                     cx.notify();
                     true
@@ -538,9 +539,9 @@ impl Board {
         if event.bounds.contains(&position) {
             self.scroll_near_edge(state, position, event.bounds, cx);
             let scrolled = self.scrolls.get(&state).map_or(0., |scroll| {
-                f32::from(scroll.0.borrow().base_handle.offset().y)
+                crate::scale::design(scroll.0.borrow().base_handle.offset().y)
             });
-            let y = f32::from(position.y - event.bounds.top()) - scrolled;
+            let y = crate::scale::design(position.y - event.bounds.top()) - scrolled;
             // The slot boundary is the middle of a card; the gap already drawn counts as a slot.
             #[expect(
                 clippy::cast_possible_truncation,

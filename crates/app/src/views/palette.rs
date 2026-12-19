@@ -1,5 +1,6 @@
 //! Ctrl+K: one field that finds commands, issues, projects and saved views, and reads
 //! "move WEB-5 to done" as a move. The workspace fills the rows; this view shows and picks them.
+use crate::scale::px;
 use client::Hit;
 use domain::{IssueId, ProjectId, ViewId, WorkflowStateId};
 use gpui_kit::{
@@ -8,7 +9,6 @@ use gpui_kit::{
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
-    px,
 };
 
 use super::{

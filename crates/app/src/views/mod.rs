@@ -36,12 +36,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::scale::px;
 use client::{Connection, Engine, EngineError, Prefs};
 use domain::{Action, IssueId, Layout, ProjectId, Target, TemplateId, WorkspaceRole, can};
 use gpui_kit::component::{Sizable as _, button::ButtonVariants as _};
 use gpui_kit::{
     AnyWindowHandle, App, ElementId, Entity, EventEmitter, FocusHandle, KeyBinding, MouseButton,
-    MouseMoveEvent, Role, SharedString, Task, Window, actions, div, prelude::*, px,
+    MouseMoveEvent, Role, SharedString, Task, Window, actions, div, prelude::*,
 };
 use protocol::{Op, RejectCode};
 
@@ -154,6 +155,9 @@ actions!(
         OpenTimeline,
         OpenDocs,
         OpenSprints,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
         GoBack,
         GoForward,
         ToggleTheme
@@ -1155,7 +1159,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::dismiss))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 let pressed = event.pressed_button == Some(MouseButton::Left);
-                this.pointer_moved(f32::from(event.position.x), pressed, cx);
+                this.pointer_moved(crate::scale::design(event.position.x), pressed, cx);
             }))
             .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.end_resize(cx)))
             .map(|root| navigation(root, cx))

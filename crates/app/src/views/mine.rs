@@ -3,13 +3,14 @@
 //! everything open by status. J/K move, Enter opens the issue in its project, Esc closes.
 use std::collections::{HashMap, HashSet};
 
+use crate::scale::px;
 use domain::{
     Day, HomeCounts, IssueId, ProjectId, Section, StatusCategory, WEEK_TARGET_MINUTES, WeekHours,
     duration_text, home_counts, progress_percent, progress_step, section, week_hours,
 };
 use gpui_kit::{
     AnimationExt, AnyElement, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Window,
-    div, prelude::*, px,
+    div, prelude::*,
 };
 use protocol::IssueRow;
 

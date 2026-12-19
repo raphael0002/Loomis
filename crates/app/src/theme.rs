@@ -4,9 +4,10 @@
 use domain::{Priority, StatusCategory};
 use std::borrow::Cow;
 
+use crate::scale::px;
 use gpui_kit::{
     App, AssetSource, Global, IntoElement, ParentElement, Pixels, Rgba, Role, SharedString, Styled,
-    Window, WindowAppearance, assets::IconName, div, prelude::*, px, svg,
+    Window, WindowAppearance, assets::IconName, div, prelude::*, svg,
 };
 
 use crate::icons::Icon;

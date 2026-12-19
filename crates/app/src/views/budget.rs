@@ -4,6 +4,7 @@
 //! Who may do what comes from `domain`; costs are worked out by the server.
 use std::collections::HashMap;
 
+use crate::scale::px;
 use domain::{
     Action, Billing as DomainBilling, Currency, Expense, ExpenseId, IssueWork, MembershipStatus,
     Money, ProfitInput, ProjectId, RateId, StatusCategory, Target, UserId, Visibility, burn, can,
@@ -11,7 +12,7 @@ use domain::{
     progress_percent, progress_step,
 };
 use gpui_kit::{
-    AnyElement, FocusHandle, FontWeight, Role, SharedString, Window, div, prelude::*, px, relative,
+    AnyElement, FocusHandle, FontWeight, Role, SharedString, Window, div, prelude::*, relative,
 };
 use protocol::{Billing, BudgetKind, Op, RateRow};
 use uuid::Uuid;

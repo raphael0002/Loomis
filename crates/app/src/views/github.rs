@@ -9,10 +9,11 @@ pub(in crate::views) use connect::Connect;
 
 use std::collections::HashMap;
 
+use crate::scale::px;
 use domain::{Action, GitLinkId, ProjectId, RepoId, Target, branch_name, can, repo_name};
 use gpui_kit::{
     AnyElement, ClipboardItem, FocusHandle, FontWeight, Role, SharedString, Window,
-    assets::IconName, div, prelude::*, px, svg,
+    assets::IconName, div, prelude::*, svg,
 };
 use protocol::{GitKind, GitState, IssueRow, Op, Secret};
 use uuid::Uuid;

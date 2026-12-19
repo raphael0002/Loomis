@@ -5,6 +5,7 @@ use std::{
     ops::Range,
 };
 
+use crate::scale::px;
 use client::Engine;
 use domain::{
     Grouping, IssueId, MembershipStatus, Priority, ProjectId, Ranked, StatusCategory, UserId,
@@ -16,7 +17,7 @@ use gpui_kit::{
     component::menu::{ContextMenu, ContextMenuExt, PopupMenu},
     div,
     prelude::*,
-    px, uniform_list,
+    uniform_list,
 };
 use protocol::{IssueRow, StateRow};
 

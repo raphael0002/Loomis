@@ -3,6 +3,7 @@
 //! the next two-week sprint from here.
 use std::collections::HashMap;
 
+use crate::scale::px;
 use domain::{Action, CycleId, Day, IssueId, ProjectId, StatusCategory, Target, can, overlaps};
 use gpui_kit::{
     AnyElement, ElementId, Entity, FocusHandle, FontWeight, Role, SharedString, Subscription,
@@ -10,7 +11,6 @@ use gpui_kit::{
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
-    px,
 };
 use protocol::{IssuePatch, Op, Set};
 use uuid::Uuid;

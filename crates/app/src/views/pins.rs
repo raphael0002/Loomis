@@ -1,6 +1,7 @@
 //! Pins in the sidebar: Shift+P pins the selected issue (or, with none selected, the open saved
 //! view) to its project; Ctrl+Shift+P files a pin in a folder. Pins live in this device's `Prefs`,
 //! never on the server.
+use crate::scale::px;
 use client::PinTarget;
 use domain::ProjectId;
 use gpui_kit::{
@@ -8,7 +9,6 @@ use gpui_kit::{
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
-    px,
 };
 
 use super::{Workspace, sidebar::row, thread::now_ms};

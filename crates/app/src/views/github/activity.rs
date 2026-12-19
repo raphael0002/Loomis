@@ -3,10 +3,10 @@
 //! opens the issue.
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::scale::px;
 use domain::{Day, GitLinkId, IssueId, ProjectId};
 use gpui_kit::{
-    AnyElement, FocusHandle, FontWeight, Role, SharedString, assets::IconName, div, prelude::*, px,
-    svg,
+    AnyElement, FocusHandle, FontWeight, Role, SharedString, assets::IconName, div, prelude::*, svg,
 };
 use protocol::{GitKind, GitState};
 

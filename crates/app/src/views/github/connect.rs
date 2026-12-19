@@ -5,13 +5,13 @@
 //! store.
 use std::sync::Arc;
 
+use crate::scale::px;
 use client::{Device, GitHub, GitHubRepo};
 use gpui_kit::{
     AnyElement, ClipboardItem, Div, Entity, FontWeight, Role, SharedString, Subscription, Window,
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
-    px,
 };
 use protocol::Provider;
 

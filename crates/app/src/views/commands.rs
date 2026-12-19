@@ -18,7 +18,7 @@ use super::{
     SaveView, SendToTriage, SetBilling, SetHoursBudget, SetMoneyBudget, SetProjectDates,
     ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleExpenseBillable, ToggleFinance,
     ToggleLayout, ToggleRead, ToggleSidebar, ToggleTheme, ToggleTimer, TriageAccept, TriageDecline,
-    Undo,
+    Undo, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// Where a command's keys work.
@@ -68,7 +68,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 105] = [
+pub(super) static COMMANDS: [Command; 108] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -113,6 +113,9 @@ pub(super) static COMMANDS: [Command; 105] = [
     command!("Go back", GoBack, ["alt-left"], scope: Anywhere, listed: true),
     command!("Go forward", GoForward, ["alt-right"], scope: Anywhere, listed: true),
     command!("Switch light or dark theme", ToggleTheme, ["ctrl-shift-l"], scope: Anywhere, listed: true),
+    command!("Zoom in", ZoomIn, ["ctrl-="], scope: Anywhere, listed: true),
+    command!("Zoom out", ZoomOut, ["ctrl--"], scope: Anywhere, listed: true),
+    command!("Actual size", ZoomReset, ["ctrl-0"], scope: Anywhere, listed: true),
     command!("Pin to the sidebar", PinToSidebar, ["shift-p"], scope: Free, listed: true),
     command!("Move pin to a folder", FilePin, ["ctrl-shift-p"], scope: Free, listed: true),
     command!("Move pin up", PinUp, ["alt-up"], scope: Free, listed: true),

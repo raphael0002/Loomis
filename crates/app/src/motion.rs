@@ -5,11 +5,12 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 use crate::icons::Icon;
 
+use crate::scale::px;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, Bounds, DispatchPhase, Div, Easing, Element,
     ElementId, GlobalElementId, Hitbox, HitboxBehavior, IntoElement, LayoutId, MouseExitEvent,
     MouseMoveEvent, Pixels, Rgba, SpringAnimation, SpringConfig, TimedTransformation,
-    Transformation, Window, div, prelude::*, px, size, svg,
+    Transformation, Window, div, prelude::*, size, svg,
 };
 
 /// A screen or card arriving.

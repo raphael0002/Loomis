@@ -2,6 +2,7 @@
 //! and edits show at once and are sent through the engine; a refusal rolls them back.
 use std::collections::HashMap;
 
+use crate::scale::px;
 use domain::{
     DomainError, IssueId, IssueType, Priority, ProjectId, SortKey, StatusCategory, TITLE_MAX,
     TimeEntryId, UserId, issue_title,
@@ -18,7 +19,6 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px,
 };
 use protocol::{Assignee, BudgetKind, IssuePatch, Op, Set};
 use uuid::Uuid;

@@ -2,10 +2,10 @@
 //! Time & budget and GitHub. Right opens a project from the keyboard, Left closes it.
 use std::collections::HashMap;
 
+use crate::scale::px;
 use domain::{ProjectId, ViewId};
 use gpui_kit::{
     AnimationExt, AnyElement, Div, FontWeight, Rgba, Role, SharedString, Window, div, prelude::*,
-    px,
 };
 
 use super::{Project, Workspace, row, tip};

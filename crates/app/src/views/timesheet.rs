@@ -2,13 +2,14 @@
 //! A cell logs time on its day; Left and Right pick the day whose entries show below.
 use std::collections::HashMap;
 
+use crate::scale::px;
 use domain::{
     Day, IssueId, ProjectId, SheetRow, TimeEntryId, UserId, WEEK_TARGET_MINUTES, WeekHours,
     progress_percent, timesheet, week_hours, week_start,
 };
 use gpui_kit::{
     AnimationExt, AnyElement, Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful,
-    Window, div, prelude::*, px,
+    Window, div, prelude::*,
 };
 use protocol::{Op, TimeSource};
 

@@ -1,10 +1,9 @@
 //! Triage (per project): issues that are in but not accepted yet. Enter accepts one into the
 //! project's Todo, Shift+Delete declines it (archived, with Undo), J/K move between rows. Below,
 //! the repeating issues: R repeats a template, Shift+Delete stops a repeat.
+use crate::scale::px;
 use domain::{IssueId, ProjectId, RecurringId, SortKey, TemplateId};
-use gpui_kit::{
-    AnyElement, FocusHandle, FontWeight, Role, SharedString, Window, div, prelude::*, px,
-};
+use gpui_kit::{AnyElement, FocusHandle, FontWeight, Role, SharedString, Window, div, prelude::*};
 use protocol::{Op, TriageAction};
 use uuid::Uuid;
 

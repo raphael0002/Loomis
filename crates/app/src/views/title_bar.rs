@@ -1,9 +1,10 @@
 //! The signed-in title bar: the workspace, Back and Forward, search, sync state, the theme
 //! switch and the Inbox bell, as in the reference.
+use crate::scale::px;
 use client::Connection;
 use gpui_kit::{
     AnyElement, Div, FocusHandle, FontWeight, IntoElement, Role, SharedString, Stateful, Window,
-    div, prelude::*, px,
+    div, prelude::*,
 };
 
 use super::{GoBack, GoForward, OpenInbox, OpenPalette, OpenPeople, ToggleTheme, Workspace};

@@ -1,5 +1,6 @@
 //! Popover pickers: type to filter, ↑/↓ to move, Enter to pick, Esc or a click outside to close.
 //! Some also take what was typed, such as a new label's name or a date.
+use crate::scale::px;
 use domain::{
     CycleId, Day, Grouping, IssueId, IssueType, LabelId, MilestoneId, Order, Priority, ProjectRole,
     Reaction, StatusCategory, TemplateId, UserId, WorkflowStateId, WorkspaceRole,
@@ -14,7 +15,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, svg,
+    svg,
 };
 
 use crate::{theme, ui};

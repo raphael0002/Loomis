@@ -6,6 +6,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::scale::px;
 use domain::{
     Action, CommentId, IssueId, IssueType, Priority, REACTIONS, Reaction, Target, can,
     can_delete_comment, can_edit_comment, comment_body,
@@ -19,7 +20,6 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px,
 };
 use protocol::{ActivityField, ActivityRow, CommentRow, IssueRow, Op};
 use uuid::Uuid;

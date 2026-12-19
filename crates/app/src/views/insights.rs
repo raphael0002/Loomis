@@ -3,6 +3,7 @@
 //! budget and the plan between the project's dates, and how the current cycle burns down. D sets
 //! the dates. The server works the figures out; this file only lays them out, with every chart
 //! also told as a sentence.
+use crate::scale::px;
 use client::Insights as Loaded;
 use domain::{
     Action, Currency, Day, Money, ProjectId, Target, burn, can, parse_dates, plan_at,
@@ -10,7 +11,7 @@ use domain::{
 };
 use gpui_kit::{
     AnyElement, Bounds, FocusHandle, FontWeight, PathBuilder, Pixels, Point, Rgba, Role,
-    SharedString, Window, canvas, div, fill, point, prelude::*, px, size,
+    SharedString, Window, canvas, div, fill, point, prelude::*, size,
 };
 use protocol::{Op, Report, Series};
 

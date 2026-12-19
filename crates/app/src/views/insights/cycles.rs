@@ -2,8 +2,9 @@
 //! cycles that ended. Counted in points when the cycle has estimates, else in issues.
 use std::cmp::Ordering;
 
+use crate::scale::px;
 use domain::{CyclePhase, Day, ideal_remaining, phase, velocity_tenths};
-use gpui_kit::{div, prelude::*, px};
+use gpui_kit::{div, prelude::*};
 use protocol::{CycleDay, CycleProgress, CycleReport};
 
 use super::{Chart, Plot, Tile, chart_element, day_text, frac, tenths_text, tile_element};

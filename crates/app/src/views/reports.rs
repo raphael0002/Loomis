@@ -1,9 +1,10 @@
 //! Reports (G then R): hours, cost and budgets across every project this person sees. Money
 //! shows for finance members only. A project row opens its Time & budget.
+use crate::scale::px;
 use domain::{Currency, Money, Portfolio, ProjectId, Spend, burn, portfolio};
 use gpui_kit::{
     AnyElement, Bounds, Div, FocusHandle, FontWeight, PathBuilder, Pixels, Rgba, Role,
-    SharedString, Stateful, Window, canvas, div, point, prelude::*, px,
+    SharedString, Stateful, Window, canvas, div, point, prelude::*,
 };
 use protocol::BudgetKind;
 
@@ -622,12 +623,14 @@ fn donut(report: &Report, p: &theme::Palette) -> Stateful<Div> {
 fn ring(arcs: &[(f32, Rgba)], track: Rgba, bounds: Bounds<Pixels>, window: &mut Window) {
     const WIDTH: f32 = 22.;
     let centre = bounds.center();
-    let radius = (f32::from(bounds.size.width).min(f32::from(bounds.size.height)) - WIDTH) / 2.;
+    let radius = (f32::from(bounds.size.width).min(f32::from(bounds.size.height))
+        - f32::from(px(WIDTH)))
+        / 2.;
     let at = |turn: f32| {
         let angle = turn * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
         point(
-            centre.x + px(radius * angle.cos()),
-            centre.y + px(radius * angle.sin()),
+            centre.x + gpui_kit::px(radius * angle.cos()),
+            centre.y + gpui_kit::px(radius * angle.sin()),
         )
     };
     let arc = |from: f32, to: f32, colour: Rgba, window: &mut Window| {
@@ -636,7 +639,13 @@ fn ring(arcs: &[(f32, Rgba)], track: Rgba, bounds: Bounds<Pixels>, window: &mut 
         let mut path = PathBuilder::stroke(px(WIDTH));
         path.move_to(at(from));
         for end in [middle, to] {
-            path.arc_to(point(px(radius), px(radius)), px(0.), false, true, at(end));
+            path.arc_to(
+                point(gpui_kit::px(radius), gpui_kit::px(radius)),
+                gpui_kit::px(0.),
+                false,
+                true,
+                at(end),
+            );
         }
         if let Ok(path) = path.build() {
             window.paint_path(path, colour);

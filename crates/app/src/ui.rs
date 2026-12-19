@@ -1,9 +1,10 @@
 //! Controls in the reference's style (docs/milestones/UX-01.md), shared by every screen so they
 //! look and behave the same everywhere. Each returns an element the caller finishes: an id, a
 //! handler, focus.
+use crate::scale::px;
 use gpui_kit::{
     AnimationExt, AnyElement, BoxShadow, Div, ElementId, FocusHandle, FontWeight, Rgba, Role,
-    SharedString, Stateful, Svg, div, hsla, prelude::*, px, relative, svg, transparent_black,
+    SharedString, Stateful, Svg, div, hsla, prelude::*, relative, svg, transparent_black,
 };
 
 pub(crate) use gpui_kit::component::button::Button;

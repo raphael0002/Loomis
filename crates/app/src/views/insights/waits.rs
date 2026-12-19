@@ -1,7 +1,8 @@
 //! Time in status: where open work waited over the last 90 days, per state in workflow order,
 //! each with a bar for its mean wait per issue and a sentence naming the longest.
+use crate::scale::px;
 use domain::StatusCategory;
-use gpui_kit::{AnyElement, FontWeight, Role, SharedString, div, prelude::*, px, relative};
+use gpui_kit::{AnyElement, FontWeight, Role, SharedString, div, prelude::*, relative};
 use protocol::Report;
 
 use super::frac;

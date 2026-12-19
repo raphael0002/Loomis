@@ -6,6 +6,7 @@ mod export;
 mod icons;
 mod motion;
 mod paths;
+mod scale;
 mod session;
 mod shell;
 mod theme;
@@ -15,11 +16,12 @@ mod views;
 
 use std::{fs::File, path::PathBuf, sync::Arc};
 
+use crate::scale::px;
 use client::{Auth, TokenStore};
 use gpui_kit::{
     AppContext as _, Context, Global, IntoElement, ParentElement as _, Render, Role, SharedString,
     Styled as _, TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, application,
-    div, init, open_window, prelude::*, px, size,
+    div, init, open_window, prelude::*, size,
 };
 
 use crate::shell::{Profile, Shell};
