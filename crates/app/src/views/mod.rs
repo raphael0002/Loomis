@@ -3,6 +3,7 @@
 mod board;
 mod budget;
 mod commands;
+mod docs;
 mod github;
 mod history;
 mod inbox;
@@ -20,6 +21,7 @@ mod planning;
 mod project_header;
 mod reports;
 mod sidebar;
+mod sprints;
 mod thread;
 mod time;
 mod time_zone;
@@ -150,6 +152,8 @@ actions!(
         SendToTriage,
         SaveAsTemplate,
         OpenTimeline,
+        OpenDocs,
+        OpenSprints,
         GoBack,
         GoForward,
         ToggleTheme
@@ -234,6 +238,10 @@ pub(crate) struct Workspace {
     timesheet: Option<timesheet::Screen>,
     /// A project's connected GitHub repos, shown instead of its issues while open.
     github: Option<github::Screen>,
+    /// The project's documents, shown instead of the issues while open.
+    docs: Option<docs::Screen>,
+    /// The backlog and sprints, shown instead of the issues while open.
+    sprints: Option<sprints::Screen>,
     /// A project's Triage queue, shown instead of its issues while open.
     triage: Option<triage::Triage>,
     /// A project's timeline, shown instead of its issues while open.
@@ -339,6 +347,8 @@ impl Workspace {
             reports: None,
             timesheet: None,
             github: None,
+            docs: None,
+            sprints: None,
             triage: None,
             timeline: None,
             history: history::History::default(),
@@ -733,6 +743,8 @@ impl Workspace {
         self.close_timesheet(window, cx);
         self.close_reports(window, cx);
         self.close_github(window, cx);
+        self.close_docs(window, cx);
+        self.close_sprints(window, cx);
         self.close_triage(window, cx);
         self.close_timeline(window, cx);
         // A project with templates offers them first; the empty issue is one option.
@@ -795,6 +807,10 @@ impl Workspace {
             ("timesheet", shown)
         } else if let Some(shown) = github::render(self, window, cx) {
             ("github", shown)
+        } else if let Some(shown) = docs::render(self, window, cx) {
+            ("docs", shown)
+        } else if let Some(shown) = sprints::render(self, window, cx) {
+            ("sprints", shown)
         } else if let Some(shown) = triage::render(self, window, cx) {
             ("triage", shown)
         } else {
@@ -808,6 +824,22 @@ impl Workspace {
         )
     }
 
+    /// The open screen, or the issues, with the issue panel beside them. Pages whose rows are
+    /// issues keep the panel beside them too.
+    fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let main = div().flex_1().min_h_0().min_w_0().flex();
+        let beside = self.sprints.is_some() || self.github.is_some() || self.timeline.is_some();
+        let main = match self.screen(window, cx) {
+            Some(screen) if !beside => return main.child(screen),
+            Some(screen) => main.child(screen),
+            None => main.child(list::render(self, window, cx)),
+        };
+        main.children(
+            panel::render(self, window, cx)
+                .map(|panel| motion::panel_in("issue-panel", panel).into_any_element()),
+        )
+    }
+
     /// People, the Inbox, Time & budget, Insights, Home or My issues is shown instead of the issues.
     fn screen_open(&self) -> bool {
         self.people.is_some()
@@ -818,6 +850,8 @@ impl Workspace {
             || self.reports.is_some()
             || self.timesheet.is_some()
             || self.github.is_some()
+            || self.docs.is_some()
+            || self.sprints.is_some()
             || self.triage.is_some()
             || self.timeline.is_some()
     }
@@ -1158,16 +1192,7 @@ impl Render for Workspace {
                             main.border_l_1().border_color(p.border)
                         })
                         .children(banner)
-                        .child(div().flex_1().min_h_0().min_w_0().flex().map(|main| {
-                            match self.screen(window, cx) {
-                                Some(screen) => main.child(screen),
-                                None => main.child(list::render(self, window, cx)).children(
-                                    panel::render(self, window, cx).map(|panel| {
-                                        motion::panel_in("issue-panel", panel).into_any_element()
-                                    }),
-                                ),
-                            }
-                        })),
+                        .child(self.content(window, cx)),
                 ),
             )
             .children(peeked)
@@ -1285,6 +1310,8 @@ fn screen_actions(
         reports::actions,
         timesheet::actions,
         github::actions,
+        docs::actions,
+        sprints::actions,
         triage::actions,
         timeline::actions,
     ]

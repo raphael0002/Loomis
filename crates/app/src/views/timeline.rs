@@ -38,21 +38,10 @@ struct LinkDrag {
     from: IssueId,
 }
 
+/// The ghost bar on the chart is the drag's picture, so nothing follows the pointer.
 impl Render for BarDrag {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = theme::palette(cx);
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
-            .px(px(8.))
-            .py(px(3.))
-            .rounded(px(5.))
-            .bg(p.accent)
-            .text_color(p.on_accent)
-            .text_size(px(11.))
-            .child(if self.edge.is_some() {
-                "Resize"
-            } else {
-                "Move"
-            })
     }
 }
 
@@ -136,6 +125,8 @@ impl Workspace {
         self.close_timesheet(window, cx);
         self.close_reports(window, cx);
         self.close_github(window, cx);
+        self.close_docs(window, cx);
+        self.close_sprints(window, cx);
         self.close_triage(window, cx);
         if self.timeline.is_none() {
             self.close_picker(window, cx);
@@ -296,6 +287,16 @@ impl Workspace {
 
     /// Writes both dates of a bar, as dragged or keyed: one undo step.
     fn write_span(&mut self, issue: IssueId, span: Span, cx: &mut Context<Self>) {
+        self.write_span_saying(issue, span, "Moved the bar.", cx);
+    }
+
+    fn write_span_saying(
+        &mut self,
+        issue: IssueId,
+        span: Span,
+        said: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         let op = Op::UpdateIssue {
             id: issue,
             patch: IssuePatch {
@@ -305,7 +306,7 @@ impl Workspace {
             },
         };
         if let Some(step) = self.edit(vec![op], cx) {
-            self.show_undo("Moved the bar.", step, cx);
+            self.show_undo(said, step, cx);
         }
     }
 
@@ -332,11 +333,14 @@ impl Workspace {
             };
             Span::from(row.start, row.due, today())
         };
-        let span = match drag.edge {
-            Some(edge) => span.resized(edge, delta),
-            None => span.moved(delta),
+        if delta == 0 {
+            return cx.notify();
+        }
+        let (span, said) = match drag.edge {
+            Some(edge) => (span.resized(edge, delta), "Resized the bar."),
+            None => (span.moved(delta), "Moved the bar."),
         };
-        self.write_span(drag.issue, span, cx);
+        self.write_span_saying(drag.issue, span, said, cx);
     }
 
     /// A dependency drag ended on `blocked`: `from` now blocks it.
@@ -435,6 +439,7 @@ impl Workspace {
         let bars = self.bars();
         let (origin, days) = self.range();
         let active = self.timeline.as_ref().and_then(|screen| screen.active);
+        let drag = self.timeline.as_ref().and_then(|screen| screen.drag);
         let handles: Vec<FocusHandle> = self
             .timeline
             .as_ref()
@@ -443,12 +448,18 @@ impl Workspace {
             .filter_map(|at| {
                 let row = bars.get(at)?;
                 let focus = handles.get(at)?.clone();
+                let preview = drag.filter(|(issue, ..)| *issue == row.issue).map(
+                    |(_, edge, delta)| match edge {
+                        Some(edge) => row.span.resized(edge, delta),
+                        None => row.span.moved(delta),
+                    },
+                );
                 Some(Self::bar_row(
                     row,
                     at,
-                    origin,
-                    days,
+                    (origin, days),
                     active == Some(row.issue),
+                    preview,
                     &focus,
                     &p,
                     cx,
@@ -462,16 +473,25 @@ impl Workspace {
     fn bar_row(
         row: &Row,
         at: usize,
-        origin: Day,
-        days: i32,
+        (origin, days): (Day, i32),
         active: bool,
+        preview: Option<Span>,
         focus: &FocusHandle,
         p: &theme::Palette,
         cx: &mut Context<Workspace>,
     ) -> AnyElement {
-        let left = share(row.span.start.days() - origin.days(), days);
-        let width = share(row.span.days().try_into().unwrap_or(i32::MAX), days);
+        let place = |span: Span| {
+            (
+                share(span.start.days() - origin.days(), days),
+                share(span.days().try_into().unwrap_or(i32::MAX), days),
+            )
+        };
+        let (left, width) = place(row.span);
         let issue = row.issue;
+        let ghost = preview.map(|span| {
+            let (left, width) = place(span);
+            ghost(span, left, width, p.status(row.category), p)
+        });
         let waits: Vec<Div> = row
             .waits
             .iter()
@@ -489,14 +509,16 @@ impl Workspace {
                     })
             })
             .collect();
-        let bar = Self::bar(row, at, left, width, focus, p).on_mouse_down(
-            gpui_kit::MouseButton::Left,
-            cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, _| {
-                if let Some(screen) = &mut this.timeline {
-                    screen.pressed = Some(f32::from(event.position.x));
-                }
-            }),
-        );
+        let bar = Self::bar(row, at, left, width, focus, p)
+            .when(ghost.is_some(), |bar| bar.opacity(0.35))
+            .on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, _| {
+                    if let Some(screen) = &mut this.timeline {
+                        screen.pressed = Some(f32::from(event.position.x));
+                    }
+                }),
+            );
         div()
             .id(SharedString::from(format!("row-{at}")))
             .debug_selector(move || format!("timeline-row-{at}"))
@@ -553,7 +575,8 @@ impl Workspace {
                             .w(px(1.))
                             .bg(p.accent),
                     )
-                    .child(bar),
+                    .child(bar)
+                    .children(ghost),
             )
             .into_any_element()
     }
@@ -569,24 +592,45 @@ impl Workspace {
     ) -> Stateful<Div> {
         let issue = row.issue;
         let colour = p.status(row.category);
-        let grip = |which: Edge, left: f32| {
+        let group = SharedString::from(format!("bar-group-{at}"));
+        // A grip is a handle inside each end: faint until the bar is hovered, then plain, with
+        // the resize cursor, which stays for the whole drag.
+        let grip = |which: Edge| {
             let name = match which {
                 Edge::Start => "start",
                 Edge::End => "end",
             };
+            let selector = format!("grip-{name}-{at}");
             div()
-                .id(SharedString::from(format!("grip-{name}-{at}")))
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector.clone())
                 .absolute()
-                .left(relative(left))
-                .w(px(8.))
+                .top_0()
                 .h_full()
-                .cursor_pointer()
+                .w(px(10.))
+                .map(|grip| match which {
+                    Edge::Start => grip.left_0(),
+                    Edge::End => grip.right_0(),
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_ew_resize()
                 .on_drag(
                     BarDrag {
                         issue,
                         edge: Some(which),
                     },
                     |drag, _, _, cx| cx.new(|_| drag.clone()),
+                )
+                .child(
+                    div()
+                        .w(px(3.))
+                        .h(px(10.))
+                        .rounded(px(2.))
+                        .bg(p.on_accent)
+                        .opacity(0.)
+                        .group_hover(group.clone(), |handle| handle.opacity(0.9)),
                 )
         };
         div()
@@ -597,16 +641,18 @@ impl Workspace {
             .h(px(BAR))
             .top(px((ROW - BAR) / 2.))
             .id(SharedString::from(format!("bar-{at}")))
+            .group(group.clone())
             .rounded(px(5.))
             .bg(colour)
-            .cursor_pointer()
+            .cursor_grab()
+            .hover(gpui_kit::Styled::shadow_sm)
             .on_drag(BarDrag { issue, edge: None }, |drag, _, _, cx| {
                 cx.new(|_| drag.clone())
             })
             .track_focus(focus)
             .debug_selector(move || format!("bar-{at}"))
-            .child(grip(Edge::Start, 0.))
-            .child(grip(Edge::End, 0.92))
+            .child(grip(Edge::Start))
+            .child(grip(Edge::End))
             .child(
                 div()
                     .id(SharedString::from(format!("link-{at}")))
@@ -660,6 +706,48 @@ fn portfolio_button(
     }))
 }
 
+/// Where a dragged bar will land: a dashed outline over the new days, and beside it the dates
+/// it will hold. Nothing is written until the drop.
+fn ghost(span: Span, left: f32, width: f32, colour: gpui_kit::Rgba, p: &theme::Palette) -> Div {
+    let day = today();
+    let count = span.days();
+    let unit = if count == 1 { "day" } else { "days" };
+    let (from, to) = (date_text(span.start, day), date_text(span.end, day));
+    let said = format!("{from} to {to}, {count} {unit}");
+    div()
+        .absolute()
+        .left(relative(left))
+        .w(relative(width))
+        .min_w(px(6.))
+        .h(px(BAR))
+        .top(px((ROW - BAR) / 2.))
+        .rounded(px(5.))
+        .border_1()
+        .border_dashed()
+        .border_color(colour)
+        .bg(colour.opacity(0.18))
+        .debug_selector(|| "timeline-ghost".to_owned())
+        .child(
+            div()
+                .id("timeline-preview")
+                .role(Role::Status)
+                .aria_label(said)
+                .absolute()
+                .left(relative(1.))
+                .ml(px(8.))
+                .top(px(-1.))
+                .px(px(6.))
+                .py(px(1.))
+                .rounded(px(5.))
+                .bg(p.text)
+                .text_color(p.surface)
+                .text_size(px(11.))
+                .whitespace_nowrap()
+                .shadow_sm()
+                .child(format!("{from} → {to} · {count} {unit}")),
+        )
+}
+
 /// A part of the whole, from 0 to 1.
 fn share(part: i32, whole: i32) -> f32 {
     if whole <= 0 {
@@ -687,6 +775,13 @@ pub(super) fn render(
     _: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
+    // A drag let go anywhere but on a row ends without a drop: forget where it would have landed.
+    if !cx.has_active_drag()
+        && let Some(screen) = this.timeline.as_mut()
+    {
+        screen.drag = None;
+        screen.linking = None;
+    }
     this.timeline.as_ref()?;
     let p = theme::palette(cx);
     let count = this.bars().len();

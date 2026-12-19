@@ -2,7 +2,7 @@
 //! Time & budget and GitHub. Right opens a project from the keyboard, Left closes it.
 use std::collections::HashMap;
 
-use domain::{Layout, ProjectId, ViewId};
+use domain::{ProjectId, ViewId};
 use gpui_kit::{
     AnimationExt, AnyElement, Div, FontWeight, Rgba, Role, SharedString, Window, div, prelude::*,
     px,
@@ -20,27 +20,31 @@ use crate::{
 /// A page of a project, as the tree lists it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
-    Layout(Layout),
+    /// The board or list, whichever the header's tab last chose.
+    Issues,
     View(ViewId),
+    Sprints,
+    Timeline,
     Insights,
     Budget,
+    Docs,
     Github,
     Triage,
-    Timeline,
 }
 
 impl Page {
     /// Selector key and icon.
     fn parts(self) -> (&'static str, Icon) {
         match self {
-            Self::Layout(Layout::List) => ("list", Icon::List),
-            Self::Layout(Layout::Board) => ("board", Icon::Board),
+            Self::Issues => ("issues", Icon::Board),
             Self::View(_) => ("view", Icon::Bookmark),
+            Self::Sprints => ("sprints", Icon::Sprint),
+            Self::Timeline => ("timeline", Icon::Timeline),
             Self::Insights => ("insights", Icon::Reports),
-            Self::Budget => ("budget", Icon::Budget),
+            Self::Budget => ("budget", Icon::Clock),
+            Self::Docs => ("docs", Icon::Doc),
             Self::Github => ("github", Icon::Github),
             Self::Triage => ("triage", Icon::Inbox),
-            Self::Timeline => ("timeline", Icon::Reports),
         }
     }
 }
@@ -53,6 +57,10 @@ fn current_page(this: &Workspace) -> Option<Page> {
         Some(Page::Budget)
     } else if this.github.is_some() {
         Some(Page::Github)
+    } else if this.docs.is_some() {
+        Some(Page::Docs)
+    } else if this.sprints.is_some() {
+        Some(Page::Sprints)
     } else if this.triage.is_some() {
         Some(Page::Triage)
     } else if this.timeline.is_some() {
@@ -62,7 +70,7 @@ fn current_page(this: &Workspace) -> Option<Page> {
     } else if let Some((view, _)) = this.open_view() {
         Some(Page::View(view))
     } else {
-        Some(Page::Layout(this.layout))
+        Some(Page::Issues)
     }
 }
 
@@ -80,9 +88,14 @@ impl Workspace {
         }
         self.select_project(project, window, cx);
         match page {
-            Page::Layout(layout) => self.set_layout(layout, window, cx),
+            Page::Issues => {
+                self.close_screens(window, cx);
+                self.set_layout(self.layout, window, cx);
+            }
+            Page::Sprints => self.open_sprints(window, cx),
             Page::Insights => self.open_insights(window, cx),
             Page::Budget => self.open_budget(window, cx),
+            Page::Docs => self.open_docs(window, cx),
             Page::Github => self.open_github(window, cx),
             Page::Triage => self.open_triage(window, cx),
             Page::Timeline => self.open_timeline(window, cx),
@@ -304,7 +317,14 @@ fn pages(
         .map(|v| (v.id, v.name.clone().into()))
         .collect();
     views.sort_by(|a, b| a.1.cmp(&b.1));
-    let total = views.len() + 5;
+    // Triage is a page only while something waits in it, or while it is the one open.
+    let triaged = this
+        .engine
+        .model()
+        .issues()
+        .any(|issue| issue.project == project && issue.triage && !issue.archived)
+        || current == Some(Page::Triage);
+    let total = views.len() + 7 + usize::from(triaged);
     let mut at = 0;
     let mut page = |page: Page, label: SharedString| {
         at += 1;
@@ -338,17 +358,18 @@ fn pages(
             .child(ui::icon(glyph, 15., ink))
             .child(div().flex_1().min_w_0().truncate().child(label))
     };
-    let list = page(Page::Layout(Layout::List), "List".into());
-    let board = page(Page::Layout(Layout::Board), "Board".into());
+    let issues = page(Page::Issues, "Issues".into());
     let saved: Vec<_> = views
         .into_iter()
         .map(|(view, label)| page(Page::View(view), label))
         .collect();
-    let insights = page(Page::Insights, "Insights".into());
-    let budget = page(Page::Budget, "Time & budget".into());
-    let github = page(Page::Github, "GitHub".into());
-    let triage = page(Page::Triage, "Triage".into());
+    let sprints = page(Page::Sprints, "Sprints".into());
     let timeline = page(Page::Timeline, "Timeline".into());
+    let insights = page(Page::Insights, "Insights".into());
+    let budget = page(Page::Budget, "Time".into());
+    let docs = page(Page::Docs, "Docs".into());
+    let github = page(Page::Github, "GitHub".into());
+    let triage = triaged.then(|| page(Page::Triage, "Triage".into()));
     div()
         .id(SharedString::from(format!("pages-{project}")))
         .role(Role::Group)
@@ -360,8 +381,7 @@ fn pages(
         .flex()
         .flex_col()
         .gap(px(1.))
-        .child(list)
-        .child(board)
+        .child(issues)
         .when(!saved.is_empty(), |pages| {
             pages.child(
                 div()
@@ -374,9 +394,11 @@ fn pages(
                     .children(saved),
             )
         })
-        .child(insights)
-        .child(triage)
+        .child(sprints)
         .child(timeline)
+        .child(insights)
         .child(budget)
+        .child(docs)
         .child(github)
+        .children(triage)
 }

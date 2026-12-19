@@ -2,6 +2,8 @@
 //! one (its webhook setup goes to the clipboard) and Shift+Delete to disconnect. The issue panel
 //! lists the branches, pull requests and commits that name the issue; Shift+B copies a branch
 //! name for it. GitHub does the linking: this file only shows it.
+mod activity;
+
 use std::collections::HashMap;
 
 use domain::{Action, GitLinkId, ProjectId, RepoId, Target, branch_name, can, repo_name};
@@ -25,6 +27,10 @@ pub(super) struct Screen {
     /// The screen itself, focused while it has no rows, so its keys still work.
     focus: FocusHandle,
     rows: HashMap<RepoId, FocusHandle>,
+    /// Which activity shows: pull requests, commits or branches, and their tabs.
+    tab: activity::Tab,
+    tabs: [FocusHandle; 3],
+    links: HashMap<GitLinkId, FocusHandle>,
 }
 
 /// The webhook events Loomis reads, as GitHub's form names them.
@@ -71,11 +77,16 @@ impl Workspace {
         self.close_reports(window, cx);
         self.close_triage(window, cx);
         self.close_timeline(window, cx);
+        self.close_docs(window, cx);
+        self.close_sprints(window, cx);
         if self.github.is_none() {
             self.close_picker(window, cx);
             self.github = Some(Screen {
                 focus: cx.focus_handle(),
                 rows: HashMap::new(),
+                tab: activity::Tab::default(),
+                tabs: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+                links: HashMap::new(),
             });
         }
         if let Some(screen) = &self.github
@@ -417,6 +428,7 @@ pub(super) fn render(
             .collect();
         (key, repos)
     };
+    let activity = activity::render(this, project, &p, cx);
     let screen = this.github.as_mut()?;
     screen
         .rows
@@ -459,11 +471,18 @@ pub(super) fn render(
             .bg(p.surface)
             .border_1()
             .border_color(p.border)
+            .overflow_y_scroll()
             .child(header(&key, may, &p))
+            .children(activity)
+            .child(section_title("Repositories"))
             .child(repo_list(rows, may, &p))
             .child(how_it_works(&key, &p))
             .into_any_element(),
     )
+}
+
+fn section_title(text: &'static str) -> impl IntoElement {
+    div().pt_2().font_weight(FontWeight::MEDIUM).child(text)
 }
 
 fn header(key: &str, may: bool, p: &theme::Palette) -> impl IntoElement {

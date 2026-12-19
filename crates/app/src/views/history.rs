@@ -188,6 +188,8 @@ impl Workspace {
         self.close_budget(window, cx);
         self.close_insights(window, cx);
         self.close_github(window, cx);
+        self.close_docs(window, cx);
+        self.close_sprints(window, cx);
         self.close_mine(window, cx);
         self.close_timesheet(window, cx);
         self.close_reports(window, cx);

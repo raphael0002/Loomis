@@ -10,7 +10,10 @@ use gpui_kit::{
     AnyElement, Div, Entity, FocusHandle, Focusable, FontWeight, ImageSource, Resource, Role,
     SharedString, Window,
     component::{
+        Sizable as _,
+        button::ButtonVariants as _,
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
+        menu::DropdownMenu as _,
         text::TextView,
     },
     div,
@@ -21,7 +24,8 @@ use protocol::{Assignee, BudgetKind, IssuePatch, Op, Set};
 use uuid::Uuid;
 
 use super::{
-    ArchiveIssue, CopyBranch, Layout, Workspace, github,
+    ArchiveIssue, CopyBranch, Layout, PickCycle, PickEstimate, PickMilestone, PickParent,
+    Workspace, github,
     picker::{Choice, Picker, PickerEvent, Value},
     planning::{self, Options},
     sidebar::control,
@@ -112,7 +116,7 @@ impl OpenPicker {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Property {
     Status,
     Priority,
@@ -253,6 +257,8 @@ impl Workspace {
         self.close_budget(window, cx);
         self.close_insights(window, cx);
         self.close_github(window, cx);
+        self.close_docs(window, cx);
+        self.close_sprints(window, cx);
         self.close_mine(window, cx);
         self.close_timesheet(window, cx);
         self.close_reports(window, cx);
@@ -1035,10 +1041,13 @@ pub(super) fn render(
     let thread_view = thread::view(&model, issue, &panel.thread);
     let region = format!("{number} {}", issue.title);
     let viewers = viewer_names(&model, issue.id);
+    let unset = unset_extras(&model, issue);
     drop(model);
+    let add = add_property(&unset, &panel.properties[0]);
     let rows: Vec<_> = properties
         .into_iter()
         .zip(&panel.properties)
+        .filter(|((property, ..), _)| !unset.contains(property))
         .map(|((property, name, value), focus)| {
             let lead = leads.of(property, &p, cx);
             let shown = match property {
@@ -1091,11 +1100,65 @@ pub(super) fn render(
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(Input::new(&panel.title).aria_label("Title")),
                     )
-                    .child(div().flex().flex_col().children(rows))
+                    .child(div().flex().flex_col().children(rows).children(add))
                     .children([sections, time])
                     .children(git)
                     .child(titled("Description", body, &p))
                     .child(thread),
+            )
+            .into_any_element(),
+    )
+}
+
+/// The rarely set properties this issue has no value for: their rows stay hidden until set.
+fn unset_extras(model: &client::Model, issue: &protocol::IssueRow) -> Vec<Property> {
+    let cycle_unset = issue
+        .cycle
+        .and_then(|id| model.cycle(id))
+        .is_none_or(|cycle| cycle.archived);
+    [
+        (Property::Parent, issue.parent.is_none()),
+        (Property::Milestone, issue.milestone.is_none()),
+        (Property::Cycle, cycle_unset),
+        (Property::Estimate, issue.estimate.is_none()),
+    ]
+    .into_iter()
+    .filter_map(|(property, unset)| unset.then_some(property))
+    .collect()
+}
+
+/// "Add property": a menu of the hidden rows; each opens its picker, as its key does.
+fn add_property(unset: &[Property], focus: &FocusHandle) -> Option<AnyElement> {
+    if unset.is_empty() {
+        return None;
+    }
+    let unset = unset.to_vec();
+    let focus = focus.clone();
+    Some(
+        div()
+            .pt_1()
+            .child(
+                ui::Button::new("add-property")
+                    .debug_selector(|| "add-property".to_owned())
+                    .label("Add property")
+                    .ghost()
+                    .small()
+                    .dropdown_menu(move |menu, _, _| {
+                        unset
+                            .iter()
+                            .fold(menu.action_context(focus.clone()), |menu, property| {
+                                let (label, action): (&str, Box<dyn gpui_kit::Action>) =
+                                    match property {
+                                        Property::Parent => ("Parent…", Box::new(PickParent)),
+                                        Property::Milestone => {
+                                            ("Milestone…", Box::new(PickMilestone))
+                                        }
+                                        Property::Cycle => ("Sprint…", Box::new(PickCycle)),
+                                        _ => ("Estimate…", Box::new(PickEstimate)),
+                                    };
+                                menu.menu(label, action)
+                            })
+                    }),
             )
             .into_any_element(),
     )

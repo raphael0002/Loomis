@@ -46,6 +46,22 @@ impl Model {
         links
     }
 
+    /// Every branch, pull request and commit linked to the project's issues, newest first.
+    pub fn git_activity(&self, project: ProjectId) -> Vec<&GitLinkRow> {
+        let mut links: Vec<&GitLinkRow> = self
+            .shown
+            .git_links
+            .values()
+            .filter(|link| link.project == project)
+            .collect();
+        links.sort_by(|a, b| {
+            b.updated_ms
+                .cmp(&a.updated_ms)
+                .then(a.external.cmp(&b.external))
+        });
+        links
+    }
+
     /// How many branches, pull requests and commits the repo links to issues.
     pub fn repo_link_count(&self, repo: RepoId) -> usize {
         self.shown.git_by_repo.get(&repo).map_or(0, Vec::len)
