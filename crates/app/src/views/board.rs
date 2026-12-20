@@ -7,7 +7,8 @@ use client::Engine;
 use domain::{Day, IssueId, Priority, ProjectId, SortKey, StatusCategory, UserId, WorkflowStateId};
 use gpui_kit::{
     AnimationExt, AnyElement, Div, DragMoveEvent, FocusHandle, FontWeight, Role, ScrollStrategy,
-    SharedString, UniformListScrollHandle, Window, div, prelude::*, uniform_list,
+    SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, relative,
+    uniform_list,
 };
 use protocol::{IssueRow, Op};
 
@@ -18,10 +19,10 @@ use super::{
 };
 use crate::{icons::Icon, motion, theme, ui};
 
-/// A card is 112 px tall with a 10 px gap below it; every slot in a column has this height.
+/// A card is 128 px tall with a 10 px gap below it; every slot in a column has this height.
 // ponytail: fixed height keeps columns virtualised; measure text if short cards look hollow.
-const SLOT: f32 = 122.;
-const CARD: f32 = 112.;
+const SLOT: f32 = 138.;
+const CARD: f32 = 128.;
 const COLUMN: f32 = 272.;
 /// Columns share the board's width between these, so a wide window gets wide cards.
 const COLUMN_MAX: f32 = 440.;
@@ -676,14 +677,15 @@ impl Board {
         .aria_position_in_set(row + 1)
         .aria_size_of_set(total)
         .h(px(CARD))
-        .p(px(12.))
+        .px(px(14.))
+        .py(px(12.))
         .flex()
         .flex_col()
-        .gap(px(6.))
+        .gap(px(7.))
         .overflow_hidden()
         .bg(p.card)
         .border_color(p.card_border)
-        .rounded(px(10.))
+        .rounded(px(12.))
         .shadow_xs()
         .hover({
             let strong = p.border_strong;
@@ -704,30 +706,38 @@ impl Board {
             div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(px(6.))
                 .child(
                     div()
                         .flex_none()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(px(5.))
+                        .bg(p.well)
                         .font_family(theme::MONO)
-                        .text_color(p.text_faint)
+                        .text_color(p.text_muted)
                         .text_size(px(11.))
                         .child(card.number.clone()),
                 )
                 .child(label_chips(&card.labels, p))
                 .when(card.archived, |line| line.child(planning::archived_tag(p)))
+                .child(div().flex_1())
                 .children(theme::priority_icon(("priority", row), card.priority, cx)),
         )
         .child(
             div()
                 .line_clamp(2)
-                .text_size(px(13.5))
+                .text_size(px(14.))
+                .line_height(px(19.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .when(card.archived, |title| title.text_color(p.text_muted))
                 .child(card.title.clone()),
         )
         .child(div().flex_1())
+        .when_some(card.subs, |card_el, (done, counted)| {
+            card_el.child(progress_bar(row, done, counted, p))
+        })
         .child(meta(card, row, p).child(footer(card, row, p)))
-        .into_any_element()
         .into_any_element()
     }
 }
@@ -914,6 +924,28 @@ fn column(
         .bg(p.well)
         .border_1()
         .border_color(p.card_border)
+        .child(column_head(index, column, count, add, may_create, p, cx))
+        .child(body)
+        .into_any_element()
+}
+
+/// The column's coloured top edge, its name and count, and the button that adds to it.
+fn column_head(
+    index: usize,
+    column: &Column,
+    count: usize,
+    add: ui::Button,
+    may_create: bool,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    div()
+        .child(
+            div()
+                .h(px(3.))
+                .rounded_t(px(12.))
+                .bg(p.status(column.category)),
+        )
         .child(
             div()
                 .h(px(44.))
@@ -931,6 +963,14 @@ fn column(
                 .child(column.name.clone())
                 .child(
                     div()
+                        .h(px(20.))
+                        .px(px(7.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .bg(p.raised)
+                        .font_family(theme::MONO)
+                        .text_size(px(11.5))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(p.text_muted)
                         .child(count.to_string()),
@@ -938,8 +978,6 @@ fn column(
                 .child(div().flex_1())
                 .when(may_create, |head| head.child(add)),
         )
-        .child(body)
-        .into_any_element()
 }
 
 /// The card's bottom row: due date and sub-issues done; the caller adds the footer.
@@ -991,33 +1029,31 @@ fn meta(card: &Card, row: usize, p: &theme::Palette) -> Div {
                     .child(points.to_string()),
             )
         })
-        .when_some(card.subs, |meta, (done, counted)| {
-            let percent = domain::progress_percent(done, counted);
-            let ink = if done == counted {
-                p.status(StatusCategory::Done)
-            } else {
-                p.text_muted
-            };
-            meta.child(
-                div()
-                    .id(("card-subs", row))
-                    .role(Role::Label)
-                    .aria_label(format!("{done} of {counted} sub-issues done"))
-                    .h(px(22.))
-                    .px(px(8.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(p.card_border)
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .text_size(px(11.5))
-                    .font_family(theme::MONO)
-                    .text_color(ink)
-                    .child(ui::icon(Icon::Tasks, 12., ink))
-                    .child(format!("{percent}%")),
-            )
-        })
+}
+
+/// How much of the card's sub-issues are done, as a thin bar that turns green when all are.
+fn progress_bar(row: usize, done: u32, counted: u32, p: &theme::Palette) -> Stateful<Div> {
+    let percent = domain::progress_percent(done, counted);
+    let fill = if done == counted {
+        p.status(StatusCategory::Done)
+    } else {
+        p.accent
+    };
+    div()
+        .id(("card-subs", row))
+        .role(Role::Label)
+        .aria_label(format!("{done} of {counted} sub-issues done"))
+        .h(px(4.))
+        .w_full()
+        .rounded_full()
+        .bg(p.raised)
+        .child(
+            div()
+                .h_full()
+                .w(relative(f32::from(percent) / 100.))
+                .rounded_full()
+                .bg(fill),
+        )
 }
 
 /// The time logged on it, then who has it: an avatar, or a dashed ring when nobody does.
