@@ -655,38 +655,57 @@ fn filter_tabs(
     ui::tab_list("inbox-filter", "Show", p).children(tabs)
 }
 
-/// "Inbox", how many are new, and Mark all read.
+/// The Inbox's title with its unread count, and Mark all read.
 fn header(unread: usize, p: &theme::Palette) -> Div {
+    let status = if unread == 0 {
+        "All caught up".to_owned()
+    } else {
+        format!("{unread} unread")
+    };
     div()
-        .px(px(20.))
+        .px(px(18.))
         .pt(px(18.))
-        .pb(px(14.))
+        .pb(px(12.))
         .flex()
         .items_center()
-        .gap(px(10.))
+        .gap(px(12.))
         .child(
             div()
-                .id("inbox-title")
-                .role(Role::Heading)
-                .aria_label("Inbox")
-                .text_size(px(20.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("Inbox"),
+                .size(px(36.))
+                .flex_none()
+                .rounded(px(10.))
+                .bg(p.info_bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(ui::icon(Icon::Inbox, 18., p.accent_text)),
         )
-        .when(unread > 0, |row| {
-            row.child(
-                div()
-                    .px(px(8.))
-                    .py(px(1.))
-                    .rounded(px(6.))
-                    .bg(p.info_bg)
-                    .text_color(p.accent_text)
-                    .font_family(theme::MONO)
-                    .text_size(px(11.5))
-                    .child(format!("{unread} new")),
-            )
-        })
-        .child(div().flex_1())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id("inbox-title")
+                        .role(Role::Heading)
+                        .aria_label("Inbox")
+                        .text_size(px(19.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Inbox"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(if unread == 0 {
+                            p.text_faint
+                        } else {
+                            p.accent_text
+                        })
+                        .child(status),
+                ),
+        )
         .child(
             ui::icon_button(
                 "inbox-read-all",
@@ -698,6 +717,7 @@ fn header(unread: usize, p: &theme::Palette) -> Div {
         )
 }
 
+/// One notification: an unread rail, who acted, what they did, the issue, and what they said.
 fn row(
     entry: Entry,
     focus: &FocusHandle,
@@ -713,87 +733,107 @@ fn row(
         focus,
         p,
     )
+    .relative()
     .flex()
     .items_start()
     .gap(px(12.))
     .px(px(12.))
     .py(px(10.))
-    .h(px(60.))
+    .h(px(82.))
     .overflow_hidden()
     .rounded(px(10.))
+    .when(!entry.read, |r| r.bg(p.info_bg))
+    .hover(|r| r.bg(p.hover))
     // Enter on a focused row arrives here too, as a keyboard click.
     .on_click(cx.listener(move |this, _, window, cx| this.open_notification(id, window, cx)))
-    .child(ui::avatar(&entry.actor, 32., false, p))
-    .child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(strong)
-                            .when(!entry.read, |name| name.font_weight(FontWeight::SEMIBOLD))
-                            .child(entry.actor),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(12.))
-                            .text_color(p.text_faint)
-                            .child(entry.when),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .text_size(px(13.))
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_family(theme::MONO)
-                            .text_size(px(11.5))
-                            .text_color(p.text_faint)
-                            .child(entry.key),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(strong)
-                            .child(entry.title),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.5))
-                            .text_color(p.text_muted)
-                            .child(entry.preview),
-                    )
-                    .when(!entry.read, |line| {
-                        line.child(div().size(px(7.)).flex_none().rounded_full().bg(p.accent))
-                    }),
-            ),
-    )
+    .when(!entry.read, |r| r.child(rail(p)))
+    .child(ui::avatar(&entry.actor, 34., false, p))
+    .child(lines(entry, strong, p))
     .into_any_element()
+}
+
+/// The accent bar beside an unread notification.
+fn rail(p: &theme::Palette) -> Div {
+    div()
+        .absolute()
+        .left(px(0.))
+        .top(px(14.))
+        .bottom(px(14.))
+        .w(px(3.))
+        .rounded(px(2.))
+        .bg(p.accent)
+}
+
+/// Who did what, the issue it was on, and what was said: one line each.
+fn lines(entry: Entry, strong: gpui_kit::Rgba, p: &theme::Palette) -> Div {
+    let verb = match entry.kind {
+        NotificationKind::Mention => "mentioned you on",
+        NotificationKind::Assigned | NotificationKind::Unknown => "assigned you",
+    };
+    let read = entry.read;
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(strong)
+                        .when(!read, |name| name.font_weight(FontWeight::SEMIBOLD))
+                        .child(format!("{} {verb}", entry.actor)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.5))
+                        .text_color(p.text_faint)
+                        .child(entry.when),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_none()
+                        .px(px(5.))
+                        .rounded(px(5.))
+                        .bg(p.well)
+                        .font_family(theme::MONO)
+                        .text_size(px(11.))
+                        .text_color(p.text_muted)
+                        .child(entry.key),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(strong)
+                        .child(entry.title),
+                ),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.))
+                .text_color(p.text_muted)
+                .child(entry.preview),
+        )
 }
 
 /// The right pane: the issue behind `entry`, its details, what happened, and what to do next.
@@ -816,35 +856,31 @@ fn preview_pane(
         .and_then(|issue| issue.due)
         .map_or_else(|| "No due date".to_owned(), |due| date_text(due, today()));
     let colour = theme::hex(project.map_or("", |p| p.color.as_str()), p.accent);
-    let status = status.map_or_else(String::new, |s| s.name.clone());
-    let place = format!("{} · {status}", project.map_or("", |p| p.name.as_str()));
+    let status = status.map_or_else(|| "No status".to_owned(), |s| s.name.clone());
+    let place = project.map_or_else(String::new, |p| p.name.clone());
+    let project_name = place.clone();
     drop(model);
     let Some(inbox) = this.inbox.as_ref() else {
         return div().id("inbox-preview-body");
     };
     let id = entry.id;
-    let read_label = if entry.read {
-        "Mark as unread, U"
-    } else {
-        "Mark as read, U"
-    };
     let event = match entry.kind {
-        NotificationKind::Mention => format!("{} mentioned you · {}", entry.actor, entry.when),
+        NotificationKind::Mention => format!("{} mentioned you", entry.actor),
         NotificationKind::Assigned | NotificationKind::Unknown => {
-            format!("{} assigned this to you · {}", entry.actor, entry.when)
+            format!("{} assigned this to you", entry.actor)
         }
     };
     div()
         .id("inbox-preview-body")
         .role(Role::Group)
         .aria_label(format!("Preview, {} {}", entry.key, entry.title))
-        .px(px(28.))
-        .pt(px(22.))
-        .pb(px(28.))
+        .px(px(32.))
+        .pt(px(26.))
+        .pb(px(32.))
         .flex()
         .flex_col()
-        .gap(px(18.))
-        .child(titled(entry, colour, place, p))
+        .gap(px(22.))
+        .child(titled(entry, colour, place, status, p))
         .child(
             div()
                 .flex()
@@ -857,119 +893,199 @@ fn preview_pane(
                         .child("Open issue"),
                 )
                 .child(
-                    ui::outlined("inbox-read", read_label, &inbox.read, p)
-                        .px(px(14.))
-                        .on_click(cx.listener(move |this, _, _, cx| this.flip_read(id, cx)))
-                        .child(if entry.read {
-                            "Mark as unread"
+                    ui::outlined(
+                        "inbox-read",
+                        if entry.read {
+                            "Mark as unread, U"
                         } else {
-                            "Mark as read"
-                        }),
+                            "Mark as read, U"
+                        },
+                        &inbox.read,
+                        p,
+                    )
+                    .px(px(14.))
+                    .on_click(cx.listener(move |this, _, _, cx| this.flip_read(id, cx)))
+                    .child(if entry.read {
+                        "Mark as unread"
+                    } else {
+                        "Mark as read"
+                    }),
                 ),
-        )
-        .child(
-            div()
-                .rounded(px(12.))
-                .border_1()
-                .border_color(p.card_border)
-                .bg(p.card)
-                .px(px(16.))
-                .py(px(8.))
-                .children(
-                    [
-                        ("Status", status),
-                        ("Assignee", assignee),
-                        ("Priority", priority.to_owned()),
-                        ("Due", due),
-                    ]
-                    .map(|(name, value)| detail(name, value, p)),
-                ),
-        )
-        .child(happened(entry, event, p))
-}
-
-/// The key, the title, and "Website · In progress".
-fn titled(entry: &Entry, colour: gpui_kit::Rgba, place: String, p: &theme::Palette) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .child(
-            div()
-                .font_family(theme::MONO)
-                .text_size(px(12.))
-                .text_color(p.text_faint)
-                .child(entry.key.clone()),
-        )
-        .child(
-            div()
-                .text_size(px(20.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(entry.title.clone()),
         )
         .child(
             div()
                 .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(section_label("Details", p))
+                .child(
+                    div()
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(p.card_border)
+                        .bg(p.card)
+                        .p(px(12.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .child(cell_pair(
+                            ("Assignee", assignee),
+                            ("Priority", priority.to_owned()),
+                            p,
+                        ))
+                        .child(cell_pair(("Due", due), ("Project", project_name), p)),
+                ),
+        )
+        .child(happened(entry, &event, p))
+}
+
+/// A small caption above a group of content.
+fn section_label(text: &'static str, p: &theme::Palette) -> Div {
+    div()
+        .text_size(px(11.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.text_faint)
+        .child(text)
+}
+
+/// The key, the title, and the project and status as chips.
+fn titled(
+    entry: &Entry,
+    colour: gpui_kit::Rgba,
+    place: String,
+    status: String,
+    p: &theme::Palette,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(
+            div()
+                .flex()
                 .items_center()
-                .gap(px(6.))
-                .text_size(px(12.5))
-                .text_color(p.text_muted)
-                .child(div().size(px(7.)).rounded_full().bg(colour))
-                .child(place),
+                .gap(px(8.))
+                .child(
+                    div()
+                        .px(px(7.))
+                        .py(px(2.))
+                        .rounded(px(6.))
+                        .bg(p.well)
+                        .font_family(theme::MONO)
+                        .text_size(px(12.))
+                        .text_color(p.text_muted)
+                        .child(entry.key.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(12.5))
+                        .text_color(p.text_muted)
+                        .child(div().size(px(8.)).rounded_full().bg(colour))
+                        .child(place),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(22.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(entry.title.clone()),
+        )
+        .child(
+            div().flex().child(
+                div()
+                    .px(px(10.))
+                    .py(px(3.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(p.card_border)
+                    .bg(p.card)
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(status),
+            ),
         )
 }
 
-/// Who did what and when, with what they wrote.
-fn happened(entry: &Entry, event: String, p: &theme::Palette) -> Div {
+/// Who did what and when, with what they wrote in a bubble beside their avatar.
+fn happened(entry: &Entry, event: &str, p: &theme::Palette) -> Div {
     div()
         .flex()
         .flex_col()
         .gap(px(8.))
-        .child(
-            div()
-                .text_size(px(12.5))
-                .text_color(p.text_muted)
-                .child(event),
-        )
+        .child(section_label("Activity", p))
         .child(
             div()
                 .flex()
                 .items_start()
                 .gap(px(10.))
-                .child(ui::avatar(&entry.actor, 28., false, p))
+                .child(ui::avatar(&entry.actor, 30., false, p))
                 .child(
                     div()
-                        .id("inbox-said")
-                        .role(Role::Label)
-                        .aria_label(entry.preview.clone())
-                        .max_w(px(520.))
-                        .px(px(14.))
-                        .py(px(10.))
-                        .rounded(px(12.))
-                        .bg(p.well)
-                        .border_1()
-                        .border_color(p.card_border)
-                        .text_size(px(13.5))
-                        .child(entry.preview.clone()),
+                        .max_w(px(540.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(p.text_muted)
+                                .child(format!("{event} · {}", entry.when)),
+                        )
+                        .child(
+                            div()
+                                .id("inbox-said")
+                                .role(Role::Label)
+                                .aria_label(entry.preview.clone())
+                                .px(px(14.))
+                                .py(px(10.))
+                                .rounded(px(12.))
+                                .bg(p.well)
+                                .border_1()
+                                .border_color(p.card_border)
+                                .text_size(px(13.5))
+                                .child(entry.preview.clone()),
+                        ),
                 ),
         )
 }
 
-/// One "Status   In progress" line of the details card.
-fn detail(name: &'static str, value: String, p: &theme::Palette) -> Div {
+/// Two details side by side, each a caption over its value.
+fn cell_pair(
+    left: (&'static str, String),
+    right: (&'static str, String),
+    p: &theme::Palette,
+) -> Div {
     div()
-        .h(px(34.))
         .flex()
-        .items_center()
-        .text_size(px(13.))
+        .gap(px(12.))
+        .child(detail_cell(left.0, left.1, p))
+        .child(detail_cell(right.0, right.1, p))
+}
+
+fn detail_cell(name: &'static str, value: String, p: &theme::Palette) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(3.))
         .child(
             div()
-                .w(px(104.))
-                .flex_none()
-                .text_color(p.text_muted)
+                .text_size(px(11.5))
+                .text_color(p.text_faint)
                 .child(name),
         )
-        .child(div().flex_1().min_w_0().truncate().child(value))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.5))
+                .font_weight(FontWeight::MEDIUM)
+                .child(value),
+        )
 }
 
 impl Inbox {
