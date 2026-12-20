@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use super::{
     ArchivePerson, ChangeCurrency, ChangeProjectRole, ChangeRole, ChangeTimeZone, CopyInvite,
-    InvitePeople, OpenPeople, ToggleFinance, ToggleTheme, Workspace,
+    InvitePeople, OpenPeople, ToggleFinance, ToggleTheme, Workspace, commands,
     panel::Aim,
     picker::{Choice, Picker, Value},
     sidebar::control,
@@ -39,8 +39,8 @@ pub(super) struct People {
     invite: Option<Invite>,
     /// The settings section shown.
     section: Section,
-    /// General, Members.
-    tabs: [FocusHandle; 2],
+    /// General, Members, Shortcuts.
+    tabs: [FocusHandle; 3],
     /// Invite people, then General's time zone, currency and theme buttons.
     buttons: [FocusHandle; 4],
 }
@@ -49,6 +49,7 @@ pub(super) struct People {
 enum Section {
     General,
     Members,
+    Shortcuts,
 }
 
 /// Enter in either invite field sends it.
@@ -709,6 +710,7 @@ pub(super) fn render(
             [&zone_button, &currency_button, &theme_button],
             &p,
         ),
+        Section::Shortcuts => shortcuts(&p),
     };
     Some(
         div()
@@ -765,11 +767,11 @@ impl Workspace {
     }
 }
 
-/// Settings' own sections: General and Members.
+/// Settings' own sections: General, Members and Shortcuts.
 fn nav(
     section: Section,
     count: usize,
-    tabs: &[FocusHandle; 2],
+    tabs: &[FocusHandle; 3],
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
@@ -796,7 +798,7 @@ fn nav(
             ))
             .child(div().flex_1().child(name))
     };
-    let [general, members] = tabs;
+    let [general, members, keys] = tabs;
     div()
         .w(px(230.))
         .flex_none()
@@ -851,7 +853,67 @@ fn nav(
                         members,
                     )
                     .child(ui::count(count, p)),
-                ),
+                )
+                .child(item(
+                    "settings-shortcuts",
+                    "Shortcuts",
+                    Icon::Keyboard,
+                    Section::Shortcuts,
+                    keys,
+                )),
+        )
+}
+
+/// Every command Ctrl+K lists, with the keys that run it.
+fn shortcuts(p: &theme::Palette) -> Div {
+    let listed = commands::COMMANDS.iter().filter(|command| command.listed);
+    div()
+        .flex()
+        .flex_col()
+        .child(section_head(
+            "Keyboard shortcuts",
+            div()
+                .text_size(px(13.))
+                .text_color(p.text_muted)
+                .child("Every key Loomis answers to. Ctrl+K finds any command by name."),
+            None,
+        ))
+        .child(
+            div()
+                .rounded(px(12.))
+                .border_1()
+                .border_color(p.card_border)
+                .bg(p.card)
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .children(listed.map(|command| shortcut_row(command, p))),
+        )
+}
+
+/// One command's name, and its first key as keycaps.
+fn shortcut_row(command: &commands::Command, p: &theme::Palette) -> Div {
+    div()
+        .min_h(px(42.))
+        .px(px(16.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .border_b_1()
+        .border_color(p.card_border)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.5))
+                .child(command.name),
+        )
+        .children(
+            command
+                .keys
+                .first()
+                .map(|keys| ui::kbd(commands::key_label(keys), p)),
         )
 }
 
@@ -950,7 +1012,7 @@ fn table(rows: Vec<AnyElement>, project: Option<&str>, p: &theme::Palette) -> Di
             .child(text);
         match width {
             Some(width) => cell.w(px(width)).flex_none(),
-            None => cell.flex_1(),
+            None => cell.flex_1().min_w(px(MEMBER)),
         }
     };
     div()
@@ -959,7 +1021,7 @@ fn table(rows: Vec<AnyElement>, project: Option<&str>, p: &theme::Palette) -> Di
         .border_color(p.card_border)
         .bg(p.card)
         .overflow_hidden()
-        .flex_none()
+        .w_full()
         .flex()
         .flex_col()
         .child(
@@ -1040,10 +1102,12 @@ fn invite_bar(
         )
 }
 
-const PROJECT: f32 = 110.;
-const ROLE: f32 = 120.;
-const FINANCE: f32 = 120.;
-const STATUS: f32 = 110.;
+const PROJECT: f32 = 90.;
+const ROLE: f32 = 96.;
+const FINANCE: f32 = 96.;
+const STATUS: f32 = 88.;
+/// The member's avatar and name never get less than this, however narrow the page.
+const MEMBER: f32 = 130.;
 
 /// One member: avatar, name and email, project role, role, finance access and status.
 fn row(
@@ -1081,7 +1145,7 @@ fn row(
     .child(
         div()
             .flex_1()
-            .min_w_0()
+            .min_w(px(MEMBER))
             .flex()
             .items_center()
             .gap(px(12.))

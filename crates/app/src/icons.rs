@@ -90,6 +90,7 @@ icons! {
     Clock => stroke "1.8", "M12 21a9 9 0 1 0 0-18a9 9 0 1 0 0 18zM12 7v5l3 2";
     Reports => stroke "1.8", "M5 20V11M12 20V5M19 20v-6";
     Settings => stroke "1.8", "M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4";
+    Keyboard => stroke "1.8", "M3 7h18v10H3zM7 10.5h.01M11 10.5h.01M15 10.5h.01M7 14h10";
     Board => stroke "1.8", "M4 4h5v16H4zM10.5 4h4v10h-4zM16 4h4v7h-4z";
     Project => stroke "1.8", "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z";
     Bookmark => stroke "1.8", "M6 4h12v17l-6-4l-6 4z";
