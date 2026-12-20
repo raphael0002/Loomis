@@ -348,6 +348,7 @@ fn sign_in_card(p: &theme::Palette, cx: &mut Context<Workspace>) -> AnyElement {
         .child(
             div()
                 .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap_0p5()
@@ -366,6 +367,7 @@ fn sign_in_card(p: &theme::Palette, cx: &mut Context<Workspace>) -> AnyElement {
                 .debug_selector(|| "github-connect".to_owned())
                 .label("Connect with GitHub")
                 .primary()
+                .flex_none()
                 .on_click(cx.listener(|this, _, _, cx| this.start_github_sign_in(cx))),
         )
         .into_any_element()
