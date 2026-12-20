@@ -398,12 +398,21 @@ fn column(
                         .font_weight(FontWeight::MEDIUM)
                         .child(heading),
                 )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(p.text_faint)
-                        .child(detail),
-                ),
+                .when(!detail.is_empty(), |head| {
+                    head.child(
+                        div()
+                            .h(px(20.))
+                            .px(px(7.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
+                            .bg(p.raised)
+                            .font_family(theme::MONO)
+                            .text_size(px(11.5))
+                            .text_color(p.text_muted)
+                            .child(detail),
+                    )
+                }),
         )
         .child(
             div()
@@ -468,9 +477,10 @@ fn sprint_card(sprint: &Sprint, rows: Vec<AnyElement>, p: &theme::Palette) -> An
         .aria_label(sprint.name.clone())
         .flex()
         .flex_col()
-        .gap_2()
-        .p_3()
-        .rounded(px(10.))
+        .gap(px(12.))
+        .p(px(16.))
+        .rounded(px(12.))
+        .bg(p.card)
         .border_1()
         .border_color(if sprint.state == When::Active {
             p.accent_text
@@ -546,7 +556,6 @@ fn item_row(
         points,
     } = item;
     let label = format!("{key} {title}");
-    let group = SharedString::from(format!("plan-group-{id}"));
     let button = action.map(|action| {
         let (selector, text, tip, to) = match action {
             Move::Into(sprint, name) => (
@@ -581,12 +590,13 @@ fn item_row(
         focus,
         p,
     )
-    .group(group.clone())
-    .h(px(34.))
-    .px_2()
+    .h(px(40.))
+    .px(px(10.))
+    .rounded(px(8.))
+    .hover(|row| row.bg(p.hover))
     .flex()
     .items_center()
-    .gap_2()
+    .gap(px(10.))
     .on_click(cx.listener(move |this, _, window, cx| this.open_panel(id, window, cx)))
     .child(ui::halo_dot(
         8.,
@@ -605,13 +615,7 @@ fn item_row(
     .when_some(points, |row, points| {
         row.child(ui::badge(format!("{points}"), p.raised, p.text_muted))
     })
-    .children(button.map(|button| {
-        // Shown under the pointer only, so the list reads as a list.
-        div()
-            .opacity(0.)
-            .group_hover(group.clone(), |reveal| reveal.opacity(1.))
-            .child(button)
-    }))
+    .children(button)
     .into_any_element()
 }
 
