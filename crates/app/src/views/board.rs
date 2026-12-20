@@ -832,7 +832,7 @@ pub(super) fn body(this: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
     div()
         .id("board")
         .flex_1()
-        .min_h_0()
+        .min_h(px(super::list::BODY_MIN))
         .min_w_0()
         .flex()
         .gap(px(12.))

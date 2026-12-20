@@ -607,6 +607,9 @@ fn cell(
         .child(ui::hover_fill(fill, 4., p.border.opacity(0.), p.border))
 }
 
+/// The least height the board or the list keeps; a shorter window scrolls the page instead.
+pub(super) const BODY_MIN: f32 = 340.;
+
 pub(super) fn render(
     this: &mut Workspace,
     window: &mut Window,
@@ -621,6 +624,8 @@ pub(super) fn render(
         .flex()
         .flex_col()
         .min_h_0()
+        // Short windows: the header scrolls away and the board or list keeps its height.
+        .overflow_y_scroll()
         .rounded(px(8.))
         .bg(p.surface)
         .border_1()
@@ -679,7 +684,7 @@ pub(super) fn render(
             .role(Role::List)
             .aria_label("Issues")
             .flex_1()
-            .min_h_0()
+            .min_h(px(BODY_MIN))
             .child(
                 uniform_list(
                     "issues",
