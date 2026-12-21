@@ -4,28 +4,25 @@ use std::collections::HashMap;
 
 use crate::scale::px;
 use domain::{
-    DomainError, IssueId, IssueType, Priority, ProjectId, SortKey, StatusCategory, TITLE_MAX,
-    TimeEntryId, UserId, issue_title,
+    DomainError, IssueId, IssueType, LabelId, Priority, ProjectId, SortKey, StatusCategory,
+    TITLE_MAX, TimeEntryId, UserId, WorkflowStateId, issue_title,
 };
 use gpui_kit::{
     AnyElement, BoxShadow, ClipboardItem, Div, Entity, FocusHandle, Focusable, FontWeight,
-    ImageSource, Resource, Rgba, Role, SharedString, Window,
+    ImageSource, Resource, Rgba, Role, SharedString, Toggled, Window,
     component::{
-        Sizable as _,
-        button::ButtonVariants as _,
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
-        menu::DropdownMenu as _,
         text::TextView,
     },
     div,
     prelude::*,
+    relative,
 };
 use protocol::{ActivityField, Assignee, BudgetKind, IssuePatch, Op, Set};
 use uuid::Uuid;
 
 use super::{
-    ArchiveIssue, Layout, PickCycle, PickEstimate, PickMilestone, PickParent, ToggleDone,
-    Workspace, github,
+    ArchiveIssue, Layout, ToggleDone, Workspace, github,
     picker::{Choice, Picker, PickerEvent, Value},
     planning::{self, Options},
     sidebar::control,
@@ -40,9 +37,9 @@ pub(super) struct Panel {
     /// The title Loomis last put in the field; the field is edited while it differs.
     shown: String,
     description: Option<Editing>,
-    /// One per row of `properties`.
+    /// One per `Property`, in its order: the current status chip, then the grid's fields.
     properties: [FocusHandle; 10],
-    /// Sub-issue and attachment buttons, by row id.
+    /// Sub-issue, attachment, status chip and label remove buttons, by id.
     sections: HashMap<Uuid, FocusHandle>,
     description_focus: FocusHandle,
     pub(super) thread: Thread,
@@ -1087,16 +1084,12 @@ pub(super) fn render(
             .title
             .update(cx, |input, cx| input.set_value(title, window, cx));
     }
-    let (properties, category) = properties(&model, issue);
-    let leads = Leads {
-        category,
-        priority: issue.priority,
-        assignee: issue
-            .assignee
-            .and_then(|user| model.members().find(|m| m.user == user))
-            .map(|member| member.name.clone()),
-    };
-    let mut chips = (!issue.labels.is_empty()).then(|| label_chips(&model, issue, &p));
+    let category = model
+        .states()
+        .find(|s| s.id == issue.state)
+        .map(|s| s.category);
+    let quick = quick_states(&model, issue);
+    let grid = Grid::of(&model, issue);
     let sections = planning::sections(&model, issue);
     let git = github::section(&model, issue);
     let time = time::section(&model, issue);
@@ -1108,24 +1101,20 @@ pub(super) fn render(
         |project| (project.name.clone(), theme::hex(&project.color, p.accent)),
     );
     let meta = created(&model, issue);
-    let done = category.is_some_and(|look| look.category == StatusCategory::Done);
+    let done = category == Some(StatusCategory::Done);
     let viewers = viewer_names(&model, issue.id);
-    let unset = unset_extras(&model, issue);
+    let issue_id = issue.id;
     drop(model);
-    let add = add_property(&unset, &panel.properties[0]);
-    let rows: Vec<_> = properties
-        .into_iter()
-        .zip(&panel.properties)
-        .filter(|((property, ..), _)| !unset.contains(property))
-        .map(|((property, name, value), focus)| {
-            let lead = leads.of(property, &p, cx);
-            let shown = match property {
-                Property::Labels => chips.take(),
-                _ => None,
-            };
-            property_row(property, name, value, lead, shown, focus, &p, cx)
-        })
-        .collect();
+    let title = title_field(&panel.title, window, &p, cx);
+    let chips = quick_chips(
+        issue_id,
+        quick,
+        &panel.properties[0],
+        &mut panel.sections,
+        &p,
+        cx,
+    );
+    let grid = grid.render(&panel.properties, &mut panel.sections, &p, cx);
     let body = description_view(
         panel.description.as_ref(),
         &panel.description_focus,
@@ -1154,12 +1143,13 @@ pub(super) fn render(
                     .gap(px(20.))
                     .child(
                         div()
-                            .debug_selector(|| "sheet-title".to_owned())
-                            .text_size(px(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(Input::new(&panel.title).aria_label("Title")),
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(title)
+                            .child(chips),
                     )
-                    .child(details(rows, add, &p))
+                    .child(grid)
                     .child(divided(titled("Description", body, &p), &p))
                     .children([sections, time].map(|section| divided(section, &p)))
                     .children(git.map(|section| divided(section, &p)))
@@ -1219,61 +1209,6 @@ fn created(model: &client::Model, issue: &protocol::IssueRow) -> String {
 fn made_ms(id: IssueId) -> Option<i64> {
     let (seconds, nanos) = id.as_uuid().get_timestamp()?.to_unix();
     Some(i64::try_from(seconds).ok()? * 1000 + i64::from(nanos / 1_000_000))
-}
-
-/// The rarely set properties this issue has no value for: their rows stay hidden until set.
-fn unset_extras(model: &client::Model, issue: &protocol::IssueRow) -> Vec<Property> {
-    let cycle_unset = issue
-        .cycle
-        .and_then(|id| model.cycle(id))
-        .is_none_or(|cycle| cycle.archived);
-    [
-        (Property::Parent, issue.parent.is_none()),
-        (Property::Milestone, issue.milestone.is_none()),
-        (Property::Cycle, cycle_unset),
-        (Property::Estimate, issue.estimate.is_none()),
-    ]
-    .into_iter()
-    .filter_map(|(property, unset)| unset.then_some(property))
-    .collect()
-}
-
-/// "Add property": a menu of the hidden rows; each opens its picker, as its key does.
-fn add_property(unset: &[Property], focus: &FocusHandle) -> Option<AnyElement> {
-    if unset.is_empty() {
-        return None;
-    }
-    let unset = unset.to_vec();
-    let focus = focus.clone();
-    Some(
-        div()
-            .pt_1()
-            .flex()
-            .child(
-                ui::Button::new("add-property")
-                    .debug_selector(|| "add-property".to_owned())
-                    .label("Add property")
-                    .ghost()
-                    .small()
-                    .dropdown_menu(move |menu, _, _| {
-                        unset
-                            .iter()
-                            .fold(menu.action_context(focus.clone()), |menu, property| {
-                                let (label, action): (&str, Box<dyn gpui_kit::Action>) =
-                                    match property {
-                                        Property::Parent => ("Parent…", Box::new(PickParent)),
-                                        Property::Milestone => {
-                                            ("Milestone…", Box::new(PickMilestone))
-                                        }
-                                        Property::Cycle => ("Sprint…", Box::new(PickCycle)),
-                                        _ => ("Estimate…", Box::new(PickEstimate)),
-                                    };
-                                menu.menu(label, action)
-                            })
-                    }),
-            )
-            .into_any_element(),
-    )
 }
 
 /// A section heading over its content.
@@ -1451,59 +1386,6 @@ fn viewing(names: &[String], p: &theme::Palette) -> Option<impl IntoElement> {
     )
 }
 
-/// "Status   ◌ Todo": the name on the left, a button that opens the picker on the right.
-/// `shown` replaces the value's text on screen; the accessible name keeps it.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one row's parts; a struct would only rename them"
-)]
-fn property_row(
-    property: Property,
-    name: &'static str,
-    value: String,
-    lead: Option<AnyElement>,
-    shown: Option<Div>,
-    focus: &FocusHandle,
-    p: &theme::Palette,
-    cx: &mut Context<Workspace>,
-) -> Div {
-    div()
-        .h(px(34.))
-        .flex()
-        .items_center()
-        .child(
-            div()
-                .w(px(104.))
-                .flex_none()
-                .text_size(px(13.))
-                .text_color(p.text_muted)
-                .child(name),
-        )
-        .child(
-            control(
-                SharedString::from(format!("property-{name}")),
-                Role::Button,
-                format!("{name}: {value}"),
-                focus,
-                p,
-            )
-            .flex_1()
-            .h_full()
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_2()
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_picker(property, window, cx);
-            }))
-            .children(lead)
-            .map(|button| match shown {
-                Some(shown) => button.child(shown),
-                None => button.child(value),
-            }),
-        )
-}
-
 /// The editor while editing, else the rendered Markdown (a button: click or E edits).
 fn description_view(
     editing: Option<&Editing>,
@@ -1562,161 +1444,6 @@ fn description_view(
         .into_any_element()
 }
 
-/// Each property's name and shown value, plus how its status icon draws.
-fn properties(
-    model: &client::Model,
-    issue: &protocol::IssueRow,
-) -> (
-    [(Property, &'static str, String); 10],
-    Option<theme::StatusLook>,
-) {
-    let state = model.states().find(|s| s.id == issue.state);
-    let assignee = issue.assignee.map_or_else(
-        || "Nobody".to_owned(),
-        |user| {
-            model
-                .members()
-                .find(|m| m.user == user)
-                .map_or_else(|| "Former member".to_owned(), |m| m.name.clone())
-        },
-    );
-    let labels: Vec<_> = issue
-        .labels
-        .iter()
-        .filter_map(|id| model.label(*id))
-        .map(|label| label.name.as_str())
-        .collect();
-    let labels = if labels.is_empty() {
-        "No labels".to_owned()
-    } else {
-        labels.join(", ")
-    };
-    let parent = issue.parent.and_then(|id| model.issue(id)).map_or_else(
-        || "No parent".to_owned(),
-        |parent| format!("{} {}", planning::issue_key(model, parent), parent.title),
-    );
-    let milestone = issue
-        .milestone
-        .and_then(|id| model.milestone(id))
-        .map_or_else(|| "No milestone".to_owned(), |m| m.name.clone());
-    let today = planning::today();
-    let cycle = issue
-        .cycle
-        .and_then(|id| model.cycle(id))
-        .filter(|c| !c.archived)
-        .map_or_else(|| "No cycle".to_owned(), |c| planning::cycle_text(c, today));
-    let done = state
-        .is_some_and(|s| matches!(s.category, StatusCategory::Done | StatusCategory::Canceled));
-    let due = issue.due.map_or_else(
-        || "No due date".to_owned(),
-        |day| {
-            let text = planning::date_text(day, today);
-            if day < today && !done {
-                format!("{text}, overdue")
-            } else {
-                text
-            }
-        },
-    );
-    let points = issue
-        .estimate
-        .map_or_else(|| "No estimate".to_owned(), planning::points_text);
-    let rows = [
-        (
-            Property::Status,
-            "Status",
-            state.map_or_else(String::new, |s| s.name.clone()),
-        ),
-        (
-            Property::Priority,
-            "Priority",
-            priority_label(issue.priority).to_owned(),
-        ),
-        (Property::Assignee, "Assignee", assignee),
-        (
-            Property::Type,
-            "Type",
-            type_label(issue.issue_type).to_owned(),
-        ),
-        (Property::Labels, "Labels", labels),
-        (Property::Parent, "Parent", parent),
-        (Property::Milestone, "Milestone", milestone),
-        (Property::Cycle, "Cycle", cycle),
-        (Property::Due, "Due date", due),
-        (Property::Estimate, "Estimate", points),
-    ];
-    (rows, state.map(theme::StatusLook::of))
-}
-
-/// The issue's labels as coloured chips; colour is never the only cue, the name is there too.
-fn label_chips(model: &client::Model, issue: &protocol::IssueRow, p: &theme::Palette) -> Div {
-    div().flex().flex_wrap().gap_1().children(
-        issue
-            .labels
-            .iter()
-            .filter_map(|id| model.label(*id))
-            .map(|label| {
-                div()
-                    .px_1p5()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(p.border)
-                    .text_size(px(12.))
-                    .child(
-                        div()
-                            .size(px(8.))
-                            .rounded_full()
-                            .bg(theme::hex(&label.color, p.text_muted)),
-                    )
-                    .child(label.name.clone())
-            }),
-    )
-}
-
-/// What the reference shows before a property's value: the status icon, the priority icon, the
-/// assignee's avatar.
-struct Leads {
-    category: Option<theme::StatusLook>,
-    priority: domain::Priority,
-    assignee: Option<String>,
-}
-
-impl Leads {
-    fn of(&self, property: Property, p: &theme::Palette, cx: &gpui_kit::App) -> Option<AnyElement> {
-        match property {
-            Property::Status => self.category.map(|category| {
-                theme::status_icon("panel-status", category, cx).into_any_element()
-            }),
-            Property::Priority => {
-                crate::components::priority::flag("panel-priority", self.priority, 14., p.mode)
-                    .map(IntoElement::into_any_element)
-            }
-            Property::Assignee => self
-                .assignee
-                .as_deref()
-                .map(|name| ui::avatar(name, 20., false, p).into_any_element()),
-            _ => None,
-        }
-    }
-}
-
-/// The issue's properties in one card, with Add property under them.
-fn details(rows: Vec<impl IntoElement>, add: Option<AnyElement>, p: &theme::Palette) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .p(px(6.))
-        .rounded(px(10.))
-        .border_1()
-        .border_color(p.card_border)
-        .bg(p.raised.opacity(0.35))
-        .children(rows)
-        .children(add.map(|add| div().px(px(4.)).pb(px(2.)).child(add)))
-}
-
 /// A section under the details, set apart by a hairline above it.
 fn divided(section: impl IntoElement, p: &theme::Palette) -> Div {
     div()
@@ -1724,4 +1451,558 @@ fn divided(section: impl IntoElement, p: &theme::Palette) -> Div {
         .border_t_1()
         .border_color(p.border)
         .child(section)
+}
+
+/// The title, as the design's borderless 20 px field: its edge shows only while it is being
+/// edited (`Main.dc.html:216`).
+fn title_field(
+    title: &Entity<InputState>,
+    window: &Window,
+    p: &theme::Palette,
+    cx: &gpui_kit::App,
+) -> Div {
+    let page = tokens::page(p.mode);
+    let editing = Focusable::focus_handle(title.read(cx), cx).is_focused(window);
+    div()
+        .debug_selector(|| "sheet-title".to_owned())
+        .ml(px(-8.))
+        .child(
+            Styled::h(
+                Input::new(title).aria_label("Title").appearance(false),
+                px(40.),
+            )
+            .w_full()
+            .px(px(8.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(if editing {
+                tokens::FOCUS_RING
+            } else {
+                page.card.opacity(0.)
+            })
+            .text_size(px(20.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(page.tx),
+        )
+}
+
+/// The statuses the sheet offers as chips: to do, in progress and done ones, in board order
+/// (`Main.dc.html:218`, the design's four). Backlog and Canceled stay in the S picker.
+fn quick_states(
+    model: &client::Model,
+    issue: &protocol::IssueRow,
+) -> Vec<(WorkflowStateId, SharedString, theme::StatusLook, bool)> {
+    let mut states: Vec<_> = model
+        .states()
+        .filter(|s| s.project == issue.project)
+        .filter(|s| {
+            matches!(
+                s.category,
+                StatusCategory::Todo | StatusCategory::InProgress | StatusCategory::Done
+            )
+        })
+        .collect();
+    states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+    states
+        .into_iter()
+        .map(|s| {
+            let look = theme::StatusLook::of(s);
+            (s.id, s.name.clone().into(), look, s.id == issue.state)
+        })
+        .collect()
+}
+
+/// One chip per status: the current one filled in its pill colours, the others outlined; a
+/// click moves the task there (`Main.dc.html:218`).
+fn quick_chips(
+    issue: IssueId,
+    states: Vec<(WorkflowStateId, SharedString, theme::StatusLook, bool)>,
+    current: &FocusHandle,
+    focus: &mut HashMap<Uuid, FocusHandle>,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let page = tokens::page(p.mode);
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(px(6.))
+        .children(states.into_iter().map(|(state, name, look, on)| {
+            let (fill, ink) = page.status_pills[look.slot()];
+            let (edge, fill, ink) = if on {
+                (fill.opacity(0.), fill, ink)
+            } else {
+                (page.b2, fill.opacity(0.), page.tx3)
+            };
+            // The current chip holds the Status slot; the others are kept by state.
+            let handle = if on {
+                current.clone()
+            } else {
+                focus
+                    .entry(state.as_uuid())
+                    .or_insert_with(|| cx.focus_handle().tab_stop(true))
+                    .clone()
+            };
+            control(
+                SharedString::from(format!("quick-{}", state.as_uuid())),
+                Role::Button,
+                format!("Status {name}"),
+                &handle,
+                p,
+            )
+            .debug_selector({
+                let name = name.clone();
+                move || format!("quick-{name}")
+            })
+            .aria_toggled(Toggled::from(on))
+            .h(px(28.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .rounded_full()
+            .border_color(edge)
+            .bg(fill)
+            .text_color(ink)
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .when(!on, |chip| {
+                chip.on_click(cx.listener(move |this, _, _, cx| {
+                    this.pick_all(&[issue], Value::State(state), cx);
+                }))
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(7.))
+                    .rounded_full()
+                    .bg(look.colour(p)),
+            )
+            .child(name)
+        }))
+}
+
+/// What the sheet's grid shows (`Main.dc.html:222-235`).
+struct Grid {
+    issue: IssueId,
+    /// Name and avatar slot.
+    assignee: Option<(SharedString, usize)>,
+    priority: Priority,
+    /// The date, how far off it is, and whether that is late.
+    due: Option<(String, String, bool)>,
+    estimate: Option<u16>,
+    sprint: String,
+    labels: Vec<(LabelId, SharedString)>,
+    percent: u8,
+    /// Type unless Task, and Parent and Milestone once set: the design has no rows for them.
+    extra: Vec<(Property, &'static str, String)>,
+}
+
+impl Grid {
+    fn of(model: &client::Model, issue: &protocol::IssueRow) -> Self {
+        let today = planning::today();
+        let categories: HashMap<_, _> = model.states().map(|s| (s.id, s.category)).collect();
+        let own = categories.get(&issue.state).copied();
+        let closed = matches!(own, Some(StatusCategory::Done | StatusCategory::Canceled));
+        let slots = super::project_header::avatar_slots(model);
+        let assignee = issue.assignee.map(|user| {
+            let name = model
+                .member(user)
+                .map_or_else(|| "Former member".to_owned(), |m| m.name.clone());
+            (
+                SharedString::from(name),
+                slots.get(&user).copied().unwrap_or(0),
+            )
+        });
+        let due = issue.due.map(|day| {
+            let (note, late) = planning::due_note(day, today, closed);
+            (planning::long_date(day), note, late)
+        });
+        let sprint = issue
+            .cycle
+            .and_then(|id| model.cycle(id))
+            .filter(|cycle| !cycle.archived)
+            .map_or_else(|| "Backlog".to_owned(), planning::sprint_text);
+        let labels = issue
+            .labels
+            .iter()
+            .filter_map(|id| model.label(*id))
+            .map(|label| (label.id, label.name.clone().into()))
+            .collect();
+        // As its card counts it (UX-06 D9).
+        let subs = super::board::sub_issues(model, issue.project, &categories)
+            .get(&issue.id)
+            .copied()
+            .unwrap_or_default();
+        let mut extra = Vec::new();
+        if issue.issue_type != IssueType::Task {
+            extra.push((
+                Property::Type,
+                "Type",
+                type_label(issue.issue_type).to_owned(),
+            ));
+        }
+        if let Some(parent) = issue.parent.and_then(|id| model.issue(id)) {
+            let text = format!("{} {}", planning::issue_key(model, parent), parent.title);
+            extra.push((Property::Parent, "Parent", text));
+        }
+        if let Some(milestone) = issue.milestone.and_then(|id| model.milestone(id)) {
+            extra.push((Property::Milestone, "Milestone", milestone.name.clone()));
+        }
+        Self {
+            issue: issue.id,
+            assignee,
+            priority: issue.priority,
+            due,
+            estimate: issue.estimate,
+            sprint,
+            labels,
+            percent: domain::task_percent(subs, own),
+            extra,
+        }
+    }
+
+    fn render(
+        self,
+        focus: &[FocusHandle; 10],
+        sections: &mut HashMap<Uuid, FocusHandle>,
+        p: &theme::Palette,
+        cx: &mut Context<Workspace>,
+    ) -> Div {
+        let page = tokens::page(p.mode);
+        let who: SharedString = self
+            .assignee
+            .as_ref()
+            .map_or_else(|| "Nobody".into(), |(name, _)| name.clone());
+        let face = self
+            .assignee
+            .as_ref()
+            .map(|(name, slot)| face(name, *slot, p).into_any_element());
+        let assignee =
+            select(Property::Assignee, "Assignee", who, face, &focus[2], p, cx).pl(px(8.));
+        let flag = crate::components::priority::flag("sheet-priority", self.priority, 14., p.mode)
+            .map(IntoElement::into_any_element);
+        let label = priority_label(self.priority).into();
+        let priority = select(
+            Property::Priority,
+            "Priority",
+            label,
+            flag,
+            &focus[1],
+            p,
+            cx,
+        )
+        .pl(px(12.));
+        let sprint = select(
+            Property::Cycle,
+            "Sprint",
+            self.sprint.into(),
+            None,
+            &focus[7],
+            p,
+            cx,
+        );
+        let extra: Vec<_> = self
+            .extra
+            .into_iter()
+            .map(|(property, name, value)| {
+                // The focus slots follow `Property`'s order.
+                let at = property as usize;
+                let value = select(property, name, value.into(), None, &focus[at], p, cx);
+                grid_row(name, value, &page)
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .text_size(px(13.))
+            .child(grid_row("Assignee", assignee, &page))
+            .child(grid_row("Priority", priority, &page))
+            .child(grid_row(
+                "Due date",
+                due_field(self.due, &focus[8], p, cx),
+                &page,
+            ))
+            .child(grid_row(
+                "Estimate",
+                estimate_field(self.estimate, &focus[9], p, cx),
+                &page,
+            ))
+            .child(grid_row("Sprint", sprint, &page))
+            .children(extra)
+            .child(grid_row(
+                "Labels",
+                label_chips(self.issue, self.labels, &focus[4], sections, p, cx),
+                &page,
+            ))
+            .child(grid_row("Progress", progress_bar(self.percent, p), &page))
+    }
+}
+
+/// A `select` lookalike: the value, after an optional lead, with a chevron; a click opens the
+/// property's picker (`Main.dc.html:224-233`).
+fn select(
+    property: Property,
+    name: &'static str,
+    value: SharedString,
+    lead: Option<AnyElement>,
+    focus: &FocusHandle,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> gpui_kit::Stateful<Div> {
+    field(
+        SharedString::from(format!("property-{name}")),
+        format!("{name}: {value}"),
+        focus,
+        p,
+    )
+    .w_full()
+    .on_click(opens(property, cx))
+    .children(lead)
+    .child(div().flex_1().min_w_0().truncate().child(value))
+    .child(ui::icon(Icon::ChevronDown, 14., tokens::page(p.mode).mu))
+}
+
+/// The due date in a 170 px field, then how far off it is, red once late (`Main.dc.html:227`).
+fn due_field(
+    due: Option<(String, String, bool)>,
+    focus: &FocusHandle,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let page = tokens::page(p.mode);
+    let text = due
+        .as_ref()
+        .map_or_else(|| "No due date".to_owned(), |(text, ..)| text.clone());
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            field("property-Due date", format!("Due date: {text}"), focus, p)
+                .w(px(170.))
+                .on_click(opens(Property::Due, cx))
+                .child(div().flex_1().truncate().child(text))
+                .child(ui::icon(Icon::Due, 14., page.mu)),
+        )
+        .children(due.map(|(_, note, late)| {
+            div()
+                .text_size(px(12.))
+                .text_color(if late { page.late } else { page.mu })
+                .child(note)
+        }))
+}
+
+/// The estimate in an 80 px field, then "points" (`Main.dc.html:229`).
+fn estimate_field(
+    estimate: Option<u16>,
+    focus: &FocusHandle,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let page = tokens::page(p.mode);
+    let points = estimate.map_or_else(String::new, |n| n.to_string());
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            field(
+                "property-Estimate",
+                if points.is_empty() {
+                    "Estimate: No estimate".to_owned()
+                } else {
+                    format!("Estimate: {points} points")
+                },
+                focus,
+                p,
+            )
+            .w(px(80.))
+            .on_click(opens(Property::Estimate, cx))
+            .font_family(theme::MONO)
+            .font_features(theme::tabular())
+            .child(points),
+        )
+        .child(
+            div()
+                .text_size(px(12.5))
+                .text_color(page.mu)
+                .child("points"),
+        )
+}
+
+/// Progress as a 4 px bar and its percentage. The design's slider sets it by hand; here it is
+/// derived from the work (UX-06 D9), so it only shows.
+fn progress_bar(percent: u8, p: &theme::Palette) -> gpui_kit::Stateful<Div> {
+    let page = tokens::page(p.mode);
+    div()
+        .id("sheet-progress")
+        .role(Role::ProgressIndicator)
+        .aria_label(format!("Progress, {percent}%"))
+        .w_full()
+        .h(px(34.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(
+            div()
+                .flex_1()
+                .h(px(4.))
+                .rounded(px(2.))
+                .bg(page.track)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(f32::from(percent) / 100.))
+                        .bg(p.accent),
+                ),
+        )
+        .child(
+            div()
+                .w(px(40.))
+                .flex()
+                .justify_end()
+                .font_family(theme::MONO)
+                .font_features(theme::tabular())
+                .text_size(px(12.5))
+                .text_color(page.tx2)
+                .child(format!("{percent}%")),
+        )
+}
+
+/// A click that opens `property`'s picker.
+fn opens(
+    property: Property,
+    cx: &mut Context<Workspace>,
+) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static {
+    cx.listener(move |this, _: &gpui_kit::ClickEvent, window, cx| {
+        this.open_picker(property, window, cx);
+    })
+}
+
+/// One row of the grid: the name in a 112 px column, then the value (`Main.dc.html:222`).
+fn grid_row(name: &'static str, value: impl IntoElement, page: &tokens::PageColors) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(
+            div()
+                .w(px(112.))
+                .flex_none()
+                .text_color(page.mu)
+                .child(name),
+        )
+        .child(div().flex_1().min_w_0().flex().child(value))
+}
+
+/// A `.fld` lookalike: 34 px, 10 px across, 8 px round, a `b2` edge on `card` that darkens under
+/// the pointer (`Main.dc.html:24-25`). A click opens the property's picker.
+fn field(
+    id: impl Into<SharedString>,
+    label: String,
+    focus: &FocusHandle,
+    p: &theme::Palette,
+) -> gpui_kit::Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let edge = page.b4;
+    let id = id.into();
+    let selector = id.to_string();
+    control(id, Role::Button, label, focus, p)
+        .debug_selector(move || selector.clone())
+        .h(px(34.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .rounded(px(8.))
+        .border_color(page.b2)
+        .bg(page.card)
+        .text_color(page.tx)
+        .hover(move |field| field.border_color(edge))
+}
+
+/// An avatar in a field: 22 px, in the person's colours (`Main.dc.html:224`).
+fn face(name: &str, slot: usize, p: &theme::Palette) -> Div {
+    let (fill, ink) = tokens::avatar(slot, p.mode);
+    ui::avatar(name, 22., false, p)
+        .flex_none()
+        .bg(fill)
+        .text_color(ink)
+        .text_size(px(9.))
+        .font_weight(FontWeight::SEMIBOLD)
+}
+
+/// The labels as pills, each with its remove button, then "+ Add label", which opens the labels
+/// picker (`Main.dc.html:234`).
+fn label_chips(
+    issue: IssueId,
+    labels: Vec<(LabelId, SharedString)>,
+    focus: &FocusHandle,
+    removers: &mut HashMap<Uuid, FocusHandle>,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let page = tokens::page(p.mode);
+    let hov = page.hov;
+    div()
+        .min_h(px(34.))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.))
+        .children(labels.into_iter().map(|(label, name)| {
+            div()
+                .h(px(24.))
+                .pl(px(9.))
+                .pr(px(4.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .rounded_full()
+                .bg(page.seg)
+                .border_1()
+                .border_color(page.b1)
+                .text_size(px(12.))
+                .text_color(page.tx2)
+                .child(name.clone())
+                .child(
+                    control(
+                        SharedString::from(format!("remove-{}", label.as_uuid())),
+                        Role::Button,
+                        format!("Remove label {name}"),
+                        &removers
+                            .entry(label.as_uuid())
+                            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+                            .clone(),
+                        p,
+                    )
+                    .size(px(18.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(move |button| button.bg(hov))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_label(&[issue], label, cx);
+                    }))
+                    .child(ui::icon(Icon::RemoveLabel, 10., page.mu)),
+                )
+        }))
+        .child(
+            control("property-Labels", Role::Button, "Add label", focus, p)
+                .h(px(26.))
+                .w(px(110.))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .text_size(px(12.5))
+                .text_color(page.mu2)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_picker(Property::Labels, window, cx);
+                }))
+                .child("+ Add label"),
+        )
 }

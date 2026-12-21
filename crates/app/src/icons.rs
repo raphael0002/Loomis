@@ -59,6 +59,7 @@ icons! {
     Mark => stroke "3", "M7 7v10M12 7v6M17 7v8";
     CheckAll => stroke "1.8", "M18 6L7 17l-5-5M22 10l-7.5 7.5L13 16";
     X => stroke "2", "M18 6L6 18M6 6l12 12";
+    RemoveLabel => stroke "2.6", "M6 6l12 12M18 6L6 18";
     Check => stroke "2", "M5 12.5l4.5 4.5L19 7.5";
     Doc => stroke "1.8", "M7 3h7l5 5v13H7zM14 3v5h5";
     Upload => stroke "1.8", "M12 15V4M7 9l5-5l5 5M20 15v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4";

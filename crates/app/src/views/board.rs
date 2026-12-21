@@ -94,13 +94,7 @@ fn card_of(issue: &IssueRow, lookup: &Lookup<'_>, pulls: usize) -> Card {
             day < lookup.today && !closed,
         )
     });
-    let (done, counted) = lookup
-        .subs
-        .get(&issue.id)
-        .copied()
-        .filter(|(_, counted)| *counted > 0)
-        .or_else(|| category.map(domain::progress_step))
-        .unwrap_or_default();
+    let subs = lookup.subs.get(&issue.id).copied().unwrap_or_default();
     Card {
         id: issue.id,
         sort_key: issue.sort_key.clone(),
@@ -111,14 +105,14 @@ fn card_of(issue: &IssueRow, lookup: &Lookup<'_>, pulls: usize) -> Card {
         priority: issue.priority,
         assignee,
         due,
-        percent: domain::progress_percent(done, counted),
+        percent: domain::task_percent(subs, category),
         pulls,
         archived: issue.archived,
     }
 }
 
 /// Sub-issues done and counted, by parent.
-fn sub_issues(
+pub(super) fn sub_issues(
     model: &client::Model,
     project: ProjectId,
     category: &HashMap<WorkflowStateId, StatusCategory>,

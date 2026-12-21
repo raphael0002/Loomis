@@ -53,6 +53,17 @@ pub fn progress_percent(done: u32, total: u32) -> u8 {
     u8::try_from(percent).unwrap_or(100)
 }
 
+/// A task's progress (UX-06 D9): its counted sub-issues, `subs` as done and counted, when it has
+/// any; else its own status.
+pub fn task_percent(subs: (u32, u32), own: Option<StatusCategory>) -> u8 {
+    let (done, counted) = if subs.1 > 0 {
+        subs
+    } else {
+        own.map_or((0, 0), progress_step)
+    };
+    progress_percent(done, counted)
+}
+
 /// One person's logged time over a Monday-to-Sunday week.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WeekHours {

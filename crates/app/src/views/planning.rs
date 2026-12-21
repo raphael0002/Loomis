@@ -122,6 +122,46 @@ pub(super) fn day_text(day: Day, today: Day) -> String {
     }
 }
 
+/// How far off a due date is, as the sheet says it beside the date, and whether that is late:
+/// "Completed" once the work is closed, else "Due today", "In 3 days" or "Overdue by 1 day"
+/// (`Main.dc.html:436`).
+pub(super) fn due_note(due: Day, today: Day, closed: bool) -> (String, bool) {
+    let left = due.days() - today.days();
+    let days = |n: i32| {
+        if n == 1 {
+            "1 day".to_owned()
+        } else {
+            format!("{n} days")
+        }
+    };
+    let note = match left {
+        _ if closed => "Completed".to_owned(),
+        0 => "Due today".to_owned(),
+        left if left < 0 => format!("Overdue by {}", days(-left)),
+        left => format!("In {}", days(left)),
+    };
+    (note, left < 0 && !closed)
+}
+
+/// A sprint as the sheet names it: "Sprint 14 · Dec 7 – 20", or "Sprint 15 · Dec 21 – Jan 3"
+/// across a month (`Main.dc.html:233`).
+pub(super) fn sprint_text(cycle: &CycleRow) -> String {
+    let (_, from_month, from) = cycle.starts.ymd();
+    let (_, to_month, to) = cycle.ends.ymd();
+    let month = |m: u32| MONTHS[(m as usize).saturating_sub(1) % 12];
+    let number = if cycle.number == 0 {
+        "…".to_owned()
+    } else {
+        cycle.number.to_string()
+    };
+    let end = if to_month == from_month {
+        to.to_string()
+    } else {
+        format!("{} {to}", month(to_month))
+    };
+    format!("Sprint {number} · {} {from} – {end}", month(from_month))
+}
+
 /// "December 20, 2026", as the list's Due date column shows it (`Main.dc.html:366`).
 pub(super) fn long_date(day: Day) -> String {
     const LONG: [&str; 12] = [
