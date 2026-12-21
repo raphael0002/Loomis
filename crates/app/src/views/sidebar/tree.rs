@@ -1,10 +1,11 @@
-//! The workspace's projects as a tree: each opens to its List, Board, saved views, Insights,
-//! Time & budget and GitHub. Right opens a project from the keyboard, Left closes it.
+//! The workspace's projects as a tree (`Sidebar.dc.html:37`): each opens to Board, Timeline,
+//! Sprints, Backlog, Documents, GitHub and Reports, then its milestones. Right opens a project
+//! from the keyboard, Left closes it.
 use crate::ui::tokens;
 use std::collections::HashMap;
 
 use crate::scale::px;
-use domain::{ProjectId, ViewId};
+use domain::{MilestoneId, ProjectId};
 use gpui_kit::{
     AnimationExt, AnyElement, Div, FontWeight, Rgba, Role, SharedString, Window, div, prelude::*,
 };
@@ -15,63 +16,57 @@ use crate::{
     motion,
     theme::{self, Palette},
     ui,
-    views::{ColumnLeft, ColumnRight, CreateProject},
+    views::{ColumnLeft, ColumnRight, CreateProject, planning::date_text, planning::today},
 };
 
 /// A page of a project, as the tree lists it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     /// The board or list, whichever the header's tab last chose.
-    Issues,
-    View(ViewId),
-    Sprints,
+    Board,
     Timeline,
-    Insights,
-    Budget,
+    Sprints,
+    /// Opens Sprints until the Backlog page lands (UX-06 step 6).
+    Backlog,
     Docs,
     Github,
-    Triage,
+    Reports,
+    /// Opens the Timeline.
+    Milestone(MilestoneId),
 }
 
 impl Page {
     /// Selector key and icon.
     fn parts(self) -> (&'static str, Icon) {
         match self {
-            Self::Issues => ("issues", Icon::Board),
-            Self::View(_) => ("view", Icon::Bookmark),
-            Self::Sprints => ("sprints", Icon::Sprint),
+            Self::Board => ("board", Icon::Board),
             Self::Timeline => ("timeline", Icon::Timeline),
-            Self::Insights => ("insights", Icon::Reports),
-            Self::Budget => ("budget", Icon::Clock),
+            Self::Sprints => ("sprints", Icon::Sprint),
+            Self::Backlog => ("backlog", Icon::Backlog),
             Self::Docs => ("docs", Icon::Doc),
             Self::Github => ("github", Icon::Github),
-            Self::Triage => ("triage", Icon::Inbox),
+            Self::Reports => ("reports", Icon::Reports),
+            Self::Milestone(_) => ("milestone", Icon::Flag),
         }
     }
 }
 
-/// The page the selected project shows; `None` when a workspace page is open instead.
+/// The page the selected project shows; `None` when a page the tree does not list is open.
 fn current_page(this: &Workspace) -> Option<Page> {
-    if this.insights.is_some() {
-        Some(Page::Insights)
-    } else if this.budget.is_some() {
-        Some(Page::Budget)
-    } else if this.github.is_some() {
+    if this.github.is_some() {
         Some(Page::Github)
     } else if this.docs.is_some() {
         Some(Page::Docs)
     } else if this.sprints.is_some() {
         Some(Page::Sprints)
-    } else if this.triage.is_some() {
-        Some(Page::Triage)
     } else if this.timeline.is_some() {
         Some(Page::Timeline)
+    } else if this.reports.is_some() {
+        Some(Page::Reports)
     } else if this.screen_open() {
         None
-    } else if let Some((view, _)) = this.open_view() {
-        Some(Page::View(view))
     } else {
-        Some(Page::Issues)
+        Some(Page::Board)
     }
 }
 
@@ -84,27 +79,21 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.issue_dialog = None;
-        if let Page::View(view) = page {
-            return self.open_saved_view(view, window, cx);
-        }
         self.select_project(project, window, cx);
         match page {
             // Every issue of the project: a saved view that was open steps aside.
-            Page::Issues => {
+            Page::Board => {
                 if self.view.saved.is_some() {
                     self.reset_view();
                 }
                 self.focus.focus(window, cx);
                 cx.notify();
             }
-            Page::Sprints => self.open_sprints(window, cx),
-            Page::Insights => self.open_insights(window, cx),
-            Page::Budget => self.open_budget(window, cx),
+            Page::Sprints | Page::Backlog => self.open_sprints(window, cx),
             Page::Docs => self.open_docs(window, cx),
             Page::Github => self.open_github(window, cx),
-            Page::Triage => self.open_triage(window, cx),
-            Page::Timeline => self.open_timeline(window, cx),
-            Page::View(_) => {}
+            Page::Reports => self.open_reports(window, cx),
+            Page::Timeline | Page::Milestone(_) => self.open_timeline(window, cx),
         }
     }
 }
@@ -306,8 +295,8 @@ fn item(
     item.child(pages(this, id, &name, current, p, cx))
         .into_any_element()
 }
-
-/// The pages of an open project; its saved views sit in their own group, by name.
+/// The pages of an open project, then its milestones, each with its target date in the
+/// design's `date` colour (Geist Mono 11/600).
 fn pages(
     this: &mut Workspace,
     project: ProjectId,
@@ -316,30 +305,37 @@ fn pages(
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> gpui_kit::Stateful<Div> {
-    let mut views: Vec<(ViewId, SharedString)> = this
+    let t = tokens::sidebar(p.mode);
+    let today = today();
+    let milestones: Vec<(MilestoneId, SharedString, Option<String>)> = this
         .engine
         .model()
-        .views()
-        .filter(|v| v.project == project && !v.archived)
-        .map(|v| (v.id, v.name.clone().into()))
+        .milestones(project)
+        .into_iter()
+        .filter(|m| !m.archived)
+        .map(|m| {
+            let date = m.target.map(|day| date_text(day, today));
+            (m.id, m.name.clone().into(), date)
+        })
         .collect();
-    views.sort_by(|a, b| a.1.cmp(&b.1));
-    // Triage is a page only while something waits in it, or while it is the one open.
-    let triaged = this
-        .engine
-        .model()
-        .issues()
-        .any(|issue| issue.project == project && issue.triage && !issue.archived)
-        || current == Some(Page::Triage);
-    let total = views.len() + 7 + usize::from(triaged);
+    let list = [
+        (Page::Board, "Board"),
+        (Page::Timeline, "Timeline"),
+        (Page::Sprints, "Sprints"),
+        (Page::Backlog, "Backlog"),
+        (Page::Docs, "Documents"),
+        (Page::Github, "GitHub"),
+        (Page::Reports, "Reports"),
+    ];
+    let total = list.len() + milestones.len();
     let mut at = 0;
-    let mut page = |page: Page, label: SharedString| {
+    let mut page = |page: Page, label: SharedString, date: Option<String>| {
         at += 1;
         let (key, glyph) = page.parts();
         let (element, selector) = match page {
-            Page::View(view) => (
-                SharedString::from(format!("view-{}", view.as_uuid())),
-                format!("view-{label}"),
+            Page::Milestone(milestone) => (
+                SharedString::from(format!("milestone-{}", milestone.as_uuid())),
+                format!("tree-{name}-milestone-{label}"),
             ),
             _ => (
                 SharedString::from(format!("page-{project}-{key}")),
@@ -348,12 +344,12 @@ fn pages(
         };
         let focus = this.sidebar.keyed(&element, cx);
         let on = current == Some(page);
-        let ink: Rgba = if on {
-            tokens::sidebar(p.mode).tx
-        } else {
-            tokens::sidebar(p.mode).mu
+        let ink: Rgba = if on { t.tx } else { t.mu };
+        let aria = match &date {
+            Some(date) => format!("{label}, {date}"),
+            None => label.to_string(),
         };
-        row(element, Role::TreeItem, label.clone(), &focus, on, p)
+        row(element, Role::TreeItem, aria, &focus, on, p)
             .debug_selector(move || selector.clone())
             .aria_level(2)
             .aria_position_in_set(at)
@@ -368,19 +364,28 @@ fn pages(
             }))
             .child(ui::icon(glyph, 15., ink))
             .child(div().flex_1().min_w_0().truncate().child(label))
+            .when_some(date, |row, date| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .font_family(theme::MONO)
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_features(theme::tabular())
+                        .text_color(t.date)
+                        .child(date),
+                )
+            })
     };
-    let issues = page(Page::Issues, "Issues".into());
-    let saved: Vec<_> = views
+    let mut rows: Vec<_> = list
         .into_iter()
-        .map(|(view, label)| page(Page::View(view), label))
+        .map(|(at, label)| page(at, label.into(), None))
         .collect();
-    let sprints = page(Page::Sprints, "Sprints".into());
-    let timeline = page(Page::Timeline, "Timeline".into());
-    let insights = page(Page::Insights, "Insights".into());
-    let budget = page(Page::Budget, "Time".into());
-    let docs = page(Page::Docs, "Docs".into());
-    let github = page(Page::Github, "GitHub".into());
-    let triage = triaged.then(|| page(Page::Triage, "Triage".into()));
+    rows.extend(
+        milestones
+            .into_iter()
+            .map(|(id, label, date)| page(Page::Milestone(id), label, date)),
+    );
     div()
         .id(SharedString::from(format!("pages-{project}")))
         .role(Role::Group)
@@ -388,28 +393,10 @@ fn pages(
         .ml(px(10.))
         .pl(px(6.))
         .border_l_1()
-        .border_color(tokens::sidebar(p.mode).ctl_bd)
+        // The design's `guide`, equal to `ctlBd` in both themes.
+        .border_color(t.ctl_bd)
         .flex()
         .flex_col()
         .gap(px(1.))
-        .child(issues)
-        .when(!saved.is_empty(), |pages| {
-            pages.child(
-                div()
-                    .id(SharedString::from(format!("views-{project}")))
-                    .role(Role::Group)
-                    .aria_label("Saved views")
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .children(saved),
-            )
-        })
-        .child(sprints)
-        .child(timeline)
-        .child(insights)
-        .child(budget)
-        .child(docs)
-        .child(github)
-        .children(triage)
+        .children(rows)
 }

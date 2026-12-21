@@ -62,12 +62,14 @@ icons! {
     Archive => stroke "1.8", "M3 4h18v4H3zM5 8v12h14V8M10 12h4";
     X => stroke "2", "M18 6L6 18M6 6l12 12";
     Check => stroke "2", "M5 12.5l4.5 4.5L19 7.5";
-    Doc => stroke "1.8", "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h4";
+    Doc => stroke "1.8", "M7 3h7l5 5v13H7zM14 3v5h5";
     Upload => stroke "1.8", "M12 15V4M7 9l5-5l5 5M20 15v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4";
     Open => stroke "1.8", "M15 3h6v6M10 14L21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6";
     Trash => stroke "1.8", "M3 6h18M8 6V4.5A1.5 1.5 0 0 1 9.5 3h5A1.5 1.5 0 0 1 16 4.5V6M18.5 6l-.9 13.1A2 2 0 0 1 15.6 21H8.4a2 2 0 0 1-2-1.9L5.5 6";
-    Sprint => stroke "1.8", "M17 2l4 4l-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4l4-4M21 13v1a4 4 0 0 1-4 4H3";
-    Timeline => stroke "1.8", "M4 6h9M8 12h12M6 18h8";
+    Sprint => stroke "1.8", "M13 2L4 14h7l-1 8l9-12h-7z";
+    Timeline => stroke "1.8", "M4 6h9M8 12h12M4 18h7";
+    Backlog => stroke "1.8", "M4 6h16M4 12h16M4 18h10";
+    Flag => stroke "1.8", "M5 21V4h11l-2 4l2 4H5";
     UpDown => stroke "2", "M8 9l4-4l4 4M8 15l4 4l4-4";
     Back => stroke "1.8", "M15 6l-6 6l6 6";
     Forward => stroke "1.8", "M9 6l6 6l-6 6";
@@ -100,8 +102,7 @@ icons! {
     Keyboard => stroke "1.8", "M3 7h18v10H3zM7 10.5h.01M11 10.5h.01M15 10.5h.01M7 14h10";
     Board => stroke "1.8", "M4 4h5v16H4zM10.5 4h4v10h-4zM16 4h4v7h-4z";
     Project => stroke "1.8", "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z";
-    Bookmark => stroke "1.8", "M6 4h12v17l-6-4l-6 4z";
-    Github => stroke "1.8", "M9 19c-4 1.4-4-2-6-2.5M15 21v-3.5c0-1 .1-1.4-.5-2c2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2a4.2 4.2 0 0 0-.1-3.2s-1-.3-3.4 1.3a11.6 11.6 0 0 0-6.2 0C6.6 2.8 5.6 3.1 5.6 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4.2 9.5c0 4.6 2.7 5.7 5.5 6c-.6.6-.6 1.2-.5 2V21";
+    Github => stroke "1.8", "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 9a9 9 0 0 1-9 9";
     Pin => stroke "1.8", "M12 17v5M9 3h6l-1 6l4 3v2H6v-2l4-3z";
     More => fill "M6 13.5a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3zM12 13.5a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3zM18 13.5a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3z";
     UserPlus => stroke "1.8", "M15 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1M8.5 11a3.5 3.5 0 1 0 0-7a3.5 3.5 0 1 0 0 7M19 8v6M16 11h6";

@@ -143,6 +143,8 @@ pub(crate) struct Sidebar {
     pub(crate) sw_bd: Rgba,
     pub(crate) sw_sh: Rgba,
     pub(crate) sw_hi: Rgba,
+    /// A milestone's date in the tree (`Sidebar.dc.html:63`).
+    pub(crate) date: Rgba,
     /// Shadow colour of the expanded timer card (`0 10px 28px`).
     pub(crate) sh: Rgba,
     /// The workspace accent: the selected row bar and the fallback project colour.
@@ -184,6 +186,7 @@ pub(crate) const fn sidebar(mode: Mode) -> Sidebar {
             sw_bd: argb(0xE7E7EAFF),
             sw_sh: argb(0x10101440),
             sw_hi: argb(0xFFFFFF2E),
+            date: argb(0xC2410CFF),
             sh: argb(0x1010141A),
             accent: argb(0x5B5BD6FF),
         },
@@ -219,6 +222,7 @@ pub(crate) const fn sidebar(mode: Mode) -> Sidebar {
             sw_bd: argb(0x232329FF),
             sw_sh: argb(0x10101440),
             sw_hi: argb(0xFFFFFF2E),
+            date: argb(0xF5A524FF),
             sh: argb(0x00000073),
             accent: argb(0x6366F1FF),
         },
