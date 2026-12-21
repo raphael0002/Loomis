@@ -13,8 +13,8 @@ use gpui_kit::{
     Transformation, Window, div, prelude::*, size, svg,
 };
 
-/// A screen or card arriving.
-pub(crate) const ENTER: Duration = Duration::from_millis(180);
+/// A screen, section or card arriving: the design's `up` keyframe, .35 s.
+pub(crate) const ENTER: Duration = Duration::from_millis(350);
 /// Popovers, the palette and pickers.
 pub(crate) const POPOVER: Duration = Duration::from_millis(150);
 /// Chevrons turning and other small state changes: the reference's .15 s.
