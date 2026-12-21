@@ -236,6 +236,7 @@ impl Workspace {
         if self.dialog.is_some() {
             return;
         }
+        self.title_menu = None;
         if let Some(shown) = &self.palette {
             let query = shown.view.read(cx).query.clone();
             query.update(cx, |query, cx| query.focus(window, cx));

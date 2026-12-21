@@ -9,8 +9,8 @@ use gpui_kit::{
 };
 
 use super::{
-    GoBack, GoForward, LogOut, OpenInbox, OpenPalette, OpenPeople, ToggleSync, ToggleTheme,
-    ToggleWorkspaceMenu, Workspace,
+    GoBack, GoForward, LogOut, OpenHome, OpenInbox, OpenPeople, OpenReports, OpenTimeline,
+    OpenTimesheet, ToggleSearchMenu, ToggleSync, ToggleTheme, ToggleWorkspaceMenu, Workspace,
 };
 use crate::{
     icons::Icon,
@@ -26,6 +26,7 @@ use crate::{
 pub(super) enum Menu {
     Sync,
     Workspace,
+    Search,
 }
 
 /// Tab reaches every title bar control; Enter or Space presses it.
@@ -131,7 +132,7 @@ pub(super) fn render(
                 .window_control_area(WindowControlArea::Drag),
         )
         .child(left)
-        .child(search(&f.search, &t))
+        .child(search(&f.search, &t, this.title_menu == Some(Menu::Search)))
         .child(div().flex_1())
         .child(right)
         .child(captions(window, &t))
@@ -282,6 +283,7 @@ fn workspace_menu(name: SharedString, t: &Tokens, mode: Mode) -> impl IntoElemen
             Icon::Invite,
             "Invite people",
             t.tx,
+            t.tx.opacity(0.8),
             t,
             OpenPeople,
         ))
@@ -290,17 +292,19 @@ fn workspace_menu(name: SharedString, t: &Tokens, mode: Mode) -> impl IntoElemen
             Icon::LogOut,
             "Log out",
             t.danger,
+            t.danger.opacity(0.8),
             t,
             LogOut,
         ))
 }
 
-/// A workspace menu action row: 34 px, icon at 80% opacity, the row lights with the menu's item tint.
+/// A menu row: 34 px, the icon in `icon_fg`, the row lights with the menu's item tint.
 fn menu_row(
     id: &'static str,
     icon: Icon,
     label: &'static str,
     fg: Rgba,
+    icon_fg: Rgba,
     t: &Tokens,
     action: impl gpui_kit::Action,
 ) -> impl IntoElement {
@@ -320,7 +324,7 @@ fn menu_row(
         .cursor_pointer()
         .hover(move |style| style.bg(hov))
         .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
-        .child(ui::icon(icon, 16., fg.opacity(0.8)))
+        .child(ui::icon(icon, 16., icon_fg))
         .child(div().flex_1().child(label))
 }
 
@@ -369,9 +373,9 @@ fn arrow(
         .into_any_element()
 }
 
-/// The field in the middle, centred: `min(460px, 36%)` wide, 30 px tall. It opens the command
-/// palette, which jumps to anything.
-fn search(focus: &FocusHandle, t: &Tokens) -> impl IntoElement {
+/// The field in the middle, centred: `min(460px, 36%)` wide, 30 px tall. Its click opens the jump
+/// list; Ctrl+K opens the command palette, which reaches anything.
+fn search(focus: &FocusHandle, t: &Tokens, open: bool) -> impl IntoElement {
     let (field, border, hover_border, mu, kbd, tx2) = (t.field, t.bd2, t.bd3, t.mu, t.kbd, t.tx2);
     div()
         .absolute()
@@ -381,44 +385,129 @@ fn search(focus: &FocusHandle, t: &Tokens) -> impl IntoElement {
         .flex()
         .justify_center()
         .child(
-            focusable(div().id("search"), focus)
-                .debug_selector(|| "search".to_owned())
-                .role(Role::Button)
-                .aria_label("Search tasks, projects and people, Ctrl+K")
-                .occlude()
+            div()
+                .relative()
                 .w(relative(0.36))
                 .max_w(px(460.))
-                .h(px(30.))
-                .pl(px(10.))
-                .pr(px(5.))
-                .rounded(px(9.))
-                .bg(field)
-                .border_color(border)
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .text_color(mu)
-                .text_size(px(12.5))
-                .cursor_pointer()
-                .hover(move |style| style.border_color(hover_border))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPalette), cx))
-                .child(ui::icon(Icon::Search, 14., mu))
                 .child(
-                    div()
-                        .flex_1()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child("Search tasks, projects and people"),
-                )
-                .child(
-                    div()
+                    focusable(div().id("search"), focus)
+                        .debug_selector(|| "search".to_owned())
+                        .role(Role::Button)
+                        .aria_label("Search tasks, projects and people, Ctrl+K")
+                        .occlude()
+                        .w_full()
+                        .h(px(30.))
+                        .pl(px(10.))
+                        .pr(px(5.))
+                        .rounded(px(9.))
+                        .bg(field)
+                        .border_color(border)
                         .flex()
-                        .gap(px(3.))
-                        .child(key_chip("Ctrl", kbd, border, tx2))
-                        .child(key_chip("K", kbd, border, tx2)),
-                ),
+                        .items_center()
+                        .gap(px(8.))
+                        .text_color(mu)
+                        .text_size(px(12.5))
+                        .cursor_pointer()
+                        .hover(move |style| style.border_color(hover_border))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(ToggleSearchMenu), cx);
+                        })
+                        .child(ui::icon(Icon::Search, 14., mu))
+                        .child(
+                            div()
+                                .flex_1()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child("Search tasks, projects and people"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(3.))
+                                .child(key_chip("Ctrl", kbd, border, tx2))
+                                .child(key_chip("K", kbd, border, tx2)),
+                        ),
+                )
+                .when(open, |wrap| wrap.child(search_menu(t))),
         )
+}
+
+/// The jump list under the search field: the places the design lists. Its project and count
+/// rows are not built yet (GAPS J1 to J3).
+fn search_menu(t: &Tokens) -> impl IntoElement {
+    div()
+        .id("search-menu")
+        .absolute()
+        .left_0()
+        .right_0()
+        .top(px(36.))
+        .p(px(6.))
+        .rounded(px(12.))
+        .bg(t.pop)
+        .border_1()
+        .border_color(t.bd2)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(16.), t.sh.into()).blur_radius(px(40.)),
+        ])
+        .occlude()
+        .role(Role::Menu)
+        .aria_label("Jump to")
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .px(px(8.))
+                .py(px(6.))
+                .text_size(px(11.5))
+                .text_color(t.mu)
+                .child("Jump to"),
+        )
+        .child(menu_row(
+            "jump-timeline",
+            Icon::Timeline,
+            "Timeline",
+            t.tx,
+            t.mu,
+            t,
+            OpenTimeline,
+        ))
+        .child(menu_row(
+            "jump-home",
+            Icon::Home,
+            "Home",
+            t.tx,
+            t.mu,
+            t,
+            OpenHome,
+        ))
+        .child(menu_row(
+            "jump-inbox",
+            Icon::Inbox,
+            "Inbox",
+            t.tx,
+            t.mu,
+            t,
+            OpenInbox,
+        ))
+        .child(menu_row(
+            "jump-timesheet",
+            Icon::Clock,
+            "Timesheet",
+            t.tx,
+            t.mu,
+            t,
+            OpenTimesheet,
+        ))
+        .child(menu_row(
+            "jump-reports",
+            Icon::Reports,
+            "Reports",
+            t.tx,
+            t.mu,
+            t,
+            OpenReports,
+        ))
 }
 
 /// A key cap: Geist Mono 10.5 px in a 19 px box.

@@ -82,6 +82,7 @@ actions!(
         OpenPalette,
         ToggleSync,
         ToggleWorkspaceMenu,
+        ToggleSearchMenu,
         LogOut,
         ToggleSidebar,
         PinToSidebar,
@@ -391,6 +392,12 @@ impl Workspace {
             Some(menu)
         };
         cx.notify();
+    }
+
+    /// Closes the title bar's menus and signs out (the Log out row of the workspace menu).
+    fn log_out(&mut self, cx: &mut Context<Self>) {
+        self.title_menu = None;
+        self.sign_out(cx);
     }
 
     /// Signs out. With writes still waiting for the server the first press warns, since signing
@@ -1179,10 +1186,10 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleWorkspaceMenu, _, cx| {
                 this.toggle_title_menu(title_bar::Menu::Workspace, cx);
             }))
-            .on_action(cx.listener(|this, _: &LogOut, _, cx| {
-                this.title_menu = None;
-                this.sign_out(cx);
+            .on_action(cx.listener(|this, _: &ToggleSearchMenu, _, cx| {
+                this.toggle_title_menu(title_bar::Menu::Search, cx);
             }))
+            .on_action(cx.listener(|this, _: &LogOut, _, cx| this.log_out(cx)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 let pressed = event.pressed_button == Some(MouseButton::Left);
                 this.pointer_moved(crate::scale::design(event.position.x), pressed, cx);
