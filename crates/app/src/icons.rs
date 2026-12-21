@@ -86,6 +86,8 @@ icons! {
     Chevron => stroke "2", "M9 6l6 6l-6 6";
     ChevronDown => stroke "2", "M6 9l6 6l6-6";
     Plus => stroke "2.2", "M12 5v14M5 12h14";
+    PlusSmall => stroke "2", "M12 5v14M5 12h14";
+    Hammer => stroke "1.9", "M15 12l-8.4 8.4a2 2 0 0 1-2.8-2.8L12.2 9.2M17.6 6.4l-3-3L11 7l3 3l1.5-1.5l3 3l2.5-2.5z";
     SidebarCollapse => stroke "1.8", "M4 5h16v14H4zM9 5v14M15 10l-2 2l2 2";
     SidebarExpand => stroke "1.8", "M4 5h16v14H4zM9 5v14M13 10l2 2l-2 2";
     Home => stroke "1.8", "M4 11l8-7l8 7v9h-5v-6H9v6H4z";

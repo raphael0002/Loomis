@@ -14,8 +14,8 @@ use client::PinTarget;
 use domain::{ProjectId, progress_step};
 use gpui_kit::{
     AnimationExt, AnyElement, BoxShadow, Div, ElementId, FocusHandle, FontWeight, MouseButton,
-    Rgba, Role, SharedString, Stateful, Window, component::tooltip::Tooltip, div, prelude::*,
-    transparent_black,
+    Rgba, Role, SharedString, Stateful, Toggled, Window, component::tooltip::Tooltip, div,
+    prelude::*, transparent_black,
 };
 
 use super::{
@@ -37,8 +37,6 @@ const MIN_WIDTH: f32 = 210.;
 const MAX_WIDTH: f32 = 320.;
 /// How close to the left edge the pointer must come to peek a collapsed sidebar.
 const EDGE: f32 = 6.;
-/// Projects that get a Ctrl+digit shortcut.
-const SHORTCUTS: usize = 9;
 /// How far one arrow key moves the sidebar edge.
 const RESIZE_STEP: f32 = 8.;
 
@@ -61,6 +59,9 @@ pub(super) struct Focus {
     insights: FocusHandle,
     settings: FocusHandle,
     new_project: FocusHandle,
+    /// The workspace switcher's radio and its Create a workspace link.
+    workspace: FocusHandle,
+    create_workspace: FocusHandle,
     /// The profile row, and the account menu's rows while it is open.
     pub(super) account: FocusHandle,
     account_settings: FocusHandle,
@@ -96,6 +97,8 @@ impl Focus {
             insights: stop(),
             settings: stop(),
             new_project: stop(),
+            workspace: stop(),
+            create_workspace: stop(),
             account: stop(),
             account_settings: stop(),
             account_sign_out: stop(),
@@ -524,18 +527,19 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .child(nav(this, mine, &p))
         .child(tree::render(this, &all, &counts, &p, cx))
         .child(pins::render(this, cx));
+    // The design's body ends with the timer card (gap 14 above, padding 12 below), then the
+    // workspace switcher. Here the card stays put while the list above it scrolls.
     let bottom = div()
         .flex_none()
         .flex()
         .flex_col()
-        .gap(px(8.))
-        .pt(px(8.))
-        .pb(px(8.))
-        // The list above scrolls under this edge; a hairline ends it instead of a cut-off row.
-        .border_t_1()
-        .border_color(tokens::sidebar(p.mode).bd)
-        .child(super::time::chip(this, &p, window, cx))
-        .children(shortcuts(this, &all, &p, cx));
+        .child(
+            div()
+                .pt(px(2.))
+                .pb(px(12.))
+                .child(super::time::chip(this, &p, window, cx)),
+        )
+        .child(workspaces(this, &p, window));
     div()
         .id("sidebar")
         .debug_selector(|| "sidebar".to_owned())
@@ -781,92 +785,109 @@ fn plain_pages(this: &Workspace, p: &theme::Palette) -> [Stateful<Div>; 4] {
     ]
 }
 
-/// One button per project, like the reference's spaces: the first nine name their Ctrl+digit.
-fn shortcuts(
-    this: &mut Workspace,
-    all: &[Project],
-    p: &theme::Palette,
-    cx: &mut Context<Workspace>,
-) -> Option<Stateful<Div>> {
-    if all.len() < 2 {
-        return None;
-    }
-    let buttons: Vec<_> = all
-        .iter()
-        .enumerate()
-        .map(|(at, (id, name, color))| {
-            let id = *id;
-            let element = SharedString::from(format!("dot-{id}"));
-            let focus = this.sidebar.keyed(&element, cx);
-            let label = if at < SHORTCUTS {
-                format!("{name}, Ctrl+{}", at + 1)
-            } else {
-                name.to_string()
-            };
-            let selector = format!("dot-{name}");
-            let selected = this.selected == Some(id);
-            let (hover, ring) = (tokens::sidebar(p.mode).hov, crate::ui::tokens::FOCUS_RING);
-            let fill = (ElementId::from(element.clone()), "fill");
-            let button = div()
-                .id(element)
-                .debug_selector(move || selector.clone())
-                .role(Role::Tab)
-                .aria_label(label.clone())
-                .aria_selected(selected)
-                .when(at < SHORTCUTS, |dot| {
-                    dot.aria_keyshortcuts(format!("Control+{}", at + 1))
-                })
-                .track_focus(&focus)
-                .flex_1()
-                .min_w(px(28.))
-                .h(px(28.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(transparent_black())
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .map(|dot| {
-                    if selected {
-                        dot.bg(tokens::sidebar(p.mode).accent).shadow_xs()
-                    } else {
-                        dot.relative()
-                            .child(ui::hover_fill(fill, 8., hover.opacity(0.), hover))
-                    }
-                })
-                .focus_visible(move |style| style.border_color(ring))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.issue_dialog = None;
-                    this.select_project(id, window, cx);
-                }))
-                .child(ui::icon(
-                    Icon::Project,
-                    14.,
-                    if selected {
-                        crate::ui::tokens::WHITE
-                    } else {
-                        *color
-                    },
-                ));
-            tip(button, label)
+/// The chosen workspace's radio: the accent pill with a white mark, the design's drop shadow and
+/// top highlight (`Sidebar.dc.html:226`). The client holds one workspace until UX-09, so it is
+/// the only radio and always chosen.
+fn workspace_radio(name: &SharedString, focus: &FocusHandle, t: &tokens::Sidebar) -> Stateful<Div> {
+    let ring = tokens::FOCUS_RING;
+    div()
+        .id("workspace-current")
+        .debug_selector(|| "workspace-current".to_owned())
+        .role(Role::RadioButton)
+        .aria_label(name.clone())
+        .aria_toggled(Toggled::True)
+        .track_focus(focus)
+        .relative()
+        .flex_none()
+        .h(px(28.))
+        .border_1()
+        .border_color(transparent_black())
+        .bg(t.accent)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(1.), t.sw_sh.into()).blur_radius(px(2.)),
+            BoxShadow::new(px(0.), px(1.), t.sw_hi.into()).inset(),
+        ])
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .focus_visible(move |style| style.border_color(ring))
+}
+
+/// The workspace switcher (`Sidebar.dc.html:105`): the workspaces as radios, the chosen one's
+/// name in a tip above while pointed at or focused, then Create a workspace, which opens
+/// Settings as the design's link does.
+fn workspaces(this: &Workspace, p: &theme::Palette, window: &Window) -> Div {
+    let t = tokens::sidebar(p.mode);
+    let s = &this.sidebar;
+    let (pri, on_pri) = (t.pri, t.on_pri);
+    // 6 px above the radio, centred on it, as the design's tip at `bottom: 46px`.
+    let name_tip = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom(px(34.))
+        .flex()
+        .justify_center()
+        .opacity(if s.workspace.is_focused(window) {
+            1.
+        } else {
+            0.
         })
-        .collect();
-    Some(
+        .group_hover("workspace-current", |style| style.opacity(1.))
+        .child(
+            div()
+                .flex_none()
+                .whitespace_nowrap()
+                .px(px(9.))
+                .py(px(4.))
+                .rounded(px(7.))
+                .bg(pri)
+                .text_color(on_pri)
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(this.title.clone()),
+        );
+    let radio = workspace_radio(&this.title, &s.workspace, &t)
+        .group("workspace-current")
+        .flex_1()
+        .rounded(px(8.))
+        .child(ui::icon(Icon::Hammer, 15., tokens::WHITE))
+        .child(name_tip);
+    let (hov, ring) = (t.hov, tokens::FOCUS_RING);
+    let create = div()
+        .id("create-workspace")
+        .debug_selector(|| "create-workspace".to_owned())
+        .role(Role::Link)
+        .aria_label("Create a workspace")
+        .track_focus(&s.create_workspace)
+        .flex_none()
+        .size(px(28.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(transparent_black())
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |style| style.bg(hov))
+        .focus_visible(move |style| style.border_color(ring))
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))
+        .child(ui::icon(Icon::PlusSmall, 13., t.mu));
+    div().px(px(12.)).pb(px(8.)).child(
         div()
-            .id("dots")
-            .role(Role::TabList)
-            .aria_label("Projects by shortcut")
-            .mx(px(12.))
+            .id("workspaces")
+            .role(Role::RadioGroup)
+            .aria_label("Switch workspace")
+            .flex()
+            .gap(px(2.))
             .p(px(3.))
             .rounded(px(11.))
-            .bg(tokens::sidebar(p.mode).soft)
+            .bg(t.sw_bg)
             .border_1()
-            .border_color(tokens::sidebar(p.mode).card_bd)
-            .flex()
-            .flex_wrap()
-            .gap(px(2.))
-            .children(buttons),
+            .border_color(t.sw_bd)
+            .child(radio)
+            .child(tip(create, "Create a workspace")),
     )
 }
 
@@ -893,20 +914,7 @@ fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
     };
     let open = this.title_menu == Some(Menu::Account);
     let (hov, ring) = (t.hov, tokens::FOCUS_RING);
-    let avatar = ui::avatar(&this.user_name, 30., false, &p)
-        .bg(t.av)
-        .text_color(t.av_fg)
-        .child(
-            div()
-                .absolute()
-                .right(px(-1.))
-                .bottom(px(-1.))
-                .size(px(9.))
-                .rounded_full()
-                .bg(t.presence)
-                .border_2()
-                .border_color(t.bg),
-        );
+    let avatar = profile_avatar(&this.user_name, 30., &p);
     // The 1 px focus border comes out of the design's 7 x 8 padding, so the row stays 44 px.
     let row = div()
         .id("account")
@@ -926,12 +934,7 @@ fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
         .when(open, |row| row.bg(hov))
         .hover(move |style| style.bg(hov))
         .focus_visible(move |style| style.border_color(ring))
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.toggle_title_menu(Menu::Account, cx);
-            if this.title_menu == Some(Menu::Account) {
-                this.sidebar.account_settings.focus(window, cx);
-            }
-        }))
+        .on_click(cx.listener(|this, _, window, cx| toggle_account(this, window, cx)))
         .child(avatar)
         .child(
             div()
@@ -967,13 +970,47 @@ fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
         .p(px(8.))
         .child(row)
         .when(open, |footer| {
-            footer.child(account_menu(&this.sidebar, p.mode))
+            // 4 px above the row.
+            footer.child(
+                account_menu(&this.sidebar, p.mode)
+                    .left(px(8.))
+                    .right(px(8.))
+                    .bottom(px(56.)),
+            )
         })
 }
 
-/// The account menu, 4 px above the footer's row. The design does not draw it; it takes the
-/// title bar menus' look (UX-07 item 14). Opening it moves focus to its first row.
-fn account_menu(focus: &Focus, mode: theme::Mode) -> impl IntoElement {
+/// The signed-in person's avatar in the design's `av` and `avFg`, with the 9 px presence dot
+/// ringed in the sidebar's background.
+fn profile_avatar(name: &str, size: f32, p: &theme::Palette) -> Div {
+    let t = tokens::sidebar(p.mode);
+    ui::avatar(name, size, false, p)
+        .bg(t.av)
+        .text_color(t.av_fg)
+        .child(
+            div()
+                .absolute()
+                .right(px(-1.))
+                .bottom(px(-1.))
+                .size(px(9.))
+                .rounded_full()
+                .bg(t.presence)
+                .border_2()
+                .border_color(t.bg),
+        )
+}
+
+/// Opens the account menu with focus on its first row, or closes it.
+fn toggle_account(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    this.toggle_title_menu(Menu::Account, cx);
+    if this.title_menu == Some(Menu::Account) {
+        this.sidebar.account_settings.focus(window, cx);
+    }
+}
+
+/// The account menu, placed by the caller. The design does not draw it; it takes the title bar
+/// menus' look (UX-07 item 14). Opening it moves focus to its first row.
+fn account_menu(focus: &Focus, mode: theme::Mode) -> Stateful<Div> {
     let t = tokens::title_bar(mode);
     let ring = tokens::FOCUS_RING;
     let reachable = |row: Stateful<Div>, handle: &FocusHandle| {
@@ -985,9 +1022,6 @@ fn account_menu(focus: &Focus, mode: theme::Mode) -> impl IntoElement {
     div()
         .id("account-menu")
         .absolute()
-        .left(px(8.))
-        .right(px(8.))
-        .bottom(px(56.))
         .p(px(6.))
         .rounded(px(14.))
         .bg(t.pop)

@@ -137,6 +137,12 @@ pub(crate) struct Sidebar {
     pub(crate) av: Rgba,
     pub(crate) av_fg: Rgba,
     pub(crate) presence: Rgba,
+    /// The workspace switcher's track and border, and the chosen workspace's drop shadow and top
+    /// highlight (`Sidebar.dc.html:107`, `:226`).
+    pub(crate) sw_bg: Rgba,
+    pub(crate) sw_bd: Rgba,
+    pub(crate) sw_sh: Rgba,
+    pub(crate) sw_hi: Rgba,
     /// Shadow colour of the expanded timer card (`0 10px 28px`).
     pub(crate) sh: Rgba,
     /// The workspace accent: the selected row bar and the fallback project colour.
@@ -174,6 +180,10 @@ pub(crate) const fn sidebar(mode: Mode) -> Sidebar {
             av: argb(0xE0E7FFFF),
             av_fg: argb(0x3730A3FF),
             presence: argb(0x16A34AFF),
+            sw_bg: argb(0xF1F1F3FF),
+            sw_bd: argb(0xE7E7EAFF),
+            sw_sh: argb(0x10101440),
+            sw_hi: argb(0xFFFFFF2E),
             sh: argb(0x1010141A),
             accent: argb(0x5B5BD6FF),
         },
@@ -205,6 +215,10 @@ pub(crate) const fn sidebar(mode: Mode) -> Sidebar {
             av: argb(0x2E2B6BFF),
             av_fg: argb(0xC7D2FEFF),
             presence: argb(0x16A34AFF),
+            sw_bg: argb(0x141418FF),
+            sw_bd: argb(0x232329FF),
+            sw_sh: argb(0x10101440),
+            sw_hi: argb(0xFFFFFF2E),
             sh: argb(0x00000073),
             accent: argb(0x6366F1FF),
         },

@@ -5,7 +5,7 @@ use gpui_kit::{Div, ElementId, FocusHandle, Role, SharedString, Stateful, div, p
 
 use domain::{clock_text, seconds_clock_text};
 
-use super::{Workspace, projects, tip};
+use super::{Workspace, projects, tip, title_bar::Menu};
 use crate::{
     icons::Icon,
     theme::{self, Palette},
@@ -395,12 +395,68 @@ pub(super) fn render(this: &mut Workspace, cx: &mut Context<Workspace>) -> State
                 .gap(px(4.))
                 .children(shortcuts),
         )
+        .child(workspaces(this, &p, cx))
         .child(timer)
-        .child(
-            div()
-                .id("rail-account")
-                .role(Role::Label)
-                .aria_label(this.user_name.clone())
-                .child(ui::avatar(&this.user_name, 32., true, &p)),
-        )
+        .child(account(this, &p, cx))
+}
+
+/// The workspace switcher as a column (`Sidebar.dc.html:136`): 32 × 28 radios, each named in a
+/// tip.
+fn workspaces(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    let t = tokens::sidebar(p.mode);
+    let focus = this
+        .sidebar
+        .keyed(&SharedString::from("rail-workspace"), cx);
+    let radio = super::workspace_radio(&this.title, &focus, &t)
+        .w(px(32.))
+        .rounded(px(7.))
+        .child(ui::icon(Icon::Hammer, 16., tokens::WHITE));
+    div()
+        .id("rail-workspaces")
+        .role(Role::RadioGroup)
+        .aria_label("Switch workspace")
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .p(px(3.))
+        // With the rail's 4 px gap, the design's 8 px below.
+        .mb(px(4.))
+        .rounded(px(10.))
+        .bg(t.sw_bg)
+        .border_1()
+        .border_color(t.sw_bd)
+        .child(tip(radio, this.title.clone()))
+}
+
+/// The 32 px avatar that opens the account menu, as the full sidebar's profile row does.
+fn account(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Div {
+    let open = this.title_menu == Some(Menu::Account);
+    let ring = tokens::FOCUS_RING;
+    let button = div()
+        .id("rail-account")
+        .debug_selector(|| "rail-account".to_owned())
+        .role(Role::Button)
+        .aria_label(format!("Account menu for {}", this.user_name))
+        .track_focus(&this.sidebar.account)
+        .rounded_full()
+        .border_1()
+        .border_color(gpui_kit::transparent_black())
+        .cursor_pointer()
+        .focus_visible(move |style| style.border_color(ring))
+        .on_click(cx.listener(|this, _, window, cx| super::toggle_account(this, window, cx)))
+        .child(super::profile_avatar(&this.user_name, 32., p));
+    div()
+        .relative()
+        .flex_none()
+        .child(tip(button, this.user_name.clone()))
+        .when(open, |wrap| {
+            // Opens beside the rail, its foot level with the avatar's top.
+            wrap.child(
+                super::account_menu(&this.sidebar, p.mode)
+                    .left_0()
+                    .bottom(px(40.))
+                    .w(px(220.)),
+            )
+        })
 }
