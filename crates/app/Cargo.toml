@@ -10,6 +10,10 @@ publish.workspace = true
 name = "loomis"
 path = "src/main.rs"
 
+# Opens the app on the design's sample workspace with no sign-in and no server (assets/demo).
+[features]
+demo = []
+
 [dependencies]
 client.workspace = true
 domain.workspace = true

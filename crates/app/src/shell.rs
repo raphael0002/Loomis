@@ -142,6 +142,11 @@ impl Shell {
             chosen: Provider::Google,
             session: None,
         };
+        #[cfg(feature = "demo")]
+        if let Some(last) = demo_session() {
+            shell.open(&last, String::new(), window, cx);
+            return shell;
+        }
         let refresh = shell.profile.tokens.load().ok().flatten();
         match (LastSession::load(&shell.profile.dir), refresh) {
             // Show the cache at once; the engine connects once the refresh brings a token.
@@ -170,7 +175,11 @@ impl Shell {
             last.workspace,
             last.user,
         );
-        let started = Cache::open(&cache)
+        #[cfg(feature = "demo")]
+        let store = Cache::open_seeded(&cache, last.user, include_str!("../assets/demo/seed.json"));
+        #[cfg(not(feature = "demo"))]
+        let store = Cache::open(&cache);
+        let started = store
             .and_then(|store| Ok((store, Prefs::open(&prefs_path(&cache))?)))
             .map_err(client::EngineError::from)
             .and_then(|(store, prefs)| {
@@ -432,6 +441,18 @@ impl Shell {
         .detach();
         self.show_sign_in(reason, window, cx);
     }
+}
+
+/// The sample session demo mode opens: the seed's first member in the sample workspace.
+#[cfg(feature = "demo")]
+fn demo_session() -> Option<LastSession> {
+    let id = "0190f000-0000-7000-8000-000000000001";
+    Some(LastSession {
+        workspace: id.parse().ok()?,
+        user: id.parse().ok()?,
+        workspace_name: "Acme Studio".to_owned(),
+        user_name: "Asha Gurung".to_owned(),
+    })
 }
 
 fn sign_in_error(error: &AuthError) -> SharedString {
