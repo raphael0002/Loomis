@@ -3,6 +3,7 @@
 //! GitHub), pins and recent issues, the running timer, project shortcuts (Ctrl+1…9) and the
 //! account. Ctrl+\ collapses it to a 68 px rail; the left edge then peeks the whole sidebar over
 //! the content. Its right edge drags between `MIN_WIDTH` and `MAX_WIDTH`.
+use crate::ui::tokens;
 use std::{
     collections::{HashMap, HashSet},
     time::Instant,
@@ -171,7 +172,11 @@ pub(super) fn row(
 ) -> Stateful<Div> {
     let id = id.into();
     let (fill, ring) = (
-        if current { p.active } else { p.hover },
+        if current {
+            tokens::sidebar(p.mode).act
+        } else {
+            tokens::sidebar(p.mode).hov
+        },
         crate::ui::tokens::FOCUS_RING,
     );
     div()
@@ -205,7 +210,7 @@ pub(super) fn row(
 /// The open row's fill and accent mark: they ease in when a row becomes the open one, so the
 /// eye follows the change.
 fn current_mark(id: ElementId, p: &theme::Palette) -> impl IntoElement {
-    let (fill, accent) = (p.active, p.accent_text);
+    let (fill, accent) = (tokens::sidebar(p.mode).act, p.accent_text);
     div()
         .absolute()
         .inset_0()
@@ -452,7 +457,7 @@ pub(super) fn place(
             .h_full()
             .flex_none()
             .overflow_hidden()
-            .bg(p.canvas)
+            .bg(tokens::sidebar(p.mode).bg)
             .child(shown);
         return (Some(column.into_any_element()), None);
     }
@@ -473,7 +478,7 @@ pub(super) fn place(
             .top(px(crate::chrome::HEIGHT))
             .bottom_0()
             .border_r_1()
-            .border_color(p.border)
+            .border_color(tokens::sidebar(p.mode).bd)
             .shadow(ui::lifted(&p))
             // Leaving the window through its edge sends no move to the root.
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
@@ -518,7 +523,7 @@ fn render(
         .pb(px(8.))
         // The list above scrolls under this edge; a hairline ends it instead of a cut-off row.
         .border_t_1()
-        .border_color(p.border)
+        .border_color(tokens::sidebar(p.mode).bd)
         .children(super::time::chip(this, &p, cx))
         .children(shortcuts(this, &all, &p, cx));
     div()
@@ -542,9 +547,9 @@ fn render(
         .flex_none()
         .flex()
         .flex_col()
-        .bg(p.canvas)
+        .bg(tokens::sidebar(p.mode).bg)
         .text_size(px(13.5))
-        .text_color(p.text)
+        .text_color(tokens::sidebar(p.mode).tx)
         .child(top(this, &p))
         .child(body)
         .child(bottom)
@@ -560,7 +565,7 @@ fn top(this: &Workspace, p: &theme::Palette) -> Div {
             .h(px(34.))
             .rounded(px(9.))
             .border_1()
-            .border_color(p.border_strong)
+            .border_color(tokens::sidebar(p.mode).ctl_bd)
             .relative()
             .flex()
             .items_center()
@@ -569,7 +574,7 @@ fn top(this: &Workspace, p: &theme::Palette) -> Div {
             .child(ui::hover_fill(
                 (ElementId::from(id), "fill"),
                 9.,
-                p.control,
+                tokens::sidebar(p.mode).ctl,
                 over,
             ))
             .focus_visible(move |style| style.border_color(ring))
@@ -602,14 +607,18 @@ fn top(this: &Workspace, p: &theme::Palette) -> Div {
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
-                .child(ui::icon(Icon::Plus, 14., p.text))
+                .child(ui::icon(Icon::Plus, 14., tokens::sidebar(p.mode).tx))
                 .child("Create issue"),
         )
         .child(tip(
             outlined(collapse, "collapse-sidebar")
                 .w(px(34.))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx))
-                .child(ui::icon(Icon::SidebarCollapse, 16., p.text_muted)),
+                .child(ui::icon(
+                    Icon::SidebarCollapse,
+                    16.,
+                    tokens::sidebar(p.mode).mu,
+                )),
             "Collapse sidebar  Ctrl+\\",
         ))
 }
@@ -628,27 +637,29 @@ fn nav_page(
         .debug_selector(move || id.to_owned())
         .gap(px(10.))
         .px(px(10.))
-        .text_color(if current { p.text } else { p.text_2 })
+        .text_color(if current {
+            tokens::sidebar(p.mode).tx
+        } else {
+            tokens::sidebar(p.mode).tx2
+        })
         .when(current, |row| row.font_weight(FontWeight::MEDIUM))
         .child(ui::icon(
             glyph,
             16.,
-            if current { p.text } else { p.text_muted },
+            if current {
+                tokens::sidebar(p.mode).tx
+            } else {
+                tokens::sidebar(p.mode).mu
+            },
         ))
         .child(div().flex_1().child(name))
 }
 
 fn nav(this: &Workspace, mine: usize, p: &theme::Palette) -> Div {
+    let t = tokens::sidebar(p.mode);
     let unread = this.engine.model().unread();
     let page = |id, name, label, glyph, current, focus: &FocusHandle| {
         nav_page(id, name, label, (glyph, current), focus, p)
-    };
-    let count = |n: usize| {
-        if n > 99 {
-            "99+".to_owned()
-        } else {
-            n.to_string()
-        }
     };
     let inbox_label = match unread {
         0 => "Inbox, G then I".to_owned(),
@@ -703,7 +714,7 @@ fn nav(this: &Workspace, mine: usize, p: &theme::Palette) -> Div {
             )
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenMyIssues), cx))
             .when(mine > 0, |row| {
-                row.child(ui::badge(count(mine), p.border_strong, p.text_2))
+                row.child(ui::badge(count(mine), t.ctl_bd, t.tx2))
             }),
         )
         .child(
@@ -765,7 +776,7 @@ fn shortcuts(
             };
             let selector = format!("dot-{name}");
             let selected = this.selected == Some(id);
-            let (hover, ring) = (p.hover, crate::ui::tokens::FOCUS_RING);
+            let (hover, ring) = (tokens::sidebar(p.mode).hov, crate::ui::tokens::FOCUS_RING);
             let fill = (ElementId::from(element.clone()), "fill");
             let button = div()
                 .id(element)
@@ -827,6 +838,15 @@ fn shortcuts(
 }
 
 /// Who is signed in, and Sign out.
+/// A count badge's text: 99 and under as written, more as "99+".
+fn count(n: usize) -> String {
+    if n > 99 {
+        "99+".to_owned()
+    } else {
+        n.to_string()
+    }
+}
+
 fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
     let p = theme::palette(cx);
     let email = {
@@ -839,7 +859,7 @@ fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
     div()
         .flex_none()
         .border_t_1()
-        .border_color(p.border)
+        .border_color(tokens::sidebar(p.mode).bd)
         .p(px(8.))
         .child(
             div()
@@ -871,7 +891,7 @@ fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
                                 div()
                                     .truncate()
                                     .text_size(px(12.))
-                                    .text_color(p.text_muted)
+                                    .text_color(tokens::sidebar(p.mode).mu)
                                     .child(email),
                             )
                         }),

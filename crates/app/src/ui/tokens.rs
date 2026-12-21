@@ -102,3 +102,48 @@ pub(crate) const fn title_bar(mode: Mode) -> TitleBar {
         },
     }
 }
+
+/// The sidebar's colours in one mode (the `light` and `dark` tables of `Sidebar.dc.html`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sidebar {
+    pub(crate) bg: Rgba,
+    pub(crate) bd: Rgba,
+    pub(crate) ctl: Rgba,
+    pub(crate) ctl_bd: Rgba,
+    pub(crate) hov: Rgba,
+    pub(crate) act: Rgba,
+    pub(crate) tx: Rgba,
+    pub(crate) tx2: Rgba,
+    pub(crate) mu: Rgba,
+    pub(crate) mu2: Rgba,
+}
+
+/// The sidebar's colours for `mode`.
+pub(crate) const fn sidebar(mode: Mode) -> Sidebar {
+    match mode {
+        Mode::Light => Sidebar {
+            bg: argb(0xFAFAFAFF),
+            bd: argb(0xECECEEFF),
+            ctl: argb(0xFFFFFFFF),
+            ctl_bd: argb(0xE4E4E7FF),
+            hov: argb(0xF1F1F3FF),
+            act: argb(0xEAEAECFF),
+            tx: argb(0x0A0A0BFF),
+            tx2: argb(0x3F3F46FF),
+            mu: argb(0x71717AFF),
+            mu2: argb(0x8A8A93FF),
+        },
+        Mode::Dark => Sidebar {
+            bg: argb(0x0B0B0DFF),
+            bd: argb(0x1C1C21FF),
+            ctl: argb(0x141418FF),
+            ctl_bd: argb(0x26262DFF),
+            hov: argb(0x151519FF),
+            act: argb(0x1F1F25FF),
+            tx: argb(0xF4F4F5FF),
+            tx2: argb(0xD4D4D8FF),
+            mu: argb(0xA1A1AAFF),
+            mu2: argb(0x8B8B95FF),
+        },
+    }
+}

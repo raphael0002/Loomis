@@ -1,5 +1,6 @@
 //! The workspace's projects as a tree: each opens to its List, Board, saved views, Insights,
 //! Time & budget and GitHub. Right opens a project from the keyboard, Left closes it.
+use crate::ui::tokens;
 use std::collections::HashMap;
 
 use crate::scale::px;
@@ -128,7 +129,7 @@ pub(super) fn render(
         1 => "1 project".to_owned(),
         n => format!("{n} projects"),
     };
-    let (over, ring) = (p.hover, crate::ui::tokens::FOCUS_RING);
+    let (over, ring) = (tokens::sidebar(p.mode).hov, crate::ui::tokens::FOCUS_RING);
     let new_project = div()
         .id("new-project")
         .role(Role::Button)
@@ -152,7 +153,7 @@ pub(super) fn render(
             over.opacity(0.),
             over,
         ))
-        .child(ui::icon(Icon::Plus, 13., p.text_muted));
+        .child(ui::icon(Icon::Plus, 13., tokens::sidebar(p.mode).mu));
     let header = div()
         .flex()
         .items_center()
@@ -165,7 +166,7 @@ pub(super) fn render(
                 .flex_1()
                 .truncate()
                 .text_size(px(12.))
-                .text_color(p.text_muted)
+                .text_color(tokens::sidebar(p.mode).mu)
                 .child(this.title.clone()),
         )
         .child(
@@ -175,7 +176,7 @@ pub(super) fn render(
                 .aria_label(projects.clone())
                 .font_family(theme::MONO)
                 .text_size(px(11.))
-                .text_color(p.text_faint)
+                .text_color(tokens::sidebar(p.mode).mu2)
                 .child(projects),
         )
         .child(tip(new_project, "New project  Ctrl+Shift+N"));
@@ -205,7 +206,7 @@ pub(super) fn render(
                     .px(px(10.))
                     .py(px(4.))
                     .text_size(px(12.5))
-                    .text_color(p.text_muted)
+                    .text_color(tokens::sidebar(p.mode).mu)
                     .child(text),
             )
         })
@@ -241,20 +242,22 @@ fn item(
                 cx.stop_propagation();
                 this.show_project_pages(id, !open, cx);
             }))
-            .child(ui::icon(Icon::Chevron, 14., p.text_faint).with_animation(
-                if open {
-                    "chevron-open"
-                } else {
-                    "chevron-closed"
-                },
-                gpui_kit::Animation::new(motion::QUICK).with_easing(motion::ease_standard),
-                move |el, t| {
-                    let turn = if open { t } else { 1.0 - t };
-                    el.with_transformation(gpui_kit::Transformation::rotate(gpui_kit::radians(
-                        90.0 * turn,
-                    )))
-                },
-            ))
+            .child(
+                ui::icon(Icon::Chevron, 14., tokens::sidebar(p.mode).mu2).with_animation(
+                    if open {
+                        "chevron-open"
+                    } else {
+                        "chevron-closed"
+                    },
+                    gpui_kit::Animation::new(motion::QUICK).with_easing(motion::ease_standard),
+                    move |el, t| {
+                        let turn = if open { t } else { 1.0 - t };
+                        el.with_transformation(gpui_kit::Transformation::rotate(gpui_kit::radians(
+                            90.0 * turn,
+                        )))
+                    },
+                ),
+            )
     };
     let head = row(
         key,
@@ -345,7 +348,11 @@ fn pages(
         };
         let focus = this.sidebar.keyed(&element, cx);
         let on = current == Some(page);
-        let ink: Rgba = if on { p.text } else { p.text_muted };
+        let ink: Rgba = if on {
+            tokens::sidebar(p.mode).tx
+        } else {
+            tokens::sidebar(p.mode).mu
+        };
         row(element, Role::TreeItem, label.clone(), &focus, on, p)
             .debug_selector(move || selector.clone())
             .aria_level(2)
@@ -381,7 +388,7 @@ fn pages(
         .ml(px(10.))
         .pl(px(6.))
         .border_l_1()
-        .border_color(p.border_strong)
+        .border_color(tokens::sidebar(p.mode).ctl_bd)
         .flex()
         .flex_col()
         .gap(px(1.))

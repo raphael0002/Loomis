@@ -1,5 +1,6 @@
 //! The collapsed sidebar: a 68 px rail of icons, each named in a tooltip.
 use crate::scale::px;
+use crate::ui::tokens;
 use gpui_kit::{Div, ElementId, FocusHandle, Role, SharedString, Stateful, div, prelude::*};
 
 use super::{Workspace, projects, tip};
@@ -23,7 +24,11 @@ fn button(
     p: &Palette,
 ) -> Stateful<Div> {
     let (fill, ring) = (
-        if current { p.active } else { p.hover },
+        if current {
+            tokens::sidebar(p.mode).act
+        } else {
+            tokens::sidebar(p.mode).hov
+        },
         crate::ui::tokens::FOCUS_RING,
     );
     let control = div()
@@ -44,7 +49,7 @@ fn button(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .when(current, |b| b.bg(p.active))
+        .when(current, |b| b.bg(tokens::sidebar(p.mode).act))
         .child(ui::hover_fill(
             (ElementId::from(id), "fill"),
             9.,
@@ -55,7 +60,11 @@ fn button(
         .child(ui::icon(
             glyph,
             16.,
-            if current { p.text } else { p.text_muted },
+            if current {
+                tokens::sidebar(p.mode).tx
+            } else {
+                tokens::sidebar(p.mode).mu
+            },
         ));
     let name = label.split(',').next().unwrap_or(label);
     tip(control, name.to_owned())
@@ -118,8 +127,8 @@ fn pages(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Vec<
         &expand,
         p,
     )
-    .border_color(p.border_strong)
-    .bg(p.control)
+    .border_color(tokens::sidebar(p.mode).ctl_bd)
+    .bg(tokens::sidebar(p.mode).ctl)
     .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx));
     let create = create_button(&create, p);
     let nav = [
@@ -155,7 +164,7 @@ fn pages(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Vec<
                     .rounded_full()
                     .bg(theme::UNREAD)
                     .border(px(1.5))
-                    .border_color(p.canvas),
+                    .border_color(tokens::sidebar(p.mode).bg),
             )
         }),
         button(
@@ -210,7 +219,11 @@ fn shortcuts(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> 
             let focus = this.sidebar.keyed(&element, cx);
             let current = this.selected == Some(id) && !screen;
             let (fill, ring) = (
-                if current { p.active } else { p.hover },
+                if current {
+                    tokens::sidebar(p.mode).act
+                } else {
+                    tokens::sidebar(p.mode).hov
+                },
                 crate::ui::tokens::FOCUS_RING,
             );
             let selector = format!("rail-project-{name}");
@@ -233,7 +246,7 @@ fn shortcuts(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> 
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .when(current, |b| b.bg(p.active))
+                .when(current, |b| b.bg(tokens::sidebar(p.mode).act))
                 .child(ui::hover_fill(
                     (
                         ElementId::from(SharedString::from(format!("rail-project-{id}"))),
@@ -275,7 +288,7 @@ fn timer(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Opti
             .mb(px(6.))
             .rounded(px(10.))
             .border_1()
-            .border_color(p.border_strong)
+            .border_color(tokens::sidebar(p.mode).ctl_bd)
             .bg(p.card)
             .flex()
             .flex_col()
@@ -315,8 +328,8 @@ pub(super) fn render(this: &mut Workspace, cx: &mut Context<Workspace>) -> State
         .gap(px(4.))
         .pt(px(14.))
         .pb(px(10.))
-        .bg(p.canvas)
-        .text_color(p.text)
+        .bg(tokens::sidebar(p.mode).bg)
+        .text_color(tokens::sidebar(p.mode).tx)
         .children(pages)
         .child(
             div()
@@ -324,7 +337,7 @@ pub(super) fn render(this: &mut Workspace, cx: &mut Context<Workspace>) -> State
                 .w(px(24.))
                 .h(px(1.))
                 .my(px(8.))
-                .bg(p.border_strong),
+                .bg(tokens::sidebar(p.mode).ctl_bd),
         )
         .child(
             div()
