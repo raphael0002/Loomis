@@ -35,6 +35,8 @@ use crate::theme;
 pub(super) struct ViewState {
     pub(super) filter: Filter,
     pub(super) grouping: Grouping,
+    /// Group by milestone instead of `grouping` (UX-06 D13). Not part of saved views.
+    pub(super) by_milestone: bool,
     pub(super) order: Order,
     /// The saved view these settings came from.
     pub(super) saved: Option<ViewId>,
@@ -169,7 +171,12 @@ impl Workspace {
 
     pub(super) fn set_arrangement(&mut self, value: Value, cx: &mut Context<Self>) {
         self.change_view(cx, |view| match value {
-            Value::Grouping(grouping) => view.grouping = grouping,
+            Value::Grouping(grouping) => {
+                view.grouping = grouping;
+                view.by_milestone = false;
+            }
+            // The grouping picker offers milestones as "no milestone".
+            Value::Milestone(_) => view.by_milestone = true,
             Value::Order(order) => view.order = order,
             Value::State(_)
             | Value::Priority(_)
@@ -180,7 +187,6 @@ impl Workspace {
             | Value::Reaction(_)
             | Value::Label(_)
             | Value::Parent(_)
-            | Value::Milestone(_)
             | Value::Cycle(_)
             | Value::Due(_)
             | Value::Estimate(_)
@@ -264,7 +270,7 @@ impl Workspace {
     }
 
     pub(super) fn open_grouping(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let choices = [
+        let mut choices: Vec<Choice> = [
             Grouping::Status,
             Grouping::Assignee,
             Grouping::Priority,
@@ -272,7 +278,12 @@ impl Workspace {
         ]
         .map(|g| choice(grouping_label(g), Value::Grouping(g), None))
         .into();
-        let current = Value::Grouping(self.view.grouping);
+        choices.insert(1, choice("Milestone", Value::Milestone(None), None));
+        let current = if self.view.by_milestone {
+            Value::Milestone(None)
+        } else {
+            Value::Grouping(self.view.grouping)
+        };
         self.show_picker(Aim::Grouping, window, cx, |window, cx| {
             Picker::new("Group by", choices, current, window, cx)
         });
@@ -309,7 +320,7 @@ impl Workspace {
         if let Some((id, name)) = self.open_view() {
             let op = self.save_op(id, project, name.clone());
             if self.edit(vec![op], cx).is_some() {
-                self.show_toast(format!("Updated view “{name}”."), cx);
+                self.show_toast(self.saved_text("Updated", &name), cx);
             }
             return;
         }
@@ -318,6 +329,16 @@ impl Workspace {
         let events = cx.subscribe_in(&input, window, Self::name_entered);
         self.bar.naming = Some((input, events));
         cx.notify();
+    }
+
+    /// "Saved view “name”.", and that milestone grouping stays behind (UX-06 D13).
+    fn saved_text(&self, verb: &str, name: &str) -> String {
+        let text = format!("{verb} view “{name}”.");
+        if !self.view.by_milestone {
+            return text;
+        }
+        let kept = grouping_label(self.view.grouping);
+        format!("{text} Milestone grouping is not saved; it opens as Group: {kept}.")
     }
 
     fn save_op(&self, id: ViewId, project: domain::ProjectId, name: String) -> Op {
@@ -365,7 +386,7 @@ impl Workspace {
             self.bar.naming = None;
             self.change_view(cx, |view| view.saved = Some(id));
             self.focus.focus(window, cx);
-            self.show_toast(format!("Saved view “{name}”."), cx);
+            self.show_toast(self.saved_text("Saved", &name), cx);
         }
     }
 
@@ -384,6 +405,7 @@ impl Workspace {
         self.change_view(cx, |view| {
             view.filter = saved.filter;
             view.grouping = saved.grouping;
+            view.by_milestone = false;
             view.order = saved.order;
             view.saved = Some(id);
         });
@@ -649,7 +671,14 @@ fn arrangement(
         .child(
             button(
                 "group",
-                format!("Group: {}", grouping_label(this.view.grouping)),
+                format!(
+                    "Group: {}",
+                    if this.view.by_milestone {
+                        "Milestone"
+                    } else {
+                        grouping_label(this.view.grouping)
+                    }
+                ),
                 IconName::Layers,
                 &bar.group,
                 &p,

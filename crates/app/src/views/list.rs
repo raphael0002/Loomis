@@ -8,8 +8,8 @@ use std::{
 use crate::scale::px;
 use client::Engine;
 use domain::{
-    Grouping, IssueId, MembershipStatus, Priority, ProjectId, Ranked, StatusCategory, UserId,
-    WorkflowStateId, priority_rank,
+    Grouping, IssueId, MembershipStatus, MilestoneId, Priority, ProjectId, Ranked, StatusCategory,
+    UserId, WorkflowStateId, priority_rank,
 };
 use gpui_kit::{
     AnyElement, Div, ElementId, FocusHandle, MouseButton, Role, ScrollStrategy, SharedString,
@@ -62,6 +62,7 @@ enum GroupKey {
     State(WorkflowStateId),
     Priority(Priority),
     Assignee(Option<UserId>),
+    Milestone(Option<MilestoneId>),
     All,
 }
 
@@ -74,8 +75,11 @@ struct Groups {
     index: HashMap<GroupKey, usize>,
 }
 
-fn group_key(grouping: Grouping, issue: &IssueRow) -> GroupKey {
-    match grouping {
+fn group_key(view: &ViewState, issue: &IssueRow) -> GroupKey {
+    if view.by_milestone {
+        return GroupKey::Milestone(issue.milestone);
+    }
+    match view.grouping {
         Grouping::Status => GroupKey::State(issue.state),
         Grouping::Priority => GroupKey::Priority(issue.priority),
         Grouping::Assignee => GroupKey::Assignee(issue.assignee),
@@ -85,45 +89,70 @@ fn group_key(grouping: Grouping, issue: &IssueRow) -> GroupKey {
 
 /// Status groups follow the workflow; priority groups go Urgent to Low, then no priority;
 /// assignee groups start with "No assignee", then members by name, then former members.
-fn groups(grouping: Grouping, states: &[&StateRow], model: &client::Model) -> Groups {
-    let keyed: Vec<(GroupKey, Header)> = match grouping {
-        Grouping::Status => states
-            .iter()
-            .map(|s| {
-                let header = (s.name.clone().into(), Some(s.category));
-                (GroupKey::State(s.id), Some(header))
+/// Milestone groups follow the milestones' order, then "No milestone".
+fn groups(
+    view: &ViewState,
+    project: ProjectId,
+    states: &[&StateRow],
+    model: &client::Model,
+) -> Groups {
+    let keyed: Vec<(GroupKey, Header)> = if view.by_milestone {
+        let mut keyed: Vec<_> = model
+            .milestones(project)
+            .into_iter()
+            .map(|m| {
+                (
+                    GroupKey::Milestone(Some(m.id)),
+                    Some((m.name.clone().into(), None)),
+                )
             })
-            .collect(),
-        Grouping::Priority => {
-            let mut order = PRIORITIES;
-            order.sort_by_key(|p| priority_rank(*p));
-            order
+            .collect();
+        keyed.push((
+            GroupKey::Milestone(None),
+            Some(("No milestone".into(), None)),
+        ));
+        keyed
+    } else {
+        match view.grouping {
+            Grouping::Status => states
                 .iter()
-                .map(|&p| {
-                    (
-                        GroupKey::Priority(p),
-                        Some((priority_label(p).into(), None)),
-                    )
+                .map(|s| {
+                    let header = (s.name.clone().into(), Some(s.category));
+                    (GroupKey::State(s.id), Some(header))
                 })
-                .collect()
+                .collect(),
+            Grouping::Priority => {
+                let mut order = PRIORITIES;
+                order.sort_by_key(|p| priority_rank(*p));
+                order
+                    .iter()
+                    .map(|&p| {
+                        (
+                            GroupKey::Priority(p),
+                            Some((priority_label(p).into(), None)),
+                        )
+                    })
+                    .collect()
+            }
+            Grouping::Assignee => {
+                let mut members: Vec<_> = model.members().collect();
+                members.sort_by(|a, b| {
+                    (a.status != MembershipStatus::Active, &a.name)
+                        .cmp(&(b.status != MembershipStatus::Active, &b.name))
+                });
+                let mut keyed =
+                    vec![(GroupKey::Assignee(None), Some(("No assignee".into(), None)))];
+                keyed.extend(members.iter().map(|m| {
+                    let name = match m.status {
+                        MembershipStatus::Active => m.name.clone(),
+                        MembershipStatus::Archived => format!("{} (former member)", m.name),
+                    };
+                    (GroupKey::Assignee(Some(m.user)), Some((name.into(), None)))
+                }));
+                keyed
+            }
+            Grouping::None => vec![(GroupKey::All, None)],
         }
-        Grouping::Assignee => {
-            let mut members: Vec<_> = model.members().collect();
-            members.sort_by(|a, b| {
-                (a.status != MembershipStatus::Active, &a.name)
-                    .cmp(&(b.status != MembershipStatus::Active, &b.name))
-            });
-            let mut keyed = vec![(GroupKey::Assignee(None), Some(("No assignee".into(), None)))];
-            keyed.extend(members.iter().map(|m| {
-                let name = match m.status {
-                    MembershipStatus::Active => m.name.clone(),
-                    MembershipStatus::Archived => format!("{} (former member)", m.name),
-                };
-                (GroupKey::Assignee(Some(m.user)), Some((name.into(), None)))
-            }));
-            keyed
-        }
-        Grouping::None => vec![(GroupKey::All, None)],
     };
     let index = keyed
         .iter()
@@ -209,10 +238,15 @@ impl IssueList {
             .filter(|i| view.filter.matches(&facets(i)))
             .collect();
         issues.sort_by(|a, b| view.order.compare(&ranked(a), &ranked(b)));
-        let groups = groups(view.grouping, &states, &model);
+        let groups = groups(view, project, &states, &model);
         let mut grouped: Vec<Vec<&IssueRow>> = vec![Vec::new(); groups.headers.len()];
         for issue in &issues {
-            if let Some(&at) = groups.index.get(&group_key(view.grouping, issue)) {
+            // An archived milestone's issues fall to "No milestone".
+            let at = groups
+                .index
+                .get(&group_key(view, issue))
+                .or_else(|| groups.index.get(&GroupKey::Milestone(None)));
+            if let Some(&at) = at {
                 grouped[at].push(issue);
             }
         }
