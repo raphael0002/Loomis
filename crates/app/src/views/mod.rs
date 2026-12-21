@@ -80,6 +80,7 @@ actions!(
         SaveView,
         DeleteView,
         OpenPalette,
+        ToggleSync,
         ToggleSidebar,
         PinToSidebar,
         FilePin,
@@ -255,6 +256,8 @@ pub(crate) struct Workspace {
     /// The places behind and ahead of this one, for Back and Forward.
     history: history::History,
     title_focus: title_bar::Focus,
+    /// The sync status popover under the title bar's cloud.
+    sync_open: bool,
     /// Newest last; Ctrl+Z takes back the newest.
     undo: VecDeque<Step>,
     next_step: u64,
@@ -360,6 +363,7 @@ impl Workspace {
             timeline: None,
             history: history::History::default(),
             title_focus: title_bar::Focus::new(cx),
+            sync_open: false,
             undo: VecDeque::new(),
             next_step: 0,
             toasts: VecDeque::new(),
@@ -1157,6 +1161,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::create_project))
             .on_action(cx.listener(Self::create_issue))
             .on_action(cx.listener(Self::dismiss))
+            .on_action(cx.listener(|this, _: &ToggleSync, _, cx| {
+                this.sync_open = !this.sync_open;
+                cx.notify();
+            }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 let pressed = event.pressed_button == Some(MouseButton::Left);
                 this.pointer_moved(crate::scale::design(event.position.x), pressed, cx);

@@ -8,7 +8,9 @@ use gpui_kit::{
     Window, WindowControlArea, div, prelude::*, relative,
 };
 
-use super::{GoBack, GoForward, OpenInbox, OpenPalette, OpenPeople, ToggleTheme, Workspace};
+use super::{
+    GoBack, GoForward, OpenInbox, OpenPalette, OpenPeople, ToggleSync, ToggleTheme, Workspace,
+};
 use crate::{
     icons::Icon,
     theme::{self, Mode},
@@ -86,7 +88,7 @@ pub(super) fn render(
     let right = div()
         .flex()
         .items_center()
-        .child(sync(watch, waiting, &t))
+        .child(sync(watch, waiting, this.sync_open, &t))
         .child(theme_switch(&f.theme, p.mode, &t))
         .child(bell(unread, &f.bell, &t));
     div()
@@ -272,30 +274,55 @@ fn key_chip(key: &'static str, fill: Rgba, border: Rgba, ink: Rgba) -> impl Into
         .child(key)
 }
 
-/// The sync status: a cloud with a dot. Green when every change is on the server, indigo while
-/// sending, amber while offline or connecting, red when the sign-in has lapsed.
-fn sync(connection: Connection, waiting: usize, t: &Tokens) -> impl IntoElement {
-    let (dot, label) = match (connection, waiting) {
-        (Connection::Online, 0) => (SYNC_OK, "All changes synced"),
-        (Connection::Online, _) => (SYNC_BUSY, "Syncing…"),
-        (Connection::Connecting, _) => (SYNC_OFF, "Connecting to the server"),
-        (Connection::Offline, _) => (SYNC_OFF, "Working offline"),
-        (Connection::NeedsAuth, _) => (UNREAD, "Signed out: sign in again to sync"),
+/// The sync status: a cloud with a dot, which opens the status popover. Green when every change is
+/// on the server, indigo while sending, amber while offline or connecting, red when the sign-in
+/// has lapsed.
+fn sync(connection: Connection, waiting: usize, open: bool, t: &Tokens) -> impl IntoElement {
+    let (dot, label, detail) = match (connection, waiting) {
+        (Connection::Online, 0) => (
+            SYNC_OK,
+            "All changes synced",
+            "Everything is on the server".to_owned(),
+        ),
+        (Connection::Online, n) => (
+            SYNC_BUSY,
+            "Syncing…",
+            format!("Sending {n} changes to the server"),
+        ),
+        (Connection::Connecting, _) => (
+            SYNC_OFF,
+            "Connecting to the server",
+            "Connecting to the server".to_owned(),
+        ),
+        (Connection::Offline, _) => (
+            SYNC_OFF,
+            "Working offline",
+            "Changes are saved on this device".to_owned(),
+        ),
+        (Connection::NeedsAuth, _) => (
+            UNREAD,
+            "Signed out: sign in again to sync",
+            "Sign in again to sync".to_owned(),
+        ),
     };
-    let hov = t.hov;
-    div()
+    let (hov, tx2) = (t.hov, t.tx2);
+    let (connection_label, pending) = (connection_name(connection), waiting.to_string());
+    let button = div()
         .id("sync-state")
         .role(Role::Status)
         .aria_label(label)
+        .occlude()
         .relative()
         .size(px(30.))
         .rounded(px(8.))
         .flex()
         .items_center()
         .justify_center()
-        .text_color(t.tx2)
+        .cursor_pointer()
+        .text_color(tx2)
         .hover(move |style| style.bg(hov))
-        .child(ui::icon(Icon::Cloud, 17., t.tx2))
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSync), cx))
+        .child(ui::icon(Icon::Cloud, 17., tx2))
         .child(
             div()
                 .absolute()
@@ -306,6 +333,106 @@ fn sync(connection: Connection, waiting: usize, t: &Tokens) -> impl IntoElement 
                 .bg(dot)
                 .border_2()
                 .border_color(t.bar),
+        );
+    div().relative().child(button).when(open, |wrap| {
+        wrap.child(sync_popover(
+            label,
+            detail,
+            dot,
+            connection_label,
+            pending,
+            t,
+        ))
+    })
+}
+
+/// The name of the connection state in the popover's table.
+fn connection_name(connection: Connection) -> &'static str {
+    match connection {
+        Connection::Online => "Online",
+        Connection::Connecting => "Connecting",
+        Connection::Offline => "Offline",
+        Connection::NeedsAuth => "Signed out",
+    }
+}
+
+/// The popover under the cloud: 280 px, 14 px padding, 14 px radius; a status header and a soft
+/// table of pending changes and the connection.
+fn sync_popover(
+    title: &'static str,
+    detail: String,
+    dot: Rgba,
+    connection: &'static str,
+    pending: String,
+    t: &Tokens,
+) -> impl IntoElement {
+    let (bd2, mu, tx, soft, pop) = (t.bd2, t.mu, t.tx, t.soft, t.pop);
+    div()
+        .absolute()
+        .right(px(-40.))
+        .top(px(36.))
+        .w(px(280.))
+        .p(px(14.))
+        .rounded(px(14.))
+        .bg(pop)
+        .border_1()
+        .border_color(bd2)
+        .occlude()
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .text_color(tx)
+        .text_size(px(13.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .size(px(32.))
+                        .rounded(px(9.))
+                        .bg(dot.opacity(0.14))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(ui::icon(Icon::Cloud, 17., dot)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(div().text_size(px(12.)).text_color(mu).child(detail)),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(7.))
+                .py(px(10.))
+                .px(px(12.))
+                .rounded(px(10.))
+                .bg(soft)
+                .text_size(px(12.5))
+                .child(table_row("Pending changes", pending, mu, true))
+                .child(table_row("Connection", connection.to_owned(), mu, false)),
+        )
+}
+
+/// One row of the popover's table: a muted label, the value on the right.
+fn table_row(label: &'static str, value: String, muted: Rgba, mono: bool) -> impl IntoElement {
+    div()
+        .flex()
+        .justify_between()
+        .child(div().text_color(muted).child(label))
+        .child(
+            div()
+                .when(mono, |value_cell| value_cell.font_family(theme::MONO))
+                .child(value),
         )
 }
 

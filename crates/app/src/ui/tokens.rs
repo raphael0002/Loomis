@@ -37,6 +37,9 @@ pub(crate) struct TitleBar {
     pub(crate) cap: Rgba,
     pub(crate) field: Rgba,
     pub(crate) kbd: Rgba,
+    /// Popover surface and the soft panel inside it.
+    pub(crate) pop: Rgba,
+    pub(crate) soft: Rgba,
 }
 
 /// Sync dot colours, the same in both modes.
@@ -63,6 +66,8 @@ pub(crate) const fn title_bar(mode: Mode) -> TitleBar {
             cap: argb(0xECECEEFF),
             field: argb(0xFFFFFFFF),
             kbd: argb(0xF4F4F5FF),
+            pop: argb(0xFFFFFFFF),
+            soft: argb(0xF7F7F8FF),
         },
         Mode::Dark => TitleBar {
             bar: argb(0x0D0D10FF),
@@ -78,6 +83,8 @@ pub(crate) const fn title_bar(mode: Mode) -> TitleBar {
             cap: argb(0x1F1F25FF),
             field: argb(0x18181CFF),
             kbd: argb(0x222228FF),
+            pop: argb(0x141418FF),
+            soft: argb(0x1B1B20FF),
         },
     }
 }
