@@ -1,6 +1,8 @@
 //! Controls in the reference's style (docs/milestones/UX-01.md), shared by every screen so they
 //! look and behave the same everywhere. Each returns an element the caller finishes: an id, a
 //! handler, focus.
+pub(crate) mod tokens;
+
 use crate::scale::px;
 use gpui_kit::{
     AnimationExt, AnyElement, BoxShadow, Div, ElementId, FocusHandle, FontWeight, Rgba, Role,
@@ -8,7 +10,7 @@ use gpui_kit::{
 };
 
 pub(crate) use gpui_kit::component::button::Button;
-use gpui_kit::component::{Disableable, Sizable, button::ButtonVariants};
+use gpui_kit::component::{Sizable, button::ButtonVariants};
 
 use crate::{
     icons::Icon,
@@ -33,19 +35,6 @@ pub(crate) fn icon_button(
     p: &Palette,
 ) -> Button {
     icon_button_in(Button::new(id), label, glyph, p.text_2)
-}
-
-/// The same button, disabled: greyed with the palette's disabled ink, announced as unavailable
-/// and skipped by Tab.
-pub(crate) fn icon_button_off(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    glyph: Icon,
-    p: &Palette,
-) -> Button {
-    icon_button_in(Button::new(id), label, glyph, p.disabled)
-        .disabled(true)
-        .tab_stop(false)
 }
 
 fn icon_button_in(

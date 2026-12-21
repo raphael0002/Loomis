@@ -60,14 +60,12 @@ pub(crate) struct Palette {
     pub(crate) danger: Rgba,
     /// The title bar, and its buttons under the pointer.
     pub(crate) bar: Rgba,
-    pub(crate) bar_hover: Rgba,
     /// Control outlines.
     pub(crate) border_strong: Rgba,
     /// Card outlines on hover and divider strokes.
     pub(crate) border_heavy: Rgba,
     /// Body text a step below `text`.
     pub(crate) text_2: Rgba,
-    pub(crate) disabled: Rgba,
     /// Primary buttons: near black in light, near white in dark.
     pub(crate) primary: Rgba,
     pub(crate) on_primary: Rgba,
@@ -77,8 +75,6 @@ pub(crate) struct Palette {
     pub(crate) bad_bg: Rgba,
     pub(crate) info_bg: Rgba,
     pub(crate) key: Rgba,
-    pub(crate) field: Rgba,
-    pub(crate) field_on: Rgba,
     /// Popovers and menus.
     pub(crate) popover: Rgba,
     /// The halo around the "Synced" dot.
@@ -134,11 +130,9 @@ impl Palette {
                 on_accent: c(0xff_ff_ff),
                 danger: c(0xbe_12_3c),
                 bar: c(0xf8_f9_fc),
-                bar_hover: c(0xec_ed_f5),
                 border_strong: c(0xdf_e1_eb),
                 border_heavy: c(0xcd_d0_de),
                 text_2: c(0x36_3a_4e),
-                disabled: c(0xc2_c5_d3),
                 primary: c(0x5b_4c_f0),
                 on_primary: c(0xff_ff_ff),
                 warn: c(0xb4_53_09),
@@ -147,8 +141,6 @@ impl Palette {
                 bad_bg: c(0xff_f1_f3),
                 info_bg: c(0xef_ec_ff),
                 key: c(0xff_ff_ff),
-                field: c(0xf0_f1_f7),
-                field_on: c(0xff_ff_ff),
                 popover: c(0xff_ff_ff),
                 live_halo: c(0xd1_fa_e5),
                 close: c(0xc4_2b_1c),
@@ -178,11 +170,9 @@ impl Palette {
                 on_accent: c(0xff_ff_ff),
                 danger: c(0xfb_71_85),
                 bar: c(0x0a_0b_10),
-                bar_hover: c(0x1b_1d_28),
                 border_strong: c(0x2a_2d_3b),
                 border_heavy: c(0x3b_3f_52),
                 text_2: c(0xd5_d8_e4),
-                disabled: c(0x3e_42_54),
                 primary: c(0x68_58_ee),
                 on_primary: c(0xff_ff_ff),
                 warn: c(0xfb_bf_24),
@@ -191,8 +181,6 @@ impl Palette {
                 bad_bg: rgba(0xf4_3f_5e, 0.14),
                 info_bg: rgba(0x6e_5f_f2, 0.18),
                 key: c(0x1f_21_2c),
-                field: c(0x15_17_20),
-                field_on: c(0x1b_1d_28),
                 popover: c(0x14_16_1f),
                 live_halo: c(0x14_53_2d),
                 close: c(0xc4_2b_1c),

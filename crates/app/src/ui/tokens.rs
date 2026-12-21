@@ -1,0 +1,83 @@
+//! The v3 design tokens (design/v3/tokens.rs) for the parts already rebuilt. Colours are
+//! written 0xRRGGBBAA, as the design writes them. Only values a built part uses live here.
+// The literals stay unseparated so each one reads as the design's hex value.
+#![allow(clippy::unreadable_literal)]
+
+use crate::theme::{Mode, rgba};
+use gpui_kit::Rgba;
+
+#[cfg(test)]
+mod tests;
+
+/// A design colour, 0xRRGGBBAA. The alpha byte is an integer below 256, so the conversion is exact.
+#[allow(clippy::cast_precision_loss)]
+pub(crate) const fn argb(value: u32) -> Rgba {
+    rgba(value >> 8, (value & 0xff) as f32 / 255.)
+}
+
+/// Pure white, the dark mode's mark ink, and the keyboard focus ring (the design has none; it
+/// uses the search field's focus colour).
+pub(crate) const WHITE: Rgba = argb(0xFFFFFFFF);
+pub(crate) const INK_DARK: Rgba = argb(0x0A0A0BFF);
+pub(crate) const FOCUS_RING: Rgba = argb(0x6366F1FF);
+
+/// The title bar's colours in one mode (`TITLEBAR_LIGHT` and `TITLEBAR_DARK` in the design).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TitleBar {
+    pub(crate) bar: Rgba,
+    pub(crate) bd: Rgba,
+    pub(crate) bd2: Rgba,
+    pub(crate) bd3: Rgba,
+    pub(crate) tx: Rgba,
+    pub(crate) tx2: Rgba,
+    pub(crate) mu: Rgba,
+    pub(crate) mu2: Rgba,
+    pub(crate) dis: Rgba,
+    pub(crate) hov: Rgba,
+    pub(crate) cap: Rgba,
+    pub(crate) field: Rgba,
+    pub(crate) kbd: Rgba,
+}
+
+/// Sync dot colours, the same in both modes.
+pub(crate) const SYNC_OK: Rgba = argb(0x22C55EFF);
+pub(crate) const SYNC_BUSY: Rgba = argb(0x6366F1FF);
+pub(crate) const SYNC_OFF: Rgba = argb(0xF59E0BFF);
+/// The Inbox unread dot and the close button hover.
+pub(crate) const UNREAD: Rgba = argb(0xEF4444FF);
+pub(crate) const CLOSE_HOVER: Rgba = argb(0xC42B1CFF);
+
+pub(crate) const fn title_bar(mode: Mode) -> TitleBar {
+    match mode {
+        Mode::Light => TitleBar {
+            bar: argb(0xF9F9FAFF),
+            bd: argb(0xECECEEFF),
+            bd2: argb(0xE4E4E7FF),
+            bd3: argb(0xD4D4D8FF),
+            tx: argb(0x0A0A0BFF),
+            tx2: argb(0x3F3F46FF),
+            mu: argb(0x71717AFF),
+            mu2: argb(0x8A8A93FF),
+            dis: argb(0xC4C4CAFF),
+            hov: argb(0xEFEFF1FF),
+            cap: argb(0xECECEEFF),
+            field: argb(0xFFFFFFFF),
+            kbd: argb(0xF4F4F5FF),
+        },
+        Mode::Dark => TitleBar {
+            bar: argb(0x0D0D10FF),
+            bd: argb(0x1C1C21FF),
+            bd2: argb(0x2A2A31FF),
+            bd3: argb(0x3A3A42FF),
+            tx: argb(0xF4F4F5FF),
+            tx2: argb(0xD4D4D8FF),
+            mu: argb(0xA1A1AAFF),
+            mu2: argb(0x8B8B95FF),
+            dis: argb(0x3F3F46FF),
+            hov: argb(0x1B1B20FF),
+            cap: argb(0x1F1F25FF),
+            field: argb(0x18181CFF),
+            kbd: argb(0x222228FF),
+        },
+    }
+}

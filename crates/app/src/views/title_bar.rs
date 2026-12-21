@@ -1,14 +1,22 @@
-//! The signed-in title bar: the workspace, Back and Forward, search, sync state, the theme
-//! switch and the Inbox bell, as in the reference.
+//! The signed-in title bar in the v3 design (design/v3/source/TitleBar.dc.html): the workspace,
+//! Back and Forward, the search field, sync state, the theme switch, the Inbox bell and the
+//! caption buttons. Sizes and colours are the design's; actions are the app's own.
 use crate::scale::px;
 use client::Connection;
 use gpui_kit::{
-    AnyElement, Div, FocusHandle, FontWeight, IntoElement, Role, SharedString, Stateful, Window,
-    div, prelude::*,
+    AnyElement, Div, FocusHandle, FontWeight, IntoElement, Rgba, Role, SharedString, Stateful,
+    Window, WindowControlArea, div, prelude::*, relative,
 };
 
 use super::{GoBack, GoForward, OpenInbox, OpenPalette, OpenPeople, ToggleTheme, Workspace};
-use crate::{chrome, icons::Icon, motion, theme, ui};
+use crate::{
+    icons::Icon,
+    theme::{self, Mode},
+    ui::{
+        self,
+        tokens::{self, CLOSE_HOVER, SYNC_BUSY, SYNC_OFF, SYNC_OK, TitleBar as Tokens, UNREAD},
+    },
+};
 
 /// Tab reaches every title bar control; Enter or Space presses it.
 pub(super) struct Focus {
@@ -34,48 +42,42 @@ impl Focus {
     }
 }
 
-/// `control` takes focus from `focus` and shows the accent ring while the keyboard is on it.
-fn focusable(control: Stateful<Div>, focus: &FocusHandle, p: &theme::Palette) -> Stateful<Div> {
-    let ring = p.accent_text;
+/// `control` takes focus from `focus` and shows the focus ring while the keyboard is on it.
+fn focusable(control: Stateful<Div>, focus: &FocusHandle) -> Stateful<Div> {
     control
         .track_focus(focus)
         .border_1()
         .border_color(gpui_kit::transparent_black())
-        .focus_visible(move |style| style.border_color(ring))
+        .focus_visible(|style| style.border_color(tokens::FOCUS_RING))
 }
 
 pub(super) fn render(
     this: &Workspace,
     window: &Window,
     cx: &mut Context<Workspace>,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
+) -> Stateful<Div> {
     let p = theme::palette(cx);
+    let t = tokens::title_bar(p.mode);
     let f = &this.title_focus;
     let left = div()
         .flex()
         .items_center()
-        .child(switcher(this.title.clone(), &f.switcher, &p))
-        .child(
-            div()
-                .w(px(1.))
-                .h(px(16.))
-                .ml(px(4.))
-                .mr(px(6.))
-                .bg(p.border_strong),
-        )
+        .ml(px(8.))
+        .child(switcher(this.title.clone(), &f.switcher, &t, p.mode))
+        .child(div().w(px(1.)).h(px(16.)).mx(px(6.)).bg(t.bd2))
         .child(arrow(
             "back",
             "Back, Alt+Left",
             Icon::Back,
             this.history.can_go_back().then_some(&f.back),
-            &p,
+            &t,
         ))
         .child(arrow(
             "forward",
             "Forward, Alt+Right",
             Icon::Forward,
             this.history.can_go_forward().then_some(&f.forward),
-            &p,
+            &t,
         ));
     let watch = this.engine.watch().borrow().connection;
     let model = this.engine.model();
@@ -84,46 +86,74 @@ pub(super) fn render(
     let right = div()
         .flex()
         .items_center()
-        .child(sync(watch, waiting, &p))
-        .child(theme_switch(&f.theme, &p))
-        .child(bell(unread, &f.bell, &p));
-    let search = search(&f.search, &p).into_any_element();
-    chrome::bar(left, Some(search), right, window, &p)
+        .child(sync(watch, waiting, &t))
+        .child(theme_switch(&f.theme, p.mode, &t))
+        .child(bell(unread, &f.bell, &t));
+    div()
+        .id("title-bar")
+        .relative()
+        .flex_none()
+        .h(px(40.))
+        .w_full()
+        .flex()
+        .items_center()
+        .bg(t.bar)
+        .border_b_1()
+        .border_color(t.bd)
+        .text_size(px(13.))
+        .text_color(t.tx)
+        .child(
+            div()
+                .id("title-drag")
+                .absolute()
+                .inset_0()
+                .window_control_area(WindowControlArea::Drag),
+        )
+        .child(left)
+        .child(search(&f.search, &t))
+        .child(div().flex_1())
+        .child(right)
+        .child(captions(window, &t))
 }
 
 /// The workspace's name and mark; opens its settings.
-fn switcher(name: SharedString, focus: &FocusHandle, p: &theme::Palette) -> impl IntoElement {
-    let hover = p.bar_hover;
-    let button = div().id("workspace-switcher");
-    focusable(button, focus, p)
+fn switcher(name: SharedString, focus: &FocusHandle, t: &Tokens, mode: Mode) -> impl IntoElement {
+    let hov = t.hov;
+    let (mark_ink, mark_fill) = match mode {
+        Mode::Light => (tokens::WHITE, t.tx),
+        Mode::Dark => (tokens::INK_DARK, t.tx),
+    };
+    focusable(div().id("workspace-switcher"), focus)
         .role(Role::Button)
         .aria_label(format!("{name} settings"))
         .occlude()
         .h(px(30.))
-        .ml(px(8.))
-        .pl(px(6.))
+        .pl(px(5.))
         .pr(px(8.))
         .rounded(px(8.))
         .flex()
         .items_center()
         .gap(px(8.))
         .cursor_pointer()
-        .relative()
+        .hover(move |style| style.bg(hov))
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))
-        .child(ui::hover_fill(
-            "workspace-switcher-fill",
-            8.,
-            hover.opacity(0.),
-            hover,
-        ))
-        .child(theme::logo(px(20.), p))
+        .child(
+            div()
+                .size(px(20.))
+                .rounded(px(6.))
+                .bg(mark_fill)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(ui::icon(Icon::WorkspaceMark, 12., mark_ink)),
+        )
         .child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
                 .whitespace_nowrap()
                 .child(name),
         )
-        .child(ui::icon(Icon::UpDown, 12., p.text_faint))
+        .child(ui::icon(Icon::UpDown, 12., t.mu2))
 }
 
 fn arrow(
@@ -131,16 +161,34 @@ fn arrow(
     label: &'static str,
     icon: Icon,
     focus: Option<&FocusHandle>,
-    p: &theme::Palette,
+    t: &Tokens,
 ) -> AnyElement {
     let Some(focus) = focus else {
-        // Greyed and inert, like the reference's disabled Forward: announced as unavailable, and
-        // Tab skips it.
-        return ui::icon_button_off(id, format!("{label}, nothing there"), icon, p)
+        // Greyed and inert: announced as unavailable, and Tab skips it.
+        return div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(format!("{label}, nothing there"))
+            .size(px(30.))
+            .rounded(px(8.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(ui::icon(icon, 16., t.dis))
             .into_any_element();
     };
-    chrome::button(id, label, icon, p)
-        .track_focus(focus)
+    let (hov, tx2) = (t.hov, t.tx2);
+    focusable(div().id(id), focus)
+        .role(Role::Button)
+        .aria_label(label)
+        .occlude()
+        .size(px(30.))
+        .rounded(px(8.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |style| style.bg(hov))
         .on_click(move |_, window, cx| {
             let action: Box<dyn gpui_kit::Action> = if id == "back" {
                 Box::new(GoBack)
@@ -149,141 +197,161 @@ fn arrow(
             };
             window.dispatch_action(action, cx);
         })
+        .child(ui::icon(icon, 16., tx2))
         .into_any_element()
 }
 
-/// The field in the middle; opens the command palette, which jumps to anything.
-fn search(focus: &FocusHandle, p: &theme::Palette) -> impl IntoElement {
-    let (rest, over, border, ring) = (p.field, p.field_on, p.border_strong, p.accent_text);
+/// The field in the middle, centred: `min(460px, 36%)` wide, 30 px tall. It opens the command
+/// palette, which jumps to anything.
+fn search(focus: &FocusHandle, t: &Tokens) -> impl IntoElement {
+    let (field, border, hover_border, mu, kbd, tx2) = (t.field, t.bd2, t.bd3, t.mu, t.kbd, t.tx2);
     div()
-        .id("search")
-        .debug_selector(|| "search".to_owned())
-        .track_focus(focus)
-        .focus_visible(move |style| style.border_color(ring))
-        .role(Role::Button)
-        .aria_label("Search issues, projects and people, Ctrl+K")
-        .occlude()
-        .w(px(460.))
-        .max_w(gpui_kit::relative(0.38))
-        .h(px(28.))
-        .pl(px(10.))
-        .pr(px(5.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(gpui_kit::transparent_black())
-        .bg(rest)
+        .absolute()
+        .top(px(5.))
+        .left_0()
+        .right_0()
         .flex()
-        .items_center()
-        .gap(px(8.))
-        .text_color(p.text_muted)
-        .text_size(px(12.5))
-        .cursor_pointer()
-        .relative()
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPalette), cx))
-        .child(motion::hover(
-            "search-fill",
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(gpui_kit::transparent_black()),
-            move |el, t| {
-                el.bg(motion::lerp_color(rest, over, t))
-                    .border_color(motion::lerp_color(border.opacity(0.), border, t))
-            },
-        ))
-        .child(ui::icon(Icon::Search, 14., p.text_muted))
+        .justify_center()
         .child(
-            div()
-                .flex_1()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child("Search issues, projects and people"),
-        )
-        .child(
-            div()
+            focusable(div().id("search"), focus)
+                .debug_selector(|| "search".to_owned())
+                .role(Role::Button)
+                .aria_label("Search tasks, projects and people, Ctrl+K")
+                .occlude()
+                .w(relative(0.36))
+                .max_w(px(460.))
+                .h(px(30.))
+                .pl(px(10.))
+                .pr(px(5.))
+                .rounded(px(9.))
+                .bg(field)
+                .border_color(border)
                 .flex()
-                .gap(px(3.))
-                .child(ui::kbd("Ctrl", p))
-                .child(ui::kbd("K", p)),
+                .items_center()
+                .gap(px(8.))
+                .text_color(mu)
+                .text_size(px(12.5))
+                .cursor_pointer()
+                .hover(move |style| style.border_color(hover_border))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPalette), cx))
+                .child(ui::icon(Icon::Search, 14., mu))
+                .child(
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child("Search tasks, projects and people"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(3.))
+                        .child(key_chip("Ctrl", kbd, border, tx2))
+                        .child(key_chip("K", kbd, border, tx2)),
+                ),
         )
 }
 
-/// "Synced" while every change has reached the server; otherwise what is happening.
-fn sync(connection: Connection, waiting: usize, p: &theme::Palette) -> impl IntoElement {
-    let (dot, halo, text, detail): (_, _, &str, SharedString) = match (connection, waiting) {
-        (Connection::Online, 0) => (
-            theme::LIVE,
-            p.live_halo,
-            "Synced",
-            "All changes saved to the server".into(),
-        ),
-        (Connection::Online, n) => (
-            p.accent,
-            p.info_bg,
-            "Syncing",
-            format!("Sending {n} changes to the server").into(),
-        ),
-        (Connection::Connecting, _) => (
-            p.warn,
-            p.warn_bg,
-            "Connecting",
-            "Connecting to the server".into(),
-        ),
-        (Connection::Offline, _) => (
-            p.warn,
-            p.warn_bg,
-            "Offline",
-            "Offline. Changes are kept and sent when Loomis reconnects".into(),
-        ),
-        (Connection::NeedsAuth, _) => (
-            p.bad,
-            p.bad_bg,
-            "Signed out",
-            "Sign in again to sync".into(),
-        ),
+/// A key cap: Geist Mono 10.5 px in a 19 px box.
+fn key_chip(key: &'static str, fill: Rgba, border: Rgba, ink: Rgba) -> impl IntoElement {
+    div()
+        .min_w(px(20.))
+        .h(px(19.))
+        .px(px(5.))
+        .rounded(px(5.))
+        .bg(fill)
+        .border_1()
+        .border_color(border)
+        .text_color(ink)
+        .font_family(theme::MONO)
+        .text_size(px(10.5))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(key)
+}
+
+/// The sync status: a cloud with a dot. Green when every change is on the server, indigo while
+/// sending, amber while offline or connecting, red when the sign-in has lapsed.
+fn sync(connection: Connection, waiting: usize, t: &Tokens) -> impl IntoElement {
+    let (dot, label) = match (connection, waiting) {
+        (Connection::Online, 0) => (SYNC_OK, "All changes synced"),
+        (Connection::Online, _) => (SYNC_BUSY, "Syncing…"),
+        (Connection::Connecting, _) => (SYNC_OFF, "Connecting to the server"),
+        (Connection::Offline, _) => (SYNC_OFF, "Working offline"),
+        (Connection::NeedsAuth, _) => (UNREAD, "Signed out: sign in again to sync"),
     };
+    let hov = t.hov;
     div()
         .id("sync-state")
         .role(Role::Status)
-        .aria_label(detail)
-        .h(px(26.))
-        .px(px(8.))
+        .aria_label(label)
+        .relative()
+        .size(px(30.))
+        .rounded(px(8.))
         .flex()
         .items_center()
-        .gap(px(3.))
-        .text_size(px(12.))
-        .text_color(p.text_muted)
-        .child(ui::halo_dot(6., dot, halo))
-        .child(text)
+        .justify_center()
+        .text_color(t.tx2)
+        .hover(move |style| style.bg(hov))
+        .child(ui::icon(Icon::Cloud, 17., t.tx2))
+        .child(
+            div()
+                .absolute()
+                .right(px(4.))
+                .bottom(px(5.))
+                .size(px(11.))
+                .rounded_full()
+                .bg(dot)
+                .border_2()
+                .border_color(t.bar),
+        )
 }
 
-fn theme_switch(focus: &FocusHandle, p: &theme::Palette) -> impl IntoElement {
-    let (label, icon) = match p.mode {
-        theme::Mode::Light => ("Switch to dark theme, Ctrl+Shift+L", Icon::Moon),
-        theme::Mode::Dark => ("Switch to light theme, Ctrl+Shift+L", Icon::Sun),
+fn theme_switch(focus: &FocusHandle, mode: Mode, t: &Tokens) -> impl IntoElement {
+    let (label, icon) = match mode {
+        Mode::Light => ("Switch to dark theme, Ctrl+Shift+L", Icon::Moon),
+        Mode::Dark => ("Switch to light theme, Ctrl+Shift+L", Icon::Sun),
     };
-    chrome::button("theme", label, icon, p)
-        .track_focus(focus)
+    let (hov, tx2) = (t.hov, t.tx2);
+    focusable(div().id("theme"), focus)
+        .role(Role::Button)
+        .aria_label(label)
+        .occlude()
+        .size(px(30.))
+        .rounded(px(8.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |style| style.bg(hov))
         .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleTheme), cx))
+        .child(ui::icon(icon, 16., tx2))
 }
 
 /// Opens the Inbox; a red dot while something is unread.
-fn bell(unread: usize, focus: &FocusHandle, p: &theme::Palette) -> impl IntoElement {
+fn bell(unread: usize, focus: &FocusHandle, t: &Tokens) -> impl IntoElement {
     let label = match unread {
         0 => "Inbox".to_owned(),
         n => format!("Inbox, {n} unread"),
     };
-    chrome::button("bell", label, Icon::Bell, p)
-        .track_focus(focus)
+    let (hov, tx2) = (t.hov, t.tx2);
+    focusable(div().id("bell"), focus)
+        .role(Role::Button)
+        .aria_label(label)
+        .occlude()
         .relative()
+        .size(px(30.))
         .mr(px(4.))
+        .rounded(px(8.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |style| style.bg(hov))
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInbox), cx))
+        .child(ui::icon(Icon::Bell, 16., tx2))
         .when(unread > 0, |bell| {
             bell.child(
                 div()
@@ -292,9 +360,88 @@ fn bell(unread: usize, focus: &FocusHandle, p: &theme::Palette) -> impl IntoElem
                     .right(px(7.))
                     .size(px(7.))
                     .rounded_full()
-                    .bg(theme::UNREAD)
+                    .bg(UNREAD)
                     .border(px(1.5))
-                    .border_color(p.bar),
+                    .border_color(t.bar),
             )
         })
+}
+
+/// Minimize, Maximize or Restore, and Close. Each area tells the window hit test what it is, so
+/// Windows snaps and maximizes the window and offers its Snap layouts.
+fn captions(window: &Window, t: &Tokens) -> Div {
+    let maximized = window.is_maximized();
+    let (max_label, max_icon) = if maximized {
+        ("Restore", Icon::Restore)
+    } else {
+        ("Maximize", Icon::Maximize)
+    };
+    div()
+        .h_full()
+        .flex()
+        .ml(px(4.))
+        .border_l_1()
+        .border_color(t.bd)
+        .child(caption(
+            "caption-min",
+            "Minimize",
+            Icon::Minimize,
+            WindowControlArea::Min,
+            t,
+            t.cap,
+            t.tx,
+        ))
+        .child(caption(
+            "caption-max",
+            max_label,
+            max_icon,
+            WindowControlArea::Max,
+            t,
+            t.cap,
+            t.tx,
+        ))
+        .child(caption(
+            "caption-close",
+            "Close",
+            Icon::Close,
+            WindowControlArea::Close,
+            t,
+            CLOSE_HOVER,
+            tokens::WHITE,
+        ))
+}
+
+/// One caption button: 46 px wide, the full bar height; its glyph takes the hover ink.
+fn caption(
+    id: &'static str,
+    label: &'static str,
+    icon: Icon,
+    area: WindowControlArea,
+    t: &Tokens,
+    hover: Rgba,
+    hover_ink: Rgba,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .group(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .window_control_area(area)
+        // Windows presses these itself on a mouse click. A screen reader's press is not a mouse
+        // click, so it is answered here.
+        .on_a11y_action(gpui_kit::accesskit::Action::Click, move |_, window, _| match area {
+            WindowControlArea::Min => window.minimize_window(),
+            WindowControlArea::Max => window.zoom_window(),
+            _ => window.remove_window(),
+        })
+        .occlude()
+        .w(px(46.))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover(move |style| style.bg(hover))
+        .child(
+            ui::icon(icon, 10., t.tx2).group_hover(id, move |style| style.text_color(hover_ink)),
+        )
 }

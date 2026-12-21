@@ -75,6 +75,8 @@ icons! {
     Sun => stroke "1.8", "M12 16.5a4.5 4.5 0 1 0 0-9a4.5 4.5 0 1 0 0 9zM12 2.5v1.5M12 20v1.5M5.28 5.28l1.06 1.06M17.66 17.66l1.06 1.06M2.5 12H4M20 12h1.5M5.28 18.72l1.06-1.06M17.66 6.34l1.06-1.06";
     Moon => stroke "1.8", "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z";
     Bell => stroke "1.8", "M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0";
+    Cloud => stroke "1.8", "M7 18a5 5 0 0 1-.6-10A6 6 0 0 1 18 9a4.5 4.5 0 0 1-.5 9z";
+    WorkspaceMark => stroke "2.6", "M7 7v10M12 7v6M17 7v8";
     Minimize => raw "0 0 10 10", r##"<path d="M0 5.5h10" stroke="#000" stroke-width="1" fill="none"/>"##;
     Maximize => raw "0 0 10 10", r##"<path d="M.5 .5h9v9h-9z" stroke="#000" stroke-width="1" fill="none"/>"##;
     Restore => raw "0 0 10 10", r##"<path d="M2.5 2.5V.5h7v7h-2M.5 2.5h7v7h-7z" stroke="#000" stroke-width="1" fill="none"/>"##;
