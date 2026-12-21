@@ -21,9 +21,9 @@ use protocol::{AttachTo, CycleRow, IssuePatch, IssueRow, Op, Set};
 use uuid::Uuid;
 
 use super::{
-    AttachFile, Workspace,
-    panel::Property,
-    picker::{Choice, Typed, Value},
+    AttachFile, SetMilestoneTarget, Workspace,
+    panel::{Aim, Property},
+    picker::{Choice, Picker, Typed, Value},
     sidebar::control,
 };
 use crate::{shell, theme, ui};
@@ -210,6 +210,11 @@ fn offer_cycle(query: &str) -> Option<String> {
 fn offer_due(query: &str) -> Option<String> {
     let day: Day = query.parse().ok()?;
     Some(format!("Due {}", date_text(day, today())))
+}
+
+fn offer_target(query: &str) -> Option<String> {
+    let day: Day = query.parse().ok()?;
+    Some(format!("Target {}", date_text(day, today())))
 }
 
 fn offer_estimate(query: &str) -> Option<String> {
@@ -770,8 +775,8 @@ fn parent_options(model: &client::Model, issue: &IssueRow) -> Options {
     }
 }
 
-/// No due date, a few dates from today, or a typed one.
-fn due_options(issue: &IssueRow) -> Options {
+/// `none`, then today, tomorrow and one and two weeks on, each carrying its day as a due date.
+fn day_choices(none: &'static str) -> Vec<Choice> {
     let today = today();
     let presets = [
         ("Today", 0),
@@ -779,21 +784,121 @@ fn due_options(issue: &IssueRow) -> Options {
         ("In a week", 7),
         ("In two weeks", 14),
     ];
-    let mut choices = vec![plain("No due date", Value::Due(None))];
+    let mut choices = vec![plain(none, Value::Due(None))];
     choices.extend(presets.iter().map(|(name, days)| {
         let day = today.plus(*days);
         let label = format!("{name} · {}", date_text(day, today));
         plain(label, Value::Due(Some(day)))
     }));
+    choices
+}
+
+/// No due date, a few dates from today, or a typed one.
+fn due_options(issue: &IssueRow) -> Options {
     Options {
         title: "Due date",
-        choices,
+        choices: day_choices("No due date"),
         current: Some(Value::Due(issue.due)),
         checked: None,
         typed: Some(Typed {
             offer: std::rc::Rc::new(offer_due),
             hint: "Or type a date as YYYY-MM-DD.",
         }),
+    }
+}
+
+/// Ctrl+K "Set a milestone's target date" (UX-06 D11).
+pub(super) fn actions(
+    root: gpui_kit::Stateful<gpui_kit::Div>,
+    cx: &mut Context<Workspace>,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    root.on_action(cx.listener(|this, _: &SetMilestoneTarget, window, cx| {
+        this.open_milestone_for(window, cx);
+    }))
+}
+
+impl Workspace {
+    /// Which of the open project's milestones to date.
+    fn open_milestone_for(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.selected else {
+            return;
+        };
+        if !self.may_set_dates(project) {
+            return self.show_toast("Only admins and the project lead date its milestones.", cx);
+        }
+        let choices: Vec<Choice> = self
+            .engine
+            .model()
+            .milestones(project)
+            .into_iter()
+            .map(|m| plain(m.name.clone(), Value::Milestone(Some(m.id))))
+            .collect();
+        if choices.is_empty() {
+            return self.show_toast("This project has no milestones yet.", cx);
+        }
+        self.show_picker(Aim::MilestoneFor, window, cx, |window, cx| {
+            Picker::new("Date which milestone?", choices, None, window, cx)
+        });
+    }
+
+    /// The target date for milestone `id`: a preset, none, or a typed day.
+    pub(super) fn open_milestone_target(
+        &mut self,
+        id: MilestoneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((name, target)) = self
+            .engine
+            .model()
+            .milestone(id)
+            .map(|m| (m.name.clone(), m.target))
+        else {
+            return;
+        };
+        self.show_picker(Aim::MilestoneTarget(id), window, cx, |window, cx| {
+            Picker::new(
+                format!("Target date for {name}"),
+                day_choices("No target date"),
+                Value::Due(target),
+                window,
+                cx,
+            )
+            .typed(Typed {
+                offer: std::rc::Rc::new(offer_target),
+                hint: "Or type a date as YYYY-MM-DD.",
+            })
+        });
+    }
+
+    /// Dates milestone `id`, or clears its date, with an Undo toast.
+    pub(super) fn set_milestone_target(
+        &mut self,
+        id: MilestoneId,
+        target: Option<Day>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((project, name, was)) = self
+            .engine
+            .model()
+            .milestone(id)
+            .map(|m| (m.project, m.name.clone(), m.target))
+        else {
+            return;
+        };
+        if !self.may_set_dates(project) {
+            return self.show_toast("Only admins and the project lead date its milestones.", cx);
+        }
+        if was == target {
+            return;
+        }
+        let toast = match target {
+            Some(day) => format!("{name} is due {}.", date_text(day, today())),
+            None => format!("{name} has no target date now."),
+        };
+        if let Some(step) = self.edit(vec![Op::SetMilestoneTarget { id, target }], cx) {
+            self.show_undo(toast, step, cx);
+        }
     }
 }
 

@@ -15,10 +15,10 @@ use super::{
     PickPriority, PickStatus, PreviousIssue, PreviousProject, Project1, Project2, Project3,
     Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue, ReactToComment,
     ReadAll, RemoveExpense, RemoveRate, ReplyToComment, SaveAsTemplate, SaveView, SendToTriage,
-    SetBilling, SetHoursBudget, SetMoneyBudget, SetProjectDates, ToggleArchived, ToggleAutoTimer,
-    ToggleChosen, ToggleExpenseBillable, ToggleFinance, ToggleLayout, TogglePin, ToggleRead,
-    ToggleSidebar, ToggleTheme, ToggleTimer, TriageAccept, TriageDecline, Undo, ZoomIn, ZoomOut,
-    ZoomReset,
+    SetBilling, SetHoursBudget, SetMilestoneTarget, SetMoneyBudget, SetProjectDates,
+    ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleExpenseBillable, ToggleFinance,
+    ToggleLayout, TogglePin, ToggleRead, ToggleSidebar, ToggleTheme, ToggleTimer, TriageAccept,
+    TriageDecline, Undo, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// Where a command's keys work.
@@ -68,7 +68,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 105] = [
+pub(super) static COMMANDS: [Command; 106] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -161,6 +161,7 @@ pub(super) static COMMANDS: [Command; 105] = [
     command!("Export profitability", ExportProfit, ["shift-x"], scope: Budget, listed: true),
     command!("Insights", OpenInsights, ["ctrl-shift-i"], scope: Anywhere, listed: true),
     command!("Set the project dates", SetProjectDates, ["d"], scope: Insights, listed: true),
+    command!("Set a milestone's target date", SetMilestoneTarget, ["alt-m"], scope: Free, listed: true),
     command!("GitHub", OpenGithub, ["ctrl-shift-g"], scope: Anywhere, listed: true),
     command!("Connect a GitHub repo", ConnectRepository, ["n"], scope: Github, listed: true),
     command!("Disconnect repo", DisconnectRepository, ["shift-delete"], scope: Github, listed: false),

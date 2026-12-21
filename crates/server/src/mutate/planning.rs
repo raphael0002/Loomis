@@ -56,6 +56,7 @@ impl Write {
                 self.create_milestone(id, project, &name, target, sort_key)
                     .await
             }
+            Op::SetMilestoneTarget { id, target } => self.set_milestone_target(id, target).await,
             Op::ArchiveAttachment { id, archived } => self.archive_attachment(id, archived).await,
             Op::PurgeIssue { id } => self.purge_issue(id).await,
             Op::AddDependency { blocker, blocked } => {
@@ -255,6 +256,43 @@ impl Write {
             return Err(reject(RejectCode::Invalid));
         }
         Ok(())
+    }
+
+    /// When a live milestone should be reached, or none; project managers only, like creating it.
+    async fn set_milestone_target(
+        &mut self,
+        id: MilestoneId,
+        target: Option<Day>,
+    ) -> Result<(), MutationError> {
+        let target = target
+            .map(Day::checked)
+            .transpose()
+            .map_err(|_| reject(RejectCode::Invalid))?;
+        let project = sqlx::query_scalar!(
+            r#"SELECT project_id FROM milestones WHERE id = $1 AND archived_at IS NULL"#,
+            id.as_uuid()
+        )
+        .fetch_optional(&mut *self.tx)
+        .await?
+        .map(ProjectId::from_uuid)
+        .ok_or(reject(RejectCode::NotFound))?;
+        let (actor, visibility) = self.in_project(project).await?;
+        if !can(&actor, Action::ManageProject, &visibility_only(visibility)) {
+            return Err(reject(RejectCode::Forbidden));
+        }
+        let record = sqlx::query_as!(
+            MilestoneRecord,
+            r#"UPDATE milestones SET target_date = DATE '1970-01-01' + $2::integer
+               WHERE id = $1
+               RETURNING id, project_id, name, description,
+                   target_date - DATE '1970-01-01' AS target, sort_key, false AS "archived!""#,
+            id.as_uuid(),
+            target.map(Day::days)
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        let row = Row::Milestone(MilestoneRow::try_from(record)?);
+        self.log(project, row, id.as_uuid(), "update").await
     }
 
     async fn require_milestone(

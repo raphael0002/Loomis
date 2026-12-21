@@ -178,7 +178,7 @@ impl Workspace {
         true
     }
 
-    fn may_set_dates(&self, project: ProjectId) -> bool {
+    pub(super) fn may_set_dates(&self, project: ProjectId) -> bool {
         let model = self.engine.model();
         let (Some(actor), Some(row)) = (model.actor(Some(project)), model.project(project)) else {
             return false;

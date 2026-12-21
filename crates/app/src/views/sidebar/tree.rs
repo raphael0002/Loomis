@@ -312,9 +312,11 @@ fn pages(
         .model()
         .milestones(project)
         .into_iter()
-        .filter(|m| !m.archived)
-        .map(|m| {
-            let date = m.target.map(|day| date_text(day, today));
+        // Dated milestones only: undated ones group the list (UX-06 D11).
+        .filter_map(|m| Some((m, m.target?)))
+        .filter(|(m, _)| !m.archived)
+        .map(|(m, day)| {
+            let date = Some(date_text(day, today));
             (m.id, m.name.clone().into(), date)
         })
         .collect();

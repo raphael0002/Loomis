@@ -84,6 +84,9 @@ pub(super) enum Aim {
     Currency,
     /// A project's start and target dates.
     Dates(ProjectId),
+    /// Which of a project's milestones to date, then its target date.
+    MilestoneFor,
+    MilestoneTarget(domain::MilestoneId),
     /// A GitHub repo to connect to a project.
     Repo(ProjectId),
     /// The workspace time zone.
@@ -282,6 +285,8 @@ impl Workspace {
                 | Aim::RateFor(_)
                 | Aim::Rate(..)
                 | Aim::Dates(_)
+                | Aim::MilestoneFor
+                | Aim::MilestoneTarget(_)
                 | Aim::Repo(_)
                 | Aim::Expense(_)
                 | Aim::Billing(_)
@@ -572,6 +577,11 @@ impl Workspace {
                     self.set_budget(project, kind, None, cx);
                 }
             }
+            Aim::MilestoneFor | Aim::MilestoneTarget(_) => {
+                if self.milestone_picked(value, window, cx) {
+                    return;
+                }
+            }
             Aim::RateFor(project) => {
                 if let Value::Assignee(Some(user)) = value {
                     let project = *project;
@@ -638,6 +648,31 @@ impl Workspace {
         }
     }
 
+    /// A pick in the milestone-date pickers; true when it opened the date picker next.
+    fn milestone_picked(
+        &mut self,
+        value: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let dating = match self.picker.as_ref().map(|open| &open.aim) {
+            Some(Aim::MilestoneTarget(id)) => Some(*id),
+            _ => None,
+        };
+        match (dating, value) {
+            (None, Value::Milestone(Some(id))) => {
+                self.open_milestone_target(id, window, cx);
+                true
+            }
+            // The date presets carry the day as a due date.
+            (Some(id), Value::Due(target)) => {
+                self.set_milestone_target(id, target, cx);
+                false
+            }
+            _ => false,
+        }
+    }
+
     /// The picker's typed option: a new label or milestone, a date or a number of points.
     fn typed(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (property, ids) = match self.picker.as_ref().map(|open| &open.aim) {
@@ -669,6 +704,14 @@ impl Workspace {
             }
             Some(Aim::Currency) => {
                 self.typed_currency(text, cx);
+                self.close_picker(window, cx);
+                return;
+            }
+            Some(Aim::MilestoneTarget(id)) => {
+                let id = *id;
+                if let Ok(day) = text.parse() {
+                    self.set_milestone_target(id, Some(day), cx);
+                }
                 self.close_picker(window, cx);
                 return;
             }

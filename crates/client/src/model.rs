@@ -260,7 +260,9 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         } => Some(Entity::Reaction((*comment, me, *reaction))),
         Op::ReadNotifications { .. } => Some(Entity::Inbox),
         Op::CreateLabel { id, .. } => Some(Entity::Label(*id)),
-        Op::CreateMilestone { id, .. } => Some(Entity::Milestone(*id)),
+        Op::CreateMilestone { id, .. } | Op::SetMilestoneTarget { id, .. } => {
+            Some(Entity::Milestone(*id))
+        }
         Op::CreateCycle { id, .. } | Op::ArchiveCycle { id, .. } => Some(Entity::Cycle(*id)),
         Op::ArchiveAttachment { id, .. } => Some(Entity::Attachment(*id)),
         Op::StartTimer { .. }
@@ -415,6 +417,7 @@ impl Model {
                 role: self.shown.project_roles.get(&(*project, *user)).copied(),
             }),
             Op::SetProjectDates { project, .. } => self.dates_inverse(*project),
+            Op::SetMilestoneTarget { id, .. } => self.target_inverse(*id),
             Op::EditComment { id, .. } => Some(Op::EditComment {
                 id: *id,
                 body_md: self.comment(*id)?.body_md.clone(),
@@ -560,6 +563,12 @@ impl Model {
             cycle: patch.cycle.map(|_| Set::from_option(was.cycle)),
         };
         Some(Op::UpdateIssue { id, patch })
+    }
+
+    /// `inverse` for a milestone's target date.
+    fn target_inverse(&self, id: MilestoneId) -> Option<Op> {
+        let target = self.milestone(id)?.target;
+        Some(Op::SetMilestoneTarget { id, target })
     }
 
     /// `inverse` for a project's dates.
@@ -968,6 +977,7 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         Op::ReadNotifications { ids, read } => inbox::mark(rows, ids, *read),
         Op::CreateLabel { .. }
         | Op::CreateMilestone { .. }
+        | Op::SetMilestoneTarget { .. }
         | Op::CreateCycle { .. }
         | Op::ArchiveCycle { .. }
         | Op::ArchiveAttachment { .. }
@@ -1120,6 +1130,7 @@ fn apply_people_op(rows: &mut Rows, op: &Op) {
         | Op::ReadNotifications { .. }
         | Op::CreateLabel { .. }
         | Op::CreateMilestone { .. }
+        | Op::SetMilestoneTarget { .. }
         | Op::CreateCycle { .. }
         | Op::ArchiveCycle { .. }
         | Op::ArchiveAttachment { .. }
@@ -1204,6 +1215,7 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::ReadNotifications { .. }
         | Op::CreateLabel { .. }
         | Op::CreateMilestone { .. }
+        | Op::SetMilestoneTarget { .. }
         | Op::CreateCycle { .. }
         | Op::ArchiveCycle { .. }
         | Op::ArchiveAttachment { .. }

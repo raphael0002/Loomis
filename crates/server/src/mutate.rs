@@ -281,6 +281,7 @@ impl Write {
             Op::ReadNotifications { ids, read } => self.read_notifications(&ids, read).await,
             Op::CreateLabel { .. }
             | Op::CreateMilestone { .. }
+            | Op::SetMilestoneTarget { .. }
             | Op::ArchiveAttachment { .. }
             | Op::PurgeIssue { .. }
             | Op::AddDependency { .. }

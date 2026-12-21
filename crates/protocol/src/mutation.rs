@@ -150,6 +150,11 @@ pub enum Op {
         target: Option<Day>,
         sort_key: SortKey,
     },
+    /// When a milestone should be reached, or none; project managers only.
+    SetMilestoneTarget {
+        id: MilestoneId,
+        target: Option<Day>,
+    },
     /// Project managers only. Cycles in a project never overlap.
     CreateCycle {
         id: CycleId,

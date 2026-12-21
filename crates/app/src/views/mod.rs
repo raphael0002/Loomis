@@ -142,6 +142,7 @@ actions!(
         ChangeTimeZone,
         OpenInsights,
         SetProjectDates,
+        SetMilestoneTarget,
         OpenHome,
         OpenMyIssues,
         OpenReports,
@@ -1035,6 +1036,7 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         // The server checks these; the app offers them only to people who may use them.
         | Op::CreateLabel { .. }
         | Op::CreateMilestone { .. }
+        | Op::SetMilestoneTarget { .. }
         | Op::ArchiveAttachment { .. }
         | Op::PurgeIssue { .. }
         // Timers and worklogs check EditIssue where they start; entries are your own.
@@ -1116,6 +1118,7 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         }
         Op::SetFinanceAccess { user, .. } => model.member(*user).is_some(),
         Op::ArchiveCycle { id, .. } => model.cycle(*id).is_some(),
+        Op::SetMilestoneTarget { id, .. } => model.milestone(*id).is_some_and(|m| !m.archived),
         Op::ArchiveRepo { id, .. } => model
             .repo(*id)
             .and_then(|repo| model.project(repo.project))
@@ -1361,6 +1364,7 @@ fn screen_actions(
         inbox::actions,
         budget::actions,
         insights::actions,
+        planning::actions,
         mine::actions,
         reports::actions,
         timesheet::actions,

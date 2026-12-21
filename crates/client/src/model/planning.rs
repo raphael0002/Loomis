@@ -1,6 +1,6 @@
 //! Labels, milestones, cycles, sub-issues and attachments as the UI reads them, and the optimistic
 //! effect of writing them.
-use domain::{AttachmentId, CycleId, IssueId, LabelId, MilestoneId, ProjectId, issue_labels};
+use domain::{AttachmentId, CycleId, Day, IssueId, LabelId, MilestoneId, ProjectId, issue_labels};
 use protocol::{
     AttachmentRow, CycleRow, DependencyRow, IssuePatch, IssueRow, LabelRow, MilestoneRow, Op,
     RecurringRow, TemplateRow, TriageAction,
@@ -255,6 +255,12 @@ fn set_project_dates(rows: &mut Rows, op: &Op) {
     }
 }
 
+fn set_milestone_target(rows: &mut Rows, id: MilestoneId, target: Option<Day>) {
+    if let Some(row) = rows.milestones.get_mut(&id) {
+        row.target = target;
+    }
+}
+
 fn archive_attachment(rows: &mut Rows, id: AttachmentId, archived: bool) {
     if let Some(attachment) = rows.attachments.get_mut(&id) {
         attachment.archived = archived;
@@ -265,6 +271,7 @@ fn archive_attachment(rows: &mut Rows, id: AttachmentId, archived: bool) {
 pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
     match op {
         Op::SetProjectDates { .. } => set_project_dates(rows, op),
+        Op::SetMilestoneTarget { id, target } => set_milestone_target(rows, *id, *target),
         Op::CreateTemplate { .. }
         | Op::ArchiveTemplate { .. }
         | Op::CreateRecurring { .. }
