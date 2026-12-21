@@ -19,10 +19,10 @@ use super::{
 };
 use crate::{icons::Icon, motion, theme, ui};
 
-/// A card is 128 px tall with a 10 px gap below it; every slot in a column has this height.
+/// A card is 172 px tall with a 12 px gap below it; every slot in a column has this height.
 // ponytail: fixed height keeps columns virtualised; measure text if short cards look hollow.
-const SLOT: f32 = 138.;
-const CARD: f32 = 128.;
+const SLOT: f32 = 184.;
+const CARD: f32 = 172.;
 const COLUMN: f32 = 272.;
 /// Columns share the board's width between these, so a wide window gets wide cards.
 const COLUMN_MAX: f32 = 440.;
@@ -33,6 +33,8 @@ struct Card {
     label: SharedString,
     number: SharedString,
     title: SharedString,
+    /// The first line of its description, when it has one.
+    summary: Option<SharedString>,
     priority: Priority,
     /// The assignee's name.
     assignee: Option<SharedString>,
@@ -92,6 +94,7 @@ fn card_of(
         label: label.into(),
         number: number.into(),
         title: issue.title.clone().into(),
+        summary: summary(&issue.description_md),
         priority: issue.priority,
         assignee,
         due,
@@ -733,6 +736,16 @@ impl Board {
                 .when(card.archived, |title| title.text_color(p.text_muted))
                 .child(card.title.clone()),
         )
+        .when_some(card.summary.clone(), |card_el, text| {
+            card_el.child(
+                div()
+                    .line_clamp(2)
+                    .text_size(px(12.5))
+                    .line_height(px(17.))
+                    .text_color(p.text_muted)
+                    .child(text),
+            )
+        })
         .child(div().flex_1())
         .when_some(card.subs, |card_el, (done, counted)| {
             card_el.child(progress_bar(row, done, counted, p))
