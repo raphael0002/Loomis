@@ -486,18 +486,6 @@ pub(crate) fn popover(p: &Palette) -> Div {
         .shadow(lifted(p))
 }
 
-/// A form's buttons, right-aligned under it, after its key hint. Kit buttons do not take focus
-/// when pressed, so an editor that saves on blur is not saved by a click on Cancel.
-pub(crate) fn form_actions(hint: &'static str, p: &Palette) -> Div {
-    div().flex().items_center().gap(px(8.)).child(
-        div()
-            .flex_1()
-            .text_size(px(12.))
-            .text_color(p.text_faint)
-            .child(hint),
-    )
-}
-
 /// A small form button, kept out of Tab order: its key already works from the field.
 pub(crate) fn form_button(id: &'static str, label: &'static str, main: bool) -> Button {
     let button = Button::new(id)

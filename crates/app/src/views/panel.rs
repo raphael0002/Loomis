@@ -262,7 +262,15 @@ impl Workspace {
             sections: HashMap::new(),
             thread: Thread::new(window, cx),
         });
+        #[cfg(not(feature = "demo"))]
         self.engine.open_thread(Some(issue));
+        #[cfg(feature = "demo")]
+        if let Err(error) = self
+            .engine
+            .open_seeded_thread(issue, include_str!("../../assets/demo/threads.json"))
+        {
+            self.show_toast(error.to_string(), cx);
+        }
         cx.notify();
     }
 
@@ -1257,7 +1265,7 @@ pub(super) fn render(
     let sections = planning::render_sections(sections, &mut panel.sections, &p, cx);
     let time = time::render_section(time, &panel.log, &mut panel.sections, &p, cx);
     let git = github::render_section(git, &mut panel.sections, &p, cx);
-    let thread = thread::render(&mut panel.thread, thread_view, &p, cx);
+    let thread = thread::render(&mut panel.thread, thread_view, window, &p, cx);
     Some(
         sheet(region, &page)
             .child(header(&number, project, steps, &viewers, &p, cx))
@@ -1277,7 +1285,7 @@ pub(super) fn render(
                     .child(sections)
                     .child(git)
                     .child(time)
-                    .child(divided(thread, &p)),
+                    .child(thread),
             )
             .child(footer(meta, done, &p))
             .into_any_element(),
@@ -1562,15 +1570,6 @@ fn description_view(
     .on_click(cx.listener(|this, _, window, cx| this.edit_description(window, cx)))
     .child(shown)
     .into_any_element()
-}
-
-/// A section under the details, set apart by a hairline above it.
-fn divided(section: impl IntoElement, p: &theme::Palette) -> Div {
-    div()
-        .pt(px(16.))
-        .border_t_1()
-        .border_color(p.border)
-        .child(section)
 }
 
 /// The title, as the design's borderless 20 px field: its edge shows only while it is being

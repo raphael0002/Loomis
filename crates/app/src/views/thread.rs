@@ -8,18 +8,20 @@ use std::{
 
 use crate::scale::px;
 use domain::{
-    Action, CommentId, IssueId, IssueType, Priority, REACTIONS, Reaction, Target, can,
+    Action, CommentId, IssueId, IssueType, Priority, REACTIONS, Reaction, Target, UserId, can,
     can_delete_comment, can_edit_comment, comment_body,
 };
 use gpui_kit::{
-    AnyElement, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, ImageSource, Resource,
-    Role, SharedString, Stateful, Subscription, Window,
+    AnyElement, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle,
+    ImageSource, Resource, Role, SharedString, Stateful, StyledText, Subscription, Window,
     component::{
+        Sizable as _,
         input::{InputEvent, Textarea, TextareaState},
         text::TextView,
     },
     div,
     prelude::*,
+    relative,
 };
 use protocol::{ActivityField, ActivityRow, CommentRow, IssueRow, Op};
 use uuid::Uuid;
@@ -31,7 +33,11 @@ use super::{
     planning,
     sidebar::control,
 };
-use crate::{motion, shell, theme, ui};
+use crate::{
+    components::segmented::{self, Size},
+    motion, shell, theme,
+    ui::{self, tokens},
+};
 
 /// Key context of a focused comment.
 pub(super) const CONTEXT: &str = "Comment";
@@ -40,6 +46,11 @@ const NOT_IN_PROJECT: &str = "Only people in this project can comment.";
 pub(super) struct Thread {
     composer: Entity<TextareaState>,
     mode: Mode,
+    /// Whether the composer held only spaces when it last changed.
+    blank: bool,
+    tab: Tab,
+    /// The Comments and Activity tabs.
+    tabs: [FocusHandle; 2],
     /// Each comment's list item, kept so focus survives redraws.
     items: HashMap<CommentId, FocusHandle>,
     _events: Subscription,
@@ -54,24 +65,60 @@ enum Mode {
     Edit(CommentId),
 }
 
+/// Which half of the conversation shows; Comments first (`Main.dc.html:339`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tab {
+    Comments,
+    Activity,
+}
+
+impl Tab {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Comments => "Comments",
+            Self::Activity => "Activity",
+        }
+    }
+}
+
 impl Thread {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 10)
-                .placeholder("Leave a comment… @name mentions someone")
+                .placeholder("Write a comment. Use @ to mention someone.")
         });
-        let events = cx.subscribe_in(&composer, window, |this, _, event, window, cx| {
-            if let InputEvent::PressEnter {
-                secondary: true, ..
-            } = event
-            {
-                this.send_comment(window, cx);
-            }
-        });
+        let events =
+            cx.subscribe_in(
+                &composer,
+                window,
+                |this, composer, event, window, cx| match event {
+                    InputEvent::PressEnter {
+                        secondary: true, ..
+                    } => this.send_comment(window, cx),
+                    // The card's border follows focus and the Comment button's fade the text.
+                    InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                    InputEvent::Change => {
+                        let blank = composer.read(cx).value().trim().is_empty();
+                        if let Some(panel) = &mut this.panel
+                            && panel.thread.blank != blank
+                        {
+                            panel.thread.blank = blank;
+                            cx.notify();
+                        }
+                    }
+                    InputEvent::PressEnter { .. } => {}
+                },
+            );
         Self {
             composer,
             mode: Mode::New,
+            tab: Tab::Comments,
+            blank: true,
+            tabs: [
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+            ],
             items: HashMap::new(),
             _events: events,
         }
@@ -107,11 +154,20 @@ impl Workspace {
     }
 
     fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(panel) = &self.panel {
+        if let Some(panel) = &mut self.panel {
+            panel.thread.tab = Tab::Comments;
             panel
                 .thread
                 .composer
                 .update(cx, |composer, cx| composer.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Shows the conversation's Comments or Activity.
+    fn show_thread_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if let Some(panel) = &mut self.panel {
+            panel.thread.tab = tab;
         }
         cx.notify();
     }
@@ -125,7 +181,7 @@ impl Workspace {
         let raw = panel.thread.composer.read(cx).value();
         let body = match comment_body(&raw) {
             Ok(body) => body.to_owned(),
-            Err(domain::DomainError::EmptyComment) => return,
+            Err(domain::DomainError::EmptyComment) => return self.focus_composer(window, cx),
             Err(_) => return self.show_toast("A comment can be at most 10,000 characters.", cx),
         };
         if !self.can_write(cx) {
@@ -347,9 +403,10 @@ fn may_comment(model: &client::Model, issue: &IssueRow) -> bool {
 
 /// The thread as one frame shows it.
 pub(super) struct View {
-    lines: Vec<Line>,
+    /// Top-level comments by time, each followed by its replies.
+    comments: Vec<Shown>,
+    activity: Vec<Activity>,
     load: Load,
-    any_comment: bool,
     may_comment: bool,
     /// The composer's label, and what it is doing if not writing a new comment.
     composing: (SharedString, Option<String>),
@@ -364,9 +421,11 @@ enum Load {
     Complete,
 }
 
-enum Line {
-    Activity(String),
-    Comment(Shown),
+/// "Ada" "moved it from Todo to In progress" "2m ago".
+struct Activity {
+    who: String,
+    did: String,
+    when: String,
 }
 
 /// What this user may do to a comment; the author may also delete, an admin only delete.
@@ -382,6 +441,8 @@ struct Shown {
     reply: bool,
     label: String,
     author: String,
+    /// The author's avatar colours, by join order (UX-06 D10).
+    slot: usize,
     when: String,
     /// `None` once deleted.
     body: Option<String>,
@@ -400,6 +461,7 @@ fn shown(
     model: &client::Model,
     comment: &CommentRow,
     reactions: Vec<(Reaction, usize, bool)>,
+    slots: &HashMap<UserId, usize>,
 ) -> Shown {
     let actor = model.actor(Some(comment.project));
     let author = member_name(model, comment.author);
@@ -417,6 +479,7 @@ fn shown(
         reply,
         label,
         author,
+        slot: slots.get(&comment.author).copied().unwrap_or(0),
         when,
         body: (!comment.archived).then(|| comment.body_md.clone()),
         edited: comment.edited,
@@ -429,15 +492,16 @@ fn shown(
     }
 }
 
-/// Reads what the thread shows from `model`: activity and top-level comments by time, each
-/// comment followed by its replies. A reply whose comment is older than the loaded history stands
-/// on its own.
+/// Reads what the conversation shows from `model`: top-level comments by time, each followed by
+/// its replies, and the activity by time. A reply whose comment is older than the loaded history
+/// stands on its own.
 pub(super) fn view(model: &client::Model, issue: &IssueRow, thread: &Thread) -> View {
     let comments = model.comments(issue.id);
     let mut reactions = model.reactions_on(issue.id);
+    let slots = super::project_header::avatar_slots(model);
     let mut shown = |comment: &CommentRow| {
         let reactions = reactions.remove(&comment.id).unwrap_or_default();
-        shown(model, comment, reactions)
+        shown(model, comment, reactions, &slots)
     };
     let mut replies: HashMap<CommentId, Vec<&CommentRow>> = HashMap::new();
     let mut tops = Vec::new();
@@ -450,28 +514,34 @@ pub(super) fn view(model: &client::Model, issue: &IssueRow, thread: &Thread) -> 
             None => tops.push(comment),
         }
     }
-    let history = model.history(issue.id);
-    let mut timed: Vec<(i64, Line)> = history
-        .map_or(&[][..], |history| history.activity.as_slice())
-        .iter()
-        .filter_map(|row| Some((row.at_ms, Line::Activity(activity_text(model, row)?))))
-        .collect();
-    timed.extend(
-        tops.into_iter()
-            .map(|comment| (comment.created_ms, Line::Comment(shown(comment)))),
-    );
-    timed.sort_by_key(|(at, _)| *at);
-    let mut lines = Vec::with_capacity(timed.len());
-    for (_, line) in timed {
-        let parent = match &line {
-            Line::Comment(top) => Some(top.id),
-            Line::Activity(_) => None,
-        };
-        lines.push(line);
-        if let Some(answers) = parent.and_then(|parent| replies.remove(&parent)) {
-            lines.extend(answers.into_iter().map(|reply| Line::Comment(shown(reply))));
+    tops.sort_by_key(|comment| comment.created_ms);
+    let mut listed = Vec::with_capacity(comments.len());
+    for top in tops {
+        listed.push(shown(top));
+        if let Some(answers) = replies.remove(&top.id) {
+            listed.extend(answers.into_iter().map(&mut shown));
         }
     }
+    let mut strays: Vec<&CommentRow> = replies.into_values().flatten().collect();
+    strays.sort_by_key(|comment| comment.created_ms);
+    listed.extend(strays.into_iter().map(&mut shown));
+    let history = model.history(issue.id);
+    let mut rows: Vec<_> = history
+        .map_or(&[][..], |history| history.activity.as_slice())
+        .iter()
+        .collect();
+    rows.sort_by_key(|row| row.at_ms);
+    let activity = rows
+        .into_iter()
+        .filter_map(|row| {
+            let (who, did) = activity_text(model, row)?;
+            Some(Activity {
+                who,
+                did,
+                when: ago(row.at_ms),
+            })
+        })
+        .collect();
     let composing = match thread.mode {
         Mode::New => ("Comment".into(), None),
         Mode::Reply(parent) => {
@@ -489,13 +559,13 @@ pub(super) fn view(model: &client::Model, issue: &IssueRow, thread: &Thread) -> 
         ),
     };
     View {
-        lines,
+        comments: listed,
+        activity,
         load: match history {
             None => Load::Loading,
             Some(history) if !history.complete => Load::Partial,
             Some(_) => Load::Complete,
         },
-        any_comment: !comments.is_empty(),
         may_comment: may_comment(model, issue),
         composing,
     }
@@ -526,8 +596,8 @@ pub(super) fn ago(ms: i64) -> String {
     }
 }
 
-/// "Ada moved it from Todo to In progress, 2m ago"; `None` for fields from a newer server.
-fn activity_text(model: &client::Model, row: &ActivityRow) -> Option<String> {
+/// ("Ada", "moved it from Todo to In progress"); `None` for fields from a newer server.
+fn activity_text(model: &client::Model, row: &ActivityRow) -> Option<(String, String)> {
     let actor = row.actor.map_or_else(
         || "An integration".to_owned(),
         |user| member_name(model, user),
@@ -560,7 +630,7 @@ fn activity_text(model: &client::Model, row: &ActivityRow) -> Option<String> {
             .map_or_else(|| "a former member".to_owned(), |m| m.name.clone())
     };
     let did = match row.field {
-        ActivityField::Created => "created the issue".to_owned(),
+        ActivityField::Created => "created this task".to_owned(),
         ActivityField::Title => format!("renamed it to “{}”", new.unwrap_or_default()),
         ActivityField::Description => "edited the description".to_owned(),
         ActivityField::State => format!("moved it from {} to {}", state(old), state(new)),
@@ -572,8 +642,8 @@ fn activity_text(model: &client::Model, row: &ActivityRow) -> Option<String> {
         ActivityField::Type => format!("changed the type from {} to {}", kind(old), kind(new)),
         ActivityField::Assignee if new.is_some() => format!("assigned {}", person(new)),
         ActivityField::Assignee => format!("unassigned {}", person(old)),
-        ActivityField::Archived if new == Some("true") => "archived the issue".to_owned(),
-        ActivityField::Archived => "restored the issue".to_owned(),
+        ActivityField::Archived if new == Some("true") => "archived this task".to_owned(),
+        ActivityField::Archived => "restored this task".to_owned(),
         ActivityField::Labels => {
             let names: Vec<_> = new
                 .unwrap_or_default()
@@ -626,7 +696,7 @@ fn activity_text(model: &client::Model, row: &ActivityRow) -> Option<String> {
         },
         ActivityField::Unknown => return None,
     };
-    Some(format!("{actor} {did}, {}", ago(row.at_ms)))
+    Some((actor, did))
 }
 
 fn note(id: &'static str, text: impl Into<SharedString>, p: &theme::Palette) -> Stateful<Div> {
@@ -640,100 +710,264 @@ fn note(id: &'static str, text: impl Into<SharedString>, p: &theme::Palette) -> 
         .child(text)
 }
 
+/// The conversation: Comments and Activity as segmented tabs with their counts, then the chosen
+/// one (`Main.dc.html:271-292`).
 pub(super) fn render(
     thread: &mut Thread,
     view: View,
+    window: &Window,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let loading = view.load == Load::Loading;
+    let counts = [view.comments.len(), view.activity.len()];
+    let tabs: Vec<_> = [Tab::Comments, Tab::Activity]
+        .into_iter()
+        .zip(counts)
+        .map(|(tab, count)| {
+            let name = tab.name();
+            let count = if loading {
+                "…".to_owned()
+            } else {
+                count.to_string()
+            };
+            let label = if loading {
+                format!("{name}, loading")
+            } else {
+                format!("{name}, {count}")
+            };
+            segmented::tab(
+                SharedString::from(format!("sheet-tab-{}", name.to_lowercase())),
+                label,
+                thread.tab == tab,
+                &thread.tabs[tab as usize],
+                Size::Small,
+                p.mode,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.show_thread_tab(tab, cx)))
+            .child(name)
+            .child(
+                div()
+                    .font_family(theme::MONO)
+                    .font_features(theme::tabular())
+                    .text_size(px(11.))
+                    .opacity(0.7)
+                    .child(count),
+            )
+        })
+        .collect();
+    let tab = thread.tab;
+    let body = match tab {
+        Tab::Comments => comments_tab(thread, view, window, p, cx),
+        Tab::Activity => activity_tab(view.activity, view.load, p),
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .child(div().flex().child(
+            segmented::track("sheet-tabs", "Conversation", Size::Small, p.mode).children(tabs),
+        ))
+        .child(
+            div()
+                .id("sheet-tab-panel")
+                .role(Role::TabPanel)
+                .aria_label(tab.name())
+                .child(body),
+        )
+        .into_any_element()
+}
+
+/// The comments, 14 px apart, then the composer.
+fn comments_tab(
+    thread: &mut Thread,
+    view: View,
+    window: &Window,
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let mut list = div()
         .id("thread")
         .role(Role::List)
-        .aria_label("Activity")
+        .aria_label("Comments")
         .flex()
         .flex_col()
-        .gap_2();
-    match view.load {
-        Load::Loading => list = list.child(note("thread-loading", "Loading activity…", p)),
-        Load::Partial => {
-            list = list.child(note("thread-partial", "Older activity is not shown.", p));
-        }
-        Load::Complete => {}
+        .gap(px(14.));
+    if view.load == Load::Loading {
+        list = list.child(note("thread-loading", "Loading comments…", p));
+    } else if view.load == Load::Partial {
+        list = list.child(note("thread-partial", "Older comments are not shown.", p));
     }
-    for (index, line) in view.lines.into_iter().enumerate() {
-        list = list.child(match line {
-            Line::Activity(text) => div()
-                .id(("activity", index))
-                .role(Role::ListItem)
-                .aria_label(text.clone())
-                .text_size(px(12.))
-                .text_color(p.text_muted)
-                .child(text)
-                .into_any_element(),
-            Line::Comment(shown) => {
-                let focus = thread
-                    .items
-                    .entry(shown.id)
-                    .or_insert_with(|| cx.focus_handle().tab_stop(true))
-                    .clone();
-                comment(shown, &focus, p, cx)
-            }
-        });
-    }
-    if view.load != Load::Loading && !view.any_comment {
+    if view.load != Load::Loading && view.comments.is_empty() {
         list = list.child(note("thread-empty", "No comments yet.", p));
     }
+    for shown in view.comments {
+        let focus = thread
+            .items
+            .entry(shown.id)
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone();
+        list = list.child(comment(shown, &focus, p, cx));
+    }
     let composer = if view.may_comment {
-        let (label, hint) = view.composing;
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .when_some(hint, |composer, hint| {
-                composer.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(p.text_muted)
-                        .child(hint),
-                )
-            })
-            .child(Textarea::new(&thread.composer).aria_label(label))
-            .child(
-                ui::form_actions("Ctrl+Enter sends", p)
-                    .when(thread.mode != Mode::New, |actions| {
-                        actions.child(ui::form_button("comment-cancel", "Cancel", false).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.leave_composer(window, cx);
-                            }),
-                        ))
-                    })
-                    .child(
-                        ui::form_button(
-                            "comment-send",
-                            match thread.mode {
-                                Mode::New => "Comment",
-                                Mode::Reply(_) => "Reply",
-                                Mode::Edit(_) => "Save",
-                            },
-                            true,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.send_comment(window, cx);
-                        })),
-                    ),
-            )
-            .into_any_element()
+        composer(thread, view.composing, window, p, cx)
     } else {
         note("thread-closed", NOT_IN_PROJECT, p).into_any_element()
     };
     div()
         .flex()
         .flex_col()
-        .gap_2()
-        .child(div().text_color(p.text_muted).child("Activity"))
+        .gap(px(12.))
         .child(list)
         .child(composer)
         .into_any_element()
+}
+
+/// The composer: a bordered card that turns the focus colour while typing, the field, then
+/// "Ctrl Enter to send" and the button, faded until there is something to send.
+fn composer(
+    thread: &Thread,
+    (label, hint): (SharedString, Option<String>),
+    window: &Window,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let page = tokens::page(p.mode);
+    let state = thread.composer.read(cx);
+    let typing = state.focus_handle(cx).is_focused(window);
+    let empty = state.value().trim().is_empty();
+    let send = match thread.mode {
+        Mode::New => "Comment",
+        Mode::Reply(_) => "Reply",
+        Mode::Edit(_) => "Save",
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .when_some(hint, |composer, hint| {
+            composer.child(div().text_size(px(12.)).text_color(page.mu).child(hint))
+        })
+        .child(
+            div()
+                .rounded(px(12.))
+                .border_1()
+                .border_color(if typing { tokens::FOCUS_RING } else { page.b2 })
+                .bg(page.card)
+                .child(
+                    // The kit pads an extra-small field 4 px across and 0 down.
+                    div().pt(px(10.)).px(px(8.)).pb(px(4.)).child(
+                        Textarea::new(&thread.composer)
+                            .aria_label(label)
+                            .appearance(false)
+                            .xsmall()
+                            .text_size(px(13.5))
+                            .line_height(relative(1.5))
+                            .text_color(page.tx),
+                    ),
+                )
+                .child(
+                    div()
+                        .pl(px(12.))
+                        .pr(px(8.))
+                        .pb(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(11.5))
+                                .text_color(page.mu)
+                                .child("Ctrl Enter to send"),
+                        )
+                        .when(thread.mode != Mode::New, |footer| {
+                            footer.child(
+                                ui::sheet_button("comment-cancel", "Cancel", false, p)
+                                    .h(px(30.))
+                                    .rounded(px(8.))
+                                    .text_size(px(12.5))
+                                    .child("Cancel")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.leave_composer(window, cx);
+                                    })),
+                            )
+                        })
+                        .child(
+                            ui::sheet_button("comment-send", send, true, p)
+                                .h(px(30.))
+                                .rounded(px(8.))
+                                .text_size(px(12.5))
+                                .opacity(if empty { 0.4 } else { 1. })
+                                .child(send)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.send_comment(window, cx);
+                                })),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
+/// What happened, oldest first: a ring, who in the body colour, what, and when on the right
+/// (`Main.dc.html:288`).
+fn activity_tab(lines: Vec<Activity>, load: Load, p: &theme::Palette) -> AnyElement {
+    let page = tokens::page(p.mode);
+    let mut list = div()
+        .id("activity")
+        .role(Role::List)
+        .aria_label("Activity")
+        .pl(px(4.))
+        .flex()
+        .flex_col();
+    match load {
+        Load::Loading => list = list.child(note("thread-loading", "Loading activity…", p)),
+        Load::Partial => {
+            list = list.child(note("thread-partial", "Older activity is not shown.", p));
+        }
+        Load::Complete => {}
+    }
+    for (index, line) in lines.into_iter().enumerate() {
+        let text = format!("{} {}", line.who, line.did);
+        let who = HighlightStyle {
+            color: Some(page.tx.into()),
+            font_weight: Some(FontWeight::MEDIUM),
+            ..HighlightStyle::default()
+        };
+        list = list.child(
+            div()
+                .id(("activity", index))
+                .role(Role::ListItem)
+                .aria_label(format!("{text}, {}", line.when))
+                .py(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .text_size(px(13.))
+                .text_color(page.tx3)
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(8.))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(page.b4),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(StyledText::new(text).with_highlights([(0..line.who.len(), who)])),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(page.mu)
+                        .child(line.when),
+                ),
+        );
+    }
+    list.into_any_element()
 }
 
 fn comment(
@@ -742,6 +976,7 @@ fn comment(
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
+    let page = tokens::page(p.mode);
     let id = shown.id;
     let live = shown.body.is_some();
     let body = match shown.body {
@@ -757,27 +992,31 @@ fn comment(
             .into_any_element(),
         None => div()
             .italic()
-            .text_color(p.text_faint)
+            .text_color(page.mu)
             .child("Comment deleted")
             .into_any_element(),
     };
-    let faint = |text: String| {
-        div()
-            .text_size(px(12.))
-            .text_color(p.text_faint)
-            .child(text)
+    let edited = if shown.edited && live {
+        " (edited)"
+    } else {
+        ""
     };
-    let header = div()
-        .flex()
-        .gap_2()
-        .items_baseline()
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(shown.author))
-        .child(faint(shown.when))
-        .when(shown.edited && live, |header| {
-            header.child(faint("(edited)".to_owned()))
-        });
+    let header = format!("{} · {}{edited}", shown.author, shown.when);
+    let name = HighlightStyle {
+        color: Some(page.tx.into()),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..HighlightStyle::default()
+    };
+    let author = shown.author.len();
     let chips = chips(id, &shown.reactions, p, cx);
     let actions = comment_actions(id, live, shown.rights, p, cx);
+    let (fill, ink) = tokens::avatar(shown.slot, p.mode);
+    let face = ui::avatar(&shown.author, 28., false, p)
+        .flex_none()
+        .bg(fill)
+        .text_color(ink)
+        .text_size(px(10.))
+        .font_weight(FontWeight::SEMIBOLD);
     let item = control(id.as_uuid(), Role::ListItem, shown.label, focus, p)
         .key_context(CONTEXT)
         .on_action(cx.listener(move |this, _: &ReplyToComment, window, cx| {
@@ -792,27 +1031,36 @@ fn comment(
         .on_action(cx.listener(move |this, _: &DeleteComment, _, cx| {
             this.delete_comment(id, cx);
         }))
-        .p_2()
+        .flex_1()
+        .min_w_0()
         .flex()
         .flex_col()
-        .gap_1()
-        .child(header)
-        .child(body)
+        .gap(px(3.))
+        .child(
+            div()
+                .text_size(px(12.5))
+                .text_color(page.mu)
+                .child(StyledText::new(header).with_highlights([(0..author, name)])),
+        )
+        .child(
+            div()
+                .text_size(px(13.5))
+                .line_height(relative(1.55))
+                .text_color(page.tx2)
+                .child(body),
+        )
         .when(!chips.is_empty(), |item| {
             item.child(div().flex().flex_wrap().gap_1().children(chips))
         })
         .child(actions);
-    if shown.reply {
-        div()
-            .ml(px(12.))
-            .pl_2()
-            .border_l_2()
-            .border_color(p.border)
-            .child(item)
-            .into_any_element()
-    } else {
-        item.into_any_element()
-    }
+    div()
+        .flex()
+        .gap(px(10.))
+        // A reply sits under its comment's text.
+        .when(shown.reply, |row| row.ml(px(38.)))
+        .child(face)
+        .child(item)
+        .into_any_element()
 }
 
 /// One button per reaction on the comment: "🎉 2", which adds yours or takes it back.

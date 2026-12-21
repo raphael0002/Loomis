@@ -13,8 +13,8 @@ use std::{
 use domain::{AttachmentId, IssueId, ProjectId, RepoId, UserId, WorkspaceId};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
-    Change, ClientMessage, Envelope, MAX_FRAME, Mutation, NotificationRow, Op, PROTOCOL_VERSION,
-    RejectCode, Row, ServerMessage, decode, encode,
+    ActivityRow, Change, ClientMessage, CommentRow, Envelope, MAX_FRAME, Mutation, NotificationRow,
+    Op, PROTOCOL_VERSION, RejectCode, Row, ServerMessage, decode, encode,
 };
 use reqwest::Url;
 use tokio::{
@@ -273,6 +273,30 @@ impl Engine {
             // A closed channel means the thread is gone; there is nothing left to load.
             let _ = commands.send(Command::Watch(issue));
         }
+    }
+
+    /// Demo mode, which has no server: opens `issue`'s thread from `seed`, a JSON list of
+    /// `{ "issue", "comments", "activity" }`, as if it had loaded. Issues not in it get an empty one.
+    pub fn open_seeded_thread(&self, issue: IssueId, seed: &str) -> Result<(), CacheError> {
+        #[derive(serde::Deserialize)]
+        struct Seeded {
+            issue: IssueId,
+            comments: Vec<CommentRow>,
+            activity: Vec<ActivityRow>,
+        }
+        let threads: Vec<Seeded> = serde_json::from_str(seed)?;
+        let (comments, activity) = threads
+            .into_iter()
+            .find(|thread| thread.issue == issue)
+            .map_or_else(Default::default, |thread| {
+                (thread.comments, thread.activity)
+            });
+        let mut model = self.shared.model();
+        model.watch(Some(issue));
+        model.load_history(issue, comments, Vec::new(), activity, true);
+        drop(model);
+        self.shared.changed();
+        Ok(())
     }
 
     /// Keeps `project`'s Insights loaded: now if online, and again after changes that touch it
