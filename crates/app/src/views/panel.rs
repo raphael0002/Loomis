@@ -44,6 +44,8 @@ pub(super) struct Panel {
     description_focus: FocusHandle,
     /// "Add a subtask and press Enter".
     subtask: Entity<InputState>,
+    /// The Time card's "1:30".
+    log: Entity<InputState>,
     /// The subtask boxes' Tab stops, by sub-issue.
     ticks: HashMap<IssueId, FocusHandle>,
     pub(super) thread: Thread,
@@ -239,6 +241,14 @@ impl Workspace {
             }
         })
         .detach();
+        let log = cx.new(|cx| InputState::new(window, cx).placeholder("1:30"));
+        cx.subscribe_in(&log, window, |this, field, event, window, cx| {
+            let ours = this.panel.as_ref().is_some_and(|panel| panel.log == *field);
+            if ours && matches!(event, InputEvent::PressEnter { .. }) {
+                this.log_typed(window, cx);
+            }
+        })
+        .detach();
         self.panel = Some(Panel {
             issue,
             title,
@@ -248,6 +258,7 @@ impl Workspace {
             description_focus: cx.focus_handle().tab_stop(true),
             subtask,
             ticks: HashMap::new(),
+            log,
             sections: HashMap::new(),
             thread: Thread::new(window, cx),
         });
@@ -321,6 +332,29 @@ impl Workspace {
             self.mutate(parented, cx);
         }
         field.update(cx, |field, cx| field.set_value("", window, cx));
+    }
+
+    /// Logs the Time card's typed time on the open issue (`Main.dc.html:464`); with nothing
+    /// typed, Log opens the Log time picker as Shift+T does.
+    pub(super) fn log_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &self.panel else {
+            return;
+        };
+        let (issue, field) = (panel.issue, panel.log.clone());
+        let typed = field.read(cx).value().trim().to_owned();
+        let today = planning::today();
+        if typed.is_empty() {
+            self.log_time_on(issue, today, window, cx);
+            return;
+        }
+        match domain::parse_worklog(&typed, today) {
+            Ok(log) if log.minutes > 0 => {
+                if self.log_time(issue, log, cx) {
+                    field.update(cx, |field, cx| field.set_value("", window, cx));
+                }
+            }
+            _ => self.show_toast("Use a time like 1:30, 1.5h or 45m.", cx),
+        }
     }
 
     /// Closes the sheet, keeping what was typed in its title and description, as leaving them
@@ -1221,8 +1255,8 @@ pub(super) fn render(
         cx,
     );
     let sections = planning::render_sections(sections, &mut panel.sections, &p, cx);
-    let time = time::render_section(time, &mut panel.sections, &p, cx);
-    let git = git.map(|lines| github::render_section(lines, &mut panel.sections, &p, cx));
+    let time = time::render_section(time, &panel.log, &mut panel.sections, &p, cx);
+    let git = github::render_section(git, &mut panel.sections, &p, cx);
     let thread = thread::render(&mut panel.thread, thread_view, &p, cx);
     Some(
         sheet(region, &page)
@@ -1241,8 +1275,8 @@ pub(super) fn render(
                     .child(description_section(description, &p))
                     .child(subtasks)
                     .child(sections)
-                    .child(divided(time, &p))
-                    .children(git.map(|section| divided(section, &p)))
+                    .child(git)
+                    .child(time)
                     .child(divided(thread, &p)),
             )
             .child(footer(meta, done, &p))

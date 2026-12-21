@@ -87,7 +87,7 @@ pub use sort_key::SortKey;
 pub use time::{
     APPROVAL_NOTE_MAX, Approval, AutoTimer, ENTRY_MAX_MINUTES, ENTRY_SNAPSHOT_DAYS, NOTE_MAX,
     Worklog, auto_timer, can_approve_week, can_edit_entry, clock_text, duration_text,
-    elapsed_minutes, parse_hours, parse_worklog, parse_worklog_on, paused_seconds,
+    elapsed_minutes, logged_text, parse_hours, parse_worklog, parse_worklog_on, paused_seconds,
     seconds_clock_text, timer_totals, total_text,
 };
 pub use timeline::{Facts, IssueNow, Rewind, Was, rewind, time_in_status};

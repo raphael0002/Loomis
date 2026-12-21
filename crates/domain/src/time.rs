@@ -148,6 +148,11 @@ pub fn duration_text(minutes: u32) -> String {
     }
 }
 
+/// "3h 05m", "0h 00m": time logged on a task, as the details sheet shows it (`Main.dc.html:361`).
+pub fn logged_text(minutes: u32) -> String {
+    format!("{}h {:02}m", minutes / 60, minutes % 60)
+}
+
 /// "0:05", "2:05": a running timer.
 pub fn clock_text(minutes: u32) -> String {
     format!("{}:{:02}", minutes / 60, minutes % 60)

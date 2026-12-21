@@ -7,17 +7,20 @@ use crate::scale::px;
 use client::TimerCarry;
 use domain::{
     Action, AutoTimer, Day, IssueId, Target, TimeEntryId, Worklog, auto_timer, can, clock_text,
-    duration_text, elapsed_minutes, parse_worklog, parse_worklog_on, paused_seconds,
+    duration_text, elapsed_minutes, logged_text, parse_worklog, parse_worklog_on, paused_seconds,
     seconds_clock_text, timer_totals, total_text,
 };
 use gpui_kit::{
-    AnyElement, BoxShadow, Div, FocusHandle, Rgba, Role, SharedString, Window, div, prelude::*,
+    AnyElement, BoxShadow, Div, Entity, FocusHandle, FontWeight, Rgba, Role, SharedString, Window,
+    component::input::{Input, InputState},
+    div,
+    prelude::*,
 };
 use protocol::{IssueRow, Op, TimeSource};
 use uuid::Uuid;
 
 use super::{
-    LogTime, OpenTimesheet, Workspace,
+    OpenTimesheet, Workspace,
     panel::Aim,
     picker::{Picker, Typed, Value},
     planning::{date_text, issue_key, plain, today},
@@ -25,7 +28,6 @@ use super::{
     thread::now_ms,
 };
 use crate::{icons::Icon, motion, theme, tray, ui, ui::tokens};
-use gpui_kit::component::button::ButtonVariants as _;
 
 /// Presets in the Log time picker, in minutes.
 const PRESETS: [u16; 4] = [15, 30, 60, 120];
@@ -440,17 +442,26 @@ impl Workspace {
         });
     }
 
-    /// Logs `log` on `issue`, by hand.
-    fn log_time(&mut self, issue: IssueId, log: Worklog, cx: &mut Context<Self>) {
+    /// Logs `log` on `issue`, by hand; false when nothing was sent.
+    pub(super) fn log_time(
+        &mut self,
+        issue: IssueId,
+        log: Worklog,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.may(issue, Action::EditIssue) {
+            self.show_toast("You can view this issue but not log time on it.", cx);
+            return false;
+        }
         if !self.can_write(cx) {
-            return;
+            return false;
         }
         let key = {
             let model = self.engine.model();
             model.issue(issue).map(|row| issue_key(&model, row))
         };
         let Some(key) = key else {
-            return;
+            return false;
         };
         let today = today();
         let when = if log.day == today {
@@ -470,9 +481,11 @@ impl Workspace {
             note: log.note,
             billable: true,
         };
-        if self.mutate(op, cx) {
+        let sent = self.mutate(op, cx);
+        if sent {
             self.show_toast(text, cx);
         }
+        sent
     }
 
     /// A typed worklog in the Log time picker; text that is not one does nothing.
@@ -616,9 +629,81 @@ impl Workspace {
     }
 }
 
+/// "3h 05m" over "logged on this task".
+fn logged_block(logged: String, page: &tokens::PageColors) -> Div {
+    div()
+        .min_w(px(120.))
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(
+            div()
+                .id("time-total")
+                .role(Role::Label)
+                .aria_label(format!("{logged} logged on this task"))
+                .font_family(theme::MONO)
+                .font_features(theme::tabular())
+                .text_size(px(16.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(page.tx)
+                .child(logged),
+        )
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(page.mu)
+                .child("logged on this task"),
+        )
+}
+
+/// The Time card's field, Log and Start or Stop timer (`Main.dc.html:263-266`).
+fn time_controls(
+    running: bool,
+    field: &Entity<InputState>,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> [AnyElement; 3] {
+    let page = tokens::page(p.mode);
+    let label = if running { "Stop timer" } else { "Start timer" };
+    let glyph = if running { Icon::Stop } else { Icon::Play };
+    let log = ui::sheet_button("time-log", "Log, Shift+T", false, p)
+        .text_size(px(12.5))
+        .child("Log")
+        .on_click(cx.listener(|this, _, window, cx| this.log_typed(window, cx)));
+    let timer = ui::sheet_button("timer-toggle", label, true, p)
+        .text_size(px(12.5))
+        .gap(px(6.))
+        .child(ui::icon(glyph, 11., page.onpri))
+        .child(label)
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_timer(cx)));
+    let input = div()
+        .debug_selector(|| "time-field".to_owned())
+        .w(px(84.))
+        .h(px(34.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(page.b2)
+        .bg(page.card)
+        .child(
+            Input::new(field)
+                .aria_label("Time to log")
+                .appearance(false)
+                .text_size(px(13.))
+                .font_family(theme::MONO)
+                .text_color(page.tx),
+        );
+    [
+        input.into_any_element(),
+        log.into_any_element(),
+        timer.into_any_element(),
+    ]
+}
+
 /// The panel's Time section, read from the model.
 pub(super) struct Section {
-    issue: IssueId,
     total: u32,
     running_here: bool,
     may_log: bool,
@@ -664,7 +749,6 @@ pub(super) fn section(model: &client::Model, issue: &IssueRow) -> Section {
         })
         .collect();
     Section {
-        issue: issue.id,
         total: issue.logged_minutes,
         running_here: model
             .running_timer()
@@ -677,36 +761,22 @@ pub(super) fn section(model: &client::Model, issue: &IssueRow) -> Section {
 /// Total logged, the Start/Stop timer button and your entries; `focus` keeps their Tab stops.
 pub(super) fn render_section(
     section: Section,
+    field: &Entity<InputState>,
     focus: &mut HashMap<Uuid, FocusHandle>,
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
+    let page = tokens::page(p.mode);
     let mut handle = |id: Uuid, cx: &mut Context<Workspace>| {
         focus
             .entry(id)
             .or_insert_with(|| cx.focus_handle().tab_stop(true))
             .clone()
     };
-    let total = if section.total == 0 {
-        "No time logged".to_owned()
-    } else {
-        format!("{} logged", duration_text(section.total))
-    };
-    let timer = section.may_log.then(|| {
-        let label = if section.running_here {
-            "Stop timer"
-        } else {
-            "Start timer"
-        };
-        let focus = handle(section.issue.as_uuid(), cx);
-        control("timer-toggle", Role::Button, label, &focus, p)
-            .aria_keyshortcuts("T")
-            .px_2()
-            .py_0p5()
-            .text_color(p.accent_text)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_timer(cx)))
-            .child(label)
-    });
+    let logged = logged_text(section.total);
+    let controls = section
+        .may_log
+        .then(|| time_controls(section.running_here, field, p, cx));
     let entries: Vec<_> = section
         .entries
         .into_iter()
@@ -717,9 +787,11 @@ pub(super) fn render_section(
             control(element, Role::Button, label, &focus, p)
                 .debug_selector(move || format!("time-entry-{at}"))
                 .h(px(28.))
-                .px_2()
+                .px(px(8.))
                 .flex()
                 .items_center()
+                .text_size(px(12.5))
+                .text_color(page.tx2)
                 .on_click(cx.listener(move |this, _, window, cx| this.open_entry(id, window, cx)))
                 .child(div().truncate().child(shown))
         })
@@ -730,31 +802,29 @@ pub(super) fn render_section(
         .aria_label("Time")
         .flex()
         .flex_col()
-        .gap_1()
+        .gap(px(8.))
         .child(
             div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(div().text_color(p.text_muted).child("Time"))
-                .children(timer),
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(page.tx)
+                .child("Time"),
         )
         .child(
             div()
-                .id("time-total")
-                .role(Role::Label)
-                .aria_label(total.clone())
-                .font_features(theme::tabular())
-                .child(total),
+                .p(px(12.))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(10.))
+                .border_1()
+                .border_color(page.b1)
+                .rounded(px(12.))
+                .child(logged_block(logged, &page))
+                .child(div().flex_1())
+                .children(controls.into_iter().flatten()),
         )
         .children(entries)
-        .child(
-            div()
-                .flex()
-                .text_color(p.text_faint)
-                .text_size(px(12.))
-                .child(ui::action_button("log-time", "Log time", "Shift+T", LogTime).ghost()),
-        )
         .into_any_element()
 }
 

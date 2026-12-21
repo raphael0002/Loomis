@@ -24,7 +24,7 @@ use super::{
     picker::{Picker, Typed},
     sidebar::control,
 };
-use crate::{shell, theme, ui};
+use crate::{icons::Icon, shell, theme, ui, ui::tokens};
 use gpui_kit::component::button::ButtonVariants as _;
 
 pub(super) struct Screen {
@@ -295,54 +295,61 @@ impl Workspace {
     }
 }
 
-/// One thing GitHub links to an issue, as the panel lists it.
+/// One thing GitHub links to an issue, as the sheet's Development card shows it.
 pub(super) struct Line {
     id: GitLinkId,
     kind: GitKind,
+    /// "#48 Add OAuth PKCE flow", a branch name, a commit message.
     title: String,
-    /// "#7, merged", "deleted", "a1b2c3d".
-    detail: String,
+    /// "Open", "Draft", "Merged" or "Closed"; "Branch · deleted"; "Commit a1b2c3d".
+    meta: String,
     url: String,
-    state: GitState,
+    closed: bool,
 }
 
-/// The issue's GitHub links; `None` when the project has no repo and nothing links here.
-pub(super) fn section(model: &client::Model, issue: &IssueRow) -> Option<Vec<Line>> {
-    let links = model.git_links(issue.id);
-    if links.is_empty() && model.repos(issue.project).is_empty() {
-        return None;
-    }
-    Some(
-        links
-            .into_iter()
-            .map(|link| {
-                let state = match (link.kind, link.state) {
-                    (_, GitState::Merged) => "merged",
-                    (GitKind::Branch, GitState::Closed) => "deleted",
-                    (_, GitState::Closed) => "closed",
-                    (_, GitState::Draft) => "draft",
-                    (GitKind::Commit, _) => "",
-                    (_, GitState::Open | GitState::Unknown) => "open",
-                };
-                let detail = match link.kind {
-                    GitKind::Pull => format!("#{}, {state}", link.external),
-                    GitKind::Commit | GitKind::Unknown => link.external.chars().take(7).collect(),
-                    GitKind::Branch => state.to_owned(),
-                };
-                Line {
-                    id: link.id,
-                    kind: link.kind,
-                    title: link.title.clone(),
-                    detail,
-                    url: link.url.clone(),
-                    state: link.state,
+/// The issue's GitHub links (`Main.dc.html:253`).
+pub(super) fn section(model: &client::Model, issue: &IssueRow) -> Vec<Line> {
+    model
+        .git_links(issue.id)
+        .into_iter()
+        .map(|link| {
+            let state = match link.state {
+                GitState::Merged => "Merged",
+                GitState::Closed => "Closed",
+                GitState::Draft => "Draft",
+                GitState::Open | GitState::Unknown => "Open",
+            };
+            let (title, meta) = match link.kind {
+                GitKind::Pull => (
+                    format!("#{} {}", link.external, link.title),
+                    state.to_owned(),
+                ),
+                GitKind::Branch => {
+                    let state = match link.state {
+                        GitState::Closed => "deleted",
+                        GitState::Merged => "merged",
+                        GitState::Open | GitState::Draft | GitState::Unknown => "open",
+                    };
+                    (link.title.clone(), format!("Branch · {state}"))
                 }
-            })
-            .collect(),
-    )
+                GitKind::Commit | GitKind::Unknown => {
+                    let sha: String = link.external.chars().take(7).collect();
+                    (link.title.clone(), format!("Commit {sha}"))
+                }
+            };
+            Line {
+                id: link.id,
+                kind: link.kind,
+                title,
+                meta,
+                url: link.url.clone(),
+                closed: link.state == GitState::Closed,
+            }
+        })
+        .collect()
 }
 
-fn kind_name(kind: GitKind) -> (&'static str, IconName) {
+fn kind_icon(kind: GitKind) -> (&'static str, IconName) {
     match kind {
         GitKind::Pull => ("Pull request", IconName::GitPullRequest),
         GitKind::Branch => ("Branch", IconName::GitBranch),
@@ -350,74 +357,134 @@ fn kind_name(kind: GitKind) -> (&'static str, IconName) {
     }
 }
 
-/// The issue's links, each a link that opens it on GitHub; `focus` keeps their Tab stops.
+/// Development: a card per link that opens it on GitHub, or, with none, the dashed note and the
+/// button that copies a branch name for the issue (Shift+B; `Main.dc.html:251-260`).
 pub(super) fn render_section(
     lines: Vec<Line>,
     focus: &mut HashMap<Uuid, FocusHandle>,
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
+    let page = tokens::page(p.mode);
     let empty = lines.is_empty();
-    let rows: Vec<AnyElement> = lines
+    let cards: Vec<AnyElement> = lines
         .into_iter()
         .map(|line| {
             let handle = focus
                 .entry(line.id.as_uuid())
                 .or_insert_with(|| cx.focus_handle().tab_stop(true))
                 .clone();
-            let (kind, icon) = kind_name(line.kind);
-            let label = format!("{kind} {}, {}", line.title, line.detail);
-            let tint = match line.state {
-                GitState::Merged => p.accent_text,
-                GitState::Open | GitState::Draft | GitState::Unknown => p.text,
-                GitState::Closed => p.text_faint,
-            };
-            let url = line.url;
-            control(
-                SharedString::from(format!("git-{}", line.id)),
-                Role::Link,
-                label,
-                &handle,
-                p,
-            )
-            .h(px(28.))
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_2()
-            .on_click(move |_, _, cx| {
-                if shell::browsable(&url) {
-                    cx.open_url(&url);
-                }
-            })
-            .child(svg().path(icon.path()).size(px(14.)).text_color(tint))
-            .child(div().flex_1().truncate().child(line.title))
-            .child(div().text_color(p.text_muted).child(line.detail))
-            .into_any_element()
+            link_card(line, &handle, p)
         })
         .collect();
-    let hint = if empty {
-        "Name the issue's key in a branch, pull request or commit to link it here. Shift+B copies \
-         a branch name."
-    } else {
-        "Shift+B copies a branch name."
-    };
     div()
         .id("git-links")
         .role(Role::List)
-        .aria_label("GitHub")
+        .aria_label("Development")
         .flex()
         .flex_col()
-        .gap_1()
-        .child(div().text_color(p.text_muted).child("GitHub"))
-        .children(rows)
+        .gap(px(8.))
         .child(
             div()
-                .text_color(p.text_faint)
-                .text_size(px(12.))
-                .child(hint),
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(page.tx)
+                .child("Development"),
         )
+        .children(cards)
+        .when(empty, |section| {
+            section.child(
+                div()
+                    .p(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(page.b2)
+                    .rounded(px(12.))
+                    .text_size(px(13.))
+                    .text_color(page.mu)
+                    .child(div().flex_1().child("No branch or pull request yet."))
+                    .child(
+                        ui::sheet_button("copy-branch", "Copy branch name, Shift+B", false, p)
+                            .h(px(30.))
+                            .px(px(10.))
+                            .rounded(px(8.))
+                            .text_size(px(12.5))
+                            .child("Copy branch name")
+                            .on_click(cx.listener(|this, _, _, cx| this.copy_branch(cx))),
+                    ),
+            )
+        })
         .into_any_element()
+}
+
+/// A link as the design's card: its icon on a green tile, title and state, and an arrow out.
+fn link_card(line: Line, focus: &FocusHandle, p: &theme::Palette) -> AnyElement {
+    let page = tokens::page(p.mode);
+    let (kind, icon) = kind_icon(line.kind);
+    let (tile, ink) = if line.closed {
+        (page.seg, page.mu)
+    } else {
+        (page.ok_bg, page.ok_fg)
+    };
+    let (edge, lift) = (page.b4, ui::hovered(p));
+    let url = line.url;
+    control(
+        SharedString::from(format!("git-{}", line.id)),
+        Role::Link,
+        format!("{kind} {}, {}", line.title, line.meta),
+        focus,
+        p,
+    )
+    .p(px(12.))
+    .flex()
+    .items_center()
+    .gap(px(12.))
+    .rounded(px(12.))
+    .border_color(page.b1)
+    .text_color(page.tx)
+    .hover(move |card| card.border_color(edge).shadow(lift.clone()))
+    .on_click(move |_, _, cx| {
+        if shell::browsable(&url) {
+            cx.open_url(&url);
+        }
+    })
+    .child(
+        div()
+            .flex_none()
+            .size(px(30.))
+            .rounded(px(9.))
+            .bg(tile)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(svg().path(icon.path()).size(px(15.)).text_color(ink)),
+    )
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(line.title),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(page.mu)
+                    .child(line.meta),
+            ),
+    )
+    .child(ui::icon(Icon::Outward, 14., page.mu))
+    .into_any_element()
 }
 
 /// One connected repo as the screen lists it.
