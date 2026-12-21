@@ -1,9 +1,6 @@
 //! Issue list: the selected project's issues in 32 px rows, filtered, grouped and ordered by
 //! the current view, plus an inline input for new issues.
-use std::{
-    collections::{HashMap, HashSet},
-    ops::Range,
-};
+use std::collections::{HashMap, HashSet};
 
 use crate::scale::px;
 use client::Engine;
@@ -12,12 +9,12 @@ use domain::{
     UserId, WorkflowStateId, priority_rank,
 };
 use gpui_kit::{
-    AnyElement, Div, ElementId, FocusHandle, MouseButton, Role, ScrollStrategy, SharedString,
-    Stateful, Toggled, UniformListScrollHandle, Window,
+    AnyElement, Div, ElementId, FocusHandle, FontWeight, ListAlignment, ListOffset, ListState,
+    MouseButton, Rgba, Role, SharedString, Stateful, Toggled, Transformation, Window,
     component::menu::{ContextMenu, ContextMenuExt, PopupMenu},
     div,
     prelude::*,
-    uniform_list,
+    radians, relative, svg,
 };
 use protocol::{IssueRow, StateRow};
 
@@ -29,31 +26,61 @@ use super::{
     sidebar::control,
     view_bar::{self, ViewState, facets},
 };
-use crate::{theme, ui};
+use crate::{icons::Icon, theme, ui, ui::tokens};
 
-const ROW: f32 = 32.;
+/// A task row and a group row, as the design draws them (`Main.dc.html:162-164`).
+const ISSUE_ROW: f32 = 44.;
+const GROUP_ROW: f32 = 48.;
 
 #[derive(Clone)]
 enum Entry {
-    /// A group's heading; status groups show the status icon.
+    /// A group's row: its heading, how many of its issues are done, who has them, the latest
+    /// due date and the highest priority (`Main.dc.html:400-410`).
     Group {
-        name: SharedString,
-        icon: Option<theme::StatusLook>,
-        count: usize,
+        key: GroupKey,
+        heading: Heading,
+        ids: Vec<IssueId>,
+        done: usize,
+        /// Names and avatar slots, in the order they first appear.
+        people: Vec<(SharedString, usize)>,
+        latest: Option<SharedString>,
+        top: Priority,
+        open: bool,
     },
     Issue {
         id: IssueId,
         label: SharedString,
         number: SharedString,
         title: SharedString,
-        category: Option<theme::StatusLook>,
+        look: Option<theme::StatusLook>,
+        /// Its status's name.
+        status: SharedString,
+        summary: Option<SharedString>,
         priority: Priority,
-        /// (initials, name)
-        assignee: Option<(SharedString, SharedString)>,
-        /// "Jan 15", and whether it is overdue.
+        /// The assignee's name and avatar slot (UX-06 D10).
+        assignee: Option<(SharedString, usize)>,
+        /// "December 20, 2026", and whether it is overdue.
         due: Option<(SharedString, bool)>,
         archived: bool,
+        /// Inside a group: whether it is the group's last row, for the tree line.
+        branch: Option<bool>,
     },
+}
+
+/// A row's identity across rebuilds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Anchor {
+    Group(GroupKey),
+    Issue(IssueId),
+}
+
+impl Entry {
+    fn anchor(&self) -> Anchor {
+        match self {
+            Self::Group { key, .. } => Anchor::Group(*key),
+            Self::Issue { id, .. } => Anchor::Issue(*id),
+        }
+    }
 }
 
 /// Which group an issue falls in.
@@ -66,13 +93,136 @@ enum GroupKey {
     All,
 }
 
-/// A group's name and, for status groups, its icon; `None` when the list is not grouped.
-type Header = Option<(SharedString, Option<theme::StatusLook>)>;
+/// A group's name, the status glyph for status groups, and a milestone's description.
+#[derive(Clone)]
+struct Heading {
+    name: SharedString,
+    icon: Option<theme::StatusLook>,
+    description: Option<SharedString>,
+}
 
-/// Groups in display order, each with its heading.
+/// `None` when the list is not grouped.
+type Header = Option<Heading>;
+
+fn heading(
+    name: impl Into<SharedString>,
+    icon: Option<theme::StatusLook>,
+    description: Option<SharedString>,
+) -> Heading {
+    Heading {
+        name: name.into(),
+        icon,
+        description,
+    }
+}
+
+/// Groups in display order, each with its key and heading.
 struct Groups {
+    keys: Vec<GroupKey>,
     headers: Vec<Header>,
     index: HashMap<GroupKey, usize>,
+}
+
+/// What a row reads besides its issue.
+struct Lookup<'a> {
+    key: &'a str,
+    names: HashMap<UserId, &'a str>,
+    slots: HashMap<UserId, usize>,
+    states: HashMap<WorkflowStateId, (theme::StatusLook, SharedString)>,
+    today: domain::Day,
+}
+
+impl Lookup<'_> {
+    fn person(&self, user: UserId) -> (SharedString, usize) {
+        let name = self.names.get(&user).copied().unwrap_or("Former member");
+        let slot = self.slots.get(&user).copied().unwrap_or(0);
+        (name.to_owned().into(), slot)
+    }
+
+    fn done(&self, issue: &IssueRow) -> bool {
+        self.states
+            .get(&issue.state)
+            .is_some_and(|(look, _)| look.category == StatusCategory::Done)
+    }
+}
+
+/// A group's row from its issues.
+fn group_entry(
+    key: GroupKey,
+    heading: Heading,
+    issues: &[&IssueRow],
+    lookup: &Lookup<'_>,
+    open: bool,
+) -> Entry {
+    let mut people: Vec<(SharedString, usize)> = Vec::new();
+    for user in issues.iter().filter_map(|issue| issue.assignee) {
+        let person = lookup.person(user);
+        if !people.contains(&person) {
+            people.push(person);
+        }
+    }
+    Entry::Group {
+        key,
+        heading,
+        ids: issues.iter().map(|issue| issue.id).collect(),
+        done: issues.iter().filter(|issue| lookup.done(issue)).count(),
+        people,
+        latest: issues
+            .iter()
+            .filter_map(|issue| issue.due)
+            .max()
+            .map(|day| planning::long_date(day).into()),
+        top: issues
+            .iter()
+            .map(|issue| issue.priority)
+            .min_by_key(|priority| priority_rank(*priority))
+            .unwrap_or(Priority::None),
+        open,
+    }
+}
+
+/// One issue's row.
+fn issue_entry(issue: &IssueRow, lookup: &Lookup<'_>, branch: Option<bool>) -> Entry {
+    let key = lookup.key;
+    // Number 0 means the server has not confirmed the issue yet.
+    let (number, label) = if issue.number == 0 {
+        (format!("{key}-…"), format!("{} (saving)", issue.title))
+    } else {
+        let number = format!("{key}-{}", issue.number);
+        let label = format!("{number} {}", issue.title);
+        (number, label)
+    };
+    let label = if issue.archived {
+        format!("{label}, archived")
+    } else {
+        label
+    };
+    let state = lookup.states.get(&issue.state);
+    let look = state.map(|(look, _)| *look);
+    let closed = matches!(
+        look.map(|look| look.category),
+        Some(StatusCategory::Done | StatusCategory::Canceled)
+    );
+    let due = issue.due.map(|day| {
+        (
+            planning::long_date(day).into(),
+            day < lookup.today && !closed,
+        )
+    });
+    Entry::Issue {
+        id: issue.id,
+        label: label.into(),
+        number: number.into(),
+        title: issue.title.clone().into(),
+        look,
+        status: state.map_or_else(|| "Removed status".into(), |(_, name)| name.clone()),
+        summary: super::board::summary(&issue.description_md),
+        priority: issue.priority,
+        assignee: issue.assignee.map(|user| lookup.person(user)),
+        due,
+        archived: issue.archived,
+        branch,
+    }
 }
 
 fn group_key(view: &ViewState, issue: &IssueRow) -> GroupKey {
@@ -103,13 +253,17 @@ fn groups(
             .map(|m| {
                 (
                     GroupKey::Milestone(Some(m.id)),
-                    Some((m.name.clone().into(), None)),
+                    Some(heading(
+                        m.name.clone(),
+                        None,
+                        (!m.description.is_empty()).then(|| m.description.clone().into()),
+                    )),
                 )
             })
             .collect();
         keyed.push((
             GroupKey::Milestone(None),
-            Some(("No milestone".into(), None)),
+            Some(heading("No milestone", None, None)),
         ));
         keyed
     } else {
@@ -117,8 +271,12 @@ fn groups(
             Grouping::Status => states
                 .iter()
                 .map(|s| {
-                    let header = (s.name.clone().into(), Some(theme::StatusLook::of(s)));
-                    (GroupKey::State(s.id), Some(header))
+                    let header = Some(heading(
+                        s.name.clone(),
+                        Some(theme::StatusLook::of(s)),
+                        None,
+                    ));
+                    (GroupKey::State(s.id), header)
                 })
                 .collect(),
             Grouping::Priority => {
@@ -129,7 +287,7 @@ fn groups(
                     .map(|&p| {
                         (
                             GroupKey::Priority(p),
-                            Some((priority_label(p).into(), None)),
+                            Some(heading(priority_label(p), None, None)),
                         )
                     })
                     .collect()
@@ -140,14 +298,19 @@ fn groups(
                     (a.status != MembershipStatus::Active, &a.name)
                         .cmp(&(b.status != MembershipStatus::Active, &b.name))
                 });
-                let mut keyed =
-                    vec![(GroupKey::Assignee(None), Some(("No assignee".into(), None)))];
+                let mut keyed = vec![(
+                    GroupKey::Assignee(None),
+                    Some(heading("No assignee", None, None)),
+                )];
                 keyed.extend(members.iter().map(|m| {
                     let name = match m.status {
                         MembershipStatus::Active => m.name.clone(),
                         MembershipStatus::Archived => format!("{} (former member)", m.name),
                     };
-                    (GroupKey::Assignee(Some(m.user)), Some((name.into(), None)))
+                    (
+                        GroupKey::Assignee(Some(m.user)),
+                        Some(heading(name, None, None)),
+                    )
                 }));
                 keyed
             }
@@ -159,8 +322,10 @@ fn groups(
         .enumerate()
         .map(|(at, (key, _))| (*key, at))
         .collect();
+    let (keys, headers) = keyed.into_iter().unzip();
     Groups {
-        headers: keyed.into_iter().map(|(_, header)| header).collect(),
+        keys,
+        headers,
         index,
     }
 }
@@ -185,7 +350,11 @@ pub(super) struct IssueList {
     active: Option<IssueId>,
     /// First issue in the list: the Tab stop while none is active.
     first: Option<IssueId>,
-    scroll: UniformListScrollHandle,
+    scroll: ListState,
+    /// Groups folded away; view state only.
+    folded: HashSet<GroupKey>,
+    /// Every issue the view shows, folded groups included, in order.
+    shown: Vec<IssueId>,
     pub(super) new_issue: FocusHandle,
 }
 
@@ -199,7 +368,9 @@ impl IssueList {
             rows: HashMap::new(),
             active: None,
             first: None,
-            scroll: UniformListScrollHandle::new(),
+            scroll: ListState::new(0, ListAlignment::Top, px(200.)),
+            folded: HashSet::new(),
+            shown: Vec::new(),
             new_issue: cx.focus_handle().tab_stop(true),
         }
     }
@@ -216,8 +387,14 @@ impl IssueList {
         if self.built == Some((version, project, view.rev)) {
             return;
         }
+        let same_view = self
+            .built
+            .is_some_and(|(_, was, rev)| was == project && rev == view.rev);
+        // Folds belong to one project.
+        if self.built.is_some_and(|(_, was, _)| was != project) {
+            self.folded.clear();
+        }
         self.built = Some((version, project, view.rev));
-        let before = self.active_index();
         let model = engine.model();
         let mut states: Vec<_> = model.states().filter(|s| s.project == project).collect();
         states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
@@ -256,37 +433,38 @@ impl IssueList {
                 .issue(*id)
                 .is_some_and(|i| i.project == project && (view.archived || !i.archived))
         });
-        let names: HashMap<_, _> = model.members().map(|m| (m.user, m.name.as_str())).collect();
-        let category: HashMap<_, _> = states
-            .iter()
-            .map(|s| (s.id, theme::StatusLook::of(s)))
-            .collect();
-        let today = planning::today();
-        self.entries.clear();
-        for (header, mine) in groups.headers.iter().zip(&grouped) {
-            if mine.is_empty() {
-                continue;
-            }
-            if let Some((name, icon)) = header {
-                self.entries.push(Entry::Group {
-                    name: name.clone(),
-                    icon: *icon,
-                    count: mine.len(),
-                });
-            }
-            self.entries.extend(
-                mine.iter()
-                    .map(|issue| issue_entry(issue, key, &names, &category, today)),
-            );
-        }
-        let shown: HashSet<IssueId> = self.issue_ids().collect();
+        let lookup = Lookup {
+            key,
+            names: model.members().map(|m| (m.user, m.name.as_str())).collect(),
+            slots: super::project_header::avatar_slots(&model),
+            states: states
+                .iter()
+                .map(|s| (s.id, (theme::StatusLook::of(s), s.name.clone().into())))
+                .collect(),
+            today: planning::today(),
+        };
+        // A rebuild keeps the row at the top where it was; another view starts at the top.
+        let top = self.scroll.logical_scroll_top();
+        let anchor = self
+            .entries
+            .get(top.item_ix)
+            .filter(|_| same_view)
+            .map(Entry::anchor);
+        let before = self
+            .active_index()
+            .map(|at| at.cast_signed() - top.item_ix.cast_signed());
+        self.build(&groups, &grouped, &lookup);
+        let at = self.restore(anchor, top);
+        // Issues in a folded group stay picked; issues in no group are not shown.
+        self.shown = grouped.iter().flatten().map(|issue| issue.id).collect();
+        let shown: HashSet<IssueId> = self.shown.iter().copied().collect();
         self.chosen.retain(|id| shown.contains(id));
         match self.active_index() {
             // Gone (archived, another project): the list's Tab stop goes back to its first row.
             None => self.active = None,
             // The selected issue moved (a new status, say): keep its row on screen and focusable.
-            Some(after) if Some(after) != before => {
-                self.scroll.scroll_to_item(after, ScrollStrategy::Nearest);
+            Some(after) if Some(after.cast_signed() - at.cast_signed()) != before => {
+                self.scroll.scroll_to_reveal_item(after);
             }
             Some(_) => {}
         }
@@ -378,246 +556,658 @@ impl IssueList {
             Some(at) => at.saturating_add_signed(delta).min(issues.len() - 1),
         };
         let (index, id) = issues[next];
-        self.scroll.scroll_to_item(index, ScrollStrategy::Center);
+        self.scroll.scroll_to_reveal_item(index);
         self.focus_row(id, window, cx);
     }
 
-    fn row(&mut self, index: usize, cx: &mut Context<Workspace>) -> AnyElement {
-        let p = theme::palette(cx);
-        match &self.entries[index] {
-            Entry::Group { name, icon, count } => div()
-                .id(("group", index))
-                .role(Role::Heading)
-                .aria_label(format!("{name}, {count}"))
-                .h(px(ROW))
-                .w_full()
-                .px(px(28.))
-                .flex()
-                .items_center()
-                .gap_2()
-                .bg(p.raised)
-                .when_some(*icon, |heading, category| {
-                    heading.child(theme::status_icon(("status", index), category, cx))
-                })
-                .child(name.clone())
-                .child(div().text_color(p.text_muted).child(count.to_string()))
-                .into_any_element(),
-            Entry::Issue {
-                id,
-                label,
-                number,
-                title,
-                category,
-                priority,
-                assignee,
-                due,
-                archived,
-            } => {
-                let id = *id;
-                let due = due
-                    .clone()
-                    .map(|(text, overdue)| due_chip(index, text, overdue, &p));
-                let chosen = self.chosen.contains(&id);
-                let focus = self
-                    .rows
-                    .entry(id)
-                    .or_insert_with(|| cx.focus_handle())
-                    .clone()
-                    // One Tab stop for the whole list; J/K and the arrows move within it.
-                    .tab_stop(self.active.map_or(self.first == Some(id), |active| active == id));
-                let status = category.map(|category| {
-                    cell(id, number, "status", Property::Status, "Change status", cx)
-                        .child(theme::status_icon(("row-status", index), category, cx))
-                });
-                let priority_icon = priority_badge(index, *priority, cx);
-                let assignee_icon = assignee_badge(index, assignee.as_ref(), &p);
-                control(id.as_uuid(), Role::ListItem, label.clone(), &focus, &p)
-                    .debug_selector({
-                        let number = number.clone();
-                        move || format!("row-{number}")
-                    })
-                    .aria_selected(self.active == Some(id))
-                    .when(!self.chosen.is_empty(), |row| {
-                        row.aria_toggled(if chosen {
-                            Toggled::True
-                        } else {
-                            Toggled::False
-                        })
-                    })
-                    .h(px(ROW))
-                    .w_full()
-                    .px(px(28.))
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .when(chosen, |row| row.bg(p.raised).border_color(p.accent))
-                    // Enter on a focused row arrives here too, as a keyboard click.
-                    .on_click(cx.listener({
-                        let focus = focus.clone();
-                        move |this, _, window, cx| {
-                            this.list.active = Some(id);
-                            focus.focus(window, cx);
-                            this.open_panel(id, window, cx);
-                        }
-                    }))
-                    .map(|row| with_issue_menu(row, id, &focus, |this, id| this.list.active = Some(id), cx))
-                    .child(
-                        cell(id, number, "priority", Property::Priority, "Change priority", cx)
-                            .child(priority_icon),
-                    )
-                    .child(
-                        div()
-                            .w(px(72.))
-                            .flex_none()
-                            .font_features(theme::tabular())
-                            .text_color(p.text_muted)
-                            .child(number.clone()),
-                    )
-                    .children(status)
-                    .child(title_cell(title.clone(), *archived, &p))
-                    .children(due)
-                    .child(
-                        cell(id, number, "assignee", Property::Assignee, "Change assignee", cx)
-                            .child(assignee_icon),
-                    )
-                    .into_any_element()
+    /// The rows: each group's row, then its issues unless it is folded.
+    fn build(&mut self, groups: &Groups, grouped: &[Vec<&IssueRow>], lookup: &Lookup<'_>) {
+        self.entries.clear();
+        for ((group, header), mine) in groups.keys.iter().zip(&groups.headers).zip(grouped) {
+            if mine.is_empty() {
+                continue;
+            }
+            let open = !self.folded.contains(group);
+            if let Some(heading) = header {
+                self.entries
+                    .push(group_entry(*group, heading.clone(), mine, lookup, open));
+            }
+            if open {
+                let last = mine.len() - 1;
+                self.entries
+                    .extend(mine.iter().enumerate().map(|(at, issue)| {
+                        issue_entry(issue, lookup, header.as_ref().map(|_| at == last))
+                    }));
             }
         }
     }
-}
 
-/// One issue's row.
-fn issue_entry(
-    issue: &IssueRow,
-    key: &str,
-    names: &HashMap<UserId, &str>,
-    category: &HashMap<WorkflowStateId, theme::StatusLook>,
-    today: domain::Day,
-) -> Entry {
-    // Number 0 means the server has not confirmed the issue yet.
-    let (number, label) = if issue.number == 0 {
-        (format!("{key}-…"), format!("{} (saving)", issue.title))
-    } else {
-        let number = format!("{key}-{}", issue.number);
-        let label = format!("{number} {}", issue.title);
-        (number, label)
-    };
-    let label = if issue.archived {
-        format!("{label}, archived")
-    } else {
-        label
-    };
-    let state = category.get(&issue.state).copied();
-    let closed = matches!(
-        state.map(|look| look.category),
-        Some(StatusCategory::Done | StatusCategory::Canceled)
-    );
-    let due = issue.due.map(|day| {
-        let text = planning::date_text(day, today);
-        (text.into(), day < today && !closed)
-    });
-    let assignee = issue.assignee.map(|user| {
-        let name = names.get(&user).copied().unwrap_or("Former member");
-        (theme::initials(name).into(), name.to_owned().into())
-    });
-    Entry::Issue {
-        id: issue.id,
-        label: label.into(),
-        number: number.into(),
-        title: issue.title.clone().into(),
-        category: state,
-        priority: issue.priority,
-        assignee,
-        due,
-        archived: issue.archived,
+    /// Scrolls back to the row that was at the top, or to the top; returns the top row.
+    fn restore(&mut self, anchor: Option<Anchor>, top: ListOffset) -> usize {
+        let count = self.entries.len();
+        // Rows not yet drawn count as task rows, so scrolling to one finds it.
+        self.scroll.reset_with_uniform_height(count, px(ISSUE_ROW));
+        let (item_ix, offset_in_item) = match anchor {
+            Some(anchor) => self
+                .entries
+                .iter()
+                .position(|entry| entry.anchor() == anchor)
+                .map_or((top.item_ix.min(count.saturating_sub(1)), px(0.)), |at| {
+                    (at, top.offset_in_item)
+                }),
+            None => (0, px(0.)),
+        };
+        self.scroll.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item,
+        });
+        item_ix
+    }
+
+    /// Folds a group's rows away, or shows them again. View state only.
+    fn fold(&mut self, key: GroupKey) {
+        if !self.folded.remove(&key) {
+            self.folded.insert(key);
+        }
+        self.built = None;
+    }
+
+    /// Picks `ids`, or takes them out of the pick.
+    fn choose(&mut self, ids: &[IssueId], on: bool) {
+        self.chosen.retain(|id| !ids.contains(id));
+        if on {
+            self.chosen.extend_from_slice(ids);
+        }
+    }
+
+    /// A row's focus handle; one Tab stop for the whole list, J/K and the arrows move within it.
+    fn row_focus(&mut self, id: IssueId, cx: &mut Context<Workspace>) -> FocusHandle {
+        let stop = self
+            .active
+            .map_or(self.first == Some(id), |active| active == id);
+        self.rows
+            .entry(id)
+            .or_insert_with(|| cx.focus_handle())
+            .clone()
+            .tab_stop(stop)
+    }
+
+    fn row(&mut self, index: usize, cx: &mut Context<Workspace>) -> AnyElement {
+        if matches!(self.entries[index], Entry::Group { .. }) {
+            self.group_row(index, cx)
+        } else {
+            self.issue_row(index, cx)
+        }
+    }
+
+    /// A group: fold it, pick it, and its summary in the table's columns
+    /// (`Main.dc.html:162-196, 400-410`).
+    fn group_row(&self, index: usize, cx: &mut Context<Workspace>) -> AnyElement {
+        let Entry::Group {
+            key,
+            heading,
+            ids,
+            done,
+            people,
+            latest,
+            top,
+            open,
+        } = &self.entries[index]
+        else {
+            return div().into_any_element();
+        };
+        let p = theme::palette(cx);
+        let page = tokens::page(p.mode);
+        let (key, open, count, name) = (*key, *open, ids.len(), heading.name.clone());
+        let picked = ids.iter().filter(|id| self.chosen.contains(id)).count();
+        let ticked = tri(picked, count);
+        let members = ids.clone();
+        let check = check_box(
+            ("group-check", index),
+            format!("check-{name}"),
+            format!("Select {name}"),
+            ticked,
+            &page,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.list.choose(&members, ticked != Toggled::True);
+            cx.notify();
+        }));
+        let fold =
+            fold_button(index, open, &name, &page).on_click(cx.listener(move |this, _, _, cx| {
+                this.list.fold(key);
+                cx.notify();
+            }));
+        let finished = *done == count;
+        let task = div()
+            .w(relative(0.3))
+            .flex_none()
+            .min_w_0()
+            .pl(px(4.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(page.tx)
+            .child(fold)
+            .children(
+                heading
+                    .icon
+                    .map(|look| theme::status_icon(("status", index), look, cx)),
+            )
+            .child(div().min_w_0().truncate().child(name.clone()))
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(theme::MONO)
+                    .font_features(theme::tabular())
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(page.mu2)
+                    .child(count.to_string()),
+            );
+        // Rows, groups too, take the hover colour over their own (`Main.dc.html:14`).
+        let hover = page.row_hov;
+        let dot = if finished {
+            tokens::MARK_DONE
+        } else {
+            page.mu2
+        };
+        div()
+            .id(("group", index))
+            .role(Role::Heading)
+            .aria_label(format!("{name}, {count}"))
+            .relative()
+            .h(px(GROUP_ROW))
+            .w_full()
+            .flex()
+            .items_center()
+            .bg(page.thead)
+            .hover(move |row| row.bg(hover))
+            .text_size(px(13.))
+            .children(table_row(
+                &page,
+                [
+                    check.into_any_element(),
+                    task.into_any_element(),
+                    pill(format!("{done} of {count} done"), page.seg, page.tx2, dot)
+                        .into_any_element(),
+                    described(heading.description.clone(), &page).into_any_element(),
+                    stack(people, &p).into_any_element(),
+                    div()
+                        .text_color(page.tx3)
+                        .children(latest.clone())
+                        .into_any_element(),
+                    priority_text(("group-priority", index), *top, &p).into_any_element(),
+                ],
+            ))
+            .into_any_element()
+    }
+
+    /// An issue: pick it, open it, and its status, description, assignee, due date and priority
+    /// (`Main.dc.html:174-196`). Status, assignee and priority open their pickers.
+    fn issue_row(&mut self, index: usize, cx: &mut Context<Workspace>) -> AnyElement {
+        let p = theme::palette(cx);
+        let page = tokens::page(p.mode);
+        let Entry::Issue {
+            id,
+            label,
+            number,
+            title,
+            look,
+            status,
+            summary,
+            priority,
+            assignee,
+            due,
+            archived,
+            branch,
+        } = self.entries[index].clone()
+        else {
+            return div().into_any_element();
+        };
+        let chosen = self.chosen.contains(&id);
+        let focus = self.row_focus(id, cx);
+        let check = check_box(
+            ("check", index),
+            format!("check-{number}"),
+            format!("Select {title}"),
+            Toggled::from(chosen),
+            &page,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.list.choose(&[id], !chosen);
+            cx.notify();
+        }));
+        let done = look.is_some_and(|look| look.category == StatusCategory::Done);
+        let task = task_cell(&number, title, done, archived, branch, &p);
+        let who = assignee
+            .as_ref()
+            .map_or("No assignee".into(), |(name, _)| name.clone());
+        let mut picker = |name, property, value: &str| cell(id, &number, name, property, value, cx);
+        let status = look.map(|look| {
+            let (fill, ink) = page.status_pills[look.slot()];
+            picker("status", Property::Status, &status).child(pill(
+                status,
+                fill,
+                ink,
+                look.colour(&p),
+            ))
+        });
+        let person =
+            picker("assignee", Property::Assignee, &who).child(person(index, assignee, &p));
+        let priority = picker("priority", Property::Priority, priority_label(priority))
+            .child(priority_text(("row-priority", index), priority, &p));
+        let due = due_cell(index, due, &page);
+        let rest = if chosen {
+            page.row_sel
+        } else {
+            page.card.opacity(0.)
+        };
+        let hover = page.row_hov;
+        control(id.as_uuid(), Role::ListItem, label, &focus, &p)
+            .debug_selector({
+                let number = number.clone();
+                move || format!("row-{number}")
+            })
+            .aria_selected(self.active == Some(id))
+            .when(!self.chosen.is_empty(), |row| row.aria_toggled(Toggled::from(chosen)))
+            .relative()
+            .h(px(ISSUE_ROW))
+            .w_full()
+            .rounded(px(0.))
+            .flex()
+            .items_center()
+            .text_size(px(13.))
+            .bg(rest)
+            .hover(move |row| row.bg(hover))
+            // Enter on a focused row arrives here too, as a keyboard click.
+            .on_click(cx.listener({
+                let focus = focus.clone();
+                move |this, _, window, cx| {
+                    this.list.active = Some(id);
+                    focus.focus(window, cx);
+                    this.open_panel(id, window, cx);
+                }
+            }))
+            .map(|row| with_issue_menu(row, id, &focus, |this, id| this.list.active = Some(id), cx))
+            .children(table_row(
+                &page,
+                [
+                    check.into_any_element(),
+                    task.into_any_element(),
+                    div().children(status).into_any_element(),
+                    described(summary, &page).into_any_element(),
+                    person.into_any_element(),
+                    div().children(due).into_any_element(),
+                    priority.into_any_element(),
+                ],
+            ))
+            .into_any_element()
     }
 }
 
-/// The title; an archived issue says so in words and shows muted.
-fn title_cell(title: SharedString, archived: bool, p: &theme::Palette) -> Div {
+/// A row's cells in the table's columns: check box, task, status, description, assignees,
+/// due date and priority, after the hairline and the grip.
+fn table_row(page: &tokens::PageColors, cells: [AnyElement; 7]) -> Vec<AnyElement> {
+    let [check, task, status, description, people, due, priority] = cells;
+    vec![
+        rule(page).into_any_element(),
+        grip(page).into_any_element(),
+        div().w(px(34.)).flex_none().child(check).into_any_element(),
+        task,
+        column(128.).child(status).into_any_element(),
+        description,
+        column(104.).child(people).into_any_element(),
+        column(150.).child(due).into_any_element(),
+        column(118.).pr(px(14.)).child(priority).into_any_element(),
+    ]
+}
+
+/// The Description column: one line, cut short (`Main.dc.html:183`).
+fn described(text: Option<SharedString>, page: &tokens::PageColors) -> Div {
     div()
         .flex_1()
         .min_w_0()
+        .pr(px(16.))
+        .truncate()
+        .text_color(page.tx3)
+        .children(text)
+}
+
+/// A row's due date, overdue in red and in words.
+fn due_cell(
+    index: usize,
+    due: Option<(SharedString, bool)>,
+    page: &tokens::PageColors,
+) -> Option<Stateful<Div>> {
+    let (text, late) = due?;
+    Some(
+        div()
+            .id(("row-due", index))
+            .role(Role::Label)
+            .aria_label(if late {
+                format!("Overdue, due {text}")
+            } else {
+                format!("Due {text}")
+            })
+            .whitespace_nowrap()
+            .text_color(if late { page.late } else { page.tx3 })
+            .child(text),
+    )
+}
+
+/// The hairline above every row (`border-top: 1px solid var(--b1)`).
+fn rule(page: &tokens::PageColors) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(px(1.))
+        .bg(page.b1)
+}
+
+/// The first column's grip.
+fn grip(page: &tokens::PageColors) -> Div {
+    div().w(px(30.)).flex_none().flex().justify_center().child(
+        svg()
+            .path(Icon::Grip.path())
+            .size(px(14.))
+            .text_color(page.mu2),
+    )
+}
+
+/// A fixed-width column of the table.
+fn column(width: f32) -> Div {
+    div()
+        .w(px(width))
+        .flex_none()
+        .min_w_0()
         .flex()
         .items_center()
-        .gap_2()
+}
+
+/// None, some or all of `count` picked.
+fn tri(picked: usize, count: usize) -> Toggled {
+    match picked {
+        0 => Toggled::False,
+        n if n == count => Toggled::True,
+        _ => Toggled::Mixed,
+    }
+}
+
+/// The design's 16 px check box: ticked, partly ticked, or empty.
+fn check_box(
+    id: impl Into<ElementId>,
+    selector: String,
+    label: String,
+    ticked: Toggled,
+    page: &tokens::PageColors,
+) -> Stateful<Div> {
+    let on = ticked != Toggled::False;
+    let mark = if ticked == Toggled::True {
+        Icon::Tick
+    } else {
+        Icon::Dash
+    };
+    div()
+        .id(id)
+        .role(Role::CheckBox)
+        .debug_selector(move || selector.clone())
+        .aria_label(label)
+        .aria_toggled(ticked)
+        .flex_none()
+        .size(px(16.))
+        .rounded(px(5.))
+        .border(px(1.5))
+        .border_color(if on { page.pri } else { page.b4 })
+        .bg(if on { page.pri } else { page.pri.opacity(0.) })
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .when(on, |boxed| {
+            boxed.child(svg().path(mark.path()).size(px(10.)).text_color(page.onpri))
+        })
+}
+
+/// A group's chevron: down while open, turned left while folded.
+fn fold_button(index: usize, open: bool, name: &str, page: &tokens::PageColors) -> Stateful<Div> {
+    let label = if open {
+        format!("Collapse {name}")
+    } else {
+        format!("Expand {name}")
+    };
+    let turn = if open {
+        0.
+    } else {
+        -std::f32::consts::FRAC_PI_2
+    };
+    let selector = format!("fold-{name}");
+    let hov = page.hov;
+    div()
+        .id(("fold", index))
+        .debug_selector(move || selector.clone())
+        .role(Role::Button)
+        .aria_label(label)
+        .aria_expanded(open)
+        .flex_none()
+        .size(px(22.))
+        .ml(px(-4.))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover(move |button| button.bg(hov))
+        .child(
+            svg()
+                .path(Icon::Fold.path())
+                .size(px(13.))
+                .text_color(page.tx2)
+                .with_transformation(Transformation::rotate(radians(turn))),
+        )
+}
+
+/// A status pill: a dot and the words (`Main.dc.html:182`).
+fn pill(text: impl Into<SharedString>, fill: Rgba, ink: Rgba, dot: Rgba) -> Div {
+    div()
+        .flex_none()
+        .h(px(24.))
+        .px(px(9.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded_full()
+        .bg(fill)
+        .text_color(ink)
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
+        .child(text.into())
+}
+
+/// One person's avatar in the table: 24 px, ringed in the card colour.
+fn face(name: &SharedString, slot: usize, p: &theme::Palette) -> Div {
+    let (fill, ink) = tokens::avatar(slot, p.mode);
+    ui::avatar(name, 24., false, p)
+        .bg(fill)
+        .text_color(ink)
+        .text_size(px(9.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .border_2()
+        .border_color(tokens::page(p.mode).card)
+}
+
+/// A group's people, overlapping by 7 px (`Main.dc.html:186`).
+fn stack(people: &[(SharedString, usize)], p: &theme::Palette) -> Div {
+    div().flex().items_center().children(
+        people
+            .iter()
+            .enumerate()
+            .map(|(at, (name, slot))| face(name, *slot, p).when(at > 0, |face| face.ml(px(-7.)))),
+    )
+}
+
+/// An issue's assignee, or a dashed ring for nobody.
+fn person(
+    index: usize,
+    assignee: Option<(SharedString, usize)>,
+    p: &theme::Palette,
+) -> Stateful<Div> {
+    match assignee {
+        Some((name, slot)) => div()
+            .id(("row-assignee", index))
+            .role(Role::Image)
+            .aria_label(format!("Assigned to {name}"))
+            .child(face(&name, slot, p)),
+        None => div()
+            .id(("row-unassigned", index))
+            .role(Role::Image)
+            .aria_label("No assignee")
+            .size(px(24.))
+            .rounded_full()
+            .border_1()
+            .border_dashed()
+            .border_color(tokens::page(p.mode).b4),
+    }
+}
+
+/// The priority's flag and name (`Main.dc.html:189`).
+fn priority_text(id: impl Into<ElementId>, priority: Priority, p: &theme::Palette) -> Div {
+    let page = tokens::page(p.mode);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(7.))
+        .whitespace_nowrap()
+        .text_color(if priority == Priority::None {
+            page.mu
+        } else {
+            page.tx2
+        })
+        .children(crate::components::priority::flag(id, priority, 14., p.mode))
+        .child(priority_label(priority))
+}
+
+/// The Task column: the tree line inside a group, the ID and the title.
+fn task_cell(
+    number: &SharedString,
+    title: SharedString,
+    done: bool,
+    archived: bool,
+    branch: Option<bool>,
+    p: &theme::Palette,
+) -> Div {
+    let page = tokens::page(p.mode);
+    let line = page.b4;
+    div()
+        .relative()
+        .w(relative(0.3))
+        .flex_none()
+        .min_w_0()
+        .h_full()
+        .pl(px(30.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .when_some(branch, |cell, last| {
+            cell.child(
+                div()
+                    .absolute()
+                    .left(px(8.))
+                    .top_0()
+                    .w(px(12.))
+                    .h(relative(0.5))
+                    .border_l_1()
+                    .border_b_1()
+                    .border_color(line)
+                    .rounded_bl(px(7.)),
+            )
+            .when(!last, |cell| {
+                cell.child(
+                    div()
+                        .absolute()
+                        .left(px(8.))
+                        .top(relative(0.5))
+                        .bottom_0()
+                        .border_l_1()
+                        .border_color(line),
+                )
+            })
+        })
         .child(
             div()
+                .flex_none()
+                .font_family(theme::MONO)
+                .font_features(theme::tabular())
+                .text_size(px(11.))
+                .text_color(page.mu)
+                .child(number.clone()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
                 .truncate()
-                .when(archived, |text| text.text_color(p.text_muted))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if done || archived { page.mu } else { page.tx })
                 .child(title),
         )
         .when(archived, |cell| cell.child(planning::archived_tag(p)))
 }
 
-/// "Jan 15" beside the title; overdue says so in words as well as in colour.
-fn due_chip(index: usize, text: SharedString, overdue: bool, p: &theme::Palette) -> AnyElement {
-    let label = if overdue {
-        format!("Overdue, due {text}")
-    } else {
-        format!("Due {text}")
-    };
+/// A column's name, read out as its header.
+fn named(name: &'static str) -> Stateful<Div> {
     div()
-        .id(("row-due", index))
-        .role(Role::Label)
-        .aria_label(label)
+        .id(name)
+        .role(Role::ColumnHeader)
+        .aria_label(name)
+        .child(name)
+}
+
+/// The table's head: select all, then each column's name (`Main.dc.html:156-166`).
+fn table_head(this: &Workspace, p: &theme::Palette, cx: &mut Context<Workspace>) -> Div {
+    let page = tokens::page(p.mode);
+    let list = &this.list;
+    let picked = list
+        .shown
+        .iter()
+        .filter(|id| list.chosen.contains(id))
+        .count();
+    let ticked = tri(picked, list.shown.len());
+    let all = list.shown.clone();
+    let check = check_box(
+        "check-all",
+        "check-all".to_owned(),
+        "Select all tasks".to_owned(),
+        ticked,
+        &page,
+    )
+    .on_click(cx.listener(move |this, _, _, cx| {
+        this.list.choose(&all, ticked != Toggled::True);
+        cx.notify();
+    }));
+    div()
         .flex_none()
-        .px_1p5()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(if overdue { p.danger } else { p.border })
+        .h(px(42.))
+        .flex()
+        .items_center()
+        .border_b_1()
+        .border_color(page.b1)
         .text_size(px(12.))
-        .text_color(if overdue { p.danger } else { p.text_muted })
-        .child(text)
-        .into_any_element()
-}
-
-/// The priority icon, or a dash for none.
-fn priority_badge(index: usize, priority: Priority, cx: &mut Context<Workspace>) -> AnyElement {
-    let mode = theme::palette(cx).mode;
-    match crate::components::priority::flag(("row-priority", index), priority, 14., mode) {
-        Some(icon) => icon.into_any_element(),
-        None => div()
-            .id(("row-no-priority", index))
-            .role(Role::Image)
-            .aria_label("No priority")
-            .text_color(theme::palette(cx).text_muted)
-            .child("–")
-            .into_any_element(),
-    }
-}
-
-/// The assignee's initials, or a dashed circle for nobody.
-fn assignee_badge(
-    index: usize,
-    assignee: Option<&(SharedString, SharedString)>,
-    p: &theme::Palette,
-) -> AnyElement {
-    match assignee {
-        Some((initials, name)) => div()
-            .id(("row-assignee", index))
-            .role(Role::Image)
-            .aria_label(format!("Assigned to {name}"))
-            .size(px(20.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(p.raised)
-            .text_size(px(10.))
-            .child(initials.clone())
-            .into_any_element(),
-        None => div()
-            .id(("row-unassigned", index))
-            .role(Role::Image)
-            .aria_label("No assignee")
-            .size(px(20.))
-            .rounded_full()
-            .border_1()
-            .border_dashed()
-            .border_color(p.text_muted)
-            .into_any_element(),
-    }
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(page.mu)
+        .child(div().w(px(30.)).flex_none())
+        .child(div().w(px(34.)).flex_none().child(check))
+        .child(div().w(relative(0.3)).flex_none().child(named("Task")))
+        .child(column(128.).child(named("Status")))
+        .child(div().flex_1().min_w_0().child(named("Description")))
+        .child(column(104.).child(named("Assignees")))
+        .child(column(150.).child(named("Due date")))
+        .child(column(118.).pr(px(14.)).child(named("Priority")))
 }
 
 /// A row's status, priority or assignee: a click opens that picker for the row's issue. Not a
@@ -627,7 +1217,7 @@ fn cell(
     number: &SharedString,
     name: &'static str,
     property: Property,
-    label: &'static str,
+    value: &str,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let p = theme::palette(cx);
@@ -637,8 +1227,8 @@ fn cell(
         .id(name)
         .debug_selector(move || format!("{name}-{number}"))
         .role(Role::Button)
-        .aria_label(label)
-        .size(px(24.))
+        .aria_label(format!("Change {name}, {value}"))
+        .h(px(30.))
         .flex_none()
         .flex()
         .items_center()
@@ -705,6 +1295,9 @@ pub(super) fn render(
     let header = project_header::render(this, project, name, bar, page >= 940., &p, cx);
     let filtered = !this.view.filter.is_empty();
     let searched = !this.view.query.trim().is_empty();
+    let head = table_head(this, &p, cx);
+    let scroll = this.list.scroll.clone();
+    let page = tokens::page(p.mode);
     let list = &this.list;
     let count = list.entries.len();
     let has_target = list.target.is_some();
@@ -731,21 +1324,34 @@ pub(super) fn render(
     })
     .child(
         div()
-            .id("issue-list")
-            .role(Role::List)
-            .aria_label("Issues")
             .flex_1()
             .min_h(px(BODY_MIN))
+            .mx(px(28.))
+            .mt(px(2.))
+            .mb(px(32.))
+            .flex()
+            .flex_col()
+            .rounded(px(14.))
+            .border_1()
+            .border_color(page.b1)
+            .bg(page.card)
+            .overflow_hidden()
+            .child(head)
             .child(
-                uniform_list(
-                    "issues",
-                    count,
-                    cx.processor(|this, range: Range<usize>, _, cx| {
-                        range.map(|index| this.list.row(index, cx)).collect()
-                    }),
-                )
-                .track_scroll(&list.scroll)
-                .size_full(),
+                div()
+                    .id("issue-list")
+                    .debug_selector(|| "issue-list".to_owned())
+                    .role(Role::List)
+                    .aria_label("Issues")
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        gpui_kit::list(
+                            scroll,
+                            cx.processor(|this, index: usize, _, cx| this.list.row(index, cx)),
+                        )
+                        .size_full(),
+                    ),
             ),
     )
 }

@@ -122,6 +122,27 @@ pub(super) fn day_text(day: Day, today: Day) -> String {
     }
 }
 
+/// "December 20, 2026", as the list's Due date column shows it (`Main.dc.html:366`).
+pub(super) fn long_date(day: Day) -> String {
+    const LONG: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let (year, month, date) = day.ymd();
+    let index = usize::try_from(month.saturating_sub(1)).unwrap_or(0);
+    format!("{} {date}, {year}", LONG[index.min(11)])
+}
+
 /// "Jan 15", with the year when it is not this one.
 pub(super) fn date_text(day: Day, today: Day) -> String {
     let (year, month, date) = day.ymd();

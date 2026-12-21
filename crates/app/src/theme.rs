@@ -372,6 +372,17 @@ impl StatusLook {
         }
     }
 
+    /// Which of the design's four looks it takes: 0 to do (and backlog, canceled), 1 in
+    /// progress, 2 in review, 3 done.
+    pub(crate) const fn slot(self) -> usize {
+        match self.category {
+            StatusCategory::InProgress if self.review => 2,
+            StatusCategory::InProgress => 1,
+            StatusCategory::Done => 3,
+            StatusCategory::Backlog | StatusCategory::Todo | StatusCategory::Canceled => 0,
+        }
+    }
+
     /// The glyph's colour.
     pub(crate) fn colour(self, p: &Palette) -> Rgba {
         if self.review {

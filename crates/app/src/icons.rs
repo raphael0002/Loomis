@@ -87,6 +87,11 @@ icons! {
     Close => raw "0 0 10 10", r##"<path d="M.5 .5l9 9M9.5 .5l-9 9" stroke="#000" stroke-width="1" stroke-linecap="round" fill="none"/>"##;
     Chevron => stroke "2", "M9 6l6 6l-6 6";
     ChevronDown => stroke "2", "M6 9l6 6l6-6";
+    // The list's pieces (`Main.dc.html:157-176`).
+    Fold => stroke "2.2", "M6 9l6 6l6-6";
+    Tick => stroke "3.4", "M5 12l5 5l9-10";
+    Dash => stroke "3.4", "M6 12h12";
+    Grip => fill "M9 6.5a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3zM15 6.5a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3zM9 13.5a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3zM15 13.5a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3zM9 20.5a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3zM15 20.5a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3z";
     Plus => stroke "2.2", "M12 5v14M5 12h14";
     PlusSmall => stroke "2", "M12 5v14M5 12h14";
     Hammer => stroke "1.9", "M15 12l-8.4 8.4a2 2 0 0 1-2.8-2.8L12.2 9.2M17.6 6.4l-3-3L11 7l3 3l1.5-1.5l3 3l2.5-2.5z";
