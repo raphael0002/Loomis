@@ -25,6 +25,8 @@ pub enum CacheError {
     Sqlite(#[from] rusqlite::Error),
     #[error("local cache row: {0}")]
     Row(#[from] ProtocolError),
+    #[error("demo seed: {0}")]
+    Seed(#[from] serde_json::Error),
 }
 
 pub struct Cache {
@@ -32,6 +34,22 @@ pub struct Cache {
 }
 
 impl Cache {
+    /// A cache for `user` that already holds the workspace in `seed`, the JSON list of sync
+    /// changes (`[{"sync_id": n, "row": {...}}]`). Demo mode opens the app with no server.
+    pub fn open_seeded(path: &Path, user: UserId, seed: &str) -> Result<Self, CacheError> {
+        let changes: Vec<protocol::Change> = serde_json::from_str(seed)?;
+        let up_to = changes
+            .iter()
+            .map(|change| change.sync_id)
+            .max()
+            .unwrap_or(0);
+        let rows: Vec<Row> = changes.into_iter().map(|change| change.row).collect();
+        let mut cache = Self::open(path)?;
+        cache.claim(user)?;
+        cache.replace(&rows, up_to)?;
+        Ok(cache)
+    }
+
     pub fn open(path: &Path) -> Result<Self, CacheError> {
         let conn = Connection::open(path)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
