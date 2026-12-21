@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, project_id, name, target_date - DATE '1970-01-01' AS target, sort_key,\n               false AS \"archived!\"\n           FROM milestones WHERE archived_at IS NULL ORDER BY project_id, sort_key",
+  "query": "INSERT INTO milestones (id, workspace_id, project_id, name, target_date, sort_key)\n               VALUES ($1, $2, $3, $4, DATE '1970-01-01' + $5::integer, $6)\n               RETURNING id, project_id, name, description,\n                   target_date - DATE '1970-01-01' AS target, sort_key, false AS \"archived!\"",
   "describe": {
     "columns": [
       {
@@ -38,12 +38,23 @@
       },
       {
         "ordinal": 3,
+        "name": "description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "milestones",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "target",
         "type_info": "Int4",
         "origin": "Expression"
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "sort_key",
         "type_info": "Text",
         "origin": {
@@ -54,16 +65,24 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "archived!",
         "type_info": "Bool",
         "origin": "Expression"
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int4",
+        "Text"
+      ]
     },
     "nullable": [
+      false,
       false,
       false,
       false,
@@ -72,5 +91,5 @@
       null
     ]
   },
-  "hash": "c85dbf11b564d70b70d77bbf854bbfb0f8b41b146c92537e5585c0c62e745a26"
+  "hash": "2225f93691d13126c54688c6e55361739edb5fb2d42c23d87e4b67c2332eb349"
 }

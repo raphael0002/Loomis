@@ -272,6 +272,9 @@ pub struct MilestoneRow {
     pub id: MilestoneId,
     pub project: ProjectId,
     pub name: String,
+    /// One line under its name on the list's group row; empty when none.
+    #[serde(default)]
+    pub description: String,
     pub target: Option<Day>,
     pub sort_key: SortKey,
     #[serde(default)]

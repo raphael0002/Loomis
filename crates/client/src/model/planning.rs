@@ -297,6 +297,7 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
                 id: *id,
                 project: *project,
                 name: name.trim().to_owned(),
+                description: String::new(),
                 target: *target,
                 sort_key: sort_key.clone(),
                 archived: false,

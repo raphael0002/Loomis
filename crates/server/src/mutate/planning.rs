@@ -382,8 +382,8 @@ impl Write {
             MilestoneRecord,
             r#"INSERT INTO milestones (id, workspace_id, project_id, name, target_date, sort_key)
                VALUES ($1, $2, $3, $4, DATE '1970-01-01' + $5::integer, $6)
-               RETURNING id, project_id, name, target_date - DATE '1970-01-01' AS target,
-                   sort_key, false AS "archived!""#,
+               RETURNING id, project_id, name, description,
+                   target_date - DATE '1970-01-01' AS target, sort_key, false AS "archived!""#,
             id.as_uuid(),
             self.workspace.as_uuid(),
             project.as_uuid(),

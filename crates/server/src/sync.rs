@@ -874,8 +874,8 @@ async fn planning(tx: &mut Tx) -> Result<Vec<Row>, SyncError> {
     }));
     let milestones = sqlx::query_as!(
         db::MilestoneRecord,
-        r#"SELECT id, project_id, name, target_date - DATE '1970-01-01' AS target, sort_key,
-               false AS "archived!"
+        r#"SELECT id, project_id, name, description,
+               target_date - DATE '1970-01-01' AS target, sort_key, false AS "archived!"
            FROM milestones WHERE archived_at IS NULL ORDER BY project_id, sort_key"#
     )
     .fetch_all(&mut **tx)
