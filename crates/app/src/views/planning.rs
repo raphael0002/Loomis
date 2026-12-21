@@ -851,6 +851,10 @@ pub(super) fn render_sections(
             let focus = handle(id.as_uuid(), cx);
             let element = SharedString::from(format!("sub-{id}"));
             control(element, Role::Button, label.clone(), &focus, p)
+                .debug_selector({
+                    let label = label.clone();
+                    move || format!("sub-{label}")
+                })
                 .h(px(28.))
                 .px_2()
                 .flex()

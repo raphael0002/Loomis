@@ -313,6 +313,8 @@ impl Board {
             .issues()
             .filter(|i| {
                 i.project == project
+                    // Sub-issues show inside their parent (UX-06 D12).
+                    && i.parent.is_none()
                     && (view.archived || !i.archived)
                     && !i.triage
                     && view.filter.matches(&facets(i))

@@ -194,7 +194,13 @@ impl IssueList {
         states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
         let all: Vec<_> = model
             .issues()
-            .filter(|i| i.project == project && (view.archived || !i.archived) && !i.triage)
+            // Sub-issues show inside their parent (UX-06 D12).
+            .filter(|i| {
+                i.project == project
+                    && i.parent.is_none()
+                    && (view.archived || !i.archived)
+                    && !i.triage
+            })
             .collect();
         // Filter first: only the shown issues are sorted.
         let mut issues: Vec<_> = all
