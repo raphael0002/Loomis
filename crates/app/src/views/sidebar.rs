@@ -157,7 +157,7 @@ pub(super) fn control(
         .border_color(transparent_black())
         .relative()
         .child(ui::hover_fill((id, "fill"), 6., p.raised.opacity(0.), p.raised))
-        .focus_visible(move |style| style.border_color(p.accent_text))
+        .focus_visible(move |style| style.border_color(crate::ui::tokens::FOCUS_RING))
 }
 
 /// A sidebar row: 32 px, the open one filled, the others filled under the pointer.
@@ -170,7 +170,10 @@ pub(super) fn row(
     p: &theme::Palette,
 ) -> Stateful<Div> {
     let id = id.into();
-    let (fill, ring) = (if current { p.active } else { p.hover }, p.accent_text);
+    let (fill, ring) = (
+        if current { p.active } else { p.hover },
+        crate::ui::tokens::FOCUS_RING,
+    );
     div()
         .id(id.clone())
         .role(role)
@@ -551,7 +554,7 @@ fn render(
 
 /// Create issue, and the button that collapses the sidebar.
 fn top(this: &Workspace, p: &theme::Palette) -> Div {
-    let (over, ring) = (p.raised, p.accent_text);
+    let (over, ring) = (p.raised, crate::ui::tokens::FOCUS_RING);
     let outlined = |button: Stateful<Div>, id: &'static str| {
         button
             .h(px(34.))
@@ -762,7 +765,7 @@ fn shortcuts(
             };
             let selector = format!("dot-{name}");
             let selected = this.selected == Some(id);
-            let (hover, ring) = (p.hover, p.accent_text);
+            let (hover, ring) = (p.hover, crate::ui::tokens::FOCUS_RING);
             let fill = (ElementId::from(element.clone()), "fill");
             let button = div()
                 .id(element)

@@ -22,7 +22,10 @@ fn button(
     focus: &FocusHandle,
     p: &Palette,
 ) -> Stateful<Div> {
-    let (fill, ring) = (if current { p.active } else { p.hover }, p.accent_text);
+    let (fill, ring) = (
+        if current { p.active } else { p.hover },
+        crate::ui::tokens::FOCUS_RING,
+    );
     let control = div()
         .id(id)
         .debug_selector(move || id.to_owned())
@@ -60,7 +63,7 @@ fn button(
 
 /// The primary Create issue button.
 fn create_button(focus: &FocusHandle, p: &Palette) -> Stateful<Div> {
-    let ring = p.accent_text;
+    let ring = crate::ui::tokens::FOCUS_RING;
     tip(
         div()
             .id("rail-create")
@@ -206,7 +209,10 @@ fn shortcuts(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> 
             let element = SharedString::from(format!("rail-project-{id}"));
             let focus = this.sidebar.keyed(&element, cx);
             let current = this.selected == Some(id) && !screen;
-            let (fill, ring) = (if current { p.active } else { p.hover }, p.accent_text);
+            let (fill, ring) = (
+                if current { p.active } else { p.hover },
+                crate::ui::tokens::FOCUS_RING,
+            );
             let selector = format!("rail-project-{name}");
             let control = div()
                 .id(element)
@@ -252,7 +258,7 @@ fn shortcuts(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> 
 fn timer(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<Stateful<Div>> {
     let (key, _, clock) = this.timer_text()?;
     let focus = this.sidebar.keyed(&SharedString::from("rail-timer"), cx);
-    let ring = p.accent_text;
+    let ring = crate::ui::tokens::FOCUS_RING;
     Some(tip(
         div()
             .id("rail-timer")

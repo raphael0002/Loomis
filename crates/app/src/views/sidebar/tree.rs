@@ -128,7 +128,7 @@ pub(super) fn render(
         1 => "1 project".to_owned(),
         n => format!("{n} projects"),
     };
-    let (over, ring) = (p.hover, p.accent_text);
+    let (over, ring) = (p.hover, crate::ui::tokens::FOCUS_RING);
     let new_project = div()
         .id("new-project")
         .role(Role::Button)
