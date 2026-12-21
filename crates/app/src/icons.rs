@@ -103,7 +103,6 @@ icons! {
     Board => stroke "1.8", "M4 4h5v16H4zM10.5 4h4v10h-4zM16 4h4v7h-4z";
     Project => stroke "1.8", "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z";
     Github => stroke "1.8", "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 9a9 9 0 0 1-9 9";
-    Pin => stroke "1.8", "M12 17v5M9 3h6l-1 6l4 3v2H6v-2l4-3z";
     More => fill "M6 13.5a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3zM12 13.5a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3zM18 13.5a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3z";
     UserPlus => stroke "1.8", "M15 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1M8.5 11a3.5 3.5 0 1 0 0-7a3.5 3.5 0 1 0 0 7M19 8v6M16 11h6";
     Calendar => stroke "1.8", "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4";

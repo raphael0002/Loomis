@@ -85,10 +85,7 @@ actions!(
         ToggleSearchMenu,
         LogOut,
         ToggleSidebar,
-        PinToSidebar,
-        FilePin,
-        PinUp,
-        PinDown,
+        TogglePin,
         NextProject,
         PreviousProject,
         Project1,
@@ -229,7 +226,6 @@ pub(crate) struct Workspace {
     resizing: bool,
     /// The hidden sidebar shows over the content while the pointer is near it.
     peek: bool,
-    filing: Option<pins::Filing>,
     /// The People screen, shown instead of the issues while open.
     people: Option<people::People>,
     /// The Inbox, shown instead of the issues while open.
@@ -352,7 +348,6 @@ impl Workspace {
             prefs,
             resizing: false,
             peek: false,
-            filing: None,
             people: None,
             inbox: None,
             budget: None,
@@ -985,8 +980,7 @@ impl Workspace {
         if self.close_invite() {
             return self.focus_first_person(window, cx);
         }
-        if self.close_filing()
-            || self.dialog.take().is_some()
+        if self.dialog.take().is_some()
             || self.issue_dialog.take().is_some()
             || self.bar.close_naming()
         {
@@ -1476,10 +1470,7 @@ fn sidebar_actions(
         this.step_project(-1, window, cx);
     }))
     .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
-    .on_action(cx.listener(|this, _: &PinToSidebar, _, cx| this.toggle_pin(cx)))
-    .on_action(cx.listener(|this, _: &FilePin, window, cx| this.start_filing(window, cx)))
-    .on_action(cx.listener(|this, _: &PinUp, window, cx| this.move_pin(-1, window, cx)))
-    .on_action(cx.listener(|this, _: &PinDown, window, cx| this.move_pin(1, window, cx)))
+    .on_action(cx.listener(|this, _: &TogglePin, _, cx| this.toggle_pin(cx)))
 }
 
 /// A floating view, centred across the window, `top` pixels down.

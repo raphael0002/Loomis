@@ -7,18 +7,18 @@ use super::{
     ChangeProjectRole, ChangeRole, ChangeTimeZone, ClearFilters, ColumnLeft, ColumnRight,
     CommentOnIssue, ConnectRepository, CopyBranch, CopyInvite, CreateIssue, CreateProject,
     DeleteComment, DeleteView, DisconnectRepository, Dismiss, EditComment, EditDescription,
-    ExportProfit, FilePin, FocusNext, FocusPrevious, GoBack, GoForward, GroupBy, InvitePeople,
-    LogTime, MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject, OpenBudget, OpenDocs,
+    ExportProfit, FocusNext, FocusPrevious, GoBack, GoForward, GroupBy, InvitePeople, LogTime,
+    MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject, OpenBudget, OpenDocs,
     OpenFilter, OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMyIssues, OpenPalette,
     OpenPeople, OpenRepeat, OpenReports, OpenSprints, OpenTimeline, OpenTimesheet, OpenTriage,
     OrderBy, PickAssignee, PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone, PickParent,
-    PickPriority, PickStatus, PinDown, PinToSidebar, PinUp, PreviousIssue, PreviousProject,
-    Project1, Project2, Project3, Project4, Project5, Project6, Project7, Project8, Project9,
-    PurgeIssue, ReactToComment, ReadAll, RemoveExpense, RemoveRate, ReplyToComment, SaveAsTemplate,
-    SaveView, SendToTriage, SetBilling, SetHoursBudget, SetMoneyBudget, SetProjectDates,
-    ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleExpenseBillable, ToggleFinance,
-    ToggleLayout, ToggleRead, ToggleSidebar, ToggleTheme, ToggleTimer, TriageAccept, TriageDecline,
-    Undo, ZoomIn, ZoomOut, ZoomReset,
+    PickPriority, PickStatus, PreviousIssue, PreviousProject, Project1, Project2, Project3,
+    Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue, ReactToComment,
+    ReadAll, RemoveExpense, RemoveRate, ReplyToComment, SaveAsTemplate, SaveView, SendToTriage,
+    SetBilling, SetHoursBudget, SetMoneyBudget, SetProjectDates, ToggleArchived, ToggleAutoTimer,
+    ToggleChosen, ToggleExpenseBillable, ToggleFinance, ToggleLayout, TogglePin, ToggleRead,
+    ToggleSidebar, ToggleTheme, ToggleTimer, TriageAccept, TriageDecline, Undo, ZoomIn, ZoomOut,
+    ZoomReset,
 };
 
 /// Where a command's keys work.
@@ -68,7 +68,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 108] = [
+pub(super) static COMMANDS: [Command; 105] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -116,10 +116,7 @@ pub(super) static COMMANDS: [Command; 108] = [
     command!("Zoom in", ZoomIn, ["ctrl-="], scope: Anywhere, listed: true),
     command!("Zoom out", ZoomOut, ["ctrl--"], scope: Anywhere, listed: true),
     command!("Actual size", ZoomReset, ["ctrl-0"], scope: Anywhere, listed: true),
-    command!("Pin to the sidebar", PinToSidebar, ["shift-p"], scope: Free, listed: true),
-    command!("Move pin to a folder", FilePin, ["ctrl-shift-p"], scope: Free, listed: true),
-    command!("Move pin up", PinUp, ["alt-up"], scope: Free, listed: true),
-    command!("Move pin down", PinDown, ["alt-down"], scope: Free, listed: true),
+    command!("Pin or unpin", TogglePin, ["shift-p"], scope: Free, listed: true),
     command!("Show or hide the sidebar", ToggleSidebar, ["ctrl-\\"], scope: Anywhere, listed: true),
     command!("Next project", NextProject, ["ctrl-alt-right"], scope: Anywhere, listed: true),
     command!("Previous project", PreviousProject, ["ctrl-alt-left"], scope: Anywhere, listed: true),

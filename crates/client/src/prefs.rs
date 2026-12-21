@@ -8,9 +8,6 @@ use uuid::Uuid;
 
 use crate::cache::CacheError;
 
-/// Characters kept of a folder name.
-pub(crate) const FOLDER_MAX: usize = 40;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PinTarget {
     Issue(IssueId),
@@ -30,8 +27,6 @@ impl PinTarget {
 pub struct Pin {
     pub project: ProjectId,
     pub target: PinTarget,
-    /// Empty when the pin is in no folder.
-    pub folder: String,
 }
 
 /// Time already logged on `issue` by a paused timer: Pause stops the timer and logs it, Resume
@@ -52,7 +47,7 @@ pub struct Prefs {
     auto_timer: bool,
     /// How much larger than its fit the interface is drawn; 1 by default.
     zoom: f64,
-    /// Loose pins first, then by folder name; pinning order inside each. With pinning time.
+    /// In pinning order, with pinning time. Folders from older builds are ignored.
     pins: Vec<(Pin, i64)>,
 }
 
@@ -158,7 +153,7 @@ impl Prefs {
         Ok(())
     }
 
-    /// `project`'s pins: loose ones first, then folder by folder.
+    /// `project`'s pins, in pinning order.
     pub fn pins(&self, project: ProjectId) -> impl Iterator<Item = &Pin> {
         self.pins
             .iter()
@@ -190,82 +185,9 @@ impl Prefs {
             "INSERT INTO pins (kind, target, project, folder, at) VALUES (?1, ?2, ?3, '', ?4)",
             params![kind, id, project.as_uuid().into_bytes(), now],
         )?;
-        self.pins.push((
-            Pin {
-                project,
-                target,
-                folder: String::new(),
-            },
-            now,
-        ));
+        self.pins.push((Pin { project, target }, now));
         self.sort_pins();
         Ok(true)
-    }
-
-    /// Moves a pin into `folder` (trimmed, at most `FOLDER_MAX` characters); a blank name takes
-    /// it out of its folder.
-    pub fn file_pin(&mut self, target: PinTarget, folder: &str) -> Result<(), CacheError> {
-        let folder: String = folder.trim().chars().take(FOLDER_MAX).collect();
-        let folder = folder.trim_end();
-        let (kind, id) = target.key();
-        self.conn.execute(
-            "UPDATE pins SET folder = ?3 WHERE kind = ?1 AND target = ?2",
-            params![kind, id, folder],
-        )?;
-        for (pin, _) in &mut self.pins {
-            if pin.target == target {
-                folder.clone_into(&mut pin.folder);
-            }
-        }
-        self.sort_pins();
-        Ok(())
-    }
-
-    /// Moves a pin `step` places within its folder (or the loose group). Out of range does
-    /// nothing. The folder's pins are renumbered in the new order.
-    pub fn move_pin(&mut self, target: PinTarget, step: isize) -> Result<(), CacheError> {
-        self.sort_pins();
-        let Some(folder) = self
-            .pins
-            .iter()
-            .find(|(pin, _)| pin.target == target)
-            .map(|(pin, _)| pin.folder.clone())
-        else {
-            return Ok(());
-        };
-        let group: Vec<usize> = self
-            .pins
-            .iter()
-            .enumerate()
-            .filter(|(_, (pin, _))| pin.folder == folder)
-            .map(|(at, _)| at)
-            .collect();
-        let Some(place) = group
-            .iter()
-            .position(|at| self.pins[*at].0.target == target)
-        else {
-            return Ok(());
-        };
-        let Some(other) = place
-            .checked_add_signed(step)
-            .filter(|to| *to < group.len())
-        else {
-            return Ok(());
-        };
-        let mut order = group.clone();
-        order.swap(place, other);
-        let base = group.iter().map(|at| self.pins[*at].1).min().unwrap_or(0);
-        for (n, at) in order.iter().enumerate() {
-            let when = base + i64::try_from(n).unwrap_or(0);
-            let (kind, id) = self.pins[*at].0.target.key();
-            self.conn.execute(
-                "UPDATE pins SET at = ?3 WHERE kind = ?1 AND target = ?2",
-                params![kind, id, when],
-            )?;
-            self.pins[*at].1 = when;
-        }
-        self.sort_pins();
-        Ok(())
     }
 
     /// The paused or resumed timer's carried time; `None` when no pause is in play.
@@ -311,13 +233,12 @@ impl Prefs {
     }
 
     fn sort_pins(&mut self) {
-        self.pins
-            .sort_by(|(a, a_at), (b, b_at)| (&a.folder, a_at).cmp(&(&b.folder, b_at)));
+        self.pins.sort_by_key(|(_, at)| *at);
     }
 }
 
 fn load_pins(conn: &Connection) -> Result<Vec<(Pin, i64)>, CacheError> {
-    let mut statement = conn.prepare("SELECT kind, target, project, folder, at FROM pins")?;
+    let mut statement = conn.prepare("SELECT kind, target, project, at FROM pins")?;
     let pins = statement
         .query_map([], |row| {
             let id = Uuid::from_bytes(row.get(1)?);
@@ -330,9 +251,8 @@ fn load_pins(conn: &Connection) -> Result<Vec<(Pin, i64)>, CacheError> {
             let pin = Pin {
                 project: ProjectId::from_uuid(Uuid::from_bytes(row.get(2)?)),
                 target,
-                folder: row.get(3)?,
             };
-            Ok(Some((pin, row.get(4)?)))
+            Ok(Some((pin, row.get(3)?)))
         })?
         .filter_map(Result::transpose)
         .collect::<Result<_, _>>()?;

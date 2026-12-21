@@ -1,8 +1,7 @@
 //! The sidebar, as in the reference: Create task and collapse, the main pages, the workspace's
-//! projects as a tree (each opens to its List, Board, saved views, Insights, Time & budget and
-//! GitHub), pins and recent issues, the running timer, project shortcuts (Ctrl+1…9) and the
-//! account. Ctrl+\ collapses it to a 68 px rail; the left edge then peeks the whole sidebar over
-//! the content. Its right edge drags between `MIN_WIDTH` and `MAX_WIDTH`.
+//! projects as a tree (each opens to its pages and milestones), the timer card, the workspace
+//! switcher and the account. Ctrl+\ collapses it to a 68 px rail; the left edge then peeks the
+//! whole sidebar over the content. Its right edge drags between `MIN_WIDTH` and `MAX_WIDTH`.
 use crate::ui::tokens;
 use std::{
     collections::{HashMap, HashSet},
@@ -10,7 +9,6 @@ use std::{
 };
 
 use crate::scale::px;
-use client::PinTarget;
 use domain::{ProjectId, progress_step};
 use gpui_kit::{
     AnimationExt, AnyElement, BoxShadow, Div, ElementId, FocusHandle, FontWeight, MouseButton,
@@ -22,7 +20,6 @@ use super::{
     ColumnLeft, ColumnRight, CreateIssue, LogOut, OpenHome, OpenInbox, OpenInsights, OpenMyIssues,
     OpenPeople, OpenReports, OpenTimesheet, ToggleSidebar, Workspace,
     mine::Kind,
-    pins,
     title_bar::{self, Menu},
 };
 use crate::{icons::Icon, motion, theme, ui};
@@ -75,8 +72,6 @@ pub(super) struct Focus {
     /// Tree rows, project shortcuts and rail buttons, by element id.
     // ponytail: never pruned; a few bytes per project or view ever shown this run.
     keyed: HashMap<SharedString, FocusHandle>,
-    /// Pinned and Recent rows, by section and target.
-    pub(super) entries: HashMap<(String, PinTarget), FocusHandle>,
     /// Projects other than the selected one that are open in the tree.
     opened: HashSet<ProjectId>,
     /// Selected projects their person closed in the tree.
@@ -107,7 +102,6 @@ impl Focus {
             timer_timesheet: stop(),
             splitter: stop(),
             keyed: HashMap::new(),
-            entries: HashMap::new(),
             opened: HashSet::new(),
             closed: HashSet::new(),
         }
@@ -311,7 +305,6 @@ impl Workspace {
         let p = theme::palette(cx);
         if let Some((id, ..)) = projects(self, &p).get(nth.saturating_sub(1)) {
             self.close_palette(window, cx);
-            self.close_filing();
             self.issue_dialog = None;
             self.select_project(*id, window, cx);
         }
@@ -525,8 +518,7 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .px(px(10.))
         .pb(px(12.))
         .child(nav(this, mine, &p))
-        .child(tree::render(this, &all, &counts, &p, cx))
-        .child(pins::render(this, cx));
+        .child(tree::render(this, &all, &counts, &p, cx));
     // The design's body ends with the timer card (gap 14 above, padding 12 below), then the
     // workspace switcher. Here the card stays put while the list above it scrolls.
     let bottom = div()

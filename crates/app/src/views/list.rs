@@ -23,7 +23,7 @@ use protocol::{IssueRow, StateRow};
 
 use super::{
     ArchiveIssue, CopyBranch, Layout, PickAssignee, PickDue, PickLabels, PickPriority, PickStatus,
-    PinToSidebar, ToggleTimer, Workspace, board,
+    TogglePin, ToggleTimer, Workspace, board,
     panel::{PRIORITIES, Property, priority_label},
     planning, project_header,
     sidebar::control,
@@ -711,7 +711,7 @@ pub(super) fn issue_menu(menu: PopupMenu, focus: FocusHandle) -> PopupMenu {
         .separator()
         .menu("Start or stop timer", Box::new(ToggleTimer))
         .menu("Copy branch name", Box::new(CopyBranch))
-        .menu("Pin to sidebar", Box::new(PinToSidebar))
+        .menu("Pin or unpin", Box::new(TogglePin))
         .separator()
         .menu("Archive or restore", Box::new(ArchiveIssue))
 }

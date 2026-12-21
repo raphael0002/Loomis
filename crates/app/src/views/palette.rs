@@ -1,7 +1,8 @@
-//! Ctrl+K: one field that finds commands, issues, projects and saved views, and reads
-//! "move WEB-5 to done" as a move. The workspace fills the rows; this view shows and picks them.
+//! Ctrl+K: one field that finds commands, issues, projects and saved views, lists the
+//! project's pins while empty, and reads "move WEB-5 to done" as a move. The workspace fills
+//! the rows; this view shows and picks them.
 use crate::scale::px;
-use client::Hit;
+use client::{Hit, PinTarget};
 use domain::{IssueId, ProjectId, ViewId, WorkflowStateId};
 use gpui_kit::{
     ElementId, Entity, EventEmitter, FocusHandle, Role, ScrollHandle, SharedString, Subscription,
@@ -303,11 +304,22 @@ impl Workspace {
         view.update(cx, |palette, cx| palette.refresh_rows(rows, cx));
     }
 
-    /// A move first, then matching commands, then projects, views and issues.
+    /// With an empty field the selected project's pins lead; then a move, matching commands,
+    /// and projects, views and issues.
     fn palette_rows(&self, query: &str) -> Vec<Row> {
         let model = self.engine.model();
         let key = |project| model.project(project).map_or("", |p| p.key.as_str());
         let mut rows = Vec::new();
+        if query.trim().is_empty() {
+            rows.extend(self.pinned().into_iter().map(|(target, label)| Row {
+                item: match target {
+                    PinTarget::Issue(id) => Item::Issue(id),
+                    PinTarget::View(id) => Item::View(id),
+                },
+                label,
+                detail: "Pinned".into(),
+            }));
+        }
         if let Some((issue, state)) = model.move_intent(query) {
             let issue = model.issue(issue);
             let state = model.states().find(|s| s.id == state);
