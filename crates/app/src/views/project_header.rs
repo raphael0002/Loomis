@@ -183,7 +183,7 @@ fn people_stack(this: &Workspace, project: ProjectId, p: &Palette) -> Stateful<D
 
 /// Each member's avatar colours by join time: `UUIDv7` ids sort in the order people joined
 /// (UX-06 D10).
-fn avatar_slots(model: &client::Model) -> HashMap<UserId, usize> {
+pub(super) fn avatar_slots(model: &client::Model) -> HashMap<UserId, usize> {
     let mut users: Vec<UserId> = model.members().map(|m| m.user).collect();
     users.sort_unstable();
     users

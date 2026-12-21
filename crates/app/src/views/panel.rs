@@ -806,7 +806,7 @@ impl Workspace {
                     .map(|state| Choice {
                         label: state.name.clone().into(),
                         value: Value::State(state.id),
-                        icon: Some(state.category),
+                        icon: Some(theme::StatusLook::of(state)),
                         detail: None,
                     })
                     .collect();
@@ -1420,13 +1420,13 @@ fn description_view(
         .into_any_element()
 }
 
-/// Each property's name and shown value, plus the status category for its icon.
+/// Each property's name and shown value, plus how its status icon draws.
 fn properties(
     model: &client::Model,
     issue: &protocol::IssueRow,
 ) -> (
     [(Property, &'static str, String); 10],
-    Option<StatusCategory>,
+    Option<theme::StatusLook>,
 ) {
     let state = model.states().find(|s| s.id == issue.state);
     let assignee = issue.assignee.map_or_else(
@@ -1503,7 +1503,7 @@ fn properties(
         (Property::Due, "Due date", due),
         (Property::Estimate, "Estimate", points),
     ];
-    (rows, state.map(|s| s.category))
+    (rows, state.map(theme::StatusLook::of))
 }
 
 /// The issue's labels as coloured chips; colour is never the only cue, the name is there too.
@@ -1537,7 +1537,7 @@ fn label_chips(model: &client::Model, issue: &protocol::IssueRow, p: &theme::Pal
 /// What the reference shows before a property's value: the status icon, the priority icon, the
 /// assignee's avatar.
 struct Leads {
-    category: Option<StatusCategory>,
+    category: Option<theme::StatusLook>,
     priority: domain::Priority,
     assignee: Option<String>,
 }

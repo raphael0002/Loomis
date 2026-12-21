@@ -285,8 +285,20 @@ pub(crate) struct PageColors {
     pub(crate) track: Rgba,
     /// `sh`: the resting shadow of cards and outlined buttons (none in dark).
     pub(crate) sh: Rgba,
-    /// Status icons: to do, in progress, done.
-    pub(crate) status_icons: [Rgba; 3],
+    /// Status icons: to do, in progress, in review, done.
+    pub(crate) status_icons: [Rgba; 4],
+    /// A board column's well and edge (`col`, `colBd`).
+    pub(crate) col: Rgba,
+    pub(crate) col_bd: Rgba,
+    /// The dashed edge of an empty column's drop zone.
+    pub(crate) dash: Rgba,
+    /// A column under a dragged card: its well and edge (`Main.dc.html:390`).
+    pub(crate) drop_bg: Rgba,
+    pub(crate) drop_bd: Rgba,
+    /// An overdue date (`Main.dc.html:383`).
+    pub(crate) late: Rgba,
+    /// `shH`: a hovered card's shadow colour (0 6px 16px light, 0 8px 20px dark).
+    pub(crate) sh_h: Rgba,
 }
 
 pub(crate) const fn page(mode: Mode) -> PageColors {
@@ -324,7 +336,19 @@ pub(crate) const fn page(mode: Mode) -> PageColors {
             seg_ring: argb(0xE7E7EAFF),
             // Amber and green a hair darker than the design's #D97706 / #16A34A: 3:1 on `page`
             // and `hov` (GAPS PT3).
-            status_icons: [argb(0x71717AFF), argb(0xD57406FF), argb(0x16A149FF)],
+            status_icons: [
+                argb(0x71717AFF),
+                argb(0xD57406FF),
+                argb(0x6366F1FF),
+                argb(0x16A149FF),
+            ],
+            col: argb(0xF6F6F7FF),
+            col_bd: argb(0xEEEEF0FF),
+            dash: argb(0xD9D9DEFF),
+            drop_bg: argb(0xEEF0FFFF),
+            drop_bd: argb(0xA5B4FCFF),
+            late: argb(0xB91C1CFF),
+            sh_h: argb(0x10101412),
             ok_bg: argb(0xECFDF3FF),
             ok_fg: argb(0x15803DFF),
             track: argb(0xF0F0F2FF),
@@ -360,7 +384,19 @@ pub(crate) const fn page(mode: Mode) -> PageColors {
             seg_on: argb(0x26262DFF),
             seg_drop: argb(0x00000000),
             seg_ring: argb(0x34343CFF),
-            status_icons: [argb(0xA1A1AAFF), argb(0xF59E0BFF), argb(0x22C55EFF)],
+            status_icons: [
+                argb(0xA1A1AAFF),
+                argb(0xF59E0BFF),
+                argb(0x818CF8FF),
+                argb(0x22C55EFF),
+            ],
+            col: argb(0x0E0E11FF),
+            col_bd: argb(0x1A1A1FFF),
+            dash: argb(0x2E2E36FF),
+            drop_bg: argb(0x6366F11A),
+            drop_bd: argb(0x4F46E5FF),
+            late: argb(0xF87171FF),
+            sh_h: argb(0x00000073),
             ok_bg: argb(0x22C55E1F),
             ok_fg: argb(0x4ADE80FF),
             track: argb(0x1F1F25FF),

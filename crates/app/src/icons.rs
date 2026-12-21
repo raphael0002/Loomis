@@ -105,12 +105,16 @@ icons! {
     Github => stroke "1.8", "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 9a9 9 0 0 1-9 9";
     More => fill "M6 13.5a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3zM12 13.5a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3zM18 13.5a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3z";
     UserPlus => stroke "1.8", "M15 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1M8.5 11a3.5 3.5 0 1 0 0-7a3.5 3.5 0 1 0 0 7M19 8v6M16 11h6";
-    Calendar => stroke "1.8", "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4";
     Stop => fill "M6 6h12v12H6z";
     Play => fill "M7 4.5v15a1 1 0 0 0 1.5.9l12-7.5a1 1 0 0 0 0-1.8l-12-7.5A1 1 0 0 0 7 4.5z";
     StatusBacklog => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2" stroke-dasharray="1.5 3.2"/>"##;
     StatusTodo => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2" stroke-dasharray="3 3.2"/>"##;
     StatusDoing => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2"/><path d="M12 7a5 5 0 0 1 0 10z" fill="#000" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##;
+    StatusReview => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2"/><path d="M12 7a5 5 0 1 1-5 5h5z" fill="#000" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##;
+    // The board card's pieces (`Main.dc.html:117-128`).
+    ColumnAdd => stroke "1.8", "M12 21a9 9 0 1 0 0-18a9 9 0 1 0 0 18zM12 8v8M8 12h8";
+    Due => stroke "1.8", "M5 5h14v15H5zM5 10h14M9 3v4M15 3v4";
+    PullRequest => stroke "2", "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 9a9 9 0 0 1-9 9";
     StatusDone => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2"/><path d="M8.5 12.2l2.4 2.4l4.6-5" fill="#000" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##;
     Google => stroke "1.9", "M20.5 12.2a8.5 8.5 0 1 1-2.5-6M20.5 12H12.5";
     Microsoft => stroke "1.7", "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z";

@@ -3,8 +3,8 @@
 use crate::scale::px;
 use domain::{Currency, Money, Portfolio, ProjectId, Spend, burn, portfolio};
 use gpui_kit::{
-    AnyElement, Bounds, Div, FocusHandle, FontWeight, PathBuilder, Pixels, Rgba, Role,
-    SharedString, Stateful, Window, canvas, div, point, prelude::*,
+    AnyElement, Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful, Window, canvas,
+    div, prelude::*,
 };
 use protocol::BudgetKind;
 
@@ -520,6 +520,24 @@ fn table_row(
 }
 
 /// Each project's share of logged hours as a ring, with the total inside and a legend below.
+/// The donut's ring: a 22 px band just inside its box.
+fn donut_ring(arcs: Vec<(f32, Rgba)>, track: Rgba) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            let side = crate::scale::design(bounds.size.width.min(bounds.size.height));
+            let band = ui::Band {
+                radius: (side - 22.) / 2.,
+                width: 22.,
+                round: false,
+            };
+            ui::ring(&arcs, track, band, bounds, window);
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
 fn donut(report: &Report, p: &theme::Palette) -> Stateful<Div> {
     let total = report.total.minutes;
     let logged: Vec<&Line> = report
@@ -598,14 +616,7 @@ fn donut(report: &Report, p: &theme::Palette) -> Stateful<Div> {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(
-                            canvas(
-                                |_, _, _| {},
-                                move |bounds, (), window, _| ring(&arcs, track, bounds, window),
-                            )
-                            .absolute()
-                            .size_full(),
-                        )
+                        .child(donut_ring(arcs, track))
                         .child(middle),
                 )
                 .child(
@@ -617,47 +628,4 @@ fn donut(report: &Report, p: &theme::Palette) -> Stateful<Div> {
                         .children(legend),
                 ),
         )
-}
-
-/// The ring: a track, then each share as an arc clockwise from the top.
-fn ring(arcs: &[(f32, Rgba)], track: Rgba, bounds: Bounds<Pixels>, window: &mut Window) {
-    const WIDTH: f32 = 22.;
-    let centre = bounds.center();
-    let radius = (f32::from(bounds.size.width).min(f32::from(bounds.size.height))
-        - f32::from(px(WIDTH)))
-        / 2.;
-    let at = |turn: f32| {
-        let angle = turn * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-        point(
-            centre.x + gpui_kit::px(radius * angle.cos()),
-            centre.y + gpui_kit::px(radius * angle.sin()),
-        )
-    };
-    let arc = |from: f32, to: f32, colour: Rgba, window: &mut Window| {
-        // A whole circle as one arc draws nothing; two halves do.
-        let middle = f32::midpoint(from, to);
-        let mut path = PathBuilder::stroke(px(WIDTH));
-        path.move_to(at(from));
-        for end in [middle, to] {
-            path.arc_to(
-                point(gpui_kit::px(radius), gpui_kit::px(radius)),
-                gpui_kit::px(0.),
-                false,
-                true,
-                at(end),
-            );
-        }
-        if let Ok(path) = path.build() {
-            window.paint_path(path, colour);
-        }
-    };
-    arc(0., 1., track, window);
-    let mut from = 0.;
-    for (share, colour) in arcs {
-        let to = (from + share).min(1.);
-        if to > from {
-            arc(from, to, *colour, window);
-        }
-        from = to;
-    }
 }

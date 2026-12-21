@@ -116,7 +116,7 @@ impl Palette {
             tokens::title_bar(mode),
             tokens::sidebar(mode),
         );
-        let [todo, doing, done] = t.status_icons;
+        let [todo, doing, _, done] = t.status_icons;
         Self {
             mode,
             canvas: t.page,
@@ -355,13 +355,41 @@ impl AssetSource for Assets {
     }
 }
 
+/// How a workflow state draws: its category's glyph and colour, with the "In review" state set
+/// apart as the design does (`Main.dc.html:330`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StatusLook {
+    pub(crate) category: StatusCategory,
+    review: bool,
+}
+
+impl StatusLook {
+    pub(crate) fn of(state: &protocol::StateRow) -> Self {
+        Self {
+            category: state.category,
+            review: state.category == StatusCategory::InProgress
+                && state.name == domain::REVIEW_STATE,
+        }
+    }
+
+    /// The glyph's colour.
+    pub(crate) fn colour(self, p: &Palette) -> Rgba {
+        if self.review {
+            tokens::page(p.mode).status_icons[2]
+        } else {
+            p.status(self.category)
+        }
+    }
+}
+
 /// Status as shape and colour (never colour alone), 16 px, labelled for screen readers.
 pub(crate) fn status_icon(
     id: impl Into<gpui_kit::ElementId>,
-    category: StatusCategory,
+    look: StatusLook,
     cx: &App,
 ) -> impl IntoElement {
-    let (icon, label) = match category {
+    let (icon, label) = match look.category {
+        StatusCategory::InProgress if look.review => (Icon::StatusReview, "In review"),
         StatusCategory::Backlog => (Icon::StatusBacklog, "Backlog"),
         StatusCategory::Todo => (Icon::StatusTodo, "To do"),
         StatusCategory::InProgress => (Icon::StatusDoing, "In progress"),
@@ -377,7 +405,7 @@ pub(crate) fn status_icon(
             svg()
                 .path(icon.path())
                 .size(px(16.))
-                .text_color(palette(cx).status(category)),
+                .text_color(look.colour(&palette(cx))),
         )
 }
 

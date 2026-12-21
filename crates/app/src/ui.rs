@@ -5,8 +5,9 @@ pub(crate) mod tokens;
 
 use crate::scale::px;
 use gpui_kit::{
-    AnimationExt, AnyElement, BoxShadow, Div, ElementId, FocusHandle, FontWeight, Rgba, Role,
-    SharedString, Stateful, Svg, div, hsla, prelude::*, relative, svg,
+    AnimationExt, AnyElement, Bounds, BoxShadow, Div, ElementId, FocusHandle, FontWeight, LineCap,
+    PathBuilder, PathStyle, Pixels, Rgba, Role, SharedString, Stateful, StrokeOptions, Svg, Window,
+    div, hsla, point, prelude::*, relative, svg,
 };
 
 pub(crate) use gpui_kit::component::button::Button;
@@ -368,6 +369,75 @@ pub(crate) fn resting(p: &Palette) -> Vec<BoxShadow> {
         return Vec::new();
     }
     vec![BoxShadow::new(px(0.), px(1.), colour.into()).blur_radius(px(2.))]
+}
+
+/// Where a ring is drawn: the radius of its centre line, its width, and whether arcs end round.
+#[derive(Clone, Copy)]
+pub(crate) struct Band {
+    pub(crate) radius: f32,
+    pub(crate) width: f32,
+    pub(crate) round: bool,
+}
+
+/// A ring centred in `bounds`: the track, then each share as an arc clockwise from the top.
+pub(crate) fn ring(
+    arcs: &[(f32, Rgba)],
+    track: Rgba,
+    band: Band,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    let centre = bounds.center();
+    let radius = f32::from(px(band.radius));
+    let at = |turn: f32| {
+        let angle = turn * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        point(
+            centre.x + gpui_kit::px(radius * angle.cos()),
+            centre.y + gpui_kit::px(radius * angle.sin()),
+        )
+    };
+    let arc = |from: f32, to: f32, round: bool, colour: Rgba, window: &mut Window| {
+        // A whole circle as one arc draws nothing; two halves do.
+        let middle = f32::midpoint(from, to);
+        let mut path =
+            PathBuilder::stroke(px(band.width)).with_style(PathStyle::Stroke(StrokeOptions {
+                line_width: f32::from(px(band.width)),
+                line_cap: if round { LineCap::Round } else { LineCap::Butt },
+                ..StrokeOptions::default()
+            }));
+        path.move_to(at(from));
+        for end in [middle, to] {
+            path.arc_to(
+                point(gpui_kit::px(radius), gpui_kit::px(radius)),
+                gpui_kit::px(0.),
+                false,
+                true,
+                at(end),
+            );
+        }
+        if let Ok(path) = path.build() {
+            window.paint_path(path, colour);
+        }
+    };
+    arc(0., 1., false, track, window);
+    let mut from = 0.;
+    for (share, colour) in arcs {
+        let to = (from + share).min(1.);
+        if to > from {
+            arc(from, to, band.round && to - from < 1., *colour, window);
+        }
+        from = to;
+    }
+}
+
+/// `shH`: a hovered card's shadow, `0 6px 16px` light and `0 8px 20px` dark (`Main.dc.html:15-16`).
+pub(crate) fn hovered(p: &Palette) -> Vec<BoxShadow> {
+    let (y, blur) = match p.mode {
+        theme::Mode::Light => (6., 16.),
+        theme::Mode::Dark => (8., 20.),
+    };
+    let colour = tokens::page(p.mode).sh_h;
+    vec![BoxShadow::new(px(0.), px(y), colour.into()).blur_radius(px(blur))]
 }
 
 /// The reference's floating-layer shadow: `0 16px 40px`, darker on the dark theme.

@@ -3,7 +3,7 @@
 use crate::scale::px;
 use domain::{
     CycleId, Day, Grouping, IssueId, IssueType, LabelId, MilestoneId, Order, Priority, ProjectRole,
-    Reaction, StatusCategory, TemplateId, UserId, WorkflowStateId, WorkspaceRole,
+    Reaction, TemplateId, UserId, WorkflowStateId, WorkspaceRole,
 };
 use gpui_kit::{
     ElementId, Entity, EventEmitter, Role, SharedString, Subscription, Toggled, Window, actions,
@@ -62,7 +62,7 @@ pub(super) struct Choice {
     pub(super) label: SharedString,
     pub(super) value: Value,
     /// Status pickers show each state's icon.
-    pub(super) icon: Option<StatusCategory>,
+    pub(super) icon: Option<theme::StatusLook>,
     /// What kind of option this is, where one picker mixes kinds (the filter).
     pub(super) detail: Option<&'static str>,
 }
@@ -293,8 +293,8 @@ impl Render for Picker {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| this.choose(index, cx)))
                     .when_some(checked, |option, checked| option.child(tick(checked, &p)))
-                    .when_some(choice.icon, |option, category| {
-                        option.child(theme::status_icon(("icon", index), category, cx))
+                    .when_some(choice.icon, |option, look| {
+                        option.child(theme::status_icon(("icon", index), look, cx))
                     })
                     .child(div().flex_1().truncate().child(choice.label.clone()))
                     .when_some(choice.detail, |option, detail| {

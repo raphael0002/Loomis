@@ -224,7 +224,7 @@ impl Workspace {
         let mut choices: Vec<Choice> = states
             .iter()
             .map(|state| Choice {
-                icon: Some(state.category),
+                icon: Some(theme::StatusLook::of(state)),
                 ..choice(state.name.clone(), Value::State(state.id), Some("Status"))
             })
             .collect();

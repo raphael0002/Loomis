@@ -38,7 +38,7 @@ enum Entry {
     /// A group's heading; status groups show the status icon.
     Group {
         name: SharedString,
-        icon: Option<StatusCategory>,
+        icon: Option<theme::StatusLook>,
         count: usize,
     },
     Issue {
@@ -46,7 +46,7 @@ enum Entry {
         label: SharedString,
         number: SharedString,
         title: SharedString,
-        category: Option<StatusCategory>,
+        category: Option<theme::StatusLook>,
         priority: Priority,
         /// (initials, name)
         assignee: Option<(SharedString, SharedString)>,
@@ -67,7 +67,7 @@ enum GroupKey {
 }
 
 /// A group's name and, for status groups, its icon; `None` when the list is not grouped.
-type Header = Option<(SharedString, Option<StatusCategory>)>;
+type Header = Option<(SharedString, Option<theme::StatusLook>)>;
 
 /// Groups in display order, each with its heading.
 struct Groups {
@@ -117,7 +117,7 @@ fn groups(
             Grouping::Status => states
                 .iter()
                 .map(|s| {
-                    let header = (s.name.clone().into(), Some(s.category));
+                    let header = (s.name.clone().into(), Some(theme::StatusLook::of(s)));
                     (GroupKey::State(s.id), Some(header))
                 })
                 .collect(),
@@ -257,7 +257,10 @@ impl IssueList {
                 .is_some_and(|i| i.project == project && (view.archived || !i.archived))
         });
         let names: HashMap<_, _> = model.members().map(|m| (m.user, m.name.as_str())).collect();
-        let category: HashMap<_, _> = states.iter().map(|s| (s.id, s.category)).collect();
+        let category: HashMap<_, _> = states
+            .iter()
+            .map(|s| (s.id, theme::StatusLook::of(s)))
+            .collect();
         let today = planning::today();
         self.entries.clear();
         for (header, mine) in groups.headers.iter().zip(&grouped) {
@@ -488,7 +491,7 @@ fn issue_entry(
     issue: &IssueRow,
     key: &str,
     names: &HashMap<UserId, &str>,
-    category: &HashMap<WorkflowStateId, StatusCategory>,
+    category: &HashMap<WorkflowStateId, theme::StatusLook>,
     today: domain::Day,
 ) -> Entry {
     // Number 0 means the server has not confirmed the issue yet.
@@ -505,7 +508,10 @@ fn issue_entry(
         label
     };
     let state = category.get(&issue.state).copied();
-    let closed = matches!(state, Some(StatusCategory::Done | StatusCategory::Canceled));
+    let closed = matches!(
+        state.map(|look| look.category),
+        Some(StatusCategory::Done | StatusCategory::Canceled)
+    );
     let due = issue.due.map(|day| {
         let text = planning::date_text(day, today);
         (text.into(), day < today && !closed)

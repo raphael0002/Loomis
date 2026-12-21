@@ -7,26 +7,30 @@ use crate::scale::px;
 use client::Engine;
 use domain::{Day, IssueId, Priority, ProjectId, SortKey, StatusCategory, UserId, WorkflowStateId};
 use gpui_kit::{
-    AnimationExt, AnyElement, Div, DragMoveEvent, FocusHandle, FontWeight, Role, ScrollStrategy,
-    SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, relative,
-    uniform_list,
+    AnimationExt, AnyElement, Div, DragMoveEvent, FocusHandle, FontWeight, Rgba, Role,
+    ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, canvas,
+    component::tooltip::Tooltip, div, prelude::*, relative, svg, uniform_list,
 };
-use protocol::{IssueRow, Op};
+use protocol::{GitKind, IssueRow, Op};
 
 use super::{
     Workspace, planning,
     sidebar::control,
     view_bar::{self, ViewState, facets},
 };
-use crate::{icons::Icon, motion, theme, ui};
+use crate::{icons::Icon, motion, theme, ui, ui::tokens};
 
-/// A card is 172 px tall with a 12 px gap below it; every slot in a column has this height.
-// ponytail: fixed height keeps columns virtualised; measure text if short cards look hollow.
-const SLOT: f32 = 184.;
-const CARD: f32 = 172.;
-const COLUMN: f32 = 272.;
-/// Columns share the board's width between these, so a wide window gets wide cards.
-const COLUMN_MAX: f32 = 440.;
+/// A card is 197.25 px: 12 + 14.3 (the ID row, Geist Mono at its normal 1.3) + 6 + two title lines
+/// (13.5 × 1.35) + 6 + two description lines (12.5 × 1.5) + 6 + 4 + 22 (the due row) + 10, then a
+/// 41 px footer and its 1 px edges (`Main.dc.html:120-136`). A slot adds the 6 px gap below.
+// ponytail: fixed height keeps columns virtualised; the design's cards hug one-line titles (GAPS BC2).
+const CARD: f32 = 197.25;
+const SLOT: f32 = CARD + 6.;
+/// From a column's top edge to its first slot: the 1 px edge, 6 px padding, the 38 px head and
+/// the 6 px gap below it.
+const HEAD: f32 = 51.;
+/// The narrowest column, from the design's `minmax(230px, 1fr)`.
+const COLUMN: f32 = 230.;
 
 struct Card {
     id: IssueId,
@@ -37,30 +41,30 @@ struct Card {
     /// The first line of its description, when it has one.
     summary: Option<SharedString>,
     priority: Priority,
-    /// The assignee's name.
-    assignee: Option<SharedString>,
+    /// The assignee's name and avatar slot (UX-06 D10).
+    assignee: Option<(SharedString, usize)>,
     /// "Jan 15", and whether it is overdue.
     due: Option<(SharedString, bool)>,
-    /// Its labels' names and `#RRGGBB` colours.
-    labels: Vec<(SharedString, String)>,
-    /// Its estimate, in points.
-    points: Option<u16>,
-    /// Sub-issues done and counted, when it has any.
-    subs: Option<(u32, u32)>,
-    logged: u32,
+    /// Work done, 0 to 100 (UX-06 D9): its sub-issues, or the card itself when it has none.
+    percent: u8,
+    /// Pull requests linked from GitHub.
+    pulls: usize,
     archived: bool,
 }
 
-/// One issue's card.
-fn card_of(
-    issue: &IssueRow,
-    key: &str,
-    names: &HashMap<UserId, &str>,
-    closed: bool,
+/// What a card reads besides its issue.
+struct Lookup<'a> {
+    key: &'a str,
+    names: HashMap<UserId, &'a str>,
+    slots: HashMap<UserId, usize>,
+    category: HashMap<WorkflowStateId, StatusCategory>,
+    subs: HashMap<IssueId, (u32, u32)>,
     today: Day,
-    subs: Option<(u32, u32)>,
-    labels: Vec<(SharedString, String)>,
-) -> Card {
+}
+
+/// One issue's card.
+fn card_of(issue: &IssueRow, lookup: &Lookup<'_>, pulls: usize) -> Card {
+    let key = lookup.key;
     // Number 0 means the server has not confirmed the issue yet.
     let (number, label) = if issue.number == 0 {
         (format!("{key}-…"), format!("{} (saving)", issue.title))
@@ -74,21 +78,29 @@ fn card_of(
     } else {
         label
     };
+    let category = lookup.category.get(&issue.state).copied();
+    let closed = matches!(
+        category,
+        Some(StatusCategory::Done | StatusCategory::Canceled)
+    );
     let assignee = issue.assignee.map(|user| {
-        SharedString::from(
-            names
-                .get(&user)
-                .copied()
-                .unwrap_or("Former member")
-                .to_owned(),
-        )
+        let name = lookup.names.get(&user).copied().unwrap_or("Former member");
+        let slot = lookup.slots.get(&user).copied().unwrap_or(0);
+        (SharedString::from(name.to_owned()), slot)
     });
     let due = issue.due.map(|day| {
         (
-            planning::date_text(day, today).into(),
-            day < today && !closed,
+            planning::date_text(day, lookup.today).into(),
+            day < lookup.today && !closed,
         )
     });
+    let (done, counted) = lookup
+        .subs
+        .get(&issue.id)
+        .copied()
+        .filter(|(_, counted)| *counted > 0)
+        .or_else(|| category.map(domain::progress_step))
+        .unwrap_or_default();
     Card {
         id: issue.id,
         sort_key: issue.sort_key.clone(),
@@ -99,10 +111,8 @@ fn card_of(
         priority: issue.priority,
         assignee,
         due,
-        subs: subs.filter(|(_, counted)| *counted > 0),
-        labels,
-        points: issue.estimate,
-        logged: issue.logged_minutes,
+        percent: domain::progress_percent(done, counted),
+        pulls,
         archived: issue.archived,
     }
 }
@@ -140,7 +150,7 @@ pub(super) fn summary(markdown: &str) -> Option<SharedString> {
 struct Column {
     state: WorkflowStateId,
     name: SharedString,
-    category: StatusCategory,
+    look: theme::StatusLook,
     cards: Vec<Card>,
 }
 
@@ -159,7 +169,7 @@ impl Render for DraggedCard {
             .w(px(COLUMN - 16.))
             .h(px(CARD))
             .p(px(12.))
-            .rounded(px(10.))
+            .rounded(px(12.))
             .bg(p.card)
             .border_1()
             .border_color(p.accent_text)
@@ -325,15 +335,21 @@ impl Board {
         // The board keeps the hand-made order whatever the view's order: dragging sets it.
         // Equal keys (two clients appending at once) fall back to the id, so every window agrees.
         issues.sort_by(|a, b| (&a.sort_key, a.id).cmp(&(&b.sort_key, b.id)));
-        let names: HashMap<_, _> = model.members().map(|m| (m.user, m.name.as_str())).collect();
         let category: HashMap<_, _> = states.iter().map(|s| (s.id, s.category)).collect();
-        let subs = sub_issues(&model, project, &category);
+        let lookup = Lookup {
+            key,
+            names: model.members().map(|m| (m.user, m.name.as_str())).collect(),
+            slots: super::project_header::avatar_slots(&model),
+            subs: sub_issues(&model, project, &category),
+            category,
+            today,
+        };
         self.columns = states
             .iter()
             .map(|state| Column {
                 state: state.id,
                 name: state.name.clone().into(),
-                category: state.category,
+                look: theme::StatusLook::of(state),
                 cards: Vec::new(),
             })
             .collect();
@@ -346,27 +362,15 @@ impl Board {
             let Some(&column) = column_of.get(&issue.state) else {
                 continue;
             };
-            let closed = matches!(
-                category.get(&issue.state),
-                Some(StatusCategory::Done | StatusCategory::Canceled)
-            );
-            let card = card_of(
-                issue,
-                key,
-                &names,
-                closed,
-                today,
-                subs.get(&issue.id).copied(),
-                issue
-                    .labels
-                    .iter()
-                    .filter_map(|id| model.label(*id))
-                    .filter(|label| !label.archived)
-                    .map(|label| (label.name.clone().into(), label.color.clone()))
-                    .collect(),
-            );
+            let pulls = model
+                .git_links(issue.id)
+                .iter()
+                .filter(|link| link.kind == GitKind::Pull)
+                .count();
+            let card = card_of(issue, &lookup, pulls);
             self.columns[column].cards.push(card);
         }
+        drop(lookup);
         drop(model);
         let shown: std::collections::HashSet<_> = self
             .columns
@@ -550,7 +554,7 @@ impl Board {
             let scrolled = self.scrolls.get(&state).map_or(0., |scroll| {
                 crate::scale::design(scroll.0.borrow().base_handle.offset().y)
             });
-            let y = crate::scale::design(position.y - event.bounds.top()) - scrolled;
+            let y = crate::scale::design(position.y - event.bounds.top()) - HEAD - scrolled;
             // The slot boundary is the middle of a card; the gap already drawn counts as a slot.
             #[expect(
                 clippy::cast_possible_truncation,
@@ -591,12 +595,12 @@ impl Board {
                     Some(gap) if slot == gap => {
                         return div()
                             .h(px(SLOT))
-                            .px_2()
-                            .pb(px(10.))
+                            .px(px(6.))
+                            .pb(px(6.))
                             .child(
                                 div()
                                     .h(px(CARD))
-                                    .rounded(px(10.))
+                                    .rounded(px(12.))
                                     .border_1()
                                     .border_dashed()
                                     .border_color(p.accent_text)
@@ -624,10 +628,11 @@ impl Board {
                 });
                 let card = div()
                     .h(px(SLOT))
-                    .px_2()
-                    .pb(px(10.))
+                    .px(px(6.))
+                    .pb(px(6.))
                     .relative()
-                    .when(dimmed, |slot| slot.opacity(0.4))
+                    // The card in hand stays behind at 0.45 (`Main.dc.html:396`).
+                    .when(dimmed, |slot| slot.opacity(0.45))
                     .child(self.card(column, row, &p, cx));
                 if shift == 0. || dragging.is_none() {
                     return card.into_any_element();
@@ -673,6 +678,7 @@ impl Board {
             title: card.title.clone(),
         };
         let number = card.number.clone();
+        let page = tokens::page(p.mode);
         control(
             id.as_uuid(),
             Role::ListItem,
@@ -685,19 +691,17 @@ impl Board {
         .aria_position_in_set(row + 1)
         .aria_size_of_set(total)
         .h(px(CARD))
-        .px(px(14.))
-        .py(px(12.))
         .flex()
         .flex_col()
-        .gap(px(7.))
         .overflow_hidden()
-        .bg(p.card)
-        .border_color(p.card_border)
+        .bg(page.card)
+        .border_color(page.b3)
         .rounded(px(12.))
-        .shadow_xs()
+        .shadow(ui::resting(p))
+        .cursor_grab()
         .hover({
-            let strong = p.border_strong;
-            move |card| card.border_color(strong).shadow_md()
+            let (edge, lifted) = (page.b4, ui::hovered(p));
+            move |card| card.border_color(edge).shadow(lifted.clone())
         })
         // Enter on a focused card arrives here too, as a keyboard click.
         .on_click(cx.listener({
@@ -710,52 +714,8 @@ impl Board {
         }))
         .on_drag(dragged, |card, _, _, cx| cx.new(|_| card.clone()))
         .map(|card| super::list::with_issue_menu(card, id, &focus, |this, id| this.board.active = Some(id), cx))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .flex_none()
-                        .px(px(6.))
-                        .py(px(1.))
-                        .rounded(px(5.))
-                        .bg(p.well)
-                        .font_family(theme::MONO)
-                        .text_color(p.text_muted)
-                        .text_size(px(11.))
-                        .child(card.number.clone()),
-                )
-                .child(label_chips(&card.labels, p))
-                .when(card.archived, |line| line.child(planning::archived_tag(p)))
-                .child(div().flex_1())
-                .children(priority_bars(("priority", row), card.priority, p.mode)),
-        )
-        .child(
-            div()
-                .line_clamp(2)
-                .text_size(px(14.))
-                .line_height(px(19.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .when(card.archived, |title| title.text_color(p.text_muted))
-                .child(card.title.clone()),
-        )
-        .when_some(card.summary.clone(), |card_el, text| {
-            card_el.child(
-                div()
-                    .line_clamp(2)
-                    .text_size(px(12.5))
-                    .line_height(px(17.))
-                    .text_color(p.text_muted)
-                    .child(text),
-            )
-        })
-        .child(div().flex_1())
-        .when_some(card.subs, |card_el, (done, counted)| {
-            card_el.child(progress_bar(row, done, counted, p))
-        })
-        .child(meta(card, row, p).child(footer(card, row, p)))
+        .child(card_body(card, row, p))
+        .child(card_footer(card, row, p))
         .into_any_element()
     }
 }
@@ -847,21 +807,26 @@ pub(super) fn body(this: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
     let columns: Vec<_> = (0..this.board.columns.len())
         .map(|index| column(this, index, &p, cx))
         .collect();
+    // The header's 16 px bottom and these 2 px make the design's 18 px gap (`Main.dc.html:44`).
     div()
         .id("board")
+        .debug_selector(|| "board".to_owned())
         .flex_1()
         .min_h(px(super::list::BODY_MIN))
         .min_w_0()
         .flex()
-        .gap(px(12.))
+        .items_start()
+        .gap(px(14.))
         .px(px(28.))
-        .pt(px(14.))
-        .pb(px(20.))
+        .pt(px(2.))
+        .pb(px(32.))
         .overflow_x_scroll()
         .children(columns)
         .into_any_element()
 }
 
+/// A column hugs its cards and scrolls once it reaches the board's height
+/// (`Main.dc.html:111`); while a card hovers over it, it takes the drop colours.
 fn column(
     this: &mut Workspace,
     index: usize,
@@ -873,53 +838,25 @@ fn column(
     let count = column.cards.len();
     let slots = count + usize::from(board.gap(index).is_some());
     let name = column.name.clone();
-    let may_create = this.list.can_create();
-    let state = column.state;
-    let add = ui::icon_button(
-        ("column-add", index),
-        format!("New issue in {name}"),
-        Icon::Plus,
-        p,
-    )
-    .debug_selector(move || format!("column-add-{index}"))
-    .on_click(cx.listener(move |this, _, window, cx| {
-        this.open_new_issue("", Some(state), window, cx);
-    }));
+    let page = tokens::page(p.mode);
+    let over = board.gap(index).is_some();
     let scroll = board
         .scrolls
         .get(&column.state)
         .cloned()
         .unwrap_or_default();
-    let hover_bg = p.raised;
     let body = div()
         .id(("column-body", index))
         .debug_selector(|| format!("column-{name}"))
         .role(Role::List)
         .aria_label(format!("{}, {count}", column.name))
-        .flex_1()
-        .min_h_0()
-        .rounded(px(8.))
-        .drag_over::<DraggedCard>(move |style, _, _, _| style.bg(hover_bg))
-        .on_drag_move::<DraggedCard>(cx.listener(move |this, event, _, cx| {
-            this.board.drag_over(index, event, cx);
-        }))
-        .on_drop::<DraggedCard>(cx.listener(move |this, card, window, cx| {
-            this.drop_card(card, index, window, cx);
-        }));
-    let body = if slots == 0 {
-        body.flex().justify_center().pt_6().child(
-            div()
-                .id(("no-issues", index))
-                .role(Role::Label)
-                .aria_label(EMPTY_COLUMN)
-                .w_full()
-                .px_3()
-                .text_center()
-                .text_color(p.text_faint)
-                .child(EMPTY_COLUMN),
-        )
+        .min_h_0();
+    // An empty column keeps its drop zone while a card hovers; the zone takes the drop.
+    let body = if count == 0 {
+        body.px(px(6.)).pb(px(6.)).child(drop_here(index, &page))
     } else {
-        body.child(
+        let rows = f32::from(u16::try_from(slots).unwrap_or(u16::MAX));
+        body.h(px(rows * SLOT)).child(
             uniform_list(
                 ("cards", index),
                 slots,
@@ -931,231 +868,332 @@ fn column(
             .size_full(),
         )
     };
+    let head = column_head(this, index, p, cx);
     div()
+        .id(("column", index))
+        // The whole column takes the drop (`Main.dc.html:111`), its head included.
+        .on_drag_move::<DraggedCard>(cx.listener(move |this, event, _, cx| {
+            this.board.drag_over(index, event, cx);
+        }))
+        .on_drop::<DraggedCard>(cx.listener(move |this, card, window, cx| {
+            this.drop_card(card, index, window, cx);
+        }))
         .flex_1()
         .min_w(px(COLUMN))
-        .max_w(px(COLUMN_MAX))
-        .h_full()
+        .max_h_full()
         .flex()
         .flex_col()
-        .rounded(px(12.))
-        .bg(p.well)
+        .gap(px(6.))
+        .pt(px(6.))
+        .rounded(px(16.))
         .border_1()
-        .border_color(p.card_border)
-        .child(column_head(index, column, count, add, may_create, p, cx))
+        .bg(if over { page.drop_bg } else { page.col })
+        .border_color(if over { page.drop_bd } else { page.col_bd })
+        .child(head)
         .child(body)
         .into_any_element()
 }
 
-/// The column's coloured top edge, its name and count, and the button that adds to it.
+/// The column's status glyph, name and count, and the button that adds a task to it.
 fn column_head(
+    this: &Workspace,
     index: usize,
-    column: &Column,
-    count: usize,
-    add: ui::Button,
-    may_create: bool,
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
+    let column = &this.board.columns[index];
+    let page = tokens::page(p.mode);
+    let state = column.state;
+    let add = this.list.can_create().then(|| {
+        let label = format!("Add a task to {}", column.name);
+        div()
+            .id(("column-add", index))
+            .debug_selector(move || format!("column-add-{index}"))
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+            .flex_none()
+            .size(px(26.))
+            .rounded(px(8.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(page.mu)
+            .hover(move |button| button.bg(page.hov).text_color(page.tx))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_new_issue("", Some(state), window, cx);
+            }))
+            .child(
+                svg()
+                    .path(Icon::ColumnAdd.path())
+                    .size(px(16.))
+                    .text_color(page.mu),
+            )
+    });
     div()
-        .child(
-            div()
-                .h(px(3.))
-                .rounded_t(px(12.))
-                .bg(p.status(column.category)),
-        )
-        .child(
-            div()
-                .h(px(44.))
-                .px(px(14.))
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_size(px(13.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(theme::status_icon(
-                    ("column-status", index),
-                    column.category,
-                    cx,
-                ))
-                .child(column.name.clone())
-                .child(
-                    div()
-                        .h(px(20.))
-                        .px(px(7.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(6.))
-                        .bg(p.raised)
-                        .font_family(theme::MONO)
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(p.text_muted)
-                        .child(count.to_string()),
-                )
-                .child(div().flex_1())
-                .when(may_create, |head| head.child(add)),
-        )
-}
-
-/// The card's bottom row: due date and sub-issues done; the caller adds the footer.
-fn meta(card: &Card, row: usize, p: &theme::Palette) -> Div {
-    div()
-        .h(px(22.))
+        .flex_none()
+        .mx(px(6.))
+        .h(px(38.))
+        .pl(px(8.))
+        .pr(px(6.))
         .flex()
         .items_center()
-        .gap_2()
-        .when_some(card.due.clone(), |meta, (text, overdue)| {
-            let ink = if overdue { p.danger } else { p.text_muted };
-            meta.child(
+        .gap(px(8.))
+        .child(theme::status_icon(
+            ("column-status", index),
+            column.look,
+            cx,
+        ))
+        .child(
+            div()
+                .text_size(px(13.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(page.tx)
+                .child(column.name.clone()),
+        )
+        .child(
+            div()
+                .font_family(theme::MONO)
+                .font_features(theme::tabular())
+                .text_size(px(12.))
+                .text_color(page.mu)
+                .child(column.cards.len().to_string()),
+        )
+        .child(div().flex_1())
+        .children(add)
+}
+
+/// The card's upper part: ID and priority, title, description, then the due date and how much
+/// is done (`Main.dc.html:121-129`).
+fn card_body(card: &Card, row: usize, p: &theme::Palette) -> Div {
+    let page = tokens::page(p.mode);
+    div()
+        .flex_1()
+        .min_h_0()
+        .pt(px(12.))
+        .px(px(12.))
+        .pb(px(10.))
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .flex_none()
+                .h(px(14.3))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .font_family(theme::MONO)
+                        .font_features(theme::tabular())
+                        .text_size(px(11.))
+                        .text_color(page.mu)
+                        .child(card.number.clone()),
+                )
+                .when(card.archived, |line| line.child(planning::archived_tag(p)))
+                .child(div().flex_1())
+                .children(priority_bars(("priority", row), card.priority, p.mode)),
+        )
+        .child(
+            div()
+                .line_clamp(2)
+                .text_size(px(13.5))
+                .line_height(relative(1.35))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if card.archived { page.mu } else { page.tx })
+                .child(card.title.clone()),
+        )
+        .when_some(card.summary.clone(), |body, text| {
+            body.child(
                 div()
-                    .id(("card-due", row))
-                    .role(Role::Label)
-                    .aria_label(if overdue {
-                        format!("Overdue, due {text}")
-                    } else {
-                        format!("Due {text}")
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(px(12.))
-                    .text_color(ink)
-                    .child(ui::icon(Icon::Calendar, 13., ink))
+                    .line_clamp(2)
+                    .text_size(px(12.5))
+                    .line_height(relative(1.5))
+                    .text_color(page.mu)
                     .child(text),
             )
         })
         .child(div().flex_1())
-        .when_some(card.points, |meta, points| {
-            let unit = if points == 1 { "point" } else { "points" };
-            meta.child(
-                div()
-                    .id(("card-points", row))
-                    .role(Role::Label)
-                    .aria_label(format!("{points} {unit}"))
-                    .h(px(20.))
-                    .min_w(px(20.))
-                    .px(px(6.))
-                    .rounded(px(5.))
-                    .bg(p.raised)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(11.))
-                    .font_family(theme::MONO)
-                    .text_color(p.text_muted)
-                    .child(points.to_string()),
-            )
-        })
-}
-
-/// How much of the card's sub-issues are done, as a thin bar that turns green when all are.
-fn progress_bar(row: usize, done: u32, counted: u32, p: &theme::Palette) -> Stateful<Div> {
-    let percent = domain::progress_percent(done, counted);
-    let fill = if done == counted {
-        p.status(StatusCategory::Done)
-    } else {
-        p.accent
-    };
-    div()
-        .id(("card-subs", row))
-        .role(Role::Label)
-        .aria_label(format!("{done} of {counted} sub-issues done"))
-        .h(px(4.))
-        .w_full()
-        .rounded_full()
-        .bg(p.raised)
         .child(
             div()
-                .h_full()
-                .w(relative(f32::from(percent) / 100.))
-                .rounded_full()
-                .bg(fill),
+                .flex_none()
+                .mt(px(4.))
+                .h(px(22.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.))
+                .when_some(card.due.clone(), |line, (text, late)| {
+                    let ink = if late { page.late } else { page.tx3 };
+                    line.child(
+                        div()
+                            .id(("card-due", row))
+                            .role(Role::Label)
+                            .aria_label(if late {
+                                format!("Overdue, due {text}")
+                            } else {
+                                format!("Due {text}")
+                            })
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_color(ink)
+                            .child(ui::icon(Icon::Due, 14., ink))
+                            .child(text),
+                    )
+                })
+                .child(div().flex_1())
+                .child(done_pill(card.percent, row, p)),
         )
 }
 
-/// The time logged on it, then who has it: an avatar, or a dashed ring when nobody does.
-fn footer(card: &Card, row: usize, p: &theme::Palette) -> Div {
-    let assignee = match card.assignee.clone() {
-        Some(name) => div()
+/// How much is done: a ring and the number, amber below 60 %, green from there
+/// (`Main.dc.html:128, 384-385`).
+fn done_pill(percent: u8, row: usize, p: &theme::Palette) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let (ink, fill) = match percent {
+        0 => (page.mu, None),
+        1..60 => (page.warn_fg, Some(tokens::MARK_DOING)),
+        _ => (page.ok_fg, Some(page.status_icons[3])),
+    };
+    let arcs: Vec<(f32, Rgba)> = fill
+        .map(|fill| (f32::from(percent) / 100., fill))
+        .into_iter()
+        .collect();
+    let track = page.track;
+    // The design's ring is r 5.5, 2 wide in a 14-unit box drawn at 13 px.
+    let band = ui::Band {
+        radius: 5.5 * 13. / 14.,
+        width: 2. * 13. / 14.,
+        round: true,
+    };
+    div()
+        .id(("card-done", row))
+        .role(Role::Label)
+        .aria_label(format!("{percent}% done"))
+        .flex_none()
+        .h(px(22.))
+        .px(px(7.))
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(page.b1)
+        .text_size(px(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .font_features(theme::tabular())
+        .text_color(ink)
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, (), window, _| ui::ring(&arcs, track, band, bounds, window),
+            )
+            .flex_none()
+            .size(px(13.)),
+        )
+        .child(format!("{percent}%"))
+}
+
+/// Who has it, then its linked pull requests (`Main.dc.html:131-135`).
+fn card_footer(card: &Card, row: usize, p: &theme::Palette) -> Div {
+    let page = tokens::page(p.mode);
+    let (person, name) = if let Some((name, slot)) = card.assignee.clone() {
+        let (fill, ink) = tokens::avatar(slot, p.mode);
+        let avatar = ui::avatar(&name, 24., false, p)
+            .bg(fill)
+            .text_color(ink)
+            .text_size(px(9.5))
+            .font_weight(FontWeight::SEMIBOLD);
+        let person = div()
             .id(("assignee", row))
             .role(Role::Image)
             .aria_label(format!("Assigned to {name}"))
-            .child(ui::avatar(&name, 22., false, p)),
-        None => div()
+            .child(avatar);
+        (person, name)
+    } else {
+        let person = div()
             .id(("assignee", row))
             .role(Role::Image)
             .aria_label("Unassigned")
-            .size(px(22.))
+            .flex_none()
+            .size(px(24.))
             .rounded_full()
             .border_1()
             .border_dashed()
-            .border_color(p.border_strong),
+            .border_color(page.b4);
+        (person, SharedString::from("Unassigned"))
+    };
+    let pulls = card.pulls;
+    let linked = if pulls == 1 {
+        "1 linked pull request".to_owned()
+    } else {
+        format!("{pulls} linked pull requests")
     };
     div()
+        .flex_none()
+        .h(px(41.))
+        .border_t_1()
+        .border_color(page.b1)
+        .px(px(12.))
         .flex()
         .items_center()
-        .gap(px(8.))
-        .when(card.logged > 0, |footer| {
-            let logged = super::budget::hours_text(i64::from(card.logged));
-            footer.child(
-                div()
-                    .id(("card-logged", row))
-                    .role(Role::Label)
-                    .aria_label(format!("{logged} logged"))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .text_size(px(11.5))
-                    .font_family(theme::MONO)
-                    .text_color(p.text_muted)
-                    .child(ui::icon(Icon::Clock, 12., p.text_muted))
-                    .child(logged),
-            )
-        })
-        .child(assignee)
-}
-
-/// An empty column says how a card gets there.
-const EMPTY_COLUMN: &str = "No issues";
-
-#[cfg(test)]
-mod tests;
-
-/// Up to two of the card's labels as coloured chips, then how many more there are.
-fn label_chips(labels: &[(SharedString, String)], p: &theme::Palette) -> Div {
-    let more = labels.len().saturating_sub(2);
-    div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .items_center()
-        .gap_1()
-        .overflow_hidden()
-        .children(labels.iter().take(2).map(|(name, colour)| {
-            let colour = theme::hex(colour, p.text_muted);
+        .gap(px(6.))
+        .child(person)
+        .child(
             div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.))
+                .text_color(page.tx3)
+                .child(name),
+        )
+        .child(
+            div()
+                .id(("card-pulls", row))
+                .role(Role::Label)
+                .aria_label(linked.clone())
+                .tooltip(move |window, cx| Tooltip::new(linked.clone()).build(window, cx))
                 .flex_none()
-                .max_w(px(110.))
-                .h(px(18.))
+                .h(px(22.))
                 .px(px(6.))
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .rounded_full()
-                .bg(colour.opacity(0.14))
-                .text_size(px(11.))
-                .text_color(p.text_2)
-                .child(div().flex_none().size(px(6.)).rounded_full().bg(colour))
-                .child(div().truncate().child(name.clone()))
-        }))
-        .when(more > 0, |chips| {
-            chips.child(
-                div()
-                    .flex_none()
-                    .text_size(px(11.))
-                    .text_color(p.text_faint)
-                    .child(format!("+{more}")),
-            )
-        })
+                .rounded(px(7.))
+                .border_1()
+                .border_color(page.b1)
+                .text_size(px(11.5))
+                .font_features(theme::tabular())
+                .text_color(page.tx3)
+                .child(ui::icon(Icon::PullRequest, 12., page.tx3))
+                .child(pulls.to_string()),
+        )
 }
+
+/// An empty column's drop zone (`Main.dc.html:139`).
+fn drop_here(index: usize, page: &tokens::PageColors) -> Stateful<Div> {
+    div()
+        .id(("no-issues", index))
+        .role(Role::Label)
+        .aria_label(EMPTY_COLUMN)
+        .h(px(72.))
+        .rounded(px(12.))
+        .border(px(1.5))
+        .border_dashed()
+        .border_color(page.dash)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(12.5))
+        .text_color(page.mu)
+        .child(EMPTY_COLUMN)
+}
+
+/// An empty column says how a card gets there.
+const EMPTY_COLUMN: &str = "Drop a task here";
+
+#[cfg(test)]
+mod tests;
