@@ -512,11 +512,7 @@ fn sprint_card(sprint: &Sprint, rows: Vec<AnyElement>, p: &theme::Palette) -> An
                     "sprint-meter-{}",
                     sprint.id
                 ))))
-                .child(ui::meter(
-                    &[(share, p.status(StatusCategory::Done))],
-                    None,
-                    p,
-                )),
+                .child(ui::meter(&[(share, p.status(StatusCategory::Done))], p)),
         )
         .child(
             div()

@@ -1,6 +1,8 @@
 //! Project attributes used by rules.
 
-use crate::Day;
+use std::collections::HashSet;
+
+use crate::{Day, IssueId, StatusCategory, progress_step};
 
 /// Public projects are readable by every workspace member; private ones only by project members.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -86,6 +88,17 @@ pub fn health(
     } else {
         Health::AtRisk
     })
+}
+
+/// Done and counted leaf issues: work with no sub-issues of its own, so a parent counts
+/// through its sub-issues. Canceled work does not count (`progress_step`).
+pub fn leaf_progress(issues: &[(IssueId, Option<IssueId>, StatusCategory)]) -> (u32, u32) {
+    let parents: HashSet<IssueId> = issues.iter().filter_map(|(_, parent, _)| *parent).collect();
+    issues
+        .iter()
+        .filter(|(id, _, _)| !parents.contains(id))
+        .map(|(_, _, category)| progress_step(*category))
+        .fold((0, 0), |(done, total), (d, t)| (done + d, total + t))
 }
 
 #[cfg(test)]

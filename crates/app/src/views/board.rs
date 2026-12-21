@@ -16,7 +16,7 @@ use protocol::{IssueRow, Op};
 use super::{
     Workspace, planning,
     sidebar::control,
-    view_bar::{ViewState, facets},
+    view_bar::{self, ViewState, facets},
 };
 use crate::{icons::Icon, motion, theme, ui};
 
@@ -307,6 +307,7 @@ impl Board {
         self.built = Some((version, project, view.rev, today));
         let before = self.active.and_then(|id| self.position(id));
         let model = engine.model();
+        let query = view.query.trim().to_lowercase();
         let mut states: Vec<_> = model.states().filter(|s| s.project == project).collect();
         states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
         let mut issues: Vec<_> = model
@@ -318,6 +319,7 @@ impl Board {
                     && (view.archived || !i.archived)
                     && !i.triage
                     && view.filter.matches(&facets(i))
+                    && view_bar::matches_query(&query, key, i)
             })
             .collect();
         // The board keeps the hand-made order whatever the view's order: dragging sets it.

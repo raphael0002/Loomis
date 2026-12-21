@@ -74,5 +74,6 @@
   {"sync_id": 73, "row": {"t": "Issue", "id": "0190f000-0000-7000-8000-000000000734", "project": "0190f000-0000-7000-8000-000000000101", "number": 146, "title": "Review and ship", "description_md": "", "state": "0190f000-0000-7000-8000-000000000204", "issue_type": "Task", "priority": "None", "sort_key": "baY", "parent": "0190f000-0000-7000-8000-000000000404"}},
   {"sync_id": 74, "row": {"t": "Currency", "code": "USD"}},
   {"sync_id": 75, "row": {"t": "Budget", "project": "0190f000-0000-7000-8000-000000000101", "kind": "Money", "amount": 3200000, "currency": "USD", "thresholds": [80, 100]}},
-  {"sync_id": 76, "row": {"t": "ProjectCost", "project": "0190f000-0000-7000-8000-000000000101", "cost_minor": 1842000, "currency": "USD", "unrated_minutes": 0}}
+  {"sync_id": 76, "row": {"t": "ProjectCost", "project": "0190f000-0000-7000-8000-000000000101", "cost_minor": 1842000, "currency": "USD", "unrated_minutes": 0}},
+  {"sync_id": 77, "row": {"t": "ProjectProfit", "project": "0190f000-0000-7000-8000-000000000101", "currency": "USD", "labor_cost_minor": 1842000, "expenses_minor": 0, "billable_expenses_minor": 0, "time_revenue_minor": 0, "minutes": 4301, "billable_minutes": 0, "unrated_minutes": 0}}
 ]

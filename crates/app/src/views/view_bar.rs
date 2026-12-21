@@ -1,19 +1,17 @@
-//! The view bar under a project's header: active filters as chips, Filter (F), Group, Order,
-//! Save view and Delete view, and how many issues X has picked. A saved view is a named filter,
+//! The project toolbar's tail: how many issues X has picked, Search tasks and Filter (F). Group,
+//! order, archived issues and saved views are Ctrl+K commands (UX-06 D7). A saved view is a named filter,
 //! grouping, order and layout that syncs to the owner's other devices.
-use std::collections::HashMap;
-
 use crate::scale::px;
 use domain::{
     DomainError, Facets, Filter, Grouping, MembershipStatus, Order, VIEW_NAME_MAX, VIEWS_MAX,
     ViewId, priority_rank, view_name,
 };
 use gpui_kit::{
-    Div, Entity, FocusHandle, Role, SharedString, Stateful, Subscription, Toggled, Window,
+    Div, Entity, FocusHandle, FontWeight, Role, SharedString, Subscription, Window,
     assets::IconName,
     component::{
+        button::Button,
         input::{Input, InputEvent, InputState},
-        tooltip::Tooltip,
     },
     div,
     prelude::*,
@@ -26,9 +24,8 @@ use super::{
     Workspace,
     panel::{Aim, PRIORITIES, TYPES, priority_label, type_label},
     picker::{Choice, Picker, Value},
-    sidebar::control,
 };
-use crate::theme;
+use crate::{theme, ui::tokens};
 
 /// What the list and board show of the selected project.
 #[derive(Default)]
@@ -40,10 +37,22 @@ pub(super) struct ViewState {
     pub(super) order: Order,
     /// The saved view these settings came from.
     pub(super) saved: Option<ViewId>,
+    /// The toolbar's "Search tasks" text. Not part of saved views.
+    pub(super) query: String,
     /// Archived issues show too. Not part of saved views.
     pub(super) archived: bool,
     /// Bumped on every change, so the list and board know to rebuild.
     pub(super) rev: u64,
+}
+
+/// Whether `issue` (in the project keyed `key`) matches `query`, already trimmed and lower
+/// case: its title or its key, such as "web-12", contains it. An empty query matches all.
+pub(super) fn matches_query(query: &str, key: &str, issue: &IssueRow) -> bool {
+    query.is_empty()
+        || issue.title.to_lowercase().contains(query)
+        || format!("{key}-{}", issue.number)
+            .to_lowercase()
+            .contains(query)
 }
 
 pub(super) fn facets(issue: &IssueRow) -> Facets {
@@ -57,13 +66,8 @@ pub(super) fn facets(issue: &IssueRow) -> Facets {
 
 pub(super) struct Bar {
     filter: FocusHandle,
-    clear: FocusHandle,
-    group: FocusHandle,
-    order: FocusHandle,
-    save: FocusHandle,
-    delete: FocusHandle,
-    archived: FocusHandle,
-    chips: HashMap<Value, FocusHandle>,
+    /// The toolbar's Search tasks field, from its first show.
+    search: Option<(Entity<InputState>, Subscription)>,
     /// The name field while a new view is being saved.
     naming: Option<(Entity<InputState>, Subscription)>,
 }
@@ -72,15 +76,16 @@ impl Bar {
     pub(super) fn new(cx: &mut Context<Workspace>) -> Self {
         Self {
             filter: cx.focus_handle().tab_stop(true),
-            clear: cx.focus_handle().tab_stop(true),
-            group: cx.focus_handle().tab_stop(true),
-            order: cx.focus_handle().tab_stop(true),
-            save: cx.focus_handle().tab_stop(true),
-            delete: cx.focus_handle().tab_stop(true),
-            archived: cx.focus_handle().tab_stop(true),
-            chips: HashMap::new(),
+            search: None,
             naming: None,
         }
+    }
+
+    /// Whether the toolbar's search field has focus.
+    pub(super) fn search_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        self.search.as_ref().is_some_and(|(search, _)| {
+            gpui_kit::Focusable::focus_handle(search.read(cx), cx).is_focused(window)
+        })
     }
 
     /// True if the name field was open.
@@ -140,6 +145,7 @@ impl Workspace {
         };
         self.list.chosen.clear();
         self.bar.naming = None;
+        self.bar.search = None;
     }
 
     pub(super) fn toggle_filter(&mut self, value: Value, cx: &mut Context<Self>) {
@@ -402,10 +408,13 @@ impl Workspace {
         };
         self.select_project(saved.project, window, cx);
         self.list.chosen.clear();
+        // A saved view opens as saved: no search left over from before.
+        self.bar.search = None;
         self.change_view(cx, |view| {
             view.filter = saved.filter;
             view.grouping = saved.grouping;
             view.by_milestone = false;
+            view.query.clear();
             view.order = saved.order;
             view.saved = Some(id);
         });
@@ -433,168 +442,119 @@ impl Workspace {
     }
 }
 
-/// A rarely used bar action as its icon alone; its name is its tooltip and accessible label.
-fn quiet(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    icon: IconName,
-    focus: &FocusHandle,
-    p: &theme::Palette,
-) -> Stateful<Div> {
-    let label = label.into();
-    control(id, Role::Button, label.clone(), focus, p)
-        .debug_selector(move || id.to_owned())
-        .size(px(28.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-        .child(
-            svg()
-                .path(icon.path())
-                .size(px(15.))
-                .text_color(p.text_muted),
-        )
+/// How many filter options are on: the "Filter · N" count.
+fn filter_count(filter: &Filter) -> usize {
+    filter.states.len() + filter.priorities.len() + filter.assignees.len() + filter.types.len()
 }
 
-/// A labelled bar button with an icon.
-fn button(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    icon: IconName,
-    focus: &FocusHandle,
-    p: &theme::Palette,
-) -> Stateful<Div> {
-    let label = label.into();
-    control(id, Role::Button, label.clone(), focus, p)
-        .debug_selector(move || id.to_owned())
-        .px_2()
-        .py_1()
-        .flex()
-        .items_center()
-        .gap_1()
-        .text_color(p.text_muted)
-        .child(
-            svg()
-                .path(icon.path())
-                .size(px(14.))
-                .text_color(p.text_muted),
-        )
-        .child(label)
+impl Workspace {
+    /// The toolbar's search field, made on first show and again after a project switch so it
+    /// starts empty; typing narrows the list and board at once.
+    pub(super) fn ensure_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bar.search.is_some() {
+            return;
+        }
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search tasks"));
+        let events = cx.subscribe_in(&search, window, |this, search, event, _, cx| {
+            if let InputEvent::Change = event {
+                let query = search.read(cx).value().to_string();
+                this.change_view(cx, |view| view.query = query);
+            }
+        });
+        self.bar.search = Some((search, events));
+    }
 }
 
-/// Shows or hides archived issues; pressed while they show.
-fn archived_toggle(
-    shown: bool,
-    focus: &FocusHandle,
-    p: &theme::Palette,
-    cx: &mut Context<Workspace>,
-) -> Stateful<Div> {
-    let label = if shown {
-        "Hide archived"
-    } else {
-        "Show archived"
-    };
-    quiet("archived", label, IconName::Archive, focus, p)
-        .aria_keyshortcuts("Alt+A")
-        .aria_toggled(if shown { Toggled::True } else { Toggled::False })
-        .when(shown, |toggle| toggle.bg(p.raised).text_color(p.text))
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_show_archived(cx)))
-}
-
-/// The filter's options as chip labels, in facet order.
-fn chips(this: &Workspace) -> Vec<(Value, SharedString)> {
-    let model = this.engine.model();
-    let filter = &this.view.filter;
-    let state = |id| {
-        model
-            .states()
-            .find(|s| s.id == id)
-            .map_or_else(|| "Removed status".into(), |s| s.name.clone())
-    };
-    let member = |user| {
-        model
-            .members()
-            .find(|m| m.user == user)
-            .map_or_else(|| "Former member".into(), |m| m.name.clone())
-    };
-    filter
-        .states
-        .iter()
-        .map(|s| (Value::State(*s), state(*s)))
-        .chain(
-            filter
-                .priorities
-                .iter()
-                .map(|p| (Value::Priority(*p), priority_label(*p).to_owned())),
-        )
-        .chain(filter.assignees.iter().map(|a| {
-            let name = a.map_or_else(|| "No assignee".to_owned(), member);
-            (Value::Assignee(*a), name)
-        }))
-        .chain(
-            filter
-                .types
-                .iter()
-                .map(|t| (Value::Type(*t), type_label(*t).to_owned())),
-        )
-        .map(|(value, label)| (value, label.into()))
-        .collect()
-}
-
+/// The toolbar after the tabs (`Main.dc.html:89-104`): how many issues X has picked, Search
+/// tasks and Filter. Group, order, archived issues and saved views live in Ctrl+K (UX-06 D7).
 pub(super) fn render(
     this: &mut Workspace,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement + use<> {
     let p = theme::palette(cx);
-    let chip_buttons = chip_buttons(this, &p, cx);
-    let filtered = !this.view.filter.is_empty();
+    let page = tokens::page(p.mode);
+    let on = filter_count(&this.view.filter);
     let chosen = this.list.chosen.len();
     let saved = this.open_view().map(|(_, name)| name);
-    let bar = &this.bar;
-    div().flex().flex_col().child(
-        div()
-            .id("view-bar")
-            .role(Role::Toolbar)
-            .aria_label(saved.map_or_else(|| "View".to_owned(), |name| format!("View {name}")))
-            .min_h(px(36.))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .children(chip_buttons)
-            .child(
-                button("filter", "Filter", IconName::ListFilter, &bar.filter, &p)
-                    .aria_keyshortcuts("F")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_filter(window, cx))),
+    let search = this.bar.search.as_ref().map(|(search, _)| search.clone());
+    let label = if on == 0 {
+        "Filter".to_owned()
+    } else {
+        format!("Filter · {on}")
+    };
+    let filter = Button::new("filter")
+        .debug_selector(|| "filter".to_owned())
+        .outline()
+        .accessibility_label(label.clone())
+        .track_focus(&this.bar.filter)
+        .flex_none()
+        .h(px(36.))
+        .px(px(12.))
+        .gap(px(7.))
+        .rounded(px(10.))
+        .border_color(page.b2)
+        .bg(if on == 0 { page.card } else { page.seg })
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(page.tx)
+        .on_click(cx.listener(|this, _, window, cx| this.open_filter(window, cx)))
+        .child(
+            svg()
+                .path(IconName::ListFilter.path())
+                .size(px(15.))
+                .text_color(page.tx),
+        )
+        .child(label)
+        .child(
+            svg()
+                .path(IconName::ChevronDown.path())
+                .size(px(12.))
+                .text_color(page.tx)
+                .opacity(0.6),
+        );
+    div()
+        .id("view-bar")
+        .role(Role::Toolbar)
+        .aria_label(saved.map_or_else(|| "View".to_owned(), |name| format!("View {name}")))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_end()
+        .gap(px(10.))
+        .when(chosen > 0, |row| {
+            let text = format!("{chosen} selected · S, P or A changes them · Esc clears");
+            row.child(
+                div()
+                    .id("chosen")
+                    .role(Role::Status)
+                    .aria_label(text.clone())
+                    .text_size(px(13.))
+                    .text_color(page.tx)
+                    .child(text),
             )
-            .when(filtered, |row| {
-                row.child(
-                    button(
-                        "clear-filters",
-                        "Clear filters",
-                        IconName::X,
-                        &bar.clear,
-                        &p,
+        })
+        .children(search.map(|search| {
+            div().debug_selector(|| "search-tasks".to_owned()).child(
+                // Kit's own `h` sizes multi-line inputs only; the box takes its height from `Styled`.
+                Styled::h(Input::new(&search), px(36.))
+                    .aria_label("Search tasks")
+                    .prefix(
+                        svg()
+                            .path(IconName::Search.path())
+                            .size(px(15.))
+                            .text_color(page.mu),
                     )
-                    .aria_keyshortcuts("Shift+F")
-                    .on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx))),
-                )
-            })
-            .child(div().flex_1())
-            .when(chosen > 0, |row| {
-                let text = format!("{chosen} selected · S, P or A changes them · Esc clears");
-                row.child(
-                    div()
-                        .id("chosen")
-                        .role(Role::Status)
-                        .aria_label(text.clone())
-                        .text_color(p.text)
-                        .child(text),
-                )
-            })
-            .child(arrangement(this, &p, cx)),
-    )
+                    .w(px(240.))
+                    .px(px(12.))
+                    .gap(px(8.))
+                    .rounded(px(10.))
+                    .border_color(page.b2)
+                    .bg(page.card)
+                    .text_color(page.tx)
+                    .text_size(px(13.)),
+            )
+        }))
+        .child(filter)
 }
 
 /// While a view is being named: its input, full width under the header.
@@ -606,118 +566,6 @@ pub(super) fn naming(this: &Workspace) -> Option<Div> {
             .pb(px(12.))
             .child(Input::new(&input).aria_label("View name")),
     )
-}
-
-/// One button per active filter option; a click removes it.
-fn chip_buttons(
-    this: &mut Workspace,
-    p: &theme::Palette,
-    cx: &mut Context<Workspace>,
-) -> Vec<Stateful<Div>> {
-    let p = *p;
-    let chips = chips(this);
-    this.bar
-        .chips
-        .retain(|value, _| chips.iter().any(|(chip, _)| chip == value));
-    chips
-        .into_iter()
-        .enumerate()
-        .map(|(at, (value, label))| {
-            let focus = this
-                .bar
-                .chips
-                .entry(value)
-                .or_insert_with(|| cx.focus_handle().tab_stop(true))
-                .clone();
-            control(
-                ("chip", at),
-                Role::Button,
-                format!("Remove filter {label}"),
-                &focus,
-                &p,
-            )
-            .px_2()
-            .py_0p5()
-            .flex()
-            .items_center()
-            .gap_1()
-            .bg(p.raised)
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_filter(value, cx)))
-            .child(label)
-            .child(
-                svg()
-                    .path(IconName::X.path())
-                    .size(px(12.))
-                    .text_color(p.text_muted),
-            )
-        })
-        .collect()
-}
-
-/// Group, Order, Save or Update view, and Delete view.
-fn arrangement(
-    this: &Workspace,
-    p: &theme::Palette,
-    cx: &mut Context<Workspace>,
-) -> impl IntoElement + use<> {
-    let p = *p;
-    let bar = &this.bar;
-    let open = this.open_view().is_some();
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_2()
-        .child(
-            button(
-                "group",
-                format!(
-                    "Group: {}",
-                    if this.view.by_milestone {
-                        "Milestone"
-                    } else {
-                        grouping_label(this.view.grouping)
-                    }
-                ),
-                IconName::Layers,
-                &bar.group,
-                &p,
-            )
-            .on_click(cx.listener(|this, _, window, cx| this.open_grouping(window, cx))),
-        )
-        .child(
-            button(
-                "order",
-                format!("Order: {}", order_label(this.view.order)),
-                IconName::ArrowUpDown,
-                &bar.order,
-                &p,
-            )
-            .on_click(cx.listener(|this, _, window, cx| this.open_order(window, cx))),
-        )
-        .child(archived_toggle(this.view.archived, &bar.archived, &p, cx))
-        .child(
-            quiet(
-                "save-view",
-                if open { "Update view" } else { "Save view" },
-                IconName::Bookmark,
-                &bar.save,
-                &p,
-            )
-            .on_click(cx.listener(|this, _, window, cx| this.save_view(window, cx))),
-        )
-        .when(open, |row| {
-            row.child(
-                quiet(
-                    "delete-view",
-                    "Delete view",
-                    IconName::Trash,
-                    &bar.delete,
-                    &p,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.delete_view(cx))),
-            )
-        })
 }
 
 /// Why one more saved view is refused, and the way out.

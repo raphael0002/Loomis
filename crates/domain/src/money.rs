@@ -94,20 +94,48 @@ impl Money {
     }
 }
 
+/// `1234567` as `1,234,567`.
+fn grouped(whole: u64) -> String {
+    let whole = whole.to_string();
+    let mut grouped = String::with_capacity(whole.len() + whole.len() / 3);
+    for (i, digit) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
+impl Money {
+    /// Whole units behind the currency's symbol, as headline figures show money: `$18,420`,
+    /// `-$1,100`; half a unit rounds up, and a currency without a symbol here ends in its code.
+    pub fn short(&self) -> String {
+        let scale = 10_u64.pow(self.currency.exponent());
+        let units = grouped((self.minor.unsigned_abs() + scale / 2) / scale);
+        let sign = if self.minor < 0 { "-" } else { "" };
+        let symbol = match self.currency.as_str() {
+            "USD" => Some("$"),
+            "EUR" => Some("€"),
+            "GBP" => Some("£"),
+            "JPY" => Some("¥"),
+            "INR" => Some("₹"),
+            _ => None,
+        };
+        match symbol {
+            Some(symbol) => format!("{sign}{symbol}{units}"),
+            None => format!("{sign}{units} {}", self.currency),
+        }
+    }
+}
+
 /// "1,250.00 USD": grouped whole units, then the minor digits.
 impl fmt::Display for Money {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let exponent = self.currency.exponent();
         let scale = 10_u64.pow(exponent);
         let magnitude = self.minor.unsigned_abs();
-        let whole = (magnitude / scale).to_string();
-        let mut grouped = String::with_capacity(whole.len() + whole.len() / 3);
-        for (i, digit) in whole.chars().enumerate() {
-            if i > 0 && (whole.len() - i).is_multiple_of(3) {
-                grouped.push(',');
-            }
-            grouped.push(digit);
-        }
+        let grouped = grouped(magnitude / scale);
         let sign = if self.minor < 0 { "-" } else { "" };
         if exponent == 0 {
             return write!(f, "{sign}{grouped} {}", self.currency);
@@ -641,6 +669,16 @@ pub fn forecast(profit: &Profit, progress: u32, fixed_fee: Option<Money>) -> For
         cost: scale(profit.total_cost()),
         revenue: fixed_fee.unwrap_or_else(|| scale(profit.revenue)),
     }
+}
+
+/// `part` of `whole` as the nearest whole percent, as headline figures show it ("58% of
+/// $32,000"); 0 without a whole or below nothing, and past 100 when over.
+pub fn nearest_percent(part: i64, whole: i64) -> u32 {
+    if whole <= 0 || part <= 0 {
+        return 0;
+    }
+    let percent = (i128::from(part) * 200 + i128::from(whole)) / (i128::from(whole) * 2);
+    u32::try_from(percent).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]

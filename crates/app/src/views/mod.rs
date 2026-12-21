@@ -217,7 +217,7 @@ pub(crate) struct Workspace {
     view: view_bar::ViewState,
     bar: view_bar::Bar,
     /// The List and Board tabs.
-    layout_tabs: [FocusHandle; 2],
+    layout_tabs: [FocusHandle; 3],
     panel: Option<panel::Panel>,
     picker: Option<panel::OpenPicker>,
     palette: Option<palette::Shown>,
@@ -341,10 +341,7 @@ impl Workspace {
             layout: Layout::List,
             view: view_bar::ViewState::default(),
             bar: view_bar::Bar::new(cx),
-            layout_tabs: [
-                cx.focus_handle().tab_stop(true),
-                cx.focus_handle().tab_stop(true),
-            ],
+            layout_tabs: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
             panel: None,
             picker: None,
             palette: None,
@@ -980,6 +977,11 @@ impl Workspace {
             return;
         }
         if self.close_palette(window, cx) || self.close_picker(window, cx) {
+            return;
+        }
+        if self.bar.search_focused(window, cx) {
+            // Out of the search to the issues; the query stays, as in the design.
+            self.focus.focus(window, cx);
             return;
         }
         if self.close_invite() {

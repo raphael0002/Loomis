@@ -221,6 +221,7 @@ impl IssueList {
         let model = engine.model();
         let mut states: Vec<_> = model.states().filter(|s| s.project == project).collect();
         states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+        let query = view.query.trim().to_lowercase();
         let all: Vec<_> = model
             .issues()
             // Sub-issues show inside their parent (UX-06 D12).
@@ -235,7 +236,7 @@ impl IssueList {
         let mut issues: Vec<_> = all
             .iter()
             .copied()
-            .filter(|i| view.filter.matches(&facets(i)))
+            .filter(|i| view.filter.matches(&facets(i)) && view_bar::matches_query(&query, key, i))
             .collect();
         issues.sort_by(|a, b| view.order.compare(&ranked(a), &ranked(b)));
         let groups = groups(view, project, &states, &model);
@@ -689,6 +690,7 @@ pub(super) fn render(
     if this.layout == Layout::Board {
         this.board.refresh(&this.engine, project, &key, &this.view);
     }
+    this.ensure_search(window, cx);
     let bar = view_bar::render(this, cx);
     // One toolbar row needs about 940 px of page; narrower, the view bar goes under the tabs.
     let page = f32::from(window.viewport_size().width)
@@ -696,6 +698,7 @@ pub(super) fn render(
         - if this.panel_shown() { 420. } else { 0. };
     let header = project_header::render(this, project, name, bar, page >= 940., &p, cx);
     let filtered = !this.view.filter.is_empty();
+    let searched = !this.view.query.trim().is_empty();
     let list = &this.list;
     let count = list.entries.len();
     let has_target = list.target.is_some();
@@ -704,10 +707,11 @@ pub(super) fn render(
         return card.child(board::body(this, cx));
     }
     card.when(count == 0 && has_target, |card| {
-        let text = if filtered {
-            "No issues match these filters. Press Shift+F to clear them."
-        } else {
-            "No issues yet."
+        let text = match (searched, filtered) {
+            (true, true) => "No issues match this search and these filters. Clear the search, or press Shift+F to clear the filters.",
+            (true, false) => "No issues match this search.",
+            (false, true) => "No issues match these filters. Press Shift+F to clear them.",
+            (false, false) => "No issues yet.",
         };
         card.child(
             div()

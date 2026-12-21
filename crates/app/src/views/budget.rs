@@ -46,6 +46,13 @@ pub(super) struct Card {
     crossed: Option<u8>,
 }
 
+/// What the project header shows of a project's money.
+pub(super) struct MoneyFigures {
+    pub(super) spent: Money,
+    pub(super) budget: Option<Money>,
+    pub(super) forecast: Option<Money>,
+}
+
 /// A project's money to date and where it is heading, as the screen shows it.
 pub(super) struct ProfitCard {
     revenue: String,
@@ -930,6 +937,31 @@ impl Workspace {
                 (burned, unrated)
             });
         (hours, money)
+    }
+
+    /// The header's money for finance members: spent, the money budget, and the cost the
+    /// project ends at if it goes on as it has (`None` without a priced project).
+    pub(super) fn money_figures(&self, project: ProjectId) -> Option<MoneyFigures> {
+        let model = self.engine.model();
+        let currency = model.currency().filter(|_| model.finance())?;
+        let spent = Money::new(
+            model.project_cost(project).map_or(0, |c| c.cost_minor),
+            currency,
+        );
+        let budget = model
+            .budget(project, BudgetKind::Money)
+            .map(|b| Money::new(b.amount, currency));
+        let priced = model.project_profit(project).is_some();
+        drop(model);
+        let forecast = priced
+            .then(|| self.project_profit(project, currency))
+            .flatten()
+            .map(|(_, at_end)| at_end.cost);
+        Some(MoneyFigures {
+            spent,
+            budget,
+            forecast,
+        })
     }
 
     /// The project header's figures: hours, and money for finance members only.

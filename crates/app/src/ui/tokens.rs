@@ -59,6 +59,12 @@ pub(crate) const CLOSE_HOVER: Rgba = argb(0xC42B1CFF);
 pub(crate) const PRIORITY_HIGH: Rgba = argb(0xEF4444FF);
 pub(crate) const PRIORITY_MED: Rgba = argb(0xEAB308FF);
 pub(crate) const PRIORITY_LOW: Rgba = argb(0x22C55EFF);
+/// Marks the design draws the same in both themes: meter parts (done, in review, in
+/// progress), health dots and the milestone tick.
+pub(crate) const MARK_DONE: Rgba = argb(0x22C55EFF);
+pub(crate) const MARK_REVIEW: Rgba = argb(0x6366F1FF);
+pub(crate) const MARK_DOING: Rgba = argb(0xF59E0BFF);
+pub(crate) const MARK_LATE: Rgba = argb(0xEF4444FF);
 
 pub(crate) const fn title_bar(mode: Mode) -> TitleBar {
     match mode {
@@ -272,6 +278,13 @@ pub(crate) struct PageColors {
     /// `segSh`: the raised segment's drop shadow (none in dark) and its 1 px ring.
     pub(crate) seg_drop: Rgba,
     pub(crate) seg_ring: Rgba,
+    /// The "On track" pill.
+    pub(crate) ok_bg: Rgba,
+    pub(crate) ok_fg: Rgba,
+    /// Behind a meter's fill.
+    pub(crate) track: Rgba,
+    /// `sh`: the resting shadow of cards and outlined buttons (none in dark).
+    pub(crate) sh: Rgba,
     /// Status icons: to do, in progress, done.
     pub(crate) status_icons: [Rgba; 3],
 }
@@ -312,6 +325,10 @@ pub(crate) const fn page(mode: Mode) -> PageColors {
             // Amber and green a hair darker than the design's #D97706 / #16A34A: 3:1 on `page`
             // and `hov` (GAPS PT3).
             status_icons: [argb(0x71717AFF), argb(0xD57406FF), argb(0x16A149FF)],
+            ok_bg: argb(0xECFDF3FF),
+            ok_fg: argb(0x15803DFF),
+            track: argb(0xF0F0F2FF),
+            sh: argb(0x1010140A),
         },
         Mode::Dark => PageColors {
             page: argb(0x09090BFF),
@@ -344,6 +361,48 @@ pub(crate) const fn page(mode: Mode) -> PageColors {
             seg_drop: argb(0x00000000),
             seg_ring: argb(0x34343CFF),
             status_icons: [argb(0xA1A1AAFF), argb(0xF59E0BFF), argb(0x22C55EFF)],
+            ok_bg: argb(0x22C55E1F),
+            ok_fg: argb(0x4ADE80FF),
+            track: argb(0x1F1F25FF),
+            sh: argb(0x00000000),
         },
+    }
+}
+
+/// The design's four avatar pairs (`tokens.json` "avatars", light then dark), in its people's
+/// order. The nth member by join time takes pair n mod 4 (UX-06 D10).
+const AVATARS: [[Rgba; 4]; 4] = [
+    [
+        argb(0xE0E7FFFF),
+        argb(0x3730A3FF),
+        argb(0x2E2B6BFF),
+        argb(0xC7D2FEFF),
+    ],
+    [
+        argb(0xCCFBF1FF),
+        argb(0x115E59FF),
+        argb(0x134E4AFF),
+        argb(0x99F6E4FF),
+    ],
+    [
+        argb(0xFCE7F3FF),
+        argb(0x9D174DFF),
+        argb(0x5B1A3AFF),
+        argb(0xFBCFE8FF),
+    ],
+    [
+        argb(0xFEF3C7FF),
+        argb(0x92400EFF),
+        argb(0x4A3410FF),
+        argb(0xFDE68AFF),
+    ],
+];
+
+/// The fill and initials colour of avatar `slot`.
+pub(crate) const fn avatar(slot: usize, mode: Mode) -> (Rgba, Rgba) {
+    let pair = AVATARS[slot % AVATARS.len()];
+    match mode {
+        Mode::Light => (pair[0], pair[1]),
+        Mode::Dark => (pair[2], pair[3]),
     }
 }

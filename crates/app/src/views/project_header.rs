@@ -5,15 +5,18 @@ use crate::components::segmented::{self, Size};
 use std::collections::HashMap;
 
 use crate::scale::px;
-use domain::{Day, ProjectId, StatusCategory, plan_at, progress_percent, progress_step};
-use gpui_kit::{Div, FocusHandle, FontWeight, Role, SharedString, Stateful, div, prelude::*};
+use domain::{
+    Day, Health, Money, ProjectId, REVIEW_STATE as REVIEW, StatusCategory, UserId, health,
+    leaf_progress, nearest_percent, plan_at, progress_percent, progress_step,
+};
+use gpui_kit::{Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful, div, prelude::*};
 
 use super::{
     CreateIssue, Layout, OpenPeople, Workspace,
-    budget::Card,
+    budget::{Card, MoneyFigures},
     planning::{date_text, today},
 };
-use crate::{icons::Icon, theme::Palette, ui};
+use crate::{icons::Icon, theme::Palette, ui, ui::tokens};
 
 /// Avatars shown before "+N".
 const FACES: usize = 4;
@@ -41,7 +44,7 @@ pub(super) fn render(
         .child(toolbar(this, bar, wide, p, cx))
 }
 
-/// Workspace › project, the name, the people and Invite.
+/// Workspace › project, the name and its health, the people and Invite.
 fn title(
     this: &Workspace,
     project: ProjectId,
@@ -49,55 +52,21 @@ fn title(
     invite: &FocusHandle,
     p: &Palette,
 ) -> Div {
+    let page = tokens::page(p.mode);
     let model = this.engine.model();
-    let people: Vec<String> = model
-        .members()
-        .filter(|m| {
-            m.status == domain::MembershipStatus::Active
-                && model.project_role(project, m.user).is_some()
-        })
-        .map(|m| m.name.clone())
-        .collect();
+    let health = project_health(&model, project);
     drop(model);
-    let count = people.len();
-    let faces = people.iter().take(FACES).enumerate().map(|(at, person)| {
-        div()
-            .when(at > 0, |face| face.ml(px(-7.)))
-            .rounded_full()
-            .border_2()
-            .border_color(p.well)
-            .child(ui::avatar(person, 22., false, p).text_size(px(10.)))
-    });
-    let stack = div()
-        .id("project-people")
-        .role(Role::Label)
-        .aria_label(if count == 1 {
-            "1 person".to_owned()
-        } else {
-            format!("{count} people")
-        })
-        .h(px(34.))
-        .pl(px(4.))
-        .pr(px(8.))
-        .rounded_full()
-        .bg(p.well)
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .child(div().flex().children(faces))
-        .when(count > FACES, |stack| {
-            stack.child(
-                div()
-                    .text_size(px(12.5))
-                    .text_color(crate::ui::tokens::page(p.mode).tx3)
-                    .child(format!("+{}", count - FACES)),
-            )
-        });
+    let stack = people_stack(this, project, p);
     let invite = ui::outlined("invite", "Invite people", invite, p)
+        .h(px(34.))
+        .rounded(px(10.))
+        .bg(page.card)
+        .border_color(page.b2)
+        .shadow(ui::resting(p))
         .px(px(12.))
         .gap(px(7.))
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))
-        .child(ui::icon(Icon::UserPlus, 15., p.text_muted))
+        .child(ui::icon(Icon::UserPlus, 15., p.text))
         .child("Invite");
     div()
         .flex()
@@ -109,27 +78,35 @@ fn title(
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .gap(px(8.))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .text_size(px(12.5))
-                        .text_color(p.text_muted)
+                        .text_size(px(13.))
+                        .text_color(page.mu)
                         .child(this.title.clone())
-                        .child(ui::icon(Icon::Chevron, 12., p.text_faint))
-                        .child(div().text_color(p.text).child(name.clone())),
+                        .child(ui::icon(Icon::Chevron, 12., page.mu))
+                        .child(div().text_color(page.tx2).child(name.clone())),
                 )
                 .child(
                     div()
-                        .id("project-title")
-                        .role(Role::Heading)
-                        .aria_label(name.clone())
-                        .truncate()
-                        .text_size(px(22.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(name),
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .id("project-title")
+                                .role(Role::Heading)
+                                .aria_label(name.clone())
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(24.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(name),
+                        )
+                        .children(health.map(|health| health_pill(health, p))),
                 ),
         )
         .child(
@@ -143,71 +120,204 @@ fn title(
         )
 }
 
-/// Progress, schedule, and the budget: money for finance members, hours for the rest.
+/// The project's people, first four by join time, then "+N".
+fn people_stack(this: &Workspace, project: ProjectId, p: &Palette) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let model = this.engine.model();
+    let slots = avatar_slots(&model);
+    let mut people: Vec<_> = model
+        .members()
+        .filter(|m| {
+            m.status == domain::MembershipStatus::Active
+                && model.project_role(project, m.user).is_some()
+        })
+        .map(|m| (m.user, m.name.clone()))
+        .collect();
+    people.sort_unstable();
+    drop(model);
+    let count = people.len();
+    let faces = people
+        .iter()
+        .take(FACES)
+        .enumerate()
+        .map(|(at, (user, person))| {
+            let (fill, ink) = tokens::avatar(slots.get(user).copied().unwrap_or(0), p.mode);
+            div()
+                .when(at > 0, |face| face.ml(px(-7.)))
+                .rounded_full()
+                .border_2()
+                .border_color(page.seg)
+                .child(
+                    ui::avatar(person, 22., false, p)
+                        .bg(fill)
+                        .text_color(ink)
+                        .text_size(px(10.)),
+                )
+        });
+    div()
+        .id("project-people")
+        .role(Role::Label)
+        .aria_label(if count == 1 {
+            "1 person".to_owned()
+        } else {
+            format!("{count} people")
+        })
+        .h(px(34.))
+        .pl(px(4.))
+        .pr(px(8.))
+        .rounded_full()
+        .bg(page.seg)
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(div().flex().children(faces))
+        .when(count > FACES, |stack| {
+            stack.child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(page.tx3)
+                    .child(format!("+{}", count - FACES)),
+            )
+        })
+}
+
+/// Each member's avatar colours by join time: `UUIDv7` ids sort in the order people joined
+/// (UX-06 D10).
+fn avatar_slots(model: &client::Model) -> HashMap<UserId, usize> {
+    let mut users: Vec<UserId> = model.members().map(|m| m.user).collect();
+    users.sort_unstable();
+    users
+        .into_iter()
+        .enumerate()
+        .map(|(at, user)| (user, at))
+        .collect()
+}
+
+/// Schedule against leaf work done (UX-06 D8); `None` without both dates or open work.
+fn project_health(model: &client::Model, project: ProjectId) -> Option<Health> {
+    let row = model.project(project)?;
+    let category: HashMap<_, _> = model.states().map(|s| (s.id, s.category)).collect();
+    let issues: Vec<_> = model
+        .issues()
+        .filter(|i| i.project == project && !i.archived && !i.triage)
+        .filter_map(|i| Some((i.id, i.parent, *category.get(&i.state)?)))
+        .collect();
+    let (done, leaves) = leaf_progress(&issues);
+    health(row.start, row.target, today(), done, leaves)
+}
+
+/// "On track", "At risk" or "Off track" beside the project's name.
+fn health_pill(health: Health, p: &Palette) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let (text, bg, fg, dot) = match health {
+        Health::OnTrack => ("On track", page.ok_bg, page.ok_fg, tokens::MARK_DONE),
+        Health::AtRisk => ("At risk", page.warn_bg, page.warn_fg, tokens::MARK_DOING),
+        Health::OffTrack => ("Off track", page.bad_bg, page.bad_fg, tokens::MARK_LATE),
+    };
+    div()
+        .id("project-health")
+        .role(Role::Label)
+        .aria_label(format!("Health: {text}"))
+        .flex_none()
+        .h(px(24.))
+        .px(px(9.))
+        .rounded_full()
+        .bg(bg)
+        .text_color(fg)
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(div().size(px(6.)).rounded_full().bg(dot))
+        .child(text)
+}
+
+/// Progress, schedule, then money for finance members (budget and forecast) or the hours
+/// budget for everyone else (`Main.dc.html:59-81`).
 fn figures(this: &Workspace, project: ProjectId, p: &Palette) -> Stateful<Div> {
     let model = this.engine.model();
-    let category: HashMap<_, _> = model.states().map(|s| (s.id, s.category)).collect();
-    let (mut done, mut total, mut doing) = (0_u32, 0_u32, 0_u32);
+    let states: HashMap<_, _> = model.states().map(|s| (s.id, s)).collect();
+    // Top-level tasks: sub-issues count inside their parent (UX-06 D12).
+    let (mut done, mut total, mut review, mut doing) = (0_u32, 0_u32, 0_u32, 0_u32);
     for issue in model
         .issues()
-        .filter(|issue| issue.project == project && !issue.archived)
+        .filter(|i| i.project == project && !i.archived && !i.triage && i.parent.is_none())
     {
-        if let Some(&c) = category.get(&issue.state) {
-            let (d, t) = progress_step(c);
+        if let Some(state) = states.get(&issue.state) {
+            let (d, t) = progress_step(state.category);
             done += d;
             total += t;
-            doing += u32::from(c == StatusCategory::InProgress && t > 0);
+            if state.category == StatusCategory::InProgress {
+                // The design's "In review" column is a state of that name.
+                if state.name == REVIEW {
+                    review += 1;
+                } else {
+                    doing += 1;
+                }
+            }
         }
     }
     let dates = model
         .project(project)
         .map_or((None, None), |row| (row.start, row.target));
+    let milestones: Vec<Day> = model
+        .milestones(project)
+        .into_iter()
+        .filter_map(|m| m.target)
+        .collect();
     drop(model);
+    let whole = i64::from(total);
     let progress = ui::figure(
         "Progress",
         format!("{}%", progress_percent(done, total)),
         Some(format!("{done} of {total} done")),
         ui::meter(
             &[
-                (
-                    ui::share(done.into(), total.into()),
-                    p.status(StatusCategory::Done),
-                ),
-                (
-                    ui::share(doing.into(), total.into()),
-                    p.status(StatusCategory::InProgress),
-                ),
+                (ui::share(done.into(), whole), tokens::MARK_DONE),
+                (ui::share(review.into(), whole), tokens::MARK_REVIEW),
+                (ui::share(doing.into(), whole), tokens::MARK_DOING),
             ],
-            None,
             p,
         ),
         p,
     );
-    // Three figures: the money budget for finance members, the hours budget for everyone else.
-    // Hours, the forecast and profit stay on the Time page.
-    let (hours, money) = this.budget_cards(project);
-    let budget = money.map_or_else(
-        || budget_figure("Hours", &hours, p),
-        |card| budget_figure("Budget", &card, p),
-    );
-    ui::strip("figures", p)
-        .child(progress)
-        .child(schedule(dates, p))
-        .child(budget)
+    let elapsed = elapsed(dates);
+    let strip =
+        ui::strip("figures", p)
+            .child(progress)
+            .child(schedule(dates, elapsed, &milestones, p));
+    match this.money_figures(project) {
+        Some(money) => strip
+            .child(budget(&money, elapsed, p))
+            .child(forecast(&money, p)),
+        None => strip.child(hours(&this.budget_cards(project).0, p)),
+    }
 }
 
-fn schedule((start, target): (Option<Day>, Option<Day>), p: &Palette) -> Stateful<Div> {
+/// The share of the project's dates gone today, when it has both.
+fn elapsed((start, target): (Option<Day>, Option<Day>)) -> Option<f32> {
+    let (start, target) = (start?, target?);
+    Some(ui::share(plan_at(1000, start, target, today()), 1000))
+}
+
+fn schedule(
+    (start, target): (Option<Day>, Option<Day>),
+    elapsed: Option<f32>,
+    milestones: &[Day],
+    p: &Palette,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
     let Some(target) = target else {
         return ui::figure(
             "Schedule",
             "No dates".to_owned(),
             None,
-            ui::meter(&[], None, p),
+            ui::meter(&[], p),
             p,
         );
     };
-    let day = today();
-    let left = target.days() - day.days();
+    let left = target.days() - today().days();
     let value = match left {
         0 => "Due today".to_owned(),
         1 => "1 day left".to_owned(),
@@ -216,50 +326,132 @@ fn schedule((start, target): (Option<Day>, Option<Day>), p: &Palette) -> Statefu
         n => format!("{n} days left"),
     };
     // A target without a start still counts down; only the bar needs both ends.
-    let Some(start) = start else {
+    let (Some(start), Some(elapsed)) = (start, elapsed) else {
         return ui::figure(
             "Schedule",
             value,
-            Some(format!("due {}", date_text(target, day))),
-            ui::meter(&[], None, p),
+            Some(format!("due {}", date_text(target, today()))),
+            ui::meter(&[], p),
             p,
         );
     };
-    let elapsed = ui::share(plan_at(1000, start, target, day), 1000);
+    let span = i64::from(target.days()) - i64::from(start.days());
+    let ticks: Vec<(f32, Rgba)> = milestones
+        .iter()
+        .filter(|day| (start..=target).contains(day))
+        .map(|day| {
+            let gone = i64::from(day.days()) - i64::from(start.days());
+            (ui::share(gone, span), tokens::MARK_REVIEW)
+        })
+        .collect();
     ui::figure(
         "Schedule",
         value,
-        Some(format!(
-            "{} – {}",
-            date_text(start, day),
-            date_text(target, day)
-        )),
-        ui::meter(
-            &[(elapsed, p.text_faint)],
-            Some((elapsed, if left < 0 { p.bad } else { p.accent })),
+        Some(format!("{} – {}", end_text(start), end_text(target))),
+        ui::meter_marked(
+            &[(elapsed, if left < 0 { p.bad } else { page.mu2 })],
+            &ticks,
             p,
         ),
         p,
     )
 }
 
-fn budget_figure(name: &'static str, card: &Card, p: &Palette) -> Stateful<Div> {
-    let fill = if card.percent > 100 { p.bad } else { p.accent };
+/// One end of the schedule: no year within half a year of today ("Oct 30 – Jan 8" in the
+/// design), the year further off.
+fn end_text(day: Day) -> String {
+    let today = today();
+    let near = (i64::from(day.days()) - i64::from(today.days())).abs() <= 183;
+    date_text(day, if near { day } else { today })
+}
+
+/// Spent against the money budget, with a tick where the plan says spending should be today.
+fn budget(money: &MoneyFigures, elapsed: Option<f32>, p: &Palette) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let Some(limit) = money.budget else {
+        return ui::figure(
+            "Budget",
+            money.spent.short(),
+            Some("No budget".to_owned()),
+            ui::meter(&[], p),
+            p,
+        );
+    };
+    let used = ui::share(money.spent.minor(), limit.minor());
+    let fill = if used > 1. {
+        p.bad
+    } else {
+        tokens::MARK_REVIEW
+    };
+    let plan: Vec<(f32, Rgba)> = elapsed.map(|at| (at, page.tx)).into_iter().collect();
+    ui::figure(
+        "Budget",
+        money.spent.short(),
+        Some(format!(
+            "{}% of {}",
+            nearest_percent(money.spent.minor(), limit.minor()),
+            limit.short()
+        )),
+        ui::meter_marked(&[(used, fill)], &plan, p),
+        p,
+    )
+}
+
+/// The cost the project ends at, and what that leaves of the budget.
+fn forecast(money: &MoneyFigures, p: &Palette) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let Some(end) = money.forecast else {
+        return ui::figure(
+            "Forecast",
+            "No forecast".to_owned(),
+            None,
+            ui::meter(&[], p),
+            p,
+        );
+    };
+    let Some(limit) = money.budget else {
+        return ui::figure("Forecast", end.short(), None, ui::meter(&[], p), p);
+    };
+    let spare = Money::new(limit.minor().saturating_sub(end.minor()), limit.currency());
+    let (detail, tint, fill) = if spare.minor() >= 0 {
+        (format!("{} to spare", spare.short()), page.ok_fg, page.b4)
+    } else {
+        let over = Money::new(spare.minor().saturating_neg(), limit.currency());
+        (format!("{} over", over.short()), page.bad_fg, p.bad)
+    };
+    ui::figure_in(
+        "Forecast",
+        end.short(),
+        Some(detail),
+        tint,
+        ui::meter(&[(ui::share(end.minor(), limit.minor()), fill)], p),
+        p,
+    )
+}
+
+/// The hours budget, for members who do not see money.
+fn hours(card: &Card, p: &Palette) -> Stateful<Div> {
+    let fill = if card.percent > 100 {
+        p.bad
+    } else {
+        tokens::MARK_REVIEW
+    };
     let parts = if card.set {
         vec![(ui::share(card.percent.into(), 100), fill)]
     } else {
         Vec::new()
     };
     ui::figure(
-        name,
+        "Hours",
         card.used.clone(),
         Some(card.line.clone()),
-        ui::meter(&parts, None, p),
+        ui::meter(&parts, p),
         p,
     )
 }
 
-/// Board · List, the view's filters and arrangement, and New issue.
+/// Board, List and Timeline, then the view bar (search and Filter) and New task
+/// (`Main.dc.html:84-106`).
 fn toolbar(
     this: &Workspace,
     bar: impl IntoElement,
@@ -275,14 +467,27 @@ fn toolbar(
             .on_click(cx.listener(move |this, _, window, cx| this.set_layout(layout, window, cx)))
             .child(name)
     };
+    // Timeline is a page of its own: the tab opens it.
+    let timeline = segmented::tab(
+        "layout-Timeline".into(),
+        "Timeline",
+        false,
+        &this.layout_tabs[2],
+        Size::Large,
+        p.mode,
+    )
+    .min_w(px(92.))
+    .on_click(cx.listener(|this, _, window, cx| this.open_timeline(window, cx)))
+    .child("Timeline");
     let tabs = segmented::track("layout", "Layout", Size::Large, p.mode)
         .child(tab(Layout::Board, "Board", &this.layout_tabs[1]))
-        .child(tab(Layout::List, "List", &this.layout_tabs[0]));
+        .child(tab(Layout::List, "List", &this.layout_tabs[0]))
+        .child(timeline);
     let new_issue = this.list.can_create().then(|| {
-        ui::primary("new-issue", "New issue", &this.list.new_issue, p)
+        ui::primary("new-issue", "New task", &this.list.new_issue, p)
             .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
             .child(ui::icon(Icon::Plus, 14., p.on_primary))
-            .child("New issue")
+            .child("New task")
     });
     let row = div().flex().items_center().gap(px(10.)).child(tabs);
     if wide {
@@ -290,7 +495,7 @@ fn toolbar(
             .child(div().flex_1().min_w_0().child(bar))
             .children(new_issue);
     }
-    // Too narrow for one row: tabs and New issue, then the view bar under them.
+    // Too narrow for one row: tabs and New task, then the view bar under them.
     div()
         .flex()
         .flex_col()

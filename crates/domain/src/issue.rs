@@ -100,6 +100,9 @@ pub struct DefaultState {
     pub category: StatusCategory,
 }
 
+/// The In progress state the board shows as its own "In review" column, and reviews move to.
+pub const REVIEW_STATE: &str = "In review";
+
 pub const DEFAULT_STATES: [DefaultState; 6] = [
     DefaultState {
         name: "Backlog",
@@ -114,7 +117,7 @@ pub const DEFAULT_STATES: [DefaultState; 6] = [
         category: StatusCategory::InProgress,
     },
     DefaultState {
-        name: "In review",
+        name: REVIEW_STATE,
         category: StatusCategory::InProgress,
     },
     DefaultState {

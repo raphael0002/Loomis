@@ -193,14 +193,26 @@ pub(crate) fn outlined(
 /// A thin track with coloured parts and, optionally, a marker (today on the schedule). Each
 /// part eases to its new share; the caller's ids (a figure's name, a row's) keep the springs
 /// apart.
-pub(crate) fn meter(parts: &[(f32, Rgba)], marker: Option<(f32, Rgba)>, p: &Palette) -> Div {
+pub(crate) fn meter(parts: &[(f32, Rgba)], p: &Palette) -> Div {
+    meter_marked(parts, &[], p)
+}
+
+/// A meter with any number of ticks: milestones on the schedule, today's plan on the budget.
+pub(crate) fn meter_marked(parts: &[(f32, Rgba)], ticks: &[(f32, Rgba)], p: &Palette) -> Div {
     div()
         .relative()
-        .h(px(4.))
-        .rounded(px(2.))
-        .bg(p.border_strong)
-        .flex()
-        .children(
+        .h(px(5.))
+        // The parts sit 2 px apart and the track clips what the gaps push past its end, as the
+        // design's `overflow: hidden` does; ticks stand outside it.
+        .child(
+            div()
+                .size_full()
+                .rounded(px(3.))
+                .overflow_hidden()
+                .bg(tokens::page(p.mode).track)
+                .flex()
+                .gap(px(2.))
+                .children(
             parts
                 .iter()
                 .filter(|(share, _)| *share > 0.)
@@ -216,20 +228,18 @@ pub(crate) fn meter(parts: &[(f32, Rgba)], marker: Option<(f32, Rgba)>, p: &Pale
                             .with_epsilon(0.001),
                         move |el, value| el.w(relative(value)),
                     )
-                }),
+                }),),
         )
-        .when_some(marker, |bar, (at, color)| {
-            bar.child(
-                div()
-                    .absolute()
-                    .top(px(-3.))
-                    .left(relative(at.clamp(0., 1.)))
-                    .w(px(2.))
-                    .h(px(10.))
-                    .rounded(px(1.))
-                    .bg(color),
-            )
-        })
+        .children(ticks.iter().map(|&(at, color)| {
+            div()
+                .absolute()
+                .top(px(-3.))
+                .left(relative(at.clamp(0., 1.)))
+                .w(px(2.))
+                .h(px(11.))
+                .rounded(px(1.))
+                .bg(color)
+        }))
 }
 
 /// One figure: its name and detail, the value, and its bar.
@@ -237,6 +247,18 @@ pub(crate) fn figure(
     name: &'static str,
     value: String,
     detail: Option<String>,
+    track: Div,
+    p: &Palette,
+) -> Stateful<Div> {
+    figure_in(name, value, detail, tokens::page(p.mode).mu, track, p)
+}
+
+/// A figure whose detail takes `tint`, as the forecast's "to spare" does.
+pub(crate) fn figure_in(
+    name: &'static str,
+    value: String,
+    detail: Option<String>,
+    tint: Rgba,
     track: Div,
     p: &Palette,
 ) -> Stateful<Div> {
@@ -254,12 +276,12 @@ pub(crate) fn figure(
         .mt(px(-1.))
         .border_l_1()
         .border_t_1()
-        .border_color(p.card_border)
+        .border_color(tokens::page(p.mode).b1)
         .flex()
         .flex_col()
-        .gap(px(10.))
+        .gap(px(8.))
         .px(px(16.))
-        .py(px(14.))
+        .py(px(12.))
         .child(
             div()
                 .flex()
@@ -267,22 +289,22 @@ pub(crate) fn figure(
                 .justify_between()
                 .gap(px(8.))
                 .text_size(px(12.5))
-                .text_color(p.text_muted)
+                .text_color(tokens::page(p.mode).mu)
                 .child(div().flex_none().child(name))
                 .children(detail.map(|detail| {
                     div()
                         .min_w_0()
                         .truncate()
                         .font_family(theme::MONO)
-                        .text_size(px(11.5))
-                        .text_color(p.text_faint)
+                        .text_size(px(12.))
+                        .text_color(tint)
                         .child(detail)
                 })),
         )
         .child(
             div()
                 .truncate()
-                .text_size(px(22.))
+                .text_size(px(20.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .font_features(theme::tabular())
                 .child(value),
@@ -306,9 +328,9 @@ pub(crate) fn share(part: i64, whole: i64) -> f32 {
 pub(crate) fn strip(id: &'static str, p: &Palette) -> Stateful<Div> {
     div()
         .id(id)
-        .rounded(px(12.))
+        .rounded(px(14.))
         .border_1()
-        .border_color(p.card_border)
+        .border_color(tokens::page(p.mode).b1)
         // Clipping hides the figures' outer hairlines under this border, also when they wrap.
         .overflow_hidden()
         .bg(p.card)
@@ -337,6 +359,15 @@ pub(crate) fn primary(
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(p.on_primary)
+}
+
+/// The design's `sh`: cards and outlined buttons at rest (`0 1px 2px`, none in dark).
+pub(crate) fn resting(p: &Palette) -> Vec<BoxShadow> {
+    let colour = tokens::page(p.mode).sh;
+    if colour.a == 0. {
+        return Vec::new();
+    }
+    vec![BoxShadow::new(px(0.), px(1.), colour.into()).blur_radius(px(2.))]
 }
 
 /// The reference's floating-layer shadow: `0 16px 40px`, darker on the dark theme.

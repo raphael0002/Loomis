@@ -616,24 +616,21 @@ fn figures(summary: HomeCounts, week: &WeekHours, p: &theme::Palette) -> Statefu
                 &[(
                     ui::share(week.total.into(), WEEK_TARGET_MINUTES.into()),
                     p.accent,
-                )],
-                None,
-                p,
-            ),
+                )], p),
             p,
         ))
         .child(ui::figure(
             "My open issues",
             summary.open.to_string(),
             Some(format!("{} due soon", summary.soon)),
-            ui::meter(&[(ui::share(summary.soon.into(), open), p.warn)], None, p),
+            ui::meter(&[(ui::share(summary.soon.into(), open), p.warn)], p),
             p,
         ))
         .child(ui::figure(
             "Overdue",
             summary.overdue.to_string(),
             None,
-            ui::meter(&[(ui::share(summary.overdue.into(), open), p.danger)], None, p),
+            ui::meter(&[(ui::share(summary.overdue.into(), open), p.danger)], p),
             p,
         ))
 }
@@ -853,10 +850,7 @@ fn row(
         )
         .when_some(line.progress, |row, percent| {
             row.child(div().w(px(160.)).flex_none().child(ui::meter(
-                &[(f32::from(percent) / 100., colour)],
-                None,
-                p,
-            )))
+                &[(f32::from(percent) / 100., colour)], p)))
             .child(
                 div()
                     .w(px(40.))

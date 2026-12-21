@@ -148,7 +148,7 @@ fn project_card(p: &theme::Palette) -> Div {
                 .child(figure("Logged", "126 h"))
                 .child(figure("Budget", "$18,420")),
         )
-        .child(ui::meter(&[(0.68, p.accent)], None, p))
+        .child(ui::meter(&[(0.68, p.accent)], p))
 }
 
 fn inbox_card(p: &theme::Palette) -> Div {

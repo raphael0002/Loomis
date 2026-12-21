@@ -307,7 +307,7 @@ fn figures(report: &Report, p: &theme::Palette) -> Stateful<Div> {
             "Budget used",
             format!("{used}%"),
             Some(format!("of {of}")),
-            ui::meter(&[(share, fill)], None, p),
+            ui::meter(&[(share, fill)], p),
             p,
         )
     };
@@ -505,7 +505,7 @@ fn table_row(
             .flex()
             .items_center()
             .gap(px(10.))
-            .child(div().flex_1().child(ui::meter(&[(share, fill)], None, p)))
+            .child(div().flex_1().child(ui::meter(&[(share, fill)], p)))
             .child(
                 div()
                     .w(px(44.))

@@ -852,7 +852,7 @@ fn figures(sheet: &Sheet, p: &theme::Palette) -> Stateful<Div> {
             "Logged",
             hours_text(week.total.into()),
             Some(format!("of {}", hours_text(target))),
-            ui::meter(&[(ui::share(week.total.into(), target), p.accent)], None, p),
+            ui::meter(&[(ui::share(week.total.into(), target), p.accent)], p),
             p,
         ))
         .child(ui::figure(
@@ -861,7 +861,6 @@ fn figures(sheet: &Sheet, p: &theme::Palette) -> Stateful<Div> {
             Some(format!("{percent}%")),
             ui::meter(
                 &[(ui::share(week.billable.into(), week.total.into()), p.accent)],
-                None,
                 p,
             ),
             p,
@@ -1466,7 +1465,7 @@ fn by_project(sheet: &Sheet, p: &theme::Palette) -> Stateful<Div> {
                 format!("Share of {} logged this week", hours_text(total)),
                 p,
             )
-            .child(ui::meter(&parts, None, p))
+            .child(ui::meter(&parts, p))
             .children(lines),
         )
 }
