@@ -1,6 +1,7 @@
 //! Inbox (G then I): this person's mentions and assignments, newest first, beside a preview of
 //! the one in focus. Enter opens the issue and marks it read, U toggles read, Shift+U marks
 //! everything read. New ones also toast.
+use crate::components::segmented::{self, Size};
 use std::collections::HashMap;
 
 use crate::scale::px;
@@ -634,25 +635,28 @@ fn filter_tabs(
         .zip(focus)
         .map(|((f, count), focus)| {
             let name = f.name();
-            ui::tab(
+            segmented::tab(
                 SharedString::from(format!("inbox-filter-{name}")),
                 format!("{name}, {count}"),
                 f == filter,
                 focus,
-                p,
+                Size::Small,
+                p.mode,
             )
             .flex_1()
+            .px(px(6.))
             .on_click(cx.listener(move |this, _, _, cx| this.set_filter(f, cx)))
             .child(name)
             .child(
                 div()
-                    .text_size(px(11.5))
-                    .text_color(p.text_faint)
+                    .font_family(theme::MONO)
+                    .text_size(px(10.5))
+                    .opacity(0.7)
                     .child(count.to_string()),
             )
         })
         .collect::<Vec<_>>();
-    ui::tab_list("inbox-filter", "Show", p).children(tabs)
+    segmented::track("inbox-filter", "Show", Size::Small, p.mode).children(tabs)
 }
 
 /// The Inbox's title with its unread count, and Mark all read.

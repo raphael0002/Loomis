@@ -1,5 +1,6 @@
 //! Timesheet (G then T): your week, one row per issue you logged time on, Monday to Sunday.
 //! A cell logs time on its day; Left and Right pick the day whose entries show below.
+use crate::components::segmented::{self, Size};
 use std::collections::HashMap;
 
 use crate::scale::px;
@@ -1275,14 +1276,17 @@ fn day_entries(
                 .get(at)
                 .and_then(|name| name.get(..1))
                 .unwrap_or_default();
-            ui::tab(
+            segmented::tab(
                 SharedString::from(format!("sheet-day-{at}")),
                 format!("{}, {}", sheet.day_name(at), hours_text(logged.into())),
                 at == sheet.day,
                 focus,
-                p,
+                Size::Small,
+                p.mode,
             )
-            .px(px(10.))
+            .w(px(32.))
+            .px_0()
+            .text_size(px(12.))
             .on_click(cx.listener(move |this, _, _, cx| this.pick_day(at, cx)))
             .child(letter.to_owned())
         })
@@ -1313,7 +1317,12 @@ fn day_entries(
                 format!("{} across {count} {noun}", hours_text(minutes.into())),
                 p,
             )
-            .child(ui::tab_list("sheet-days", "Day", p).children(tabs))
+            .child(
+                segmented::track("sheet-days", "Day", Size::Small, p.mode)
+                    .rounded(px(9.))
+                    .bg(crate::ui::tokens::page(p.mode).card)
+                    .children(tabs),
+            )
             .child(
                 div()
                     .id("sheet-entry-list")

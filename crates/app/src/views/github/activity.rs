@@ -1,6 +1,7 @@
 //! The GitHub page's activity: every pull request, commit and branch that names one of the
 //! project's issues, counted on top and listed by tab. A row opens on GitHub; its issue chip
 //! opens the issue.
+use crate::components::segmented::{self, Size};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::scale::px;
@@ -266,12 +267,13 @@ fn tab_bar(
         .zip(focus)
         .zip(counts)
         .map(|((each, focus), n)| {
-            ui::tab(
+            segmented::tab(
                 SharedString::from(format!("git-tab-{}", each.key())),
                 format!("{}, {n}", each.name()),
                 each == tab,
                 &focus,
-                p,
+                Size::Large,
+                p.mode,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(screen) = &mut this.github {
@@ -282,8 +284,9 @@ fn tab_bar(
             .child(each.name())
             .child(
                 div()
-                    .text_size(px(11.5))
-                    .text_color(p.text_faint)
+                    .font_family(theme::MONO)
+                    .text_size(px(11.))
+                    .opacity(0.7)
                     .child(n.to_string()),
             )
             .into_any_element()
@@ -291,7 +294,7 @@ fn tab_bar(
         .collect();
     div()
         .flex()
-        .child(ui::tab_list("git-tabs", "Activity", p).children(tabs))
+        .child(segmented::track("git-tabs", "Activity", Size::Large, p.mode).children(tabs))
         .into_any_element()
 }
 

@@ -1,6 +1,7 @@
 //! The top of a project's issues, as in the reference: where it sits, its name and people, its
 //! figures (progress, schedule, hours and, for finance members, money), then Board · List and
 //! New issue. Figures come from `domain` and the same model reads as Time & budget.
+use crate::components::segmented::{self, Size};
 use std::collections::HashMap;
 
 use crate::scale::px;
@@ -270,13 +271,13 @@ fn toolbar(
 ) -> Div {
     let tab = |layout: Layout, name: &'static str, focus: &FocusHandle| {
         let id = SharedString::from(format!("layout-{name}"));
-        ui::tab(id, name, this.layout == layout, focus, p)
-            .px(px(22.))
+        segmented::tab(id, name, this.layout == layout, focus, Size::Large, p.mode)
+            .min_w(px(92.))
             .aria_keyshortcuts("Control+B")
             .on_click(cx.listener(move |this, _, window, cx| this.set_layout(layout, window, cx)))
             .child(name)
     };
-    let tabs = ui::tab_list("layout", "Layout", p)
+    let tabs = segmented::track("layout", "Layout", Size::Large, p.mode)
         .child(tab(Layout::Board, "Board", &this.layout_tabs[1]))
         .child(tab(Layout::List, "List", &this.layout_tabs[0]));
     let new_issue = this.list.can_create().then(|| {

@@ -228,3 +228,114 @@ pub(crate) const fn sidebar(mode: Mode) -> Sidebar {
         },
     }
 }
+
+/// The colours every page uses (`tokens.json` "page", the `.th-l` / `.th-d` CSS variables).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PageColors {
+    /// Behind the content, and the content itself.
+    pub(crate) page: Rgba,
+    pub(crate) bg: Rgba,
+    pub(crate) card: Rgba,
+    /// Rows under the pointer, and the selected row.
+    pub(crate) hov: Rgba,
+    pub(crate) sel: Rgba,
+    /// Hairlines, control outlines, card outlines, strong dividers.
+    pub(crate) b1: Rgba,
+    pub(crate) b2: Rgba,
+    pub(crate) b3: Rgba,
+    pub(crate) b4: Rgba,
+    pub(crate) tx: Rgba,
+    pub(crate) tx2: Rgba,
+    pub(crate) mu: Rgba,
+    pub(crate) mu2: Rgba,
+    /// Accent text (AA on every page surface) and the accent fill under white text.
+    pub(crate) acc_tx: Rgba,
+    pub(crate) acc_fill: Rgba,
+    /// Primary buttons.
+    pub(crate) pri: Rgba,
+    pub(crate) onpri: Rgba,
+    pub(crate) bad: Rgba,
+    pub(crate) bad_bg: Rgba,
+    pub(crate) bad_fg: Rgba,
+    pub(crate) warn_bg: Rgba,
+    pub(crate) warn_fg: Rgba,
+    pub(crate) info_bg: Rgba,
+    /// Segmented control track and its raised segment.
+    pub(crate) seg: Rgba,
+    pub(crate) seg_on: Rgba,
+    /// `segSh`: the raised segment's drop shadow (none in dark) and its 1 px ring.
+    pub(crate) seg_drop: Rgba,
+    pub(crate) seg_ring: Rgba,
+    /// Status icons: to do, in progress, done.
+    pub(crate) status_icons: [Rgba; 3],
+}
+
+pub(crate) const fn page(mode: Mode) -> PageColors {
+    match mode {
+        Mode::Light => PageColors {
+            page: argb(0xF7F7F8FF),
+            bg: argb(0xFFFFFFFF),
+            card: argb(0xFFFFFFFF),
+            hov: argb(0xF4F4F5FF),
+            sel: argb(0xF1F1F4FF),
+            b1: argb(0xECECEEFF),
+            b2: argb(0xE4E4E7FF),
+            b3: argb(0xE7E7EAFF),
+            b4: argb(0xD4D4D8FF),
+            tx: argb(0x0A0A0BFF),
+            tx2: argb(0x3F3F46FF),
+            // The design's #71717A is 4.40:1 on `hov`; one step darker reaches AA (GAPS PT2).
+            mu: argb(0x6E6E77FF),
+            mu2: argb(0x8A8A93FF),
+            // The design's #6366F1 is 4.17:1 as text on `page`; its own fill shade reaches AA (GAPS PT2).
+            acc_tx: argb(0x5B5BD6FF),
+            acc_fill: argb(0x5B5BD6FF),
+            pri: argb(0x0A0A0BFF),
+            onpri: argb(0xFFFFFFFF),
+            bad: argb(0xDC2626FF),
+            bad_bg: argb(0xFEF2F2FF),
+            bad_fg: argb(0xB91C1CFF),
+            warn_bg: argb(0xFFF7EDFF),
+            warn_fg: argb(0xB45309FF),
+            info_bg: argb(0xEEF2FFFF),
+            seg: argb(0xF4F4F5FF),
+            seg_on: argb(0xFFFFFFFF),
+            seg_drop: argb(0x10101414),
+            seg_ring: argb(0xE7E7EAFF),
+            // Amber and green a hair darker than the design's #D97706 / #16A34A: 3:1 on `page`
+            // and `hov` (GAPS PT3).
+            status_icons: [argb(0x71717AFF), argb(0xD57406FF), argb(0x16A149FF)],
+        },
+        Mode::Dark => PageColors {
+            page: argb(0x09090BFF),
+            bg: argb(0x09090BFF),
+            card: argb(0x111114FF),
+            hov: argb(0x1B1B20FF),
+            sel: argb(0x17171CFF),
+            b1: argb(0x1F1F25FF),
+            b2: argb(0x2A2A31FF),
+            b3: argb(0x232329FF),
+            b4: argb(0x3A3A42FF),
+            tx: argb(0xF4F4F5FF),
+            tx2: argb(0xD4D4D8FF),
+            mu: argb(0xA1A1AAFF),
+            mu2: argb(0x8B8B95FF),
+            acc_tx: argb(0x818CF8FF),
+            // The design's #6366F1 holds white at 4.47:1; the light fill reaches AA (GAPS PT1).
+            acc_fill: argb(0x5B5BD6FF),
+            pri: argb(0xF4F4F5FF),
+            onpri: argb(0x0A0A0BFF),
+            bad: argb(0xF87171FF),
+            bad_bg: argb(0xEF444424),
+            bad_fg: argb(0xFCA5A5FF),
+            warn_bg: argb(0xF59E0B24),
+            warn_fg: argb(0xFBBF24FF),
+            info_bg: argb(0x6366F129),
+            seg: argb(0x141418FF),
+            seg_on: argb(0x26262DFF),
+            seg_drop: argb(0x00000000),
+            seg_ring: argb(0x34343CFF),
+            status_icons: [argb(0xA1A1AAFF), argb(0xF59E0BFF), argb(0x22C55EFF)],
+        },
+    }
+}

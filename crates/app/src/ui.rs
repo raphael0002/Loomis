@@ -6,7 +6,7 @@ pub(crate) mod tokens;
 use crate::scale::px;
 use gpui_kit::{
     AnimationExt, AnyElement, BoxShadow, Div, ElementId, FocusHandle, FontWeight, Rgba, Role,
-    SharedString, Stateful, Svg, div, hsla, prelude::*, relative, svg, transparent_black,
+    SharedString, Stateful, Svg, div, hsla, prelude::*, relative, svg,
 };
 
 pub(crate) use gpui_kit::component::button::Button;
@@ -335,65 +335,6 @@ pub(crate) fn primary(
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(p.on_primary)
-}
-
-/// A segmented control's frame; hold `tab`s.
-pub(crate) fn tab_list(id: &'static str, label: &'static str, p: &Palette) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::TabList)
-        .aria_label(label)
-        .p(px(3.))
-        .rounded(px(10.))
-        .bg(p.well)
-        .border_1()
-        .border_color(p.card_border)
-        .flex()
-        .gap(px(2.))
-}
-
-/// One segment: raised when `selected`. The caller adds the text and the click.
-pub(crate) fn tab(
-    id: SharedString,
-    label: impl Into<SharedString>,
-    selected: bool,
-    focus: &FocusHandle,
-    p: &Palette,
-) -> Stateful<Div> {
-    let ring = p.accent_text;
-    let selector = id.to_string();
-    div()
-        .id(id.clone())
-        .debug_selector(move || selector.clone())
-        .role(Role::Tab)
-        .aria_label(label)
-        .aria_selected(selected)
-        .track_focus(focus)
-        .h(px(30.))
-        .px(px(14.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(transparent_black())
-        .relative()
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(px(6.))
-        .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .when(selected, |tab| {
-            tab.bg(p.segment).text_color(p.text).shadow_xs()
-        })
-        .when(!selected, move |tab| {
-            tab.text_color(p.text_muted).child(hover_fill(
-                (ElementId::from(id), "fill"),
-                8.,
-                p.hover.opacity(0.),
-                p.hover,
-            ))
-        })
-        .focus_visible(move |style| style.border_color(ring))
 }
 
 /// The reference's floating-layer shadow: `0 16px 40px`, darker on the dark theme.

@@ -5,6 +5,7 @@
 //! a bar's end draws a finish-to-start dependency, drawn as an arrow, red when the successor
 //! starts too early. Rows keep outline order (sub-issues under their parent), so a moved bar
 //! stays in its row.
+use crate::components::segmented::{self, Size};
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
@@ -1284,12 +1285,13 @@ fn toolbar(
         .map(|(scale, focus)| {
             let scale = *scale;
             let name = scale_label(scale);
-            ui::tab(
+            segmented::tab(
                 SharedString::from(format!("zoom-{}", name.to_lowercase())),
                 name,
                 scale == screen.scale,
                 focus,
-                p,
+                Size::Small,
+                p.mode,
             )
             .h(px(26.))
             .px(px(10.))
@@ -1348,7 +1350,9 @@ fn toolbar(
                 .id("timeline-scale")
                 .role(Role::Label)
                 .aria_label(format!("Zoom: {}", scale_label(screen.scale)))
-                .child(ui::tab_list("timeline-zoom", "Zoom", p).children(tabs)),
+                .child(
+                    segmented::track("timeline-zoom", "Zoom", Size::Small, p.mode).children(tabs),
+                ),
         )
 }
 
