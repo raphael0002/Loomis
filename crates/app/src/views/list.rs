@@ -5,16 +5,19 @@ use std::collections::{HashMap, HashSet};
 use crate::scale::px;
 use client::Engine;
 use domain::{
-    Grouping, IssueId, MembershipStatus, MilestoneId, Priority, ProjectId, Ranked, StatusCategory,
-    UserId, WorkflowStateId, priority_rank,
+    BulkMove, Grouping, IssueId, MembershipStatus, MilestoneId, Priority, ProjectId, Ranked,
+    StatusCategory, UserId, WorkflowStateId, bulk_target, priority_rank,
 };
 use gpui_kit::{
     AnyElement, Div, ElementId, FocusHandle, FontWeight, ListAlignment, ListOffset, ListState,
     MouseButton, Rgba, Role, SharedString, Stateful, Toggled, Transformation, Window,
-    component::menu::{ContextMenu, ContextMenuExt, PopupMenu},
+    component::{
+        button::Button,
+        menu::{ContextMenu, ContextMenuExt, PopupMenu},
+    },
     div,
     prelude::*,
-    radians, relative, svg,
+    radians, relative, svg, transparent_black,
 };
 use protocol::{IssueRow, StateRow};
 
@@ -22,6 +25,7 @@ use super::{
     ArchiveIssue, CopyBranch, Layout, PickAssignee, PickDue, PickLabels, PickPriority, PickStatus,
     TogglePin, ToggleTimer, Workspace, board,
     panel::{PRIORITIES, Property, priority_label},
+    picker::Value,
     planning, project_header,
     sidebar::control,
     view_bar::{self, ViewState, facets},
@@ -1298,6 +1302,7 @@ pub(super) fn render(
     let list = &this.list;
     let count = list.entries.len();
     let has_target = list.target.is_some();
+    let picked = list.chosen.len();
     let card = card.child(header).children(view_bar::naming(this));
     if this.layout == Layout::Board {
         return card.child(board::body(this, cx));
@@ -1319,6 +1324,7 @@ pub(super) fn render(
                 .child(text),
         )
     })
+    .when(picked > 0, |card| card.child(bulk_bar(picked, &p, cx)))
     .child(
         div()
             .flex_1()
@@ -1393,4 +1399,140 @@ pub(super) fn with_issue_menu(
             let focus = focus.clone();
             move |menu, _, _| issue_menu(menu, focus.clone())
         })
+}
+
+impl Workspace {
+    /// The bulk bar's Mark done and Move to In review: every picked task goes to its project's
+    /// status for it, with Undo, and the picks clear once that is written (`Main.dc.html:150-151`).
+    /// Focus goes back to the page, as the bar goes away.
+    fn bulk_move(&mut self, to: BulkMove, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = self.list.chosen.clone();
+        let targets: Vec<(IssueId, WorkflowStateId)> = {
+            let model = self.engine.model();
+            let mut by_project: HashMap<ProjectId, Option<WorkflowStateId>> = HashMap::new();
+            picked
+                .iter()
+                .filter_map(|&id| {
+                    let issue = model.issue(id)?;
+                    let target = *by_project.entry(issue.project).or_insert_with(|| {
+                        let mut states: Vec<_> = model
+                            .states()
+                            .filter(|state| state.project == issue.project)
+                            .collect();
+                        states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+                        let named: Vec<_> = states
+                            .iter()
+                            .map(|state| (state.id, state.category, state.name.as_str()))
+                            .collect();
+                        bulk_target(&named, to)
+                    });
+                    Some((id, target?))
+                })
+                .collect()
+        };
+        if targets.is_empty() {
+            return self.show_toast("This project has no status to move them to.", cx);
+        }
+        let ops: Vec<_> = targets
+            .into_iter()
+            .filter_map(|(id, state)| self.pick_op(id, Value::State(state)))
+            .collect();
+        let moved = ops.len();
+        if moved == 0 {
+            self.clear_chosen(window, cx);
+            return self.show_toast(
+                match to {
+                    BulkMove::Done => "They are already done.",
+                    BulkMove::Review => "They are already in review.",
+                },
+                cx,
+            );
+        }
+        // Nothing written (offline and full, or refused) keeps the picks; `edit` says why.
+        if let Some(step) = self.edit(ops, cx) {
+            let noun = if moved == 1 { "task" } else { "tasks" };
+            let did = match to {
+                BulkMove::Done => "marked done",
+                BulkMove::Review => "moved to In review",
+            };
+            self.clear_chosen(window, cx);
+            self.show_undo(format!("{moved} {noun} {did}."), step, cx);
+        }
+    }
+
+    fn clear_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.list.chosen.clear();
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+}
+
+/// The bulk bar over the list while tasks are picked: how many, Mark done, Move to In review and
+/// Clear, on `pri` (`Main.dc.html:147-154`).
+fn bulk_bar(count: usize, p: &theme::Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let noun = if count == 1 { "task" } else { "tasks" };
+    let action = |id: &'static str, label: &'static str| {
+        Button::new(id)
+            .debug_selector(move || id.to_owned())
+            .accessibility_label(label)
+            .flex_none()
+            .h(px(30.))
+            .px(px(12.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(tokens::BULK_EDGE)
+            .bg(transparent_black())
+            .text_color(page.onpri)
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .child(label)
+    };
+    div()
+        .id("bulk-bar")
+        .role(Role::Toolbar)
+        .aria_label("Bulk actions")
+        .mx(px(28.))
+        .mb(px(10.))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.))
+        .py(px(8.))
+        .pr(px(8.))
+        .pl(px(14.))
+        .rounded(px(12.))
+        .bg(page.pri)
+        .text_color(page.onpri)
+        .text_size(px(13.))
+        .child({
+            let text = format!("{count} {noun} selected");
+            div()
+                .id("chosen")
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .aria_description("S, P or A changes them all. Esc clears.")
+                .font_weight(FontWeight::MEDIUM)
+                .child(text)
+        })
+        .child(div().flex_1())
+        .child(action("bulk-done", "Mark done").on_click(
+            cx.listener(|this, _, window, cx| this.bulk_move(BulkMove::Done, window, cx)),
+        ))
+        .child(action("bulk-review", "Move to In review").on_click(
+            cx.listener(|this, _, window, cx| this.bulk_move(BulkMove::Review, window, cx)),
+        ))
+        .child(
+            Button::new("bulk-clear")
+                .debug_selector(|| "bulk-clear".to_owned())
+                .accessibility_label("Clear selection, Esc")
+                .flex_none()
+                .size(px(30.))
+                .px_0()
+                .border_0()
+                .rounded(px(8.))
+                .bg(transparent_black())
+                .child(ui::icon(Icon::X, 14., page.onpri))
+                .on_click(cx.listener(|this, _, window, cx| this.clear_chosen(window, cx))),
+        )
 }

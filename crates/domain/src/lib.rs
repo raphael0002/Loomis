@@ -55,8 +55,8 @@ pub use insights::{
     weekly_mean_tenths, weekly_throughput,
 };
 pub use issue::{
-    DEFAULT_STATES, DefaultState, IssueType, Lifecycle, Priority, REVIEW_STATE, Stamp,
-    StatusCategory, TITLE_MAX, done_toggle, issue_title, start_state,
+    BulkMove, DEFAULT_STATES, DefaultState, IssueType, Lifecycle, Priority, REVIEW_STATE, Stamp,
+    StatusCategory, TITLE_MAX, bulk_target, done_toggle, issue_title, start_state,
 };
 pub use member::{NAME_MAX, invite_email, invitee_name};
 pub use money::{

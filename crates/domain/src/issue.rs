@@ -178,5 +178,27 @@ pub fn done_toggle<Id: Copy + PartialEq>(
     }
 }
 
+/// What the list's bulk bar does to the picked issues (`Main.dc.html:150-151`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BulkMove {
+    /// Mark done: the first done status.
+    Done,
+    /// Move to In review: the in-progress status named [`REVIEW_STATE`].
+    Review,
+}
+
+/// Where a bulk move puts issues: the first done status, or the in-progress status named
+/// [`REVIEW_STATE`]. `states` are the project's, in board order, with their names. `None` when the
+/// project has no such status.
+pub fn bulk_target<Id: Copy>(states: &[(Id, StatusCategory, &str)], to: BulkMove) -> Option<Id> {
+    states
+        .iter()
+        .find(|(_, category, name)| match to {
+            BulkMove::Done => *category == StatusCategory::Done,
+            BulkMove::Review => *category == StatusCategory::InProgress && *name == REVIEW_STATE,
+        })
+        .map(|(id, ..)| *id)
+}
+
 #[cfg(test)]
 mod tests;

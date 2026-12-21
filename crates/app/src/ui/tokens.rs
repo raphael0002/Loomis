@@ -48,6 +48,9 @@ pub(crate) struct TitleBar {
     pub(crate) danger: Rgba,
 }
 
+/// The bulk bar's button edges, the same in both themes (`rgba(127,127,127,.35)`,
+/// `Main.dc.html:150`).
+pub(crate) const BULK_EDGE: Rgba = argb(0x7F7F7F59);
 /// Sync dot colours, the same in both modes.
 pub(crate) const SYNC_OK: Rgba = argb(0x22C55EFF);
 /// The subtasks bar, the same in both themes (`Main.dc.html:245`).

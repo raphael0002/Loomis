@@ -474,7 +474,6 @@ pub(super) fn render(
     let p = theme::palette(cx);
     let page = tokens::page(p.mode);
     let on = filter_count(&this.view.filter);
-    let chosen = this.list.chosen.len();
     let saved = this.open_view().map(|(_, name)| name);
     let search = this.bar.search.as_ref().map(|(search, _)| search.clone());
     let label = if on == 0 {
@@ -521,18 +520,6 @@ pub(super) fn render(
         .items_center()
         .justify_end()
         .gap(px(10.))
-        .when(chosen > 0, |row| {
-            let text = format!("{chosen} selected · S, P or A changes them · Esc clears");
-            row.child(
-                div()
-                    .id("chosen")
-                    .role(Role::Status)
-                    .aria_label(text.clone())
-                    .text_size(px(13.))
-                    .text_color(page.tx)
-                    .child(text),
-            )
-        })
         .children(search.map(|search| {
             div().debug_selector(|| "search-tasks".to_owned()).child(
                 // Kit's own `h` sizes multi-line inputs only; the box takes its height from `Styled`.
