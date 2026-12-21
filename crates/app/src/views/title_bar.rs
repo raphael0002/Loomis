@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use super::{
-    GoBack, GoForward, LogOut, OpenHome, OpenInbox, OpenPeople, OpenReports, OpenTimeline,
+    Dismiss, GoBack, GoForward, LogOut, OpenHome, OpenInbox, OpenPeople, OpenReports, OpenTimeline,
     OpenTimesheet, ToggleSearchMenu, ToggleSync, ToggleTheme, ToggleWorkspaceMenu, Workspace,
 };
 use crate::{
@@ -21,12 +21,14 @@ use crate::{
     },
 };
 
-/// The popovers the title bar opens; at most one is open at a time.
+/// The popovers the title bar and the sidebar's profile footer open; at most one is open at a
+/// time. Esc or choosing a row closes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Menu {
     Sync,
     Workspace,
     Search,
+    Account,
 }
 
 /// Tab reaches every title bar control; Enter or Space presses it.
@@ -298,8 +300,9 @@ fn workspace_menu(name: SharedString, t: &Tokens, mode: Mode) -> impl IntoElemen
         ))
 }
 
-/// A menu row: 34 px, the icon in `icon_fg`, the row lights with the menu's item tint.
-fn menu_row(
+/// A menu row: 34 px, the icon in `icon_fg`, the row lights with the menu's item tint. A click
+/// closes the menu, then runs `action`.
+pub(super) fn menu_row(
     id: &'static str,
     icon: Icon,
     label: &'static str,
@@ -307,10 +310,11 @@ fn menu_row(
     icon_fg: Rgba,
     t: &Tokens,
     action: impl gpui_kit::Action,
-) -> impl IntoElement {
+) -> Stateful<Div> {
     let hov = t.item;
     div()
         .id(id)
+        .debug_selector(move || id.to_owned())
         .role(Role::MenuItem)
         .aria_label(label)
         .occlude()
@@ -323,7 +327,10 @@ fn menu_row(
         .text_color(fg)
         .cursor_pointer()
         .hover(move |style| style.bg(hov))
-        .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+        .on_click(move |_, window, cx| {
+            window.dispatch_action(Box::new(Dismiss), cx);
+            window.dispatch_action(action.boxed_clone(), cx);
+        })
         .child(ui::icon(icon, 16., icon_fg))
         .child(div().flex_1().child(label))
 }

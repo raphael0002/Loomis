@@ -34,8 +34,18 @@ pub struct Pin {
     pub folder: String,
 }
 
+/// Time already logged on `issue` by a paused timer: Pause stops the timer and logs it, Resume
+/// starts a new one on the same issue, and the card's clock adds `seconds` while it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimerCarry {
+    pub issue: IssueId,
+    pub seconds: u32,
+    pub paused: bool,
+}
+
 pub struct Prefs {
     conn: Connection,
+    timer_carry: Option<TimerCarry>,
     width: Option<f32>,
     hidden: bool,
     /// Moving your issue into or out of a started status starts or stops your timer.
@@ -57,8 +67,23 @@ impl Prefs {
              CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value NOT NULL);
              CREATE TABLE IF NOT EXISTS pins (kind TEXT NOT NULL, target BLOB NOT NULL,
                  project BLOB NOT NULL, folder TEXT NOT NULL, at INTEGER NOT NULL,
-                 PRIMARY KEY (kind, target)) WITHOUT ROWID;",
+                 PRIMARY KEY (kind, target)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS timer_carry (one INTEGER PRIMARY KEY CHECK (one = 1),
+                 issue BLOB NOT NULL, seconds INTEGER NOT NULL, paused INTEGER NOT NULL);",
         )?;
+        let timer_carry = conn
+            .query_row(
+                "SELECT issue, seconds, paused FROM timer_carry",
+                [],
+                |row| {
+                    Ok(TimerCarry {
+                        issue: IssueId::from_uuid(Uuid::from_bytes(row.get(0)?)),
+                        seconds: row.get(1)?,
+                        paused: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?;
         let setting = |key: &str| {
             conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
                 row.get::<_, f64>(0)
@@ -78,6 +103,7 @@ impl Prefs {
             .filter(|zoom| zoom.is_finite() && (0.5..=2.0).contains(zoom))
             .unwrap_or(1.0);
         let mut prefs = Self {
+            timer_carry,
             width,
             hidden,
             auto_timer,
@@ -239,6 +265,28 @@ impl Prefs {
             self.pins[*at].1 = when;
         }
         self.sort_pins();
+        Ok(())
+    }
+
+    /// The paused or resumed timer's carried time; `None` when no pause is in play.
+    pub fn timer_carry(&self) -> Option<TimerCarry> {
+        self.timer_carry
+    }
+
+    pub fn set_timer_carry(&mut self, carry: Option<TimerCarry>) -> Result<(), CacheError> {
+        match carry {
+            Some(carry) => self.conn.execute(
+                "INSERT OR REPLACE INTO timer_carry (one, issue, seconds, paused)
+                 VALUES (1, ?1, ?2, ?3)",
+                params![
+                    carry.issue.as_uuid().into_bytes(),
+                    carry.seconds,
+                    carry.paused
+                ],
+            )?,
+            None => self.conn.execute("DELETE FROM timer_carry", [])?,
+        };
+        self.timer_carry = carry;
         Ok(())
     }
 

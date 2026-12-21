@@ -31,6 +31,10 @@ pub(crate) const PULSE: Duration = Duration::from_millis(1600);
 /// A snappy hover spring: critically damped (no bounce), settled in about .15 s.
 pub(crate) const HOVER_SPRING: SpringConfig = SpringConfig::new(900.0, 60.0, 1.0);
 
+/// The sidebar timer card opening on hover: CSS `max-height .25s cubic-bezier(.2,.7,.2,1)` as a
+/// critically damped spring that settles in about .25 s and turns around mid-way.
+pub(crate) const EXPAND_SPRING: SpringConfig = SpringConfig::new(529.0, 46.0, 1.0);
+
 /// Progress bars easing to a new share, the reference's width .2 s.
 pub(crate) const METER_SPRING: SpringConfig = SpringConfig::new(600.0, 48.0, 1.0);
 
@@ -177,6 +181,14 @@ pub(crate) struct Hover<E> {
     style: Option<Box<dyn FnMut(E, f32) -> E>>,
 }
 
+impl<E> Hover<E> {
+    /// Steps the hover value with `config` instead of the quick hover spring.
+    pub(crate) fn spring(mut self, config: SpringConfig) -> Self {
+        self.config = config;
+        self
+    }
+}
+
 impl<E: IntoElement + 'static> Element for Hover<E> {
     type RequestLayoutState = (AnyElement, Rc<Cell<bool>>);
     type PrepaintState = (Rc<Cell<bool>>, Hitbox);
@@ -272,12 +284,14 @@ impl<E: IntoElement + 'static> Element for Hover<E> {
     }
 }
 
-/// The running timer's dot: a soft ring breathing around it.
+/// The running timer's dot: a soft ring breathing around it. Laid out at the dot's size, as the
+/// design's `box-shadow: 0 0 0 3px` ring takes no room.
 pub(crate) fn pulse(dot: f32, color: Rgba, halo: Rgba) -> Div {
     div()
         .flex_none()
         .relative()
         .size(px(dot + 6.))
+        .m(px(-3.))
         .flex()
         .items_center()
         .justify_center()

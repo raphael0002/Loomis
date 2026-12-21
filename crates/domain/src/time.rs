@@ -153,6 +153,47 @@ pub fn clock_text(minutes: u32) -> String {
     format!("{}:{:02}", minutes / 60, minutes % 60)
 }
 
+/// "0:42:10": the sidebar timer card's running clock.
+pub fn seconds_clock_text(seconds: u64) -> String {
+    format!(
+        "{}:{:02}:{:02}",
+        seconds / 3_600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+/// "5h 12m", "0h 05m": the timer card's Today and This week totals.
+pub fn total_text(minutes: u32) -> String {
+    format!("{}h {:02}m", minutes / 60, minutes % 60)
+}
+
+/// Minutes logged on `today` and in its Monday-to-Sunday week, from `(day, minutes)` entries.
+/// Each entry counts on its own day, so a timer running past midnight counts where it logs.
+pub fn timer_totals(entries: impl IntoIterator<Item = (Day, u32)>, today: Day) -> (u32, u32) {
+    let monday = crate::week_start(today);
+    let sunday = monday.plus(6);
+    entries
+        .into_iter()
+        .fold((0, 0), |(on_day, in_week), (day, minutes)| {
+            (
+                on_day + if day == today { minutes } else { 0 },
+                in_week
+                    + if (monday..=sunday).contains(&day) {
+                        minutes
+                    } else {
+                        0
+                    },
+            )
+        })
+}
+
+/// A paused timer's clock: what it carried plus the minutes its run logged. A run under a minute
+/// logs nothing, so it adds nothing, and the clock never shows time that was not logged.
+pub fn paused_seconds(carried: u32, logged_minutes: u16) -> u32 {
+    carried.saturating_add(u32::from(logged_minutes) * 60)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoTimer {
     Start,

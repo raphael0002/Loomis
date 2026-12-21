@@ -13,14 +13,17 @@ use crate::scale::px;
 use client::PinTarget;
 use domain::{ProjectId, progress_step};
 use gpui_kit::{
-    AnimationExt, AnyElement, Div, ElementId, FocusHandle, FontWeight, MouseButton, Rgba, Role,
-    SharedString, Stateful, Window, component::tooltip::Tooltip, div, prelude::*,
+    AnimationExt, AnyElement, BoxShadow, Div, ElementId, FocusHandle, FontWeight, MouseButton,
+    Rgba, Role, SharedString, Stateful, Window, component::tooltip::Tooltip, div, prelude::*,
     transparent_black,
 };
 
 use super::{
-    ColumnLeft, ColumnRight, CreateIssue, OpenHome, OpenInbox, OpenMyIssues, OpenPeople,
-    OpenReports, OpenTimesheet, ToggleSidebar, Workspace, mine::Kind, pins,
+    ColumnLeft, ColumnRight, CreateIssue, LogOut, OpenHome, OpenInbox, OpenMyIssues, OpenPeople,
+    OpenReports, OpenTimesheet, ToggleSidebar, Workspace,
+    mine::Kind,
+    pins,
+    title_bar::{self, Menu},
 };
 use crate::{icons::Icon, motion, theme, ui};
 
@@ -57,9 +60,14 @@ pub(super) struct Focus {
     reports: FocusHandle,
     settings: FocusHandle,
     new_project: FocusHandle,
-    sign_out: FocusHandle,
-    /// The running timer's Stop button.
+    /// The profile row, and the account menu's rows while it is open.
+    pub(super) account: FocusHandle,
+    account_settings: FocusHandle,
+    account_sign_out: FocusHandle,
+    /// The timer card's Start or Stop, Pause or Resume, and Timesheet buttons.
     pub(super) timer: FocusHandle,
+    pub(super) timer_pause: FocusHandle,
+    pub(super) timer_timesheet: FocusHandle,
     /// The right edge, which resizes with the arrow keys.
     splitter: FocusHandle,
     /// Tree rows, project shortcuts and rail buttons, by element id.
@@ -86,8 +94,12 @@ impl Focus {
             reports: stop(),
             settings: stop(),
             new_project: stop(),
-            sign_out: stop(),
+            account: stop(),
+            account_settings: stop(),
+            account_sign_out: stop(),
             timer: stop(),
+            timer_pause: stop(),
+            timer_timesheet: stop(),
             splitter: stop(),
             keyed: HashMap::new(),
             entries: HashMap::new(),
@@ -493,11 +505,7 @@ pub(super) fn place(
     (Some(rail), Some(peeked.into_any_element()))
 }
 
-fn render(
-    this: &mut Workspace,
-    _window: &mut Window,
-    cx: &mut Context<Workspace>,
-) -> Stateful<Div> {
+fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> Stateful<Div> {
     let p = theme::palette(cx);
     let all = projects(this, &p);
     let (counts, mine) = open_counts(this);
@@ -524,7 +532,7 @@ fn render(
         // The list above scrolls under this edge; a hairline ends it instead of a cut-off row.
         .border_t_1()
         .border_color(tokens::sidebar(p.mode).bd)
-        .children(super::time::chip(this, &p, cx))
+        .child(super::time::chip(this, &p, window, cx))
         .children(shortcuts(this, &all, &p, cx));
     div()
         .id("sidebar")
@@ -844,7 +852,6 @@ fn shortcuts(
     )
 }
 
-/// Who is signed in, and Sign out.
 /// A count badge's text: 99 and under as written, more as "99+".
 fn count(n: usize) -> String {
     if n > 99 {
@@ -854,8 +861,11 @@ fn count(n: usize) -> String {
     }
 }
 
+/// The profile footer (`Sidebar.dc.html:112`): avatar with its presence dot, name and email,
+/// and ⋯. The whole row opens the account menu: Settings and Sign out.
 fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
     let p = theme::palette(cx);
+    let t = tokens::sidebar(p.mode);
     let email = {
         let model = this.engine.model();
         model
@@ -863,53 +873,140 @@ fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
             .and_then(|actor| model.member(actor.user))
             .map(|me| SharedString::from(me.email.clone()))
     };
-    div()
-        .flex_none()
-        .border_t_1()
-        .border_color(tokens::sidebar(p.mode).bd)
-        .p(px(8.))
+    let open = this.title_menu == Some(Menu::Account);
+    let (hov, ring) = (t.hov, tokens::FOCUS_RING);
+    let avatar = ui::avatar(&this.user_name, 30., false, &p)
+        .bg(t.av)
+        .text_color(t.av_fg)
         .child(
             div()
+                .absolute()
+                .right(px(-1.))
+                .bottom(px(-1.))
+                .size(px(9.))
+                .rounded_full()
+                .bg(t.presence)
+                .border_2()
+                .border_color(t.bg),
+        );
+    // The 1 px focus border comes out of the design's 7 x 8 padding, so the row stays 44 px.
+    let row = div()
+        .id("account")
+        .debug_selector(|| "account".to_owned())
+        .role(Role::Button)
+        .aria_label(format!("Account menu for {}", this.user_name))
+        .track_focus(&this.sidebar.account)
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .px(px(7.))
+        .py(px(6.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(transparent_black())
+        .cursor_pointer()
+        .when(open, |row| row.bg(hov))
+        .hover(move |style| style.bg(hov))
+        .focus_visible(move |style| style.border_color(ring))
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.toggle_title_menu(Menu::Account, cx);
+            if this.title_menu == Some(Menu::Account) {
+                this.sidebar.account_settings.focus(window, cx);
+            }
+        }))
+        .child(avatar)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
                 .flex()
-                .items_center()
-                .gap(px(10.))
-                .px(px(8.))
-                .py(px(7.))
-                .child(ui::avatar(&this.user_name, 30., true, &p))
+                .flex_col()
+                .gap(px(1.))
                 .child(
                     div()
-                        .id("account")
-                        .role(Role::Label)
-                        .aria_label(this.user_name.clone())
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(this.user_name.clone()),
-                        )
-                        .when_some(email, |who, email| {
-                            who.child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(12.))
-                                    .text_color(tokens::sidebar(p.mode).mu)
-                                    .child(email),
-                            )
-                        }),
+                        .truncate()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.tx)
+                        .child(this.user_name.clone()),
                 )
-                .child(
-                    ui::icon_button("sign-out", "Sign out", Icon::SignOut, &p)
-                        .debug_selector(|| "sign-out".to_owned())
-                        .track_focus(&this.sidebar.sign_out)
-                        .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
-                ),
+                .when_some(email, |who, email| {
+                    who.child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(t.mu)
+                            .child(email),
+                    )
+                }),
         )
+        .child(ui::icon(Icon::More, 16., t.mu));
+    div()
+        .relative()
+        .flex_none()
+        .border_t_1()
+        .border_color(t.bd)
+        .p(px(8.))
+        .child(row)
+        .when(open, |footer| {
+            footer.child(account_menu(&this.sidebar, p.mode))
+        })
+}
+
+/// The account menu, 4 px above the footer's row. The design does not draw it; it takes the
+/// title bar menus' look (UX-07 item 14). Opening it moves focus to its first row.
+fn account_menu(focus: &Focus, mode: theme::Mode) -> impl IntoElement {
+    let t = tokens::title_bar(mode);
+    let ring = tokens::FOCUS_RING;
+    let reachable = |row: Stateful<Div>, handle: &FocusHandle| {
+        row.track_focus(handle)
+            .border_1()
+            .border_color(transparent_black())
+            .focus_visible(move |style| style.border_color(ring))
+    };
+    div()
+        .id("account-menu")
+        .absolute()
+        .left(px(8.))
+        .right(px(8.))
+        .bottom(px(56.))
+        .p(px(6.))
+        .rounded(px(14.))
+        .bg(t.pop)
+        .border_1()
+        .border_color(t.bd2)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(16.), t.sh.into()).blur_radius(px(40.)),
+        ])
+        .occlude()
+        .role(Role::Menu)
+        .aria_label("Account")
+        .flex()
+        .flex_col()
+        .child(reachable(
+            title_bar::menu_row(
+                "account-settings",
+                Icon::Settings,
+                "Settings",
+                t.tx,
+                t.tx.opacity(0.8),
+                &t,
+                OpenPeople,
+            ),
+            &focus.account_settings,
+        ))
+        .child(reachable(
+            title_bar::menu_row(
+                "sign-out",
+                Icon::LogOut,
+                "Sign out",
+                t.danger,
+                t.danger.opacity(0.8),
+                &t,
+                LogOut,
+            ),
+            &focus.account_sign_out,
+        ))
 }
 
 /// The right edge: drag to resize, or focus it and use Left and Right.

@@ -275,6 +275,8 @@ pub(crate) struct Workspace {
     window: AnyWindowHandle,
     /// Redraws the timer chip each time its minute turns; `None` while no timer runs.
     timer_tick: Option<Task<()>>,
+    /// The tray tooltip last set, empty with no timer; `None` before the tray is first set up.
+    tray_tooltip: Option<String>,
     /// Last connection state seen, so `NeedsAuth` is reported once per refusal.
     connection: Connection,
     _bridge: Task<()>,
@@ -375,6 +377,7 @@ impl Workspace {
             sign_out_armed: None,
             window: window.window_handle(),
             timer_tick: None,
+            tray_tooltip: None,
             connection,
             _bridge: bridge,
         }
@@ -965,10 +968,17 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Esc closes the innermost thing first: palette, picker, dialog, inline input or view name,
-    /// description edit, title edit, the X selection, panel, then the newest toast.
+    /// Esc closes the innermost thing first: an open menu, palette, picker, dialog, inline input
+    /// or view name, description edit, title edit, the X selection, panel, then the newest toast.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
+        if let Some(menu) = self.title_menu.take() {
+            // Back to the button that opened it, as the account menu took focus.
+            if menu == title_bar::Menu::Account {
+                self.sidebar.account.focus(window, cx);
+            }
+            return;
+        }
         if self.close_palette(window, cx) || self.close_picker(window, cx) {
             return;
         }

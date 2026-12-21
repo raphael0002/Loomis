@@ -129,6 +129,16 @@ pub(crate) struct Sidebar {
     pub(crate) stop_fg: Rgba,
     pub(crate) live: Rgba,
     pub(crate) live_halo: Rgba,
+    /// The paused timer's dot and halo, and the dot with no timer (`Sidebar.dc.html:231`).
+    pub(crate) paused: Rgba,
+    pub(crate) paused_halo: Rgba,
+    pub(crate) idle: Rgba,
+    /// The profile footer's avatar fill and initials, and its presence dot (`Sidebar.dc.html:114`).
+    pub(crate) av: Rgba,
+    pub(crate) av_fg: Rgba,
+    pub(crate) presence: Rgba,
+    /// Shadow colour of the expanded timer card (`0 10px 28px`).
+    pub(crate) sh: Rgba,
     /// The workspace accent: the selected row bar and the fallback project colour.
     pub(crate) accent: Rgba,
 }
@@ -158,6 +168,13 @@ pub(crate) const fn sidebar(mode: Mode) -> Sidebar {
             stop_fg: argb(0xB91C1CFF),
             live: argb(0x22C55EFF),
             live_halo: argb(0xDCFCE7FF),
+            paused: argb(0xF59E0BFF),
+            paused_halo: argb(0xFEF3C7FF),
+            idle: argb(0xA1A1AAFF),
+            av: argb(0xE0E7FFFF),
+            av_fg: argb(0x3730A3FF),
+            presence: argb(0x16A34AFF),
+            sh: argb(0x1010141A),
             accent: argb(0x5B5BD6FF),
         },
         Mode::Dark => Sidebar {
@@ -182,6 +199,13 @@ pub(crate) const fn sidebar(mode: Mode) -> Sidebar {
             stop_fg: argb(0xFCA5A5FF),
             live: argb(0x22C55EFF),
             live_halo: argb(0x14532DFF),
+            paused: argb(0xF59E0BFF),
+            paused_halo: argb(0x422006FF),
+            idle: argb(0xA1A1AAFF),
+            av: argb(0x2E2B6BFF),
+            av_fg: argb(0xC7D2FEFF),
+            presence: argb(0x16A34AFF),
+            sh: argb(0x00000073),
             accent: argb(0x6366F1FF),
         },
     }

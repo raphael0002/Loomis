@@ -4,28 +4,33 @@
 use std::{collections::HashMap, time::Duration};
 
 use crate::scale::px;
+use client::TimerCarry;
 use domain::{
     Action, AutoTimer, Day, IssueId, Target, TimeEntryId, Worklog, auto_timer, can, clock_text,
-    duration_text, elapsed_minutes, parse_worklog, parse_worklog_on,
+    duration_text, elapsed_minutes, parse_worklog, parse_worklog_on, paused_seconds,
+    seconds_clock_text, timer_totals, total_text,
 };
-use gpui_kit::{AnyElement, FocusHandle, Role, SharedString, Window, div, prelude::*};
+use gpui_kit::{
+    AnyElement, BoxShadow, Div, FocusHandle, Rgba, Role, SharedString, Window, div, prelude::*,
+};
 use protocol::{IssueRow, Op, TimeSource};
 use uuid::Uuid;
 
 use super::{
-    LogTime, Workspace,
+    LogTime, OpenTimesheet, Workspace,
     panel::Aim,
     picker::{Picker, Typed, Value},
     planning::{date_text, issue_key, plain, today},
     sidebar::control,
     thread::now_ms,
 };
-use crate::{icons::Icon, motion, theme, tray, ui};
+use crate::{icons::Icon, motion, theme, tray, ui, ui::tokens};
 use gpui_kit::component::button::ButtonVariants as _;
 
 /// Presets in the Log time picker, in minutes.
 const PRESETS: [u16; 4] = [15, 30, 60, 120];
 const MINUTE_MS: i64 = 60_000;
+const SECOND_MS: i64 = 1_000;
 
 /// "Log 1h 30m today: fixed the redirect", the day `on` unless the query names one.
 fn offer_worklog(query: &str, on: Day) -> Option<String> {
@@ -66,6 +71,37 @@ fn running_minutes(started_ms: Option<i64>, now: i64) -> u32 {
     })
 }
 
+/// Whole seconds a timer started at `started_ms` has run.
+fn running_seconds(started_ms: Option<i64>, now: i64) -> u64 {
+    started_ms.map_or(0, |start| {
+        u64::try_from((now - start).max(0) / SECOND_MS).unwrap_or(0)
+    })
+}
+
+/// Whether `issue` is still there to time: known and not archived.
+fn live_issue(model: &client::Model, issue: IssueId) -> bool {
+    model.issue(issue).is_some_and(|row| !row.archived)
+}
+
+/// The sidebar timer card's state (`run` in `Sidebar.dc.html`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Run {
+    On,
+    Paused,
+    Off,
+}
+
+/// What the sidebar timer card shows.
+pub(super) struct TimerCard {
+    pub(super) run: Run,
+    pub(super) issue: Option<IssueId>,
+    /// The clock: carried time plus this run, in seconds.
+    pub(super) seconds: u64,
+    /// Minutes logged today and this week, the running timer included.
+    pub(super) today: u32,
+    pub(super) week: u32,
+}
+
 impl Workspace {
     /// T: starts your timer on the target issue, moves it there, or stops it when it runs there.
     pub(super) fn toggle_timer(&mut self, cx: &mut Context<Self>) {
@@ -74,22 +110,36 @@ impl Workspace {
         };
         let running = self.engine.model().running_timer().map(|e| (e.id, e.issue));
         match running {
-            Some((id, on)) if on == issue => self.stop_timer(id, cx),
-            _ => self.start_timer(issue, cx),
+            Some((id, on)) if on == issue => {
+                self.stop_timer(id, cx);
+            }
+            // T on the paused task resumes it, as the card's Resume does.
+            None if self
+                .prefs
+                .timer_carry()
+                .is_some_and(|carry| carry.paused && carry.issue == issue) =>
+            {
+                self.timer_pause(cx);
+            }
+            _ => {
+                self.start_timer(issue, cx);
+            }
         }
     }
 
-    fn start_timer(&mut self, issue: IssueId, cx: &mut Context<Self>) {
+    /// Starts your timer on `issue`; false when it could not.
+    fn start_timer(&mut self, issue: IssueId, cx: &mut Context<Self>) -> bool {
         if !self.may(issue, Action::EditIssue) {
-            return self.show_toast("You can view this issue but not log time on it.", cx);
+            self.show_toast("You can view this issue but not log time on it.", cx);
+            return false;
         }
         if !self.can_write(cx) {
-            return;
+            return false;
         }
         let (key, before) = {
             let model = self.engine.model();
             let Some(row) = model.issue(issue) else {
-                return;
+                return false;
             };
             let before = model
                 .running_timer()
@@ -102,25 +152,27 @@ impl Workspace {
             issue,
             day: today(),
         };
-        if self.mutate(op, cx) {
-            let text = match before {
-                Some(before) => format!("Switched the timer from {before} to {key}."),
-                None => format!("Timer started on {key}."),
-            };
-            self.show_toast(text, cx);
-            self.timer_changed(cx);
+        if !self.mutate(op, cx) {
+            return false;
         }
+        let text = match before {
+            Some(before) => format!("Switched the timer from {before} to {key}."),
+            None => format!("Timer started on {key}."),
+        };
+        self.show_toast(text, cx);
+        self.timer_changed(cx);
+        true
     }
 
-    fn stop_timer(&mut self, id: TimeEntryId, cx: &mut Context<Self>) {
+    /// Stops your running timer `id`, giving the minutes it logged (0 under a minute); `None`
+    /// when it could not stop.
+    fn stop_timer(&mut self, id: TimeEntryId, cx: &mut Context<Self>) -> Option<u16> {
         if !self.can_write(cx) {
-            return;
+            return None;
         }
         let (key, minutes) = {
             let model = self.engine.model();
-            let Some(entry) = model.running_timer().filter(|entry| entry.id == id) else {
-                return;
-            };
+            let entry = model.running_timer().filter(|entry| entry.id == id)?;
             let key = model
                 .issue(entry.issue)
                 .map_or_else(String::new, |row| issue_key(&model, row));
@@ -129,41 +181,150 @@ impl Workspace {
                 .and_then(|start| elapsed_minutes(start, now_ms()));
             (key, minutes)
         };
-        if self.mutate(Op::StopTimer { id }, cx) {
-            let text = match minutes {
-                Some(minutes) => format!(
-                    "Stopped the timer on {key}: {} logged.",
-                    duration_text(minutes.into())
-                ),
-                None => format!(
-                    "Stopped the timer on {key}. It ran under a minute, so nothing was logged."
-                ),
-            };
-            self.show_toast(text, cx);
-            self.timer_changed(cx);
+        if !self.mutate(Op::StopTimer { id }, cx) {
+            return None;
         }
+        let text = match minutes {
+            Some(minutes) => format!(
+                "Stopped the timer on {key}: {} logged.",
+                duration_text(minutes.into())
+            ),
+            None => {
+                format!("Stopped the timer on {key}. It ran under a minute, so nothing was logged.")
+            }
+        };
+        self.show_toast(text, cx);
+        self.timer_changed(cx);
+        Some(minutes.unwrap_or(0))
     }
 
-    /// The sidebar chip and the tray menu: stops whatever timer runs.
-    pub(crate) fn stop_running_timer(&mut self, cx: &mut Context<Self>) {
+    /// The tray menu and the Timesheet's Stop: stops whatever timer runs, giving what
+    /// `stop_timer` gives.
+    pub(crate) fn stop_running_timer(&mut self, cx: &mut Context<Self>) -> Option<u16> {
         let running = self.engine.model().running_timer().map(|entry| entry.id);
-        if let Some(id) = running {
-            self.stop_timer(id, cx);
+        running.and_then(|id| self.stop_timer(id, cx))
+    }
+
+    /// What the sidebar timer card shows: on, paused or off, its task, clock and totals.
+    pub(super) fn timer_card(&self) -> TimerCard {
+        let model = self.engine.model();
+        let now = now_ms();
+        let carry = self.prefs.timer_carry();
+        let (run, issue, seconds, running) = match model.running_timer() {
+            Some(entry) => {
+                let carried = carry
+                    .filter(|c| c.issue == entry.issue && !c.paused)
+                    .map_or(0, |c| u64::from(c.seconds));
+                (
+                    Run::On,
+                    Some(entry.issue),
+                    carried + running_seconds(entry.started_ms, now),
+                    Some((entry.day, running_minutes(entry.started_ms, now))),
+                )
+            }
+            // A pause whose task is gone (deleted or archived) shows as off.
+            None => match carry.filter(|c| c.paused && live_issue(&model, c.issue)) {
+                Some(c) => (Run::Paused, Some(c.issue), u64::from(c.seconds), None),
+                None => (Run::Off, None, 0, None),
+            },
+        };
+        let logged = model
+            .my_entries()
+            .map(|entry| (entry.day, u32::from(entry.minutes)));
+        let (day, week) = timer_totals(logged.chain(running), today());
+        TimerCard {
+            run,
+            issue,
+            seconds,
+            today: day,
+            week,
         }
     }
 
-    /// Keeps the chip and the tray in step with your timer: a wake-up each time the shown
-    /// minute turns while one runs, nothing at all while none does.
-    pub(super) fn timer_changed(&mut self, cx: &mut Context<Self>) {
-        let shown = self.timer_text();
-        let tooltip = shown
-            .as_ref()
-            .map(|(key, title, clock)| format!("{key} {title}, {clock}"));
-        let workspace = cx.entity().downgrade();
-        if let Err(error) = tray::show(tooltip, workspace, self.window, cx) {
-            self.show_toast(format!("Loomis could not show its tray icon: {error}"), cx);
+    /// The card's main button: Start on the selected task, or Stop (logging the time).
+    fn timer_main(&mut self, cx: &mut Context<Self>) {
+        match self.timer_card().run {
+            Run::Off => match self.target() {
+                Some(issue) => {
+                    self.start_timer(issue, cx);
+                }
+                None => self.show_toast("Select a task, then start its timer.", cx),
+            },
+            Run::On => {
+                if self.stop_running_timer(cx).is_some() {
+                    self.set_carry(None, cx);
+                }
+            }
+            Run::Paused => {
+                self.set_carry(None, cx);
+                cx.notify();
+            }
         }
-        if shown.is_none() {
+    }
+
+    /// Pause stops the timer and logs its time; Resume starts a new one on the same task.
+    fn timer_pause(&mut self, cx: &mut Context<Self>) {
+        let card = self.timer_card();
+        let Some(issue) = card.issue else {
+            return;
+        };
+        // The clock carries only what was logged, so it always agrees with the Timesheet.
+        let carried = self.prefs.timer_carry().map_or(0, |carry| carry.seconds);
+        let carry = match card.run {
+            Run::On => self.stop_running_timer(cx).map(|logged| TimerCarry {
+                issue,
+                seconds: paused_seconds(carried, logged),
+                paused: true,
+            }),
+            Run::Paused => self.start_timer(issue, cx).then_some(TimerCarry {
+                issue,
+                seconds: carried,
+                paused: false,
+            }),
+            Run::Off => None,
+        };
+        if carry.is_some() {
+            self.set_carry(carry, cx);
+            cx.notify();
+        }
+    }
+
+    fn set_carry(&mut self, carry: Option<TimerCarry>, cx: &mut Context<Self>) {
+        if let Err(error) = self.prefs.set_timer_carry(carry) {
+            self.show_toast(
+                format!("Loomis could not save the paused timer: {error}"),
+                cx,
+            );
+        }
+    }
+
+    /// A pause no longer in play: a timer runs while paused, or the resumed task stopped
+    /// or changed elsewhere (T, the tray, the auto timer).
+    fn drop_stale_carry(&mut self, cx: &mut Context<Self>) {
+        let Some(carry) = self.prefs.timer_carry() else {
+            return;
+        };
+        let stale = {
+            let model = self.engine.model();
+            let running = model.running_timer().map(|entry| entry.issue);
+            !live_issue(&model, carry.issue)
+                || if carry.paused {
+                    running.is_some()
+                } else {
+                    running != Some(carry.issue)
+                }
+        };
+        if stale {
+            self.set_carry(None, cx);
+        }
+    }
+
+    /// Keeps the card and the tray in step with your timer: the card redraws each second
+    /// while one runs (the tray only when its minute turns), nothing at all while none does.
+    pub(super) fn timer_changed(&mut self, cx: &mut Context<Self>) {
+        self.drop_stale_carry(cx);
+        self.show_tray(cx);
+        if self.engine.model().running_timer().is_none() {
             self.timer_tick = None;
             return;
         }
@@ -172,12 +333,21 @@ impl Workspace {
         }
         self.timer_tick = Some(cx.spawn(async move |this, cx| {
             loop {
-                let Ok(Some(wait)) = this.update(cx, |this, _| this.until_next_minute()) else {
+                // With no timer left the tick ends and frees its slot, so the next start spawns
+                // a fresh one.
+                let next = this.update(cx, |this, _| {
+                    let wait = this.until_next_second();
+                    if wait.is_none() {
+                        this.timer_tick = None;
+                    }
+                    wait
+                });
+                let Ok(Some(wait)) = next else {
                     break;
                 };
                 cx.background_executor().timer(wait).await;
                 let ticked = this.update(cx, |this, cx| {
-                    this.timer_changed(cx);
+                    this.show_tray(cx);
                     cx.notify();
                 });
                 if ticked.is_err() {
@@ -187,14 +357,35 @@ impl Workspace {
         }));
     }
 
-    /// How long until the running timer's shown minute turns; `None` when none runs.
-    fn until_next_minute(&self) -> Option<Duration> {
+    /// The tray's tooltip, set again only when its text changes.
+    fn show_tray(&mut self, cx: &mut Context<Self>) {
+        let tooltip = self
+            .timer_text()
+            .map(|(key, title, clock)| format!("{key} {title}, {clock}"));
+        let shown = tooltip.clone().unwrap_or_default();
+        if self.tray_tooltip.as_ref() == Some(&shown) {
+            return;
+        }
+        let workspace = cx.entity().downgrade();
+        match tray::show(tooltip, workspace, self.window, cx) {
+            Ok(()) => self.tray_tooltip = Some(shown),
+            Err(error) => {
+                self.show_toast(format!("Loomis could not show its tray icon: {error}"), cx);
+            }
+        }
+    }
+
+    /// How long until the running timer's shown second turns; `None` when none runs. A timer
+    /// with no start time yet looks again in a second.
+    fn until_next_second(&self) -> Option<Duration> {
         let model = self.engine.model();
-        let started = model.running_timer()?.started_ms?;
-        let into = (now_ms() - started).rem_euclid(MINUTE_MS);
-        // A little past the turn, so an early wake never redraws the old minute.
+        let Some(started) = model.running_timer()?.started_ms else {
+            return Some(Duration::from_secs(1));
+        };
+        let into = (now_ms() - started).rem_euclid(SECOND_MS);
+        // A little past the turn, so an early wake never redraws the old second.
         Some(Duration::from_millis(
-            u64::try_from(MINUTE_MS - into + 50).unwrap_or(1),
+            u64::try_from(SECOND_MS - into + 20).unwrap_or(1),
         ))
     }
 
@@ -415,8 +606,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match todo {
-            AutoTimer::Start => self.start_timer(issue, cx),
-            AutoTimer::Stop => self.stop_running_timer(cx),
+            AutoTimer::Start => {
+                self.start_timer(issue, cx);
+            }
+            AutoTimer::Stop => {
+                self.stop_running_timer(cx);
+            }
         }
     }
 }
@@ -563,18 +758,132 @@ pub(super) fn render_section(
         .into_any_element()
 }
 
-/// The running timer in the sidebar footer; clicking it stops the timer.
-pub(super) fn chip(
+/// The timer card's dot (8 px) with its 3 px ring outside the box, as the design's
+/// `box-shadow: 0 0 0 3px`; it breathes while the timer runs.
+fn timer_dot(run: Run, t: &tokens::Sidebar) -> Div {
+    match run {
+        Run::On => motion::pulse(8., t.live, t.live_halo),
+        Run::Paused | Run::Off => {
+            let halo = if run == Run::Paused {
+                t.paused_halo
+            } else {
+                t.bg.opacity(0.)
+            };
+            let dot = if run == Run::Paused { t.paused } else { t.idle };
+            div()
+                .flex_none()
+                .size(px(14.))
+                .m(px(-3.))
+                .rounded_full()
+                .bg(halo)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().size(px(8.)).rounded_full().bg(dot))
+        }
+    }
+}
+
+/// "WEB-101 Pricing page": the ID in Geist Mono (`mu`), a space and the title in Geist (`tx2`),
+/// one line that truncates as one.
+fn task_line(key: &str, title: &str, t: &tokens::Sidebar) -> gpui_kit::StyledText {
+    let run = |len, family, color: Rgba| gpui_kit::TextRun {
+        len,
+        font: gpui_kit::font(family),
+        color: color.into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    if key.is_empty() {
+        return gpui_kit::StyledText::new(title.to_owned()).with_runs(vec![run(
+            title.len(),
+            theme::FONT,
+            t.tx2,
+        )]);
+    }
+    gpui_kit::StyledText::new(format!("{key} {title}")).with_runs(vec![
+        run(key.len(), theme::MONO, t.mu),
+        run(1 + title.len(), theme::FONT, t.tx2),
+    ])
+}
+
+/// One of the card's Today and This week tiles.
+fn total_tile(name: &'static str, minutes: u32, t: &tokens::Sidebar) -> impl IntoElement {
+    let total = total_text(minutes);
+    div()
+        .id(name)
+        .role(Role::Label)
+        .aria_label(format!("{name}, {total}"))
+        .flex_1()
+        .min_w_0()
+        .py(px(7.))
+        .px(px(9.))
+        .rounded(px(8.))
+        .bg(t.soft)
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(div().text_size(px(11.)).text_color(t.mu).child(name))
+        .child(
+            div()
+                .font_family(theme::MONO)
+                .text_size(px(12.5))
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .font_features(theme::tabular())
+                .child(total),
+        )
+}
+
+/// The text a timer card shows for its task.
+struct CardTask {
+    key: String,
+    title: String,
+    /// Project name and colour.
+    project: Option<(String, Rgba)>,
+    billable: bool,
+}
+
+impl CardTask {
+    fn read(this: &Workspace, card: &TimerCard, t: &tokens::Sidebar) -> Self {
+        let model = this.engine.model();
+        let issue = card.issue.and_then(|id| model.issue(id));
+        let project = issue
+            .and_then(|issue| model.project(issue.project))
+            .map(|project| (project.name.clone(), theme::hex(&project.color, t.accent)));
+        let billable = model.running_timer().is_none_or(|entry| entry.billable);
+        match issue {
+            Some(issue) => Self {
+                key: issue_key(&model, issue),
+                title: issue.title.clone(),
+                project,
+                billable,
+            },
+            None => Self {
+                key: String::new(),
+                title: "No timer running".to_owned(),
+                project: None,
+                billable: true,
+            },
+        }
+    }
+}
+
+/// The card's 40 px row: dot, task, clock, and Start or Stop.
+fn card_row(
     this: &Workspace,
-    p: &theme::Palette,
+    card: &TimerCard,
+    task: &CardTask,
+    t: &tokens::Sidebar,
     cx: &mut Context<Workspace>,
-) -> Option<AnyElement> {
-    let (key, title, clock) = this.timer_text()?;
-    let label = format!("Stop timer on {key}, {clock}");
-    let p = *p;
-    let t = crate::ui::tokens::sidebar(p.mode);
-    let (over, ring) = (t.card_bd_h, crate::ui::tokens::FOCUS_RING);
-    let stop = div()
+) -> Div {
+    let ring = tokens::FOCUS_RING;
+    let (label, icon, fill, ink) = if card.run == Run::Off {
+        ("Start timer", Icon::Play, t.pri, t.on_pri)
+    } else {
+        ("Stop timer and log time", Icon::Stop, t.stop_bg, t.stop_fg)
+    };
+    let button = div()
         .id("timer-chip")
         .debug_selector(|| "timer-chip".to_owned())
         .role(Role::Button)
@@ -585,46 +894,38 @@ pub(super) fn chip(
         .rounded(px(7.))
         .border_1()
         .border_color(gpui_kit::transparent_black())
-        .bg(t.stop_bg)
+        .bg(fill)
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
         .focus_visible(move |style| style.border_color(ring))
-        .on_click(cx.listener(|this, _, _, cx| this.stop_running_timer(cx)))
-        .child(ui::icon(Icon::Stop, 11., t.stop_fg));
-    let card = div()
-        .id("timer-card")
-        .role(Role::Group)
-        .aria_label("Time tracking")
-        .mx(px(12.))
+        .on_click(cx.listener(|this, _, _, cx| this.timer_main(cx)))
+        .child(ui::icon(icon, 12., ink));
+    let name = if task.key.is_empty() {
+        task.title.clone()
+    } else {
+        format!("{} {}", task.key, task.title)
+    };
+    div()
+        .flex_none()
         .h(px(40.))
         .pl(px(12.))
         .pr(px(6.))
-        .rounded(px(12.))
-        .bg(t.card)
-        .border_1()
-        .border_color(t.card_bd)
         .flex()
         .items_center()
         .gap(px(9.))
-        .child(motion::pulse(8., t.live, t.live_halo))
+        .child(timer_dot(card.run, t))
         .child(
             div()
+                .id("timer-task")
+                .role(Role::Label)
+                .aria_label(name)
                 .flex_1()
                 .min_w_0()
-                .flex()
-                .gap(px(5.))
+                .truncate()
                 .text_size(px(12.5))
-                .text_color(t.tx2)
-                .child(
-                    div()
-                        .flex_none()
-                        .font_family(theme::MONO)
-                        .text_color(t.mu)
-                        .child(key),
-                )
-                .child(div().min_w_0().truncate().child(title)),
+                .child(task_line(&task.key, &task.title, t)),
         )
         .child(
             div()
@@ -633,15 +934,169 @@ pub(super) fn chip(
                 .text_size(px(13.))
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .font_features(theme::tabular())
-                .child(clock),
+                .text_color(if card.run == Run::On { t.tx } else { t.mu })
+                .child(seconds_clock_text(card.seconds)),
         )
-        .child(stop);
-    Some(
-        motion::hover("timer-card-hover", card, move |el, amount| {
-            el.border_color(motion::lerp_color(t.card_bd, over, amount))
-        })
-        .into_any_element(),
-    )
+        .child(button)
+}
+
+/// What the card opens to: the task and its project, Today and This week, Pause or Resume and
+/// the Timesheet.
+fn card_details(
+    this: &Workspace,
+    card: &TimerCard,
+    task: CardTask,
+    t: &tokens::Sidebar,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let ring = tokens::FOCUS_RING;
+    let (dot, meta) = task
+        .project
+        .map_or((t.accent, String::new()), |(name, color)| {
+            let kind = if task.billable {
+                "Billable"
+            } else {
+                "Not billable"
+            };
+            (color, format!("{name} · {kind}"))
+        });
+    let button = |id: &'static str, focus: &FocusHandle| {
+        div()
+            .id(id)
+            .debug_selector(move || id.to_owned())
+            .role(Role::Button)
+            .track_focus(focus)
+            .flex_1()
+            .h(px(30.))
+            .rounded(px(8.))
+            .border_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.5))
+            .font_weight(gpui_kit::FontWeight::MEDIUM)
+            .cursor_pointer()
+            .focus_visible(move |style| style.border_color(ring))
+    };
+    let pause = if card.run == Run::On {
+        "Pause"
+    } else {
+        "Resume"
+    };
+    let heading = div()
+        .pt(px(10.))
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .line_height(gpui_kit::relative(1.35))
+                .line_clamp(2)
+                .child(task.title),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.))
+                .text_color(t.mu)
+                .child(div().flex_none().size(px(7.)).rounded_full().bg(dot))
+                .child(meta),
+        );
+    let actions = div()
+        .flex()
+        .gap(px(6.))
+        .child(
+            button("timer-pause", &this.sidebar.timer_pause)
+                .aria_label(pause)
+                .border_color(t.ctl_bd)
+                .bg(t.ctl)
+                .text_color(t.tx)
+                .on_click(cx.listener(|this, _, _, cx| this.timer_pause(cx)))
+                .child(pause),
+        )
+        .child(
+            button("timer-timesheet", &this.sidebar.timer_timesheet)
+                .aria_label("Timesheet")
+                .border_color(gpui_kit::transparent_black())
+                .bg(t.pri)
+                .text_color(t.on_pri)
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenTimesheet), cx))
+                .child("Timesheet"),
+        );
+    div()
+        .flex_none()
+        .px(px(12.))
+        .pb(px(12.))
+        .border_t_1()
+        .border_color(t.bd)
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(heading)
+        .child(
+            div()
+                .flex()
+                .gap(px(6.))
+                .child(total_tile("Today", card.today, t))
+                .child(total_tile("This week", card.week, t)),
+        )
+        .child(actions)
+}
+
+/// The sidebar's timer card (`Sidebar.dc.html` "Time tracking"): a 40 px row with the dot,
+/// the task, the clock and Start or Stop; under the pointer (or with focus inside) it opens to
+/// its details. Off, it stays closed.
+pub(super) fn chip(
+    this: &Workspace,
+    p: &theme::Palette,
+    window: &Window,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let t = tokens::sidebar(p.mode);
+    let card = this.timer_card();
+    let task = CardTask::read(this, &card, &t);
+    let open = card.run != Run::Off;
+    let row = card_row(this, &card, &task, &t, cx);
+    let details = open.then(|| card_details(this, &card, task, &t, cx));
+    let focus = &this.sidebar;
+    let focused = [&focus.timer, &focus.timer_pause, &focus.timer_timesheet]
+        .iter()
+        .any(|handle| handle.is_focused(window));
+    let body = div()
+        .id("timer-card")
+        .debug_selector(|| "timer-card".to_owned())
+        .role(Role::Group)
+        .aria_label("Time tracking")
+        .mx(px(12.))
+        .rounded(px(12.))
+        .bg(t.card)
+        .border_1()
+        .border_color(t.card_bd)
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(row)
+        .children(details);
+    motion::hover("timer-card-hover", body, move |el, amount| {
+        // Focus inside keeps it open for the keyboard.
+        let amount = match (open, focused) {
+            (false, _) => 0.,
+            (true, true) => 1.,
+            (true, false) => amount,
+        };
+        el.max_h(px(42. + 220. * amount))
+            .border_color(motion::lerp_color(t.card_bd, t.card_bd_h, amount))
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(10.), t.sh.opacity(t.sh.a * amount).into())
+                    .blur_radius(px(28.)),
+            ])
+    })
+    .spring(motion::EXPAND_SPRING)
+    .into_any_element()
 }
 
 #[cfg(test)]

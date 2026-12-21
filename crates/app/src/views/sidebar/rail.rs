@@ -3,6 +3,8 @@ use crate::scale::px;
 use crate::ui::tokens;
 use gpui_kit::{Div, ElementId, FocusHandle, Role, SharedString, Stateful, div, prelude::*};
 
+use domain::{clock_text, seconds_clock_text};
+
 use super::{Workspace, projects, tip};
 use crate::{
     icons::Icon,
@@ -10,7 +12,7 @@ use crate::{
     ui,
     views::{
         ColumnLeft, ColumnRight, CreateIssue, OpenHome, OpenInbox, OpenMyIssues, OpenPeople,
-        OpenReports, OpenTimesheet, ToggleSidebar, mine::Kind,
+        OpenReports, OpenTimesheet, ToggleSidebar, mine::Kind, planning::issue_key, time::Run,
     },
 };
 
@@ -271,35 +273,55 @@ fn shortcuts(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> 
         .collect()
 }
 
-/// The running timer's clock.
-fn timer(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<Stateful<Div>> {
-    let (key, _, clock) = this.timer_text()?;
+/// The timer's clock (h:mm); opens the Timesheet.
+fn timer(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    let t = tokens::sidebar(p.mode);
+    let card = this.timer_card();
+    let key = {
+        let model = this.engine.model();
+        card.issue
+            .and_then(|id| model.issue(id))
+            .map(|issue| issue_key(&model, issue))
+    };
+    let (label, clock) = match key {
+        Some(key) if card.run != Run::Off => (
+            format!("Timer {} on {key}", seconds_clock_text(card.seconds)),
+            clock_text(u32::try_from(card.seconds / 60).unwrap_or(u32::MAX)),
+        ),
+        _ => ("No timer running".to_owned(), "0:00".to_owned()),
+    };
+    let dot = match card.run {
+        Run::On => t.live,
+        Run::Paused => t.paused,
+        Run::Off => t.idle,
+    };
     let focus = this.sidebar.keyed(&SharedString::from("rail-timer"), cx);
     let ring = crate::ui::tokens::FOCUS_RING;
-    Some(tip(
+    tip(
         div()
             .id("rail-timer")
             .debug_selector(|| "rail-timer".to_owned())
-            .role(Role::Button)
-            .aria_label(format!("Stop timer on {key}, {clock}"))
+            .role(Role::Link)
+            .aria_label(label.clone())
             .track_focus(&focus)
             .cursor_pointer()
             .focus_visible(move |style| style.border_color(ring))
-            .on_click(cx.listener(|this, _, _, cx| this.stop_running_timer(cx)))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenTimesheet), cx))
             .flex_none()
             .w(px(48.))
             .h(px(44.))
             .mb(px(6.))
             .rounded(px(10.))
             .border_1()
-            .border_color(tokens::sidebar(p.mode).ctl_bd)
-            .bg(tokens::sidebar(p.mode).card)
+            .border_color(t.ctl_bd)
+            .bg(t.card)
+            .text_color(t.tx)
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
             .gap(px(3.))
-            .child(div().size(px(7.)).rounded_full().bg(theme::LIVE))
+            .child(div().size(px(7.)).rounded_full().bg(dot))
             .child(
                 div()
                     .font_family(theme::MONO)
@@ -308,8 +330,8 @@ fn timer(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Opti
                     .font_features(theme::tabular())
                     .child(clock),
             ),
-        format!("Stop timer on {key}"),
-    ))
+        label,
+    )
 }
 
 pub(super) fn render(this: &mut Workspace, cx: &mut Context<Workspace>) -> Stateful<Div> {
@@ -356,7 +378,7 @@ pub(super) fn render(this: &mut Workspace, cx: &mut Context<Workspace>) -> State
                 .gap(px(4.))
                 .children(shortcuts),
         )
-        .children(timer)
+        .child(timer)
         .child(
             div()
                 .id("rail-account")
