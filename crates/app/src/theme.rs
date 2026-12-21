@@ -78,7 +78,6 @@ pub(crate) struct Palette {
     /// Popovers and menus.
     pub(crate) popover: Rgba,
     /// The halo around the "Synced" dot.
-    pub(crate) live_halo: Rgba,
     /// Window close button on hover.
     pub(crate) close: Rgba,
     /// Sidebar rows under the pointer, and the row that is open.
@@ -142,7 +141,6 @@ impl Palette {
                 info_bg: c(0xef_ec_ff),
                 key: c(0xff_ff_ff),
                 popover: c(0xff_ff_ff),
-                live_halo: c(0xd1_fa_e5),
                 close: c(0xc4_2b_1c),
                 hover: c(0xee_ef_f7),
                 active: c(0xe9_e6_ff),
@@ -182,7 +180,6 @@ impl Palette {
                 info_bg: rgba(0x6e_5f_f2, 0.18),
                 key: c(0x1f_21_2c),
                 popover: c(0x14_16_1f),
-                live_halo: c(0x14_53_2d),
                 close: c(0xc4_2b_1c),
                 hover: c(0x17_19_23),
                 active: c(0x23_21_3d),

@@ -572,7 +572,8 @@ pub(super) fn chip(
     let (key, title, clock) = this.timer_text()?;
     let label = format!("Stop timer on {key}, {clock}");
     let p = *p;
-    let (over, ring) = (p.border_heavy, p.accent_text);
+    let t = crate::ui::tokens::sidebar(p.mode);
+    let (over, ring) = (t.card_bd_h, crate::ui::tokens::FOCUS_RING);
     let stop = div()
         .id("timer-chip")
         .debug_selector(|| "timer-chip".to_owned())
@@ -584,14 +585,14 @@ pub(super) fn chip(
         .rounded(px(7.))
         .border_1()
         .border_color(gpui_kit::transparent_black())
-        .bg(p.stop_bg)
+        .bg(t.stop_bg)
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
         .focus_visible(move |style| style.border_color(ring))
         .on_click(cx.listener(|this, _, _, cx| this.stop_running_timer(cx)))
-        .child(ui::icon(Icon::Stop, 11., p.bad));
+        .child(ui::icon(Icon::Stop, 11., t.stop_fg));
     let card = div()
         .id("timer-card")
         .role(Role::Group)
@@ -601,13 +602,13 @@ pub(super) fn chip(
         .pl(px(12.))
         .pr(px(6.))
         .rounded(px(12.))
-        .bg(p.card)
+        .bg(t.card)
         .border_1()
-        .border_color(p.card_border)
+        .border_color(t.card_bd)
         .flex()
         .items_center()
         .gap(px(9.))
-        .child(motion::pulse(8., theme::LIVE, p.live_halo))
+        .child(motion::pulse(8., t.live, t.live_halo))
         .child(
             div()
                 .flex_1()
@@ -615,12 +616,12 @@ pub(super) fn chip(
                 .flex()
                 .gap(px(5.))
                 .text_size(px(12.5))
-                .text_color(p.text_2)
+                .text_color(t.tx2)
                 .child(
                     div()
                         .flex_none()
                         .font_family(theme::MONO)
-                        .text_color(p.text_muted)
+                        .text_color(t.mu)
                         .child(key),
                 )
                 .child(div().min_w_0().truncate().child(title)),
@@ -636,8 +637,8 @@ pub(super) fn chip(
         )
         .child(stop);
     Some(
-        motion::hover("timer-card-hover", card, move |el, t| {
-            el.border_color(motion::lerp_color(p.card_border, over, t))
+        motion::hover("timer-card-hover", card, move |el, amount| {
+            el.border_color(motion::lerp_color(t.card_bd, over, amount))
         })
         .into_any_element(),
     )

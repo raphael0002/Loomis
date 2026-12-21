@@ -119,9 +119,16 @@ pub(crate) struct Sidebar {
     pub(crate) ctl_hov: Rgba,
     pub(crate) card: Rgba,
     pub(crate) card_bd: Rgba,
+    /// The timer card's border on hover.
+    pub(crate) card_bd_h: Rgba,
     pub(crate) soft: Rgba,
     pub(crate) pri: Rgba,
     pub(crate) on_pri: Rgba,
+    /// The timer's stop button, the live dot and its halo.
+    pub(crate) stop_bg: Rgba,
+    pub(crate) stop_fg: Rgba,
+    pub(crate) live: Rgba,
+    pub(crate) live_halo: Rgba,
     /// The workspace accent: the selected row bar and the fallback project colour.
     pub(crate) accent: Rgba,
 }
@@ -143,9 +150,14 @@ pub(crate) const fn sidebar(mode: Mode) -> Sidebar {
             ctl_hov: argb(0xF4F4F5FF),
             card: argb(0xFFFFFFFF),
             card_bd: argb(0xE7E7EAFF),
+            card_bd_h: argb(0xD4D4D8FF),
             soft: argb(0xF5F5F6FF),
             pri: argb(0x0A0A0BFF),
             on_pri: argb(0xFFFFFFFF),
+            stop_bg: argb(0xFEE2E2FF),
+            stop_fg: argb(0xB91C1CFF),
+            live: argb(0x22C55EFF),
+            live_halo: argb(0xDCFCE7FF),
             accent: argb(0x5B5BD6FF),
         },
         Mode::Dark => Sidebar {
@@ -162,9 +174,14 @@ pub(crate) const fn sidebar(mode: Mode) -> Sidebar {
             ctl_hov: argb(0x1B1B20FF),
             card: argb(0x111114FF),
             card_bd: argb(0x232329FF),
+            card_bd_h: argb(0x34343CFF),
             soft: argb(0x18181CFF),
             pri: argb(0xF4F4F5FF),
             on_pri: argb(0x0A0A0BFF),
+            stop_bg: argb(0x3A1618FF),
+            stop_fg: argb(0xFCA5A5FF),
+            live: argb(0x22C55EFF),
+            live_halo: argb(0x14532DFF),
             accent: argb(0x6366F1FF),
         },
     }
