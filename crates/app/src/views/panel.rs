@@ -8,8 +8,8 @@ use domain::{
     TimeEntryId, UserId, issue_title,
 };
 use gpui_kit::{
-    AnyElement, Div, Entity, FocusHandle, Focusable, FontWeight, ImageSource, Resource, Role,
-    SharedString, Window,
+    AnyElement, BoxShadow, ClipboardItem, Div, Entity, FocusHandle, Focusable, FontWeight,
+    ImageSource, Resource, Rgba, Role, SharedString, Window,
     component::{
         Sizable as _,
         button::ButtonVariants as _,
@@ -20,11 +20,11 @@ use gpui_kit::{
     div,
     prelude::*,
 };
-use protocol::{Assignee, BudgetKind, IssuePatch, Op, Set};
+use protocol::{ActivityField, Assignee, BudgetKind, IssuePatch, Op, Set};
 use uuid::Uuid;
 
 use super::{
-    ArchiveIssue, CopyBranch, Layout, PickCycle, PickEstimate, PickMilestone, PickParent,
+    ArchiveIssue, Layout, PickCycle, PickEstimate, PickMilestone, PickParent, ToggleDone,
     Workspace, github,
     picker::{Choice, Picker, PickerEvent, Value},
     planning::{self, Options},
@@ -32,7 +32,7 @@ use super::{
     thread::{self, Thread},
     time,
 };
-use crate::{icons::Icon, shell, theme, ui};
+use crate::{icons::Icon, shell, theme, ui, ui::tokens};
 
 pub(super) struct Panel {
     pub(super) issue: IssueId,
@@ -238,6 +238,14 @@ impl Workspace {
         });
         self.engine.open_thread(Some(issue));
         cx.notify();
+    }
+
+    /// Closes the sheet, keeping what was typed in its title and description, as leaving them
+    /// would (a click on Close or on the scrim; Esc reverts instead).
+    pub(super) fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_title(window, cx);
+        self.save_description(false, window, cx);
+        self.close_panel(window, cx);
     }
 
     /// Shows another project: an open panel or picker for an issue elsewhere closes, after
@@ -631,6 +639,30 @@ impl Workspace {
             | Aim::RepeatDays(_) => {}
         }
         self.close_picker(window, cx);
+    }
+
+    /// Mark done or Reopen (`domain::done_toggle`); a toast says so when there is nowhere to go.
+    pub(super) fn toggle_done(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.target() else {
+            return;
+        };
+        let state = {
+            let model = self.engine.model();
+            let Some(issue) = model.issue(id) else {
+                return;
+            };
+            let mut states: Vec<_> = model
+                .states()
+                .filter(|s| s.project == issue.project)
+                .collect();
+            states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+            let states: Vec<_> = states.iter().map(|s| (s.id, s.category)).collect();
+            domain::done_toggle(&states, issue.state)
+        };
+        match state {
+            Some(state) => self.pick_all(&[id], Value::State(state), cx),
+            None => self.show_toast("This project has no status to move it to.", cx),
+        }
     }
 
     /// Gives every issue in `ids` `value`, as one undo step.
@@ -1037,6 +1069,8 @@ pub(super) fn render(
 ) -> Option<AnyElement> {
     let p = theme::palette(cx);
     let selected = this.selected;
+    let steps = !this.screen_open();
+    let page = tokens::page(p.mode);
     let panel = this.panel.as_mut()?;
     let model = this.engine.model();
     let issue = model.issue(panel.issue)?;
@@ -1068,7 +1102,13 @@ pub(super) fn render(
     let time = time::section(&model, issue);
     let description = issue.description_md.clone();
     let thread_view = thread::view(&model, issue, &panel.thread);
-    let region = format!("{number} {}", issue.title);
+    let region = format!("{number} {} details", issue.title);
+    let project = model.project(issue.project).map_or_else(
+        || (String::new(), p.accent),
+        |project| (project.name.clone(), theme::hex(&project.color, p.accent)),
+    );
+    let meta = created(&model, issue);
+    let done = category.is_some_and(|look| look.category == StatusCategory::Done);
     let viewers = viewer_names(&model, issue.id);
     let unset = unset_extras(&model, issue);
     drop(model);
@@ -1098,33 +1138,23 @@ pub(super) fn render(
     let git = git.map(|lines| github::render_section(lines, &mut panel.sections, &p, cx));
     let thread = thread::render(&mut panel.thread, thread_view, &p, cx);
     Some(
-        div()
-            .id("panel")
-            .role(Role::Region)
-            .aria_label(region)
-            .w(px(420.))
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .rounded(px(8.))
-            .bg(p.surface)
-            .border_1()
-            .border_color(p.border)
-            .child(header(number, &viewers, &p, cx))
+        sheet(region, &page)
+            .child(header(&number, project, steps, &viewers, &p, cx))
             .child(
                 div()
                     .id("panel-body")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .pt(px(18.))
                     .px(px(20.))
-                    .py(px(16.))
+                    .pb(px(24.))
                     .flex()
                     .flex_col()
-                    .gap(px(18.))
+                    .gap(px(20.))
                     .child(
                         div()
+                            .debug_selector(|| "sheet-title".to_owned())
                             .text_size(px(18.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(Input::new(&panel.title).aria_label("Title")),
@@ -1135,8 +1165,60 @@ pub(super) fn render(
                     .children(git.map(|section| divided(section, &p)))
                     .child(divided(thread, &p)),
             )
+            .child(footer(meta, done, &p))
             .into_any_element(),
     )
+}
+
+/// The sheet: 540 px of card against the right edge, lifted off the page by its shadow
+/// (`Main.dc.html:201`).
+fn sheet(region: String, page: &tokens::PageColors) -> gpui_kit::Stateful<Div> {
+    div()
+        .id("panel")
+        .role(Role::Dialog)
+        .aria_label(region)
+        .w(px(540.))
+        .max_w_full()
+        .h_full()
+        .flex()
+        .flex_col()
+        .bg(page.card)
+        .border_l_1()
+        .border_color(page.b1)
+        .shadow(vec![
+            BoxShadow::new(px(-24.), px(0.), page.sheet_sh.into()).blur_radius(px(48.)),
+        ])
+        // Clicks on the sheet stay on it; the scrim behind takes the rest.
+        .occlude()
+}
+
+/// "Created by Asha Gurung on Nov 28" (`Main.dc.html:295`). Until the issue's history loads,
+/// the day comes from its id, which holds the time it was made.
+fn created(model: &client::Model, issue: &protocol::IssueRow) -> String {
+    let history = model.history(issue.id);
+    let made = history.and_then(|history| {
+        history
+            .activity
+            .iter()
+            .find(|row| row.field == ActivityField::Created)
+    });
+    let Some(ms) = made.map(|row| row.at_ms).or_else(|| made_ms(issue.id)) else {
+        return String::new();
+    };
+    let day = planning::date_text(planning::day_at(ms), planning::today());
+    match made
+        .and_then(|row| row.actor)
+        .and_then(|user| model.member(user))
+    {
+        Some(member) => format!("Created by {} on {day}", member.name),
+        None => format!("Created on {day}"),
+    }
+}
+
+/// When a `UUIDv7` id was made, in milliseconds since 1970.
+fn made_ms(id: IssueId) -> Option<i64> {
+    let (seconds, nanos) = id.as_uuid().get_timestamp()?.to_unix();
+    Some(i64::try_from(seconds).ok()? * 1000 + i64::from(nanos / 1_000_000))
 }
 
 /// The rarely set properties this issue has no value for: their rows stay hidden until set.
@@ -1223,61 +1305,121 @@ fn viewer_names(model: &client::Model, issue: IssueId) -> Vec<String> {
         .collect()
 }
 
-/// The issue's key, and who else has it open.
-/// The issue's key and who else is viewing it, then its quick actions and Close.
+/// The sheet's header: where the issue lives and its key, who else has it open, then Previous,
+/// Next, Copy and Close (`Main.dc.html:204-213`).
 fn header(
-    number: String,
+    number: &str,
+    project: (String, Rgba),
+    steps: bool,
     viewers: &[String],
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
-    let action =
-        |id: &'static str, label: &'static str, glyph, action: Box<dyn gpui_kit::Action>| {
-            ui::icon_button(id, label, glyph, p)
-                .debug_selector(move || id.to_owned())
-                // Each has its key, so Tab goes from the issue straight to its title.
-                .tab_stop(false)
-                .on_click(move |_, window, cx| {
-                    window.dispatch_action(action.boxed_clone(), cx);
-                })
-        };
+    let page = tokens::page(p.mode);
+    let button = |id: &'static str, label: &'static str, glyph, size| {
+        ui::icon_button_sized(id, label, glyph, size, p)
+            .debug_selector(move || id.to_owned())
+            // Each has its key, so Tab goes from the issue straight to its title.
+            .tab_stop(false)
+    };
+    let key = number.to_owned();
     div()
-        .h(px(48.))
-        .pl(px(20.))
+        .h(px(52.))
+        .flex_none()
+        .pl(px(18.))
         .pr(px(10.))
         .flex()
         .items_center()
-        .gap(px(4.))
+        .gap(px(6.))
         .border_b_1()
-        .border_color(p.card_border)
+        .border_color(page.b1)
         .child(
             div()
                 .flex_1()
-                .font_family(theme::MONO)
-                .text_size(px(12.))
-                .text_color(p.text_faint)
-                .child(number),
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(13.))
+                .text_color(page.mu)
+                .child(div().flex_none().size(px(8.)).rounded_full().bg(project.1))
+                .child(div().min_w_0().truncate().child(project.0))
+                .child(ui::icon(Icon::Chevron, 12., page.mu))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(theme::MONO)
+                        .font_features(theme::tabular())
+                        .text_color(page.tx2)
+                        .child(number.to_owned()),
+                ),
         )
         .children(viewing(viewers, p))
-        .child(action(
-            "panel-branch",
-            "Copy branch name, Shift+B",
-            Icon::Branch,
-            Box::new(CopyBranch),
-        ))
-        .child(action(
-            "panel-archive",
-            "Archive or restore, Ctrl+Delete",
-            Icon::Archive,
-            Box::new(ArchiveIssue),
-        ))
+        // J and K step issues only on the board and the list.
+        .when(steps, |row| {
+            row.child(button("panel-prev", "Previous task, K", Icon::ChevronUp, 16.)
+                .on_click(cx.listener(|this, _, window, cx| this.step(-1, 0, window, cx))),)
+            .child(button("panel-next", "Next task, J", Icon::ChevronDown, 16.)
+                .on_click(cx.listener(|this, _, window, cx| this.step(1, 0, window, cx))),)
+        })
         .child(
-            ui::icon_button("panel-close", "Close, Esc", Icon::X, p)
-                .debug_selector(|| "panel-close".to_owned())
-                .tab_stop(false)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.close_panel(window, cx);
-                })),
+            button("panel-copy", "Copy task ID", Icon::Link, 15.).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(key.clone()));
+                    this.show_toast(format!("{key} copied"), cx);
+                },
+            )),
+        )
+        .child(div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(page.b2))
+        .child(
+            button("panel-close", "Close, Esc", Icon::X, 16.).on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.close_sheet(window, cx);
+                },
+            )),
+        )
+}
+
+/// The sheet's footer: who made the issue and when, then Delete and Mark done or Reopen
+/// (`Main.dc.html:294-298`).
+fn footer(meta: String, done: bool, p: &theme::Palette) -> Div {
+    let page = tokens::page(p.mode);
+    let label = if done { "Reopen" } else { "Mark done" };
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .py(px(12.))
+        .pl(px(20.))
+        .pr(px(16.))
+        .border_t_1()
+        .border_color(page.b1)
+        .bg(page.card)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.))
+                .text_color(page.mu)
+                .child(meta),
+        )
+        .child(
+            ui::sheet_button("panel-archive", "Delete", false, p)
+                .accessibility_label("Delete, Ctrl+Delete")
+                .text_color(page.bad_fg)
+                .child("Delete")
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(ArchiveIssue), cx)),
+        )
+        .child(
+            ui::sheet_button("panel-done", label, true, p)
+                .accessibility_label(format!("{label}, Shift+D"))
+                .px(px(14.))
+                .gap(px(6.))
+                .child(ui::icon(Icon::MarkDone, 13., page.onpri))
+                .child(label)
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleDone), cx)),
         )
 }
 

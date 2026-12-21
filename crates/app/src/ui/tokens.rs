@@ -305,6 +305,10 @@ pub(crate) struct PageColors {
     pub(crate) row_sel: Rgba,
     /// Status pills, to do, in progress, in review, done: (fill, text).
     pub(crate) status_pills: [(Rgba, Rgba); 4],
+    /// The details sheet: the scrim over the page and the sheet's left shadow, the same in both
+    /// themes (`rgba(10,10,11,.18)`, `rgba(16,16,20,.14)`; `Main.dc.html:200-201`).
+    pub(crate) scrim: Rgba,
+    pub(crate) sheet_sh: Rgba,
 }
 
 pub(crate) const fn page(mode: Mode) -> PageColors {
@@ -373,6 +377,8 @@ const LIGHT_PAGE: PageColors = PageColors {
     ok_fg: argb(0x15803DFF),
     track: argb(0xF0F0F2FF),
     sh: argb(0x1010140A),
+    scrim: argb(0x0A0A0B2E),
+    sheet_sh: argb(0x10101424),
 };
 
 const DARK_PAGE: PageColors = PageColors {
@@ -431,6 +437,8 @@ const DARK_PAGE: PageColors = PageColors {
     ok_fg: argb(0x4ADE80FF),
     track: argb(0x1F1F25FF),
     sh: argb(0x00000000),
+    scrim: argb(0x0A0A0B2E),
+    sheet_sh: argb(0x10101424),
 };
 
 /// The design's four avatar pairs (`tokens.json` "avatars", light then dark), in its people's

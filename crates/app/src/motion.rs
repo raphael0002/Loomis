@@ -19,8 +19,8 @@ pub(crate) const ENTER: Duration = Duration::from_millis(350);
 pub(crate) const POPOVER: Duration = Duration::from_millis(150);
 /// Chevrons turning and other small state changes: the reference's .15 s.
 pub(crate) const QUICK: Duration = Duration::from_millis(150);
-/// The issue panel sliding in.
-pub(crate) const PANEL: Duration = Duration::from_millis(200);
+/// The details sheet sliding in (`.sheet{animation:slide .22s}`, `Main.dc.html:32`).
+pub(crate) const SHEET: Duration = Duration::from_millis(220);
 /// The sidebar folding to its rail, the reference's .2 s.
 pub(crate) const SIDEBAR: Duration = Duration::from_millis(200);
 /// Chart bars growing in when a screen opens.
@@ -133,16 +133,18 @@ pub(crate) fn overlay_in(
         .child(child)
 }
 
-/// The issue panel arriving from the right edge.
-pub(crate) fn panel_in(
+/// The details sheet arriving from 24 px right of its place, fading in
+/// (`@keyframes slide`, `Main.dc.html:31`).
+pub(crate) fn sheet_in(
     id: impl Into<ElementId>,
     child: impl IntoElement + 'static,
 ) -> gpui_kit::AnimationElement<gpui_kit::Div> {
     div()
+        .h_full()
         .with_animation(
             id,
-            Animation::new(PANEL).with_easing(ease_standard),
-            |el, t| el.opacity(t).relative().left(px(16.0 * (1.0 - t))),
+            Animation::new(SHEET).with_easing(ease_standard),
+            |el, t| el.opacity(t).relative().left(px(24.0 * (1.0 - t))),
         )
         .child(child)
 }

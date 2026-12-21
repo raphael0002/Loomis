@@ -1,6 +1,9 @@
 //! The signed-in title bar in the v3 design (design/v3/source/TitleBar.dc.html): the workspace,
 //! Back and Forward, the search field, sync state, the theme switch, the Inbox bell and the
 //! caption buttons. Sizes and colours are the design's; actions are the app's own.
+/// The title bar's height (`Main.dc.html`, `.tb` 40 px); layers under it start here.
+pub(super) const HEIGHT: f32 = 40.;
+
 use crate::scale::px;
 use client::Connection;
 use gpui_kit::{
@@ -117,7 +120,7 @@ pub(super) fn render(
         .id("title-bar")
         .relative()
         .flex_none()
-        .h(px(40.))
+        .h(px(HEIGHT))
         .w_full()
         .flex()
         .items_center()

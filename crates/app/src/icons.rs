@@ -58,8 +58,6 @@ macro_rules! icons {
 icons! {
     Mark => stroke "3", "M7 7v10M12 7v6M17 7v8";
     CheckAll => stroke "1.8", "M18 6L7 17l-5-5M22 10l-7.5 7.5L13 16";
-    Branch => stroke "1.8", "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9";
-    Archive => stroke "1.8", "M3 4h18v4H3zM5 8v12h14V8M10 12h4";
     X => stroke "2", "M18 6L6 18M6 6l12 12";
     Check => stroke "2", "M5 12.5l4.5 4.5L19 7.5";
     Doc => stroke "1.8", "M7 3h7l5 5v13H7zM14 3v5h5";
@@ -87,6 +85,10 @@ icons! {
     Close => raw "0 0 10 10", r##"<path d="M.5 .5l9 9M9.5 .5l-9 9" stroke="#000" stroke-width="1" stroke-linecap="round" fill="none"/>"##;
     Chevron => stroke "2", "M9 6l6 6l-6 6";
     ChevronDown => stroke "2", "M6 9l6 6l6-6";
+    // The details sheet (`Main.dc.html:201-300`).
+    ChevronUp => stroke "2", "M6 15l6-6l6 6";
+    Link => stroke "1.9", "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7";
+    MarkDone => stroke "2.4", "M5 12l5 5l9-10";
     // The list's pieces (`Main.dc.html:157-176`).
     Fold => stroke "2.2", "M6 9l6 6l6-6";
     Tick => stroke "3.4", "M5 12l5 5l9-10";

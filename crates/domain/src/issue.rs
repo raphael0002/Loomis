@@ -145,5 +145,28 @@ pub fn issue_title(raw: &str) -> Result<&str, DomainError> {
     }
 }
 
+/// Where Mark done or Reopen moves an issue (`Main.dc.html:470`). `states` are its project's, in
+/// board order. A done issue reopens into the first in-progress status, else the first to-do one;
+/// any other goes to the first done status. `None` when there is nowhere to go.
+pub fn done_toggle<Id: Copy + PartialEq>(
+    states: &[(Id, StatusCategory)],
+    current: Id,
+) -> Option<Id> {
+    let first = |category| {
+        states
+            .iter()
+            .find(|(_, of)| *of == category)
+            .map(|(id, _)| *id)
+    };
+    let done = states
+        .iter()
+        .any(|(id, category)| *id == current && *category == StatusCategory::Done);
+    if done {
+        first(StatusCategory::InProgress).or_else(|| first(StatusCategory::Todo))
+    } else {
+        first(StatusCategory::Done)
+    }
+}
+
 #[cfg(test)]
 mod tests;

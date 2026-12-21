@@ -49,7 +49,7 @@ use gpui_kit::{
 };
 use protocol::{Op, RejectCode};
 
-use crate::{motion, theme, ui};
+use crate::{motion, theme, ui, ui::tokens};
 use list::IssueList;
 use new_project::{NewProject, Submitted};
 
@@ -122,6 +122,7 @@ actions!(
         PickCycle,
         AttachFile,
         ArchiveIssue,
+        ToggleDone,
         PurgeIssue,
         ToggleArchived,
         ToggleTimer,
@@ -861,19 +862,59 @@ impl Workspace {
         )
     }
 
-    /// The open screen, or the issues, with the issue panel beside them. Pages whose rows are
-    /// issues keep the panel beside them too.
+    /// The open screen, or the issues.
     fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::Div {
         let main = div().flex_1().min_h_0().min_w_0().flex();
-        let beside = self.sprints.is_some() || self.github.is_some() || self.timeline.is_some();
-        let main = match self.screen(window, cx) {
-            Some(screen) if !beside => return main.child(screen),
+        match self.screen(window, cx) {
             Some(screen) => main.child(screen),
             None => main.child(list::render(self, window, cx)),
-        };
-        main.children(
-            panel::render(self, window, cx)
-                .map(|panel| motion::panel_in("issue-panel", panel).into_any_element()),
+        }
+    }
+
+    /// The details sheet over everything under the title bar, on a scrim that closes it
+    /// (`Main.dc.html:199-201`). Pages whose rows are issues open it too.
+    fn sheet_layer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        let rows_are_issues =
+            self.sprints.is_some() || self.github.is_some() || self.timeline.is_some();
+        if self.screen_open() && !rows_are_issues {
+            return None;
+        }
+        let sheet = panel::render(self, window, cx)?;
+        let page = tokens::page(theme::palette(cx).mode);
+        Some(
+            div()
+                .absolute()
+                .top(px(title_bar::HEIGHT))
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .child(
+                    div()
+                        .id("sheet-scrim")
+                        .absolute()
+                        .size_full()
+                        .bg(page.scrim)
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.close_sheet(window, cx);
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .bottom_0()
+                        .child(motion::sheet_in("sheet-in", sheet)),
+                )
+                .into_any_element(),
         )
     }
 
@@ -1255,6 +1296,7 @@ impl Render for Workspace {
                         .child(self.content(window, cx)),
                 ),
             )
+            .children(self.sheet_layer(window, cx))
             .children(peeked)
             .children(self.dialog_layer())
             .when_some(
@@ -1265,20 +1307,33 @@ impl Render for Workspace {
                 self.palette.as_ref().map(palette::Shown::view),
                 |root, palette| root.child(centered(80., motion::pop_in("palette-in", palette))),
             )
-            .when(!self.toasts.is_empty(), |root| {
-                root.child(
-                    div()
-                        .absolute()
-                        .bottom(px(24.))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .children(self.toasts.iter().map(|toast| {
-                            motion::fade_rise(("toast-in", toast.id), toast_view(toast, &p, cx), 6.)
-                        })),
-                )
-            })
+            .children(self.toast_layer(&p, cx))
+    }
+}
+
+impl Workspace {
+    /// The toasts, centred 24 px above the bottom edge.
+    fn toast_layer(&self, p: &theme::Palette, cx: &mut Context<Self>) -> Option<gpui_kit::Div> {
+        if self.toasts.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .absolute()
+                .bottom(px(24.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .children(self.toasts.iter().map(|toast| {
+                    motion::fade_rise(
+                        ("toast-in", toast.id),
+                        // Undo and Close on a toast stay on it.
+                        div().occlude().child(toast_view(toast, p, cx)),
+                        6.,
+                    )
+                })),
+        )
     }
 }
 
@@ -1341,6 +1396,7 @@ fn planning_actions(
         .on_action(cx.listener(|this, _: &ArchiveIssue, window, cx| {
             this.archive_or_restore(window, cx);
         }))
+        .on_action(cx.listener(|this, _: &ToggleDone, _, cx| this.toggle_done(cx)))
         .on_action(cx.listener(|this, _: &PurgeIssue, _, cx| this.purge(cx)))
         .on_action(cx.listener(|this, _: &ToggleArchived, _, cx| this.toggle_show_archived(cx)))
 }
@@ -1497,15 +1553,21 @@ fn sidebar_actions(
     .on_action(cx.listener(|this, _: &TogglePin, _, cx| this.toggle_pin(cx)))
 }
 
-/// A floating view, centred across the window, `top` pixels down.
+/// A floating view, centred across the window, `top` pixels down: the picker or the palette. A
+/// clear backdrop over the whole window takes the click that closes it, so that click reaches
+/// nothing else, the sheet's scrim included.
 fn centered(top: f32, view: impl IntoElement) -> impl IntoElement {
     div()
         .absolute()
-        .top(px(top))
+        .top_0()
+        .pt(px(top))
         .left_0()
         .right_0()
+        .bottom_0()
+        .occlude()
         .flex()
         .justify_center()
+        .items_start()
         .child(view)
 }
 

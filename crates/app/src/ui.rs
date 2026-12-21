@@ -36,17 +36,20 @@ pub(crate) fn icon_button(
     glyph: Icon,
     p: &Palette,
 ) -> Button {
-    icon_button_in(Button::new(id), label, glyph, tokens::page(p.mode).tx3)
+    icon_button_sized(id, label, glyph, 16., p)
 }
 
-fn icon_button_in(
-    button: Button,
+/// An icon button whose glyph is `size` px, for the places the design draws it smaller.
+pub(crate) fn icon_button_sized(
+    id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     glyph: Icon,
-    ink: Rgba,
+    size: f32,
+    p: &Palette,
 ) -> Button {
+    let ink = tokens::page(p.mode).tx3;
     let label = label.into();
-    button
+    Button::new(id)
         .ghost()
         .accessibility_label(label.clone())
         .tooltip(label)
@@ -55,7 +58,7 @@ fn icon_button_in(
         // The kit pads a button with children as if it held a label; an icon alone fills it.
         .px_0()
         .rounded(px(8.))
-        .child(icon(glyph, 16., ink))
+        .child(icon(glyph, size, ink))
 }
 
 /// A full-size fill that eases in under the pointer: put it first in a `relative()` control,
@@ -360,6 +363,30 @@ pub(crate) fn primary(
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(p.on_primary)
+}
+
+/// A 34 px button, 9 px round (`Main.dc.html:269, 296-297`): `pri` when `main`, else outlined.
+/// The caller adds the icon and text.
+pub(crate) fn sheet_button(
+    id: &'static str,
+    label: &'static str,
+    main: bool,
+    p: &Palette,
+) -> Button {
+    let button = Button::new(id)
+        .debug_selector(move || id.to_owned())
+        .accessibility_label(label)
+        .flex_none()
+        .h(px(34.))
+        .px(px(12.))
+        .rounded(px(9.))
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM);
+    if main {
+        button.primary().text_color(p.on_primary)
+    } else {
+        button.outline()
+    }
 }
 
 /// The design's `sh`: cards and outlined buttons at rest (`0 1px 2px`, none in dark).

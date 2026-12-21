@@ -16,9 +16,9 @@ use super::{
     Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue, ReactToComment,
     ReadAll, RemoveExpense, RemoveRate, ReplyToComment, SaveAsTemplate, SaveView, SendToTriage,
     SetBilling, SetHoursBudget, SetMilestoneTarget, SetMoneyBudget, SetProjectDates,
-    ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleExpenseBillable, ToggleFinance,
-    ToggleLayout, TogglePin, ToggleRead, ToggleSidebar, ToggleTheme, ToggleTimer, TriageAccept,
-    TriageDecline, Undo, ZoomIn, ZoomOut, ZoomReset,
+    ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleDone, ToggleExpenseBillable,
+    ToggleFinance, ToggleLayout, TogglePin, ToggleRead, ToggleSidebar, ToggleTheme, ToggleTimer,
+    TriageAccept, TriageDecline, Undo, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// Where a command's keys work.
@@ -68,7 +68,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 106] = [
+pub(super) static COMMANDS: [Command; 107] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -84,6 +84,7 @@ pub(super) static COMMANDS: [Command; 106] = [
     command!("Attach file", AttachFile, ["shift-a"], scope: Free, listed: true),
     command!("Archive or restore issue", ArchiveIssue, ["ctrl-delete"], scope: Free, listed: true),
     command!("Delete issue for good", PurgeIssue, ["shift-delete"], scope: Free, listed: true),
+    command!("Mark done or reopen", ToggleDone, ["shift-d"], scope: Free, listed: true),
     command!("Show or hide archived issues", ToggleArchived, ["alt-a"], scope: Free, listed: true),
     command!("Start or stop the timer", ToggleTimer, ["t"], scope: Free, listed: true),
     command!("Log time", LogTime, ["shift-t"], scope: Free, listed: true),
