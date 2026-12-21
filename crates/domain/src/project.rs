@@ -1,5 +1,7 @@
 //! Project attributes used by rules.
 
+use crate::Day;
+
 /// Public projects are readable by every workspace member; private ones only by project members.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Visibility {
@@ -38,6 +40,52 @@ pub fn suggest_key(name: &str) -> Option<String> {
         key = key.repeat(2);
     }
     valid_key(&key).then_some(key)
+}
+
+/// How a project is doing against its dates (UX-06 D8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Health {
+    OnTrack,
+    AtRisk,
+    OffTrack,
+}
+
+/// Behind by at most this many percentage points of the schedule is still on track.
+const SLACK_POINTS: i64 = 10;
+
+/// Health from the project's dates and its leaf issues: an issue with sub-issues counts through
+/// them, so `done` of `leaves` is the finest-grained share of work done. Past the end with open
+/// work is off track; otherwise on track while the done share is at most `SLACK_POINTS` behind
+/// the share of days gone, at risk when further behind. No dates, no days between them, or no
+/// work: no health.
+pub fn health(
+    start: Option<Day>,
+    target: Option<Day>,
+    today: Day,
+    done: u32,
+    leaves: u32,
+) -> Option<Health> {
+    let (start, target) = (start?, target?);
+    let span = i64::from(target.days()) - i64::from(start.days());
+    if span <= 0 || leaves == 0 {
+        return None;
+    }
+    let done = done.min(leaves);
+    if done == leaves {
+        return Some(Health::OnTrack);
+    }
+    if today.days() > target.days() {
+        return Some(Health::OffTrack);
+    }
+    let gone = (i64::from(today.days()) - i64::from(start.days())).clamp(0, span);
+    // Cross-multiplied, so no rounding: done/leaves + slack/100 >= gone/span.
+    let ahead = (i64::from(done) * 100 + SLACK_POINTS * i64::from(leaves)) * span;
+    let needed = gone * 100 * i64::from(leaves);
+    Some(if ahead >= needed {
+        Health::OnTrack
+    } else {
+        Health::AtRisk
+    })
 }
 
 #[cfg(test)]

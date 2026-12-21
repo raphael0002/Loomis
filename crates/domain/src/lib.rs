@@ -80,7 +80,7 @@ pub use planning::{
     TEMPLATE_NAME_MAX, attachment_mime, attachment_name, creates_cycle, estimate, issue_labels,
     label_color, label_name, milestone_name, recurrence_due, template_name,
 };
-pub use project::{Visibility, suggest_key, valid_key};
+pub use project::{Health, Visibility, health, suggest_key, valid_key};
 pub use role::{MembershipStatus, ProjectRole, WorkspaceRole};
 pub use sort_key::SortKey;
 pub use time::{
