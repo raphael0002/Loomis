@@ -18,8 +18,11 @@ impl Workspace {
         if self.screen_open() {
             return None;
         }
+        // Read before taking the model: a second read lock on this thread can deadlock behind a
+        // waiting sync writer.
+        let (target, open) = (self.target(), self.open_view());
         let model = self.engine.model();
-        if let Some(issue) = self.target().and_then(|id| model.issue(id)) {
+        if let Some(issue) = target.and_then(|id| model.issue(id)) {
             let key = model.project(issue.project).map_or("", |p| p.key.as_str());
             return Some((
                 issue.project,
@@ -27,7 +30,7 @@ impl Workspace {
                 format!("{key}-{}", issue.number),
             ));
         }
-        let (id, name) = self.open_view()?;
+        let (id, name) = open?;
         let project = model.view(id)?.project;
         Some((project, PinTarget::View(id), format!("view “{name}”")))
     }

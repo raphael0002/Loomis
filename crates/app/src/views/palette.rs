@@ -307,19 +307,26 @@ impl Workspace {
     /// With an empty field the selected project's pins lead; then a move, matching commands,
     /// and projects, views and issues.
     fn palette_rows(&self, query: &str) -> Vec<Row> {
-        let model = self.engine.model();
-        let key = |project| model.project(project).map_or("", |p| p.key.as_str());
-        let mut rows = Vec::new();
-        if query.trim().is_empty() {
-            rows.extend(self.pinned().into_iter().map(|(target, label)| Row {
+        // Pins first, before the model is held: `pinned` reads it too, and a second read lock on
+        // this thread can deadlock behind a waiting sync writer.
+        let pins = if query.trim().is_empty() {
+            self.pinned()
+        } else {
+            Vec::new()
+        };
+        let mut rows: Vec<Row> = pins
+            .into_iter()
+            .map(|(target, label)| Row {
                 item: match target {
                     PinTarget::Issue(id) => Item::Issue(id),
                     PinTarget::View(id) => Item::View(id),
                 },
                 label,
                 detail: "Pinned".into(),
-            }));
-        }
+            })
+            .collect();
+        let model = self.engine.model();
+        let key = |project| model.project(project).map_or("", |p| p.key.as_str());
         if let Some((issue, state)) = model.move_intent(query) {
             let issue = model.issue(issue);
             let state = model.states().find(|s| s.id == state);
