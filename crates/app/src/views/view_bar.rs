@@ -456,10 +456,38 @@ impl Workspace {
 
     /// X: picks the selected row, or puts it back.
     pub(super) fn toggle_chosen(&mut self, cx: &mut Context<Self>) {
-        if self.layout == domain::Layout::List {
+        if self.list_keys() {
             self.list.toggle_chosen();
             cx.notify();
         }
+    }
+
+    /// Ctrl+A: picks every task the view shows, or clears the pick when all are picked, as the
+    /// head's check box does.
+    pub(super) fn choose_all(&mut self, cx: &mut Context<Self>) {
+        if self.list_keys() {
+            self.list.choose_all();
+            cx.notify();
+        }
+    }
+
+    /// Z: folds every group, or opens them all when none is open, as the chevrons do. A
+    /// folded row's focus goes to the page, so keys keep working.
+    pub(super) fn fold_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.list_keys() {
+            return;
+        }
+        match self.list.fold_all() {
+            Some(true) => self.focus.focus(window, cx),
+            Some(false) => {}
+            None => return,
+        }
+        cx.notify();
+    }
+
+    /// The list's keys act only while the list itself shows, not under another page.
+    fn list_keys(&self) -> bool {
+        self.layout == domain::Layout::List && !self.screen_open()
     }
 }
 

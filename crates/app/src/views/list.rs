@@ -626,6 +626,37 @@ impl IssueList {
         self.built = None;
     }
 
+    /// Picks every shown issue, or none when all are picked already.
+    pub(super) fn choose_all(&mut self) {
+        let all = self.shown.clone();
+        let every = all.iter().all(|id| self.chosen.contains(id));
+        self.choose(&all, !every);
+    }
+
+    /// Folds every group, or opens them all when none is open: `Some(true)` when it folded,
+    /// `None` when the list has no groups.
+    pub(super) fn fold_all(&mut self) -> Option<bool> {
+        let keys: Vec<GroupKey> = self
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Group { key, .. } => Some(*key),
+                Entry::Issue { .. } => None,
+            })
+            .collect();
+        if keys.is_empty() {
+            return None;
+        }
+        let fold = keys.iter().any(|key| !self.folded.contains(key));
+        if fold {
+            self.folded.extend(keys);
+        } else {
+            self.folded.clear();
+        }
+        self.built = None;
+        Some(fold)
+    }
+
     /// Picks `ids`, or takes them out of the pick.
     fn choose(&mut self, ids: &[IssueId], on: bool) {
         self.chosen.retain(|id| !ids.contains(id));

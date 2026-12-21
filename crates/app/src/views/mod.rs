@@ -77,6 +77,8 @@ actions!(
         OpenFilter,
         ClearFilters,
         ToggleChosen,
+        ChooseAll,
+        FoldAll,
         Undo,
         GroupBy,
         OrderBy,
@@ -943,7 +945,7 @@ impl Workspace {
     }
 
     /// People, the Inbox, Time & budget, Insights, Home or My issues is shown instead of the issues.
-    fn screen_open(&self) -> bool {
+    pub(super) fn screen_open(&self) -> bool {
         self.people.is_some()
             || self.inbox.is_some()
             || self.budget.is_some()
@@ -1471,6 +1473,8 @@ fn view_actions(
     root.on_action(cx.listener(|this, _: &OpenFilter, window, cx| this.open_filter(window, cx)))
         .on_action(cx.listener(|this, _: &ClearFilters, _, cx| this.clear_filters(cx)))
         .on_action(cx.listener(|this, _: &ToggleChosen, _, cx| this.toggle_chosen(cx)))
+        .on_action(cx.listener(|this, _: &ChooseAll, _, cx| this.choose_all(cx)))
+        .on_action(cx.listener(|this, _: &FoldAll, window, cx| this.fold_all(window, cx)))
         .on_action(cx.listener(Workspace::undo))
         .on_action(cx.listener(|this, _: &GroupBy, window, cx| this.open_grouping(window, cx)))
         .on_action(cx.listener(|this, _: &OrderBy, window, cx| this.open_order(window, cx)))

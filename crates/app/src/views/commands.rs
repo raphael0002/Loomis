@@ -4,18 +4,18 @@ use gpui_kit::{Action, KeyBinding};
 
 use super::{
     AddExpense, AddRate, ArchiveIssue, ArchivePerson, AttachFile, ChangeCurrency,
-    ChangeProjectRole, ChangeRole, ChangeTimeZone, ClearFilters, ColumnLeft, ColumnRight,
-    CommentOnIssue, ConnectRepository, CopyBranch, CopyInvite, CreateIssue, CreateProject,
-    DeleteComment, DeleteView, DisconnectRepository, Dismiss, EditComment, EditDescription,
-    ExportProfit, FocusNext, FocusPrevious, GoBack, GoForward, GroupBy, InvitePeople, LogTime,
-    MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject, OpenBudget, OpenDocs,
-    OpenFilter, OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMyIssues, OpenPalette,
-    OpenPeople, OpenRepeat, OpenReports, OpenSprints, OpenTimeline, OpenTimesheet, OpenTriage,
-    OrderBy, PickAssignee, PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone, PickParent,
-    PickPriority, PickStatus, PreviousIssue, PreviousProject, Project1, Project2, Project3,
-    Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue, ReactToComment,
-    ReadAll, RemoveExpense, RemoveRate, ReplyToComment, SaveAsTemplate, SaveView, SendToTriage,
-    SetBilling, SetHoursBudget, SetMilestoneTarget, SetMoneyBudget, SetProjectDates,
+    ChangeProjectRole, ChangeRole, ChangeTimeZone, ChooseAll, ClearFilters, ColumnLeft,
+    ColumnRight, CommentOnIssue, ConnectRepository, CopyBranch, CopyInvite, CreateIssue,
+    CreateProject, DeleteComment, DeleteView, DisconnectRepository, Dismiss, EditComment,
+    EditDescription, ExportProfit, FocusNext, FocusPrevious, FoldAll, GoBack, GoForward, GroupBy,
+    InvitePeople, LogTime, MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject,
+    OpenBudget, OpenDocs, OpenFilter, OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMyIssues,
+    OpenPalette, OpenPeople, OpenRepeat, OpenReports, OpenSprints, OpenTimeline, OpenTimesheet,
+    OpenTriage, OrderBy, PickAssignee, PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone,
+    PickParent, PickPriority, PickStatus, PreviousIssue, PreviousProject, Project1, Project2,
+    Project3, Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue,
+    ReactToComment, ReadAll, RemoveExpense, RemoveRate, ReplyToComment, SaveAsTemplate, SaveView,
+    SendToTriage, SetBilling, SetHoursBudget, SetMilestoneTarget, SetMoneyBudget, SetProjectDates,
     ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleDone, ToggleExpenseBillable,
     ToggleFinance, ToggleLayout, TogglePin, ToggleRead, ToggleSidebar, ToggleTheme, ToggleTimer,
     TriageAccept, TriageDecline, Undo, ZoomIn, ZoomOut, ZoomReset,
@@ -68,7 +68,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 107] = [
+pub(super) static COMMANDS: [Command; 109] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -91,6 +91,8 @@ pub(super) static COMMANDS: [Command; 107] = [
     command!("Turn auto timer on or off", ToggleAutoTimer, ["alt-t"], scope: Free, listed: true),
     command!("Comment", CommentOnIssue, ["m"], scope: Free, listed: true),
     command!("Select issue", ToggleChosen, ["x"], scope: Free, listed: true),
+    command!("Select all issues", ChooseAll, ["ctrl-a"], scope: Free, listed: true),
+    command!("Fold or unfold all groups", FoldAll, ["z"], scope: Free, listed: true),
     command!("Switch between list and board", ToggleLayout, ["ctrl-b"], scope: Free, listed: true),
     command!("Filter issues", OpenFilter, ["f"], scope: Free, listed: true),
     command!("Clear filters", ClearFilters, ["shift-f"], scope: Free, listed: true),
