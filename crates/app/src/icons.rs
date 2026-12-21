@@ -93,6 +93,7 @@ icons! {
     Tasks => stroke "1.8", "M9 11l2 2l4-4M5 4h14v16H5z";
     Clock => stroke "1.8", "M12 21a9 9 0 1 0 0-18a9 9 0 1 0 0 18zM12 7v5l3 2";
     Reports => stroke "1.8", "M5 20V11M12 20V5M19 20v-6";
+    Insights => stroke "1.8", "M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z";
     Settings => stroke "1.8", "M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4";
     Keyboard => stroke "1.8", "M3 7h18v10H3zM7 10.5h.01M11 10.5h.01M15 10.5h.01M7 14h10";
     Board => stroke "1.8", "M4 4h5v16H4zM10.5 4h4v10h-4zM16 4h4v7h-4z";

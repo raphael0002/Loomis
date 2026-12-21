@@ -1,4 +1,4 @@
-//! The sidebar, as in the reference: Create issue and collapse, the main pages, the workspace's
+//! The sidebar, as in the reference: Create task and collapse, the main pages, the workspace's
 //! projects as a tree (each opens to its List, Board, saved views, Insights, Time & budget and
 //! GitHub), pins and recent issues, the running timer, project shortcuts (Ctrl+1…9) and the
 //! account. Ctrl+\ collapses it to a 68 px rail; the left edge then peeks the whole sidebar over
@@ -19,8 +19,8 @@ use gpui_kit::{
 };
 
 use super::{
-    ColumnLeft, ColumnRight, CreateIssue, LogOut, OpenHome, OpenInbox, OpenMyIssues, OpenPeople,
-    OpenReports, OpenTimesheet, ToggleSidebar, Workspace,
+    ColumnLeft, ColumnRight, CreateIssue, LogOut, OpenHome, OpenInbox, OpenInsights, OpenMyIssues,
+    OpenPeople, OpenReports, OpenTimesheet, ToggleSidebar, Workspace,
     mine::Kind,
     pins,
     title_bar::{self, Menu},
@@ -58,6 +58,7 @@ pub(super) struct Focus {
     my_issues: FocusHandle,
     timesheet: FocusHandle,
     reports: FocusHandle,
+    insights: FocusHandle,
     settings: FocusHandle,
     new_project: FocusHandle,
     /// The profile row, and the account menu's rows while it is open.
@@ -92,6 +93,7 @@ impl Focus {
             my_issues: stop(),
             timesheet: stop(),
             reports: stop(),
+            insights: stop(),
             settings: stop(),
             new_project: stop(),
             account: stop(),
@@ -565,7 +567,7 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .child(resize_edge(&this.sidebar.splitter, cx))
 }
 
-/// Create issue, and the button that collapses the sidebar.
+/// Create task, and the button that collapses the sidebar.
 fn top(this: &Workspace, p: &theme::Palette) -> Div {
     let (over, ring) = (
         tokens::sidebar(p.mode).ctl_hov,
@@ -594,7 +596,7 @@ fn top(this: &Workspace, p: &theme::Palette) -> Div {
         .id("create-issue")
         .debug_selector(|| "create-issue".to_owned())
         .role(Role::Button)
-        .aria_label("Create issue, C")
+        .aria_label("Create task, C")
         .aria_keyshortcuts("C")
         .track_focus(&this.sidebar.create);
     let collapse = div()
@@ -619,7 +621,7 @@ fn top(this: &Workspace, p: &theme::Palette) -> Div {
                 .font_weight(FontWeight::MEDIUM)
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
                 .child(ui::icon(Icon::Plus, 14., tokens::sidebar(p.mode).tx))
-                .child("Create issue"),
+                .child("Create task"),
         )
         .child(tip(
             outlined(collapse, "collapse-sidebar")
@@ -634,7 +636,6 @@ fn top(this: &Workspace, p: &theme::Palette) -> Div {
         ))
 }
 
-/// The main pages: Home, Inbox, My issues and Settings.
 /// One page in the nav: its icon and name, marked when it is the one open.
 fn nav_page(
     id: &'static str,
@@ -666,6 +667,8 @@ fn nav_page(
         .child(div().flex_1().child(name))
 }
 
+/// The main pages, in the design's order: Home, Inbox, My tasks, Timesheet, Reports, Insights
+/// and Settings.
 fn nav(this: &Workspace, mine: usize, p: &theme::Palette) -> Div {
     let t = tokens::sidebar(p.mode);
     let unread = this.engine.model().unread();
@@ -677,8 +680,8 @@ fn nav(this: &Workspace, mine: usize, p: &theme::Palette) -> Div {
         n => format!("Inbox, {n} unread, G then I"),
     };
     let mine_label = match mine {
-        0 => "My issues, G then M".to_owned(),
-        n => format!("My issues, {n} open, G then M"),
+        0 => "My tasks, G then M".to_owned(),
+        n => format!("My tasks, {n} open, G then M"),
     };
     let s = &this.sidebar;
     div()
@@ -717,7 +720,7 @@ fn nav(this: &Workspace, mine: usize, p: &theme::Palette) -> Div {
         .child(
             page(
                 "my-issues-entry",
-                "My issues",
+                "My tasks",
                 mine_label,
                 Icon::Tasks,
                 this.showing(Kind::MyIssues),
@@ -728,39 +731,54 @@ fn nav(this: &Workspace, mine: usize, p: &theme::Palette) -> Div {
                 row.child(ui::badge(count(mine), t.ctl_bd, t.tx2))
             }),
         )
-        .child(
-            page(
-                "timesheet-entry",
-                "Timesheet",
-                "Timesheet, G then T".to_owned(),
-                Icon::Clock,
-                this.timesheet.is_some(),
-                &s.timesheet,
-            )
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenTimesheet), cx)),
+        .children(plain_pages(this, p))
+}
+
+/// The nav's pages with no count: Timesheet, Reports, Insights and Settings.
+fn plain_pages(this: &Workspace, p: &theme::Palette) -> [Stateful<Div>; 4] {
+    let page = |id, name, label, glyph, current, focus: &FocusHandle| {
+        nav_page(id, name, label, (glyph, current), focus, p)
+    };
+    let s = &this.sidebar;
+    [
+        page(
+            "timesheet-entry",
+            "Timesheet",
+            "Timesheet, G then T".to_owned(),
+            Icon::Clock,
+            this.timesheet.is_some(),
+            &s.timesheet,
         )
-        .child(
-            page(
-                "reports-entry",
-                "Reports",
-                "Reports, G then R".to_owned(),
-                Icon::Reports,
-                this.reports.is_some(),
-                &s.reports,
-            )
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenReports), cx)),
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenTimesheet), cx)),
+        page(
+            "reports-entry",
+            "Reports",
+            "Reports, G then R".to_owned(),
+            Icon::Reports,
+            this.reports.is_some(),
+            &s.reports,
         )
-        .child(
-            page(
-                "settings-entry",
-                "Settings",
-                "Settings, Ctrl+Shift+M".to_owned(),
-                Icon::Settings,
-                this.people.is_some(),
-                &s.settings,
-            )
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx)),
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenReports), cx)),
+        // The selected project's Insights until the workspace Insights page lands.
+        page(
+            "insights-entry",
+            "Insights",
+            "Insights, Ctrl+Shift+I".to_owned(),
+            Icon::Insights,
+            this.insights.is_some(),
+            &s.insights,
         )
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInsights), cx)),
+        page(
+            "settings-entry",
+            "Settings",
+            "Settings, Ctrl+Shift+M".to_owned(),
+            Icon::Settings,
+            this.people.is_some(),
+            &s.settings,
+        )
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx)),
+    ]
 }
 
 /// One button per project, like the reference's spaces: the first nine name their Ctrl+digit.

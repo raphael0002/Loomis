@@ -11,8 +11,9 @@ use crate::{
     theme::{self, Palette},
     ui,
     views::{
-        ColumnLeft, ColumnRight, CreateIssue, OpenHome, OpenInbox, OpenMyIssues, OpenPeople,
-        OpenReports, OpenTimesheet, ToggleSidebar, mine::Kind, planning::issue_key, time::Run,
+        ColumnLeft, ColumnRight, CreateIssue, OpenHome, OpenInbox, OpenInsights, OpenMyIssues,
+        OpenPeople, OpenReports, OpenTimesheet, ToggleSidebar, mine::Kind, planning::issue_key,
+        time::Run,
     },
 };
 
@@ -72,7 +73,7 @@ fn button(
     tip(control, name.to_owned())
 }
 
-/// The primary Create issue button.
+/// The primary Create task button.
 fn create_button(focus: &FocusHandle, p: &Palette) -> Stateful<Div> {
     let ring = crate::ui::tokens::FOCUS_RING;
     tip(
@@ -80,7 +81,7 @@ fn create_button(focus: &FocusHandle, p: &Palette) -> Stateful<Div> {
             .id("rail-create")
             .debug_selector(|| "rail-create".to_owned())
             .role(Role::Button)
-            .aria_label("Create issue, C")
+            .aria_label("Create task, C")
             .track_focus(focus)
             .flex_none()
             .w(px(40.))
@@ -107,14 +108,42 @@ fn create_button(focus: &FocusHandle, p: &Palette) -> Stateful<Div> {
                 ),
             ))
             .child(ui::icon(Icon::Plus, 16., tokens::sidebar(p.mode).on_pri)),
-        "Create issue",
+        "Create task",
     )
 }
 
-/// Expand, Create issue and the main pages.
+/// The bordered button that opens the full sidebar.
+fn expand_button(focus: &FocusHandle, p: &Palette) -> Stateful<Div> {
+    button(
+        "expand-sidebar",
+        "Expand sidebar, Ctrl+\\",
+        Icon::SidebarExpand,
+        false,
+        focus,
+        p,
+    )
+    .border_color(tokens::sidebar(p.mode).ctl_bd)
+    .bg(tokens::sidebar(p.mode).ctl)
+    .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx))
+}
+
+/// The Inbox button's unread dot, ringed in the rail's background.
+fn unread_dot(p: &Palette) -> Div {
+    div()
+        .absolute()
+        .top(px(6.))
+        .right(px(8.))
+        .size(px(7.))
+        .rounded_full()
+        .bg(theme::UNREAD)
+        .border(px(1.5))
+        .border_color(tokens::sidebar(p.mode).bg)
+}
+
+/// Expand, Create task and the main pages.
 fn pages(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Vec<Stateful<Div>> {
     let mut focus = |id: &'static str| this.sidebar.keyed(&SharedString::from(id), cx);
-    let (expand, create, home, inbox, mine, timesheet, reports, settings) = (
+    let (expand, create, home, inbox, mine, timesheet, reports, insights, settings) = (
         focus("rail-expand"),
         focus("rail-create"),
         focus("rail-home"),
@@ -122,20 +151,11 @@ fn pages(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Vec<
         focus("rail-my-issues"),
         focus("rail-timesheet"),
         focus("rail-reports"),
+        focus("rail-insights"),
         focus("rail-settings"),
     );
     let unread = this.engine.model().unread() > 0;
-    let expand = button(
-        "expand-sidebar",
-        "Expand sidebar, Ctrl+\\",
-        Icon::SidebarExpand,
-        false,
-        &expand,
-        p,
-    )
-    .border_color(tokens::sidebar(p.mode).ctl_bd)
-    .bg(tokens::sidebar(p.mode).ctl)
-    .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx));
+    let expand = expand_button(&expand, p);
     let create = create_button(&create, p);
     let nav = [
         button(
@@ -160,22 +180,10 @@ fn pages(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Vec<
             p,
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInbox), cx))
-        .when(unread, |b| {
-            b.child(
-                div()
-                    .absolute()
-                    .top(px(6.))
-                    .right(px(8.))
-                    .size(px(7.))
-                    .rounded_full()
-                    .bg(theme::UNREAD)
-                    .border(px(1.5))
-                    .border_color(tokens::sidebar(p.mode).bg),
-            )
-        }),
+        .when(unread, |b| b.child(unread_dot(p))),
         button(
             "rail-my-issues",
-            "My issues, G then M",
+            "My tasks, G then M",
             Icon::Tasks,
             this.showing(Kind::MyIssues),
             &mine,
@@ -200,6 +208,15 @@ fn pages(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Vec<
             p,
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenReports), cx)),
+        button(
+            "rail-insights",
+            "Insights, Ctrl+Shift+I",
+            Icon::Insights,
+            this.insights.is_some(),
+            &insights,
+            p,
+        )
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInsights), cx)),
         button(
             "rail-settings",
             "Settings, Ctrl+Shift+M",
