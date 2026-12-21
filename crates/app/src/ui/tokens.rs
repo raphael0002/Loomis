@@ -50,6 +50,8 @@ pub(crate) struct TitleBar {
 
 /// Sync dot colours, the same in both modes.
 pub(crate) const SYNC_OK: Rgba = argb(0x22C55EFF);
+/// The subtasks bar, the same in both themes (`Main.dc.html:245`).
+pub(crate) const SUBTASKS_BAR: Rgba = argb(0x22C55EFF);
 pub(crate) const SYNC_BUSY: Rgba = argb(0x6366F1FF);
 pub(crate) const SYNC_OFF: Rgba = argb(0xF59E0BFF);
 /// The Inbox unread dot and the close button hover.
@@ -309,6 +311,8 @@ pub(crate) struct PageColors {
     /// themes (`rgba(10,10,11,.18)`, `rgba(16,16,20,.14)`; `Main.dc.html:200-201`).
     pub(crate) scrim: Rgba,
     pub(crate) sheet_sh: Rgba,
+    /// A ticked subtask box: fill and edge (`Main.dc.html:439`).
+    pub(crate) check_on: Rgba,
 }
 
 pub(crate) const fn page(mode: Mode) -> PageColors {
@@ -379,6 +383,7 @@ const LIGHT_PAGE: PageColors = PageColors {
     sh: argb(0x1010140A),
     scrim: argb(0x0A0A0B2E),
     sheet_sh: argb(0x10101424),
+    check_on: argb(0x16A34AFF),
 };
 
 const DARK_PAGE: PageColors = PageColors {
@@ -439,6 +444,7 @@ const DARK_PAGE: PageColors = PageColors {
     sh: argb(0x00000000),
     scrim: argb(0x0A0A0B2E),
     sheet_sh: argb(0x10101424),
+    check_on: argb(0x22C55EFF),
 };
 
 /// The design's four avatar pairs (`tokens.json` "avatars", light then dark), in its people's

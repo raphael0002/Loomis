@@ -470,11 +470,8 @@ impl IssueList {
         }
         let first = self.issue_ids().next();
         self.first = first;
-        let todo = states
-            .iter()
-            .find(|s| s.category == StatusCategory::Todo)
-            .or(states.first());
-        self.target = todo.map(|state| state.id);
+        let order: Vec<_> = states.iter().map(|s| (s.id, s.category)).collect();
+        self.target = domain::start_state(&order);
     }
 
     /// The state new issues start in; none while the project's states are syncing.

@@ -15,7 +15,8 @@ use domain::{
     issue_labels, label_name, milestone_name, overlaps, parse_dates,
 };
 use gpui_kit::{
-    AnyElement, FocusHandle, PathPromptOptions, Role, SharedString, Window, div, prelude::*,
+    AnyElement, FocusHandle, FontWeight, PathPromptOptions, Role, SharedString, Window, div,
+    prelude::*,
 };
 use protocol::{AttachTo, CycleRow, IssuePatch, IssueRow, Op, Set};
 use uuid::Uuid;
@@ -26,7 +27,7 @@ use super::{
     picker::{Choice, Picker, Typed, Value},
     sidebar::control,
 };
-use crate::{shell, theme, ui};
+use crate::{shell, theme, ui, ui::tokens};
 use gpui_kit::component::button::ButtonVariants as _;
 
 /// A second Shift+Delete on the same issue within this long deletes it for good.
@@ -973,22 +974,13 @@ fn labels_op(id: IssueId, labels: Vec<LabelId>) -> Op {
     }
 }
 
-/// What the panel lists under an issue's properties.
+/// The issue's attachments, as the sheet lists them under its subtasks.
 pub(super) struct Sections {
-    sub_issues: Vec<(IssueId, SharedString)>,
     files: Vec<(AttachmentId, SharedString, String)>,
 }
 
 pub(super) fn sections(model: &client::Model, issue: &IssueRow) -> Sections {
     Sections {
-        sub_issues: model
-            .sub_issues(issue.id)
-            .into_iter()
-            .map(|sub| {
-                let label = format!("{} {}", issue_key(model, sub), sub.title);
-                (sub.id, label.into())
-            })
-            .collect(),
         files: model
             .attachments(issue.id)
             .into_iter()
@@ -997,7 +989,7 @@ pub(super) fn sections(model: &client::Model, issue: &IssueRow) -> Sections {
     }
 }
 
-/// Sub-issues and attachments, each a button; `focus` keeps their Tab stops across frames.
+/// Attachments, each a button, then Attach file; `focus` keeps their Tab stops across frames.
 pub(super) fn render_sections(
     sections: Sections,
     focus: &mut HashMap<Uuid, FocusHandle>,
@@ -1010,25 +1002,6 @@ pub(super) fn render_sections(
             .or_insert_with(|| cx.focus_handle().tab_stop(true))
             .clone()
     };
-    let subs: Vec<_> = sections
-        .sub_issues
-        .into_iter()
-        .map(|(id, label)| {
-            let focus = handle(id.as_uuid(), cx);
-            let element = SharedString::from(format!("sub-{id}"));
-            control(element, Role::Button, label.clone(), &focus, p)
-                .debug_selector({
-                    let label = label.clone();
-                    move || format!("sub-{label}")
-                })
-                .h(px(28.))
-                .px_2()
-                .flex()
-                .items_center()
-                .on_click(cx.listener(move |this, _, window, cx| this.open_panel(id, window, cx)))
-                .child(div().truncate().child(label))
-        })
-        .collect();
     let files: Vec<_> = sections
         .files
         .into_iter()
@@ -1053,37 +1026,26 @@ pub(super) fn render_sections(
                 .child(div().text_color(p.text_muted).child(size))
         })
         .collect();
-    let heading = |text: &'static str| div().text_color(p.text_muted).child(text);
+    // The design has no attachments; they follow the subtasks, headed the same way.
     div()
+        .id("attachments")
+        .role(Role::List)
+        .aria_label("Attachments")
         .flex()
         .flex_col()
-        .gap_3()
-        .when(!subs.is_empty(), |column| {
-            column.child(
-                div()
-                    .id("sub-issues")
-                    .role(Role::List)
-                    .aria_label("Sub-issues")
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(heading("Sub-issues"))
-                    .children(subs),
-            )
-        })
+        .gap(px(8.))
         .child(
             div()
-                .id("attachments")
-                .role(Role::List)
-                .aria_label("Attachments")
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(heading("Attachments"))
-                .children(files)
-                .child(div().flex().child(
-                    ui::action_button("attach-file", "Attach file", "Shift+A", AttachFile).ghost(),
-                )),
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tokens::page(p.mode).tx)
+                .child("Attachments"),
+        )
+        .children(files)
+        .child(
+            div().flex().child(
+                ui::action_button("attach-file", "Attach file", "Shift+A", AttachFile).ghost(),
+            ),
         )
         .into_any_element()
 }

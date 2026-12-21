@@ -145,6 +145,16 @@ pub fn issue_title(raw: &str) -> Result<&str, DomainError> {
     }
 }
 
+/// Where a new issue starts: the project's first to-do status, else its first. `states` are the
+/// project's, in board order.
+pub fn start_state<Id: Copy>(states: &[(Id, StatusCategory)]) -> Option<Id> {
+    states
+        .iter()
+        .find(|(_, category)| *category == StatusCategory::Todo)
+        .or(states.first())
+        .map(|(id, _)| *id)
+}
+
 /// Where Mark done or Reopen moves an issue (`Main.dc.html:470`). `states` are its project's, in
 /// board order. A done issue reopens into the first in-progress status, else the first to-do one;
 /// any other goes to the first done status. `None` when there is nowhere to go.

@@ -42,6 +42,10 @@ pub(super) struct Panel {
     /// Sub-issue, attachment, status chip and label remove buttons, by id.
     sections: HashMap<Uuid, FocusHandle>,
     description_focus: FocusHandle,
+    /// "Add a subtask and press Enter".
+    subtask: Entity<InputState>,
+    /// The subtask boxes' Tab stops, by sub-issue.
+    ticks: HashMap<IssueId, FocusHandle>,
     pub(super) thread: Thread,
 }
 
@@ -223,6 +227,18 @@ impl Workspace {
             }
         })
         .detach();
+        let subtask =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Add a subtask and press Enter"));
+        cx.subscribe_in(&subtask, window, |this, field, event, window, cx| {
+            let ours = this
+                .panel
+                .as_ref()
+                .is_some_and(|panel| panel.subtask == *field);
+            if ours && matches!(event, InputEvent::PressEnter { .. }) {
+                this.add_subtask(window, cx);
+            }
+        })
+        .detach();
         self.panel = Some(Panel {
             issue,
             title,
@@ -230,11 +246,81 @@ impl Workspace {
             description: None,
             properties: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             description_focus: cx.focus_handle().tab_stop(true),
+            subtask,
+            ticks: HashMap::new(),
             sections: HashMap::new(),
             thread: Thread::new(window, cx),
         });
         self.engine.open_thread(Some(issue));
         cx.notify();
+    }
+
+    /// Adds what the subtask field holds as a sub-issue of the open issue, in its project's
+    /// first to-do status, and empties the field for the next (`Main.dc.html:249`).
+    fn add_subtask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &self.panel else {
+            return;
+        };
+        let (parent, field) = (panel.issue, panel.subtask.clone());
+        let typed = field.read(cx).value().to_string();
+        let title = match issue_title(&typed) {
+            Ok(title) => title.to_owned(),
+            Err(DomainError::TitleTooLong) => {
+                self.show_toast(format!("Titles can be at most {TITLE_MAX} characters."), cx);
+                return;
+            }
+            Err(_) => return,
+        };
+        // The parent's project, wherever the sheet was opened from.
+        let start = {
+            let model = self.engine.model();
+            model
+                .issue(parent)
+                .filter(|issue| !issue.archived)
+                .and_then(|issue| {
+                    let mut states: Vec<_> = model
+                        .states()
+                        .filter(|s| s.project == issue.project)
+                        .collect();
+                    states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+                    let order: Vec<_> = states.iter().map(|s| (s.id, s.category)).collect();
+                    domain::start_state(&order).map(|state| (issue.project, state))
+                })
+        };
+        let Some((project, state)) = start else {
+            return;
+        };
+        // A refused write keeps what was typed.
+        if !self.can_write(cx) {
+            return;
+        }
+        let Some(sort_key) = self.end_of(project, state) else {
+            return;
+        };
+        let id = IssueId::from_uuid(Uuid::now_v7());
+        let made = Op::CreateIssue {
+            id,
+            project,
+            title,
+            description_md: String::new(),
+            state,
+            issue_type: IssueType::Task,
+            priority: Priority::None,
+            assignee: None,
+            sort_key,
+        };
+        let parented = Op::UpdateIssue {
+            id,
+            patch: IssuePatch {
+                parent: Some(Set::To(parent)),
+                ..IssuePatch::default()
+            },
+        };
+        // The parent is set only on an issue that was sent; neither step is undone (as New task).
+        if self.mutate(made, cx) {
+            self.mutate(parented, cx);
+        }
+        field.update(cx, |field, cx| field.set_value("", window, cx));
     }
 
     /// Closes the sheet, keeping what was typed in its title and description, as leaving them
@@ -640,9 +726,13 @@ impl Workspace {
 
     /// Mark done or Reopen (`domain::done_toggle`); a toast says so when there is nowhere to go.
     pub(super) fn toggle_done(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.target() else {
-            return;
-        };
+        if let Some(id) = self.target() {
+            self.toggle_done_of(id, cx);
+        }
+    }
+
+    /// Moves `id` to its first done status, or back to work when it is done.
+    fn toggle_done_of(&mut self, id: IssueId, cx: &mut Context<Self>) {
         let state = {
             let model = self.engine.model();
             let Some(issue) = model.issue(id) else {
@@ -1091,6 +1181,7 @@ pub(super) fn render(
     let quick = quick_states(&model, issue);
     let grid = Grid::of(&model, issue);
     let sections = planning::sections(&model, issue);
+    let subtasks = Subtasks::of(&model, issue);
     let git = github::section(&model, issue);
     let time = time::section(&model, issue);
     let description = issue.description_md.clone();
@@ -1115,10 +1206,17 @@ pub(super) fn render(
         cx,
     );
     let grid = grid.render(&panel.properties, &mut panel.sections, &p, cx);
-    let body = description_view(
+    let description = description_view(
         panel.description.as_ref(),
         &panel.description_focus,
         description,
+        &p,
+        cx,
+    );
+    let subtasks = subtasks.render(
+        &panel.subtask,
+        &mut panel.sections,
+        &mut panel.ticks,
         &p,
         cx,
     );
@@ -1130,17 +1228,7 @@ pub(super) fn render(
         sheet(region, &page)
             .child(header(&number, project, steps, &viewers, &p, cx))
             .child(
-                div()
-                    .id("panel-body")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .pt(px(18.))
-                    .px(px(20.))
-                    .pb(px(24.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(20.))
+                body()
                     .child(
                         div()
                             .flex()
@@ -1150,14 +1238,32 @@ pub(super) fn render(
                             .child(chips),
                     )
                     .child(grid)
-                    .child(divided(titled("Description", body, &p), &p))
-                    .children([sections, time].map(|section| divided(section, &p)))
+                    .child(description_section(description, &p))
+                    .child(subtasks)
+                    .child(sections)
+                    .child(divided(time, &p))
                     .children(git.map(|section| divided(section, &p)))
                     .child(divided(thread, &p)),
             )
             .child(footer(meta, done, &p))
             .into_any_element(),
     )
+}
+
+/// The sheet's scrolling body: 18 px down, 20 px across, 20 px between sections
+/// (`Main.dc.html:213`).
+fn body() -> gpui_kit::Stateful<Div> {
+    div()
+        .id("panel-body")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .pt(px(18.))
+        .px(px(20.))
+        .pb(px(24.))
+        .flex()
+        .flex_col()
+        .gap(px(20.))
 }
 
 /// The sheet: 540 px of card against the right edge, lifted off the page by its shadow
@@ -1209,22 +1315,6 @@ fn created(model: &client::Model, issue: &protocol::IssueRow) -> String {
 fn made_ms(id: IssueId) -> Option<i64> {
     let (seconds, nanos) = id.as_uuid().get_timestamp()?.to_unix();
     Some(i64::try_from(seconds).ok()? * 1000 + i64::from(nanos / 1_000_000))
-}
-
-/// A section heading over its content.
-fn titled(name: &'static str, body: impl IntoElement, p: &theme::Palette) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(p.text_muted)
-                .child(name),
-        )
-        .child(body)
 }
 
 /// Who else has the issue open, by name.
@@ -1399,28 +1489,19 @@ fn description_view(
             .flex()
             .flex_col()
             .gap_1()
-            .child(Textarea::new(&editing.editor).aria_label("Description"))
             .child(
-                ui::form_actions("Ctrl+Enter saves · Esc cancels", p)
-                    .child(
-                        ui::form_button("description-cancel", "Cancel", false).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.cancel_description(window, cx);
-                            }),
-                        ),
-                    )
-                    .child(ui::form_button("description-save", "Save", true).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.save_description(true, window, cx);
-                        }),
-                    )),
+                text_box(div(), p).border_color(tokens::FOCUS_RING).child(
+                    Textarea::new(&editing.editor)
+                        .aria_label("Description")
+                        .appearance(false),
+                ),
             )
             .into_any_element();
     }
     let shown = if text.trim().is_empty() {
         div()
-            .text_color(p.text_faint)
-            .child("Add a description… (E)")
+            .text_color(tokens::page(p.mode).mu2)
+            .child("Add a description…")
             .into_any_element()
     } else {
         TextView::markdown("description-text", text)
@@ -1435,13 +1516,18 @@ fn description_view(
             })
             .into_any_element()
     };
-    control("description", Role::Button, "Description", focus, p)
-        .aria_keyshortcuts("E")
-        .min_h(px(64.))
-        .p_2()
-        .on_click(cx.listener(|this, _, window, cx| this.edit_description(window, cx)))
-        .child(shown)
-        .into_any_element()
+    let edge = tokens::page(p.mode).b4;
+    text_box(
+        control("description", Role::Button, "Description", focus, p),
+        p,
+    )
+    .aria_keyshortcuts("E")
+    .aria_description("Saves when you leave it. Esc while editing puts the old text back.")
+    .debug_selector(|| "description".to_owned())
+    .hover(move |field| field.border_color(edge))
+    .on_click(cx.listener(|this, _, window, cx| this.edit_description(window, cx)))
+    .child(shown)
+    .into_any_element()
 }
 
 /// A section under the details, set apart by a hairline above it.
@@ -2005,4 +2091,269 @@ fn label_chips(
                 }))
                 .child("+ Add label"),
         )
+}
+
+/// The description under its heading. It saves when it loses focus, so the heading says so
+/// (`Main.dc.html:239-242`).
+fn description_section(body: AnyElement, p: &theme::Palette) -> Div {
+    let page = tokens::page(p.mode);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .child(section_title("Description", &page).flex_1())
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(page.mu)
+                        .child("Saved automatically"),
+                ),
+        )
+        .child(body)
+}
+
+/// A section's 13 px semibold heading (`Main.dc.html:240`).
+fn section_title(name: &'static str, page: &tokens::PageColors) -> gpui_kit::Stateful<Div> {
+    div()
+        .id(name)
+        .role(Role::Heading)
+        .aria_label(name)
+        .text_size(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(page.tx)
+        .child(name)
+}
+
+/// The issue's sub-issues as the sheet's subtasks (UX-06 D12, `Main.dc.html:243-251`), counted
+/// as its card counts them.
+pub(super) struct Subtasks {
+    rows: Vec<Subtask>,
+    /// The parent is archived: it takes no new subtasks.
+    closed: bool,
+    done: u32,
+    counted: u32,
+}
+
+struct Subtask {
+    id: IssueId,
+    /// Key and title: the row's name for the keyboard and for tests.
+    label: SharedString,
+    title: SharedString,
+    done: bool,
+}
+
+impl Subtasks {
+    fn of(model: &client::Model, issue: &protocol::IssueRow) -> Self {
+        let categories: HashMap<_, _> = model.states().map(|s| (s.id, s.category)).collect();
+        // Counted as the card counts them (`board::sub_issues`).
+        let (done, counted) = super::board::sub_issues(model, issue.project, &categories)
+            .get(&issue.id)
+            .copied()
+            .unwrap_or_default();
+        let rows = model
+            .sub_issues(issue.id)
+            .into_iter()
+            .filter(|sub| sub.project == issue.project && !sub.archived && !sub.triage)
+            .map(|sub| {
+                let category = categories.get(&sub.state).copied();
+                Subtask {
+                    id: sub.id,
+                    label: format!("{} {}", planning::issue_key(model, sub), sub.title).into(),
+                    title: sub.title.clone().into(),
+                    done: category == Some(StatusCategory::Done),
+                }
+            })
+            .collect();
+        Self {
+            rows,
+            closed: issue.archived,
+            done,
+            counted,
+        }
+    }
+
+    /// "1 of 3", a green bar, then a ticked row per sub-issue and the field that adds one.
+    fn render(
+        self,
+        field: &Entity<InputState>,
+        focus: &mut HashMap<Uuid, FocusHandle>,
+        ticks: &mut HashMap<IssueId, FocusHandle>,
+        p: &theme::Palette,
+        cx: &mut Context<Workspace>,
+    ) -> Div {
+        let page = tokens::page(p.mode);
+        let share = f32::from(domain::progress_percent(self.done, self.counted)) / 100.;
+        let live: std::collections::HashSet<IssueId> = self.rows.iter().map(|sub| sub.id).collect();
+        ticks.retain(|id, _| live.contains(id));
+        let rows: Vec<_> = self
+            .rows
+            .into_iter()
+            .map(|sub| subtask_row(sub, focus, ticks, p, cx))
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(section_title("Subtasks", &page))
+                    .child(
+                        div()
+                            .id("subtask-count")
+                            .role(Role::Label)
+                            .aria_label(format!("{} of {} subtasks done", self.done, self.counted))
+                            .font_family(theme::MONO)
+                            .font_features(theme::tabular())
+                            .text_size(px(12.))
+                            .text_color(page.mu)
+                            .child(format!("{} of {}", self.done, self.counted)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .h(px(4.))
+                            .rounded(px(2.))
+                            .bg(page.track)
+                            .overflow_hidden()
+                            .child(div().h_full().w(relative(share)).bg(tokens::SUBTASKS_BAR)),
+                    ),
+            )
+            .child(
+                div()
+                    .id("subtasks")
+                    .role(Role::List)
+                    .aria_label("Subtasks")
+                    .p(px(4.))
+                    .flex()
+                    .flex_col()
+                    .border_1()
+                    .border_color(page.b1)
+                    .rounded(px(12.))
+                    .children(rows)
+                    .when(!self.closed, |list| list.child(add_row(field, &page))),
+            )
+    }
+}
+
+/// "+ Add a subtask and press Enter" (`Main.dc.html:249`).
+fn add_row(field: &Entity<InputState>, page: &tokens::PageColors) -> Div {
+    div()
+        .min_h(px(36.))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(ui::icon(Icon::PlusSmall, 15., page.mu2))
+        .child(
+            div()
+                .flex_1()
+                .debug_selector(|| "subtask-new".to_owned())
+                .child(
+                    Input::new(field)
+                        .aria_label("Add subtask")
+                        .appearance(false)
+                        .h(px(30.))
+                        .text_size(px(13.))
+                        .text_color(page.tx),
+                ),
+        )
+}
+
+/// One subtask: its box ticks it done or reopens it; its title opens it in the sheet.
+fn subtask_row(
+    sub: Subtask,
+    focus: &mut HashMap<Uuid, FocusHandle>,
+    ticks: &mut HashMap<IssueId, FocusHandle>,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let page = tokens::page(p.mode);
+    let id = sub.id;
+    let tick = ticks
+        .entry(id)
+        .or_insert_with(|| cx.focus_handle().tab_stop(true))
+        .clone();
+    let open = focus
+        .entry(id.as_uuid())
+        .or_insert_with(|| cx.focus_handle().tab_stop(true))
+        .clone();
+    let edge = if sub.done { page.check_on } else { page.b4 };
+    div()
+        .min_h(px(36.))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .rounded(px(8.))
+        .child(
+            control(
+                SharedString::from(format!("tick-{id}")),
+                Role::CheckBox,
+                sub.label.clone(),
+                &tick,
+                p,
+            )
+            .debug_selector({
+                let label = sub.label.clone();
+                move || format!("tick-{label}")
+            })
+            .aria_toggled(Toggled::from(sub.done))
+            .flex_none()
+            .size(px(17.))
+            .rounded(px(5.))
+            .border(px(1.5))
+            .border_color(edge)
+            .when(sub.done, |boxed| boxed.bg(edge))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_done_of(id, cx)))
+            .when(sub.done, |boxed| {
+                boxed.child(ui::icon(Icon::Tick, 10., tokens::WHITE))
+            }),
+        )
+        .child(
+            control(
+                SharedString::from(format!("sub-{id}")),
+                Role::Button,
+                sub.label.clone(),
+                &open,
+                p,
+            )
+            .debug_selector({
+                let label = sub.label.clone();
+                move || format!("sub-{label}")
+            })
+            .flex_1()
+            .min_w_0()
+            .text_size(px(13.))
+            .text_color(if sub.done { page.mu } else { page.tx })
+            .when(sub.done, Styled::line_through)
+            .on_click(cx.listener(move |this, _, window, cx| this.open_panel(id, window, cx)))
+            .child(div().truncate().child(sub.title)),
+        )
+}
+
+/// The description's field: 96 px at least, 10 by 12 px inside, 13 px text at 1.55
+/// (`Main.dc.html:241`).
+fn text_box<E: Styled>(element: E, p: &theme::Palette) -> E {
+    let page = tokens::page(p.mode);
+    element
+        .min_h(px(96.))
+        .py(px(10.))
+        .px(px(12.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(page.b2)
+        .bg(page.card)
+        .text_size(px(13.))
+        .line_height(relative(1.55))
+        .text_color(page.tx)
 }

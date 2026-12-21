@@ -738,14 +738,7 @@ impl Workspace {
         made: &new_issue::Submitted,
         cx: &mut Context<Self>,
     ) {
-        let last = self
-            .engine
-            .model()
-            .issues()
-            .filter(|i| i.project == project && i.state == made.state)
-            .map(|i| i.sort_key.clone())
-            .max();
-        let Ok(sort_key) = domain::SortKey::between(last.as_ref(), None) else {
+        let Some(sort_key) = self.end_of(project, made.state) else {
             return;
         };
         self.mutate(
@@ -762,6 +755,22 @@ impl Workspace {
             },
             cx,
         );
+    }
+
+    /// A sort key after every issue in `state` of `project`: where a new issue goes.
+    pub(super) fn end_of(
+        &self,
+        project: ProjectId,
+        state: domain::WorkflowStateId,
+    ) -> Option<domain::SortKey> {
+        let last = self
+            .engine
+            .model()
+            .issues()
+            .filter(|i| i.project == project && i.state == state)
+            .map(|i| i.sort_key.clone())
+            .max();
+        domain::SortKey::between(last.as_ref(), None).ok()
     }
 
     fn create_issue(&mut self, _: &CreateIssue, window: &mut Window, cx: &mut Context<Self>) {
