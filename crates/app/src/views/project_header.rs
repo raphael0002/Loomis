@@ -62,11 +62,11 @@ fn title(
     let count = people.len();
     let faces = people.iter().take(FACES).enumerate().map(|(at, person)| {
         div()
-            .when(at > 0, |face| face.ml(px(-6.)))
+            .when(at > 0, |face| face.ml(px(-7.)))
             .rounded_full()
             .border_2()
             .border_color(p.well)
-            .child(ui::avatar(person, 22., false, p))
+            .child(ui::avatar(person, 22., false, p).text_size(px(10.)))
     });
     let stack = div()
         .id("project-people")
@@ -78,11 +78,9 @@ fn title(
         })
         .h(px(34.))
         .pl(px(4.))
-        .pr(px(10.))
+        .pr(px(8.))
         .rounded_full()
         .bg(p.well)
-        .border_1()
-        .border_color(p.card_border)
         .flex()
         .items_center()
         .gap(px(6.))
@@ -90,8 +88,8 @@ fn title(
         .when(count > FACES, |stack| {
             stack.child(
                 div()
-                    .text_size(px(12.))
-                    .text_color(p.text_muted)
+                    .text_size(px(12.5))
+                    .text_color(crate::ui::tokens::page(p.mode).tx3)
                     .child(format!("+{}", count - FACES)),
             )
         });

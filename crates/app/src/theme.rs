@@ -224,7 +224,8 @@ pub(crate) fn sync(window: &mut Window, cx: &mut App) {
     theme.foreground = p.text.into();
     theme.border = p.border_strong.into();
     theme.input = p.border_strong.into();
-    theme.ring = p.accent.into();
+    // Focus is the design's #6366F1 in both modes (`.fld:focus`, the 2 px button ring).
+    theme.ring = tokens::FOCUS_RING.into();
     theme.caret = p.text.into();
     theme.selection = p.accent.opacity(0.28).into();
     theme.muted = p.raised.into();
