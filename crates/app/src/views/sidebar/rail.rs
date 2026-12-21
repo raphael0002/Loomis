@@ -97,10 +97,14 @@ fn create_button(focus: &FocusHandle, p: &Palette) -> Stateful<Div> {
             .child(ui::hover_fill(
                 "rail-create-fill",
                 9.,
-                p.primary,
-                crate::motion::lerp_color(p.primary, p.on_primary, 0.12),
+                tokens::sidebar(p.mode).pri,
+                crate::motion::lerp_color(
+                    tokens::sidebar(p.mode).pri,
+                    tokens::sidebar(p.mode).on_pri,
+                    0.12,
+                ),
             ))
-            .child(ui::icon(Icon::Plus, 16., p.on_primary)),
+            .child(ui::icon(Icon::Plus, 16., tokens::sidebar(p.mode).on_pri)),
         "Create issue",
     )
 }
@@ -289,7 +293,7 @@ fn timer(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Opti
             .rounded(px(10.))
             .border_1()
             .border_color(tokens::sidebar(p.mode).ctl_bd)
-            .bg(p.card)
+            .bg(tokens::sidebar(p.mode).card)
             .flex()
             .flex_col()
             .items_center()

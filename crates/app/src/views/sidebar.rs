@@ -157,7 +157,7 @@ pub(super) fn control(
         .border_1()
         .border_color(transparent_black())
         .relative()
-        .child(ui::hover_fill((id, "fill"), 6., p.raised.opacity(0.), p.raised))
+        .child(ui::hover_fill((id, "fill"), 6., tokens::sidebar(p.mode).ctl_hov.opacity(0.), tokens::sidebar(p.mode).ctl_hov))
         .focus_visible(move |style| style.border_color(crate::ui::tokens::FOCUS_RING))
 }
 
@@ -210,7 +210,7 @@ pub(super) fn row(
 /// The open row's fill and accent mark: they ease in when a row becomes the open one, so the
 /// eye follows the change.
 fn current_mark(id: ElementId, p: &theme::Palette) -> impl IntoElement {
-    let (fill, accent) = (tokens::sidebar(p.mode).act, p.accent_text);
+    let (fill, accent) = (tokens::sidebar(p.mode).act, tokens::sidebar(p.mode).accent);
     div()
         .absolute()
         .inset_0()
@@ -253,7 +253,7 @@ fn projects(this: &Workspace, p: &theme::Palette) -> Vec<Project> {
             (
                 project.id,
                 SharedString::from(project.name.clone()),
-                theme::hex(&project.color, p.accent),
+                theme::hex(&project.color, tokens::sidebar(p.mode).accent),
             )
         })
         .collect();
@@ -559,7 +559,10 @@ fn render(
 
 /// Create issue, and the button that collapses the sidebar.
 fn top(this: &Workspace, p: &theme::Palette) -> Div {
-    let (over, ring) = (p.raised, crate::ui::tokens::FOCUS_RING);
+    let (over, ring) = (
+        tokens::sidebar(p.mode).ctl_hov,
+        crate::ui::tokens::FOCUS_RING,
+    );
     let outlined = |button: Stateful<Div>, id: &'static str| {
         button
             .h(px(34.))
@@ -800,7 +803,7 @@ fn shortcuts(
                 .cursor_pointer()
                 .map(|dot| {
                     if selected {
-                        dot.bg(p.accent).shadow_xs()
+                        dot.bg(tokens::sidebar(p.mode).accent).shadow_xs()
                     } else {
                         dot.relative()
                             .child(ui::hover_fill(fill, 8., hover.opacity(0.), hover))
@@ -814,7 +817,11 @@ fn shortcuts(
                 .child(ui::icon(
                     Icon::Project,
                     14.,
-                    if selected { p.on_accent } else { *color },
+                    if selected {
+                        crate::ui::tokens::WHITE
+                    } else {
+                        *color
+                    },
                 ));
             tip(button, label)
         })
@@ -827,9 +834,9 @@ fn shortcuts(
             .mx(px(12.))
             .p(px(3.))
             .rounded(px(11.))
-            .bg(p.well)
+            .bg(tokens::sidebar(p.mode).soft)
             .border_1()
-            .border_color(p.card_border)
+            .border_color(tokens::sidebar(p.mode).card_bd)
             .flex()
             .flex_wrap()
             .gap(px(2.))

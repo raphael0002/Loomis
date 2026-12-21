@@ -116,6 +116,14 @@ pub(crate) struct Sidebar {
     pub(crate) tx2: Rgba,
     pub(crate) mu: Rgba,
     pub(crate) mu2: Rgba,
+    pub(crate) ctl_hov: Rgba,
+    pub(crate) card: Rgba,
+    pub(crate) card_bd: Rgba,
+    pub(crate) soft: Rgba,
+    pub(crate) pri: Rgba,
+    pub(crate) on_pri: Rgba,
+    /// The workspace accent: the selected row bar and the fallback project colour.
+    pub(crate) accent: Rgba,
 }
 
 /// The sidebar's colours for `mode`.
@@ -132,6 +140,13 @@ pub(crate) const fn sidebar(mode: Mode) -> Sidebar {
             tx2: argb(0x3F3F46FF),
             mu: argb(0x71717AFF),
             mu2: argb(0x8A8A93FF),
+            ctl_hov: argb(0xF4F4F5FF),
+            card: argb(0xFFFFFFFF),
+            card_bd: argb(0xE7E7EAFF),
+            soft: argb(0xF5F5F6FF),
+            pri: argb(0x0A0A0BFF),
+            on_pri: argb(0xFFFFFFFF),
+            accent: argb(0x5B5BD6FF),
         },
         Mode::Dark => Sidebar {
             bg: argb(0x0B0B0DFF),
@@ -144,6 +159,13 @@ pub(crate) const fn sidebar(mode: Mode) -> Sidebar {
             tx2: argb(0xD4D4D8FF),
             mu: argb(0xA1A1AAFF),
             mu2: argb(0x8B8B95FF),
+            ctl_hov: argb(0x1B1B20FF),
+            card: argb(0x111114FF),
+            card_bd: argb(0x232329FF),
+            soft: argb(0x18181CFF),
+            pri: argb(0xF4F4F5FF),
+            on_pri: argb(0x0A0A0BFF),
+            accent: argb(0x6366F1FF),
         },
     }
 }
