@@ -55,6 +55,10 @@ pub(crate) const SYNC_OFF: Rgba = argb(0xF59E0BFF);
 /// The Inbox unread dot and the close button hover.
 pub(crate) const UNREAD: Rgba = argb(0xEF4444FF);
 pub(crate) const CLOSE_HOVER: Rgba = argb(0xC42B1CFF);
+/// Priority flags (`PRC`, `Main.dc.html:365`), the same in both modes.
+pub(crate) const PRIORITY_HIGH: Rgba = argb(0xEF4444FF);
+pub(crate) const PRIORITY_MED: Rgba = argb(0xEAB308FF);
+pub(crate) const PRIORITY_LOW: Rgba = argb(0x22C55EFF);
 
 pub(crate) const fn title_bar(mode: Mode) -> TitleBar {
     match mode {
@@ -246,6 +250,8 @@ pub(crate) struct PageColors {
     pub(crate) b4: Rgba,
     pub(crate) tx: Rgba,
     pub(crate) tx2: Rgba,
+    /// Icon buttons and quiet labels.
+    pub(crate) tx3: Rgba,
     pub(crate) mu: Rgba,
     pub(crate) mu2: Rgba,
     /// Accent text (AA on every page surface) and the accent fill under white text.
@@ -284,6 +290,7 @@ pub(crate) const fn page(mode: Mode) -> PageColors {
             b4: argb(0xD4D4D8FF),
             tx: argb(0x0A0A0BFF),
             tx2: argb(0x3F3F46FF),
+            tx3: argb(0x52525BFF),
             // The design's #71717A is 4.40:1 on `hov`; one step darker reaches AA (GAPS PT2).
             mu: argb(0x6E6E77FF),
             mu2: argb(0x8A8A93FF),
@@ -318,6 +325,7 @@ pub(crate) const fn page(mode: Mode) -> PageColors {
             b4: argb(0x3A3A42FF),
             tx: argb(0xF4F4F5FF),
             tx2: argb(0xD4D4D8FF),
+            tx3: argb(0xA1A1AAFF),
             mu: argb(0xA1A1AAFF),
             mu2: argb(0x8B8B95FF),
             acc_tx: argb(0x818CF8FF),

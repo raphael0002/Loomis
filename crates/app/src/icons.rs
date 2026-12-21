@@ -110,12 +110,13 @@ icons! {
     Play => fill "M7 4.5v15a1 1 0 0 0 1.5.9l12-7.5a1 1 0 0 0 0-1.8l-12-7.5A1 1 0 0 0 7 4.5z";
     StatusBacklog => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2" stroke-dasharray="1.5 3.2"/>"##;
     StatusTodo => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2" stroke-dasharray="3 3.2"/>"##;
-    StatusDoing => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2"/><path d="M12 7a5 5 0 0 1 0 10z" fill="#000"/>"##;
-    StatusDone => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2"/><path d="M8.5 12.2l2.4 2.4l4.6-5" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##;
+    StatusDoing => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2"/><path d="M12 7a5 5 0 0 1 0 10z" fill="#000" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##;
+    StatusDone => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2"/><path d="M8.5 12.2l2.4 2.4l4.6-5" fill="#000" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##;
     Google => stroke "1.9", "M20.5 12.2a8.5 8.5 0 1 1-2.5-6M20.5 12H12.5";
     Microsoft => stroke "1.7", "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z";
     Lock => stroke "1.8", "M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4";
     StatusCanceled => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2"/><path d="M9.5 9.5l5 5M14.5 9.5l-5 5" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round"/>"##;
+    PriorityFlag => raw "0 0 24 24", r##"<path d="M5 21V4" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round"/><path d="M5 4h12l-2.5 4.5L17 13H5z" fill="#000"/>"##;
     Dot => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="12" fill="#000"/>"##;
     Diamond => raw "0 0 24 24", r##"<path d="M12 1.5l10.5 10.5l-10.5 10.5l-10.5-10.5z" fill="#000"/>"##;
 }

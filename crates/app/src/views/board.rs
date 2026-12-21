@@ -1,5 +1,6 @@
 //! Board view: one column per workflow state, cards in `sort_key` order. Cards move by drag or
 //! by Ctrl+arrows; either way one `MoveIssue` with one new sort key is written.
+use crate::components::priority::bars as priority_bars;
 use std::{collections::HashMap, ops::Range};
 
 use crate::scale::px;
@@ -725,7 +726,7 @@ impl Board {
                 .child(label_chips(&card.labels, p))
                 .when(card.archived, |line| line.child(planning::archived_tag(p)))
                 .child(div().flex_1())
-                .children(theme::priority_icon(("priority", row), card.priority, cx)),
+                .children(priority_bars(("priority", row), card.priority, p.mode)),
         )
         .child(
             div()

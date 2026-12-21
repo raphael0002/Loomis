@@ -1,13 +1,13 @@
 //! The design tokens of "App redesign v3" (docs/milestones/UX-01.md) for light and dark. The
 //! palette is a GPUI global that follows the Windows light/dark setting unless `--theme` or the
 //! title bar's toggle overrides it.
-use domain::{Priority, StatusCategory};
+use domain::StatusCategory;
 use std::borrow::Cow;
 
 use crate::scale::px;
 use gpui_kit::{
     App, AssetSource, Global, IntoElement, ParentElement, Pixels, Rgba, Role, SharedString, Styled,
-    Window, WindowAppearance, assets::IconName, div, prelude::*, svg,
+    Window, WindowAppearance, div, prelude::*, svg,
 };
 
 use crate::{icons::Icon, ui::tokens};
@@ -235,9 +235,12 @@ pub(crate) fn sync(window: &mut Window, cx: &mut App) {
     theme.primary_foreground = p.on_primary.into();
     theme.danger = p.danger.into();
     theme.danger_foreground = p.on_accent.into();
-    // The reference dims the main button on hover: 12 % of its text colour over the fill.
-    theme.primary_hover = crate::motion::lerp_color(p.primary, p.on_primary, 0.12).into();
-    theme.primary_active = crate::motion::lerp_color(p.primary, p.on_primary, 0.2).into();
+    // The design gives the main button no hover or press shade.
+    theme.primary_hover = theme.primary;
+    theme.primary_active = theme.primary;
+    // Fields and small buttons are 8 px round; menus and dialogs 12 px.
+    theme.radius = px(8.);
+    theme.radius_lg = px(12.);
     // Kit buttons read their own tokens, not `primary`.
     theme.button_primary = theme.primary;
     theme.button_primary_foreground = theme.primary_foreground;
@@ -405,30 +408,6 @@ pub(crate) fn logo(size: Pixels, p: &Palette) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests;
-
-/// Priority as an icon labelled for screen readers; no icon for "No priority".
-pub(crate) fn priority_icon(
-    id: impl Into<gpui_kit::ElementId>,
-    priority: Priority,
-    cx: &App,
-) -> Option<impl IntoElement> {
-    let p = palette(cx);
-    let (icon, label, color) = match priority {
-        Priority::None => return None,
-        Priority::Urgent => (IconName::OctagonAlert, "Urgent priority", p.danger),
-        Priority::High => (IconName::Signal, "High priority", p.text_muted),
-        Priority::Medium => (IconName::SignalMedium, "Medium priority", p.text_muted),
-        Priority::Low => (IconName::SignalLow, "Low priority", p.text_muted),
-    };
-    Some(
-        div()
-            .id(id)
-            .role(Role::Image)
-            .aria_label(label)
-            .flex_none()
-            .child(svg().path(icon.path()).size(px(16.)).text_color(color)),
-    )
-}
 
 /// Up to two initials: "Ada Lovelace" is "AL", "ada" is "A".
 pub(crate) fn initials(name: &str) -> String {

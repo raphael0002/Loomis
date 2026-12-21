@@ -527,7 +527,8 @@ fn due_chip(index: usize, text: SharedString, overdue: bool, p: &theme::Palette)
 
 /// The priority icon, or a dash for none.
 fn priority_badge(index: usize, priority: Priority, cx: &mut Context<Workspace>) -> AnyElement {
-    match theme::priority_icon(("row-priority", index), priority, cx) {
+    let mode = theme::palette(cx).mode;
+    match crate::components::priority::flag(("row-priority", index), priority, 14., mode) {
         Some(icon) => icon.into_any_element(),
         None => div()
             .id(("row-no-priority", index))

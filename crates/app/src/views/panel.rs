@@ -1505,8 +1505,10 @@ impl Leads {
             Property::Status => self.category.map(|category| {
                 theme::status_icon("panel-status", category, cx).into_any_element()
             }),
-            Property::Priority => theme::priority_icon("panel-priority", self.priority, cx)
-                .map(IntoElement::into_any_element),
+            Property::Priority => {
+                crate::components::priority::flag("panel-priority", self.priority, 14., p.mode)
+                    .map(IntoElement::into_any_element)
+            }
             Property::Assignee => self
                 .assignee
                 .as_deref()

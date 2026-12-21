@@ -27,14 +27,15 @@ pub(crate) fn icon(icon: Icon, size: f32, color: Rgba) -> Svg {
         .text_color(color)
 }
 
-/// A 30 px square button holding one 16 px icon; its label is its accessible name and tooltip.
+/// A 30 px square button holding one 16 px `tx3` icon (`.ib`); its label is its accessible name
+/// and tooltip.
 pub(crate) fn icon_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     glyph: Icon,
     p: &Palette,
 ) -> Button {
-    icon_button_in(Button::new(id), label, glyph, p.text_2)
+    icon_button_in(Button::new(id), label, glyph, tokens::page(p.mode).tx3)
 }
 
 fn icon_button_in(
@@ -315,7 +316,8 @@ pub(crate) fn strip(id: &'static str, p: &Palette) -> Stateful<Div> {
         .flex_wrap()
 }
 
-/// A 36 px filled button: the screen's one main action. The caller adds the icon and text.
+/// A 36 px `pri` button, 10 px round (`Main.dc.html:105`): the screen's one main action. The
+/// caller adds the icon and text.
 pub(crate) fn primary(
     id: &'static str,
     label: &'static str,
@@ -330,7 +332,7 @@ pub(crate) fn primary(
         .flex_none()
         .h(px(36.))
         .px(px(14.))
-        .rounded(px(9.))
+        .rounded(px(10.))
         .gap(px(7.))
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
