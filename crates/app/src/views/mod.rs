@@ -39,7 +39,10 @@ use std::{
 use crate::scale::px;
 use client::{Connection, Engine, EngineError, Prefs};
 use domain::{Action, IssueId, Layout, ProjectId, Target, TemplateId, WorkspaceRole, can};
-use gpui_kit::component::{Sizable as _, button::ButtonVariants as _};
+use gpui_kit::component::{
+    Sizable as _,
+    button::{ButtonCustomVariant, ButtonVariants as _},
+};
 use gpui_kit::{
     AnyWindowHandle, App, ElementId, Entity, EventEmitter, FocusHandle, KeyBinding, MouseButton,
     MouseMoveEvent, Role, SharedString, Task, Window, actions, div, prelude::*,
@@ -1443,15 +1446,22 @@ fn toast_view(
         .child(div().flex_1().min_w_0().child(toast.text.clone()))
         .when(toast.undo.is_some(), |row| {
             let id = toast.id;
+            // On the `pri` fill the kit ghost hover would put `tx` on grey: keep `onpri` text and
+            // tint with it instead.
+            let ink = gpui_kit::Hsla::from(p.on_primary);
+            let colours = ButtonCustomVariant::new(cx)
+                .foreground(ink)
+                .hover_foreground(ink)
+                .hover(ink.opacity(0.12))
+                .active(ink.opacity(0.2));
             // Ctrl+Z does the same from the keyboard, so this is not a Tab stop.
             row.child(
                 ui::Button::new(("undo", id))
                     .label("Undo")
-                    .ghost()
+                    .custom(colours)
                     .small()
                     .tooltip("Undo, Ctrl+Z")
                     .tab_stop(false)
-                    .text_color(p.on_primary)
                     .on_click(cx.listener(move |this, _, _, cx| this.undo_toast(id, cx))),
             )
         })
