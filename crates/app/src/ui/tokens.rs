@@ -311,6 +311,9 @@ pub(crate) struct PageColors {
     /// themes (`rgba(10,10,11,.18)`, `rgba(16,16,20,.14)`; `Main.dc.html:200-201`).
     pub(crate) scrim: Rgba,
     pub(crate) sheet_sh: Rgba,
+    /// The New task modal: its scrim and the `pop` shadow (`0 16px 40px`, `Main.dc.html:302-303`).
+    pub(crate) modal_scrim: Rgba,
+    pub(crate) pop_sh: Rgba,
     /// A ticked subtask box: fill and edge (`Main.dc.html:439`).
     pub(crate) check_on: Rgba,
 }
@@ -383,6 +386,8 @@ const LIGHT_PAGE: PageColors = PageColors {
     sh: argb(0x1010140A),
     scrim: argb(0x0A0A0B2E),
     sheet_sh: argb(0x10101424),
+    modal_scrim: argb(0x0A0A0B66),
+    pop_sh: argb(0x1010141F),
     check_on: argb(0x16A34AFF),
 };
 
@@ -444,6 +449,8 @@ const DARK_PAGE: PageColors = PageColors {
     sh: argb(0x00000000),
     scrim: argb(0x0A0A0B2E),
     sheet_sh: argb(0x10101424),
+    modal_scrim: argb(0x0A0A0B66),
+    pop_sh: argb(0x0000008C),
     check_on: argb(0x22C55EFF),
 };
 

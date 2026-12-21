@@ -688,39 +688,42 @@ impl Workspace {
         else {
             return false;
         };
-        let (states, people) = {
+        let (name, statuses, people, me) = {
             let model = self.engine.model();
+            let name = model
+                .project(project)
+                .map_or_else(SharedString::default, |p| p.name.clone().into());
             let mut states: Vec<_> = model.states().filter(|s| s.project == project).collect();
             states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
-            let states: Vec<_> = states
+            let statuses: Vec<_> = states
                 .into_iter()
-                .map(|state| new_issue::Choice {
+                .map(|state| new_issue::Status {
+                    id: state.id,
                     name: state.name.clone().into(),
-                    value: state.id,
+                    look: theme::StatusLook::of(state),
                 })
                 .collect();
-            let mut members: Vec<_> = model
+            let slots = project_header::avatar_slots(&model);
+            let mut people: Vec<_> = model
                 .members()
                 .filter(|m| m.status == domain::MembershipStatus::Active)
-                .collect();
-            members.sort_by(|a, b| a.name.cmp(&b.name));
-            let nobody = new_issue::Choice {
-                name: "No assignee".into(),
-                value: None,
-            };
-            let people: Vec<_> = std::iter::once(nobody)
-                .chain(members.into_iter().map(|member| new_issue::Choice {
+                .map(|member| new_issue::Person {
+                    user: member.user,
                     name: member.name.clone().into(),
-                    value: Some(member.user),
-                }))
+                    slot: slots.get(&member.user).copied().unwrap_or(0),
+                })
                 .collect();
-            (states, people)
+            people.sort_by_key(|person| person.slot);
+            (name, statuses, people, model.me())
         };
-        let at = states.iter().position(|s| s.value == start).unwrap_or(0);
-        let dialog = cx.new(|cx| new_issue::NewIssue::new(title, states, at, people, window, cx));
+        let at = statuses.iter().position(|s| s.id == start).unwrap_or(0);
+        let dialog = cx.new(|cx| {
+            new_issue::NewIssue::new(name, (title, statuses, at), people, me, window, cx)
+        });
         cx.subscribe_in(&dialog, window, move |this, _, made, window, cx| {
-            this.make_issue(project, made, cx);
-            if !made.more {
+            // Enter and Ctrl+Enter can both arrive for one press; the first one closes it. A
+            // task that could not be made keeps the modal and its title.
+            if this.issue_dialog.is_some() && this.make_issue(project, made, cx) {
                 this.issue_dialog = None;
                 this.focus.focus(window, cx);
             }
@@ -731,30 +734,42 @@ impl Workspace {
         true
     }
 
-    /// Adds the dialog's issue at the end of the state it starts in.
+    /// Adds the modal's task at the end of the status it starts in and says where it went;
+    /// false when it could not be made (the reason is on screen).
     fn make_issue(
         &mut self,
         project: ProjectId,
         made: &new_issue::Submitted,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(sort_key) = self.end_of(project, made.state) else {
-            return;
+            self.show_toast("The task could not be placed. Try again.", cx);
+            return false;
         };
-        self.mutate(
+        if self.mutate(
             Op::CreateIssue {
                 id: IssueId::from_uuid(uuid::Uuid::now_v7()),
                 project,
                 title: made.title.clone(),
-                description_md: made.description.clone(),
+                description_md: String::new(),
                 state: made.state,
                 issue_type: domain::IssueType::Task,
-                priority: made.priority,
+                priority: domain::Priority::None,
                 assignee: made.assignee,
                 sort_key,
             },
             cx,
-        );
+        ) {
+            let status = self
+                .engine
+                .model()
+                .states()
+                .find(|state| state.id == made.state)
+                .map_or_else(String::new, |state| state.name.clone());
+            self.show_toast(format!("“{}” created in {status}.", made.title), cx);
+            return true;
+        }
+        false
     }
 
     /// A sort key after every issue in `state` of `project`: where a new issue goes.
