@@ -218,29 +218,18 @@ pub(super) fn row(
         .focus_visible(move |style| style.border_color(ring))
 }
 
-/// The open row's fill and accent mark: they ease in when a row becomes the open one, so the
-/// eye follows the change.
+/// The open row's `act` fill (`Sidebar.dc.html:207`, no accent mark): it eases in when a row
+/// becomes the open one, so the eye follows the change.
 fn current_mark(id: ElementId, p: &theme::Palette) -> impl IntoElement {
-    let (fill, accent) = (tokens::sidebar(p.mode).act, tokens::sidebar(p.mode).accent);
     div()
         .absolute()
         .inset_0()
         .rounded(px(8.))
-        .bg(fill)
-        .child(
-            div()
-                .absolute()
-                .left(px(-1.))
-                .top(px(9.))
-                .bottom(px(9.))
-                .w(px(3.))
-                .rounded_full()
-                .bg(accent),
-        )
+        .bg(tokens::sidebar(p.mode).act)
         .with_animation(
             (id, "current"),
             gpui_kit::Animation::new(motion::QUICK).with_easing(motion::ease_standard),
-            |mark, t| mark.opacity(t).left(px(4. * (1. - t))),
+            Styled::opacity,
         )
 }
 
