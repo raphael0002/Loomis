@@ -3,17 +3,18 @@
 //! grouping, order and layout that syncs to the owner's other devices.
 use crate::scale::px;
 use domain::{
-    DomainError, Facets, Filter, Grouping, MembershipStatus, Order, VIEW_NAME_MAX, VIEWS_MAX,
-    ViewId, priority_rank, view_name,
+    DomainError, Facets, Filter, Grouping, MembershipStatus, Order, UserId, VIEW_NAME_MAX,
+    VIEWS_MAX, ViewId, priority_rank, view_name,
 };
 use gpui_kit::{
-    Div, Entity, FocusHandle, FontWeight, Role, SharedString, Subscription, Window,
+    Anchor, BoxShadow, ClickEvent, Div, Entity, FocusHandle, FontWeight, MouseDownEvent, Pixels,
+    Point, Role, SharedString, Stateful, Subscription, Toggled, Window, anchored,
     assets::IconName,
     component::{
         button::Button,
         input::{Input, InputEvent, InputState},
     },
-    div,
+    deferred, div,
     prelude::*,
     svg,
 };
@@ -21,11 +22,15 @@ use protocol::{IssueRow, Op};
 use uuid::Uuid;
 
 use super::{
-    Workspace,
+    NextIssue, PreviousIssue, Workspace, list,
     panel::{Aim, PRIORITIES, TYPES, priority_label, type_label},
     picker::{Choice, Picker, Value},
+    project_header,
 };
-use crate::{theme, ui::tokens};
+use crate::{
+    theme,
+    ui::{self, tokens},
+};
 
 /// What the list and board show of the selected project.
 #[derive(Default)]
@@ -66,6 +71,11 @@ pub(super) fn facets(issue: &IssueRow) -> Facets {
 
 pub(super) struct Bar {
     filter: FocusHandle,
+    /// The Filter button's assignee menu while open: its people in join order.
+    menu: Option<Vec<MenuRow>>,
+    /// Where the press that closed the menu from outside went down: a press on the Filter
+    /// button itself then must not open it again.
+    closed_at: Option<Point<Pixels>>,
     /// The toolbar's Search tasks field, from its first show.
     search: Option<(Entity<InputState>, Subscription)>,
     /// The name field while a new view is being saved.
@@ -76,6 +86,8 @@ impl Bar {
     pub(super) fn new(cx: &mut Context<Workspace>) -> Self {
         Self {
             filter: cx.focus_handle().tab_stop(true),
+            menu: None,
+            closed_at: None,
             search: None,
             naming: None,
         }
@@ -91,6 +103,15 @@ impl Bar {
     /// True if the name field was open.
     pub(super) fn close_naming(&mut self) -> bool {
         self.naming.take().is_some()
+    }
+
+    pub(super) fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    /// Drops the assignee menu without moving focus: another overlay or screen takes over.
+    pub(super) fn drop_menu(&mut self) {
+        self.menu = None;
     }
 }
 
@@ -481,6 +502,14 @@ pub(super) fn render(
     } else {
         format!("Filter · {on}")
     };
+    let menu = this.bar.menu.clone().map(|rows| {
+        rows.into_iter()
+            .map(|row| {
+                let on = this.view.filter.assignees.contains(&Some(row.user));
+                (row, on)
+            })
+            .collect::<Vec<_>>()
+    });
     let filter = Button::new("filter")
         .debug_selector(|| "filter".to_owned())
         .outline()
@@ -496,7 +525,16 @@ pub(super) fn render(
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(page.tx)
-        .on_click(cx.listener(|this, _, window, cx| this.open_filter(window, cx)))
+        .aria_expanded(this.bar.menu.is_some())
+        .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+            let closed = this.bar.closed_at.take();
+            if let ClickEvent::Mouse(click) = event
+                && closed == Some(click.down.position)
+            {
+                return;
+            }
+            this.toggle_filter_menu(window, cx);
+        }))
         .child(
             svg()
                 .path(IconName::ListFilter.path())
@@ -541,7 +579,13 @@ pub(super) fn render(
                     .text_size(px(13.)),
             )
         }))
-        .child(filter)
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .child(filter)
+                .children(menu.map(|rows| filter_menu(rows, &p, cx))),
+        )
 }
 
 /// While a view is being named: its input, full width under the header.
@@ -558,4 +602,187 @@ pub(super) fn naming(this: &Workspace) -> Option<Div> {
 /// Why one more saved view is refused, and the way out.
 pub(super) fn views_full_text() -> String {
     format!("You keep {VIEWS_MAX} saved views in this project, the most allowed. Delete one first.")
+}
+
+impl Workspace {
+    /// The Filter button: the design's assignee menu opens, or closes when open
+    /// (`Main.dc.html:96-102`). Focus goes to its first row. F still opens the full filter picker.
+    pub(super) fn toggle_filter_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bar.menu.is_some() {
+            return self.close_filter_menu(window, cx);
+        }
+        let rows: Vec<MenuRow> = {
+            let model = self.engine.model();
+            let slots = project_header::avatar_slots(&model);
+            // Former members stay while the filter still names them, so they can be unticked.
+            let mut people: Vec<_> = model
+                .members()
+                .filter(|m| {
+                    m.status == MembershipStatus::Active
+                        || self.view.filter.assignees.contains(&Some(m.user))
+                })
+                .map(|m| {
+                    let slot = slots.get(&m.user).copied().unwrap_or(0);
+                    (slot, m.user, SharedString::from(m.name.clone()))
+                })
+                .collect();
+            people.sort_unstable_by_key(|(slot, user, _)| (*slot, *user));
+            people
+                .into_iter()
+                .map(|(slot, user, name)| MenuRow {
+                    user,
+                    name,
+                    slot,
+                    focus: cx.focus_handle().tab_stop(true),
+                })
+                .collect()
+        };
+        let Some(first) = rows.first() else {
+            // Nobody to list: the full filter still has status, priority and type.
+            return self.open_filter(window, cx);
+        };
+        first.focus.focus(window, cx);
+        self.bar.closed_at = None;
+        self.bar.menu = Some(rows);
+        cx.notify();
+    }
+
+    /// Closes the assignee menu, focus back on the Filter button (Esc, a press outside it).
+    pub(super) fn close_filter_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bar.menu.take().is_some() {
+            self.bar.filter.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Down and Up (or J and K) walk the menu's rows, round the ends.
+    fn step_filter_menu(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rows) = &self.bar.menu else {
+            return;
+        };
+        let count = rows.len();
+        if count == 0 {
+            return;
+        }
+        let next = match rows.iter().position(|row| row.focus.is_focused(window)) {
+            None => 0,
+            Some(at) if forward => (at + 1) % count,
+            Some(at) => (at + count - 1) % count,
+        };
+        rows[next].focus.focus(window, cx);
+    }
+}
+
+/// One person in the Filter menu.
+#[derive(Clone)]
+pub(super) struct MenuRow {
+    user: UserId,
+    name: SharedString,
+    slot: usize,
+    focus: FocusHandle,
+}
+
+/// One check row of the Filter menu: avatar, name, tick (`Main.dc.html:100`).
+fn menu_row(
+    at: usize,
+    (row, on): (MenuRow, bool),
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let user = row.user;
+    let first = row
+        .name
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    let (fill, ink) = tokens::avatar(row.slot, p.mode);
+    let ticked = if on { Toggled::True } else { Toggled::False };
+    div()
+        .id(("filter-person", at))
+        .debug_selector(move || format!("filter-{first}"))
+        .role(Role::MenuItemCheckBox)
+        .aria_label(row.name.clone())
+        .aria_toggled(ticked)
+        .track_focus(&row.focus)
+        .w_full()
+        .h(px(34.))
+        .flex()
+        .items_center()
+        .gap(px(9.))
+        .px(px(8.))
+        .rounded(px(8.))
+        .text_size(px(13.))
+        .text_color(page.tx)
+        .cursor_pointer()
+        .hover(|row| row.bg(page.hov))
+        .focus(|row| row.bg(page.hov))
+        .child(
+            ui::avatar(&row.name, 22., false, p)
+                .bg(fill)
+                .text_color(ink)
+                .text_size(px(9.5))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(div().flex_1().child(row.name))
+        .child(list::tick_box(ticked, &page))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.toggle_filter(Value::Assignee(Some(user)), cx);
+        }))
+}
+
+/// The Filter button's menu: who the list may narrow to, each a check row (`Main.dc.html:98-101`).
+/// A press outside closes it; Esc does too, through the workspace's Dismiss.
+fn filter_menu(
+    rows: Vec<(MenuRow, bool)>,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
+    let page = tokens::page(p.mode);
+    let rows = rows
+        .into_iter()
+        .enumerate()
+        .map(|(at, row)| menu_row(at, row, p, cx))
+        .collect::<Vec<_>>();
+    let menu = div()
+        .id("filter-menu")
+        .role(Role::Menu)
+        .aria_label("Filter by assignee")
+        .occlude()
+        .w(px(220.))
+        .p(px(6.))
+        .rounded(px(12.))
+        .bg(page.card)
+        .border_1()
+        .border_color(page.b2)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(16.), page.pop_sh.into()).blur_radius(px(40.)),
+        ])
+        .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+            this.bar.closed_at = Some(event.position);
+            this.close_filter_menu(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &NextIssue, window, cx| {
+            this.step_filter_menu(true, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &PreviousIssue, window, cx| {
+            this.step_filter_menu(false, window, cx);
+        }))
+        .child(
+            div()
+                .px(px(8.))
+                .py(px(6.))
+                .text_size(px(12.))
+                .text_color(page.mu)
+                .child("Assignee"),
+        )
+        .children(rows);
+    // The button is 36 px; the menu sits 6 px under it (`top: calc(100% + 6px)`).
+    div().absolute().right_0().top(px(42.)).child(deferred(
+        anchored()
+            .anchor(Anchor::TopRight)
+            .snap_to_window_with_margin(px(8.))
+            .child(menu),
+    ))
 }

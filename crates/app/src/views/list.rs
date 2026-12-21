@@ -947,6 +947,17 @@ fn check_box(
     ticked: Toggled,
     page: &tokens::PageColors,
 ) -> Stateful<Div> {
+    tick_box(ticked, page)
+        .id(id)
+        .role(Role::CheckBox)
+        .debug_selector(move || selector.clone())
+        .aria_label(label)
+        .aria_toggled(ticked)
+        .cursor_pointer()
+}
+
+/// The 16 px box alone, for rows that carry the check role themselves (the Filter menu).
+pub(super) fn tick_box(ticked: Toggled, page: &tokens::PageColors) -> Div {
     let on = ticked != Toggled::False;
     let mark = if ticked == Toggled::True {
         Icon::Tick
@@ -954,11 +965,6 @@ fn check_box(
         Icon::Dash
     };
     div()
-        .id(id)
-        .role(Role::CheckBox)
-        .debug_selector(move || selector.clone())
-        .aria_label(label)
-        .aria_toggled(ticked)
         .flex_none()
         .size(px(16.))
         .rounded(px(5.))
@@ -968,7 +974,6 @@ fn check_box(
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
         .when(on, |boxed| {
             boxed.child(svg().path(mark.path()).size(px(10.)).text_color(page.onpri))
         })

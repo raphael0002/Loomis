@@ -186,6 +186,7 @@ impl Workspace {
 
     /// Closes whichever screen shows, so the issues come back.
     pub(super) fn close_screens(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.bar.drop_menu();
         self.close_people(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);

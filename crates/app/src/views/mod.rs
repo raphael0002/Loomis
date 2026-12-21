@@ -1034,6 +1034,9 @@ impl Workspace {
     /// or view name, description edit, title edit, the X selection, panel, then the newest toast.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
+        if self.bar.menu_open() {
+            return self.close_filter_menu(window, cx);
+        }
         if let Some(menu) = self.title_menu.take() {
             // Back to the button that opened it, as the account menu took focus.
             if menu == title_bar::Menu::Account {

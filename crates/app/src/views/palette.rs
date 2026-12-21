@@ -234,6 +234,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.bar.drop_menu();
         if self.dialog.is_some() {
             return;
         }
