@@ -166,7 +166,8 @@ actions!(
 );
 
 const CONTEXT: &str = "Workspace";
-const TOAST_FOR: Duration = Duration::from_secs(4);
+/// The design's toast stays 2400 ms (`Main.dc.html:372`).
+const TOAST_FOR: Duration = Duration::from_millis(2400);
 const SIGN_OUT_CONFIRM: Duration = Duration::from_secs(8);
 
 pub(crate) fn bind_keys(cx: &mut App) {
@@ -260,7 +261,7 @@ pub(crate) struct Workspace {
     /// Newest last; Ctrl+Z takes back the newest.
     undo: VecDeque<Step>,
     next_step: u64,
-    /// Oldest first; at most `TOASTS` show at once.
+    /// At most `TOASTS` show at once: the design shows one, and a new one replaces it.
     toasts: VecDeque<Toast>,
     next_toast: u64,
     /// The issue a first Shift+Delete asked to purge, and when.
@@ -286,7 +287,7 @@ struct Toast {
     _expire: Task<()>,
 }
 
-const TOASTS: usize = 3;
+const TOASTS: usize = 1;
 const UNDO_STEPS: usize = 50;
 
 /// The ops that take back one edit, which may have changed several issues.
@@ -1260,13 +1261,13 @@ impl Render for Workspace {
                 root.child(
                     div()
                         .absolute()
-                        .bottom_4()
-                        .right_4()
+                        .bottom(px(24.))
+                        .left_0()
+                        .right_0()
                         .flex()
-                        .flex_col()
-                        .gap_2()
+                        .justify_center()
                         .children(self.toasts.iter().map(|toast| {
-                            motion::pop_in(("toast-in", toast.id), toast_view(toast, &p, cx))
+                            motion::fade_rise(("toast-in", toast.id), toast_view(toast, &p, cx), 6.)
                         })),
                 )
             })
@@ -1421,16 +1422,23 @@ fn toast_view(
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement + use<> {
-    ui::popover(p)
+    // `Main.dc.html:321`: the main button's colours, a green dot, the popover shadow.
+    div()
         .id(("toast", toast.id))
         .role(Role::Alert)
         .aria_label(toast.text.clone())
         .max_w(px(420.))
-        .px_3()
-        .py_2()
+        .px(px(16.))
+        .py(px(10.))
+        .rounded(px(12.))
+        .bg(p.primary)
+        .text_color(p.on_primary)
+        .text_size(px(13.))
+        .shadow(ui::lifted(p))
         .flex()
         .items_center()
-        .gap_3()
+        .gap(px(10.))
+        .child(div().flex_none().size(px(6.)).rounded_full().bg(theme::LIVE))
         // A shrinkable box, so long text wraps inside the toast instead of running off it.
         .child(div().flex_1().min_w_0().child(toast.text.clone()))
         .when(toast.undo.is_some(), |row| {
@@ -1443,7 +1451,7 @@ fn toast_view(
                     .small()
                     .tooltip("Undo, Ctrl+Z")
                     .tab_stop(false)
-                    .text_color(p.accent_text)
+                    .text_color(p.on_primary)
                     .on_click(cx.listener(move |this, _, _, cx| this.undo_toast(id, cx))),
             )
         })
