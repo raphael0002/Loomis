@@ -5,12 +5,12 @@ use std::collections::{HashMap, HashSet};
 use crate::scale::px;
 use client::Engine;
 use domain::{
-    BulkMove, Grouping, IssueId, MembershipStatus, MilestoneId, Priority, ProjectId, Ranked,
+    BulkMove, Grouping, IssueId, MembershipStatus, MilestoneId, Order, Priority, ProjectId, Ranked,
     StatusCategory, UserId, WorkflowStateId, bulk_target, priority_rank,
 };
 use gpui_kit::{
-    AnyElement, Div, ElementId, FocusHandle, FontWeight, ListAlignment, ListOffset, ListState,
-    MouseButton, Rgba, Role, SharedString, Stateful, Toggled, Transformation, Window,
+    AnyElement, Div, DragMoveEvent, ElementId, FocusHandle, FontWeight, ListAlignment, ListOffset,
+    ListState, MouseButton, Rgba, Role, SharedString, Stateful, Toggled, Transformation, Window,
     component::{
         button::Button,
         menu::{ContextMenu, ContextMenuExt, PopupMenu},
@@ -19,7 +19,7 @@ use gpui_kit::{
     prelude::*,
     radians, relative, svg, transparent_black,
 };
-use protocol::{IssueRow, StateRow};
+use protocol::{IssueRow, Op, StateRow};
 
 use super::{
     ArchiveIssue, CopyBranch, Layout, PickAssignee, PickDue, PickLabels, PickPriority, PickStatus,
@@ -354,6 +354,9 @@ pub(super) struct IssueList {
     active: Option<IssueId>,
     /// First issue in the list: the Tab stop while none is active.
     first: Option<IssueId>,
+    /// The row being dragged and the row under it, while a drag is on (`ldrag`, `lover`).
+    drag: Option<IssueId>,
+    over: Option<IssueId>,
     scroll: ListState,
     /// Groups folded away; view state only.
     folded: HashSet<GroupKey>,
@@ -363,6 +366,14 @@ pub(super) struct IssueList {
 }
 
 impl IssueList {
+    /// A drag that ended outside every row leaves no line or faded row behind.
+    fn settle_drag(&mut self, dragging: bool) {
+        if !dragging {
+            self.drag = None;
+            self.over = None;
+        }
+    }
+
     pub(super) fn new(cx: &mut Context<Workspace>) -> Self {
         Self {
             built: None,
@@ -373,6 +384,8 @@ impl IssueList {
             active: None,
             first: None,
             scroll: ListState::new(0, ListAlignment::Top, px(200.)),
+            drag: None,
+            over: None,
             folded: HashSet::new(),
             shown: Vec::new(),
             new_issue: cx.focus_handle().tab_stop(true),
@@ -769,6 +782,8 @@ impl IssueList {
         };
         let chosen = self.chosen.contains(&id);
         let focus = self.row_focus(id, cx);
+        let dragged = board::DraggedCard::new(id, &number, &title).in_row();
+        let (drag, over) = (self.drag, self.over);
         let check = check_box(
             ("check", index),
             format!("check-{number}"),
@@ -832,6 +847,7 @@ impl IssueList {
                     this.open_panel(id, window, cx);
                 }
             }))
+            .when(!archived, |row| draggable(row, dragged, (drag, over), cx))
             .map(|row| with_issue_menu(row, id, &focus, |this, id| this.list.active = Some(id), cx))
             .children(table_row(
                 &page,
@@ -847,6 +863,54 @@ impl IssueList {
             ))
             .into_any_element()
     }
+}
+
+/// A row the mouse can drag onto another (`Main.dc.html:171`): the row under the pointer
+/// draws the drop line, and the drop moves the dragged task above it.
+fn draggable(
+    row: Stateful<Div>,
+    dragged: board::DraggedCard,
+    (drag, over): (Option<IssueId>, Option<IssueId>),
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let id = dragged.id;
+    let lifted = drag == Some(id);
+    let line = over == Some(id) && drag.is_some() && !lifted;
+    let moved = move |this: &mut Workspace,
+                      event: &DragMoveEvent<board::DraggedCard>,
+                      cx: &mut Context<Workspace>| {
+        let inside = event.bounds.contains(&event.event.position);
+        if inside && this.list.over != Some(id) {
+            this.list.drag = Some(event.drag(cx).id);
+            this.list.over = Some(id);
+            cx.notify();
+        } else if !inside && this.list.over == Some(id) {
+            // Off this row onto no other (the head, empty space): no line left behind.
+            this.list.over = None;
+            cx.notify();
+        }
+    };
+    let row = row
+        .on_drag(dragged, |card, _, _, cx| cx.new(|_| card.clone()))
+        .on_drag_move::<board::DraggedCard>(cx.listener(move |this, event, _, cx| {
+            moved(this, event, cx);
+        }))
+        .on_drop::<board::DraggedCard>(cx.listener(move |this, card, window, cx| {
+            this.drop_row(card, id, window, cx);
+        }))
+        .when(lifted, |row| row.opacity(0.4));
+    // The drop line: the design's `inset 0 2px 0 #6366F1` over the row's top edge.
+    row.when(line, |row| {
+        row.child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(2.))
+                .bg(tokens::FOCUS_RING),
+        )
+    })
 }
 
 /// A row's cells in the table's columns: check box, task, status, description, assignees,
@@ -1288,6 +1352,7 @@ pub(super) fn render(
             .text_color(p.text_muted)
             .child("Your projects and their issues show here.");
     };
+    this.list.settle_drag(cx.has_active_drag());
     this.list.refresh(&this.engine, project, &key, &this.view);
     if this.layout == Layout::Board {
         this.board.refresh(&this.engine, project, &key, &this.view);
@@ -1540,4 +1605,90 @@ fn bulk_bar(count: usize, p: &theme::Palette, cx: &mut Context<Workspace>) -> St
                 .child(ui::icon(Icon::X, 14., page.onpri))
                 .on_click(cx.listener(|this, _, window, cx| this.clear_chosen(window, cx))),
         )
+}
+
+impl Workspace {
+    /// A row dragged onto another lands just above it and joins its group (`Main.dc.html:402`,
+    /// `moveTo`): its status, priority, assignee or milestone becomes the group's. Within a
+    /// status the drop also sets its place, when the list keeps the manual order or it changes
+    /// status. Undo puts it back.
+    fn drop_row(
+        &mut self,
+        card: &board::DraggedCard,
+        before: IssueId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.list.drag = None;
+        self.list.over = None;
+        cx.notify();
+        let id = card.id;
+        if id == before {
+            return;
+        }
+        let Some(ops) = self.row_drop_ops(id, before) else {
+            return;
+        };
+        if ops.is_empty() {
+            return;
+        }
+        if let Some(step) = self.edit(ops, cx) {
+            self.list.active = Some(id);
+            self.show_undo(format!("{} moved.", card.number), step, cx);
+            if let Some(focus) = self.list.rows.get(&id) {
+                focus.focus(window, cx);
+            }
+        }
+    }
+
+    /// The writes that put `id` just above `before`, in `before`'s group.
+    fn row_drop_ops(&self, id: IssueId, before: IssueId) -> Option<Vec<Op>> {
+        let model = self.engine.model();
+        let moving = model.issue(id)?;
+        let target = model.issue(before)?;
+        let live = !moving.archived && !target.archived;
+        if !live || moving.project != target.project || Some(moving.project) != self.selected {
+            return None;
+        }
+        let group = group_key(&self.view, target);
+        let state = match group {
+            GroupKey::State(state) => state,
+            _ => moving.state,
+        };
+        let mut ops = Vec::new();
+        // Sort keys are per status: a place is written only beside a row of the same status,
+        // for the manual order or a new status.
+        let placed =
+            target.state == state && (self.view.order == Order::Manual || state != moving.state);
+        if placed {
+            let mut column: Vec<_> = model
+                .issues()
+                .filter(|issue| issue.state == state && !issue.archived)
+                .map(|issue| (issue.id, &issue.sort_key))
+                .collect();
+            column.sort_by(|a, b| a.1.cmp(b.1).then(a.0.cmp(&b.0)));
+            let slot = column.iter().position(|(at, _)| *at == before)?;
+            if let Some(sort_key) = board::place(&column, id, slot) {
+                ops.push(Op::MoveIssue {
+                    id,
+                    state,
+                    sort_key,
+                });
+            }
+        }
+        let new_status = state != moving.state && ops.is_empty();
+        drop(model);
+        if new_status {
+            // No key between its new neighbours: it joins the status at the bottom.
+            ops.extend(self.pick_op(id, Value::State(state)));
+        }
+        let value = match group {
+            GroupKey::Priority(priority) => Some(Value::Priority(priority)),
+            GroupKey::Assignee(user) => Some(Value::Assignee(user)),
+            GroupKey::Milestone(milestone) => Some(Value::Milestone(milestone)),
+            GroupKey::State(_) | GroupKey::All => None,
+        };
+        ops.extend(value.and_then(|value| self.pick_op(id, value)));
+        Some(ops)
+    }
 }

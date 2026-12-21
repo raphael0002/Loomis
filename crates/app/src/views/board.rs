@@ -150,19 +150,45 @@ struct Column {
 
 /// What is being dragged: enough to draw the lifted card.
 #[derive(Clone)]
-struct DraggedCard {
-    id: IssueId,
-    number: SharedString,
+pub(super) struct DraggedCard {
+    pub(super) id: IssueId,
+    pub(super) number: SharedString,
     title: SharedString,
+    /// A list row's drag: one line, row height, instead of the card.
+    row: bool,
+}
+
+impl DraggedCard {
+    pub(super) fn new(id: IssueId, number: &SharedString, title: &SharedString) -> Self {
+        Self {
+            id,
+            number: number.clone(),
+            title: title.clone(),
+            row: false,
+        }
+    }
+
+    /// The same, drawn as a list row while it moves.
+    pub(super) fn in_row(mut self) -> Self {
+        self.row = true;
+        self
+    }
 }
 
 impl Render for DraggedCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(cx);
+        let row = self.row;
         div()
-            .w(px(COLUMN - 16.))
-            .h(px(CARD))
-            .p(px(12.))
+            .when(row, |ghost| {
+                ghost
+                    .h(px(44.))
+                    .px(px(14.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+            })
+            .when(!row, |card| card.w(px(COLUMN - 16.)).h(px(CARD)).p(px(12.)))
             .rounded(px(12.))
             .bg(p.card)
             .border_1()
@@ -180,7 +206,8 @@ impl Render for DraggedCard {
             )
             .child(
                 div()
-                    .line_clamp(2)
+                    .when(row, Styled::whitespace_nowrap)
+                    .when(!row, |title| title.line_clamp(2))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.title.clone()),
             )
@@ -666,11 +693,7 @@ impl Board {
             .clone()
             // One Tab stop for the whole board: the arrows and J/K/H/L move within it.
             .tab_stop(self.active.map_or(self.first == Some(id), |active| active == id));
-        let dragged = DraggedCard {
-            id,
-            number: card.number.clone(),
-            title: card.title.clone(),
-        };
+        let dragged = DraggedCard::new(id, &card.number, &card.title);
         let number = card.number.clone();
         let page = tokens::page(p.mode);
         control(
@@ -716,7 +739,11 @@ impl Board {
 
 /// The sort key that puts `moving` at `slot` of `column` (slots count `moving` itself when it
 /// is in this column, as drawn). `None` when that is where it already is.
-fn place(column: &[(IssueId, &SortKey)], moving: IssueId, slot: usize) -> Option<SortKey> {
+pub(super) fn place(
+    column: &[(IssueId, &SortKey)],
+    moving: IssueId,
+    slot: usize,
+) -> Option<SortKey> {
     let mut slot = slot.min(column.len());
     if let Some(at) = column.iter().position(|(id, _)| *id == moving) {
         if slot == at || slot == at + 1 {
