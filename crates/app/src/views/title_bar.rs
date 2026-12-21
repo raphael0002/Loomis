@@ -9,7 +9,8 @@ use gpui_kit::{
 };
 
 use super::{
-    GoBack, GoForward, OpenInbox, OpenPalette, OpenPeople, ToggleSync, ToggleTheme, Workspace,
+    GoBack, GoForward, LogOut, OpenInbox, OpenPalette, OpenPeople, ToggleSync, ToggleTheme,
+    ToggleWorkspaceMenu, Workspace,
 };
 use crate::{
     icons::Icon,
@@ -19,6 +20,13 @@ use crate::{
         tokens::{self, CLOSE_HOVER, SYNC_BUSY, SYNC_OFF, SYNC_OK, TitleBar as Tokens, UNREAD},
     },
 };
+
+/// The popovers the title bar opens; at most one is open at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Menu {
+    Sync,
+    Workspace,
+}
 
 /// Tab reaches every title bar control; Enter or Space presses it.
 pub(super) struct Focus {
@@ -65,7 +73,13 @@ pub(super) fn render(
         .flex()
         .items_center()
         .ml(px(8.))
-        .child(switcher(this.title.clone(), &f.switcher, &t, p.mode))
+        .child(switcher(
+            this.title.clone(),
+            &f.switcher,
+            &t,
+            p.mode,
+            this.title_menu == Some(Menu::Workspace),
+        ))
         .child(div().w(px(1.)).h(px(16.)).mx(px(6.)).bg(t.bd2))
         .child(arrow(
             "back",
@@ -88,7 +102,12 @@ pub(super) fn render(
     let right = div()
         .flex()
         .items_center()
-        .child(sync(watch, waiting, this.sync_open, &t))
+        .child(sync(
+            watch,
+            waiting,
+            this.title_menu == Some(Menu::Sync),
+            &t,
+        ))
         .child(theme_switch(&f.theme, p.mode, &t))
         .child(bell(unread, &f.bell, &t));
     div()
@@ -118,14 +137,17 @@ pub(super) fn render(
         .child(captions(window, &t))
 }
 
-/// The workspace's name and mark; opens its settings.
-fn switcher(name: SharedString, focus: &FocusHandle, t: &Tokens, mode: Mode) -> impl IntoElement {
-    let hov = t.hov;
-    let (mark_ink, mark_fill) = match mode {
-        Mode::Light => (tokens::WHITE, t.tx),
-        Mode::Dark => (tokens::INK_DARK, t.tx),
-    };
-    focusable(div().id("workspace-switcher"), focus)
+/// The workspace's name and mark; opens the workspace menu.
+fn switcher(
+    name: SharedString,
+    focus: &FocusHandle,
+    t: &Tokens,
+    mode: Mode,
+    open: bool,
+) -> impl IntoElement {
+    let (hov, open_bg) = (t.hov, if open { t.open } else { t.bar.opacity(0.) });
+    let (mark_ink, mark_fill) = mark_colours(mode, t);
+    let button = focusable(div().id("workspace-switcher"), focus)
         .role(Role::Button)
         .aria_label(format!("{name} settings"))
         .occlude()
@@ -136,9 +158,10 @@ fn switcher(name: SharedString, focus: &FocusHandle, t: &Tokens, mode: Mode) -> 
         .flex()
         .items_center()
         .gap(px(8.))
+        .bg(open_bg)
         .cursor_pointer()
         .hover(move |style| style.bg(hov))
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleWorkspaceMenu), cx))
         .child(
             div()
                 .size(px(20.))
@@ -153,9 +176,152 @@ fn switcher(name: SharedString, focus: &FocusHandle, t: &Tokens, mode: Mode) -> 
             div()
                 .font_weight(FontWeight::SEMIBOLD)
                 .whitespace_nowrap()
-                .child(name),
+                .child(name.clone()),
         )
-        .child(ui::icon(Icon::UpDown, 12., t.mu2))
+        .child(ui::icon(Icon::UpDown, 12., t.mu2));
+    div()
+        .relative()
+        .child(button)
+        .when(open, |wrap| wrap.child(workspace_menu(name, t, mode)))
+}
+
+/// The mark's ink and fill: the design's white or near-black on the text colour.
+fn mark_colours(mode: Mode, t: &Tokens) -> (Rgba, Rgba) {
+    match mode {
+        Mode::Light => (tokens::WHITE, t.tx),
+        Mode::Dark => (tokens::INK_DARK, t.tx),
+    }
+}
+
+/// The workspace menu: the workspace with its switch list, then account actions. It lists only
+/// the workspace the client holds and only actions whose screens exist (GAPS W1 to W3).
+fn workspace_menu(name: SharedString, t: &Tokens, mode: Mode) -> impl IntoElement {
+    let (mark_ink, mark_fill) = mark_colours(mode, t);
+    div()
+        .id("workspace-menu")
+        .absolute()
+        .left(px(0.))
+        .top(px(36.))
+        .w(px(300.))
+        .p(px(6.))
+        .rounded(px(14.))
+        .bg(t.pop)
+        .border_1()
+        .border_color(t.bd2)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(16.), t.sh.into()).blur_radius(px(40.)),
+        ])
+        .occlude()
+        .role(Role::Menu)
+        .aria_label("Workspace")
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .px(px(8.))
+                .pt(px(8.))
+                .pb(px(10.))
+                .child(
+                    div()
+                        .size(px(34.))
+                        .rounded(px(10.))
+                        .bg(mark_fill)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(ui::icon(Icon::WorkspaceMark, 17., mark_ink)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name.clone()),
+                ),
+        )
+        .child(div().h(px(1.)).mx(px(4.)).mt(px(2.)).mb(px(6.)).bg(t.bd))
+        .child(
+            div()
+                .px(px(8.))
+                .pt(px(2.))
+                .pb(px(6.))
+                .text_size(px(11.5))
+                .text_color(t.mu)
+                .child("Switch workspace"),
+        )
+        .child(
+            div()
+                .id("menu-workspace-current")
+                .role(Role::MenuItemRadio)
+                .aria_label(format!("{name}, current"))
+                .h(px(34.))
+                .px(px(8.))
+                .rounded(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .text_color(t.tx)
+                .child(
+                    div()
+                        .size(px(22.))
+                        .rounded(px(6.))
+                        .bg(mark_fill)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(ui::icon(Icon::WorkspaceMark, 12., mark_ink)),
+                )
+                .child(div().flex_1().child(name))
+                .child(ui::icon(Icon::Check, 14., t.tx)),
+        )
+        .child(div().h(px(1.)).mx(px(4.)).my(px(6.)).bg(t.bd))
+        .child(menu_row(
+            "menu-invite",
+            Icon::Invite,
+            "Invite people",
+            t.tx,
+            t,
+            OpenPeople,
+        ))
+        .child(menu_row(
+            "menu-log-out",
+            Icon::LogOut,
+            "Log out",
+            t.danger,
+            t,
+            LogOut,
+        ))
+}
+
+/// A workspace menu action row: 34 px, icon at 80% opacity, the row lights with the menu's item tint.
+fn menu_row(
+    id: &'static str,
+    icon: Icon,
+    label: &'static str,
+    fg: Rgba,
+    t: &Tokens,
+    action: impl gpui_kit::Action,
+) -> impl IntoElement {
+    let hov = t.item;
+    div()
+        .id(id)
+        .role(Role::MenuItem)
+        .aria_label(label)
+        .occlude()
+        .h(px(34.))
+        .px(px(8.))
+        .rounded(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .text_color(fg)
+        .cursor_pointer()
+        .hover(move |style| style.bg(hov))
+        .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+        .child(ui::icon(icon, 16., fg.opacity(0.8)))
+        .child(div().flex_1().child(label))
 }
 
 fn arrow(
