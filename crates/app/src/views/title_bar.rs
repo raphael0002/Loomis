@@ -4,8 +4,8 @@
 use crate::scale::px;
 use client::Connection;
 use gpui_kit::{
-    AnyElement, Div, FocusHandle, FontWeight, IntoElement, Rgba, Role, SharedString, Stateful,
-    Window, WindowControlArea, div, prelude::*, relative,
+    AnyElement, BoxShadow, Div, FocusHandle, FontWeight, IntoElement, Rgba, Role, SharedString,
+    Stateful, Window, WindowControlArea, div, prelude::*, relative,
 };
 
 use super::{
@@ -377,6 +377,9 @@ fn sync_popover(
         .bg(pop)
         .border_1()
         .border_color(bd2)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(16.), t.sh.into()).blur_radius(px(40.)),
+        ])
         .occlude()
         .flex()
         .flex_col()
