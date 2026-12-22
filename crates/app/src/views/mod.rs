@@ -468,6 +468,13 @@ impl Workspace {
         if let Some(text) = text {
             self.show_toast(text, cx);
         }
+        if self.engine.take_lost() {
+            self.show_toast(
+                "Some changes from last time could not be read and were not sent. Check your \
+                 latest work.",
+                cx,
+            );
+        }
         self.run_hook_jobs(cx);
         self.announce_arrivals(window, cx);
         self.drop_vanished_issue(cx);

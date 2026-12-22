@@ -167,9 +167,9 @@ impl Cache {
         Ok(())
     }
 
-    /// Writes still waiting for an answer, oldest first. One this build cannot read is dropped:
-    /// the server would refuse it anyway.
-    pub(crate) fn queued(&mut self) -> Result<Vec<Mutation>, CacheError> {
+    /// Writes still waiting for an answer, oldest first, and whether any were lost: one this
+    /// build cannot read is dropped, as the server would refuse it anyway.
+    pub(crate) fn queued(&mut self) -> Result<(Vec<Mutation>, bool), CacheError> {
         let mut queued = Vec::new();
         let mut unreadable = Vec::new();
         {
@@ -184,11 +184,12 @@ impl Cache {
                 }
             }
         }
+        let lost = !unreadable.is_empty();
         for seq in unreadable {
             self.conn
                 .execute("DELETE FROM outbox WHERE seq = ?1", [seq])?;
         }
-        Ok(queued)
+        Ok((queued, lost))
     }
 
     /// Replaces everything with a snapshot taken at `up_to`.

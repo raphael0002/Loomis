@@ -185,6 +185,8 @@ pub struct Engine {
     commands: Option<mpsc::UnboundedSender<Command>>,
     rejections: mpsc::UnboundedReceiver<Rejection>,
     arrivals: mpsc::UnboundedReceiver<NotificationRow>,
+    /// Writes kept from the last run could not be read back.
+    lost: bool,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -222,7 +224,8 @@ impl Engine {
         };
         let mut model = Model::new(config.user, rows, cursor);
         // A damaged outbox must not keep the app from opening; its writes are lost either way.
-        for mutation in cache.queued().unwrap_or_default() {
+        let (queued, lost) = cache.queued().unwrap_or((Vec::new(), true));
+        for mutation in queued {
             model.push(mutation);
         }
         let (status, _) = watch::channel(Status {
@@ -270,6 +273,7 @@ impl Engine {
             commands: Some(commands),
             rejections,
             arrivals,
+            lost,
             stop: Some(stop),
             thread: Some(thread),
         })
@@ -288,6 +292,12 @@ impl Engine {
 
     pub fn rejections(&mut self) -> &mut mpsc::UnboundedReceiver<Rejection> {
         &mut self.rejections
+    }
+
+    /// Whether writes kept from the last run could not be read back, and so were never sent.
+    /// True once.
+    pub fn take_lost(&mut self) -> bool {
+        std::mem::take(&mut self.lost)
     }
 
     /// This user's unread notifications as they arrive live, for toasts; snapshots and the
