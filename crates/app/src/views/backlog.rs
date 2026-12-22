@@ -305,7 +305,7 @@ impl Workspace {
     }
 
     /// Whether the user may plan `project`'s issues, and whether they may start sprints.
-    fn may_plan(&self, project: ProjectId) -> (bool, bool) {
+    pub(super) fn may_plan(&self, project: ProjectId) -> (bool, bool) {
         let model = self.engine.model();
         let (Some(actor), Some(row)) = (model.actor(Some(project)), model.project(project)) else {
             return (false, false);

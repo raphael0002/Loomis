@@ -17,9 +17,10 @@ use gpui_kit::{
 };
 
 use burndown::{Burn, Chart};
+use protocol::Op;
 
 use super::{
-    OpenSprints, Workspace,
+    ArchiveSprint, OpenSprints, Workspace,
     conversation::initials,
     planning::{date_text, today},
     project_header::avatar_slots,
@@ -65,6 +66,7 @@ pub(super) fn actions(
     cx: &mut Context<Workspace>,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     root.on_action(cx.listener(|this, _: &OpenSprints, window, cx| this.open_sprints(window, cx)))
+        .on_action(cx.listener(|this, _: &ArchiveSprint, _, cx| this.archive_sprint(cx)))
 }
 
 /// One of a sprint's tasks as the table lists it.
@@ -149,6 +151,37 @@ impl Workspace {
         self.engine.open_insights(None);
         self.focus.focus(window, cx);
         true
+    }
+
+    /// Archives the sprint the open tab shows. Its tasks go back to the backlog; Undo brings all
+    /// of it back.
+    fn archive_sprint(&mut self, cx: &mut Context<Self>) {
+        let (Some(project), Some(tab)) = (self.selected, self.sprints.as_ref().map(|s| s.tab))
+        else {
+            return self.show_toast("Open Sprints first: press G then S.", cx);
+        };
+        if !self.may_plan(project).1 {
+            return self.show_toast("Only project leads can archive sprints.", cx);
+        }
+        let sprints = self.read_sprints(project);
+        let shown = match tab {
+            Tab::Active => sprints.current.as_ref(),
+            Tab::Upcoming => sprints.next.as_ref(),
+            Tab::Done => {
+                let text = "Open Active or Upcoming to archive the sprint shown there.";
+                return self.show_toast(text, cx);
+            }
+        };
+        let Some(sprint) = shown else {
+            return self.show_toast("No sprint to archive.", cx);
+        };
+        let op = Op::ArchiveCycle {
+            id: sprint.id,
+            archived: true,
+        };
+        if let Some(step) = self.edit(vec![op], cx) {
+            self.show_undo(format!("Archived {}.", sprint.name), step, cx);
+        }
     }
 
     /// The running sprint's burndown from the server's report, while it covers `current`.

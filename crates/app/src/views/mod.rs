@@ -166,6 +166,7 @@ actions!(
         OpenTimeline,
         OpenDocs,
         OpenSprints,
+        ArchiveSprint,
         OpenBacklog,
         ZoomIn,
         ZoomOut,

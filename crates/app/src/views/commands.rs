@@ -3,7 +3,7 @@
 use gpui_kit::{Action, KeyBinding};
 
 use super::{
-    AddExpense, AddRate, ArchiveIssue, ArchivePerson, AttachFile, ChangeCurrency,
+    AddExpense, AddRate, ArchiveIssue, ArchivePerson, ArchiveSprint, AttachFile, ChangeCurrency,
     ChangeProjectRole, ChangeRole, ChangeTimeZone, ChooseAll, ClearFilters, ColumnLeft,
     ColumnRight, CommentOnIssue, ConnectRepository, CopyBranch, CopyInvite, CreateIssue,
     CreateProject, DeleteComment, DeleteView, DisconnectRepository, Dismiss, EditComment,
@@ -68,7 +68,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 110] = [
+pub(super) static COMMANDS: [Command; 111] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -173,6 +173,7 @@ pub(super) static COMMANDS: [Command; 110] = [
     command!("Timeline", OpenTimeline, ["g a"], scope: Free, listed: true),
     command!("Docs", OpenDocs, ["g d"], scope: Free, listed: true),
     command!("Sprints", OpenSprints, ["g s"], scope: Free, listed: true),
+    command!("Archive sprint", ArchiveSprint, ["alt-delete"], scope: Free, listed: true),
     command!("Backlog", OpenBacklog, ["g b"], scope: Free, listed: true),
     command!("Accept from Triage", TriageAccept, ["enter"], scope: Triage, listed: false),
     command!("Decline from Triage", TriageDecline, ["shift-delete"], scope: Triage, listed: false),
