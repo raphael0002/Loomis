@@ -7,12 +7,13 @@ use std::collections::HashMap;
 use crate::scale::px;
 use domain::{Day, IssueId, NotificationId, READ_BATCH_MAX, UserId, toast_worthy};
 use gpui_kit::{
-    AnyElement, Div, Entity, FocusHandle, FontWeight, Role, ScrollStrategy, SharedString, Stateful,
-    Subscription, UniformListScrollHandle, Window,
+    AnyElement, ClickEvent, Div, Entity, FocusHandle, FontWeight, KeyboardButton,
+    KeyboardClickEvent, ListAlignment, ListState, Role, SharedString, Stateful, Subscription,
+    Window,
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
-    uniform_list,
+    transparent_black,
 };
 use protocol::{NotificationKind, NotificationRow, Op};
 
@@ -21,10 +22,10 @@ use super::{
     board::summary,
     panel::priority_label,
     planning::{date_text, day_at, today},
-    sidebar::control,
+    project_header,
     thread::{ago, now_ms},
 };
-use crate::{icons::Icon, theme, ui};
+use crate::{icons::Icon, theme, ui, ui::tokens};
 
 /// Which notifications the list shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,15 +53,6 @@ impl Filter {
             Self::Assigned => kind == NotificationKind::Assigned,
         }
     }
-
-    /// What the list says when this filter leaves it empty.
-    fn empty(self) -> &'static str {
-        match self {
-            Self::All => "You're all caught up. Mentions and assignments land here.",
-            Self::Mentions => "No mentions here.",
-            Self::Assigned => "No assignments here.",
-        }
-    }
 }
 
 pub(super) struct Inbox {
@@ -74,8 +66,13 @@ pub(super) struct Inbox {
     tabs: [FocusHandle; 3],
     open: FocusHandle,
     read: FocusHandle,
+    /// The chosen notification, the one the right side shows.
+    chosen: Option<NotificationId>,
+    /// What the list shows, day headings among the rows; kept so the list only re-measures
+    /// when they change.
+    items: Vec<Item>,
     /// Keeps the focused row in view in the virtualized list.
-    scroll: UniformListScrollHandle,
+    scroll: ListState,
     /// The search field, and what it holds: only notifications that mention it are shown.
     search: Entity<InputState>,
     query: String,
@@ -94,6 +91,10 @@ struct Entry {
     when: String,
     day: Day,
     actor: String,
+    /// `None` for an integration.
+    actor_id: Option<UserId>,
+    /// The actor's avatar colours, by join order; set when the list groups the rows.
+    slot: Option<usize>,
     /// "WEB-2"
     key: String,
     title: String,
@@ -159,6 +160,8 @@ fn entry(model: &client::Model, row: &NotificationRow) -> Option<Entry> {
         when: ago(row.created_ms),
         day: day_at(row.created_ms),
         actor,
+        actor_id: row.actor,
+        slot: None,
         key: format!("{key}-{}", issue.number),
         title: issue.title.clone(),
         preview,
@@ -198,7 +201,9 @@ impl Workspace {
                 tabs: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
                 open: cx.focus_handle().tab_stop(true),
                 read: cx.focus_handle().tab_stop(true),
-                scroll: UniformListScrollHandle::new(),
+                chosen: None,
+                items: Vec::new(),
+                scroll: ListState::new(0, ListAlignment::Top, px(200.)),
                 search,
                 query: String::new(),
                 _search: events,
@@ -234,36 +239,32 @@ impl Workspace {
             .collect()
     }
 
-    /// The entries the filter keeps.
-    /// One virtualized row per shown notification in `range`.
-    fn inbox_rows(
-        &mut self,
-        range: std::ops::Range<usize>,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    /// Line `index` of the list: a day heading or a notification.
+    fn inbox_item(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let p = theme::palette(cx);
-        let shown = self.inbox_shown();
-        let today = today();
         let Some(inbox) = self.inbox.as_mut() else {
-            return Vec::new();
+            return div().into_any_element();
         };
-        range
-            .filter_map(|at| {
-                let mut entry = shown.get(at)?.clone();
-                // The day used to be a group heading; older rows name it instead.
-                if entry.day < today {
-                    entry.when = date_text(entry.day, today);
-                }
+        match inbox.items.get(index).cloned() {
+            Some(Item::Group(name)) => group_label(name, &tokens::page(p.mode)),
+            Some(Item::Row(entry)) => {
+                let chosen = inbox.chosen == Some(entry.id);
                 let focus = inbox
                     .rows
                     .entry(entry.id)
                     .or_insert_with(|| cx.focus_handle().tab_stop(true))
                     .clone();
-                Some(row(entry, &focus, &p, cx))
-            })
-            .collect()
+                // The design's 2 px under each row: the list measures an item without its margin.
+                div()
+                    .pb(px(2.))
+                    .child(row(&entry, index, chosen, &focus, &p, cx))
+                    .into_any_element()
+            }
+            None => div().into_any_element(),
+        }
     }
 
+    /// The entries the filter keeps.
     fn inbox_shown(&self) -> Vec<Entry> {
         let mut entries = self.inbox_entries();
         if let Some(inbox) = &self.inbox {
@@ -333,12 +334,23 @@ impl Workspace {
                 .min(shown.len().saturating_sub(1)),
             None => 0,
         };
-        if let Some(entry) = shown.get(next) {
-            self.focus_notification(entry.id, window, cx);
+        let Some(id) = shown.get(next).map(|entry| entry.id) else {
+            return;
+        };
+        // In view first, so the row is drawn when it takes focus; a group's first row brings
+        // its heading along.
+        if let Some(inbox) = &self.inbox
+            && let Some(line) = inbox.items.iter().position(|item| item.id() == Some(id))
+        {
+            let heading = line
+                .checked_sub(1)
+                .and_then(|above| inbox.items.get(above))
+                .is_some_and(|item| item.id().is_none());
+            inbox
+                .scroll
+                .scroll_to_reveal_item(line - usize::from(heading));
         }
-        if let Some(scroll) = self.inbox.as_ref().map(|inbox| inbox.scroll.clone()) {
-            scroll.scroll_to_item(next, ScrollStrategy::Nearest);
-        }
+        self.focus_notification(id, window, cx);
     }
 
     /// Marks `ids` read or unread, in writes the server accepts; offline they wait like any other.
@@ -377,6 +389,28 @@ impl Workspace {
         self.open_panel(issue, window, cx);
     }
 
+    /// A click or Space on a row: it is chosen, shown beside the list, and read.
+    fn pick_notification(
+        &mut self,
+        id: NotificationId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_notification(id, window, cx);
+        if let Some(inbox) = &mut self.inbox {
+            inbox.previewed = Some(id);
+        }
+        let unread = self
+            .engine
+            .model()
+            .notification(id)
+            .is_some_and(|row| !row.read);
+        if unread {
+            self.mark(&[id], true, cx);
+        }
+        cx.notify();
+    }
+
     /// `id` becomes unread if it was read, and read if it was not.
     fn flip_read(&mut self, id: NotificationId, cx: &mut Context<Self>) {
         let Some(read) = self.engine.model().notification(id).map(|row| row.read) else {
@@ -405,17 +439,9 @@ impl Workspace {
             .filter(|row| !row.read)
             .map(|row| row.id)
             .collect();
-        let count = unread.len();
-        if count == 0 {
-            return self.show_toast("Nothing unread.", cx);
-        }
-        if self.mark(&unread, true, cx) {
-            let things = if count == 1 {
-                "notification"
-            } else {
-                "notifications"
-            };
-            self.show_toast(format!("Marked {count} {things} as read."), cx);
+        // `Inbox.dc.html:302`: the same word with nothing left unread.
+        if unread.is_empty() || self.mark(&unread, true, cx) {
+            self.show_toast("All caught up", cx);
         } else {
             self.can_write(cx);
         }
@@ -467,7 +493,8 @@ fn desktop_toast(_: &str) -> bool {
     false
 }
 
-/// The Inbox in place of the issues, when open: the list, and the focused one's preview.
+/// The Inbox in place of the issues, when open: the list, and the chosen one beside it
+/// (`Inbox.dc.html:33-173`).
 pub(super) fn render(
     this: &mut Workspace,
     window: &mut Window,
@@ -475,6 +502,7 @@ pub(super) fn render(
 ) -> Option<AnyElement> {
     this.inbox.as_ref()?;
     let p = theme::palette(cx);
+    let page = tokens::page(p.mode);
     let all = this.inbox_entries();
     let focused = this.focused_row(window);
     let inbox = this.inbox.as_mut()?;
@@ -484,10 +512,9 @@ pub(super) fn render(
     let (filter, previewed) = (inbox.filter, inbox.previewed);
     let mut shown = all.iter().filter(|entry| filter.keeps(entry.kind));
     let first = shown.clone().next();
-    let preview = shown
-        .find(|entry| Some(entry.id) == previewed)
-        .or(first)
-        .map(|entry| preview_pane(this, entry, &p, cx));
+    let chosen = shown.find(|entry| Some(entry.id) == previewed).or(first);
+    inbox.chosen = chosen.map(|entry| entry.id);
+    let preview = chosen.map(|entry| preview_pane(this, entry, &p, cx));
     let list = list_pane(this, all, &p, cx)?;
     let screen_focus = this.inbox.as_ref()?.focus.clone();
     Some(
@@ -501,16 +528,14 @@ pub(super) fn render(
             .min_w_0()
             .h_full()
             .flex()
-            .rounded(px(8.))
-            .bg(p.surface)
-            .border_1()
-            .border_color(p.border)
-            .overflow_hidden()
+            .bg(page.bg)
             .child(list)
             .child(
                 div()
                     .id("inbox-preview")
-                    .flex_1()
+                    .flex_grow(999.)
+                    .flex_shrink(1.)
+                    .flex_basis(px(420.))
                     .min_w_0()
                     .h_full()
                     .overflow_y_scroll()
@@ -518,31 +543,70 @@ pub(super) fn render(
                         Some(preview) => pane.child(preview),
                         None => pane
                             .flex()
-                            .flex_col()
                             .items_center()
                             .justify_center()
-                            .gap(px(10.))
-                            .child(ui::icon(Icon::Inbox, 28., p.text_faint))
-                            .child(
-                                div()
-                                    .text_color(p.text_muted)
-                                    .child("Pick a notification to see it here."),
-                            ),
+                            .text_size(px(13.))
+                            .text_color(page.mu)
+                            .child("Select a notification to read it."),
                     }),
             )
             .into_any_element(),
     )
 }
 
-/// The left pane: title, filters, and the notifications grouped by day.
+/// One line of the list: a day heading, or a notification.
+#[derive(Clone)]
+enum Item {
+    Group(&'static str),
+    Row(Box<Entry>),
+}
+
+impl Item {
+    fn id(&self) -> Option<NotificationId> {
+        match self {
+            Self::Group(_) => None,
+            Self::Row(entry) => Some(entry.id),
+        }
+    }
+}
+
+/// `shown` under `Today` and `Earlier`, each heading only when it has rows; earlier rows name
+/// their day (`Inbox.dc.html:56-75`).
+fn grouped(shown: Vec<Entry>, slots: &HashMap<UserId, usize>, today: Day) -> Vec<Item> {
+    let (mut recent, mut earlier): (Vec<Item>, Vec<Item>) = (Vec::new(), Vec::new());
+    for mut entry in shown {
+        entry.slot = entry.actor_id.and_then(|user| slots.get(&user).copied());
+        if entry.day < today {
+            entry.when = date_text(entry.day, today);
+            earlier.push(Item::Row(Box::new(entry)));
+        } else {
+            recent.push(Item::Row(Box::new(entry)));
+        }
+    }
+    let mut items = Vec::with_capacity(recent.len() + earlier.len() + 2);
+    if !recent.is_empty() {
+        items.push(Item::Group("Today"));
+        items.append(&mut recent);
+    }
+    if !earlier.is_empty() {
+        items.push(Item::Group("Earlier"));
+        items.append(&mut earlier);
+    }
+    items
+}
+
+/// The left pane: the title with Mark all, search, the filter tabs, and the notifications
+/// (`Inbox.dc.html:40-75`).
 fn list_pane(
     this: &mut Workspace,
     all: Vec<Entry>,
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Option<Div> {
+    let page = tokens::page(p.mode);
     let unread = all.iter().filter(|entry| !entry.read).count();
     let counts = Filter::ALL.map(|f| all.iter().filter(|e| f.keeps(e.kind)).count());
+    let slots = project_header::avatar_slots(&this.engine.model());
     let inbox = this.inbox.as_mut()?;
     let filter = inbox.filter;
     let shown: Vec<Entry> = all.into_iter().filter(|e| inbox.shows(e)).collect();
@@ -550,75 +614,106 @@ fn list_pane(
     inbox
         .rows
         .retain(|id, _| shown.iter().any(|entry| entry.id == *id));
+    let items = grouped(shown, &slots, today());
+    if inbox
+        .items
+        .iter()
+        .map(Item::id)
+        .ne(items.iter().map(Item::id))
+    {
+        inbox.scroll.reset(items.len());
+    }
+    let empty = items.is_empty();
+    inbox.items = items;
     let tabs = filter_tabs(&inbox.tabs, filter, counts, p, cx);
-    let inbox_search = inbox.search.clone();
+    let search = inbox.search.clone();
     let scroll = inbox.scroll.clone();
-    let count = shown.len();
-    let searching = !inbox.query.is_empty();
-    let empty = (count == 0).then(|| {
-        if searching {
-            "Nothing matches your search."
-        } else {
-            filter.empty()
-        }
-    });
     Some(
         div()
-            .w(px(380.))
-            .flex_none()
+            .flex_grow(1.)
+            .flex_shrink(1.)
+            .flex_basis(px(320.))
+            .max_w(px(350.))
+            .min_w_0()
             .h_full()
             .flex()
             .flex_col()
             .border_r_1()
-            .border_color(p.card_border)
-            .child(header(unread, p))
+            .border_color(page.b1)
             .child(
                 div()
+                    .pt(px(18.))
                     .px(px(16.))
-                    .pb(px(10.))
-                    .debug_selector(|| "inbox-search".to_owned())
-                    .child(Input::new(&inbox_search).aria_label("Search inbox")),
-            )
-            .child(div().px(px(16.)).pb(px(12.)).child(tabs))
-            .child(
-                div()
-                    .id("inbox-rows")
-                    .role(Role::Group)
-                    .aria_label("Notifications")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(8.))
                     .pb(px(12.))
                     .flex()
                     .flex_col()
-                    .gap(px(10.))
-                    .when_some(empty, |list, text| {
-                        list.child(
-                            div()
-                                .id("inbox-empty")
-                                .role(Role::Label)
-                                .aria_label(text)
-                                .px(px(12.))
-                                .pt(px(8.))
-                                .text_color(p.text_muted)
-                                .child(text),
-                        )
-                    })
-                    // Only the rows in view are drawn; 500 of them cost what 10 do.
-                    .child(
-                        div().flex_1().min_h_0().child(
-                            uniform_list(
-                                "inbox-list",
-                                count,
-                                cx.processor(|this, range, _, cx| this.inbox_rows(range, cx)),
+                    .gap(px(12.))
+                    .child(header(unread, &page, p))
+                    .child(search_field(&search, &page))
+                    .child(tabs),
+            )
+            .child(
+                div()
+                    .id("inbox-rows")
+                    .role(Role::List)
+                    .aria_label("Notifications")
+                    .flex_1()
+                    .min_h_0()
+                    .px(px(8.))
+                    .pb(px(12.))
+                    .map(|list| {
+                        if empty {
+                            list.child(
+                                div()
+                                    .id("inbox-empty")
+                                    .role(Role::Label)
+                                    .aria_label("You're all caught up.")
+                                    .py(px(40.))
+                                    .px(px(16.))
+                                    .flex()
+                                    .justify_center()
+                                    .text_size(px(13.))
+                                    .text_color(page.mu)
+                                    .child("You're all caught up."),
                             )
-                            .track_scroll(&scroll)
-                            .size_full(),
-                        ),
-                    ),
+                        } else {
+                            // Only the rows in view are drawn; 500 of them cost what 10 do.
+                            list.child(
+                                gpui_kit::list(
+                                    scroll,
+                                    cx.processor(|this, index: usize, _, cx| {
+                                        this.inbox_item(index, cx)
+                                    }),
+                                )
+                                .size_full(),
+                            )
+                        }
+                    }),
             ),
     )
+}
+
+/// The search field: a 14 px glass beside the text (`Inbox.dc.html:47-51`).
+fn search_field(search: &Entity<InputState>, page: &tokens::PageColors) -> Div {
+    div()
+        .debug_selector(|| "inbox-search".to_owned())
+        .h(px(34.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .rounded(px(9.))
+        .border_1()
+        .border_color(page.b2)
+        .bg(page.card)
+        .child(ui::icon(Icon::Search, 14., page.mu))
+        .child(
+            div().flex_1().min_w_0().text_size(px(13.)).child(
+                Input::new(search)
+                    .aria_label("Search inbox")
+                    .appearance(false),
+            ),
+        )
 }
 
 /// All, Mentions and Assigned, each with how many it holds.
@@ -645,136 +740,193 @@ fn filter_tabs(
             )
             .flex_1()
             .px(px(6.))
+            .gap(px(5.))
             .on_click(cx.listener(move |this, _, _, cx| this.set_filter(f, cx)))
             .child(name)
             .child(
                 div()
                     .font_family(theme::MONO)
+                    .font_features(theme::tabular())
                     .text_size(px(10.5))
                     .opacity(0.7)
                     .child(count.to_string()),
             )
         })
         .collect::<Vec<_>>();
-    segmented::track("inbox-filter", "Show", Size::Small, p.mode).children(tabs)
+    segmented::track("inbox-filter", "Filter", Size::Small, p.mode).children(tabs)
 }
 
-/// The Inbox's title with its unread count, and Mark all read.
-fn header(unread: usize, p: &theme::Palette) -> Div {
-    let status = if unread == 0 {
-        "All caught up".to_owned()
-    } else {
-        format!("{unread} unread")
-    };
+/// The Inbox's title, how many are new, and Mark all as read.
+fn header(unread: usize, page: &tokens::PageColors, p: &theme::Palette) -> Div {
+    let new = format!("{unread} new");
     div()
-        .px(px(18.))
-        .pt(px(18.))
-        .pb(px(12.))
         .flex()
         .items_center()
-        .gap(px(12.))
+        .gap(px(8.))
         .child(
             div()
-                .size(px(36.))
-                .flex_none()
-                .rounded(px(10.))
-                .bg(p.info_bg)
+                .id("inbox-title")
+                .role(Role::Heading)
+                .aria_label("Inbox")
+                .text_size(px(20.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(page.tx)
+                .child("Inbox"),
+        )
+        .child(
+            div()
+                .id("inbox-new")
+                .role(Role::Label)
+                .aria_label(new.clone())
+                .h(px(20.))
+                .px(px(7.))
+                .rounded_full()
+                .bg(page.info_bg)
+                .text_color(page.info_fg)
+                .font_family(theme::MONO)
+                .font_features(theme::tabular())
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
                 .flex()
                 .items_center()
-                .justify_center()
-                .child(ui::icon(Icon::Inbox, 18., p.accent_text)),
+                .child(new),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .id("inbox-title")
-                        .role(Role::Heading)
-                        .aria_label("Inbox")
-                        .text_size(px(19.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Inbox"),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(if unread == 0 {
-                            p.text_faint
-                        } else {
-                            p.accent_text
-                        })
-                        .child(status),
-                ),
-        )
+        .child(div().flex_1())
         .child(
             ui::icon_button(
                 "inbox-read-all",
-                "Mark all read, Shift+U",
-                Icon::CheckAll,
+                "Mark all as read, Shift+U",
+                Icon::ReadAll,
                 p,
             )
+            .rounded(px(8.))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(ReadAll), cx)),
         )
 }
 
-/// One notification: an unread rail, who acted, what they did, the issue, and what they said.
+/// A day heading over its notifications.
+fn group_label(name: &'static str, page: &tokens::PageColors) -> AnyElement {
+    div()
+        .id(name)
+        .role(Role::Heading)
+        .aria_label(name)
+        .pt(px(10.))
+        .px(px(8.))
+        .pb(px(6.))
+        .text_size(px(12.))
+        .text_color(page.mu)
+        .child(name)
+        .into_any_element()
+}
+
+/// One notification: who acted with the kind on their avatar, the task, what was said, and a
+/// dot while unread (`Inbox.dc.html:59-72`). A click or Space chooses it; Enter opens the task.
 fn row(
-    entry: Entry,
+    entry: &Entry,
+    index: usize,
+    chosen: bool,
     focus: &FocusHandle,
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
+    let page = tokens::page(p.mode);
     let id = entry.id;
-    let strong = if entry.read { p.text_muted } else { p.text };
-    control(
-        SharedString::from(format!("notification-{id}")),
-        Role::ListItem,
-        entry.label(),
-        focus,
-        p,
-    )
-    .relative()
-    .flex()
-    .items_start()
-    .gap(px(12.))
-    .px(px(12.))
-    .py(px(10.))
-    .h(px(82.))
-    .overflow_hidden()
-    .rounded(px(10.))
-    .when(!entry.read, |r| r.bg(p.info_bg))
-    .hover(|r| r.bg(p.hover))
-    // Enter on a focused row arrives here too, as a keyboard click.
-    .on_click(cx.listener(move |this, _, window, cx| this.open_notification(id, window, cx)))
-    .when(!entry.read, |r| r.child(rail(p)))
-    .child(ui::avatar(&entry.actor, 34., false, p))
-    .child(lines(entry, strong, p))
-    .into_any_element()
-}
-
-/// The accent bar beside an unread notification.
-fn rail(p: &theme::Palette) -> Div {
+    let selector = format!("inbox-item-{index}");
     div()
-        .absolute()
-        .left(px(0.))
-        .top(px(14.))
-        .bottom(px(14.))
-        .w(px(3.))
-        .rounded(px(2.))
-        .bg(p.accent)
+        .id(SharedString::from(format!("notification-{id}")))
+        .debug_selector(move || selector.clone())
+        .role(Role::ListItem)
+        .aria_label(entry.label())
+        .track_focus(focus)
+        .relative()
+        .w_full()
+        .flex()
+        .gap(px(11.))
+        // 9 inside a 1 px frame: the design's 10 px padding, the frame turning into the ring.
+        .p(px(9.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(transparent_black())
+        .cursor_pointer()
+        .when(chosen, |row| row.bg(page.sel))
+        .hover(move |row| row.bg(page.hov))
+        .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            if let ClickEvent::Keyboard(KeyboardClickEvent {
+                button: KeyboardButton::Enter,
+                ..
+            }) = event
+            {
+                this.open_notification(id, window, cx);
+            } else {
+                this.pick_notification(id, window, cx);
+            }
+        }))
+        .child(avatar(entry, &page, p))
+        .child(lines(entry, &page))
+        .child(
+            div()
+                .absolute()
+                .right(px(10.))
+                .bottom(px(14.))
+                .size(px(7.))
+                .rounded_full()
+                .when(!entry.read, |dot| dot.bg(page.acc)),
+        )
+        .into_any_element()
 }
 
-/// Who did what, the issue it was on, and what was said: one line each.
-fn lines(entry: Entry, strong: gpui_kit::Rgba, p: &theme::Palette) -> Div {
-    let verb = match entry.kind {
-        NotificationKind::Mention => "mentioned you on",
-        NotificationKind::Assigned | NotificationKind::Unknown => "assigned you",
+/// Who acted, in their join-order colours, with what kind of notification on a badge.
+fn avatar(entry: &Entry, page: &tokens::PageColors, p: &theme::Palette) -> Div {
+    let (fill, ink) = match (entry.actor_id, entry.slot) {
+        (None, _) => (page.seg, page.tx2),
+        (Some(_), Some(slot)) => tokens::avatar(slot, p.mode),
+        (Some(_), None) => (p.avatar, p.avatar_text),
     };
-    let read = entry.read;
+    let (badge, colour) = match entry.kind {
+        NotificationKind::Mention => (Icon::KindMention, tokens::KIND_MENTION),
+        NotificationKind::Assigned | NotificationKind::Unknown => {
+            (Icon::KindAssigned, tokens::KIND_ASSIGNED)
+        }
+    };
+    div()
+        .relative()
+        .flex_none()
+        .size(px(32.))
+        .child(
+            div()
+                .size_full()
+                .rounded_full()
+                .bg(fill)
+                .text_color(ink)
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(theme::initials(&entry.actor)),
+        )
+        .child(
+            div()
+                .absolute()
+                .right(px(-3.))
+                .bottom(px(-3.))
+                .size(px(17.))
+                .rounded_full()
+                .border_1()
+                .border_color(page.b2)
+                .bg(page.card)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(ui::icon(badge, 9., colour)),
+        )
+}
+
+/// Who acted and when, the task, and what was said: one line each.
+fn lines(entry: &Entry, page: &tokens::PageColors) -> Div {
+    // The design's "12m", "3h": the row has no room for "ago".
+    let when = entry.when.trim_end_matches(" ago").to_owned();
     div()
         .flex_1()
         .min_w_0()
@@ -784,7 +936,7 @@ fn lines(entry: Entry, strong: gpui_kit::Rgba, p: &theme::Palette) -> Div {
         .child(
             div()
                 .flex()
-                .items_center()
+                .items_baseline()
                 .gap(px(8.))
                 .child(
                     div()
@@ -792,51 +944,52 @@ fn lines(entry: Entry, strong: gpui_kit::Rgba, p: &theme::Palette) -> Div {
                         .min_w_0()
                         .truncate()
                         .text_size(px(13.))
-                        .text_color(strong)
-                        .when(!read, |name| name.font_weight(FontWeight::SEMIBOLD))
-                        .child(format!("{} {verb}", entry.actor)),
+                        .text_color(page.tx)
+                        .font_weight(if entry.read {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::SEMIBOLD
+                        })
+                        .child(entry.actor.clone()),
                 )
                 .child(
                     div()
                         .flex_none()
                         .text_size(px(11.5))
-                        .text_color(p.text_faint)
-                        .child(entry.when),
+                        .text_color(page.mu)
+                        .child(when),
                 ),
         )
         .child(
             div()
                 .flex()
-                .items_center()
-                .gap(px(7.))
+                .items_baseline()
+                .gap(px(4.))
                 .min_w_0()
                 .child(
                     div()
                         .flex_none()
-                        .px(px(5.))
-                        .rounded(px(5.))
-                        .bg(p.well)
                         .font_family(theme::MONO)
                         .text_size(px(11.))
-                        .text_color(p.text_muted)
-                        .child(entry.key),
+                        .text_color(page.mu)
+                        .child(entry.key.clone()),
                 )
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(13.))
-                        .text_color(strong)
-                        .child(entry.title),
+                        .text_size(px(12.5))
+                        .text_color(page.tx2)
+                        .child(entry.title.clone()),
                 ),
         )
         .child(
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(px(12.))
-                .text_color(p.text_muted)
-                .child(entry.preview),
+                .text_size(px(12.5))
+                .text_color(page.mu)
+                .child(entry.preview.clone()),
         )
 }
 

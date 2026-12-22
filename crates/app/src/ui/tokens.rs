@@ -20,6 +20,9 @@ pub(crate) const fn argb(value: u32) -> Rgba {
 pub(crate) const WHITE: Rgba = argb(0xFFFFFFFF);
 pub(crate) const INK_DARK: Rgba = argb(0x0A0A0BFF);
 pub(crate) const FOCUS_RING: Rgba = argb(0x6366F1FF);
+/// The Inbox's kind badges, the same in both themes (`Inbox.dc.html:181`).
+pub(crate) const KIND_MENTION: Rgba = argb(0x6366F1FF);
+pub(crate) const KIND_ASSIGNED: Rgba = argb(0x0D9488FF);
 
 /// The title bar's colours in one mode (`TITLEBAR_LIGHT` and `TITLEBAR_DARK` in the design).
 #[derive(Clone, Copy, Debug)]
@@ -280,6 +283,8 @@ pub(crate) struct PageColors {
     pub(crate) warn_bg: Rgba,
     pub(crate) warn_fg: Rgba,
     pub(crate) info_bg: Rgba,
+    /// Text on `info_bg`: the Inbox's `{n} new` pill (`Inbox.dc.html:15-16`).
+    pub(crate) info_fg: Rgba,
     /// Segmented control track and its raised segment.
     pub(crate) seg: Rgba,
     pub(crate) seg_on: Rgba,
@@ -363,6 +368,7 @@ const LIGHT_PAGE: PageColors = PageColors {
     warn_bg: argb(0xFFF7EDFF),
     warn_fg: argb(0xB45309FF),
     info_bg: argb(0xEEF2FFFF),
+    info_fg: argb(0x4338CAFF),
     seg: argb(0xF4F4F5FF),
     seg_on: argb(0xFFFFFFFF),
     seg_drop: argb(0x10101414),
@@ -431,6 +437,7 @@ const DARK_PAGE: PageColors = PageColors {
     warn_bg: argb(0xF59E0B24),
     warn_fg: argb(0xFBBF24FF),
     info_bg: argb(0x6366F129),
+    info_fg: argb(0xA5B4FCFF),
     seg: argb(0x141418FF),
     seg_on: argb(0x26262DFF),
     seg_drop: argb(0x00000000),
