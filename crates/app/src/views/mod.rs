@@ -1059,10 +1059,12 @@ impl Workspace {
         if self.reports.is_some()
             || self.timesheet.is_some()
             || self.docs.is_some()
-            || self.backlog.is_some()
             || self.sprints.is_some()
         {
             return;
+        }
+        if self.backlog.is_some() {
+            return self.step_backlog(rows, window, cx);
         }
         if self.github.is_some() {
             return self.step_repo(rows, window, cx);
