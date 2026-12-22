@@ -74,6 +74,16 @@ pub(super) fn csv(lines: &[Line], currency: Currency) -> String {
     out
 }
 
+/// The Insights measures as CSV: one row per week, by its first day, in tasks and days.
+pub(super) fn insights_csv(rows: &[[String; 4]]) -> String {
+    let mut out = "week_of,tasks_finished,days_to_finish_median,tasks_in_progress\r\n".to_owned();
+    for row in rows {
+        out.push_str(&row.join(","));
+        out.push_str("\r\n");
+    }
+    out
+}
+
 /// Time per project as CSV: project, hours, and how much of its budget is used, if it has one.
 pub(super) fn time_csv(rows: &[(String, i64, Option<u32>)]) -> String {
     let mut out = "project,hours,budget_used_percent\r\n".to_owned();

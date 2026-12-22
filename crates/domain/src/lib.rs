@@ -54,8 +54,9 @@ pub use import::{
     ImportFormat, ImportedIssue, Record, import, import_priority, parse_records, status_category,
 };
 pub use insights::{
-    Dates, burn_rate, cumulative_cost, cycle_hours, parse_dates, percentile, plan_at,
-    weekly_mean_tenths, weekly_throughput,
+    Change, Dates, burn_rate, change, cumulative_cost, cycle_hours, days_tenths, median_between,
+    parse_dates, percentile, plan_at, weekly_mean_tenths, weekly_medians, weekly_samples,
+    weekly_throughput,
 };
 pub use issue::{
     BulkMove, DEFAULT_STATES, DefaultState, IssueType, Lifecycle, Priority, REVIEW_STATE, Stamp,

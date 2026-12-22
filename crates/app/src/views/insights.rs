@@ -1,41 +1,183 @@
-//! Insights (Ctrl+Shift+I) for the open project: how much is open and done, how fast work
-//! finishes, where it waits, how logged time (and for finance members, cost) burns against the
-//! budget and the plan between the project's dates, and how the current cycle burns down. D sets
-//! the dates. The server works the figures out; this file only lays them out, with every chart
-//! also told as a sentence.
+//! Insights (Ctrl+Shift+I): how work moves through the picked project (`Insights.dc.html`).
+//! A strip of measures, each with its weekly chart, over the last 4 or 8 weeks; the older burn,
+//! flow and cycle charts follow until their new homes work (UX-06 ID4). D sets the project's
+//! dates. The server works the figures out and `domain` the weekly measures; this file lays
+//! them out.
+use std::cmp::Ordering;
+
 use crate::scale::px;
 use client::Insights as Loaded;
 use domain::{
-    Action, Currency, Day, Money, ProjectId, Target, burn, can, parse_dates, plan_at,
-    weekly_mean_tenths,
+    Action, Currency, Day, Money, ProjectId, Target, can, change, days_tenths, median_between,
+    parse_dates, weekly_medians, weekly_samples,
 };
 use gpui_kit::{
-    AnyElement, Bounds, FocusHandle, FontWeight, PathBuilder, Pixels, Point, Rgba, Role,
-    SharedString, Window, canvas, div, fill, point, prelude::*, size,
+    Anchor, AnyElement, BoxShadow, ClickEvent, Div, FocusHandle, FontWeight, MouseDownEvent,
+    PathBuilder, Pixels, Point, Rgba, Role, SharedString, Stateful, Window, anchored, canvas,
+    deferred, div, point, prelude::*, relative,
 };
-use protocol::{Op, Report, Series};
+use protocol::{Op, Report};
 
 use super::{
-    OpenInsights, SetProjectDates, Workspace,
+    NextIssue, OpenInsights, PreviousIssue, SetProjectDates, Workspace,
     budget::hours_text,
     panel::Aim,
     picker::{Picker, Typed},
     planning::{date_text, day_text, today},
 };
-use crate::{theme, ui};
+use crate::{
+    icons::Icon,
+    motion, theme,
+    ui::{self, tokens},
+};
 
+mod burn;
 mod cycles;
 mod waits;
+
+use burn::{
+    Chart, Tile, burn_chart, chart_element, cost_tile, cycle_chart, flow_chart, frac, hours_tile,
+    member_list, tenths_text, tile_element,
+};
+
+/// A project the picker offers: its id, name and colour.
+type Pick = (ProjectId, String, String);
+
+/// The weeks every measure keeps, whatever the period shows (`Insights.dc.html:282`).
+const WEEKS: u16 = 8;
+/// The recent half of the weeks, compared with the half before it.
+const HALF: usize = WEEKS as usize / 2;
+/// The last week's place.
+const LAST: usize = WEEKS as usize - 1;
+
+/// A change as the tile says it, with whether it is good news: `words` name a rise and a fall,
+/// `rise_good` says which is good. No change reads as such, and is fine.
+fn trend(
+    before: u32,
+    now: u32,
+    (rise, fall): (&str, &str),
+    rise_good: bool,
+) -> Option<(String, bool)> {
+    change(before.into(), now.into()).map(|c| {
+        if c.percent == 0 {
+            ("No change".to_owned(), true)
+        } else if c.up {
+            (rise.replace("{}", &c.percent.to_string()), rise_good)
+        } else {
+            (fall.replace("{}", &c.percent.to_string()), !rise_good)
+        }
+    })
+}
+
+/// The measure a tile picks for the weekly chart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Metric {
+    Finished,
+    TimeToFinish,
+    InProgress,
+}
+
+impl Metric {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Finished => "Tasks finished",
+            Self::TimeToFinish => "Time to finish",
+            Self::InProgress => "Work in progress",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Finished => "finished",
+            Self::TimeToFinish => "time",
+            Self::InProgress => "wip",
+        }
+    }
+
+    /// The weekly chart's title and what it counts (`Insights.dc.html:199`).
+    fn chart(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Finished => (
+                "Tasks finished each week",
+                "Tasks that reached Done that week",
+            ),
+            Self::TimeToFinish => (
+                "Days from start to done",
+                "Middle value of the tasks finished that week",
+            ),
+            Self::InProgress => (
+                "Tasks open at the same time",
+                "Counted at the end of each week",
+            ),
+        }
+    }
+
+    /// A weekly value, in tenths, as the chart says it.
+    fn value_text(self, tenths: Option<u32>) -> String {
+        let Some(tenths) = tenths else {
+            return "None".to_owned();
+        };
+        match self {
+            Self::TimeToFinish => days_text(tenths),
+            Self::Finished | Self::InProgress => tasks_text(tenths / 10),
+        }
+    }
+}
+
+fn tasks_text(n: u32) -> String {
+    if n == 1 {
+        "1 task".to_owned()
+    } else {
+        format!("{n} tasks")
+    }
+}
+
+fn days_text(tenths: u32) -> String {
+    if tenths == 10 {
+        "1 day".to_owned()
+    } else {
+        format!("{} days", tenths_text(tenths))
+    }
+}
+
+/// A toolbar menu, by the place of its button.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    Project,
+    Period,
+    Export,
+}
+
+impl Menu {
+    fn at(self) -> usize {
+        match self {
+            Self::Project => 0,
+            Self::Period => 1,
+            Self::Export => 2,
+        }
+    }
+}
 
 pub(super) struct Screen {
     /// The screen itself, focused so its keys work.
     focus: FocusHandle,
+    project: ProjectId,
+    /// 4 or 8.
+    weeks: u16,
+    metric: Metric,
+    /// The week under the pointer in the weekly chart, by its place among the shown weeks.
+    hov: Option<usize>,
+    menu: Option<Menu>,
+    /// The open menu's rows.
+    rows: Vec<FocusHandle>,
+    /// Where a press outside closed the menu, so the same press on its button doesn't reopen it.
+    closed_at: Option<Point<Pixels>>,
+    /// Project, period and Export.
+    buttons: [FocusHandle; 3],
+    tiles: [FocusHandle; 3],
 }
 
-pub(super) fn actions(
-    root: gpui_kit::Stateful<gpui_kit::Div>,
-    cx: &mut Context<Workspace>,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
+pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
     root.on_action(cx.listener(|this, _: &OpenInsights, window, cx| {
         this.open_insights(window, cx);
     }))
@@ -60,83 +202,131 @@ fn offer_dates(query: &str) -> Option<String> {
     })
 }
 
-/// `n` of `d` as a fraction from 0 to 1, in whole thousandths; for drawing only.
-fn frac(n: i64, d: i64) -> f32 {
-    if d <= 0 {
-        return 0.;
-    }
-    let thousandths = i128::from(n).clamp(0, i128::from(d)) * 1000 / i128::from(d);
-    f32::from(u16::try_from(thousandths).unwrap_or(1000)) / 1000.
-}
-
-/// Tenths as "1.5" or "2".
-fn tenths_text(tenths: u32) -> String {
-    if tenths.is_multiple_of(10) {
-        (tenths / 10).to_string()
-    } else {
-        format!("{}.{}", tenths / 10, tenths % 10)
-    }
-}
-
-/// The shortest span a burn chart shows, in days.
-const MIN_DAYS: i32 = 14;
-
-/// One figure at the top of the screen.
-struct Tile {
-    name: &'static str,
+/// One measure: its tile and its eight weeks.
+struct Measure {
+    metric: Metric,
     value: String,
-    detail: String,
-    /// What a screen reader hears.
-    label: String,
+    /// The change against the weeks before, and whether it is good news.
+    change: Option<(String, bool)>,
+    /// Eight weeks, oldest first, in tenths.
+    weekly: Vec<Option<u32>>,
+    /// Over the shown weeks, as the dashed line says it ("Average 4.9"), and its tenths.
+    reference: Option<(String, u32)>,
 }
 
-impl Tile {
-    fn new(name: &'static str, value: String, detail: String) -> Self {
-        let label = format!("{name}: {value}. {detail}");
-        Self {
-            name,
-            value,
-            detail,
-            label,
-        }
-    }
-}
-
-/// A chart drawn from fractions of its box, 0 to 1 from the bottom left.
-#[derive(Default)]
-struct Plot {
-    lines: Vec<Vec<(f32, f32)>>,
-    /// Dashed: the plan, and the budget or percentile levels.
-    dashed: Vec<Vec<(f32, f32)>>,
-    /// Stacked areas, bottom first, each with its status colour index.
-    areas: Vec<(Vec<(f32, f32)>, usize)>,
-    dots: Vec<(f32, f32)>,
-    /// Where today is, as a thin vertical mark.
-    today: Option<f32>,
-}
-
-/// A chart with its title, its sentence and, when there is nothing to draw, what fills it.
-struct Chart {
-    id: &'static str,
-    title: &'static str,
-    summary: String,
-    empty: Option<&'static str>,
-    plot: Plot,
-    legend: bool,
+/// The older content under the measures, until its new homes work.
+struct Older {
+    tiles: Vec<Tile>,
+    charts: Vec<Chart>,
+    members: Option<Vec<String>>,
+    cycle: Option<(Vec<Tile>, Vec<Chart>)>,
+    waits: waits::Waits,
 }
 
 /// Everything the screen reads from the model, taken in one go.
-struct Shown {
-    key: String,
+struct Board {
+    name: String,
     dates: String,
     may_dates: bool,
-    tiles: Vec<Tile>,
-    charts: Vec<Chart>,
-    /// Hours per member, for project managers.
-    members: Option<Vec<String>>,
-    /// The cycle's tiles beside its charts, once the project has cycles.
-    cycle: Option<(Vec<Tile>, Vec<Chart>)>,
-    waits: Option<waits::Waits>,
+    projects: Vec<Pick>,
+    today: Day,
+    /// The measures and the older content, once the report is in.
+    ready: Option<(Vec<Measure>, Older)>,
+    loading: bool,
+}
+
+/// The first day of each of the eight weeks, the last ending `today`.
+fn week_starts(today: Day) -> Vec<Day> {
+    (0..i32::from(WEEKS))
+        .map(|w| today.plus(1 - 7 * (i32::from(WEEKS) - w)))
+        .collect()
+}
+
+/// Tasks finished each week, in tenths, eight weeks ending today.
+fn finished(report: &Report, weeks: u16) -> Measure {
+    let recent = &report.throughput[report.throughput.len().saturating_sub(usize::from(WEEKS))..];
+    let mut weekly: Vec<Option<u32>> = vec![Some(0); usize::from(WEEKS) - recent.len()];
+    weekly.extend(recent.iter().map(|n| Some(n * 10)));
+    let sum = |range: std::ops::Range<usize>| -> u32 { weekly[range].iter().flatten().sum() };
+    let (before, now) = (sum(0..HALF), sum(HALF..LAST + 1));
+    let shown_mean = sum(usize::from(WEEKS - weeks)..LAST + 1) / u32::from(weeks.max(1));
+    Measure {
+        metric: Metric::Finished,
+        value: format!("{} a week", tenths_text(now / u32::from(WEEKS / 2))),
+        change: trend(before, now, ("Up {}%", "Down {}%"), true),
+        weekly,
+        reference: Some((format!("Average {}", tenths_text(shown_mean)), shown_mean)),
+    }
+}
+
+/// The middle time to finish each week, in tenths of a day; the halves and the shown span take
+/// the middle of their own tasks, never an average of weekly medians.
+fn time_to_finish(report: &Report, weeks: u16) -> Measure {
+    let today = report.today;
+    let points: Vec<(Day, u32)> = report
+        .cycle
+        .iter()
+        .map(|p| (p.completed, p.hours))
+        .collect();
+    let weekly: Vec<Option<u32>> = weekly_medians(&points, today, WEEKS)
+        .into_iter()
+        .map(|h| h.map(days_tenths))
+        .collect();
+    let span = |from: Day, to: Day| median_between(&points, from, to);
+    let half_days = 7 * i32::from(WEEKS / 2);
+    let split = today.plus(1 - half_days);
+    Measure {
+        metric: Metric::TimeToFinish,
+        value: weekly[LAST].map_or_else(|| "None yet".to_owned(), days_text),
+        change: span(split.plus(-half_days), split.plus(-1))
+            .zip(span(split, today))
+            .and_then(|(before, now)| trend(before, now, ("{}% slower", "{}% faster"), false)),
+        weekly,
+        reference: span(today.plus(1 - 7 * i32::from(weeks)), today).map(|h| {
+            let tenths = days_tenths(h);
+            (format!("Median {}", tenths_text(tenths)), tenths)
+        }),
+    }
+}
+
+/// Tasks in progress at the end of each week, in tenths.
+fn in_progress(report: &Report, weeks: u16) -> Measure {
+    let started: Vec<(Day, u32)> = report.flow.iter().map(|d| (d.day, d.counts[2])).collect();
+    let weekly: Vec<Option<u32>> = weekly_samples(&started, report.today, WEEKS)
+        .into_iter()
+        .map(|n| n.map(|n| n * 10))
+        .collect();
+    let count = |at: usize| weekly[at].map_or(0, |n| n / 10);
+    let (now, before) = (count(LAST), count(LAST - 1));
+    let shown: Vec<u32> = weekly[usize::from(WEEKS - weeks)..]
+        .iter()
+        .flatten()
+        .copied()
+        .collect();
+    let mean = u32::try_from(shown.len())
+        .ok()
+        .filter(|n| *n > 0)
+        .map(|n| shown.iter().sum::<u32>() / n);
+    Measure {
+        metric: Metric::InProgress,
+        value: tasks_text(now),
+        change: Some(match now.cmp(&before) {
+            Ordering::Equal => ("Same as last week".to_owned(), true),
+            Ordering::Less => (format!("{} fewer", before - now), true),
+            Ordering::Greater => (format!("{} more", now - before), false),
+        }),
+        weekly,
+        reference: mean.map(|m| (format!("Average {}", tenths_text(m)), m)),
+    }
+}
+
+/// The three measures from the report, over the shown `weeks` (`Insights.dc.html:282-284`).
+fn measures(report: &Report, weeks: u16) -> Vec<Measure> {
+    vec![
+        finished(report, weeks),
+        time_to_finish(report, weeks),
+        in_progress(report, weeks),
+    ]
 }
 
 impl Workspace {
@@ -159,6 +349,15 @@ impl Workspace {
             self.close_picker(window, cx);
             self.insights = Some(Screen {
                 focus: cx.focus_handle(),
+                project,
+                weeks: WEEKS,
+                metric: Metric::Finished,
+                hov: None,
+                menu: None,
+                rows: Vec::new(),
+                closed_at: None,
+                buttons: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
+                tiles: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
             });
             self.engine.open_insights(Some(project));
         }
@@ -178,6 +377,181 @@ impl Workspace {
         true
     }
 
+    /// True if a toolbar menu was open; focus goes back to its button.
+    pub(super) fn close_insights_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(screen) = &mut self.insights else {
+            return false;
+        };
+        let Some(menu) = screen.menu.take() else {
+            return false;
+        };
+        screen.rows.clear();
+        screen.buttons[menu.at()].focus(window, cx);
+        cx.notify();
+        true
+    }
+
+    fn toggle_insights_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
+        if self.insights.as_ref().is_some_and(|s| s.menu == Some(menu)) {
+            self.close_insights_menu(window, cx);
+            return;
+        }
+        let count = match menu {
+            Menu::Project => self.insights_projects().len(),
+            Menu::Period => 2,
+            Menu::Export => 1,
+        };
+        let Some(screen) = &mut self.insights else {
+            return;
+        };
+        screen.menu = Some(menu);
+        screen.closed_at = None;
+        screen.rows = (0..count).map(|_| cx.focus_handle()).collect();
+        if let Some(first) = screen.rows.first() {
+            first.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// A toolbar button: opens its menu, or closes it, unless this same press already closed it.
+    fn press_insights_button(
+        &mut self,
+        menu: Menu,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let closed = self.insights.as_mut().and_then(|s| s.closed_at.take());
+        if let ClickEvent::Mouse(click) = event
+            && closed == Some(click.down.position)
+        {
+            return;
+        }
+        self.toggle_insights_menu(menu, window, cx);
+    }
+
+    /// Down and Up walk the open menu's rows, round the ends.
+    fn step_insights_menu(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(screen) = &self.insights else {
+            return;
+        };
+        let count = screen.rows.len();
+        if count == 0 {
+            return;
+        }
+        let next = match screen.rows.iter().position(|row| row.is_focused(window)) {
+            None => 0,
+            Some(at) if forward => (at + 1) % count,
+            Some(at) => (at + count - 1) % count,
+        };
+        screen.rows[next].focus(window, cx);
+    }
+
+    /// The projects the picker offers: every open one this person reads, by name.
+    fn insights_projects(&self) -> Vec<Pick> {
+        let model = self.engine.model();
+        let mut projects: Vec<_> = model
+            .projects()
+            .filter(|p| !p.archived)
+            .map(|p| (p.id, p.name.clone(), p.color.clone()))
+            .collect();
+        projects.sort_by(|a, b| a.1.cmp(&b.1));
+        projects
+    }
+
+    fn pick_insights_project(
+        &mut self,
+        project: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_insights_menu(window, cx);
+        if let Some(screen) = &mut self.insights
+            && screen.project != project
+        {
+            screen.project = project;
+            screen.hov = None;
+            self.engine.open_insights(Some(project));
+        }
+        cx.notify();
+    }
+
+    fn pick_insights_weeks(&mut self, weeks: u16, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_insights_menu(window, cx);
+        if let Some(screen) = &mut self.insights {
+            screen.weeks = weeks;
+            screen.hov = None;
+        }
+        cx.notify();
+    }
+
+    fn pick_metric(&mut self, metric: Metric, cx: &mut Context<Self>) {
+        if let Some(screen) = &mut self.insights {
+            screen.metric = metric;
+            screen.hov = None;
+            cx.notify();
+        }
+    }
+
+    fn hover_week(&mut self, at: usize, inside: bool, cx: &mut Context<Self>) {
+        if let Some(screen) = &mut self.insights {
+            let hov = if inside {
+                Some(at)
+            } else {
+                screen.hov.filter(|hov| *hov != at)
+            };
+            if hov != screen.hov {
+                screen.hov = hov;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Writes the shown weeks of every measure as CSV in Documents, or says why not.
+    fn export_insights(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_insights_menu(window, cx);
+        let Some(screen) = &self.insights else {
+            return;
+        };
+        let (project, weeks) = (screen.project, screen.weeks);
+        let (key, rows) = {
+            let model = self.engine.model();
+            let key = model
+                .project(project)
+                .map_or_else(String::new, |p| p.key.to_lowercase());
+            let Loaded::Ready(report) = model.insights(project) else {
+                drop(model);
+                return self.show_toast("The figures are still on their way.", cx);
+            };
+            let all = measures(report, weeks);
+            let starts = week_starts(report.today);
+            let rows = (usize::from(WEEKS - weeks)..usize::from(WEEKS))
+                .map(|w| {
+                    let cell = |m: &Measure| m.weekly[w].map_or_else(String::new, tenths_text);
+                    [
+                        starts[w].to_string(),
+                        cell(&all[0]),
+                        cell(&all[1]),
+                        cell(&all[2]),
+                    ]
+                })
+                .collect::<Vec<_>>();
+            (key, rows)
+        };
+        let folder = crate::paths::documents();
+        let name = format!("insights-{key}-{weeks}-weeks.csv");
+        let written = std::fs::create_dir_all(&folder)
+            .and_then(|()| std::fs::write(folder.join(&name), crate::export::insights_csv(&rows)));
+        match written {
+            Ok(()) => self.show_toast(format!("Exported {name} to Documents."), cx),
+            Err(error) => self.show_toast(format!("Could not export: {error}"), cx),
+        }
+    }
+
     pub(super) fn may_set_dates(&self, project: ProjectId) -> bool {
         let model = self.engine.model();
         let (Some(actor), Some(row)) = (model.actor(Some(project)), model.project(project)) else {
@@ -191,7 +565,7 @@ impl Workspace {
     }
 
     fn open_dates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.selected else {
+        let Some(project) = self.insights.as_ref().map(|s| s.project).or(self.selected) else {
             return;
         };
         if !self.may_set_dates(project) {
@@ -246,8 +620,11 @@ impl Workspace {
         }
     }
 
-    fn insights_shown(&self) -> Option<(Shown, bool)> {
-        let project = self.selected?;
+    fn insights_board(&self) -> Option<Board> {
+        let screen = self.insights.as_ref()?;
+        let project = screen.project;
+        let projects = self.insights_projects();
+        let may_dates = self.may_set_dates(project);
         let today = today();
         let model = self.engine.model();
         let row = model.project(project)?;
@@ -260,22 +637,23 @@ impl Workspace {
             (None, Some(target)) => format!("Due {}", day_text(target, today)),
             _ => "No dates".to_owned(),
         };
-        let key = row.key.clone();
+        let mut board = Board {
+            name: row.name.clone(),
+            dates,
+            may_dates,
+            projects,
+            today,
+            ready: None,
+            loading: false,
+        };
         let (start, target) = (row.start, row.target);
-        let Loaded::Ready(report) = model.insights(project) else {
-            let loading = matches!(model.insights(project), Loaded::Loading);
-            drop(model);
-            let shown = Shown {
-                key,
-                dates,
-                may_dates: self.may_set_dates(project),
-                tiles: Vec::new(),
-                charts: Vec::new(),
-                members: None,
-                cycle: None,
-                waits: None,
-            };
-            return Some((shown, loading));
+        let report = match model.insights(project) {
+            Loaded::Ready(report) => report,
+            Loaded::Loading => {
+                board.loading = true;
+                return Some(board);
+            }
+            Loaded::Hidden => return Some(board),
         };
         let members = report.by_member.as_ref().map(|members| {
             members
@@ -291,7 +669,7 @@ impl Workspace {
             .money
             .as_ref()
             .and_then(|m| m.currency.parse::<Currency>().ok());
-        let mut tiles = tiles(report);
+        let mut tiles = vec![hours_tile(report)];
         let mut charts = vec![burn_chart(
             ("hours-burn", "Hours burn"),
             &report.hours,
@@ -330,307 +708,18 @@ impl Workspace {
         };
         charts.push(flow_chart(report));
         charts.push(cycle_chart(report));
-        let waits = Some(waits::waits(report, &model));
-        drop(model);
-        let shown = Shown {
-            key,
-            dates,
-            may_dates: self.may_set_dates(project),
-            tiles,
-            charts,
-            members,
-            cycle,
-            waits,
-        };
-        Some((shown, false))
-    }
-}
-
-fn tiles(report: &Report) -> Vec<Tile> {
-    let cycle = match (report.cycle_median, report.cycle_p85) {
-        (Some(median), Some(p85)) => {
-            let value = hours_text(i64::from(median) * 60);
-            let within = hours_text(i64::from(p85) * 60);
-            let detail = match report.lead_median {
-                Some(lead) => format!(
-                    "85% within {within}; lead time {}",
-                    hours_text(i64::from(lead) * 60)
-                ),
-                None => format!("85% within {within}"),
-            };
-            Tile::new("Cycle time", value, detail)
-        }
-        _ => Tile {
-            name: "Cycle time",
-            value: "None yet".to_owned(),
-            detail: "Median of the last 90 days".to_owned(),
-            label: "Cycle time: none yet. Issues finished in the last 90 days show here."
-                .to_owned(),
-        },
-    };
-    let logged = report.hours.daily.last().map_or(0, |(_, minutes)| *minutes);
-    let hours_detail = match report.hours.budget {
-        Some(budget) => format!(
-            "{}% of {}",
-            burn(logged, budget, &[]).percent,
-            hours_text(budget)
-        ),
-        None => "No hours budget".to_owned(),
-    };
-    vec![
-        Tile::new(
-            "Open",
-            report.open.to_string(),
-            format!("{} in progress", report.in_progress),
-        ),
-        Tile::new(
-            "Done",
-            report.done.to_string(),
-            format!(
-                "{} a week lately",
-                tenths_text(weekly_mean_tenths(&report.throughput))
-            ),
-        ),
-        cycle,
-        Tile::new("Hours", hours_text(logged), hours_detail),
-    ]
-}
-
-fn cost_tile(cost: &Series, burn_rate: i64, text: &dyn Fn(i64) -> String) -> Tile {
-    let spent = cost.daily.last().map_or(0, |(_, minor)| *minor);
-    let budget = match cost.budget {
-        Some(budget) => format!("{}% of {}", burn(spent, budget, &[]).percent, text(budget)),
-        None => "No money budget".to_owned(),
-    };
-    Tile::new(
-        "Cost",
-        text(spent),
-        format!("{budget}, {} a week lately", text(burn_rate)),
-    )
-}
-
-/// Running totals against the budget, and the straight plan between the project's dates.
-/// `names` is the chart's id and title; `hints` say what fills it and what plans it.
-fn burn_chart(
-    (id, title): (&'static str, &'static str),
-    series: &Series,
-    (start, target): (Option<Day>, Option<Day>),
-    today: Day,
-    text: &dyn Fn(i64) -> String,
-    (empty, no_budget): (&'static str, &'static str),
-) -> Chart {
-    let (Some(&(first, _)), Some(&(_, last))) = (series.daily.first(), series.daily.last()) else {
-        return Chart {
-            id,
-            title,
-            summary: format!("{title}: no time logged yet."),
-            empty: Some(empty),
-            plot: Plot::default(),
-            legend: false,
-        };
-    };
-    // The line rises from nothing the day before the first time, and the axis spans at least
-    // two weeks, so a young project still reads as a slope rather than a dot at the edge.
-    let zero = first.plus(-1);
-    let plan_start = start.unwrap_or(first);
-    let end = target.map_or(today, |t| t.max(today));
-    let axis = plan_start.min(zero).min(end.plus(-MIN_DAYS));
-    let span = i64::from(end.days() - axis.days());
-    let x = |day: Day| frac(i64::from(day.days() - axis.days()), span);
-    let top = series
-        .budget
-        .unwrap_or(0)
-        .max(last)
-        .max(1)
-        .saturating_mul(11)
-        / 10;
-    let y = |value: i64| frac(value, top);
-    let mut actual = vec![(x(zero), 0.)];
-    actual.extend(series.daily.iter().map(|(d, v)| (x(*d), y(*v))));
-    actual.push((x(today), y(last)));
-    let mut plot = Plot {
-        lines: vec![actual],
-        dots: vec![(x(today), y(last))],
-        today: Some(x(today)),
-        ..Plot::default()
-    };
-    let summary = match (series.budget, target) {
-        (Some(budget), Some(target)) => {
-            let plan_start = plan_start.min(target);
-            plot.dashed.push(vec![
-                (x(plan_start), 0.),
-                (x(target), y(budget)),
-                (1., y(budget)),
-            ]);
-            let planned = plan_at(budget, plan_start, target, today);
-            format!(
-                "{title}: {} logged against a plan of {} by today; {} by {}.",
-                text(last),
-                text(planned),
-                text(budget),
-                date_text(target, today)
-            )
-        }
-        (Some(budget), None) => {
-            plot.dashed.push(vec![(0., y(budget)), (1., y(budget))]);
-            format!(
-                "{title}: {} of {} logged. Set the project's dates to see the plan.",
-                text(last),
-                text(budget)
-            )
-        }
-        (None, _) => format!("{title}: {} logged. {no_budget}", text(last)),
-    };
-    Chart {
-        id,
-        title,
-        summary,
-        empty: None,
-        plot,
-        legend: false,
-    }
-}
-
-/// Status categories drawn in the flow, bottom first: done, in progress, to do, backlog.
-const FLOW: [(usize, &str); 4] = [
-    (3, "done"),
-    (2, "in progress"),
-    (1, "to do"),
-    (0, "backlog"),
-];
-
-fn flow_chart(report: &Report) -> Chart {
-    let stacked = |counts: &[u32; 5]| -> u32 { FLOW.iter().map(|(i, _)| counts[*i]).sum() };
-    let total = report
-        .flow
-        .iter()
-        .map(|d| stacked(&d.counts))
-        .max()
-        .unwrap_or(0);
-    let Some(now) = report.flow.last().filter(|_| total > 0) else {
-        return Chart {
-            id: "flow",
-            title: "Cumulative flow",
-            summary: "Cumulative flow: no issues yet.".to_owned(),
-            empty: Some("Create issues to see them move from backlog to done."),
-            plot: Plot::default(),
-            legend: false,
-        };
-    };
-    let days: Vec<(f32, &[u32; 5])> = if report.flow.len() == 1 {
-        vec![(0., &now.counts), (1., &now.counts)]
-    } else {
-        let (first, last) = (report.flow[0].day, now.day);
-        let span = i64::from((last.days() - first.days()).max(1));
-        report
-            .flow
-            .iter()
-            .map(|d| {
-                (
-                    frac(i64::from(d.day.days() - first.days()), span),
-                    &d.counts,
-                )
-            })
-            .collect()
-    };
-    let total = i64::from(total);
-    let mut areas = Vec::new();
-    for (layer, (status, _)) in FLOW.iter().enumerate() {
-        let height = |counts: &[u32; 5], upto: usize| -> i64 {
-            FLOW[..upto]
-                .iter()
-                .map(|(i, _)| i64::from(counts[*i]))
-                .sum()
-        };
-        let mut outline: Vec<(f32, f32)> = days
-            .iter()
-            .map(|(x, counts)| (*x, frac(height(counts, layer + 1), total)))
-            .collect();
-        outline.extend(
-            days.iter()
-                .rev()
-                .map(|(x, counts)| (*x, frac(height(counts, layer), total))),
-        );
-        areas.push((outline, *status));
-    }
-    let today: Vec<String> = FLOW
-        .iter()
-        .rev()
-        .map(|(i, name)| format!("{} {name}", now.counts[*i]))
-        .collect();
-    Chart {
-        id: "flow",
-        title: "Cumulative flow",
-        summary: format!(
-            "Cumulative flow over {}: today {}.",
-            match report.flow.len() {
-                1 => "1 day".to_owned(),
-                n => format!("{n} days"),
+        board.today = report.today;
+        board.ready = Some((
+            measures(report, screen.weeks),
+            Older {
+                tiles,
+                charts,
+                members,
+                cycle,
+                waits: waits::waits(report, &model),
             },
-            today.join(", ")
-        ),
-        empty: None,
-        plot: Plot {
-            areas,
-            ..Plot::default()
-        },
-        legend: true,
-    }
-}
-
-fn cycle_chart(report: &Report) -> Chart {
-    let (Some(median), Some(p85)) = (report.cycle_median, report.cycle_p85) else {
-        return Chart {
-            id: "cycle",
-            title: "Cycle time",
-            summary: "Cycle time: nothing finished in the last 90 days yet.".to_owned(),
-            empty: Some("Finished issues show here by how long they took from start to done."),
-            plot: Plot::default(),
-            legend: false,
-        };
-    };
-    let first = report.today.plus(-90);
-    let top = i64::from(
-        report
-            .cycle
-            .iter()
-            .map(|p| p.hours)
-            .max()
-            .unwrap_or(0)
-            .max(p85)
-            .max(1),
-    ) * 11
-        / 10;
-    let y = |hours: u32| frac(i64::from(hours), top);
-    let dots = report
-        .cycle
-        .iter()
-        .map(|p| {
-            (
-                frac(i64::from(p.completed.days() - first.days()), 90),
-                y(p.hours),
-            )
-        })
-        .collect();
-    Chart {
-        id: "cycle",
-        title: "Cycle time",
-        summary: format!(
-            "Cycle time of {} issues finished in the last 90 days: median {}, 85% within {}.",
-            report.cycle.len(),
-            hours_text(i64::from(median) * 60),
-            hours_text(i64::from(p85) * 60)
-        ),
-        empty: None,
-        plot: Plot {
-            dots,
-            dashed: vec![
-                vec![(0., y(median)), (1., y(median))],
-                vec![(0., y(p85)), (1., y(p85))],
-            ],
-            ..Plot::default()
-        },
-        legend: false,
+        ));
+        Some(board)
     }
 }
 
@@ -639,307 +728,718 @@ pub(super) fn render(
     _: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
-    let focus = this.insights.as_ref()?.focus.clone();
     let p = theme::palette(cx);
-    let (shown, loading) = this.insights_shown()?;
-    let mut screen = div()
-        .id("insights")
-        .key_context("Insights")
-        .track_focus(&focus)
-        .role(Role::Region)
-        .aria_label("Insights")
-        .flex_1()
-        .min_w_0()
-        .min_h_0()
-        .h_full()
-        .overflow_y_scroll()
+    let page = tokens::page(p.mode);
+    let board = this.insights_board()?;
+    let workspace = this.title.clone();
+    let screen = this.insights.as_ref()?;
+    let focus = screen.focus.clone();
+    let (weeks, metric, hov, menu, project) = (
+        screen.weeks,
+        screen.metric,
+        screen.hov,
+        screen.menu,
+        screen.project,
+    );
+    let (buttons, tiles, rows) = (
+        screen.buttons.clone(),
+        screen.tiles.clone(),
+        screen.rows.clone(),
+    );
+    let head = header(
+        (workspace, &board.name),
+        (project, weeks, menu),
+        (&buttons, &rows, &board.projects),
+        &p,
+        cx,
+    );
+    let mut column = div()
+        .pt(px(22.))
+        .px(px(28.))
+        .pb(px(40.))
         .flex()
         .flex_col()
-        .gap_4()
-        .p_4()
-        .rounded(px(8.))
-        .bg(p.surface)
-        .border_1()
-        .border_color(p.border)
-        .child(header(&shown.key, &shown.dates, shown.may_dates, &p));
-    if shown.tiles.is_empty() {
-        let text = if loading {
+        .gap(px(18.))
+        .child(head);
+    if let Some((measures, older)) = board.ready {
+        let shown = measures.iter().find(|m| m.metric == metric);
+        column = column
+            .child(motion::rise_in(
+                "insights-strip-in",
+                strip(&measures, metric, &tiles, &p, cx),
+                0,
+            ))
+            .children(shown.map(|m| {
+                motion::rise_in(
+                    "insights-weekly-in",
+                    weekly_card(m, (weeks, hov), board.today, &p, cx),
+                    0,
+                )
+            }))
+            .child(older_block(older, &board.dates, board.may_dates, &p));
+    } else {
+        let text = if board.loading {
             "Working out the figures…"
         } else {
             "Insights are for members of this project."
         };
-        return Some(
-            screen
-                .child(
-                    div()
-                        .id("insights-state")
-                        .role(Role::Label)
-                        .aria_label(text)
-                        .text_color(p.text_muted)
-                        .child(text),
-                )
-                .into_any_element(),
+        column = column.child(
+            div()
+                .id("insights-state")
+                .role(Role::Label)
+                .aria_label(text)
+                .text_size(px(13.))
+                .text_color(page.mu)
+                .child(text),
         );
     }
-    screen = screen.child(
+    Some(
         div()
-            .flex()
-            .flex_wrap()
-            .flex_shrink_0()
-            .gap_3()
-            .children(shown.tiles.iter().map(|tile| tile_element(tile, &p))),
-    );
-    // Right under the figures: the cycle is what a team checks day to day.
-    if let Some((tiles, charts)) = shown.cycle {
-        screen = screen.child(cycles::band(&tiles, charts, &p));
-    }
-    screen = screen.child(
-        div().flex().flex_wrap().flex_shrink_0().gap_3().children(
-            shown
-                .charts
-                .into_iter()
-                .map(|chart| chart_element(chart, &p)),
-        ),
-    );
-    if let Some(waits) = shown.waits {
-        screen = screen.child(waits::element(waits, &p));
-    }
-    if let Some(members) = shown.members {
-        screen = screen.child(member_list(members, &p));
-    }
-    Some(screen.into_any_element())
-}
-
-fn header(key: &str, dates: &str, may_dates: bool, p: &theme::Palette) -> impl IntoElement {
-    div()
-        .flex()
-        .items_baseline()
-        .gap_2()
-        .child(
-            div()
-                .id("insights-title")
-                .role(Role::Heading)
-                .aria_label("Insights")
-                .text_size(px(16.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("Insights"),
-        )
-        .child(div().text_color(p.text_muted).child(key.to_owned()))
-        .child(div().text_color(p.text_faint).child(dates.to_owned()))
-        .child(div().flex_1())
-        .when(may_dates, |row| {
-            row.child(ui::action_button(
-                "set-dates",
-                "Project dates",
-                "D",
-                SetProjectDates,
-            ))
-        })
-}
-
-fn tile_element(tile: &Tile, p: &theme::Palette) -> AnyElement {
-    div()
-        .id(SharedString::from(format!("tile-{}", tile.name)))
-        .role(Role::Group)
-        .aria_label(tile.label.clone())
-        .flex_1()
-        .min_w(px(150.))
-        .p_3()
-        .rounded(px(8.))
-        .border_1()
-        .border_color(p.border)
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(div().text_color(p.text_muted).child(tile.name))
-        .child(
-            div()
-                .text_size(px(20.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .font_features(theme::tabular())
-                .child(tile.value.clone()),
-        )
-        .child(
-            div()
-                .text_color(p.text_muted)
-                .text_size(px(12.))
-                .child(tile.detail.clone()),
-        )
-        .into_any_element()
-}
-
-fn chart_element(chart: Chart, p: &theme::Palette) -> AnyElement {
-    let body = if let Some(hint) = chart.empty {
-        div()
-            .id(SharedString::from(format!("{}-empty", chart.id)))
-            .role(Role::Label)
-            .aria_label(hint)
-            .h(px(140.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(p.text_muted)
-            .child(hint)
-            .into_any_element()
-    } else {
-        let (plot, p) = (chart.plot, *p);
-        canvas(
-            |_, _, _| {},
-            move |bounds, (), window, _| paint(&plot, bounds, &p, window),
-        )
-        .w_full()
-        .h(px(140.))
-        .into_any_element()
-    };
-    let legend = chart.legend.then(|| {
-        div()
-            .flex()
-            .gap_3()
-            .children(FLOW.iter().rev().map(|(i, name)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_size(px(12.))
-                    .text_color(p.text_muted)
-                    .child(div().size(px(8.)).rounded(px(2.)).bg(area_colour(p, *i)))
-                    .child(*name)
-            }))
-    });
-    div()
-        .flex_1()
-        .min_w(px(280.))
-        .p_3()
-        .rounded(px(8.))
-        .border_1()
-        .border_color(p.border)
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(div().text_color(p.text_muted).child(chart.title))
-        .child(
-            div()
-                .id(chart.id)
-                .role(Role::Image)
-                .aria_label(chart.summary.clone())
-                .child(body),
-        )
-        .children(legend)
-        .child(
-            div()
-                .text_size(px(12.))
-                .text_color(p.text_faint)
-                .child(chart.summary),
-        )
-        .into_any_element()
-}
-
-fn member_list(members: Vec<String>, p: &theme::Palette) -> impl IntoElement {
-    let empty = members.is_empty();
-    div()
-        .id("by-member")
-        .role(Role::List)
-        .aria_label("Hours by member")
-        .flex()
-        .flex_col()
-        .gap_0p5()
-        .child(
-            div()
-                .text_color(p.text_muted)
-                .pb_1()
-                .child("Hours by member"),
-        )
-        .children(members.into_iter().enumerate().map(|(n, line)| {
-            div()
-                .id(("member", n))
-                .role(Role::ListItem)
-                .aria_label(line.clone())
-                .px_2()
-                .child(line)
-        }))
-        .when(empty, |list| {
-            list.child(
-                div()
-                    .id("by-member-empty")
-                    .role(Role::Label)
-                    .aria_label("No time logged yet.")
-                    .px_2()
-                    .text_color(p.text_muted)
-                    .child("No time logged yet."),
-            )
-        })
-}
-
-fn status_colour(p: &theme::Palette, index: usize) -> Rgba {
-    use domain::StatusCategory::{Backlog, Canceled, Done, InProgress, Todo};
-    p.status([Backlog, Todo, InProgress, Done, Canceled][index.min(4)])
-}
-
-/// Status colours softened for large areas, so the flow reads as bands rather than blocks.
-fn area_colour(p: &theme::Palette, index: usize) -> Rgba {
-    Rgba {
-        a: 0.6,
-        ..status_colour(p, index)
-    }
-}
-
-fn at(bounds: Bounds<Pixels>, (x, y): (f32, f32)) -> Point<Pixels> {
-    point(
-        bounds.origin.x + bounds.size.width * x,
-        bounds.origin.y + bounds.size.height * (1. - y),
+            .id("insights")
+            .key_context("Insights")
+            .track_focus(&focus)
+            .role(Role::Region)
+            .aria_label("Insights")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .h_full()
+            .overflow_y_scroll()
+            .bg(page.bg)
+            .child(column)
+            .into_any_element(),
     )
 }
 
-fn polyline(points: &[(f32, f32)], bounds: Bounds<Pixels>, builder: PathBuilder) -> PathBuilder {
-    let mut builder = builder;
-    for (n, point) in points.iter().enumerate() {
-        if n == 0 {
-            builder.move_to(at(bounds, *point));
-        } else {
-            builder.line_to(at(bounds, *point));
-        }
-    }
-    builder
+/// Workspace › Insights over the title and what it covers.
+fn title_block(workspace: SharedString, name: &str, page: &tokens::PageColors) -> Div {
+    div()
+        .flex_1()
+        .min_w(px(240.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(ui::breadcrumb(
+            "insights-crumbs",
+            [workspace],
+            "Insights",
+            page,
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(10.))
+                .gap_y(px(8.))
+                .child(
+                    div()
+                        .id("insights-title")
+                        .role(Role::Heading)
+                        .aria_label("Insights")
+                        .text_size(px(24.))
+                        .line_height(px(30.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(page.tx)
+                        .child("Insights"),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(page.mu)
+                        .child(format!("How work moves through {name}")),
+                ),
+        )
 }
 
-fn paint(plot: &Plot, bounds: Bounds<Pixels>, p: &theme::Palette, window: &mut Window) {
-    for level in [0.25_f32, 0.5, 0.75, 0.] {
-        let y = at(bounds, (0., level)).y;
-        window.paint_quad(fill(
-            Bounds::new(point(bounds.origin.x, y), size(bounds.size.width, px(1.))),
-            p.border,
-        ));
-    }
-    for (outline, status) in &plot.areas {
-        let mut area = PathBuilder::fill();
-        let points: Vec<Point<Pixels>> = outline.iter().map(|xy| at(bounds, *xy)).collect();
-        area.add_polygon(&points, true);
-        if let Ok(path) = area.build() {
-            window.paint_path(path, area_colour(p, *status));
-        }
-    }
-    if let Some(x) = plot.today {
-        let top = at(bounds, (x, 1.));
-        window.paint_quad(fill(
-            Bounds::new(top, size(px(1.), bounds.size.height)),
-            p.text_faint,
-        ));
-    }
-    for line in &plot.dashed {
-        let dashes = PathBuilder::stroke(px(1.5)).dash_array(&[px(4.), px(3.)]);
-        if let Ok(path) = polyline(line, bounds, dashes).build() {
-            window.paint_path(path, p.text_muted);
-        }
-    }
-    for line in &plot.lines {
-        if let Ok(path) = polyline(line, bounds, PathBuilder::stroke(px(2.))).build() {
-            window.paint_path(path, p.accent);
-        }
-    }
-    for dot in &plot.dots {
-        let centre = at(bounds, *dot);
-        window.paint_quad(
-            fill(Bounds::centered_at(centre, size(px(6.), px(6.))), p.accent).corner_radii(px(3.)),
+/// Workspace › Insights, the title with what it covers, and the project, period and Export
+/// buttons (`Insights.dc.html:100-106`).
+fn header(
+    (workspace, name): (SharedString, &str),
+    (project, weeks, menu): (ProjectId, u16, Option<Menu>),
+    (buttons, rows, projects): (&[FocusHandle; 3], &[FocusHandle], &[Pick]),
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let page = tokens::page(p.mode);
+    let mut button = |kind: Menu, id: &'static str, icon: Icon, label: String| {
+        let open = menu == Some(kind);
+        div()
+            .relative()
+            .child(
+                ui::outlined(id, "", &buttons[kind.at()], p)
+                    .accessibility_label(label.clone())
+                    .px(px(12.))
+                    .rounded(px(10.))
+                    .gap(px(7.))
+                    .border_color(page.b2)
+                    .aria_expanded(open)
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.press_insights_button(kind, event, window, cx);
+                    }))
+                    .child(ui::icon(icon, 15., page.tx))
+                    .child(label)
+                    .child(
+                        div()
+                            .opacity(0.6)
+                            .child(ui::icon(Icon::ChevronDown, 12., page.tx)),
+                    ),
+            )
+            .when(open, |wrap| {
+                wrap.child(menu_panel(kind, (project, weeks), rows, projects, p, cx))
+            })
+    };
+    let picker = button(
+        Menu::Project,
+        "insights-project",
+        Icon::Lines,
+        name.to_owned(),
+    );
+    let period = button(
+        Menu::Period,
+        "insights-period",
+        Icon::Calendar,
+        format!("Last {weeks} weeks"),
+    );
+    let export = button(
+        Menu::Export,
+        "insights-export",
+        Icon::Export,
+        "Export".to_owned(),
+    );
+    div()
+        .flex()
+        .flex_wrap()
+        .items_end()
+        .gap_x(px(16.))
+        .gap_y(px(12.))
+        .child(title_block(workspace, name, &page))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(10.))
+                .child(picker)
+                .child(period)
+                .child(export),
+        )
+}
+
+/// One row of a toolbar menu, a tick on the chosen one.
+fn menu_item(
+    (at, focus): (usize, Option<&FocusHandle>),
+    label: String,
+    (dot, chosen): (Option<Rgba>, bool),
+    page: &tokens::PageColors,
+) -> Stateful<Div> {
+    div()
+        .id(("insights-menu-item", at))
+        .debug_selector(move || format!("insights-menu-{at}"))
+        .role(Role::MenuItem)
+        .aria_label(SharedString::from(label.clone()))
+        .when_some(focus, InteractiveElement::track_focus)
+        .w_full()
+        .min_h(px(34.))
+        .flex()
+        .items_center()
+        .gap(px(9.))
+        .px(px(9.))
+        .py(px(4.))
+        .rounded(px(8.))
+        .text_size(px(13.))
+        .text_color(page.tx)
+        .cursor_pointer()
+        .hover(|row| row.bg(page.hov))
+        .focus(|row| row.bg(page.hov))
+        .children(dot.map(|dot| div().size(px(8.)).rounded_full().bg(dot)))
+        .child(div().flex_1().child(label))
+        .child(div().opacity(if chosen { 1. } else { 0. }).child(ui::icon(
+            Icon::Check,
+            14.,
+            page.tx,
+        )))
+}
+
+/// A toolbar menu under its button (`Insights.dc.html:155-161`).
+fn menu_panel(
+    kind: Menu,
+    (project, weeks): (ProjectId, u16),
+    rows: &[FocusHandle],
+    projects: &[Pick],
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
+    let page = tokens::page(p.mode);
+    let (title, width) = match kind {
+        Menu::Project => ("Show", 210.),
+        Menu::Period => ("Period", 170.),
+        Menu::Export => ("Export", 220.),
+    };
+    let items: Vec<Stateful<Div>> = match kind {
+        Menu::Project => projects
+            .iter()
+            .enumerate()
+            .map(|(at, (id, name, colour))| {
+                let id = *id;
+                let dot = theme::hex(colour, page.acc);
+                menu_item(
+                    (at, rows.get(at)),
+                    name.clone(),
+                    (Some(dot), id == project),
+                    &page,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.pick_insights_project(id, window, cx);
+                }))
+            })
+            .collect(),
+        Menu::Period => [4_u16, 8]
+            .into_iter()
+            .enumerate()
+            .map(|(at, n)| {
+                menu_item(
+                    (at, rows.get(at)),
+                    format!("Last {n} weeks"),
+                    (None, n == weeks),
+                    &page,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.pick_insights_weeks(n, window, cx);
+                }))
+            })
+            .collect(),
+        Menu::Export => vec![
+            menu_item((0, rows.first()), "CSV".to_owned(), (None, false), &page)
+                .on_click(cx.listener(|this, _, window, cx| this.export_insights(window, cx))),
+        ],
+    };
+    let panel = div()
+        .id("insights-menu")
+        .role(Role::Menu)
+        .aria_label(title)
+        .occlude()
+        .w(px(width))
+        .p(px(5.))
+        .rounded(px(12.))
+        .bg(page.card)
+        .border_1()
+        .border_color(page.b2)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(16.), page.pop_sh.into()).blur_radius(px(40.)),
+        ])
+        .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+            if let Some(screen) = &mut this.insights {
+                screen.closed_at = Some(event.position);
+            }
+            this.close_insights_menu(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &NextIssue, window, cx| {
+            this.step_insights_menu(true, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &PreviousIssue, window, cx| {
+            this.step_insights_menu(false, window, cx);
+        }))
+        .child(
+            div()
+                .px(px(9.))
+                .pt(px(6.))
+                .pb(px(5.))
+                .text_size(px(12.))
+                .text_color(page.mu)
+                .child(title),
+        )
+        .children(items);
+    // The button is 36 px; the menu sits 6 px under it.
+    div().absolute().right_0().top(px(42.)).child(deferred(
+        anchored()
+            .anchor(Anchor::TopRight)
+            .snap_to_window_with_margin(px(8.))
+            .child(panel),
+    ))
+}
+
+/// The measures as tabs, the picked one raised with an accent edge (`Insights.dc.html:107-111`).
+fn strip(
+    measures: &[Measure],
+    metric: Metric,
+    focus: &[FocusHandle; 3],
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let tiles = measures
+        .iter()
+        .zip(focus)
+        .enumerate()
+        .map(|(at, (m, focus))| {
+            let on = m.metric == metric;
+            let kind = m.metric;
+            let top = m.weekly.iter().flatten().copied().max().unwrap_or(0).max(1);
+            let last = m.weekly.last().copied().flatten().unwrap_or(0);
+            let meter = frac(i64::from(last) * 100, i64::from(top) * 114);
+            let (change, good) = m.change.clone().unwrap_or_default();
+            let label = if change.is_empty() {
+                format!("{}, {}", kind.name(), m.value)
+            } else {
+                format!("{}, {}, {change}", kind.name(), m.value)
+            };
+            div()
+                .id(SharedString::from(format!("insights-tile-{}", kind.key())))
+                .debug_selector(move || format!("insights-tile-{}", kind.key()))
+                .role(Role::Tab)
+                .aria_label(SharedString::from(label))
+                .aria_selected(on)
+                .track_focus(focus)
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .pt(px(13.))
+                .px(px(16.))
+                .pb(px(15.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .cursor_pointer()
+                .bg(if on { page.card } else { page.thead })
+                .hover(move |tile| tile.bg(page.row_hov_card))
+                .when(at > 0, |tile| tile.border_l_1().border_color(page.b1))
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_metric(kind, cx)))
+                .when(on, |tile| {
+                    tile.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(2.))
+                            .bg(page.acc),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(12.5))
+                                .text_color(page.mu)
+                                .child(kind.name()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_features(theme::tabular())
+                                .text_color(if good { page.ok_fg } else { page.warn_fg })
+                                .child(change),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(20.))
+                        .line_height(px(26.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_features(theme::tabular())
+                        .text_color(page.tx)
+                        .child(m.value.clone()),
+                )
+                .child(meter_bar(meter, on, &page))
+        });
+    div()
+        .id("insights-measures")
+        .role(Role::TabList)
+        .aria_label("Pick a measure")
+        .flex()
+        .rounded(px(14.))
+        .border_1()
+        .border_color(page.b1)
+        .bg(page.card)
+        .overflow_hidden()
+        .children(tiles)
+}
+
+/// The meter under a measure: this week against the top of its scale.
+fn meter_bar(fraction: f32, on: bool, page: &tokens::PageColors) -> Div {
+    div()
+        .h(px(5.))
+        .rounded(px(3.))
+        .bg(page.track)
+        .overflow_hidden()
+        .child(
+            div()
+                .h_full()
+                .rounded(px(3.))
+                .w(relative(fraction))
+                .bg(if on { page.acc } else { page.b4 }),
+        )
+}
+
+/// Bars rise to this height at the top of the scale (`Insights.dc.html:292`).
+const BAR_MAX: f32 = 203.;
+/// The week label and its gap under the bars.
+const UNDER: f32 = 23.;
+
+/// A dashed level line across its box.
+fn dashed(colour: Rgba) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            let mut dash = PathBuilder::stroke(px(1.5)).dash_array(&[px(4.), px(3.)]);
+            let y = bounds.origin.y + bounds.size.height / 2.;
+            dash.move_to(point(bounds.origin.x, y));
+            dash.line_to(point(bounds.origin.x + bounds.size.width, y));
+            if let Ok(path) = dash.build() {
+                window.paint_path(path, colour);
+            }
+        },
+    )
+    .size_full()
+}
+
+/// The dashed average or median across the bars, its label above its left end.
+fn reference_line(text: String, bottom: f32, page: &tokens::PageColors) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom(px(bottom))
+        .h(px(1.5))
+        .child(dashed(page.mu2))
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .bottom(px(4.))
+                .px(px(6.))
+                .rounded(px(5.))
+                .bg(page.card)
+                .text_size(px(11.5))
+                .line_height(px(17.))
+                .text_color(page.mu)
+                .child(text),
+        )
+}
+
+/// The chart's title and what it counts, and the hovered or latest week's value.
+fn weekly_head(
+    (title, sub): (&'static str, &'static str),
+    (head_label, head_value): (String, String),
+    page: &tokens::PageColors,
+) -> Div {
+    div()
+        .min_h(px(30.))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(12.))
+        .gap_y(px(8.))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(140.))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(page.tx)
+                        .child(title),
+                )
+                .child(div().text_size(px(12.5)).text_color(page.mu).child(sub)),
+        )
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(page.mu)
+                        .child(head_label),
+                )
+                .child(
+                    div()
+                        .text_size(px(17.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_features(theme::tabular())
+                        .text_color(page.tx)
+                        .child(head_value),
+                ),
+        )
+}
+
+/// The picked measure week by week, the last four in the accent, with its dashed reference
+/// (`Insights.dc.html:113-118`).
+fn weekly_card(
+    m: &Measure,
+    (weeks, hov): (u16, Option<usize>),
+    today: Day,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let (title, sub) = m.metric.chart();
+    let skip = usize::from(WEEKS - weeks);
+    let starts = week_starts(today);
+    let top = i64::from(m.weekly.iter().flatten().copied().max().unwrap_or(0).max(1)) * 114;
+    let height = |tenths: u32| frac(i64::from(tenths) * 100, top) * BAR_MAX;
+    let shown = hov.unwrap_or(usize::from(weeks) - 1);
+    let head_label = if hov.is_some() {
+        format!("Week of {}", date_text(starts[skip + shown], today))
+    } else {
+        "This week".to_owned()
+    };
+    let head_value = m.metric.value_text(m.weekly[skip + shown]);
+    let bars = (skip..usize::from(WEEKS)).enumerate().map(|(at, w)| {
+        let value = m.weekly[w];
+        let label = date_text(starts[w], today);
+        let dim = hov.is_some_and(|h| h != at);
+        div()
+            .id(("insights-week", at))
+            .role(Role::Image)
+            .aria_label(SharedString::from(format!(
+                "Week of {label}, {}",
+                m.metric.value_text(value)
+            )))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_end()
+            .gap(px(9.))
+            .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
+                this.hover_week(at, *inside, cx);
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(height(value.unwrap_or(0)).max(3.)))
+                    .rounded_t(px(8.))
+                    .rounded_b(px(4.))
+                    .bg(if w >= 4 { page.acc } else { page.b4 })
+                    .opacity(if dim { 0.5 } else { 1. }),
+            )
+            .child(
+                div()
+                    .h(px(14.))
+                    .text_size(px(11.5))
+                    .text_color(if at == shown { page.tx } else { page.mu })
+                    .child(label),
+            )
+    });
+    let reference = m
+        .reference
+        .clone()
+        .map(|(text, tenths)| reference_line(text, height(tenths) + UNDER, &page));
+    let legend = div()
+        .flex()
+        .flex_wrap()
+        .gap_x(px(16.))
+        .gap_y(px(6.))
+        .text_size(px(12.))
+        .text_color(page.mu)
+        .child(swatch(page.acc, "Last 4 weeks"))
+        .when(weeks == WEEKS, |row| {
+            row.child(swatch(page.b4, "The 4 weeks before"))
+        });
+    div()
+        .id("insights-weekly")
+        .role(Role::Group)
+        .aria_label(SharedString::from(format!("{} by week", m.metric.name())))
+        .rounded(px(14.))
+        .border_1()
+        .border_color(page.b1)
+        .bg(page.card)
+        .pt(px(13.))
+        .px(px(16.))
+        .pb(px(14.))
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .child(weekly_head((title, sub), (head_label, head_value), &page))
+        .child(
+            div()
+                .relative()
+                .h(px(226.))
+                .flex()
+                .items_end()
+                .gap(px(10.))
+                .children(bars)
+                .children(reference),
+        )
+        .child(legend)
+}
+
+fn swatch(colour: Rgba, text: &'static str) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(div().size(px(9.)).rounded(px(3.)).bg(colour))
+        .child(text)
+}
+
+/// The older charts, until their new homes work (UX-06 ID4), with the project's dates.
+fn older_block(older: Older, dates: &str, may_dates: bool, p: &theme::Palette) -> Div {
+    let page = tokens::page(p.mode);
+    let mut block = div()
+        .flex()
+        .flex_col()
+        .gap(px(16.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(page.tx)
+                        .child("Budget and flow"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(page.mu)
+                        .child(dates.to_owned()),
+                )
+                .child(div().flex_1())
+                .when(may_dates, |row| {
+                    row.child(ui::action_button(
+                        "set-dates",
+                        "Project dates",
+                        "D",
+                        SetProjectDates,
+                    ))
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(12.))
+                .children(older.tiles.iter().map(|tile| tile_element(tile, p))),
         );
+    if let Some((tiles, charts)) = older.cycle {
+        block = block.child(cycles::band(&tiles, charts, p));
     }
+    block
+        .child(
+            div().flex().flex_wrap().gap(px(12.)).children(
+                older
+                    .charts
+                    .into_iter()
+                    .map(|chart| chart_element(chart, p)),
+            ),
+        )
+        .child(waits::element(older.waits, p))
+        .children(older.members.map(|members| member_list(members, p)))
 }

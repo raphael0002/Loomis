@@ -7,7 +7,8 @@ use domain::{CyclePhase, Day, ideal_remaining, phase, velocity_tenths};
 use gpui_kit::{div, prelude::*};
 use protocol::{CycleDay, CycleProgress, CycleReport};
 
-use super::{Chart, Plot, Tile, chart_element, day_text, frac, tenths_text, tile_element};
+use super::super::planning::day_text;
+use super::burn::{Chart, Plot, Tile, chart_element, frac, tenths_text, tile_element};
 use crate::theme;
 
 /// The cycle's tiles stacked beside its burndown and burnup.

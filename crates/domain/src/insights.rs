@@ -123,5 +123,78 @@ pub fn parse_dates(text: &str, today: Day) -> Result<Dates, DomainError> {
     })
 }
 
+/// Hours as days, in tenths, half up: 70 hours is 29 (2.9 days).
+pub fn days_tenths(hours: u32) -> u32 {
+    u32::try_from((u64::from(hours) * 10 + 12) / 24).unwrap_or(u32::MAX)
+}
+
+/// Which of the `weeks` weeks ending `today` holds `day`, oldest first; `None` outside them.
+fn week_of(day: Day, today: Day, weeks: u16) -> Option<usize> {
+    let first = today.plus(1 - 7 * i32::from(weeks));
+    if day < first || day > today {
+        return None;
+    }
+    usize::try_from((day.days() - first.days()) / 7).ok()
+}
+
+/// The median hours of the tasks finished in each of the `weeks` weeks ending `today`, oldest
+/// first; `None` for a week with none.
+pub fn weekly_medians(points: &[(Day, u32)], today: Day, weeks: u16) -> Vec<Option<u32>> {
+    let mut hours = vec![Vec::new(); usize::from(weeks)];
+    for (day, h) in points {
+        if let Some(bucket) = week_of(*day, today, weeks).and_then(|w| hours.get_mut(w)) {
+            bucket.push(*h);
+        }
+    }
+    hours.iter().map(|h| percentile(h, 50)).collect()
+}
+
+/// The median hours of the tasks finished from `from` to `to`, both included. A median of a
+/// span comes from its tasks, never from averaging weekly medians.
+pub fn median_between(points: &[(Day, u32)], from: Day, to: Day) -> Option<u32> {
+    let hours: Vec<u32> = points
+        .iter()
+        .filter(|(day, _)| *day >= from && *day <= to)
+        .map(|(_, h)| *h)
+        .collect();
+    percentile(&hours, 50)
+}
+
+/// Each of the `weeks` weeks ending `today`, read at its last day: the latest sample on or
+/// before it. `None` before the first sample.
+pub fn weekly_samples(samples: &[(Day, u32)], today: Day, weeks: u16) -> Vec<Option<u32>> {
+    (0..i32::from(weeks))
+        .map(|w| {
+            let end = today.plus(-7 * (i32::from(weeks) - 1 - w));
+            samples
+                .iter()
+                .take_while(|(day, _)| *day <= end)
+                .last()
+                .map(|(_, n)| *n)
+        })
+        .collect()
+}
+
+/// How a figure moved against an earlier one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Change {
+    /// The difference as a whole percent of the earlier figure, half up.
+    pub percent: u32,
+    pub up: bool,
+}
+
+/// `now` against `before`; `None` when there was nothing before to compare with.
+pub fn change(before: u64, now: u64) -> Option<Change> {
+    if before == 0 {
+        return None;
+    }
+    let diff = u128::from(now.abs_diff(before));
+    let percent = (diff * 200 + u128::from(before)) / (u128::from(before) * 2);
+    Some(Change {
+        percent: u32::try_from(percent).unwrap_or(u32::MAX),
+        up: now > before,
+    })
+}
+
 #[cfg(test)]
 mod tests;

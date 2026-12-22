@@ -77,6 +77,9 @@ icons! {
     PullOpen => stroke "2", "M6 3a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM6 9v12M18 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 15V9a3 3 0 0 0-3-3h-4";
     Commit => stroke "2.2", "M12 15a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM3 12h6M15 12h6";
     Repo => stroke "1.9", "M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11";
+    Lines => stroke "1.8", "M4 6h16M7 12h10M10 18h4";
+    Calendar => stroke "1.8", "M5 5h14v15H5zM5 10h14M9 3v4M15 3v4";
+    Export => stroke "1.8", "M12 4v11M7.5 11l4.5 4.5l4.5-4.5M5 20h14";
     X => stroke "2", "M18 6L6 18M6 6l12 12";
     RemoveLabel => stroke "2.6", "M6 6l12 12M18 6L6 18";
     Check => stroke "2", "M5 12.5l4.5 4.5L19 7.5";

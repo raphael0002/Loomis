@@ -5,7 +5,7 @@ use domain::StatusCategory;
 use gpui_kit::{AnyElement, FontWeight, Role, SharedString, div, prelude::*, relative};
 use protocol::Report;
 
-use super::frac;
+use super::burn::frac;
 use crate::theme;
 
 fn minutes(n: u64) -> i64 {
