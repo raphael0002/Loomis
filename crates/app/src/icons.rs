@@ -72,6 +72,8 @@ icons! {
     TypeChore => stroke "2.2", "M14.7 6.3a4 4 0 0 0 5 5L13 18a2.1 2.1 0 0 1-3-3zM5 19l4-4";
     ToSprint => stroke "2", "M12 19V5M6 11l6-6l6 6";
     ToBacklog => stroke "2", "M12 5v14M6 13l6 6l6-6";
+    Download => stroke "2", "M12 3v12M7 10l5 5l5-5M5 20h14";
+    Eye => stroke "1.8", "M2 12s3.5-7 10-7s10 7 10 7s-3.5 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6a3 3 0 1 0 0 6z";
     X => stroke "2", "M18 6L6 18M6 6l12 12";
     RemoveLabel => stroke "2.6", "M6 6l12 12M18 6L6 18";
     Check => stroke "2", "M5 12.5l4.5 4.5L19 7.5";

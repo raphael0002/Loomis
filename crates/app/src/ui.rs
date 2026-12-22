@@ -6,8 +6,8 @@ pub(crate) mod tokens;
 use crate::scale::px;
 use gpui_kit::{
     AnimationExt, AnyElement, Bounds, BoxShadow, Div, ElementId, FocusHandle, FontWeight, LineCap,
-    PathBuilder, PathStyle, Pixels, Rgba, Role, SharedString, Stateful, StrokeOptions, Svg, Window,
-    div, hsla, point, prelude::*, relative, svg,
+    PathBuilder, PathStyle, Pixels, Point, Rgba, Role, SharedString, Stateful, StrokeOptions, Svg,
+    Window, div, hsla, point, prelude::*, relative, svg,
 };
 
 pub(crate) use gpui_kit::component::button::Button;
@@ -415,6 +415,35 @@ pub(crate) fn ring(
     window: &mut Window,
 ) {
     let centre = bounds.center();
+    arc(
+        centre,
+        Band {
+            round: false,
+            ..band
+        },
+        (0., 1.),
+        track,
+        window,
+    );
+    let mut from = 0.;
+    for (share, colour) in arcs {
+        let to = (from + share).min(1.);
+        if to > from {
+            let round = band.round && to - from < 1.;
+            arc(centre, Band { round, ..band }, (from, to), *colour, window);
+        }
+        from = to;
+    }
+}
+
+/// One arc of a ring around `centre`, from `from` to `to` of a turn clockwise from the top.
+pub(crate) fn arc(
+    centre: Point<Pixels>,
+    band: Band,
+    (from, to): (f32, f32),
+    colour: Rgba,
+    window: &mut Window,
+) {
     let radius = f32::from(px(band.radius));
     let at = |turn: f32| {
         let angle = turn * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
@@ -423,37 +452,30 @@ pub(crate) fn ring(
             centre.y + gpui_kit::px(radius * angle.sin()),
         )
     };
-    let arc = |from: f32, to: f32, round: bool, colour: Rgba, window: &mut Window| {
-        // A whole circle as one arc draws nothing; two halves do.
-        let middle = f32::midpoint(from, to);
-        let mut path =
-            PathBuilder::stroke(px(band.width)).with_style(PathStyle::Stroke(StrokeOptions {
-                line_width: f32::from(px(band.width)),
-                line_cap: if round { LineCap::Round } else { LineCap::Butt },
-                ..StrokeOptions::default()
-            }));
-        path.move_to(at(from));
-        for end in [middle, to] {
-            path.arc_to(
-                point(gpui_kit::px(radius), gpui_kit::px(radius)),
-                gpui_kit::px(0.),
-                false,
-                true,
-                at(end),
-            );
-        }
-        if let Ok(path) = path.build() {
-            window.paint_path(path, colour);
-        }
-    };
-    arc(0., 1., false, track, window);
-    let mut from = 0.;
-    for (share, colour) in arcs {
-        let to = (from + share).min(1.);
-        if to > from {
-            arc(from, to, band.round && to - from < 1., *colour, window);
-        }
-        from = to;
+    // A whole circle as one arc draws nothing; two halves do.
+    let middle = f32::midpoint(from, to);
+    let mut path =
+        PathBuilder::stroke(px(band.width)).with_style(PathStyle::Stroke(StrokeOptions {
+            line_width: f32::from(px(band.width)),
+            line_cap: if band.round {
+                LineCap::Round
+            } else {
+                LineCap::Butt
+            },
+            ..StrokeOptions::default()
+        }));
+    path.move_to(at(from));
+    for end in [middle, to] {
+        path.arc_to(
+            point(gpui_kit::px(radius), gpui_kit::px(radius)),
+            gpui_kit::px(0.),
+            false,
+            true,
+            at(end),
+        );
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, colour);
     }
 }
 

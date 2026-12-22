@@ -95,7 +95,7 @@ impl Money {
 }
 
 /// `1234567` as `1,234,567`.
-fn grouped(whole: u64) -> String {
+pub fn grouped(whole: u64) -> String {
     let whole = whole.to_string();
     let mut grouped = String::with_capacity(whole.len() + whole.len() / 3);
     for (i, digit) in whole.chars().enumerate() {
