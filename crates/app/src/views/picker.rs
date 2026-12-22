@@ -6,7 +6,8 @@ use domain::{
     Reaction, TemplateId, UserId, WorkflowStateId, WorkspaceRole,
 };
 use gpui_kit::{
-    ElementId, Entity, EventEmitter, Role, SharedString, Subscription, Toggled, Window, actions,
+    ElementId, Entity, EventEmitter, Role, ScrollHandle, SharedString, Subscription, Toggled,
+    Window, actions,
     assets::IconName,
     component::{
         Disableable, Sizable,
@@ -102,6 +103,8 @@ pub(super) struct Picker {
     /// That option for the current query.
     offer: Option<SharedString>,
     query: Entity<InputState>,
+    /// Keeps the highlighted option in view.
+    scroll: ScrollHandle,
     _events: Subscription,
 }
 
@@ -123,6 +126,8 @@ impl Picker {
             .iter()
             .position(|choice| Some(choice.value) == current)
             .unwrap_or(0);
+        let scroll = ScrollHandle::new();
+        scroll.scroll_to_item(active);
         Self {
             title,
             shown: (0..choices.len()).collect(),
@@ -132,6 +137,7 @@ impl Picker {
             typed: None,
             offer: None,
             query,
+            scroll,
             _events: events,
         }
     }
@@ -200,6 +206,7 @@ impl Picker {
                     })
                     .map(SharedString::from);
                 self.active = 0;
+                self.scroll.scroll_to_item(0);
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => {
@@ -219,8 +226,17 @@ impl Picker {
             return;
         };
         self.active = self.active.saturating_add_signed(delta).min(last);
+        self.scroll.scroll_to_item(self.active);
         cx.notify();
     }
+}
+
+fn no_match(p: &theme::Palette) -> gpui_kit::Div {
+    div()
+        .px_3()
+        .py_2()
+        .text_color(p.text_muted)
+        .child("No match")
 }
 
 /// Indexes of `options` that contain `query`, ignoring case and surrounding space: those that
@@ -260,6 +276,7 @@ impl Render for Picker {
                 };
                 div()
                     .id(("option", index))
+                    .debug_selector(move || format!("option-{index}"))
                     .role(Role::ListBoxOption)
                     .aria_label(label)
                     .aria_selected(selected)
@@ -322,22 +339,16 @@ impl Render for Picker {
             .child(
                 div()
                     .id("options")
+                    .debug_selector(|| "options".to_owned())
                     .role(Role::ListBox)
                     .aria_label(self.title.clone())
+                    .track_scroll(&self.scroll)
                     .max_h(px(320.))
                     .overflow_y_scroll()
                     .py_1()
                     .children(options)
                     .children(offer)
-                    .when(self.rows() == 0, |list| {
-                        list.child(
-                            div()
-                                .px_3()
-                                .py_2()
-                                .text_color(p.text_muted)
-                                .child("No match"),
-                        )
-                    }),
+                    .when(self.rows() == 0, |list| list.child(no_match(&p))),
             )
             .children(self.hint_row(&p))
             .children(self.footer(&p, cx))

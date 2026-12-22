@@ -437,7 +437,7 @@ fn account(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Div {
         .id("rail-account")
         .debug_selector(|| "rail-account".to_owned())
         .role(Role::Button)
-        .aria_label(format!("Account menu for {}", this.user_name))
+        .aria_label(super::account_label(this))
         .track_focus(&this.sidebar.account)
         .rounded_full()
         .border_1()

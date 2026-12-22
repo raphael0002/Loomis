@@ -896,11 +896,7 @@ fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
     let open = this.title_menu == Some(Menu::Account);
     let (hov, ring) = (t.hov, tokens::FOCUS_RING);
     let avatar = profile_avatar(this, 30., &p);
-    let label = if online(this) {
-        format!("Account menu for {}", this.user_name)
-    } else {
-        format!("Account menu for {}, offline", this.user_name)
-    };
+    let label = account_label(this);
     // The 1 px focus border comes out of the design's 7 x 8 padding, so the row stays 44 px.
     let row = div()
         .id("account")
@@ -990,6 +986,12 @@ fn profile_avatar(this: &Workspace, size: f32, p: &theme::Palette) -> Div {
 /// design's green dot.
 fn online(this: &Workspace) -> bool {
     cfg!(feature = "demo") || this.engine.watch().borrow().connection == client::Connection::Online
+}
+
+/// Says what the avatar's dot shows, for those who cannot see it.
+fn account_label(this: &Workspace) -> String {
+    let offline = if online(this) { "" } else { ", offline" };
+    format!("Account menu for {}{offline}", this.user_name)
 }
 
 /// Opens the account menu with focus on its first row, or closes it.
