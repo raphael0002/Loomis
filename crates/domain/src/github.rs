@@ -96,6 +96,24 @@ pub fn issue_refs(text: &str) -> Vec<IssueRef> {
     refs
 }
 
+/// Issues a pull request names, with only its title and body able to close them: "fix/web-12" is
+/// how people name branches, not a promise that merging finishes the issue.
+pub fn pull_refs(title: &str, body: &str, branch: &str) -> Vec<IssueRef> {
+    let mut refs = issue_refs(&format!("{title}\n{body}"));
+    for found in issue_refs(branch) {
+        if !refs
+            .iter()
+            .any(|r| r.key == found.key && r.number == found.number)
+        {
+            refs.push(IssueRef {
+                closes: false,
+                ..found
+            });
+        }
+    }
+    refs
+}
+
 fn closing(word: &str) -> bool {
     const WORDS: [&str; 9] = [
         "fix", "fixes", "fixed", "close", "closes", "closed", "resolve", "resolves", "resolved",
@@ -103,27 +121,40 @@ fn closing(word: &str) -> bool {
     WORDS.iter().any(|w| w.eq_ignore_ascii_case(word))
 }
 
+/// Where a pull request stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullState {
+    Open,
+    /// Closed unmerged. It can still be edited and labelled.
+    Closed,
+    Merged,
+}
+
 /// A `pull_request` delivery as the automations read it.
 #[derive(Debug, Clone, Copy)]
 pub struct PullDelivery<'a> {
     /// As GitHub sends it: "opened", "closed", "edited"...
     pub action: &'a str,
-    pub merged: bool,
+    pub state: PullState,
     pub draft: bool,
     /// Its base is the repo's default branch.
     pub into_default: bool,
 }
 
-/// What `pull` means for an issue it names (`closes` when with a closing word). `None` for
-/// edits, labels, pushes to the branch and anything else that moves nothing, and for drafts
-/// until they are ready.
-pub fn pull_event(pull: &PullDelivery<'_>, closes: bool) -> Option<GitEvent> {
-    match (pull.action, pull.merged) {
-        ("closed", true) => pull.into_default.then_some(GitEvent::PullMerged { closes }),
-        ("closed", false) => Some(GitEvent::PullClosed),
+/// What `pull` means for an issue it names (`closes` when with a closing word, `new` when no
+/// earlier delivery named it). `None` for edits, labels, pushes to the branch and anything else
+/// that moves nothing, and for drafts until they are ready.
+pub fn pull_event(pull: &PullDelivery<'_>, closes: bool, new: bool) -> Option<GitEvent> {
+    match (pull.action, pull.state) {
+        ("closed", PullState::Merged) => {
+            pull.into_default.then_some(GitEvent::PullMerged { closes })
+        }
+        ("closed", _) => Some(GitEvent::PullClosed),
         ("opened" | "reopened" | "ready_for_review", _) if !pull.draft => {
             Some(GitEvent::PullOpened)
         }
+        // Named only now, by an edit or because the repo was connected later.
+        (_, PullState::Open) if new && !pull.draft => Some(GitEvent::PullOpened),
         _ => None,
     }
 }

@@ -2,13 +2,14 @@
 //! secret: a delivery is verified before it is parsed, applied at most once, and its links and
 //! status moves reach clients like any other change, made by "an integration".
 use axum::{
-    body::{Body, to_bytes},
-    extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    Form,
+    body::{Body, Bytes, to_bytes},
+    extract::{FromRequest, Path, Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header::CONTENT_TYPE},
 };
 use domain::{
-    GitEvent, IssueId, IssueRef, Move, ProjectId, PullDelivery, RepoId, SortKey, StatusCategory,
-    WorkflowStateId, WorkspaceId, automation, issue_refs, pull_event,
+    GitEvent, IssueId, IssueRef, Move, ProjectId, PullDelivery, PullState, RepoId, SortKey,
+    StatusCategory, WorkflowStateId, WorkspaceId, automation, issue_refs, pull_event, pull_refs,
 };
 use hmac::{Hmac, KeyInit, Mac};
 use protocol::{Change, GitLinkRow, Row};
@@ -25,6 +26,7 @@ use crate::{
 /// Largest delivery read: pull requests and pushes are kilobytes; a push listing thousands of
 /// changed files is refused rather than held in memory.
 pub(crate) const BODY_MAX: usize = 2 * 1024 * 1024;
+const FORM: &str = "application/x-www-form-urlencoded";
 const COMMITS_MAX: usize = 100;
 /// Most issues one delivery links or moves: it runs under the workspace's writer lock.
 const LINKS_MAX: usize = 50;
@@ -90,15 +92,19 @@ async fn receive(
     let body = to_bytes(body, BODY_MAX)
         .await
         .map_err(|_| HookError::TooLarge)?;
-    let body = body.as_ref();
     let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
-    if !signed(&found.secret, body, header("x-hub-signature-256")) {
+    if !signed(&found.secret, &body, header("x-hub-signature-256")) {
         return Err(HookError::Unsigned);
     }
     let delivery = header("x-github-delivery")
         .filter(|id| (1..=100).contains(&id.len()))
         .ok_or(HookError::Malformed)?;
-    let event = parse(header("x-github-event").ok_or(HookError::Malformed)?, body)?;
+    let name = header("x-github-event").ok_or(HookError::Malformed)?;
+    let event = if header("content-type").is_some_and(|kind| kind.starts_with(FORM)) {
+        parse(name, payload(body).await?.as_bytes())?
+    } else {
+        parse(name, &body)?
+    };
     if matches!(event, Event::Ignored) {
         return Ok(());
     }
@@ -140,6 +146,23 @@ async fn receive(
     tx.commit().await?;
     writer.publish(changes);
     Ok(())
+}
+
+/// The JSON in a form-encoded delivery, which GitHub's own webhook form sends by default.
+async fn payload(body: Bytes) -> Result<String, HookError> {
+    #[derive(Deserialize)]
+    struct Sent {
+        payload: String,
+    }
+    let mut request = Request::new(Body::from(body));
+    *request.method_mut() = Method::POST;
+    request
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static(FORM));
+    Form::<Sent>::from_request(request, &())
+        .await
+        .map(|Form(sent)| sent.payload)
+        .map_err(|_| HookError::Malformed)
 }
 
 /// Whether `header` ("sha256=<hex>") is the HMAC-SHA256 of `body` under `secret`, compared in
@@ -209,6 +232,8 @@ struct Pull {
     draft: bool,
     #[serde(default)]
     merged: bool,
+    #[serde(default)]
+    state: String,
     head: Branch,
     base: Branch,
 }
@@ -312,9 +337,9 @@ impl Apply {
         }
     }
 
-    /// This project's refs in `text`, within what is left of the delivery's budget.
-    fn refs(&mut self, text: &str) -> Vec<IssueRef> {
-        let refs: Vec<IssueRef> = issue_refs(text)
+    /// This project's issues among `refs`, within what is left of the delivery's budget.
+    fn ours(&mut self, refs: Vec<IssueRef>) -> Vec<IssueRef> {
+        let refs: Vec<IssueRef> = refs
             .into_iter()
             .filter(|found| found.key == self.key)
             .take(self.budget)
@@ -325,7 +350,7 @@ impl Apply {
 
     async fn branch(&mut self, name: &str, created: bool) -> Result<(), HookError> {
         let url = format!("{}/tree/{}", self.home, url_path(name));
-        for found in self.refs(name) {
+        for found in self.ours(issue_refs(name)) {
             let Some(issue) = self.issue(found.number).await? else {
                 continue;
             };
@@ -358,7 +383,7 @@ impl Apply {
             }
             let title = commit.message.lines().next().unwrap_or_default();
             let url = format!("{}/commit/{}", self.home, commit.id);
-            for found in self.refs(&commit.message) {
+            for found in self.ours(issue_refs(&commit.message)) {
                 let Some(issue) = self.issue(found.number).await? else {
                     continue;
                 };
@@ -377,27 +402,30 @@ impl Apply {
 
     async fn pull(&mut self, event: &PullEvent) -> Result<(), HookError> {
         let pull = &event.pull_request;
-        let state = match (pull.merged, event.action == "closed", pull.draft) {
-            (true, _, _) => "merged",
-            (false, true, _) => "closed",
-            (false, false, true) => "draft",
-            (false, false, false) => "open",
+        let stands = if pull.merged {
+            PullState::Merged
+        } else if event.action == "closed" || pull.state == "closed" {
+            PullState::Closed
+        } else {
+            PullState::Open
         };
-        let text = format!(
-            "{}\n{}\n{}",
-            pull.title,
-            pull.body.as_deref().unwrap_or_default(),
-            pull.head.name
-        );
+        let state = match stands {
+            PullState::Merged => "merged",
+            PullState::Closed => "closed",
+            PullState::Open if pull.draft => "draft",
+            PullState::Open => "open",
+        };
+        let body = pull.body.as_deref().unwrap_or_default();
+        let named = pull_refs(&pull.title, body, &pull.head.name);
         let number = pull.number.to_string();
         let url = format!("{}/pull/{number}", self.home);
         let delivery = PullDelivery {
             action: &event.action,
-            merged: pull.merged,
+            state: stands,
             draft: pull.draft,
             into_default: pull.base.name == event.repository.default_branch,
         };
-        for found in self.refs(&text) {
+        for found in self.ours(named) {
             let Some(issue) = self.issue(found.number).await? else {
                 continue;
             };
@@ -408,10 +436,11 @@ impl Apply {
                 url: &url,
                 state,
             };
+            let new = !self.linked(&issue, &link).await?;
             let Some((id, moved)) = self.link(&issue, &link).await? else {
                 continue;
             };
-            let step = pull_event(&delivery, found.closes)
+            let step = pull_event(&delivery, found.closes, new)
                 .and_then(|git_event| automation(git_event, issue.category));
             let Some(step) = step else {
                 continue;
@@ -690,6 +719,11 @@ impl Apply {
             op,
         )
         .await?;
+        // As for people's edits: a moved issue is an event for the project's webhooks.
+        if let Row::Issue(issue) = &row {
+            crate::webhooks::queue_issue(&mut self.tx, self.workspace, issue, "issue.changed")
+                .await?;
+        }
         self.changes.push(Change { sync_id, row });
         Ok(())
     }
