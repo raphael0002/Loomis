@@ -5,7 +5,7 @@
 //! outbox, so they survive a restart and go out in order once Loomis reconnects (P2-M08).
 use std::{
     collections::HashSet,
-    sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard},
+    sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError},
     thread::JoinHandle,
     time::Duration,
 };
@@ -45,6 +45,8 @@ const LAST_RETRY: Duration = Duration::from_secs(30);
 /// The server pings every 30 s; silence this long means the link is dead.
 const IDLE_LIMIT: Duration = Duration::from_secs(75);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often a change looks whether the frame reading the model is done.
+const WRITE_RETRY: Duration = Duration::from_micros(500);
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_READ_TIMEOUT: Duration = Duration::from_secs(1);
 const CLOSE_GOING_AWAY: u16 = 1001;
@@ -102,13 +104,27 @@ pub enum EngineError {
 }
 
 struct Shared {
+    /// Written only through `Shared::model`, which never queues for the lock.
     model: RwLock<Model>,
     status: watch::Sender<Status>,
 }
 
 impl Shared {
-    fn model(&self) -> std::sync::RwLockWriteGuard<'_, Model> {
-        self.model.write().unwrap_or_else(PoisonError::into_inner)
+    /// The model to change, once nobody reads it. A writer queued in `RwLock::write` holds back
+    /// new readers, so a frame that reads twice would wait for it while it waits for the frame;
+    /// trying again instead lets the frame finish.
+    fn model(&self) -> RwLockWriteGuard<'_, Model> {
+        loop {
+            match self.model.try_write() {
+                Ok(model) => return model,
+                Err(TryLockError::Poisoned(poisoned)) => return poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(WRITE_RETRY),
+            }
+        }
+    }
+
+    fn read(&self) -> RwLockReadGuard<'_, Model> {
+        self.model.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn changed(&self) {
@@ -216,13 +232,11 @@ impl Engine {
         })
     }
 
-    /// Read access for rendering. Drop the guard before the frame ends: the sync thread waits
-    /// for it to apply server changes.
+    /// Read access for rendering; reading again while holding it is fine. Drop the guard before
+    /// the frame ends, and before `mutate`, `open_thread` or `open_insights` on the same thread:
+    /// changes wait for it.
     pub fn model(&self) -> RwLockReadGuard<'_, Model> {
-        self.shared
-            .model
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.shared.read()
     }
 
     pub fn watch(&self) -> watch::Receiver<Status> {
@@ -592,9 +606,9 @@ impl SyncTask {
             Err(ended) => return (ended, false),
         };
         let hello = ClientMessage::Hello {
-            last_sync_id: self.shared.model().cursor(),
+            last_sync_id: self.shared.read().cursor(),
         };
-        let unacked: Vec<Mutation> = self.shared.model().unacked().cloned().collect();
+        let unacked: Vec<Mutation> = self.shared.read().unacked().cloned().collect();
         // Kept again in case the disk refused one earlier; a kept write is not added twice.
         for mutation in &unacked {
             self.keep(mutation);
@@ -720,7 +734,7 @@ impl SyncTask {
                     Some(Command::Send(mutation)) => {
                         let waiting = self
                             .shared
-                            .model()
+                            .read()
                             .unacked()
                             .any(|pending| pending.id == mutation.id);
                         if !waiting {
@@ -755,7 +769,7 @@ impl SyncTask {
 
     /// Hands on notifications this device sees for the first time, unread.
     fn announce(&self, fresh: &[Change]) {
-        let model = self.shared.model();
+        let model = self.shared.read();
         for change in fresh {
             if let Row::Notification(row) = &change.row
                 && !row.read
@@ -807,7 +821,7 @@ impl SyncTask {
                 }
             }
             ServerMessage::Delta { changes, up_to } => {
-                let cursor = self.shared.model().cursor();
+                let cursor = self.shared.read().cursor();
                 let fresh: Vec<_> = changes.into_iter().filter(|c| c.sync_id > cursor).collect();
                 self.announce(&fresh);
                 self.cache.apply(&fresh, up_to)?;
