@@ -1,9 +1,15 @@
 //! The sign-in screen's right half: a still of the app's cards over what Loomis does.
 
 use crate::scale::px;
-use gpui_kit::{Div, FontWeight, Rgba, div, prelude::*};
+use gpui_kit::{
+    Div, FontWeight, Rgba, div, linear_color_stop, linear_gradient, prelude::*, relative,
+};
 
-use crate::{icons::Icon, theme, ui};
+use crate::{
+    icons::Icon,
+    theme,
+    ui::{self, tokens},
+};
 
 /// Where this computer keeps the sign-in; only Windows has a store yet.
 const VAULT: Option<&str> = if cfg!(windows) {
@@ -12,27 +18,38 @@ const VAULT: Option<&str> = if cfg!(windows) {
     None
 };
 
+/// `flex: 1 1 440px; max-width: 660px; min-height: 640px` (`SignIn.dc.html:139`). The design's
+/// tilted windows need a 3D transform GPUI does not have, so the cards lie flat.
 pub(super) fn panel(p: &theme::Palette) -> Div {
+    let page = tokens::page(p.mode);
+    let fill = match p.mode {
+        theme::Mode::Light => p.well,
+        theme::Mode::Dark => page.thead,
+    };
     div()
-        .flex_1()
-        .m(px(12.))
-        .rounded(px(16.))
+        .debug_selector(|| "showcase".to_owned())
+        .relative()
+        .flex_grow(1.)
+        .flex_shrink(1.)
+        .flex_basis(px(440.))
+        .max_w(px(660.))
+        .min_h(px(640.))
+        .mt(px(16.))
+        .mr(px(16.))
+        .mb(px(16.))
+        .rounded(px(18.))
         .border_1()
-        .border_color(p.border)
-        .bg(p.well)
+        .border_color(page.b1)
+        .bg(fill)
         .overflow_hidden()
-        .flex()
-        .flex_col()
         .child(
             div()
-                .flex_1()
-                .min_h_0()
-                .overflow_hidden()
+                .absolute()
+                .inset_0()
                 .px(px(28.))
                 .pt(px(28.))
                 .flex()
                 .gap(px(16.))
-                .opacity(0.9)
                 .child(
                     div()
                         .flex_1()
@@ -53,52 +70,63 @@ pub(super) fn panel(p: &theme::Palette) -> Div {
                         .child(reports_card(p)),
                 ),
         )
+        .child(foot(fill, &page))
+}
+
+/// What Loomis does, over a fade to the panel's fill (`SignIn.dc.html:264-268`).
+fn foot(fill: Rgba, page: &tokens::PageColors) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .pt(px(140.))
+        .px(px(40.))
+        .pb(px(34.))
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(fill.opacity(0.), 0.),
+            linear_color_stop(fill, 0.58),
+        ))
+        .flex()
+        .flex_col()
+        .gap(px(12.))
         .child(
             div()
-                .flex_none()
-                .px(px(40.))
-                .pt(px(28.))
-                .pb(px(36.))
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .font_family(theme::MONO)
-                        .text_size(px(12.))
-                        .text_color(p.accent_text)
-                        .child("Loomis workspace"),
-                )
-                .child(
-                    div()
-                        .mt(px(12.))
-                        .text_size(px(28.))
-                        .line_height(px(36.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Plan the work, track the time, know the cost."),
-                )
-                .child(
-                    div()
-                        .mt(px(12.))
-                        .text_size(px(13.5))
-                        .line_height(px(21.))
-                        .text_color(p.text_muted)
-                        .child(
-                            "Boards, timelines, time tracking and budgets in one fast desktop \
-                             app, with GitHub built in.",
-                        ),
-                )
-                .children(VAULT.map(|vault| {
-                    div()
-                        .mt(px(20.))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .text_size(px(12.))
-                        .text_color(p.text_faint)
-                        .child(ui::icon(Icon::Lock, 13., p.text_faint))
-                        .child(vault)
-                })),
+                .font_family(theme::MONO)
+                .text_size(px(12.))
+                .line_height(relative(1.3))
+                .text_color(page.acc_tx)
+                .child("Loomis workspace"),
         )
+        .child(
+            div()
+                .text_size(px(28.))
+                .line_height(relative(1.2))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Plan the work, track the time, know the cost."),
+        )
+        .child(
+            div()
+                .line_height(relative(1.55))
+                .text_color(page.tx3)
+                .child(
+                    "Boards, timelines, time tracking and budgets in one fast desktop app, with \
+                     GitHub built in.",
+                ),
+        )
+        .children(VAULT.map(|vault| {
+            div()
+                .mt(px(4.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(12.))
+                .line_height(relative(1.3))
+                .text_color(page.mu2)
+                .child(ui::icon(Icon::Vault, 14., page.mu2))
+                .child(vault)
+        }))
 }
 
 fn card(title: &'static str, p: &theme::Palette) -> Div {

@@ -57,6 +57,10 @@ macro_rules! icons {
 
 icons! {
     Mark => stroke "3", "M7 7v10M12 7v6M17 7v8";
+    // The sign-in screen's mark, spinner and lock (SignIn.dc.html:77, 107, 268).
+    MarkLarge => stroke "2.6", "M7 7v10M12 7v6M17 7v8";
+    Spinner => stroke "2.4", "M12 3a9 9 0 1 0 9 9";
+    Vault => stroke "1.8", "M6 11V8a6 6 0 0 1 12 0v3M5 11h14v10H5z";
     ReadAll => stroke "1.9", "M2 12l5 5L18 6M12 16l1 1L22 8";
     KindMention => stroke "3", "M12 16a4 4 0 1 0 0-8a4 4 0 1 0 0 8zM16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8";
     KindAssigned => stroke "3", "M12 12a4 4 0 1 0 0-8a4 4 0 1 0 0 8zM4 21c1.5-4 4.5-6 8-6s6.5 2 8 6";
@@ -155,8 +159,8 @@ icons! {
     Due => stroke "1.8", "M5 5h14v15H5zM5 10h14M9 3v4M15 3v4";
     PullRequest => stroke "2", "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 9a9 9 0 0 1-9 9";
     StatusDone => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2"/><path d="M8.5 12.2l2.4 2.4l4.6-5" fill="#000" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##;
-    Google => stroke "1.9", "M20.5 12.2a8.5 8.5 0 1 1-2.5-6M20.5 12H12.5";
-    Microsoft => stroke "1.7", "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z";
+    Google => stroke "2", "M20 12.2c0-.7-.1-1.3-.2-1.9H12v3.6h4.5a3.9 3.9 0 0 1-1.7 2.5M20 12.2A8 8 0 1 1 17.5 6.3";
+    Microsoft => stroke "1.8", "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z";
     Lock => stroke "1.8", "M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4";
     StatusCanceled => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2"/><path d="M9.5 9.5l5 5M14.5 9.5l-5 5" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round"/>"##;
     PriorityFlag => raw "0 0 24 24", r##"<path d="M5 21V4" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round"/><path d="M5 4h12l-2.5 4.5L17 13H5z" fill="#000"/>"##;

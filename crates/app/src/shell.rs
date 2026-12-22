@@ -10,15 +10,16 @@ use crate::scale::px;
 use client::{Auth, AuthError, Cache, Config, Engine, Prefs, TokenStore};
 use domain::{UserId, WorkspaceId};
 use gpui_kit::{
-    Div, ElementId, Entity, FocusHandle, FontWeight, Role, SharedString, Subscription, Task,
-    Window,
+    Animation, AnimationExt as _, Div, Entity, FocusHandle, FontWeight, Role, SharedString,
+    Subscription, Task, TimedTransformation, Transformation, Window,
     component::{
-        Disableable as _, Sizable as _,
+        Sizable as _,
         button::ButtonVariants as _,
         input::{Input, InputEvent, InputState},
     },
     div,
     prelude::*,
+    relative, transparent_black,
 };
 use protocol::{Me, Provider, Tokens};
 use tokio::{
@@ -35,7 +36,8 @@ use crate::{
     motion,
     paths::{cache_path, prefs_path, save_server},
     session::{Ended, forget, keep_fresh},
-    theme, ui,
+    theme,
+    ui::{self, tokens},
     views::{Dismiss, FocusNext, FocusPrevious, ToggleTheme, Workspace, WorkspaceEvent},
 };
 
@@ -144,7 +146,8 @@ impl LastSession {
 
 enum Screen {
     SignIn {
-        busy: bool,
+        /// The sign-in the browser has, while one is under way.
+        attempt: Option<Attempt>,
         error: Option<SharedString>,
     },
     Ready {
@@ -152,6 +155,18 @@ enum Screen {
         cache: PathBuf,
         _events: Subscription,
     },
+}
+
+/// A sign-in under way. Dropping it gives the sign-in up: it stops listening for the browser.
+struct Attempt {
+    signing_in: AbortHandle,
+    _bridge: Task<()>,
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        self.signing_in.abort();
+    }
 }
 
 /// The refresh loop of one sign-in. Dropping it stops the loop, so a signed-out session can
@@ -187,6 +202,8 @@ pub(crate) struct Shell {
     /// buttons cover every server.
     sign_in: FocusHandle,
     other: FocusHandle,
+    /// Gives up the sign-in under way.
+    back: FocusHandle,
     /// What the server signs in with, default first; Google until the server says.
     providers: Vec<Provider>,
     /// The provider of the sign-in in progress.
@@ -203,12 +220,13 @@ impl Shell {
             profile: Arc::new(profile),
             server: None,
             screen: Screen::SignIn {
-                busy: false,
+                attempt: None,
                 error: None,
             },
             access: None,
             sign_in: cx.focus_handle().tab_stop(true),
             other: cx.focus_handle().tab_stop(true),
+            back: cx.focus_handle().tab_stop(true),
             providers: vec![Provider::Google],
             chosen: Provider::Google,
             session: None,
@@ -266,7 +284,7 @@ impl Shell {
             Ok(started) => started,
             Err(error) => {
                 self.screen = Screen::SignIn {
-                    busy: false,
+                    attempt: None,
                     error: Some(format!("Cannot open the local cache: {error}").into()),
                 };
                 self.sign_in.focus(window, cx);
@@ -443,9 +461,13 @@ impl Shell {
                 }
                 match (answer, &mut this.screen) {
                     (Ok(providers), _) if !providers.is_empty() => this.providers = providers,
-                    (Err(AuthError::Http(cause)), Screen::SignIn { busy: false, error })
-                        if error.is_none() =>
-                    {
+                    (
+                        Err(AuthError::Http(cause)),
+                        Screen::SignIn {
+                            attempt: None,
+                            error,
+                        },
+                    ) if error.is_none() => {
                         *error = Some(no_answer(&asked.server, cause.is_decode()));
                     }
                     _ => return,
@@ -457,17 +479,12 @@ impl Shell {
     }
 
     fn start_sign_in(&mut self, provider: Provider, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.screen, Screen::SignIn { busy: true, .. }) {
+        if !matches!(self.screen, Screen::SignIn { attempt: None, .. }) {
             return;
         }
         self.chosen = provider;
         // Closed, so the address cannot change under this sign-in.
         self.server = None;
-        self.screen = Screen::SignIn {
-            busy: true,
-            error: None,
-        };
-        cx.notify();
         let profile = Arc::clone(&self.profile);
         let signing_in = self.profile.runtime.spawn(async move {
             let device = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Desktop".into());
@@ -478,15 +495,24 @@ impl Shell {
             let me = profile.auth.me(&tokens.access_token).await?;
             Ok::<_, AuthError>((tokens, me))
         });
-        cx.spawn_in(window, async move |this, cx| {
+        let abort = signing_in.abort_handle();
+        let bridge = cx.spawn_in(window, async move |this, cx| {
             let result = match signing_in.await {
                 Ok(result) => result.map_err(|error| sign_in_error(&error)),
                 Err(_) => Err("Sign-in stopped unexpectedly. Try again.".into()),
             };
             // The window may have closed meanwhile.
             let _ = this.update_in(cx, |this, window, cx| this.signed_in(result, window, cx));
-        })
-        .detach();
+        });
+        self.screen = Screen::SignIn {
+            attempt: Some(Attempt {
+                signing_in: abort,
+                _bridge: bridge,
+            }),
+            error: None,
+        };
+        self.back.focus(window, cx);
+        cx.notify();
     }
 
     fn signed_in(
@@ -538,7 +564,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.screen = Screen::SignIn { busy: false, error };
+        self.screen = Screen::SignIn {
+            attempt: None,
+            error,
+        };
         self.sign_in.focus(window, cx);
         self.load_providers(window, cx);
         cx.notify();
@@ -558,7 +587,7 @@ impl Shell {
         let cache = match std::mem::replace(
             &mut self.screen,
             Screen::SignIn {
-                busy: false,
+                attempt: None,
                 error: None,
             },
         ) {
@@ -679,24 +708,18 @@ fn open_browser(url: &str) -> std::io::Result<()> {
 
 impl Shell {
     fn provider_button(
-        &self,
         provider: Provider,
         focus: &FocusHandle,
-        busy: bool,
+        page: &tokens::PageColors,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let p = theme::palette(cx);
-        let (id, name, icon) = match provider {
-            Provider::Google => ("sign-in-google", "Google", Icon::Google),
-            Provider::Microsoft => ("sign-in-microsoft", "Microsoft", Icon::Microsoft),
-            Provider::GitHub => ("sign-in-github", "GitHub", Icon::Github),
+        let (id, icon, size) = match provider {
+            Provider::Google => ("sign-in-google", Icon::Google, 17.),
+            Provider::Microsoft => ("sign-in-microsoft", Icon::Microsoft, 16.),
+            Provider::GitHub => ("sign-in-github", Icon::Github, 16.),
         };
-        let label: SharedString = if busy && provider == self.chosen {
-            "Waiting for the browser…".into()
-        } else {
-            format!("Continue with {name}").into()
-        };
-        let (over, ring) = (p.hover, p.accent_text);
+        let label = SharedString::from(format!("Continue with {}", provider_name(provider)));
+        let (hov, edge) = (page.hov, page.b4);
         div()
             .id(id)
             .debug_selector(move || id.to_owned())
@@ -707,42 +730,27 @@ impl Shell {
             .h(px(44.))
             .rounded(px(10.))
             .border_1()
-            .border_color(p.border_strong)
-            .bg(p.control)
+            .border_color(page.b2)
+            .bg(page.card)
             .flex()
             .items_center()
             .justify_center()
             .gap(px(10.))
-            .text_size(px(14.))
             .font_weight(FontWeight::MEDIUM)
-            .focus_visible(move |style| style.border_color(ring))
-            .when(busy, |button| button.opacity(0.6))
-            .relative()
-            .when(!busy, |button| {
-                button.cursor_pointer().child(motion::hover_bg(
-                    (ElementId::from(id), "fill"),
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .rounded(px(10.)),
-                    p.control,
-                    over,
-                ))
-            })
+            .cursor_pointer()
+            .hover(move |button| button.bg(hov).border_color(edge))
+            .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.start_sign_in(provider, window, cx);
             }))
-            .child(ui::icon(icon, 16., p.text))
+            .child(ui::icon(icon, size, page.tx))
             .child(label)
     }
 
     /// Which server signing in goes to, and the way to change it.
-    fn server_line(&self, busy: bool, cx: &mut Context<Self>) -> Div {
+    fn server_line(&self, cx: &mut Context<Self>) -> Div {
         let p = theme::palette(cx);
-        let line = div().mt(px(16.)).flex().text_size(px(12.5));
+        let line = div().flex().text_size(px(12.5));
         let Some(field) = &self.server else {
             let server = SharedString::from(format!("Server: {}", self.profile.server));
             return line
@@ -766,7 +774,6 @@ impl Shell {
                         .ghost()
                         .small()
                         .flex_none()
-                        .disabled(busy)
                         .on_click(cx.listener(|this, _, window, cx| this.edit_server(window, cx))),
                 );
         };
@@ -794,73 +801,183 @@ impl Shell {
             )
     }
 
-    /// The left half: the mark, what signing in does, a button per provider and any error.
-    fn form(&self, busy: bool, error: Option<SharedString>, cx: &mut Context<Self>) -> Div {
+    /// The first step: a button per provider, any error above them, and the server.
+    fn start_step(&self, error: Option<SharedString>, cx: &mut Context<Self>) -> Div {
         let p = theme::palette(cx);
+        let page = tokens::page(p.mode);
+        let error = error.map(|error| {
+            div()
+                .id("sign-in-error")
+                .role(Role::Alert)
+                .aria_label(error.clone())
+                .px(px(12.))
+                .py(px(10.))
+                .rounded(px(10.))
+                .bg(p.bad_bg)
+                .text_size(px(13.))
+                .text_color(p.bad)
+                .child(error)
+        });
+        let buttons: Vec<_> = self
+            .providers
+            .iter()
+            .zip([&self.sign_in, &self.other])
+            .map(|(&provider, focus)| Self::provider_button(provider, focus, &page, cx))
+            .collect();
         div()
-            .w(px(380.))
             .flex()
             .flex_col()
-            .child(theme::logo(px(44.), &p))
+            .gap(px(24.))
+            .child(heading(
+                "Sign in to your workspace",
+                "Use your company account. Your browser opens to finish signing in securely.",
+                &page,
+            ))
+            .children(error)
+            .child(div().flex().flex_col().gap(px(10.)).children(buttons))
+            .child(self.server_line(cx))
             .child(
                 div()
-                    .id("title")
-                    .role(Role::Heading)
-                    .aria_label("Sign in to your workspace")
-                    .mt(px(32.))
-                    .text_size(px(26.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Sign in to your workspace"),
+                    .text_size(px(12.))
+                    .line_height(relative(1.55))
+                    .text_color(page.mu2)
+                    .child("New to Loomis? Ask your workspace admin for an invite."),
             )
+    }
+
+    /// The second step: the browser has the sign-in, which can be given up for another
+    /// (`SignIn.dc.html:100-112`).
+    fn waiting_step(&self, cx: &mut Context<Self>) -> Div {
+        let page = tokens::page(theme::palette(cx).mode);
+        let name = provider_name(self.chosen);
+        let waiting = SharedString::from(format!("Waiting for {name}…"));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(20.))
+            .child(heading(
+                "Finish in your browser",
+                format!(
+                    "We opened {name} in your default browser. Approve the sign-in there and \
+                     this window continues automatically."
+                ),
+                &page,
+            ))
             .child(
                 div()
-                    .mt(px(10.))
-                    .text_size(px(13.5))
-                    .line_height(px(21.))
-                    .text_color(p.text_muted)
+                    .id("sign-in-waiting")
+                    .role(Role::Status)
+                    .aria_label(waiting.clone())
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .px(px(16.))
+                    .py(px(14.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(page.b1)
+                    .bg(page.card)
+                    .text_color(page.tx2)
                     .child(
-                        "Use your company account. Your browser opens to finish signing in \
-                         securely.",
-                    ),
+                        ui::icon(Icon::Spinner, 18., page.acc).with_timed_transformation(
+                            TimedTransformation::rotation(SPIN, Transformation::default())
+                                .with_max_fps(60.),
+                        ),
+                    )
+                    .child(waiting),
             )
             .child(
-                div().mt(px(28.)).flex().flex_col().gap(px(10.)).children(
-                    self.providers
-                        .iter()
-                        .zip([&self.sign_in, &self.other])
-                        .map(|(&provider, focus)| self.provider_button(provider, focus, busy, cx)),
+                div().flex().child(
+                    div()
+                        .id("sign-in-back")
+                        .debug_selector(|| "sign-in-back".to_owned())
+                        .role(Role::Button)
+                        .aria_label("Use a different method")
+                        .track_focus(&self.back)
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(transparent_black())
+                        .text_color(page.tx3)
+                        .cursor_pointer()
+                        .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.show_sign_in(None, window, cx)),
+                        )
+                        .child("← Use a different method"),
                 ),
             )
-            .when_some(error, |form, error| {
-                form.child(
-                    div()
-                        .id("sign-in-error")
-                        .role(Role::Alert)
-                        .aria_label(error.clone())
-                        .mt(px(16.))
-                        .px(px(12.))
-                        .py(px(10.))
-                        .rounded(px(8.))
-                        .bg(p.bad_bg)
-                        .text_size(px(13.))
-                        .text_color(p.danger)
-                        .child(error),
-                )
-            })
-            .child(self.server_line(busy, cx))
+    }
+
+    /// The left half: the mark over the step the sign-in is at.
+    fn form(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let page = tokens::page(theme::palette(cx).mode);
+        let step = match &self.screen {
+            Screen::SignIn {
+                attempt: None,
+                error,
+            } => self.start_step(error.clone(), cx),
+            _ => self.waiting_step(cx),
+        };
+        div()
+            .w_full()
+            .max_w(px(380.))
+            .flex()
+            .flex_col()
+            .gap(px(24.))
             .child(
                 div()
-                    .mt(px(28.))
-                    .text_size(px(12.5))
-                    .line_height(px(19.))
-                    .text_color(p.text_faint)
-                    .child("New to Loomis? Ask your workspace admin for an invite."),
+                    .size(px(44.))
+                    .rounded(px(12.))
+                    .bg(page.pri)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(ui::icon(Icon::MarkLarge, 22., page.onpri)),
+            )
+            .child(step)
+            .with_animation(
+                "sign-in-form",
+                Animation::new(ARRIVE).with_easing(motion::ease_standard),
+                |form, t| form.opacity(t).relative().top(px(8. * (1. - t))),
             )
     }
 }
 
-/// Wider than this, the sign-in screen shows the showcase beside the form.
-const SHOWCASE_FROM: f32 = 960.;
+fn provider_name(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Google => "Google",
+        Provider::Microsoft => "Microsoft",
+        Provider::GitHub => "GitHub",
+    }
+}
+
+/// A step's title and what to do.
+fn heading(title: &'static str, text: impl Into<SharedString>, page: &tokens::PageColors) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .id("title")
+                .role(Role::Heading)
+                .aria_label(title)
+                .text_size(px(26.))
+                .line_height(relative(1.3))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(
+            div()
+                .line_height(relative(1.55))
+                .text_color(page.tx3)
+                .child(text.into()),
+        )
+}
+
+/// The form arriving (`.in`) and one turn of the spinner (`SignIn.dc.html:26-27`).
+const ARRIVE: Duration = Duration::from_millis(500);
+const SPIN: Duration = Duration::from_millis(900);
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -868,32 +985,35 @@ impl Render for Shell {
         if crate::scale::apply(window, cx) {
             window.refresh();
         }
+        if let Screen::Ready { workspace, .. } = &self.screen {
+            return workspace.clone().into_any_element();
+        }
         let p = theme::palette(cx);
-        let (busy, error) = match &self.screen {
-            Screen::Ready { workspace, .. } => return workspace.clone().into_any_element(),
-            Screen::SignIn { busy, error } => (*busy, error.clone()),
-        };
-        let wide = window.viewport_size().width >= px(SHOWCASE_FROM);
+        // The form and the panel share a wide window; in a narrow one the panel wraps under it.
         let body = div()
-            .flex_1()
-            .min_h_0()
+            .min_h(window.viewport_size().height - px(crate::chrome::HEIGHT))
             .flex()
+            .flex_wrap()
             .child(
                 div()
-                    .flex_1()
+                    .flex_grow(1.)
+                    .flex_shrink(1.)
+                    .flex_basis(px(480.))
+                    .px(px(24.))
+                    .py(px(48.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(self.form(busy, error, cx)),
+                    .child(self.form(cx)),
             )
-            .when(wide, |body| body.child(showcase::panel(&p)));
+            .child(showcase::panel(&p));
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(p.surface)
             .text_color(p.text)
-            .text_size(px(13.))
+            .text_size(px(13.5))
             .font_family(theme::FONT)
             .key_context("SignIn")
             .on_action(|_: &ToggleTheme, window, cx| theme::toggle(window, cx))
@@ -906,7 +1026,14 @@ impl Render for Shell {
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .child(crate::chrome::plain(window, &p))
-            .child(body)
+            .child(
+                div()
+                    .id("sign-in")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
             .into_any_element()
     }
 }
