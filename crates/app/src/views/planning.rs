@@ -51,7 +51,7 @@ pub(super) const WEEKDAYS: [&str; 7] = [
 
 /// 0 for Monday … 6 for Sunday; day 0 (1970-01-01) was a Thursday.
 pub(super) const fn weekday(day: Day) -> i32 {
-    (day.days() + 3).rem_euclid(7)
+    (day.days().rem_euclid(7) + 3) % 7
 }
 
 /// What a picker for one of these properties offers.
@@ -745,6 +745,16 @@ impl Workspace {
         let Some(issue) = self.target() else {
             return;
         };
+        self.attach_to(issue, window, cx);
+    }
+
+    /// Asks for files to add to `issue`, if this person may.
+    pub(super) fn attach_to(
+        &mut self,
+        issue: IssueId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.can_write(cx) {
             return;
         }

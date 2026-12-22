@@ -5,7 +5,10 @@ use crate::components::segmented::{self, Size};
 use std::collections::HashMap;
 
 use crate::scale::px;
-use domain::{Day, IssueId, NotificationId, READ_BATCH_MAX, UserId, toast_worthy};
+use domain::{
+    CommentId, Day, DomainError, IssueId, NotificationId, READ_BATCH_MAX, UserId, comment_body,
+    toast_worthy,
+};
 use gpui_kit::{
     AnyElement, ClickEvent, Div, Entity, FocusHandle, FontWeight, KeyboardButton,
     KeyboardClickEvent, ListAlignment, ListState, Role, SharedString, Stateful, Subscription,
@@ -16,6 +19,7 @@ use gpui_kit::{
     transparent_black,
 };
 use protocol::{NotificationKind, NotificationRow, Op};
+use uuid::Uuid;
 
 use super::{
     OpenInbox, ReadAll, ToggleRead, Workspace,
@@ -23,7 +27,7 @@ use super::{
     conversation,
     planning::{date_text, day_at, today},
     project_header,
-    thread::{ago, now_ms},
+    thread::{NOT_IN_PROJECT, ago, now_ms},
 };
 use crate::{icons::Icon, theme, ui, ui::tokens};
 
@@ -70,6 +74,16 @@ pub(super) struct Inbox {
     details: bool,
     /// The issue whose thread was last asked for, so it is asked for once.
     watching: Option<IssueId>,
+    /// The composer under the conversation, whether it holds only spaces, and who its
+    /// placeholder says it answers.
+    composer: Entity<InputState>,
+    blank: bool,
+    reply_to: String,
+    /// The task the composer's text is for, and the drafts left on other tasks.
+    composer_for: Option<IssueId>,
+    drafts: HashMap<IssueId, String>,
+    send: FocusHandle,
+    _composer: Subscription,
     /// The chosen notification, the one the right side shows.
     chosen: Option<NotificationId>,
     /// What the list shows, day headings among the rows; kept so the list only re-measures
@@ -197,6 +211,28 @@ impl Workspace {
                     cx.notify();
                 }
             });
+            let composer = cx.new(|cx| InputState::new(window, cx).placeholder("Reply…"));
+            let composing = cx.subscribe_in(
+                &composer,
+                window,
+                |this, composer, event, window, cx| match event {
+                    InputEvent::PressEnter {
+                        secondary: false, ..
+                    } => this.send_inbox_message(window, cx),
+                    InputEvent::Change => {
+                        let blank = composer.read(cx).value().trim().is_empty();
+                        if let Some(inbox) = &mut this.inbox
+                            && inbox.blank != blank
+                        {
+                            inbox.blank = blank;
+                            cx.notify();
+                        }
+                    }
+                    // The card's border and glow follow focus.
+                    InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                    InputEvent::PressEnter { .. } => {}
+                },
+            );
             self.inbox = Some(Inbox {
                 focus: cx.focus_handle(),
                 rows: HashMap::new(),
@@ -207,6 +243,13 @@ impl Workspace {
                 details_toggle: cx.focus_handle().tab_stop(true),
                 details: true,
                 watching: None,
+                composer,
+                blank: true,
+                reply_to: String::new(),
+                composer_for: None,
+                drafts: HashMap::new(),
+                send: cx.focus_handle().tab_stop(true),
+                _composer: composing,
                 chosen: None,
                 items: Vec::new(),
                 scroll: ListState::new(0, ListAlignment::Top, px(200.)),
@@ -398,6 +441,67 @@ impl Workspace {
         self.open_panel(issue, window, cx);
     }
 
+    /// Mention and Code: their text joins the message, and the cursor goes back to it.
+    pub(super) fn add_to_message(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(composer) = self.inbox.as_ref().map(|inbox| inbox.composer.clone()) else {
+            return;
+        };
+        composer.update(cx, |state, cx| {
+            let value = conversation::appended(&state.value(), text);
+            state.set_value(value, window, cx);
+            state.focus(window, cx);
+        });
+    }
+
+    /// Enter or Send: the message joins the chosen task's thread, and the composer empties.
+    pub(super) fn send_inbox_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(issue), Some(composer)) = (
+            self.chosen_issue(),
+            self.inbox.as_ref().map(|inbox| inbox.composer.clone()),
+        ) else {
+            return;
+        };
+        let raw = composer.read(cx).value();
+        let body = match comment_body(&raw) {
+            Ok(body) => body.to_owned(),
+            Err(DomainError::EmptyComment) => return,
+            Err(_) => return self.show_toast("A message can be at most 10,000 characters.", cx),
+        };
+        if !self.may_comment(issue) {
+            return self.show_toast(NOT_IN_PROJECT, cx);
+        }
+        if !self.can_write(cx) {
+            return;
+        }
+        let op = Op::CreateComment {
+            id: CommentId::from_uuid(Uuid::now_v7()),
+            issue,
+            parent: None,
+            body_md: body,
+        };
+        if self.mutate(op, cx) {
+            composer.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+    }
+
+    /// Log time: 15 minutes on the chosen task, today (`Inbox.dc.html:132`).
+    pub(super) fn log_quarter_hour(&mut self, cx: &mut Context<Self>) {
+        if let Some(issue) = self.chosen_issue() {
+            self.logged_preset(issue, today(), 15, cx);
+        }
+    }
+
+    /// The task behind the chosen notification.
+    pub(super) fn chosen_issue(&self) -> Option<IssueId> {
+        let id = self.inbox.as_ref()?.chosen?;
+        self.engine.model().notification(id).map(|row| row.issue)
+    }
+
     /// The Details toggle: the aside beside the conversation comes and goes.
     pub(super) fn toggle_inbox_details(&mut self, cx: &mut Context<Self>) {
         if let Some(inbox) = &mut self.inbox {
@@ -545,14 +649,40 @@ pub(super) fn render(
         this.watch_thread(issue, cx);
     }
     let right = chosen.and_then(|(id, issue)| {
-        let conversation = conversation::read(&this.engine.model(), issue, p.accent)?;
-        let inbox = this.inbox.as_ref()?;
-        let (details, toggle, open) = (
+        let (conversation, me) = {
+            let model = this.engine.model();
+            let me = model
+                .member(model.me())
+                .map_or_else(String::new, |m| m.name.clone());
+            (conversation::read(&model, issue, p.accent)?, me)
+        };
+        let reply = conversation::reply_to(&conversation, &me);
+        let inbox = this.inbox.as_mut()?;
+        if inbox.composer_for != Some(issue) {
+            let draft = inbox.composer.read(cx).value().to_string();
+            let left = inbox.composer_for.replace(issue);
+            let back = swap_draft(&mut inbox.drafts, left, draft, issue);
+            inbox.blank = back.trim().is_empty();
+            inbox
+                .composer
+                .update(cx, |state, cx| state.set_value(back, window, cx));
+        }
+        if inbox.reply_to != reply {
+            inbox.composer.update(cx, |state, cx| {
+                state.set_placeholder(reply.clone(), window, cx);
+            });
+            inbox.reply_to = reply;
+        }
+        let (details, toggle, open, send, state, blank) = (
             inbox.details,
             inbox.details_toggle.clone(),
             inbox.open.clone(),
+            inbox.send.clone(),
+            inbox.composer.clone(),
+            inbox.blank,
         );
-        let talk = conversation::pane(&conversation, id, (details, &toggle), &open, &p, cx);
+        let footer = conversation::composer(&state, blank, &send, window, &p, cx);
+        let talk = conversation::pane(&conversation, id, (details, &toggle), &open, footer, &p, cx);
         Some((
             talk,
             details.then(|| conversation::aside(&conversation, &p)),
@@ -1127,4 +1257,22 @@ impl Workspace {
         self.open_inbox(window, cx);
         self.focus_notification(id, window, cx);
     }
+}
+
+/// A draft stays with its task: moving from `left` to `to` sets `draft` aside (unless it is
+/// only spaces) and gives back `to`'s own.
+pub(super) fn swap_draft(
+    drafts: &mut HashMap<IssueId, String>,
+    left: Option<IssueId>,
+    draft: String,
+    to: IssueId,
+) -> String {
+    if let Some(left) = left {
+        if draft.trim().is_empty() {
+            drafts.remove(&left);
+        } else {
+            drafts.insert(left, draft);
+        }
+    }
+    drafts.remove(&to).unwrap_or_default()
 }

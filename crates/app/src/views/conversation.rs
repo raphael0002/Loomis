@@ -3,8 +3,17 @@
 //! (`Inbox.dc.html:79-165`).
 use domain::{Day, IssueId, NotificationId, Priority, UserId, logged_text};
 use gpui_kit::{
-    AnyElement, Div, FocusHandle, FontWeight, HighlightStyle, Rgba, Role, SharedString, Stateful,
-    StyledText, Toggled, component::tooltip::Tooltip, div, prelude::*, relative, transparent_black,
+    AnyElement, BoxShadow, Div, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle, Rgba,
+    Role, SharedString, Stateful, StyledText, Toggled, Window,
+    component::{
+        Disableable,
+        button::{Button, ButtonVariants},
+        input::{Input, InputState},
+        tooltip::Tooltip,
+    },
+    div,
+    prelude::*,
+    relative, transparent_black,
 };
 use protocol::{ActivityField, ActivityRow, CommentRow};
 
@@ -135,12 +144,18 @@ pub(super) fn read(model: &client::Model, issue: IssueId, accent: Rgba) -> Optio
     let mut lines = Vec::with_capacity(happened.len() + 2);
     let mut day = None;
     for event in happened {
-        let at = day_at(event.at());
+        // A message still on its way has no server time yet: it is today's, just now.
+        let sending = event.at() == i64::MAX;
+        let at = if sending { today } else { day_at(event.at()) };
         if day != Some(at) {
             day = Some(at);
             lines.push(Line::Day(day_heading(at, today)));
         }
-        let time = chat_clock_at(event.at());
+        let time = if sending {
+            "Just now".to_owned()
+        } else {
+            chat_clock_at(event.at())
+        };
         lines.extend(match event {
             Happened::Comment(comment) => Some(Line::Said(Said {
                 id: comment.id.to_string(),
@@ -236,12 +251,13 @@ fn change(model: &client::Model, row: &ActivityRow, me: UserId, time: String) ->
     })
 }
 
-/// The conversation pane: the task's header, then its messages (`Inbox.dc.html:79-120`).
+/// The conversation pane: the task's header, its messages, then `composer` (`Inbox.dc.html:79-138`).
 pub(super) fn pane(
     conversation: &Conversation,
     notification: NotificationId,
     details: (bool, &FocusHandle),
     open: &FocusHandle,
+    composer: Div,
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
@@ -297,6 +313,7 @@ pub(super) fn pane(
                 .gap(px(3.))
                 .children(lines),
         )
+        .child(composer)
 }
 
 /// Status, the task and its project, the Details toggle and Open task (`Inbox.dc.html:80-90`).
@@ -744,4 +761,162 @@ fn person_row(who: &Person, p: &theme::Palette) -> Div {
         .min_w_0()
         .child(avatar(who, 22., 9., p))
         .child(div().min_w_0().truncate().child(who.name.clone()))
+}
+
+/// What the composer says it answers: "Reply to Rohan, Dev…", everyone but me by first name
+/// (`Inbox.dc.html:210`).
+pub(super) fn reply_to(conversation: &Conversation, me: &str) -> String {
+    let names: Vec<&str> = conversation
+        .people
+        .iter()
+        .filter(|who| who.name != me)
+        .map(|who| first_name(&who.name))
+        .collect();
+    if names.is_empty() {
+        "Reply…".to_owned()
+    } else {
+        format!("Reply to {}…", names.join(", "))
+    }
+}
+
+/// `text` added to `draft` as the design's Mention and Code buttons add it: after one space,
+/// with the draft's trailing spaces dropped (`Inbox.dc.html:238`).
+pub(super) fn appended(draft: &str, text: &str) -> String {
+    let kept = draft.trim_end();
+    if kept.is_empty() {
+        text.to_owned()
+    } else {
+        format!("{kept} {text}")
+    }
+}
+
+/// The composer under the conversation: the field, then Mention, Code, Log time and Send
+/// (`Inbox.dc.html:122-137`).
+pub(super) fn composer(
+    state: &Entity<InputState>,
+    blank: bool,
+    send: &FocusHandle,
+    window: &Window,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let page = tokens::page(p.mode);
+    let typing = state.read(cx).focus_handle(cx).is_focused(window);
+    let glow = BoxShadow::new(px(0.), px(0.), tokens::FOCUS_RING.opacity(0.15).into())
+        .spread_radius(px(3.));
+    div().pt(px(10.)).px(px(20.)).pb(px(18.)).child(
+        div()
+            .rounded(px(14.))
+            .border_1()
+            .border_color(if typing { page.acc } else { page.b2 })
+            .bg(page.card)
+            .shadow(if typing { vec![glow] } else { ui::resting(p) })
+            .child(
+                div()
+                    .h(px(46.))
+                    .px(px(14.))
+                    .flex()
+                    .items_center()
+                    .debug_selector(|| "inbox-composer".to_owned())
+                    .child(
+                        Input::new(state)
+                            .aria_label("Message")
+                            .appearance(false)
+                            .text_size(px(13.5))
+                            .text_color(page.tx),
+                    ),
+            )
+            .child(
+                div()
+                    .px(px(8.))
+                    .pb(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(
+                        ui::icon_button_sized(
+                            "inbox-attach",
+                            "Attach a file",
+                            Icon::Attach,
+                            16.,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(issue) = this.chosen_issue() {
+                                this.attach_to(issue, window, cx);
+                            }
+                        })),
+                    )
+                    .child(
+                        ui::icon_button_sized(
+                            "inbox-mention",
+                            "Mention someone",
+                            Icon::AtSign,
+                            16.,
+                            p,
+                        )
+                        .debug_selector(|| "inbox-mention".to_owned())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.add_to_message("@", window, cx);
+                        })),
+                    )
+                    .child(
+                        ui::icon_button_sized("inbox-code", "Insert code", Icon::Code, 16., p)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.add_to_message("`code`", window, cx);
+                            })),
+                    )
+                    .child(div().w(px(1.)).h(px(18.)).mx(px(6.)).bg(page.b2))
+                    .child(
+                        Button::new("inbox-log-time")
+                            .debug_selector(|| "inbox-log-time".to_owned())
+                            .ghost()
+                            .accessibility_label("Log 15 minutes")
+                            .h(px(30.))
+                            .px(px(9.))
+                            .gap(px(6.))
+                            .rounded(px(8.))
+                            .text_size(px(12.5))
+                            .text_color(page.mu)
+                            .on_click(cx.listener(|this, _, _, cx| this.log_quarter_hour(cx)))
+                            .child(ui::icon(Icon::Clock, 15., page.mu))
+                            .child(div().text_size(px(12.5)).child("Log time")),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .pr(px(8.))
+                            .text_size(px(11.5))
+                            .text_color(page.mu)
+                            .child("Enter to send"),
+                    )
+                    .child(send_button(blank, send, p, cx)),
+            ),
+    )
+}
+
+/// Send: faded and off while the message is only spaces (`Inbox.dc.html:135-136`).
+fn send_button(
+    blank: bool,
+    send: &FocusHandle,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Button {
+    let page = tokens::page(p.mode);
+    ui::primary("inbox-send", "Send, Enter", send, p)
+        .h(px(32.))
+        .px(px(13.))
+        .gap(px(6.))
+        .rounded(px(9.))
+        // The kit keeps these over its disabled look; the design only fades it.
+        .bg(page.pri)
+        .text_color(page.onpri)
+        .text_size(px(13.))
+        .disabled(blank)
+        .when(blank, |button| button.opacity(0.4))
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.send_inbox_message(window, cx);
+        }))
+        .child(div().text_size(px(13.)).child("Send"))
+        .child(ui::icon(Icon::Send, 13., page.onpri))
 }

@@ -63,6 +63,10 @@ icons! {
     EventStatus => stroke "2.2", "M5 12l5 5l9-10";
     EventAssign => stroke "2.2", "M12 12a4 4 0 1 0 0-8a4 4 0 1 0 0 8zM4 21c1.5-4 4.5-6 8-6s6.5 2 8 6";
     TaskDetails => stroke "1.8", "M4 5h16v14H4zM15 5v14";
+    AtSign => stroke "1.8", "M12 16a4 4 0 1 0 0-8a4 4 0 1 0 0 8zM16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8";
+    Attach => stroke "1.8", "M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4L15 7";
+    Code => stroke "1.8", "M9 8l-4 4l4 4M15 8l4 4l-4 4";
+    Send => stroke "2.2", "M5 12h14M13 6l6 6l-6 6";
     X => stroke "2", "M18 6L6 18M6 6l12 12";
     RemoveLabel => stroke "2.6", "M6 6l12 12M18 6L6 18";
     Check => stroke "2", "M5 12.5l4.5 4.5L19 7.5";

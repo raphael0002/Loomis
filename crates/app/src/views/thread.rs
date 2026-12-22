@@ -41,7 +41,7 @@ use crate::{
 
 /// Key context of a focused comment.
 pub(super) const CONTEXT: &str = "Comment";
-const NOT_IN_PROJECT: &str = "Only people in this project can comment.";
+pub(super) const NOT_IN_PROJECT: &str = "Only people in this project can comment.";
 
 pub(super) struct Thread {
     composer: Entity<TextareaState>,
@@ -171,7 +171,7 @@ impl Workspace {
         }
     }
 
-    fn may_comment(&self, issue: IssueId) -> bool {
+    pub(super) fn may_comment(&self, issue: IssueId) -> bool {
         let model = self.engine.model();
         model
             .issue(issue)
