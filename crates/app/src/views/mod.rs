@@ -292,6 +292,8 @@ pub(crate) struct Workspace {
     tray_tooltip: Option<String>,
     /// The engine's state as last drawn, so its echo of an edit already on screen draws nothing.
     drawn: Option<Status>,
+    /// Writes kept from the last run could not be read back, and nobody has said "Got it" yet.
+    lost: bool,
     /// Last connection state seen, so `NeedsAuth` is reported once per refusal.
     connection: Connection,
     _bridge: Task<()>,
@@ -316,13 +318,14 @@ struct Step {
 
 impl Workspace {
     pub(crate) fn new(
-        engine: Engine,
+        mut engine: Engine,
         prefs: Prefs,
         title: SharedString,
         user_name: SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let lost = engine.take_lost();
         let mut status = engine.watch();
         // Wakes only when the engine changes something: no polling, no idle timers.
         let bridge = cx.spawn_in(window, async move |this, cx| {
@@ -393,6 +396,7 @@ impl Workspace {
             timer_tick: None,
             tray_tooltip: None,
             drawn: None,
+            lost,
             connection,
             _bridge: bridge,
         }
@@ -467,13 +471,6 @@ impl Workspace {
         let text = refusals(&refused, |op| subject(op, &self.engine.model()));
         if let Some(text) = text {
             self.show_toast(text, cx);
-        }
-        if self.engine.take_lost() {
-            self.show_toast(
-                "Some changes from last time could not be read and were not sent. Check your \
-                 latest work.",
-                cx,
-            );
         }
         self.run_hook_jobs(cx);
         self.announce_arrivals(window, cx);
@@ -1433,6 +1430,7 @@ impl Render for Workspace {
         // Every way of moving (clicks, keys, the palette) ends in a render: note the place here.
         self.history.visit(self.place());
         let banner = banner(self, cx);
+        let lost = lost_banner(self, cx);
         let (sidebar, peeked) = sidebar::place(self, window, cx);
         let title_bar = title_bar::render(self, window, cx);
         div()
@@ -1506,6 +1504,7 @@ impl Render for Workspace {
                             main.border_l_1().border_color(p.border)
                         })
                         .children(banner)
+                        .children(lost)
                         .child(self.content(window, cx)),
                 ),
             )
@@ -1706,7 +1705,7 @@ fn sync_trouble(status: client::Status, waiting: usize, server: &str) -> Option<
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-/// `sync_trouble` as a flush strip across the page, lined up with its content.
+/// `sync_trouble` as a strip.
 fn banner(this: &Workspace, cx: &mut Context<Workspace>) -> Option<impl IntoElement + use<>> {
     // The sample workspace has no server, so it is never anything but offline.
     if cfg!(feature = "demo") {
@@ -1715,39 +1714,66 @@ fn banner(this: &Workspace, cx: &mut Context<Workspace>) -> Option<impl IntoElem
     let p = theme::palette(cx);
     let status = *this.engine.watch().borrow();
     let waiting = this.engine.model().waiting();
-    let text: SharedString = sync_trouble(status, waiting, this.engine.server())?.into();
-    Some(
-        div()
-            .id("offline")
-            .role(Role::Status)
-            .aria_label(text.clone())
-            .flex_none()
-            .min_h(px(34.))
-            .px(px(28.))
-            .py(px(4.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .bg(p.warn_bg)
-            .text_size(px(12.5))
-            .text_color(p.warn)
-            .child(ui::icon(crate::icons::Icon::Cloud, 15., p.warn))
-            .child(div().flex_1().min_w_0().child(text))
-            .when(status.connection == Connection::Offline, |strip| {
-                strip.child(sync_now("strip-sync-now", cx))
-            }),
-    )
+    let text = sync_trouble(status, waiting, this.engine.server())?;
+    let retry = (status.connection == Connection::Offline).then(|| sync_now("strip-sync-now", cx));
+    Some(strip("offline", text, retry, &p))
+}
+
+/// Writes kept from the last run that could not be read back; it stays until dismissed.
+fn lost_banner(this: &Workspace, cx: &mut Context<Workspace>) -> Option<impl IntoElement + use<>> {
+    let p = theme::palette(cx);
+    let text = "Some changes from last time could not be read, so they may not have been sent. \
+                Check your latest work.";
+    this.lost.then(|| {
+        let dismiss =
+            strip_button("strip-lost", "Got it").on_click(cx.listener(|this, _, window, cx| {
+                this.lost = false;
+                this.page_focus().focus(window, cx);
+                cx.notify();
+            }));
+        strip("lost", text.to_owned(), Some(dismiss), &p)
+    })
+}
+
+/// A flush strip across the page, lined up with its content.
+fn strip(
+    id: &'static str,
+    text: String,
+    button: Option<ui::Button>,
+    p: &theme::Palette,
+) -> impl IntoElement + use<> {
+    let text = SharedString::from(text);
+    div()
+        .id(id)
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .flex_none()
+        .min_h(px(34.))
+        .px(px(28.))
+        .py(px(4.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .bg(p.warn_bg)
+        .text_size(px(12.5))
+        .text_color(p.warn)
+        .child(ui::icon(crate::icons::Icon::Cloud, 15., p.warn))
+        .child(div().flex_1().min_w_0().child(text))
+        .children(button)
+}
+
+fn strip_button(id: &'static str, label: &'static str) -> ui::Button {
+    ui::Button::new(id)
+        .debug_selector(move || id.to_owned())
+        .label(label)
+        .outline()
+        .small()
+        .flex_none()
 }
 
 /// Connects at once instead of at the next retry.
 fn sync_now(id: &'static str, cx: &mut Context<Workspace>) -> ui::Button {
-    ui::Button::new(id)
-        .debug_selector(move || id.to_owned())
-        .label("Sync now")
-        .outline()
-        .small()
-        .flex_none()
-        .on_click(cx.listener(|this, _, _, _| this.engine.retry()))
+    strip_button(id, "Sync now").on_click(cx.listener(|this, _, _, _| this.engine.retry()))
 }
 
 fn toast_view(

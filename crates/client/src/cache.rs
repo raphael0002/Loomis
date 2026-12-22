@@ -186,8 +186,10 @@ impl Cache {
         }
         let lost = !unreadable.is_empty();
         for seq in unreadable {
-            self.conn
-                .execute("DELETE FROM outbox WHERE seq = ?1", [seq])?;
+            // One that stays is only reported again; the readable writes must not go with it.
+            let _ = self
+                .conn
+                .execute("DELETE FROM outbox WHERE seq = ?1", [seq]);
         }
         Ok((queued, lost))
     }

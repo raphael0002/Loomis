@@ -74,7 +74,7 @@ fn people(report: &Report, model: &client::Model) -> Option<Vec<Person>> {
     Some(members.iter().map(person).collect())
 }
 
-fn charts(report: &Report, dates: (Option<Day>, Option<Day>)) -> Vec<Chart> {
+fn charts(report: &Report, dates: (Option<Day>, Option<Day>), finance: bool) -> Vec<Chart> {
     let mut charts = vec![burn_chart(
         ("hours-burn", "Hours burn"),
         &report.hours,
@@ -86,7 +86,7 @@ fn charts(report: &Report, dates: (Option<Day>, Option<Day>)) -> Vec<Chart> {
             "Set an hours budget in Time & budget to plan against it.",
         ),
     )];
-    let money = report.money.as_ref().and_then(|money| {
+    let money = report.money.as_ref().filter(|_| finance).and_then(|money| {
         let currency = money.currency.parse::<Currency>().ok()?;
         Some((money, currency))
     });
@@ -123,9 +123,9 @@ impl Workspace {
         let dates = (row.start, row.target);
         let figures = match model.insights(InsightsOf::Project(project)) {
             Loaded::Ready(report) => Ok(Figures {
-                // The report in hand may be from before a change of role.
+                // The report in hand may be from before a change of role or of finance access.
                 people: people(report, &model).filter(|_| may_dates),
-                charts: charts(report, dates),
+                charts: charts(report, dates, model.finance()),
             }),
             Loaded::Loading if self.engine.watch().borrow().connection != Connection::Online => {
                 Err("Its figures come back when you are online.")
@@ -269,3 +269,6 @@ pub(super) fn render(
         .children(people.map(|(at, person)| person_row(at, person, money, p)))
         .child(motion::fade_rise("report-panel-in", panel, 4.))
 }
+
+#[cfg(test)]
+mod tests;
