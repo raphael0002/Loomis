@@ -41,9 +41,9 @@ pub use github::{
     issue_refs, pull_event, pull_refs, repo_name, valid_secret,
 };
 pub use home::{
-    FocusRange, HomeCounts, SheetRow, Standing, WEEK_TARGET_MINUTES, WeekHours, home_counts,
-    next_milestone, progress_percent, progress_step, standing, task_percent, timesheet, week_hours,
-    week_start,
+    DAY_TARGET_MINUTES, FocusRange, HomeCounts, SheetRow, Standing, WEEK_TARGET_MINUTES, WeekHours,
+    home_counts, next_milestone, progress_percent, progress_step, standing, task_percent,
+    timesheet, week_hours, week_start,
 };
 pub use id::{
     AttachmentId, CommentId, CycleId, ExpenseId, GitLinkId, IssueId, LabelId, MilestoneId,
@@ -66,9 +66,9 @@ pub use member::{NAME_MAX, invite_email, invitee_name};
 pub use money::{
     AMOUNT_MAX_MINOR, Billed, Billing, Burn, Cost, Currency, EXPENSE_CATEGORY_MAX,
     EXPENSE_NOTE_MAX, Expense, ExpenseInput, Forecast, IssueWork, Money, Portfolio, Profit,
-    ProfitInput, RATE_MAX_MINOR, Rate, RateInput, Spend, Work, billable_value, burn, fee_revenue,
-    forecast, grouped, labor_cost, nearest_percent, parse_expense, parse_money, parse_rate,
-    portfolio, profitability, spread,
+    ProfitInput, RATE_MAX_MINOR, Rate, RateInput, Spend, Work, bill_rate, billable_value, burn,
+    fee_revenue, forecast, grouped, labor_cost, nearest_percent, parse_expense, parse_money,
+    parse_rate, portfolio, profitability, spread,
 };
 pub use notification::{
     INBOX_MAX, READ_BATCH_MAX, TOAST_WINDOW_MS, notified_assignee, toast_worthy,
@@ -90,9 +90,9 @@ pub use role::{MembershipStatus, ProjectRole, WorkspaceRole};
 pub use sort_key::SortKey;
 pub use time::{
     APPROVAL_NOTE_MAX, Approval, AutoTimer, ENTRY_MAX_MINUTES, ENTRY_SNAPSHOT_DAYS, NOTE_MAX,
-    Worklog, auto_timer, can_approve_week, can_edit_entry, clock_text, duration_text,
-    elapsed_minutes, logged_text, parse_hours, parse_worklog, parse_worklog_on, paused_seconds,
-    seconds_clock_text, timer_totals, total_text,
+    Retimed, Worklog, auto_timer, can_approve_week, can_edit_entry, clock_text, duration_text,
+    elapsed_minutes, logged_text, parse_day_time, parse_hours, parse_worklog, parse_worklog_on,
+    paused_seconds, retime, seconds_clock_text, timer_totals, total_text,
 };
 pub use timeline::{Facts, IssueNow, Rewind, Was, rewind, time_in_status};
 pub use view::{

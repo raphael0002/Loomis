@@ -86,6 +86,14 @@ icons! {
     ExportMain => stroke "2.2", "M12 4v11M7.5 11l4.5 4.5l4.5-4.5M5 20h14";
     Upload => stroke "1.8", "M12 15V4M7 9l5-5l5 5M20 15v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4";
     Open => stroke "1.8", "M15 3h6v6M10 14L21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6";
+    // Timesheet: the week's arrow back, Copy last week, a row's cross, billable, and an entry's
+    // menu (Timesheet.dc.html:108-136, 275).
+    Previous => stroke "2", "M15 6l-6 6l6 6";
+    Copy => stroke "1.8", "M9 9h11v11H9zM5 15H4V4h11v1";
+    Remove => stroke "1.8", "M6 6l12 12M18 6L6 18";
+    Dollar => stroke "2", "M12 3v18M16 7.5C16 5.6 14.2 4.5 12 4.5S8 5.6 8 7.5S9.8 10.5 12 10.5S16 11.9 16 14S14.2 17.5 12 17.5S8 16.4 8 14.5";
+    Minus => stroke "1.8", "M5 12h14";
+    Bin => stroke "1.8", "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13";
     Trash => stroke "1.8", "M3 6h18M8 6V4.5A1.5 1.5 0 0 1 9.5 3h5A1.5 1.5 0 0 1 16 4.5V6M18.5 6l-.9 13.1A2 2 0 0 1 15.6 21H8.4a2 2 0 0 1-2-1.9L5.5 6";
     Sprint => stroke "1.8", "M13 2L4 14h7l-1 8l9-12h-7z";
     Timeline => stroke "1.8", "M4 6h9M8 12h12M4 18h7";

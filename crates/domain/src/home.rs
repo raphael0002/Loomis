@@ -104,6 +104,9 @@ pub fn week_hours(entries: &[(Day, u16, bool)], today: Day) -> WeekHours {
 /// The week Home measures logged time against: a full-time week, until people set their own.
 pub const WEEK_TARGET_MINUTES: u32 = 40 * 60;
 
+/// A full working day, a fifth of the week's target.
+pub const DAY_TARGET_MINUTES: u32 = WEEK_TARGET_MINUTES / 5;
+
 /// How many days ahead an open issue counts as due soon (`Dashboard.dc.html` dueSoon).
 const SOON_DAYS: i32 = 3;
 

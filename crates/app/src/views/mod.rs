@@ -1124,7 +1124,10 @@ impl Workspace {
         if self.bar.menu_open() {
             return self.close_filter_menu(window, cx);
         }
-        if self.close_insights_menu(window, cx) || self.close_reports_menu(window, cx) {
+        if self.close_insights_menu(window, cx)
+            || self.close_reports_menu(window, cx)
+            || self.close_timesheet_menu(window, cx)
+        {
             return;
         }
         if let Some(menu) = self.title_menu.take() {
@@ -1153,6 +1156,7 @@ impl Workspace {
             return;
         }
         let closed = self.cancel_description(window, cx)
+            || self.leave_sheet_field(window, cx)
             || self.leave_composer(window, cx)
             || self.revert_title(window, cx)
             || !std::mem::take(&mut self.list.chosen).is_empty()

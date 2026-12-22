@@ -23,8 +23,6 @@ pub(crate) const QUICK: Duration = Duration::from_millis(150);
 pub(crate) const SHEET: Duration = Duration::from_millis(220);
 /// The sidebar folding to its rail, the reference's .2 s.
 pub(crate) const SIDEBAR: Duration = Duration::from_millis(200);
-/// Chart bars growing in when a screen opens.
-pub(crate) const GROW: Duration = Duration::from_millis(400);
 /// One breath of the running timer's ring.
 pub(crate) const PULSE: Duration = Duration::from_millis(1600);
 

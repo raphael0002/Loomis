@@ -81,17 +81,57 @@ pub fn parse_worklog_on(text: &str, today: Day, on: Day) -> Result<Worklog, Doma
 /// An hours budget as typed: whole or decimal hours (`40`, `37.5`) or a duration (`40h 30m`),
 /// in minutes.
 pub fn parse_hours(text: &str) -> Result<u32, DomainError> {
-    let text = text.trim();
-    let minutes = match scaled(text, 60) {
-        Some(minutes) => Some(minutes),
-        None => text
-            .split_whitespace()
-            .map(duration_minutes)
-            .try_fold(0_u32, |total, part| total.checked_add(part?)),
-    };
-    minutes
+    hours_minutes(text)
         .filter(|m| *m > 0)
         .ok_or(DomainError::InvalidDuration)
+}
+
+/// One day's time as typed in the Timesheet, in the forms of [`parse_hours`]; nothing typed is
+/// none, and a day holds at most 24 hours.
+pub fn parse_day_time(text: &str) -> Result<u16, DomainError> {
+    hours_minutes(text)
+        .and_then(|minutes| u16::try_from(minutes).ok())
+        .filter(|m| *m <= ENTRY_MAX_MINUTES)
+        .ok_or(DomainError::InvalidDuration)
+}
+
+fn hours_minutes(text: &str) -> Option<u32> {
+    let text = text.trim();
+    scaled(text, 60).or_else(|| {
+        text.split_whitespace()
+            .map(duration_minutes)
+            .try_fold(0_u32, |total, part| total.checked_add(part?))
+    })
+}
+
+/// How a day's entries (their minutes, oldest first) change to come to `total`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Retimed {
+    /// Each entry's new minutes; one at 0 goes.
+    pub entries: Vec<u16>,
+    /// Minutes for a new entry, when there is none to grow.
+    pub new: u16,
+}
+
+/// More time grows the last entry; less shrinks entries from the last one back.
+pub fn retime(entries: &[u16], total: u16) -> Retimed {
+    let mut left = total;
+    let mut entries: Vec<u16> = entries
+        .iter()
+        .map(|minutes| {
+            let kept = left.min(*minutes);
+            left -= kept;
+            kept
+        })
+        .collect();
+    let new = match entries.last_mut() {
+        Some(last) => {
+            *last += left;
+            0
+        }
+        None => left,
+    };
+    Retimed { entries, new }
 }
 
 /// One word of a duration: `90`, `1:30`, or numbers with `h`/`m` (`1h30m`, `1.5h`).

@@ -260,7 +260,7 @@ impl Workspace {
             return;
         }
         if let Some(screen) = &mut self.reports
-            && !screen.menu.just_closed(event)
+            && !screen.menu.just_closed((), event)
         {
             screen.menu.open((), 1, window, cx);
             cx.notify();
@@ -607,10 +607,10 @@ fn export_menu(screen: &Screen, page: &tokens::PageColors, cx: &mut Context<Work
     let csv = menu::item(
         "reports-export-csv",
         screen.menu.rows().first(),
-        Some(Icon::Csv),
         menu::Text {
             name: "CSV".to_owned(),
-            sub: Some("Rows for a spreadsheet"),
+            sub: Some("Rows for a spreadsheet".to_owned()),
+            mark: menu::Mark::Icon(Icon::Csv),
             ..menu::Text::default()
         },
         false,
@@ -635,7 +635,7 @@ fn export_menu(screen: &Screen, page: &tokens::PageColors, cx: &mut Context<Work
             }
         }))
         .child(csv);
-    menu::under(36., panel)
+    menu::under(36., menu::Side::Right, panel)
 }
 
 /// Percent of all budgets used and what they come to: money's for finance members when any is

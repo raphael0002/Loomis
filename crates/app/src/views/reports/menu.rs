@@ -2,7 +2,7 @@
 //! a tick on the chosen one. The page keeps a [`Menu`] and handles its picks; Down and Up walk the
 //! rows, Esc or a press outside closes it.
 use gpui_kit::{
-    Anchor, App, BoxShadow, ClickEvent, Div, FocusHandle, Pixels, Point, Role, SharedString,
+    Anchor, App, BoxShadow, ClickEvent, Div, FocusHandle, Pixels, Point, Rgba, Role, SharedString,
     Stateful, Window, anchored, deferred, div, prelude::*,
 };
 
@@ -16,8 +16,9 @@ use crate::{
 pub(crate) struct Menu<K> {
     open: Option<K>,
     rows: Vec<FocusHandle>,
-    /// Where a press outside closed the menu, so the same press on its button doesn't reopen it.
-    closed_at: Option<Point<Pixels>>,
+    /// The menu a press outside closed and where, so the same press on its button doesn't reopen
+    /// it.
+    closed_at: Option<(K, Point<Pixels>)>,
 }
 
 impl<K: Copy + PartialEq> Menu<K> {
@@ -55,13 +56,13 @@ impl<K: Copy + PartialEq> Menu<K> {
 
     /// Notes the press outside, at `at`, that is closing the menu.
     pub(crate) fn pressed_outside(&mut self, at: Point<Pixels>) {
-        self.closed_at = Some(at);
+        self.closed_at = self.open.map(|kind| (kind, at));
     }
 
-    /// True when `event`, on the menu's button, is the press that just closed it.
-    pub(crate) fn just_closed(&mut self, event: &ClickEvent) -> bool {
+    /// True when `event`, on `kind`'s button, is the press that just closed it.
+    pub(crate) fn just_closed(&mut self, kind: K, event: &ClickEvent) -> bool {
         let closed = self.closed_at.take();
-        matches!(event, ClickEvent::Mouse(click) if closed == Some(click.down.position))
+        matches!(event, ClickEvent::Mouse(click) if closed == Some((kind, click.down.position)))
     }
 
     /// Down and Up, round the ends.
@@ -78,19 +79,31 @@ impl<K: Copy + PartialEq> Menu<K> {
     }
 }
 
-/// One row's text: its name, a second line under it, and a quiet hint at its end.
+/// What stands before a row's name.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Mark {
+    #[default]
+    None,
+    Icon(Icon),
+    Dot(Rgba),
+}
+
+/// One row's text: its name with a mark before it, a second line under it, and a quiet hint at
+/// its end.
 #[derive(Default)]
 pub(crate) struct Text {
     pub(crate) name: String,
-    pub(crate) sub: Option<&'static str>,
+    pub(crate) sub: Option<String>,
     pub(crate) hint: String,
+    pub(crate) mark: Mark,
+    /// Red, for a row that deletes.
+    pub(crate) danger: bool,
 }
 
 /// One row. The caller adds the click; `id` is also its test selector.
 pub(crate) fn item(
     id: impl Into<SharedString>,
     focus: Option<&FocusHandle>,
-    icon: Option<Icon>,
     text: Text,
     chosen: bool,
     page: &PageColors,
@@ -98,6 +111,11 @@ pub(crate) fn item(
     let id = id.into();
     let selector = id.to_string();
     let hov = page.hov;
+    let (ink, icon_ink) = if text.danger {
+        (page.bad_fg, page.bad_fg)
+    } else {
+        (page.tx, page.mu)
+    };
     div()
         .id(id)
         .debug_selector(move || selector.clone())
@@ -113,11 +131,17 @@ pub(crate) fn item(
         .py(px(4.))
         .rounded(px(8.))
         .text_size(px(13.))
-        .text_color(page.tx)
+        .text_color(ink)
         .cursor_pointer()
         .hover(move |row| row.bg(hov))
         .focus(move |row| row.bg(hov))
-        .children(icon.map(|icon| ui::icon(icon, 15., page.mu)))
+        .map(|row| match text.mark {
+            Mark::None => row,
+            Mark::Icon(icon) => row.child(ui::icon(icon, 15., icon_ink)),
+            Mark::Dot(colour) => {
+                row.child(div().size(px(8.)).flex_none().rounded_full().bg(colour))
+            }
+        })
         .child(
             div()
                 .flex_1()
@@ -144,11 +168,16 @@ pub(crate) fn item(
 }
 
 /// The panel. The caller adds the rows, the arrow keys and `on_mouse_down_out`.
-pub(crate) fn panel(title: &'static str, width: f32, page: &PageColors) -> Stateful<Div> {
+pub(crate) fn panel(
+    title: impl Into<SharedString>,
+    width: f32,
+    page: &PageColors,
+) -> Stateful<Div> {
+    let title = title.into();
     div()
-        .id(title)
+        .id(title.clone())
         .role(Role::Menu)
-        .aria_label(title)
+        .aria_label(title.clone())
         .occlude()
         .w(px(width))
         .p(px(5.))
@@ -166,21 +195,28 @@ pub(crate) fn panel(title: &'static str, width: f32, page: &PageColors) -> State
                 .pb(px(5.))
                 .text_size(px(12.))
                 .text_color(page.mu)
+                .truncate()
                 .child(title),
         )
 }
 
-/// `panel` 6 px under a button `height` px tall, their right edges level. Goes in the button's
-/// `relative()` wrapper.
-pub(crate) fn under(height: f32, panel: Stateful<Div>) -> Div {
-    div()
-        .absolute()
-        .right_0()
-        .top(px(height + 6.))
-        .child(deferred(
-            anchored()
-                .anchor(Anchor::TopRight)
-                .snap_to_window_with_margin(px(8.))
-                .child(panel),
-        ))
+/// Which edges of the button and its menu are level.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Side {
+    Left,
+    Right,
+}
+
+/// `panel` 6 px under a button `height` px tall. Goes in the button's `relative()` wrapper.
+pub(crate) fn under(height: f32, side: Side, panel: Stateful<Div>) -> Div {
+    let (place, anchor) = match side {
+        Side::Left => (div().left_0(), Anchor::TopLeft),
+        Side::Right => (div().right_0(), Anchor::TopRight),
+    };
+    place.absolute().top(px(height + 6.)).child(deferred(
+        anchored()
+            .anchor(anchor)
+            .snap_to_window_with_margin(px(8.))
+            .child(panel),
+    ))
 }

@@ -242,10 +242,16 @@ pub(crate) fn minute_units(project: ProjectId, entry: &Work, rates: &[Rate]) -> 
     Some(i128::from(per_hour) * i128::from(entry.minutes))
 }
 
+/// What an hour of `entry` is invoiced at on its day, in minor units; `None` when no bill rate
+/// applies.
+pub fn bill_rate(project: ProjectId, entry: &Work, rates: &[Rate]) -> Option<i64> {
+    rate_in_force(project, entry, rates)?.bill
+}
+
 /// `entry`'s billable value in minor units × 60, at the bill rate in force on its day; `None`
 /// when no bill rate applies.
 fn bill_units(project: ProjectId, entry: &Work, rates: &[Rate]) -> Option<i128> {
-    let per_hour = rate_in_force(project, entry, rates)?.bill?;
+    let per_hour = bill_rate(project, entry, rates)?;
     Some(i128::from(per_hour) * i128::from(entry.billable_minutes))
 }
 

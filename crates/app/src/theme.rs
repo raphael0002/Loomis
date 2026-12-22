@@ -91,8 +91,6 @@ pub(crate) struct Palette {
     /// Avatars without a picture.
     pub(crate) avatar: Rgba,
     pub(crate) avatar_text: Rgba,
-    /// Behind the timer's Stop button; the glyph is `bad`.
-    pub(crate) stop_bg: Rgba,
     /// The recessed track of a segmented control.
     pub(crate) well: Rgba,
     /// Status icons: backlog, todo, in progress, done, canceled.
@@ -151,7 +149,6 @@ impl Palette {
             card_border: t.b3,
             avatar: side.av,
             avatar_text: side.av_fg,
-            stop_bg: side.stop_bg,
             well: t.seg,
             // The design has no backlog or canceled colour: both take the faint grey.
             statuses: [t.mu2, todo, doing, done, t.mu2],
