@@ -21,6 +21,14 @@ impl Model {
         self.shown.repos.get(&id)
     }
 
+    /// Whether the server has answered every connect and disconnect of the repo.
+    pub fn repo_settled(&self, id: RepoId) -> bool {
+        !self.unacked().any(|mutation| {
+            matches!(&mutation.op,
+                Op::ConnectRepo { id: repo, .. } | Op::ArchiveRepo { id: repo, .. } if *repo == id)
+        })
+    }
+
     /// What GitHub links to the issue: pull requests, then branches, then commits, newest first.
     pub fn git_links(&self, issue: IssueId) -> Vec<&GitLinkRow> {
         let rank = |kind: GitKind| match kind {

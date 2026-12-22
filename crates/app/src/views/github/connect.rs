@@ -1,21 +1,24 @@
 //! Connect with GitHub: sign in once on this device (GitHub's device flow: a code to enter on
 //! github.com), then pick repos from a list and connect any of them to the open project. Loomis
-//! adds the webhook itself; when GitHub refuses (a server on localhost, no admin rights), the
-//! setup goes to the clipboard as before. The GitHub token stays in this device's credential
-//! store.
+//! adds the webhook itself once the server has the repo, and switches it off and on with
+//! Disconnect and Undo; when GitHub refuses, the setup goes to the clipboard. The GitHub token
+//! stays in this device's credential store.
 use std::sync::Arc;
 
 use crate::scale::px;
-use client::{Device, GitHub, GitHubRepo};
+use client::{AuthError, Connection, Device, GitHub, GitHubError, GitHubRepo};
+use domain::{ProjectId, RepoId};
 use gpui_kit::{
-    AnyElement, ClipboardItem, Div, Entity, FontWeight, Role, SharedString, Subscription, Window,
+    AnyElement, ClipboardItem, Div, Entity, FontWeight, Role, SharedString, Subscription, Task,
+    Window,
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
 };
 use protocol::Provider;
+use tokio::task::{AbortHandle, JoinError};
 
-use super::super::Workspace;
+use super::{super::Workspace, Setup};
 use crate::{icons::Icon, shell::Profile, theme, ui};
 use gpui_kit::component::{Sizable as _, button::ButtonVariants as _};
 
@@ -38,18 +41,72 @@ pub(in crate::views) struct Connect {
     api: Arc<GitHub>,
     token: Option<String>,
     link: Link,
+    /// The step `link` waits for; a newer step replaces it.
+    step: Task<()>,
+    /// Stops asking GitHub whether the code was entered.
+    waiting: Option<AbortHandle>,
+    /// Webhook changes waiting for the server to answer their repo's connect or disconnect.
+    hooks: Vec<HookJob>,
+    /// One of them is at GitHub now. They go one at a time: an "off" that overtook its "on"
+    /// would leave a connected repo silent.
+    hooking: bool,
     search: Entity<InputState>,
     query: String,
     _search: Subscription,
 }
 
+/// What a repo's webhook on GitHub needs once the server has the repo as `connected` says.
+enum HookJob {
+    /// Adds it; `step` undoes the connect.
+    Add {
+        repo: RepoId,
+        setup: Setup,
+        step: u64,
+    },
+    /// Switches it on or off.
+    Switch { repo: RepoId, connected: bool },
+}
+
+impl Connect {
+    /// Whether this device is signed in to GitHub.
+    pub(super) const fn signed_in(&self) -> bool {
+        self.token.is_some()
+    }
+}
+
+impl HookJob {
+    const fn repo(&self) -> RepoId {
+        match self {
+            Self::Add { repo, .. } | Self::Switch { repo, .. } => *repo,
+        }
+    }
+
+    const fn connected(&self) -> bool {
+        match self {
+            Self::Add { .. } => true,
+            Self::Switch { connected, .. } => *connected,
+        }
+    }
+}
+
 /// A task's result, or that Loomis stopped before it ended.
-fn settled<T, E: std::fmt::Display>(
-    joined: Result<Result<T, E>, tokio::task::JoinError>,
-) -> Result<T, String> {
+fn settled<T, E: std::fmt::Display>(joined: Result<Result<T, E>, JoinError>) -> Result<T, String> {
     joined
         .map_err(|_| "Loomis stopped.".to_owned())
         .and_then(|done| done.map_err(|error| error.to_string()))
+}
+
+/// Whether `url` names this machine, which GitHub cannot post to.
+pub(super) fn local(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split('/').next().unwrap_or(rest);
+    let host = host
+        .rsplit_once(':')
+        .filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(host, |(name, _)| name);
+    ["127.0.0.1", "localhost", "[::1]"]
+        .iter()
+        .any(|name| host.eq_ignore_ascii_case(name))
 }
 
 impl Workspace {
@@ -60,9 +117,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Ok(api) = GitHub::new() else {
-            return;
-        };
+        if let Ok(api) = GitHub::new() {
+            self.attach_github_at(api, profile, window, cx);
+        }
+    }
+
+    pub(in crate::views) fn attach_github_at(
+        &mut self,
+        api: GitHub,
+        profile: Arc<Profile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let token = profile.github.load().ok().flatten();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search your repos"));
         let events = cx.subscribe_in(&search, window, |this, search, event, _, cx| {
@@ -79,6 +145,10 @@ impl Workspace {
             api: Arc::new(api),
             token,
             link: Link::Idle,
+            step: Task::ready(()),
+            waiting: None,
+            hooks: Vec::new(),
+            hooking: false,
             search,
             query: String::new(),
             _search: events,
@@ -95,6 +165,24 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Runs `step` in place of the one before, whose answer no longer matters.
+    fn set_step(&mut self, step: Task<()>) {
+        if let Some(connect) = &mut self.github_connect {
+            connect.step = step;
+        }
+    }
+
+    /// GitHub refused the token: forgets it, so Try again signs in anew.
+    fn github_signed_out(&mut self, cx: &mut Context<Self>) {
+        let Some(connect) = self.github_connect.as_mut().filter(|c| c.signed_in()) else {
+            return;
+        };
+        // A token that stays stored is refused again at the next start, and forgotten then.
+        let _ = connect.profile.github.clear();
+        connect.token = None;
+        self.set_link(Link::Failed(GitHubError::SignedOut.to_string()), cx);
+    }
+
     /// Connect with GitHub: gets a code, puts it on the clipboard, opens GitHub to enter it, then
     /// waits for the approval and lists the repos.
     fn start_github_sign_in(&mut self, cx: &mut Context<Self>) {
@@ -106,11 +194,12 @@ impl Workspace {
         let started = profile.runtime.spawn({
             let (profile, api) = (profile.clone(), api.clone());
             async move {
-                let client_id = profile
-                    .auth
-                    .client_id(Provider::GitHub)
-                    .await
-                    .map_err(|_| "This Loomis server has no GitHub app set up.".to_owned())?;
+                let client_id = profile.auth.client_id(Provider::GitHub).await.map_err(
+                    |error| match error {
+                        AuthError::Http(_) => "Cannot reach the Loomis server.".to_owned(),
+                        _ => "This Loomis server has no GitHub app set up.".to_owned(),
+                    },
+                )?;
                 let device = api
                     .start(&client_id)
                     .await
@@ -118,7 +207,7 @@ impl Workspace {
                 Ok::<_, String>((client_id, device))
             }
         });
-        cx.spawn(async move |this, cx| {
+        let step = cx.spawn(async move |this, cx| {
             let (client_id, device) = match settled(started.await) {
                 Ok(started) => started,
                 Err(said) => {
@@ -126,16 +215,20 @@ impl Workspace {
                     return;
                 }
             };
+            let waited = profile.runtime.spawn({
+                let device = device.clone();
+                async move { api.wait(&client_id, &device).await }
+            });
             let _ = this.update(cx, |this, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(device.user_code.clone()));
                 if crate::shell::browsable(&device.verification_uri) {
                     cx.open_url(&device.verification_uri);
                 }
-                this.set_link(Link::Waiting(device.clone()), cx);
+                if let Some(connect) = &mut this.github_connect {
+                    connect.waiting = Some(waited.abort_handle());
+                }
+                this.set_link(Link::Waiting(device), cx);
             });
-            let waited = profile
-                .runtime
-                .spawn(async move { api.wait(&client_id, &device).await });
             let token = settled(waited.await);
             let _ = this.update(cx, |this, cx| match token {
                 Ok(token) => {
@@ -153,8 +246,17 @@ impl Workspace {
                 }
                 Err(said) => this.set_link(Link::Failed(said), cx),
             });
-        })
-        .detach();
+        });
+        self.set_step(step);
+    }
+
+    /// Gives up on the code being waited for.
+    fn cancel_github_sign_in(&mut self, cx: &mut Context<Self>) {
+        if let Some(waiting) = self.github_connect.as_mut().and_then(|c| c.waiting.take()) {
+            waiting.abort();
+        }
+        self.set_step(Task::ready(()));
+        self.set_link(Link::Idle, cx);
     }
 
     /// Loads every repo the GitHub token reaches.
@@ -171,14 +273,17 @@ impl Workspace {
             .runtime
             .spawn(async move { api.repos(&token).await });
         self.set_link(Link::Busy, cx);
-        cx.spawn(async move |this, cx| {
-            let repos = settled(loading.await);
+        let step = cx.spawn(async move |this, cx| {
+            let repos = loading.await;
             let _ = this.update(cx, |this, cx| match repos {
-                Ok(repos) => this.set_link(Link::Ready(repos), cx),
-                Err(said) => this.set_link(Link::Failed(said), cx),
+                Ok(Err(GitHubError::SignedOut)) => this.github_signed_out(cx),
+                repos => match settled(repos) {
+                    Ok(repos) => this.set_link(Link::Ready(repos), cx),
+                    Err(said) => this.set_link(Link::Failed(said), cx),
+                },
             });
-        })
-        .detach();
+        });
+        self.set_step(step);
     }
 
     /// Forgets this device's GitHub sign-in. Connected repos stay connected.
@@ -190,6 +295,7 @@ impl Workspace {
             return self.show_toast(format!("Loomis could not forget the sign-in: {error}"), cx);
         }
         connect.token = None;
+        connect.step = Task::ready(());
         self.set_link(Link::Idle, cx);
         self.show_toast(
             "Disconnected GitHub on this computer. Connected repos keep working.",
@@ -197,43 +303,157 @@ impl Workspace {
         );
     }
 
-    /// Connects a listed repo to the open project and adds its webhook on GitHub.
-    fn connect_listed(&mut self, name: SharedString, cx: &mut Context<Self>) {
+    /// Connects a listed repo to the open project; its webhook follows once the server has it.
+    fn connect_listed(&mut self, name: &str, cx: &mut Context<Self>) {
         let Some(project) = self.selected else {
             return;
         };
         if !self.may_connect(project) {
             return self.show_toast("Only project leads and admins connect repos.", cx);
         }
-        let Some((step, setup)) = self.connect_named(project, &name, cx) else {
+        if self.engine.watch().borrow().connection != Connection::Online {
+            return self.show_toast("Loomis is offline. Connect repos once it is back.", cx);
+        }
+        if local(&self.engine.hook_url(RepoId::from_uuid(uuid::Uuid::nil()))) {
+            return self.show_toast(
+                "GitHub cannot reach this Loomis server, because it runs on this computer only. \
+                 Put the server on a public address, then connect repos.",
+                cx,
+            );
+        }
+        self.connect_and_hook(project, name, cx);
+    }
+
+    fn connect_and_hook(&mut self, project: ProjectId, name: &str, cx: &mut Context<Self>) {
+        let Some((step, repo, setup)) = self.connect_named(project, name, cx) else {
             return;
         };
+        if let Some(connect) = &mut self.github_connect {
+            connect.hooks.push(HookJob::Add { repo, setup, step });
+        }
+        self.run_hook_jobs(cx);
+    }
+
+    /// Keeps the repo's webhook on GitHub in step with a disconnect or its undo, if this device
+    /// is signed in to GitHub.
+    pub(in crate::views) fn switch_hook(&mut self, repo: RepoId, connected: bool) {
+        if let Some(connect) = self.github_connect.as_mut().filter(|c| c.signed_in()) {
+            connect.hooks.push(HookJob::Switch { repo, connected });
+        }
+    }
+
+    /// Starts the next webhook change whose repo the server has answered for; one the server
+    /// refused, or that was undone since, is dropped.
+    pub(in crate::views) fn run_hook_jobs(&mut self, cx: &mut Context<Self>) {
+        let Some(connect) = &mut self.github_connect else {
+            return;
+        };
+        if connect.hooking || connect.hooks.is_empty() {
+            return;
+        }
+        let next = {
+            let model = self.engine.model();
+            let answered = |job: &mut HookJob| model.repo_settled(job.repo());
+            connect.hooks.extract_if(.., answered).find_map(|job| {
+                let repo = model.repo(job.repo())?;
+                (repo.archived != job.connected()).then(|| (job, repo.full_name.clone()))
+            })
+        };
+        let Some((job, name)) = next else {
+            return;
+        };
+        connect.hooking = true;
+        match job {
+            HookJob::Add { repo, setup, step } => self.add_hook(repo, setup, step, cx),
+            HookJob::Switch { repo, connected } => self.run_switch(repo, name, connected, cx),
+        }
+    }
+
+    /// A webhook change ended: forgets a token GitHub refused, then starts the next one.
+    fn hook_done<T>(
+        &mut self,
+        done: &Result<Result<T, GitHubError>, JoinError>,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(done, Ok(Err(GitHubError::SignedOut))) {
+            self.github_signed_out(cx);
+        }
+        if let Some(connect) = &mut self.github_connect {
+            connect.hooking = false;
+        }
+        self.run_hook_jobs(cx);
+    }
+
+    fn add_hook(&mut self, id: RepoId, setup: Setup, step: u64, cx: &mut Context<Self>) {
         let Some(connect) = &self.github_connect else {
             return;
         };
-        let Some(token) = connect.token.clone() else {
-            return;
-        };
-        let api = connect.api.clone();
+        let (api, token) = (connect.api.clone(), connect.token.clone());
         let (repo, url, secret) = (setup.name.clone(), setup.url.clone(), setup.secret.clone());
-        let hooking = connect
-            .profile
-            .runtime
-            .spawn(async move { api.add_hook(&token, &repo, &url, &secret).await });
+        let hooking = connect.profile.runtime.spawn(async move {
+            let token = token.ok_or(GitHubError::SignedOut)?;
+            api.add_hook(&token, &repo, &url, &secret).await
+        });
         cx.spawn(async move |this, cx| {
-            let hooked = settled(hooking.await);
+            let hooked = hooking.await;
             let _ = this.update(cx, |this, cx| {
-                let text = match hooked {
+                this.hook_done(&hooked, cx);
+                if this
+                    .engine
+                    .model()
+                    .repo(id)
+                    .is_none_or(|repo| repo.archived)
+                {
+                    return;
+                }
+                let name = &setup.name;
+                let text = match settled(hooked) {
                     Ok(()) => format!("Connected {name} and added its webhook on GitHub."),
                     Err(said) => {
                         cx.write_to_clipboard(ClipboardItem::new_string(setup.text()));
                         format!(
-                            "Connected {name}. GitHub did not take the webhook ({said}); its \
-                             setup is on the clipboard."
+                            "Connected {name}, but its webhook is missing: {said} Its setup is on \
+                             the clipboard."
                         )
                     }
                 };
                 this.show_undo(text, step, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn run_switch(&mut self, repo: RepoId, name: String, on: bool, cx: &mut Context<Self>) {
+        let Some(connect) = &self.github_connect else {
+            return;
+        };
+        let (api, token) = (connect.api.clone(), connect.token.clone());
+        let switching = connect.profile.runtime.spawn({
+            let name = name.clone();
+            async move {
+                let token = token.ok_or(GitHubError::SignedOut)?;
+                api.set_hook(&token, &name, &format!("/github/{repo}"), on)
+                    .await
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let done = switching.await;
+            let _ = this.update(cx, |this, cx| {
+                this.hook_done(&done, cx);
+                let text = match (settled(done), on) {
+                    (Ok(true), _) | (Ok(false), false) => return,
+                    (Ok(false), true) => format!(
+                        "{name} has no webhook on GitHub. Disconnect it and connect it again."
+                    ),
+                    (Err(said), true) => {
+                        format!("The webhook of {name} is still off. {said}")
+                    }
+                    (Err(said), false) => format!(
+                        "The webhook of {name} is still on. {said} You can delete it in the \
+                         repo's settings."
+                    ),
+                };
+                this.show_toast(text, cx);
             });
         })
         .detach();
@@ -254,11 +474,11 @@ pub(super) fn render(this: &Workspace, cx: &mut Context<Workspace>) -> Option<An
         .collect();
     let may = this.may_connect(project);
     let connect = this.github_connect.as_ref()?;
-    let signed_in = connect.token.is_some();
+    let signed_in = connect.signed_in();
     let body = match &connect.link {
         Link::Idle if !signed_in => sign_in_card(&p, cx),
         Link::Idle | Link::Busy => busy_card(&p),
-        Link::Waiting(device) => code_card(device, &p),
+        Link::Waiting(device) => code_card(device, &p, cx),
         Link::Failed(said) => failed_card(said, &p, cx),
         Link::Ready(repos) => {
             let list = Listed {
@@ -373,7 +593,7 @@ fn sign_in_card(p: &theme::Palette, cx: &mut Context<Workspace>) -> AnyElement {
         .into_any_element()
 }
 
-fn code_card(device: &Device, p: &theme::Palette) -> AnyElement {
+fn code_card(device: &Device, p: &theme::Palette, cx: &mut Context<Workspace>) -> AnyElement {
     let (code, uri) = (device.user_code.clone(), device.verification_uri.clone());
     let copied = code.clone();
     card(p)
@@ -405,6 +625,13 @@ fn code_card(device: &Device, p: &theme::Palette) -> AnyElement {
                         .text_color(p.text_faint)
                         .child("Waiting for GitHub…"),
                 ),
+        )
+        .child(
+            ui::Button::new("github-cancel")
+                .debug_selector(|| "github-cancel".to_owned())
+                .label("Cancel")
+                .ghost()
+                .on_click(cx.listener(|this, _, _, cx| this.cancel_github_sign_in(cx))),
         )
         .child(
             ui::Button::new("github-copy-code")
@@ -576,6 +803,13 @@ fn repo_row(
         .map(|row| {
             if linked {
                 row.child(ui::badge("Connected", p.raised, p.text_muted))
+            } else if list.may && !repo.admin() {
+                row.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(p.text_muted)
+                        .child("Needs a repo admin"),
+                )
             } else if list.may {
                 let selector = format!("github-connect-{name}");
                 row.child(
@@ -585,7 +819,7 @@ fn repo_row(
                         .outline()
                         .small()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.connect_listed(name.clone(), cx);
+                            this.connect_listed(&name, cx);
                         })),
                 )
             } else {
@@ -594,3 +828,6 @@ fn repo_row(
         })
         .into_any_element()
 }
+
+#[cfg(test)]
+mod tests;

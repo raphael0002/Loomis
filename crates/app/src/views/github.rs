@@ -67,10 +67,15 @@ impl Setup {
     /// The clipboard text that sets the webhook up by hand on GitHub.
     fn text(&self) -> String {
         let Self { name, url, secret } = self;
+        let warning = if connect::local(url) {
+            "GitHub cannot reach that address: it is this computer. Use the server's public one.\n"
+        } else {
+            ""
+        };
         format!(
             "Webhook for {name}: on GitHub open the repo's Settings, then Webhooks, then Add \
              webhook.\nPayload URL: {url}\nContent type: application/json\nSecret: {secret}\n\
-             Events: {EVENTS}\n"
+             Events: {EVENTS}\n{warning}"
         )
     }
 }
@@ -155,7 +160,7 @@ impl Workspace {
         project: ProjectId,
         name: &str,
         cx: &mut Context<Self>,
-    ) -> Option<(u64, Setup)> {
+    ) -> Option<(u64, RepoId, Setup)> {
         let connected = self
             .engine
             .model()
@@ -182,7 +187,7 @@ impl Workspace {
             full_name: name.to_owned(),
             secret: Secret::new(secret),
         };
-        self.edit(vec![op], cx).map(|step| (step, setup))
+        self.edit(vec![op], cx).map(|step| (step, id, setup))
     }
 
     /// Connects the typed repo and puts its webhook setup on the clipboard, with Undo.
@@ -193,7 +198,7 @@ impl Workspace {
                 cx,
             );
         };
-        if let Some((step, setup)) = self.connect_named(project, &name, cx) {
+        if let Some((step, _, setup)) = self.connect_named(project, &name, cx) {
             cx.write_to_clipboard(ClipboardItem::new_string(setup.text()));
             self.show_undo(
                 format!("Connected {name}. Its webhook setup is on the clipboard for GitHub."),
@@ -257,11 +262,16 @@ impl Workspace {
         }
         let op = Op::ArchiveRepo { id, archived: true };
         if let Some(step) = self.edit(vec![op], cx) {
-            self.show_undo(
-                format!("Disconnected {name}. Delete its webhook on GitHub too."),
-                step,
-                cx,
-            );
+            let signed_in = self
+                .github_connect
+                .as_ref()
+                .is_some_and(connect::Connect::signed_in);
+            let text = if signed_in {
+                format!("Disconnected {name}. Loomis is switching off its webhook on GitHub.")
+            } else {
+                format!("Disconnected {name}. Delete its webhook on GitHub too.")
+            };
+            self.show_undo(text, step, cx);
         }
         if let Some(screen) = &self.github {
             screen.focus.focus(window, cx);

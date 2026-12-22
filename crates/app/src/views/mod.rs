@@ -457,6 +457,7 @@ impl Workspace {
         while let Ok(rejection) = self.engine.rejections().try_recv() {
             self.show_toast(refusal(rejection.code), cx);
         }
+        self.run_hook_jobs(cx);
         self.announce_arrivals(window, cx);
         self.drop_vanished_issue(cx);
         self.refresh_palette(cx);
@@ -639,8 +640,15 @@ impl Workspace {
 
     /// Shows `op` at once and sends it, or keeps it until Loomis reconnects.
     fn mutate(&mut self, op: Op, cx: &mut Context<Self>) -> bool {
+        let repo = match &op {
+            Op::ArchiveRepo { id, archived } => Some((*id, !archived)),
+            _ => None,
+        };
         match self.engine.mutate(op) {
             Ok(_) => {
+                if let Some((repo, connected)) = repo {
+                    self.switch_hook(repo, connected);
+                }
                 cx.notify();
                 true
             }

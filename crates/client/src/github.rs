@@ -19,8 +19,11 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 pub enum GitHubError {
     #[error("cannot reach GitHub: {0}")]
     Http(#[from] reqwest::Error),
-    #[error("GitHub answered {0}")]
+    #[error("GitHub is having trouble (it answered {0}). Try again in a minute.")]
     Status(u16),
+    /// The token was revoked or expired: only signing in again helps.
+    #[error("GitHub no longer accepts this sign-in. Connect GitHub again.")]
+    SignedOut,
     #[error("{0}")]
     Refused(String),
 }
@@ -57,6 +60,34 @@ pub struct GitHubRepo {
     pub private: bool,
     #[serde(default)]
     pub description: Option<String>,
+    #[serde(default)]
+    permissions: Option<Permissions>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct Permissions {
+    #[serde(default)]
+    admin: bool,
+}
+
+impl GitHubRepo {
+    /// Whether GitHub lets the person add a webhook here; true when it did not say.
+    pub fn admin(&self) -> bool {
+        self.permissions.as_ref().is_none_or(|may| may.admin)
+    }
+}
+
+/// A webhook as GitHub lists it.
+#[derive(Deserialize)]
+struct Hook {
+    id: u64,
+    config: HookConfig,
+}
+
+#[derive(Deserialize)]
+struct HookConfig {
+    #[serde(default)]
+    url: String,
 }
 
 /// GitHub's sign-in and REST API.
@@ -72,7 +103,7 @@ impl GitHub {
     }
 
     /// GitHub at other addresses, for a stand-in in tests.
-    pub(crate) fn with_bases(login: &str, api: &str) -> Result<Self, GitHubError> {
+    pub fn with_bases(login: &str, api: &str) -> Result<Self, GitHubError> {
         let bad = |_| GitHubError::Refused("bad GitHub address".to_owned());
         let http = reqwest::Client::builder()
             .timeout(TIMEOUT)
@@ -138,17 +169,19 @@ impl GitHub {
         )
     }
 
-    /// Checks at GitHub's pace until the person approves, refuses or the code expires.
+    /// Checks at GitHub's pace until the person approves, refuses or the code expires. A check
+    /// that did not get through is only a missed check.
     pub async fn wait(&self, client_id: &str, device: &Device) -> Result<String, GitHubError> {
         let mut interval = device.interval.max(1);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(device.expires_in);
         while tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_secs(interval)).await;
-            match self.poll(client_id, device).await? {
-                Poll::Pending => {}
-                Poll::SlowDown(next) => interval = next.max(interval),
-                Poll::Token(token) => return Ok(token),
-                Poll::Failed(said) => return Err(GitHubError::Refused(said)),
+            match self.poll(client_id, device).await {
+                Ok(Poll::Pending) | Err(GitHubError::Http(_) | GitHubError::Status(_)) => {}
+                Ok(Poll::SlowDown(next)) => interval = next.max(interval),
+                Ok(Poll::Token(token)) => return Ok(token),
+                Ok(Poll::Failed(said)) => return Err(GitHubError::Refused(said)),
+                Err(error) => return Err(error),
             }
         }
         Err(GitHubError::Refused(device_message("expired_token")))
@@ -170,7 +203,7 @@ impl GitHub {
                 .header("Accept", "application/vnd.github+json")
                 .send()
                 .await?;
-            let repos: Vec<GitHubRepo> = ok(response)?.json().await?;
+            let repos: Vec<GitHubRepo> = ok(response).await?.json().await?;
             let last = repos.len() < 100;
             all.extend(repos);
             if last {
@@ -212,22 +245,84 @@ impl GitHub {
                 .unwrap_or("GitHub refused the webhook");
             return Err(GitHubError::Refused(said.to_owned()));
         }
-        ok(response)?;
+        ok(response).await?;
         Ok(())
+    }
+
+    /// Switches the webhook of `full_name` whose address ends in `path` on or off, keeping its
+    /// secret; false when the repo has none.
+    pub async fn set_hook(
+        &self,
+        token: &str,
+        full_name: &str,
+        path: &str,
+        active: bool,
+    ) -> Result<bool, GitHubError> {
+        let hooks = format!("repos/{full_name}/hooks");
+        let response = self
+            .http
+            .get(Self::at(&self.api, &format!("{hooks}?per_page=100"))?)
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await?;
+        let found: Vec<Hook> = ok(response).await?.json().await?;
+        let Some(hook) = found.iter().find(|hook| hook.config.url.ends_with(path)) else {
+            return Ok(false);
+        };
+        let response = self
+            .http
+            .patch(Self::at(&self.api, &format!("{hooks}/{}", hook.id))?)
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .json(&json!({ "active": active }))
+            .send()
+            .await?;
+        ok(response).await?;
+        Ok(true)
     }
 }
 
-fn ok(response: reqwest::Response) -> Result<reqwest::Response, GitHubError> {
-    match response.status() {
-        status if status.is_success() => Ok(response),
-        StatusCode::UNAUTHORIZED => Err(GitHubError::Refused(
-            "GitHub no longer accepts this sign-in. Connect GitHub again.".to_owned(),
-        )),
-        StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => Err(GitHubError::Refused(
-            "GitHub says you may not do that on this repo: it needs admin rights.".to_owned(),
-        )),
-        status => Err(GitHubError::Status(status.as_u16())),
+/// `response` if GitHub did as asked, else why not. GitHub uses 403 for a missing right, for too
+/// many requests and for an organisation's single sign-on alike; its headers tell them apart.
+async fn ok(response: reqwest::Response) -> Result<reqwest::Response, GitHubError> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
     }
+    let header = |name: &str| {
+        let value = response.headers().get(name)?;
+        value.to_str().ok().map(str::to_owned)
+    };
+    let wait = header("retry-after").and_then(|seconds| seconds.parse::<u64>().ok());
+    let limited = wait.is_some() || header("x-ratelimit-remaining").as_deref() == Some("0");
+    let said = match status {
+        StatusCode::UNAUTHORIZED => return Err(GitHubError::SignedOut),
+        StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
+            if limited || status == StatusCode::TOO_MANY_REQUESTS =>
+        {
+            let when = wait.map_or_else(
+                || "later".to_owned(),
+                |seconds| format!("in {} min", seconds.div_ceil(60).max(1)),
+            );
+            format!("GitHub got too many requests from you. Try again {when}.")
+        }
+        StatusCode::FORBIDDEN if header("x-github-sso").is_some() => {
+            "This organisation uses single sign-on: allow Loomis for it in your GitHub settings, \
+             under Applications."
+                .to_owned()
+        }
+        StatusCode::FORBIDDEN => {
+            let body: serde_json::Value = response.json().await.unwrap_or_default();
+            let message = body.get("message").and_then(serde_json::Value::as_str);
+            format!("GitHub refused: {}", message.unwrap_or("not allowed"))
+        }
+        StatusCode::NOT_FOUND => {
+            "GitHub cannot find that repo, or you have no admin rights on it.".to_owned()
+        }
+        status => return Err(GitHubError::Status(status.as_u16())),
+    };
+    Err(GitHubError::Refused(said))
 }
 
 /// GitHub's device-flow error codes, in words.
