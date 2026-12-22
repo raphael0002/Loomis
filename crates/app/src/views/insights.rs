@@ -1227,6 +1227,7 @@ fn strip(
                         .flex()
                         .items_baseline()
                         .gap(px(8.))
+                        .h(px(17.))
                         .child(
                             div()
                                 .flex_1()

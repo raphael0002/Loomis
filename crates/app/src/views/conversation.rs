@@ -833,6 +833,7 @@ pub(super) fn composer(
                         Input::new(state)
                             .aria_label("Message")
                             .appearance(false)
+                            .p_0()
                             .text_size(px(13.5))
                             .text_color(page.tx),
                     ),

@@ -876,10 +876,12 @@ fn search_field(search: &Entity<InputState>, page: &tokens::PageColors) -> Div {
         .bg(page.card)
         .child(ui::icon(Icon::Search, 14., page.mu))
         .child(
-            div().flex_1().min_w_0().text_size(px(13.)).child(
+            div().flex_1().min_w_0().child(
                 Input::new(search)
                     .aria_label("Search inbox")
-                    .appearance(false),
+                    .appearance(false)
+                    .p_0()
+                    .text_size(px(13.)),
             ),
         )
 }

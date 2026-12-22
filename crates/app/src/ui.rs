@@ -296,6 +296,7 @@ pub(crate) fn figure_in(
                 .items_center()
                 .justify_between()
                 .gap(px(8.))
+                .h(px(17.))
                 .text_size(px(12.5))
                 .text_color(tokens::page(p.mode).mu)
                 .child(div().flex_none().child(name))
@@ -748,6 +749,7 @@ pub(crate) fn stat(
                 .items_baseline()
                 .justify_between()
                 .gap(px(8.))
+                .h(px(17.))
                 .text_color(page.mu)
                 .child(div().flex_none().text_size(px(12.5)).child(name))
                 .child(

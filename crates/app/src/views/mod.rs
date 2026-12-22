@@ -1459,6 +1459,8 @@ impl Render for Workspace {
             .relative()
             .flex()
             .flex_col()
+            // Geist's own line, which the design's `normal` is; GPUI's default is 1.618.
+            .line_height(gpui_kit::relative(1.3))
             .bg(p.canvas)
             .text_color(p.text)
             .text_size(px(13.))
