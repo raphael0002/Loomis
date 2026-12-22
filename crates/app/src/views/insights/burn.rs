@@ -1,11 +1,11 @@
 //! The project's older Insights charts, kept under the v3 page until their new homes work
-//! (UX-06 ID4): hours and cost burn against the budget and the plan, cumulative flow and cycle
-//! time. Every chart is also told as a sentence.
+//! (UX-06 ID4): hours and cost burn against the budget and the plan. Every chart is also told as
+//! a sentence.
 use crate::scale::px;
 use domain::{Day, burn, plan_at};
 use gpui_kit::{
-    AnyElement, Bounds, FontWeight, PathBuilder, Pixels, Point, Rgba, Role, SharedString, Window,
-    canvas, div, fill, point, prelude::*, size,
+    AnyElement, Bounds, FontWeight, PathBuilder, Pixels, Point, Role, SharedString, Window, canvas,
+    div, fill, point, prelude::*, size,
 };
 use protocol::{Report, Series};
 
@@ -21,7 +21,6 @@ pub(super) fn frac(n: i64, d: i64) -> f32 {
     f32::from(u16::try_from(thousandths).unwrap_or(1000)) / 1000.
 }
 
-/// The shortest span a burn chart shows, in days.
 /// Tenths as "1.5" or "2".
 pub(super) fn tenths_text(tenths: u32) -> String {
     if tenths.is_multiple_of(10) {
@@ -31,6 +30,7 @@ pub(super) fn tenths_text(tenths: u32) -> String {
     }
 }
 
+/// The shortest span a burn chart shows, in days.
 const MIN_DAYS: i32 = 14;
 
 /// One figure at the top of the screen.
@@ -60,8 +60,6 @@ pub(super) struct Plot {
     pub(super) lines: Vec<Vec<(f32, f32)>>,
     /// Dashed: the plan, and the budget or percentile levels.
     pub(super) dashed: Vec<Vec<(f32, f32)>>,
-    /// Stacked areas, bottom first, each with its status colour index.
-    pub(super) areas: Vec<(Vec<(f32, f32)>, usize)>,
     pub(super) dots: Vec<(f32, f32)>,
     /// Where today is, as a thin vertical mark.
     pub(super) today: Option<f32>,
@@ -74,7 +72,6 @@ pub(super) struct Chart {
     pub(super) summary: String,
     pub(super) empty: Option<&'static str>,
     pub(super) plot: Plot,
-    pub(super) legend: bool,
 }
 
 /// Hours logged so far, against the hours budget.
@@ -121,7 +118,6 @@ pub(super) fn burn_chart(
             summary: format!("{title}: no time logged yet."),
             empty: Some(empty),
             plot: Plot::default(),
-            legend: false,
         };
     };
     // The line rises from nothing the day before the first time, and the axis spans at least
@@ -182,150 +178,6 @@ pub(super) fn burn_chart(
         summary,
         empty: None,
         plot,
-        legend: false,
-    }
-}
-
-/// Status categories drawn in the flow, bottom first: done, in progress, to do, backlog.
-const FLOW: [(usize, &str); 4] = [
-    (3, "done"),
-    (2, "in progress"),
-    (1, "to do"),
-    (0, "backlog"),
-];
-
-pub(super) fn flow_chart(report: &Report) -> Chart {
-    let stacked = |counts: &[u32; 5]| -> u32 { FLOW.iter().map(|(i, _)| counts[*i]).sum() };
-    let total = report
-        .flow
-        .iter()
-        .map(|d| stacked(&d.counts))
-        .max()
-        .unwrap_or(0);
-    let Some(now) = report.flow.last().filter(|_| total > 0) else {
-        return Chart {
-            id: "flow",
-            title: "Cumulative flow",
-            summary: "Cumulative flow: no issues yet.".to_owned(),
-            empty: Some("Create issues to see them move from backlog to done."),
-            plot: Plot::default(),
-            legend: false,
-        };
-    };
-    let days: Vec<(f32, &[u32; 5])> = if report.flow.len() == 1 {
-        vec![(0., &now.counts), (1., &now.counts)]
-    } else {
-        let (first, last) = (report.flow[0].day, now.day);
-        let span = i64::from((last.days() - first.days()).max(1));
-        report
-            .flow
-            .iter()
-            .map(|d| {
-                (
-                    frac(i64::from(d.day.days() - first.days()), span),
-                    &d.counts,
-                )
-            })
-            .collect()
-    };
-    let total = i64::from(total);
-    let mut areas = Vec::new();
-    for (layer, (status, _)) in FLOW.iter().enumerate() {
-        let height = |counts: &[u32; 5], upto: usize| -> i64 {
-            FLOW[..upto]
-                .iter()
-                .map(|(i, _)| i64::from(counts[*i]))
-                .sum()
-        };
-        let mut outline: Vec<(f32, f32)> = days
-            .iter()
-            .map(|(x, counts)| (*x, frac(height(counts, layer + 1), total)))
-            .collect();
-        outline.extend(
-            days.iter()
-                .rev()
-                .map(|(x, counts)| (*x, frac(height(counts, layer), total))),
-        );
-        areas.push((outline, *status));
-    }
-    let today: Vec<String> = FLOW
-        .iter()
-        .rev()
-        .map(|(i, name)| format!("{} {name}", now.counts[*i]))
-        .collect();
-    Chart {
-        id: "flow",
-        title: "Cumulative flow",
-        summary: format!(
-            "Cumulative flow over {}: today {}.",
-            match report.flow.len() {
-                1 => "1 day".to_owned(),
-                n => format!("{n} days"),
-            },
-            today.join(", ")
-        ),
-        empty: None,
-        plot: Plot {
-            areas,
-            ..Plot::default()
-        },
-        legend: true,
-    }
-}
-
-pub(super) fn cycle_chart(report: &Report) -> Chart {
-    let (Some(median), Some(p85)) = (report.cycle_median, report.cycle_p85) else {
-        return Chart {
-            id: "cycle",
-            title: "Cycle time",
-            summary: "Cycle time: nothing finished in the last 90 days yet.".to_owned(),
-            empty: Some("Finished issues show here by how long they took from start to done."),
-            plot: Plot::default(),
-            legend: false,
-        };
-    };
-    let first = report.today.plus(-90);
-    let top = i64::from(
-        report
-            .cycle
-            .iter()
-            .map(|p| p.hours)
-            .max()
-            .unwrap_or(0)
-            .max(p85)
-            .max(1),
-    ) * 11
-        / 10;
-    let y = |hours: u32| frac(i64::from(hours), top);
-    let dots = report
-        .cycle
-        .iter()
-        .map(|p| {
-            (
-                frac(i64::from(p.completed.days() - first.days()), 90),
-                y(p.hours),
-            )
-        })
-        .collect();
-    Chart {
-        id: "cycle",
-        title: "Cycle time",
-        summary: format!(
-            "Cycle time of {} issues finished in the last 90 days: median {}, 85% within {}.",
-            report.cycle.len(),
-            hours_text(i64::from(median) * 60),
-            hours_text(i64::from(p85) * 60)
-        ),
-        empty: None,
-        plot: Plot {
-            dots,
-            dashed: vec![
-                vec![(0., y(median)), (1., y(median))],
-                vec![(0., y(p85)), (1., y(p85))],
-            ],
-            ..Plot::default()
-        },
-        legend: false,
     }
 }
 
@@ -383,21 +235,6 @@ pub(super) fn chart_element(chart: Chart, p: &theme::Palette) -> AnyElement {
         .h(px(140.))
         .into_any_element()
     };
-    let legend = chart.legend.then(|| {
-        div()
-            .flex()
-            .gap_3()
-            .children(FLOW.iter().rev().map(|(i, name)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_size(px(12.))
-                    .text_color(p.text_muted)
-                    .child(div().size(px(8.)).rounded(px(2.)).bg(area_colour(p, *i)))
-                    .child(*name)
-            }))
-    });
     div()
         .flex_1()
         .min_w(px(280.))
@@ -416,7 +253,6 @@ pub(super) fn chart_element(chart: Chart, p: &theme::Palette) -> AnyElement {
                 .aria_label(chart.summary.clone())
                 .child(body),
         )
-        .children(legend)
         .child(
             div()
                 .text_size(px(12.))
@@ -462,20 +298,7 @@ pub(super) fn member_list(members: Vec<String>, p: &theme::Palette) -> impl Into
         })
 }
 
-fn status_colour(p: &theme::Palette, index: usize) -> Rgba {
-    use domain::StatusCategory::{Backlog, Canceled, Done, InProgress, Todo};
-    p.status([Backlog, Todo, InProgress, Done, Canceled][index.min(4)])
-}
-
-/// Status colours softened for large areas, so the flow reads as bands rather than blocks.
-fn area_colour(p: &theme::Palette, index: usize) -> Rgba {
-    Rgba {
-        a: 0.6,
-        ..status_colour(p, index)
-    }
-}
-
-fn at(bounds: Bounds<Pixels>, (x, y): (f32, f32)) -> Point<Pixels> {
+pub(super) fn at(bounds: Bounds<Pixels>, (x, y): (f32, f32)) -> Point<Pixels> {
     point(
         bounds.origin.x + bounds.size.width * x,
         bounds.origin.y + bounds.size.height * (1. - y),
@@ -501,14 +324,6 @@ fn paint(plot: &Plot, bounds: Bounds<Pixels>, p: &theme::Palette, window: &mut W
             Bounds::new(point(bounds.origin.x, y), size(bounds.size.width, px(1.))),
             p.border,
         ));
-    }
-    for (outline, status) in &plot.areas {
-        let mut area = PathBuilder::fill();
-        let points: Vec<Point<Pixels>> = outline.iter().map(|xy| at(bounds, *xy)).collect();
-        area.add_polygon(&points, true);
-        if let Ok(path) = area.build() {
-            window.paint_path(path, area_colour(p, *status));
-        }
     }
     if let Some(x) = plot.today {
         let top = at(bounds, (x, 1.));

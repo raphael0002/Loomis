@@ -1,11 +1,29 @@
-//! The open project's Insights as the server last worked them out. Kept in memory only, for one
-//! project at a time; the engine asks again after changes that touch it.
+//! The open Insights, of a project or of the whole workspace, as the server last worked them
+//! out. Kept in memory only, one report at a time; the engine asks again after changes that touch it.
 use domain::ProjectId;
 use protocol::{Report, Row};
 
 use super::Model;
 
-/// Where the watched project's Insights stand.
+/// What a report covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InsightsOf {
+    /// Every project this user reads.
+    Workspace,
+    Project(ProjectId),
+}
+
+impl InsightsOf {
+    /// The one project, as a request names it.
+    pub fn project(self) -> Option<ProjectId> {
+        match self {
+            Self::Workspace => None,
+            Self::Project(project) => Some(project),
+        }
+    }
+}
+
+/// Where the watched Insights stand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Insights<'a> {
     Loading,
@@ -15,48 +33,51 @@ pub enum Insights<'a> {
 }
 
 impl Model {
-    pub fn insights(&self, project: ProjectId) -> Insights<'_> {
+    pub fn insights(&self, scope: InsightsOf) -> Insights<'_> {
         match &self.insights {
-            Some((watched, Some(report))) if *watched == project => Insights::Ready(report),
-            Some((watched, None)) if *watched == project => Insights::Hidden,
+            Some((watched, Some(report))) if *watched == scope => Insights::Ready(report),
+            Some((watched, None)) if *watched == scope => Insights::Hidden,
             _ => Insights::Loading,
         }
     }
 
-    /// Drops a report for any other project.
-    pub(crate) fn watch_insights(&mut self, project: Option<ProjectId>) {
-        if self.insights.as_ref().map(|(watched, _)| *watched) != project {
+    /// Drops a report of anything else.
+    pub(crate) fn watch_insights(&mut self, scope: Option<InsightsOf>) {
+        if self.insights.as_ref().map(|(watched, _)| *watched) != scope {
             self.insights = None;
         }
     }
 
-    /// Keeps `report` while its project is the one watched.
+    /// Keeps `report` while what it covers is what is watched. `project` is as the answer names it.
     pub(crate) fn load_insights(
         &mut self,
-        watching: Option<ProjectId>,
-        project: ProjectId,
+        watching: Option<InsightsOf>,
+        project: Option<ProjectId>,
         report: Option<Report>,
     ) {
-        if watching == Some(project) {
-            self.insights = Some((project, report));
+        if let Some(scope) = watching
+            && scope.project() == project
+        {
+            self.insights = Some((scope, report));
         }
     }
 }
 
-/// Whether a streamed row can change `project`'s Insights.
-pub(crate) fn touches(row: &Row, project: ProjectId) -> bool {
+/// Whether a streamed row can change the Insights of `scope`.
+pub(crate) fn touches(row: &Row, scope: InsightsOf) -> bool {
+    let covers = |project| scope.project().is_none_or(|only| only == project);
     match row {
-        Row::Project(r) => r.id == project,
-        Row::State(r) => r.project == project,
-        Row::Issue(r) => r.project == project,
-        Row::TimeEntry(r) => r.project == project,
-        Row::Budget(r) => r.project == project,
-        Row::ProjectCost(r) => r.project == project,
-        Row::Expense(r) => r.project == project,
-        Row::Billing(r) => r.project == project,
-        Row::ProjectProfit(r) => r.project == project,
-        Row::Purged(r) => r.project == project,
-        Row::Cycle(r) => r.project == project,
+        Row::Project(r) => covers(r.id),
+        Row::State(r) => covers(r.project),
+        Row::Issue(r) => covers(r.project),
+        Row::TimeEntry(r) => covers(r.project),
+        Row::Budget(r) => covers(r.project),
+        Row::ProjectCost(r) => covers(r.project),
+        Row::Expense(r) => covers(r.project),
+        Row::Billing(r) => covers(r.project),
+        Row::ProjectProfit(r) => covers(r.project),
+        Row::Purged(r) => covers(r.project),
+        Row::Cycle(r) => covers(r.project),
         // The zone moves which day is today.
         Row::Rate(_) | Row::Currency(_) | Row::TimeZone(_) => true,
         Row::Member(_)

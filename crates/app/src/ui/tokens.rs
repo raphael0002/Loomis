@@ -537,3 +537,18 @@ pub(crate) const fn avatar(slot: usize, mode: Mode) -> (Rgba, Rgba) {
         Mode::Dark => (pair[2], pair[3]),
     }
 }
+
+/// Insights' flow bands, bottom up: finished, in progress or review, to do (`CC`,
+/// `Insights.dc.html:285`).
+pub(crate) const fn flow_bands(mode: Mode) -> [Rgba; 3] {
+    match mode {
+        Mode::Light => [argb(0x4ADE80FF), argb(0xFBBF24FF), argb(0xE4E4E7FF)],
+        Mode::Dark => [MARK_DONE, MARK_DOING, argb(0x3A3A42FF)],
+    }
+}
+
+/// A finished task that took longer than 85% of the others (`Insights.dc.html:295`).
+pub(crate) const CYCLE_SLOW: Rgba = argb(0xD97706FF);
+
+/// Text on `MARK_DOING` in a filled chip (`Insights.dc.html:201`).
+pub(crate) const ON_DOING: Rgba = argb(0x18181BFF);

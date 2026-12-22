@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    Day, DomainError, ProjectId, Rate, Work,
+    Day, DomainError, ProjectId, Rate, StatusCategory, Work,
     money::{minute_units, round_units},
 };
 
@@ -195,6 +195,86 @@ pub fn change(before: u64, now: u64) -> Option<Change> {
         percent: u32::try_from(percent).unwrap_or(u32::MAX),
         up: now > before,
     })
+}
+
+/// Tasks by status for each of the `weeks` weeks ending `today`, each read at its last day:
+/// finished since the first of those weeks, in progress or review, and to do (backlog and to
+/// do; canceled left out). `flow` holds daily counts in `StatusCategory` order; `throughput`
+/// the weekly completions, its last week ending `today`.
+pub fn weekly_flow(
+    flow: &[(Day, [u32; 5])],
+    throughput: &[u32],
+    today: Day,
+    weeks: u16,
+) -> Vec<[u32; 3]> {
+    let read = |at: usize| -> Vec<Option<u32>> {
+        let samples: Vec<(Day, u32)> = flow.iter().map(|(d, c)| (*d, c[at])).collect();
+        weekly_samples(&samples, today, weeks)
+    };
+    let (backlog, todo, started) = (read(0), read(1), read(2));
+    let shown = usize::from(weeks);
+    let recent = &throughput[throughput.len().saturating_sub(shown)..];
+    let missing = shown - recent.len();
+    let mut finished = 0;
+    (0..shown)
+        .map(|w| {
+            finished += w
+                .checked_sub(missing)
+                .and_then(|at| recent.get(at))
+                .copied()
+                .unwrap_or(0);
+            let at = |v: &[Option<u32>]| v.get(w).copied().flatten().unwrap_or(0);
+            [finished, at(&started), at(&backlog) + at(&todo)]
+        })
+        .collect()
+}
+
+/// The most work one person should have in progress at once.
+pub const WIP_LIMIT: usize = 3;
+
+/// Time tasks spent in one status of `project`: `issues` of them, `minutes` in all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StageTime {
+    pub project: ProjectId,
+    pub category: StatusCategory,
+    /// In progress, and waiting for a review.
+    pub review: bool,
+    pub minutes: u64,
+    pub issues: u32,
+}
+
+/// Of the time in progress and in review, the percent (half up) spent in progress; and the hours
+/// (half up) a task waited before work started. Each is `None` when no time was spent there.
+///
+/// A task that waited in two statuses counts once: the wait is shared among as many tasks as
+/// the busiest of those statuses had, added up over the projects.
+pub fn stage_shares(spent: &[StageTime]) -> (Option<u32>, Option<u32>) {
+    let started = |review: bool| -> u64 {
+        spent
+            .iter()
+            .filter(|s| s.category == StatusCategory::InProgress && s.review == review)
+            .map(|s| s.minutes)
+            .sum()
+    };
+    let (doing, review) = (started(false), started(true));
+    let all = doing + review;
+    let working = (all > 0).then(|| u32::try_from((doing * 200 + all) / (2 * all)).unwrap_or(100));
+    let mut minutes = 0;
+    let mut waited: BTreeMap<ProjectId, u64> = BTreeMap::new();
+    for stage in spent {
+        if matches!(
+            stage.category,
+            StatusCategory::Backlog | StatusCategory::Todo
+        ) {
+            minutes += stage.minutes;
+            let busiest = waited.entry(stage.project).or_default();
+            *busiest = u64::from(stage.issues).max(*busiest);
+        }
+    }
+    let tasks: u64 = waited.values().sum();
+    let waiting = (minutes > 0 && tasks > 0)
+        .then(|| u32::try_from((minutes + 30 * tasks) / (60 * tasks)).unwrap_or(u32::MAX));
+    (working, waiting)
 }
 
 #[cfg(test)]

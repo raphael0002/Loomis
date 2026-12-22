@@ -27,8 +27,8 @@ mod search;
 mod thread;
 mod time;
 
-pub use insights::Insights;
 pub(crate) use insights::touches;
+pub use insights::{Insights, InsightsOf};
 pub use search::Hit;
 pub use thread::History;
 
@@ -318,7 +318,7 @@ pub struct Model {
     /// Who else has which issue open; never stored.
     presence: HashMap<UserId, IssueId>,
     /// The watched project's Insights; `None` inside while the server said there are none.
-    insights: Option<(ProjectId, Option<protocol::Report>)>,
+    insights: Option<(InsightsOf, Option<protocol::Report>)>,
 }
 
 impl Model {

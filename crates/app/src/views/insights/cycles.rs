@@ -136,7 +136,6 @@ pub(super) fn charts(report: Option<&CycleReport>, today: Day) -> Vec<Chart> {
             summary: format!("{title} of Cycle {}: no figures yet.", cycle.number),
             empty: Some("Each day's figures are taken at night."),
             plot: Plot::default(),
-            legend: false,
         };
         return vec![empty("burndown", "Burndown"), empty("burnup", "Burnup")];
     }
@@ -200,9 +199,7 @@ fn burndown(cycle: &CycleProgress, points: bool, today: Day) -> Chart {
             dashed: vec![vec![(x(cycle.starts), y(first)), (1., 0.)]],
             dots: vec![(x(last.0), y(last.1))],
             today: current.then(|| x(today)),
-            ..Plot::default()
         },
-        legend: false,
     }
 }
 
@@ -244,8 +241,6 @@ fn burnup(cycle: &CycleProgress, points: bool, today: Day) -> Chart {
             dashed: vec![scope_line],
             dots: vec![(x(last), y(done))],
             today: current.then(|| x(today)),
-            ..Plot::default()
         },
-        legend: false,
     }
 }

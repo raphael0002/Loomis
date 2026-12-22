@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT a.issue_id, a.old_value,\n               floor(extract(epoch FROM a.created_at) * 1000)::bigint AS \"at_ms!\"\n           FROM activity a JOIN issues i ON i.id = a.issue_id\n           WHERE i.project_id = $1 AND i.archived_at IS NULL AND a.field = 'state'\n             AND a.created_at >= now() - make_interval(days => $2)\n           ORDER BY a.created_at DESC, a.id DESC",
+  "query": "SELECT a.issue_id, a.old_value,\n               floor(extract(epoch FROM a.created_at) * 1000)::bigint AS \"at_ms!\"\n           FROM activity a JOIN issues i ON i.id = a.issue_id\n           WHERE i.project_id = ANY($1) AND i.archived_at IS NULL AND a.field = 'state'\n             AND a.created_at >= now() - make_interval(days => $2)\n           ORDER BY a.created_at DESC, a.id DESC",
   "describe": {
     "columns": [
       {
@@ -34,7 +34,7 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid",
+        "UuidArray",
         "Int4"
       ]
     },
@@ -44,5 +44,5 @@
       null
     ]
   },
-  "hash": "f68d95f0dadb2d75417462633bb4a52191ed7c8686685349cfc1117f5f1f9bdf"
+  "hash": "1a223d2c028eb3d6b93edcf9b53ba0d8a57904adaaae477e8611e56ad3a79ca4"
 }

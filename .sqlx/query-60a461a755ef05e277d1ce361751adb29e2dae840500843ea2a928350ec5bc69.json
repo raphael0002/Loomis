@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, category FROM workflow_states WHERE project_id = $1 ORDER BY sort_key",
+  "query": "SELECT id, category FROM workflow_states WHERE project_id = ANY($1) ORDER BY project_id, sort_key",
   "describe": {
     "columns": [
       {
@@ -28,7 +28,7 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "UuidArray"
       ]
     },
     "nullable": [
@@ -36,5 +36,5 @@
       false
     ]
   },
-  "hash": "ed110854b518cf4b8434a3cc7ef4054486d678c2b7671d7f4a9f2fc3a0550bfb"
+  "hash": "60a461a755ef05e277d1ce361751adb29e2dae840500843ea2a928350ec5bc69"
 }

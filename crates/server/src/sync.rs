@@ -96,6 +96,9 @@ impl Drop for Slot {
     }
 }
 
+/// What a report covers (`None` for the whole workspace), the cursor it was made at, and it.
+type SentReport = (Option<ProjectId>, Option<i64>, ServerMessage);
+
 struct Channel {
     changes: broadcast::Sender<Arc<[Change]>>,
     write: Arc<tokio::sync::Mutex<()>>,
@@ -236,9 +239,9 @@ pub(crate) struct Connection {
     told: HashMap<UserId, IssueId>,
     /// When this client was last sent a report, to pace the next.
     reported: Option<Instant>,
-    /// The last report sent: its project, the cursor it was made at, and the answer. A report
+    /// The last report sent: what it covers, the cursor it was made at, and the answer. A report
     /// is only as fresh as the rows, so the same cursor gets the same answer without the work.
-    report: Option<(ProjectId, Option<i64>, ServerMessage)>,
+    report: Option<SentReport>,
 }
 
 impl Drop for Connection {

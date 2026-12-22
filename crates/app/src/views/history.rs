@@ -35,7 +35,8 @@ pub(super) enum Place {
     MyIssues,
     Inbox,
     People,
-    Insights(ProjectId),
+    /// One project's, or everything's.
+    Insights(Option<ProjectId>),
     Budget(ProjectId),
     Github(ProjectId),
 }
@@ -113,8 +114,8 @@ impl Workspace {
                 Kind::Home => Place::Home,
                 Kind::MyIssues => Place::MyIssues,
             }
-        } else if self.insights.is_some() {
-            on(Place::Insights)
+        } else if let Some(scope) = self.insights_of() {
+            Place::Insights(scope.project())
         } else if self.budget.is_some() {
             on(Place::Budget)
         } else if self.github.is_some() {
@@ -145,12 +146,15 @@ impl Workspace {
         let live = |id: ProjectId| model.project(id).is_some_and(|p| !p.archived);
         self.history.forget(|place| match place {
             Place::Issues(Some(id))
-            | Place::Insights(id)
+            | Place::Insights(Some(id))
             | Place::Budget(id)
             | Place::Github(id) => !live(id),
-            Place::Issues(None) | Place::Home | Place::MyIssues | Place::Inbox | Place::People => {
-                false
-            }
+            Place::Issues(None)
+            | Place::Insights(None)
+            | Place::Home
+            | Place::MyIssues
+            | Place::Inbox
+            | Place::People => false,
         });
     }
 
@@ -169,8 +173,8 @@ impl Workspace {
             Place::Inbox => self.open_inbox(window, cx),
             Place::People => self.open_people(window, cx),
             Place::Insights(project) => {
-                self.select_project(project, window, cx);
                 self.open_insights(window, cx);
+                self.pick_insights_project(project, window, cx);
             }
             Place::Budget(project) => {
                 self.select_project(project, window, cx);

@@ -21,9 +21,9 @@ pub enum ClientMessage {
     LoadHistory {
         issue: IssueId,
     },
-    /// A project's Insights, worked out for this viewer.
+    /// A project's Insights, or with `None` those of every project this viewer reads.
     LoadInsights {
-        project: ProjectId,
+        project: Option<ProjectId>,
     },
     #[serde(other)]
     Unknown,
@@ -64,9 +64,9 @@ pub enum ServerMessage {
         activity: Vec<ActivityRow>,
         complete: bool,
     },
-    /// The answer to `LoadInsights`; `None` when the project is not readable.
+    /// The answer to `LoadInsights`; no report when nothing asked for is readable.
     Insights {
-        project: ProjectId,
+        project: Option<ProjectId>,
         report: Option<Box<Report>>,
     },
     #[serde(other)]

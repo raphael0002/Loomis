@@ -187,7 +187,7 @@ impl Workspace {
     /// The running sprint's burndown from the server's report, while it covers `current`.
     fn burn(&self, project: ProjectId, current: Option<CycleId>, day: Day) -> Burn {
         let model = self.engine.model();
-        match model.insights(project) {
+        match model.insights(client::InsightsOf::Project(project)) {
             Loaded::Loading
                 if self.engine.watch().borrow().connection != client::Connection::Online =>
             {
@@ -374,7 +374,8 @@ pub(super) fn render(
     let sprints = this.read_sprints(project);
     let day = today();
     if this.sprints.as_ref()?.watching != Some(project) {
-        this.engine.open_insights(Some(project));
+        this.engine
+            .open_insights(Some(client::InsightsOf::Project(project)));
         this.sprints.as_mut()?.watching = Some(project);
     }
     let burn = this.burn(project, sprints.current.as_ref().map(|s| s.id), day);

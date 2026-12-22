@@ -33,13 +33,22 @@ const ENDED_MAX: usize = 6;
 pub(crate) async fn load(
     tx: &mut Tx,
     view: &View,
-    project: ProjectId,
+    project: Option<ProjectId>,
 ) -> Result<ServerMessage, DbError> {
-    let report = match view.insights(project) {
-        Some(shows) => Some(Box::new(report(tx, project, shows).await?)),
-        None => None,
+    let report = match project {
+        Some(one) => match view.insights(one) {
+            Some(shows) => Some(report(tx, one, shows).await?),
+            None => None,
+        },
+        None => match open_projects(tx, view).await?.as_slice() {
+            [] => None,
+            readable => Some(counts(tx, readable).await?),
+        },
     };
-    Ok(ServerMessage::Insights { project, report })
+    Ok(ServerMessage::Insights {
+        project,
+        report: report.map(Box::new),
+    })
 }
 
 struct Issue {
@@ -54,7 +63,39 @@ struct Issue {
     completed_day: Option<Day>,
 }
 
+/// The projects in use whose Insights this viewer reads.
+async fn open_projects(tx: &mut Tx, view: &View) -> Result<Vec<Uuid>, DbError> {
+    Ok(
+        sqlx::query_scalar!("SELECT id FROM projects WHERE archived_at IS NULL ORDER BY id")
+            .fetch_all(&mut **tx)
+            .await?
+            .into_iter()
+            .filter(|id| view.insights(ProjectId::from_uuid(*id)).is_some())
+            .collect(),
+    )
+}
+
+/// One project's report: the counts, its budgets and cycles, and what `shows` allows.
 async fn report(tx: &mut Tx, project: ProjectId, shows: Shows) -> Result<Report, DbError> {
+    let only = [project.as_uuid()];
+    let mut report = counts(tx, &only).await?;
+    let budgets = budgets(tx, project).await?;
+    report.hours.budget = budgets.hours;
+    if shows.by_member || shows.money {
+        let work = work(tx, &only).await?;
+        report.by_member = shows.by_member.then(|| by_member(&work));
+        if shows.money {
+            report.money =
+                Some(money_report(tx, project, &work, budgets.money, report.today).await?);
+        }
+    }
+    report.cycles = cycles(tx, project, report.today).await?;
+    Ok(report)
+}
+
+/// What the live tasks of `projects` together say: counts and hours add up, and the medians and
+/// percentiles come from the tasks themselves. No budgets, money, members or cycles.
+async fn counts(tx: &mut Tx, projects: &[Uuid]) -> Result<Report, DbError> {
     let now = sqlx::query!(
         r#"SELECT (now() AT TIME ZONE time_zone)::date - DATE '1970-01-01' AS "day!",
                floor(extract(epoch FROM now()) * 1000)::bigint AS "ms!"
@@ -63,10 +104,9 @@ async fn report(tx: &mut Tx, project: ProjectId, shows: Shows) -> Result<Report,
     .fetch_one(&mut **tx)
     .await?;
     let today = Day::from_days(now.day);
-    let issues = issues(tx, project).await?;
-    let work = work(tx, project).await?;
-    let budgets = budgets(tx, project).await?;
-    let mut flow = snapshots(tx, project, today).await?;
+    let issues = issues(tx, projects).await?;
+    let work = work(tx, projects).await?;
+    let mut flow = snapshots(tx, projects, today).await?;
     let mut counts = [0_u32; 5];
     for issue in &issues {
         counts[issue.category as usize] += 1;
@@ -92,8 +132,8 @@ async fn report(tx: &mut Tx, project: ProjectId, shows: Shows) -> Result<Report,
         .filter(|p| p.completed > recent)
         .collect();
     cycle.sort_unstable_by_key(|p| std::cmp::Reverse(p.completed));
-    cycle.truncate(CYCLE_MAX);
     let hours: Vec<u32> = cycle.iter().map(|p| p.hours).collect();
+    cycle.truncate(CYCLE_MAX);
     let leads: Vec<u32> = done
         .iter()
         .filter(|i| i.completed_day.is_some_and(|day| day > recent))
@@ -104,7 +144,7 @@ async fn report(tx: &mut Tx, project: ProjectId, shows: Shows) -> Result<Report,
         today,
         hours: Series {
             daily: running_minutes(&work),
-            budget: budgets.hours,
+            budget: None,
         },
         open: counts[0] + counts[1] + counts[2],
         done: counts[3],
@@ -115,18 +155,14 @@ async fn report(tx: &mut Tx, project: ProjectId, shows: Shows) -> Result<Report,
         lead_median: percentile(&leads, 50),
         cycle,
         flow,
-        by_member: shows.by_member.then(|| by_member(&work)),
-        money: if shows.money {
-            Some(money_report(tx, project, &work, budgets.money, today).await?)
-        } else {
-            None
-        },
-        cycles: cycles(tx, project, today).await?,
-        status_time: status_time(tx, project, &issues, now.ms).await?,
+        by_member: None,
+        money: None,
+        cycles: None,
+        status_time: status_time(tx, projects, &issues, now.ms).await?,
     })
 }
 
-async fn issues(tx: &mut Tx, project: ProjectId) -> Result<Vec<Issue>, DbError> {
+async fn issues(tx: &mut Tx, projects: &[Uuid]) -> Result<Vec<Issue>, DbError> {
     sqlx::query!(
         r#"SELECT i.id, i.state_id, i.number, s.category,
                floor(extract(epoch FROM i.created_at) * 1000)::bigint AS "created_ms!",
@@ -134,8 +170,8 @@ async fn issues(tx: &mut Tx, project: ProjectId) -> Result<Vec<Issue>, DbError> 
                (extract(epoch FROM i.completed_at) * 1000)::bigint AS completed_ms,
                (i.completed_at AT TIME ZONE w.time_zone)::date - DATE '1970-01-01' AS completed_day
            FROM issues i JOIN workflow_states s ON s.id = i.state_id CROSS JOIN workspaces w
-           WHERE i.project_id = $1 AND i.archived_at IS NULL"#,
-        project.as_uuid()
+           WHERE i.project_id = ANY($1) AND i.archived_at IS NULL"#,
+        projects
     )
     .fetch_all(&mut **tx)
     .await?
@@ -155,15 +191,15 @@ async fn issues(tx: &mut Tx, project: ProjectId) -> Result<Vec<Issue>, DbError> 
     .collect()
 }
 
-/// Live time on the project, summed per member and day.
-async fn work(tx: &mut Tx, project: ProjectId) -> Result<Vec<Work>, DbError> {
+/// Live time on `projects`, summed per member and day.
+async fn work(tx: &mut Tx, projects: &[Uuid]) -> Result<Vec<Work>, DbError> {
     Ok(sqlx::query!(
         r#"SELECT user_id, work_date - DATE '1970-01-01' AS "day!",
                sum(minutes)::bigint AS "minutes!"
            FROM time_entries
-           WHERE project_id = $1 AND archived_at IS NULL AND minutes > 0
+           WHERE project_id = ANY($1) AND archived_at IS NULL AND minutes > 0
            GROUP BY user_id, work_date"#,
-        project.as_uuid()
+        projects
     )
     .fetch_all(&mut **tx)
     .await?
@@ -206,15 +242,17 @@ async fn budgets(tx: &mut Tx, project: ProjectId) -> Result<Budgets, DbError> {
     Ok(budgets)
 }
 
-/// Nightly counts per status category for the days before `today`, oldest first.
-async fn snapshots(tx: &mut Tx, project: ProjectId, today: Day) -> Result<Vec<FlowDay>, DbError> {
+/// Nightly counts of `projects` per status category for the days before `today`, oldest first.
+async fn snapshots(tx: &mut Tx, projects: &[Uuid], today: Day) -> Result<Vec<FlowDay>, DbError> {
     sqlx::query!(
-        r#"SELECT day - DATE '1970-01-01' AS "day!", backlog, todo, in_progress, done, canceled
+        r#"SELECT day - DATE '1970-01-01' AS "day!", sum(backlog) AS "backlog!",
+               sum(todo) AS "todo!", sum(in_progress) AS "in_progress!", sum(done) AS "done!",
+               sum(canceled) AS "canceled!"
            FROM daily_snapshots
-           WHERE project_id = $1 AND day >= DATE '1970-01-01' + $2::int
+           WHERE project_id = ANY($1) AND day >= DATE '1970-01-01' + $2::int
                AND day < DATE '1970-01-01' + $3::int
-           ORDER BY day"#,
-        project.as_uuid(),
+           GROUP BY day ORDER BY day"#,
+        projects,
         today.plus(-RECENT_DAYS).days(),
         today.days()
     )
@@ -222,7 +260,7 @@ async fn snapshots(tx: &mut Tx, project: ProjectId, today: Day) -> Result<Vec<Fl
     .await?
     .into_iter()
     .map(|r| {
-        let count = |n: i32| u32::try_from(n).map_err(|_| DbError::Stored("snapshot count"));
+        let count = |n: i64| u32::try_from(n).map_err(|_| DbError::Stored("snapshot count"));
         Ok(FlowDay {
             day: Day::from_days(r.day),
             counts: [
@@ -436,17 +474,18 @@ async fn finished(tx: &mut Tx, ended: &[&Cycle]) -> Result<Vec<CycleDone>, DbErr
         .collect()
 }
 
-/// Time the project's live issues spent in each open state over the last `RECENT_DAYS`, in
+/// Time the live issues of `projects` spent in each open state over the last `RECENT_DAYS`, in
 /// workflow order; states nobody waited in are left out.
 async fn status_time(
     tx: &mut Tx,
-    project: ProjectId,
+    projects: &[Uuid],
     live: &[Issue],
     now_ms: i64,
 ) -> Result<Vec<StatusTime>, DbError> {
     let states = sqlx::query!(
-        "SELECT id, category FROM workflow_states WHERE project_id = $1 ORDER BY sort_key",
-        project.as_uuid()
+        "SELECT id, category FROM workflow_states WHERE project_id = ANY($1) \
+         ORDER BY project_id, sort_key",
+        projects
     )
     .fetch_all(&mut **tx)
     .await?
@@ -470,10 +509,10 @@ async fn status_time(
         r#"SELECT a.issue_id, a.old_value,
                floor(extract(epoch FROM a.created_at) * 1000)::bigint AS "at_ms!"
            FROM activity a JOIN issues i ON i.id = a.issue_id
-           WHERE i.project_id = $1 AND i.archived_at IS NULL AND a.field = 'state'
+           WHERE i.project_id = ANY($1) AND i.archived_at IS NULL AND a.field = 'state'
              AND a.created_at >= now() - make_interval(days => $2)
            ORDER BY a.created_at DESC, a.id DESC"#,
-        project.as_uuid(),
+        projects,
         RECENT_DAYS
     )
     .fetch_all(&mut **tx)
