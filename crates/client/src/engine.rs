@@ -588,10 +588,11 @@ impl SyncTask {
         };
         if let Some(op) = op {
             self.shared.model().reject(mutation);
+            // Before the wake, or the UI looks for the reason too early and never shows it. It may
+            // have stopped listening; the model is already rolled back.
+            let _ = self.rejected.send(Rejection { mutation, code, op });
             self.shared.changed();
             self.answered(mutation);
-            // The UI may have stopped listening; the model is already rolled back.
-            let _ = self.rejected.send(Rejection { mutation, code, op });
         } else {
             self.answered(mutation);
         }
