@@ -55,6 +55,45 @@ pub fn velocity_tenths(done: &[u32]) -> Option<u32> {
     u32::try_from(total * 10 / cycles).ok()
 }
 
+/// The ideal burndown on `day` in tenths of a point, rounded to nearest: `scope` on the first
+/// day falling straight to 0 on the last.
+pub fn ideal_tenths(scope: u32, starts: Day, ends: Day, day: Day) -> i64 {
+    let (span, gone) = elapsed(starts, ends, day);
+    if span == 0 {
+        return 0;
+    }
+    rounded_div(i64::from(scope) * 10 * (span - gone), span)
+}
+
+/// How far `left` points stand above the ideal line on `day`, in tenths rounded to nearest;
+/// negative when ahead of it.
+pub fn behind_tenths(scope: u32, left: u32, starts: Day, ends: Day, day: Day) -> i64 {
+    let (span, gone) = elapsed(starts, ends, day);
+    if span == 0 {
+        return i64::from(left) * 10;
+    }
+    rounded_div(
+        (i64::from(left) * span - i64::from(scope) * (span - gone)) * 10,
+        span,
+    )
+}
+
+/// A sprint's span in days from its first to its last, and how many of them have gone by
+/// `day`, at most all.
+fn elapsed(starts: Day, ends: Day, day: Day) -> (i64, i64) {
+    let span = i64::from((ends.days() - starts.days()).max(0));
+    (span, i64::from(day.days() - starts.days()).clamp(0, span))
+}
+
+/// `n / d` rounded half away from zero; `d` is positive.
+const fn rounded_div(n: i64, d: i64) -> i64 {
+    if n >= 0 {
+        (n * 2 + d) / (d * 2)
+    } else {
+        -((-n * 2 + d) / (d * 2))
+    }
+}
+
 /// A sprint's points by where its issues stand (`Sprints.dc.html` stats and team load). Canceled
 /// issues count for nothing, so dropping scope never looks like progress or like work left.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

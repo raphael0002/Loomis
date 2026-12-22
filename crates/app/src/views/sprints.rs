@@ -1,17 +1,22 @@
 //! Sprints (G then S): the open project's current sprint with its progress, team load and
 //! tasks, the next sprint, and how the ended ones went (`Sprints.dc.html`). A sprint is a
 //! cycle; planning issues into one happens on the Backlog page.
+pub(super) mod burndown;
+
 use std::time::Duration;
 
 use crate::scale::px;
+use client::Insights as Loaded;
 use domain::{
-    CyclePhase, Day, ProjectId, SprintPoints, StatusCategory, phase, rounded_percent, sprint_day,
-    velocity_tenths,
+    CycleId, CyclePhase, Day, ProjectId, SprintPoints, StatusCategory, phase, rounded_percent,
+    sprint_day, velocity_tenths,
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, Div, FocusHandle, FontWeight, Rgba, Role,
     SharedString, Stateful, Window, div, prelude::*, relative,
 };
+
+use burndown::{Burn, Chart};
 
 use super::{
     OpenSprints, Workspace,
@@ -51,6 +56,8 @@ pub(super) struct Screen {
     tabs: [FocusHandle; 3],
     add: FocusHandle,
     plan: FocusHandle,
+    /// The project whose report was last asked for, for the burndown.
+    watching: Option<ProjectId>,
 }
 
 pub(super) fn actions(
@@ -78,6 +85,7 @@ struct Load {
 }
 
 struct Sprint {
+    id: CycleId,
     /// "Sprint 14", or "Sprint …" until the server numbers it.
     name: String,
     starts: Day,
@@ -124,6 +132,7 @@ impl Workspace {
                 tabs: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
                 add: cx.focus_handle().tab_stop(true),
                 plan: cx.focus_handle().tab_stop(true),
+                watching: None,
             };
             screen.focus.focus(window, cx);
             self.sprints = Some(screen);
@@ -137,8 +146,29 @@ impl Workspace {
         if self.sprints.take().is_none() {
             return backlog;
         }
+        self.engine.open_insights(None);
         self.focus.focus(window, cx);
         true
+    }
+
+    /// The running sprint's burndown from the server's report, while it covers `current`.
+    fn burn(&self, project: ProjectId, current: Option<CycleId>, day: Day) -> Burn {
+        let model = self.engine.model();
+        match model.insights(project) {
+            Loaded::Loading
+                if self.engine.watch().borrow().connection != client::Connection::Online =>
+            {
+                Burn::Offline
+            }
+            Loaded::Loading => Burn::Loading,
+            Loaded::Hidden => Burn::Missing,
+            Loaded::Ready(report) => report
+                .cycles
+                .as_ref()
+                .and_then(|cycles| cycles.shown.as_ref())
+                .filter(|shown| Some(shown.id) == current)
+                .map_or(Burn::Missing, |shown| Burn::Ready(Chart::of(shown, day))),
+        }
     }
 
     fn show_sprint_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
@@ -227,6 +257,7 @@ impl Workspace {
                 cycle.number.to_string()
             };
             let sprint = Sprint {
+                id: cycle.id,
                 name: format!("Sprint {number}"),
                 starts: cycle.starts,
                 ends: cycle.ends,
@@ -304,10 +335,24 @@ pub(super) fn render(
     let project = this.selected?;
     let sprints = this.read_sprints(project);
     let day = today();
+    if this.sprints.as_ref()?.watching != Some(project) {
+        this.engine.open_insights(Some(project));
+        this.sprints.as_mut()?.watching = Some(project);
+    }
+    let burn = this.burn(project, sprints.current.as_ref().map(|s| s.id), day);
     let body = match tab {
         Tab::Active => sprints.current.as_ref().map_or_else(
             || empty("No sprint is running.", &p),
-            |sprint| active(sprint, sprints.velocity, sprints.ended.len(), day, &p),
+            |sprint| {
+                active(
+                    sprint,
+                    &burn,
+                    sprints.velocity,
+                    sprints.ended.len(),
+                    day,
+                    &p,
+                )
+            },
         ),
         Tab::Upcoming => sprints.next.as_ref().map_or_else(
             || empty("No sprint is planned yet.", &p),
@@ -513,6 +558,7 @@ fn empty(text: &'static str, p: &theme::Palette) -> AnyElement {
 /// Stats, team load and the tasks of the running sprint (`Sprints.dc.html:63-101`).
 fn active(
     sprint: &Sprint,
+    burn: &Burn,
     velocity: Option<u32>,
     ended: usize,
     day: Day,
@@ -528,12 +574,22 @@ fn active(
             0,
             350,
         ))
-        .child(motion::rise_over(
-            "sprints-in-load",
-            team_load(sprint, velocity, ended, p),
-            60,
-            350,
-        ))
+        // Burndown 1.7 to team load's 1, team load at least 280 wide; both as tall as the
+        // taller (`Sprints.dc.html:67`).
+        .child(
+            div()
+                .flex()
+                .gap(px(16.))
+                .child(rise("sprints-in-burndown", burndown::card(burn, p), 0))
+                .child(rise(
+                    "sprints-in-load",
+                    team_load(sprint, velocity, ended, p)
+                        .flex_grow(1.)
+                        .flex_basis(px(0.))
+                        .min_w(px(280.)),
+                    60,
+                )),
+        )
         .child(motion::rise_over(
             "sprints-in-tasks",
             tasks(sprint, p),
@@ -541,6 +597,16 @@ fn active(
             350,
         ))
         .into_any_element()
+}
+
+/// `.in`: rises 6 px and fades in over .35 s after `delay_ms` (`Sprints.dc.html:30`).
+fn rise(id: &'static str, card: Stateful<Div>, delay_ms: u16) -> impl IntoElement {
+    card.with_animation(
+        id,
+        Animation::new(Duration::from_millis(u64::from(delay_ms) + 350))
+            .with_easing(motion::delayed(delay_ms, 350)),
+        |card, t| card.opacity(t).relative().top(px(6. * (1. - t))),
+    )
 }
 
 /// Committed, Done, In review and Time elapsed (`Sprints.dc.html:64`).

@@ -290,6 +290,11 @@ pub(crate) struct PageColors {
     /// The Inbox's details aside and their message bubbles (`Inbox.dc.html:15-16`).
     pub(crate) soft: Rgba,
     pub(crate) bub: Rgba,
+    /// Chart grid lines, and the Sprints burndown's ideal line and the area under what is left
+    /// (`Sprints.dc.html:15-16, 152`).
+    pub(crate) grid: Rgba,
+    pub(crate) ideal: Rgba,
+    pub(crate) area: Rgba,
     /// Segmented control track and its raised segment.
     pub(crate) seg: Rgba,
     pub(crate) seg_on: Rgba,
@@ -376,6 +381,9 @@ const LIGHT_PAGE: PageColors = PageColors {
     info_fg: argb(0x4338CAFF),
     soft: argb(0xFAFAFAFF),
     bub: argb(0xF4F4F5FF),
+    grid: argb(0xF0F0F2FF),
+    ideal: argb(0xC4C4CAFF),
+    area: argb(0x6366F114),
     seg: argb(0xF4F4F5FF),
     seg_on: argb(0xFFFFFFFF),
     seg_drop: argb(0x10101414),
@@ -447,6 +455,9 @@ const DARK_PAGE: PageColors = PageColors {
     info_fg: argb(0xA5B4FCFF),
     soft: argb(0x0D0D10FF),
     bub: argb(0x18181CFF),
+    grid: argb(0x1A1A1FFF),
+    ideal: argb(0x52525BFF),
+    area: argb(0x818CF81F),
     seg: argb(0x141418FF),
     seg_on: argb(0x26262DFF),
     seg_drop: argb(0x00000000),
