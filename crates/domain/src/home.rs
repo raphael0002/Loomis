@@ -140,6 +140,98 @@ pub fn home_counts(mine: &[(StatusCategory, Option<Day>)], today: Day) -> HomeCo
     counts
 }
 
+/// Where My tasks puts an open task by its due date (`MyTasks.dc.html:300`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DueGroup {
+    Overdue,
+    Today,
+    /// In one to seven days.
+    Week,
+    Later,
+    Undated,
+}
+
+impl DueGroup {
+    /// Soonest first.
+    pub const ALL: [Self; 5] = [
+        Self::Overdue,
+        Self::Today,
+        Self::Week,
+        Self::Later,
+        Self::Undated,
+    ];
+
+    pub fn of(due: Option<Day>, today: Day) -> Self {
+        match due {
+            None => Self::Undated,
+            Some(due) if due < today => Self::Overdue,
+            Some(due) if due == today => Self::Today,
+            Some(due) if due <= today.plus(7) => Self::Week,
+            Some(_) => Self::Later,
+        }
+    }
+
+    /// The due date a task gets by joining the group; nothing is made overdue on purpose, so
+    /// Overdue gives none.
+    pub fn date(self, today: Day) -> Option<Day> {
+        match self {
+            Self::Overdue | Self::Undated => None,
+            Self::Today => Some(today),
+            Self::Week => Some(today.plus(7)),
+            Self::Later => Some(today.plus(12)),
+        }
+    }
+}
+
+/// A person's open tasks as My tasks sums them up (`MyTasks.dc.html:306-310`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Workload {
+    pub open: u32,
+    pub overdue: u32,
+    pub today: u32,
+    /// Due in one to seven days, and their points.
+    pub week: u32,
+    pub week_points: u32,
+    /// Points in progress, in review, and in all.
+    pub doing: u32,
+    pub review: u32,
+    pub points: u32,
+}
+
+impl Workload {
+    /// Counts one task: its category, whether its status is the review one, its due date and its
+    /// estimate. Done and canceled ones add nothing.
+    pub fn add(
+        &mut self,
+        category: StatusCategory,
+        review: bool,
+        due: Option<Day>,
+        estimate: Option<u16>,
+        today: Day,
+    ) {
+        if matches!(category, StatusCategory::Done | StatusCategory::Canceled) {
+            return;
+        }
+        let points = u32::from(estimate.unwrap_or(0));
+        self.open += 1;
+        self.points += points;
+        if review {
+            self.review += points;
+        } else if category == StatusCategory::InProgress {
+            self.doing += points;
+        }
+        match DueGroup::of(due, today) {
+            DueGroup::Overdue => self.overdue += 1,
+            DueGroup::Today => self.today += 1,
+            DueGroup::Week => {
+                self.week += 1;
+                self.week_points += points;
+            }
+            DueGroup::Later | DueGroup::Undated => {}
+        }
+    }
+}
+
 /// One row of a week's timesheet: minutes Monday to Sunday, their sum, and those billable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SheetRow<K> {

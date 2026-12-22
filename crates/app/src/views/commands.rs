@@ -146,7 +146,7 @@ pub(super) static COMMANDS: [Command; 111] = [
     command!("Delete comment", DeleteComment, ["shift-delete"], scope: Comment, listed: false),
     command!("Inbox", OpenInbox, ["g i"], scope: Free, listed: true),
     command!("Home", OpenHome, ["g h"], scope: Free, listed: true),
-    command!("My issues", OpenMyIssues, ["g m"], scope: Free, listed: true),
+    command!("My tasks", OpenMyIssues, ["g m"], scope: Free, listed: true),
     command!("Timesheet", OpenTimesheet, ["g t"], scope: Free, listed: true),
     command!("Reports", OpenReports, ["g r"], scope: Free, listed: true),
     command!("Mark read or unread", ToggleRead, ["u"], scope: Inbox, listed: false),

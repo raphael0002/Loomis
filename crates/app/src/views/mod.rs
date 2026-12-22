@@ -248,7 +248,7 @@ pub(crate) struct Workspace {
     budget: Option<budget::Budget>,
     /// Insights, shown instead of the issues while open.
     insights: Option<insights::Screen>,
-    /// Home or My issues, shown instead of the issues while open.
+    /// Home or My tasks, shown instead of the issues while open.
     mine: Option<mine::Screen>,
     /// Reports across projects, shown instead of the issues while open.
     reports: Option<reports::Screen>,
@@ -1027,7 +1027,7 @@ impl Workspace {
         )
     }
 
-    /// People, the Inbox, Time & budget, Insights, Home or My issues is shown instead of the issues.
+    /// People, the Inbox, Time & budget, Insights, Home or My tasks is shown instead of the issues.
     pub(super) fn screen_open(&self) -> bool {
         self.people.is_some()
             || self.inbox.is_some()
@@ -1503,7 +1503,8 @@ impl Workspace {
         Some(
             div()
                 .absolute()
-                .bottom(px(24.))
+                // Over My tasks' bulk bar, not on it (`MyTasks.dc.html:288`).
+                .bottom(px(if self.choosing_tasks() { 84. } else { 24. }))
                 .left_0()
                 .right_0()
                 .flex()

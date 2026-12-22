@@ -41,7 +41,8 @@ pub use github::{
     issue_refs, pull_event, pull_refs, repo_name, valid_secret,
 };
 pub use home::{
-    DAY_TARGET_MINUTES, FocusRange, HomeCounts, SheetRow, Standing, WEEK_TARGET_MINUTES, WeekHours,
+    DAY_TARGET_MINUTES, DueGroup, FocusRange, HomeCounts, SheetRow, Standing, WEEK_TARGET_MINUTES,
+    WeekHours, Workload,
     home_counts, next_milestone, progress_percent, progress_step, standing, task_percent,
     timesheet, week_hours, week_start,
 };

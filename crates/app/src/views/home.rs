@@ -29,7 +29,7 @@ use super::{
     conversation::initials,
     mine::{
         Kind, Target,
-        task::{self, Fit, Task, mine},
+        task::{Fit, lines, mine},
     },
     planning::{self, date_text, today},
     project_header::{self, avatar_slots},
@@ -110,7 +110,7 @@ impl ProjectLine {
 /// What Up next and the strip say of my tasks.
 struct Tasks {
     /// Under the open tab, earliest due first.
-    rows: Vec<Task>,
+    rows: Vec<IssueId>,
     /// Each shown open task's status now.
     open: Vec<(IssueId, WorkflowStateId)>,
     /// Open tasks under each tab, in [`RANGES`] order.
@@ -150,6 +150,7 @@ pub(super) fn fit(this: &Workspace, window: &Window) -> Fit {
     let page = crate::scale::design(window.viewport_size().width) - sidebar;
     Fit {
         wide: page > 900.,
+        snug: page > 780.,
         full: page > 720.,
     }
 }
@@ -561,15 +562,15 @@ fn add_row(
 
 /// Up next: its tabs, the field, the rows, and the way to My tasks (`Dashboard.dc.html:112-119`).
 fn up_next(
-    rows: Vec<AnyElement>,
-    counts: [usize; 3],
+    (ids, counts): (Vec<IssueId>, [usize; 3]),
     home: &Home,
+    fit: Fit,
     p: &theme::Palette,
     window: &Window,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
-    let (none, hov) = (rows.is_empty(), page.hov);
+    let (none, hov) = (ids.is_empty(), page.hov);
     card("home-focus", "Up next", &page)
         .child(
             head(12.)
@@ -582,7 +583,7 @@ fn up_next(
                 .id("focus-list")
                 .role(Role::List)
                 .aria_label("Up next")
-                .children(rows),
+                .child(lines(ids, fit, false, cx)),
         )
         .when(none, |card| {
             card.child(empty(
@@ -892,13 +893,6 @@ impl Workspace {
         self.home()?.listed.get(&id).copied()
     }
 
-    /// Gives the keys back to the page itself.
-    fn focus_mine(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(screen) = &self.mine {
-            screen.focus.focus(window, cx);
-        }
-    }
-
     /// Esc on Home: an open reply goes first, then focus leaves the add field. False when
     /// neither was the case, so the page may close.
     pub(super) fn leave_home_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -963,7 +957,7 @@ impl Workspace {
             .map(|o| (o.state.category, o.issue.due))
             .collect();
         Some(Tasks {
-            rows: picked.iter().map(|o| Task::of(&model, o)).collect(),
+            rows: picked.iter().map(|o| o.issue.id).collect(),
             open: picked
                 .iter()
                 .filter(|o| o.is_open())
@@ -1050,10 +1044,10 @@ impl Workspace {
 /// How many faces a project's Team shows.
 const FACES: usize = 4;
 
-fn order(tasks: &[Task], projects: &[ProjectLine]) -> Vec<Target> {
+fn order(tasks: &[IssueId], projects: &[ProjectLine]) -> Vec<Target> {
     tasks
         .iter()
-        .map(|task| Target::Issue(task.id))
+        .map(|id| Target::Issue(*id))
         .chain(projects.iter().map(|line| Target::Project(line.id)))
         .collect()
 }
@@ -1086,24 +1080,17 @@ pub(super) fn render(
     let slots = avatar_slots(&this.engine.model());
 
     let screen = this.mine.as_mut()?;
-    let roving = screen.settle(&order(&tasks.rows, &projects), window, cx);
-    let rows: Vec<AnyElement> = tasks
-        .rows
-        .iter()
-        .map(|task| {
-            let focus = screen.row_focus(Target::Issue(task.id), roving, cx);
-            task::row(task, &focus, fit, p, window, cx)
-        })
-        .collect();
+    screen.settle(&order(&tasks.rows, &projects), window, cx);
     let last = projects.len().saturating_sub(1);
     let project_rows: Vec<AnyElement> = projects
         .iter()
         .enumerate()
         .map(|(at, line)| {
-            let focus = screen.row_focus(Target::Project(line.id), roving, cx);
+            let focus = screen.row_focus(Target::Project(line.id), cx);
             project_row(line, &focus, at == last, fit, p, cx)
         })
         .collect();
+    let scroll = screen.scroll.clone();
     let home = screen.home.as_mut()?;
     home.listed.extend(tasks.open);
 
@@ -1113,7 +1100,7 @@ pub(super) fn render(
         figures(&hours, tasks.counts, budget, p),
         p,
     );
-    let next = up_next(rows, tasks.tabs, home, p, window, cx);
+    let next = up_next((tasks.rows, tasks.tabs), home, fit, p, window, cx);
     let waiting = waiting::render(waiting, &slots, home.reply.as_ref(), p, window, cx);
     let chart = hours::render(&hours, home.hover_day, &home.days, p, window, cx);
     let stack = || div().min_w_0().flex().flex_col().gap(px(16.));
@@ -1144,6 +1131,7 @@ pub(super) fn render(
     };
     Some(
         page_column("mine-page", fit)
+            .track_scroll(&scroll)
             .child(header(&me, p, cx))
             .child(motion::rise_over("home-in-strip", strip, 0, 300))
             .child(columns)
