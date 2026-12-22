@@ -3,11 +3,12 @@
 use crate::scale::px;
 use domain::{
     BulkMove, FocusRange, HomeCounts, IssueId, StatusCategory, WEEK_TARGET_MINUTES, WeekHours,
-    duration_text,
+    duration_text, logged_text, progress_percent,
 };
 use gpui_kit::{
-    AnyElement, ClickEvent, Div, FocusHandle, FontWeight, KeyboardButton, KeyboardClickEvent, Rgba,
-    Role, SharedString, Stateful, Toggled, div, prelude::*, transparent_black,
+    AnimationExt, AnyElement, ClickEvent, Div, FocusHandle, FontWeight, KeyboardButton,
+    KeyboardClickEvent, Rgba, Role, SharedString, Stateful, Toggled, Window, div, prelude::*,
+    transparent_black,
 };
 
 use super::{
@@ -18,7 +19,7 @@ use super::{
 use crate::{
     components::segmented::{self, Size},
     icons::Icon,
-    theme, ui,
+    motion, theme, ui,
     ui::tokens,
 };
 
@@ -505,4 +506,241 @@ impl Workspace {
         let did = if done { "reopened" } else { "marked done" };
         self.show_undo(format!("{key} {did}."), step, cx);
     }
+}
+
+const DAYS: [(&str, &str); 7] = [
+    ("Mon", "Monday"),
+    ("Tue", "Tuesday"),
+    ("Wed", "Wednesday"),
+    ("Thu", "Thursday"),
+    ("Fri", "Friday"),
+    ("Sat", "Saturday"),
+    ("Sun", "Sunday"),
+];
+/// An 8 h bar, and where the dashed 8h line sits; longer days outgrow it (`Dashboard.dc.html:96`).
+const EIGHT_HOURS: f32 = 140.;
+/// The plot under the bars: day labels hang 20 px below them (`Dashboard.dc.html:95`).
+const PLOT: f32 = 180.;
+const BELOW: f32 = 22.;
+
+/// A day's bar height: 140 px per 8 h, to the nearest pixel.
+fn bar_height(minutes: u32) -> f32 {
+    (ui::share(minutes.into(), 480) * EIGHT_HOURS).round()
+}
+
+/// Hours by day: a bar per day of this week, today's in the accent, a tip over the hovered or
+/// focused day, and the billable share below (`Dashboard.dc.html:93-106`).
+pub(super) fn hours_card(
+    week: &WeekHours,
+    hovered: Option<usize>,
+    days: &[FocusHandle; 7],
+    p: &theme::Palette,
+    window: &Window,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let tip = hovered.or_else(|| days.iter().position(|day| day.is_focused(window)));
+    let bars: Vec<Stateful<Div>> = (0..7)
+        .map(|at| {
+            let shown = Day {
+                at,
+                minutes: week.days[at],
+                today: at == week.today,
+                tipped: tip == Some(at),
+            };
+            day_column(&shown, &days[at], &page, cx)
+        })
+        .collect();
+    let billable = logged_text(week.billable);
+    let percent = progress_percent(week.billable, week.total);
+    div()
+        .id("hours-by-day")
+        .role(Role::Group)
+        .aria_label("Hours by day")
+        .min_w_0()
+        .rounded(px(14.))
+        .border_1()
+        .border_color(page.b1)
+        .bg(page.card)
+        .pt(px(14.))
+        .px(px(16.))
+        .pb(px(16.))
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(page.tx)
+                        .child("Hours by day"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(page.mu)
+                        .child("8h line"),
+                ),
+        )
+        .child(
+            div()
+                .relative()
+                .h(px(PLOT))
+                .pb(px(BELOW))
+                .flex()
+                .items_end()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        // CSS draws a 0 px span's 1 px top border at 162-163. GPUI's quad shader reads a
+                        // 1 px box's only pixel row as its bottom half, so the box is 2 px, 1 lower.
+                        .bottom(px(BELOW + EIGHT_HOURS - 1.))
+                        .h(px(2.))
+                        .border_t_1()
+                        .border_dashed()
+                        .border_color(page.b4),
+                )
+                .children(bars),
+        )
+        .child(
+            div()
+                .id("billable")
+                .role(Role::Label)
+                .aria_label(format!("Billable, {billable}, {percent}%"))
+                .pt(px(10.))
+                .border_t_1()
+                .border_color(page.b1)
+                .flex()
+                .justify_between()
+                .text_size(px(12.5))
+                .child(div().text_color(page.mu).child("Billable"))
+                .child(
+                    div()
+                        .font_family(theme::MONO)
+                        .font_features(theme::tabular())
+                        .text_color(page.tx)
+                        .child(format!("{billable} · {percent}%")),
+                ),
+        )
+}
+
+/// One day of the chart as drawn.
+struct Day {
+    at: usize,
+    minutes: u32,
+    today: bool,
+    tipped: bool,
+}
+
+/// A day's column: a focusable picture read as "Monday: 6h 30m", its bar, its tip and its label below.
+fn day_column(
+    day: &Day,
+    focus: &FocusHandle,
+    page: &tokens::PageColors,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let Day {
+        at,
+        minutes,
+        today,
+        tipped,
+    } = *day;
+    let (short, long) = DAYS[at];
+    let height = bar_height(minutes);
+    let colour = if today {
+        page.acc
+    } else if tipped {
+        page.tx3
+    } else {
+        page.bar
+    };
+    let val = if minutes == 0 {
+        "No time".to_owned()
+    } else {
+        logged_text(minutes)
+    };
+    let said = if minutes == 0 {
+        format!("{long}: no time logged")
+    } else {
+        format!("{long}: {val}")
+    };
+    let selector = format!("hours-day-{at}");
+    div()
+        .id(("hours-day", at))
+        .debug_selector(move || selector.clone())
+        // The design's `button` has no action, so it reads as a picture that takes focus.
+        .role(Role::Image)
+        .aria_label(said)
+        .track_focus(focus)
+        .relative()
+        .flex_1()
+        .h_full()
+        .flex()
+        .flex_col()
+        .justify_end()
+        .items_center()
+        .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
+            if let Some(screen) = &mut this.mine {
+                screen.hover_day = if *inside {
+                    Some(at)
+                } else {
+                    screen.hover_day.filter(|day| *day != at)
+                };
+            }
+            cx.notify();
+        }))
+        .when(tipped, |column| {
+            column.child(
+                div()
+                    .id("hours-tip")
+                    .role(Role::Tooltip)
+                    .aria_label(val.clone())
+                    .absolute()
+                    .bottom(px(height + 30.))
+                    .py(px(3.))
+                    .px(px(7.))
+                    .rounded(px(6.))
+                    .bg(page.pri)
+                    .text_color(page.onpri)
+                    .font_family(theme::MONO)
+                    .font_features(theme::tabular())
+                    .text_size(px(11.))
+                    .whitespace_nowrap()
+                    .child(val),
+            )
+        })
+        .child(
+            div()
+                .w_full()
+                .max_w(px(34.))
+                .rounded_t(px(6.))
+                .rounded_b(px(3.))
+                .bg(colour)
+                .with_animation(
+                    ("hours-bar-fill", at),
+                    gpui_kit::Animation::new(motion::GROW).with_easing(motion::ease_standard),
+                    move |bar, t| bar.h(px(height * t)),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .bottom(px(-20.))
+                .text_size(px(11.5))
+                .text_color(if today { page.tx } else { page.mu })
+                .font_weight(if today {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .child(short),
+        )
 }

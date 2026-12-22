@@ -313,6 +313,8 @@ pub(crate) struct PageColors {
     pub(crate) row_sel: Rgba,
     /// A hovered row on a card: Home's focus, project and activity rows (`Dashboard.dc.html:15-16`).
     pub(crate) row_hov_card: Rgba,
+    /// A day's bar in Hours by day (`Dashboard.dc.html:15-16`).
+    pub(crate) bar: Rgba,
     /// Status pills, to do, in progress, in review, done: (fill, text).
     pub(crate) status_pills: [(Rgba, Rgba); 4],
     /// The details sheet: the scrim over the page and the sheet's left shadow, the same in both
@@ -384,6 +386,7 @@ const LIGHT_PAGE: PageColors = PageColors {
     thead: argb(0xFAFAFAFF),
     row_sel: argb(0xF5F5FFFF),
     row_hov_card: argb(0xFAFAFAFF),
+    bar: argb(0xD4D4D8FF),
     status_pills: [
         (argb(0xF4F4F5FF), argb(0x3F3F46FF)),
         (argb(0xFFF7EDFF), argb(0xB45309FF)),
@@ -449,6 +452,7 @@ const DARK_PAGE: PageColors = PageColors {
     thead: argb(0x0E0E11FF),
     row_sel: argb(0x6366F11A),
     row_hov_card: argb(0x141418FF),
+    bar: argb(0x3A3A42FF),
     status_pills: [
         (argb(0x1F1F25FF), argb(0xD4D4D8FF)),
         (argb(0xF59E0B24), argb(0xFBBF24FF)),

@@ -6,11 +6,10 @@ use std::collections::{HashMap, HashSet};
 use crate::scale::px;
 use domain::{
     Day, FocusRange, HomeCounts, IssueId, ProjectId, StatusCategory, WeekHours, WorkflowStateId,
-    duration_text, home_counts, progress_percent, progress_step, week_hours,
+    home_counts, progress_percent, progress_step, week_hours,
 };
 use gpui_kit::{
-    AnimationExt, AnyElement, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Window,
-    div, prelude::*,
+    AnyElement, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*,
 };
 use protocol::IssueRow;
 
@@ -19,7 +18,7 @@ use super::{
     planning::{self, date_text, day_text, today},
     sidebar::control,
 };
-use crate::{icons::Icon, motion, theme, ui, ui::tokens};
+use crate::{icons::Icon, theme, ui, ui::tokens};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -40,6 +39,9 @@ pub(super) struct Screen {
     pub(super) range: FocusRange,
     pub(super) tabs: [FocusHandle; 3],
     pub(super) ticked: HashMap<IssueId, WorkflowStateId>,
+    /// Hours by day: the day under the pointer and each day's tab stop.
+    pub(super) hover_day: Option<usize>,
+    days: [FocusHandle; 7],
     rows: HashMap<Target, FocusHandle>,
 }
 
@@ -277,6 +279,8 @@ impl Workspace {
                 range: FocusRange::default(),
                 tabs: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
                 ticked: HashMap::new(),
+                hover_day: None,
+                days: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
                 rows: HashMap::new(),
             });
         }
@@ -543,6 +547,7 @@ pub(super) fn render(
     let screen_focus = screen.focus.clone();
     let new_issue = screen.new_issue.clone();
     let timeline = screen.timeline.clone();
+    let (hover_day, days) = (screen.hover_day, screen.days.clone());
     let Shown {
         kind,
         groups,
@@ -596,7 +601,7 @@ pub(super) fn render(
                     .gap(px(16.))
                     .items_start()
                     .child(div().col_span(2).min_w_0().child(focus))
-                    .child(hours_by_day(&week, &p)),
+                    .child(home::hours_card(&week, hover_day, &days, &p, window, cx)),
             )
             .children(projects);
         ("Home", page)
@@ -725,102 +730,6 @@ fn empty_label(text: &'static str, p: &theme::Palette) -> Stateful<Div> {
         .px(px(8.))
         .text_color(p.text_muted)
         .child(text)
-}
-
-const DAYS: [(&str, &str); 7] = [
-    ("Mon", "Monday"),
-    ("Tue", "Tuesday"),
-    ("Wed", "Wednesday"),
-    ("Thu", "Thursday"),
-    ("Fri", "Friday"),
-    ("Sat", "Saturday"),
-    ("Sun", "Sunday"),
-];
-/// The tallest bar; an 8 h day reaches it unless a longer one sets the scale.
-const CHART: f32 = 120.;
-
-/// One bar per day of this week, today's in the accent, and the billable share below.
-fn hours_by_day(week: &WeekHours, p: &theme::Palette) -> Stateful<Div> {
-    let top = week.days.iter().copied().max().unwrap_or(0).max(8 * 60);
-    let bars = week
-        .days
-        .iter()
-        .zip(DAYS)
-        .enumerate()
-        .map(|(at, (&minutes, (short, long)))| {
-            let now = at == week.today;
-            div()
-                .id(("hours-bar", at))
-                .role(Role::Image)
-                .aria_label(format!("{long}, {}", duration_text(minutes)))
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .h(px(CHART))
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .justify_end()
-                        .items_center()
-                        .child(
-                            div()
-                                .w(px(34.))
-                                .rounded(px(6.))
-                                .bg(if now { p.accent } else { p.border_heavy })
-                                .with_animation(
-                                    ("hours-bar-fill", at),
-                                    gpui_kit::Animation::new(motion::GROW)
-                                        .with_easing(motion::ease_standard),
-                                    move |el, t| {
-                                        el.h(px(CHART * ui::share(minutes.into(), top.into()) * t))
-                                    },
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(if now { p.text } else { p.text_muted })
-                        .when(now, |day| day.font_weight(FontWeight::SEMIBOLD))
-                        .child(short),
-                )
-        });
-    let billable = duration_text(week.billable);
-    let percent = progress_percent(week.billable, week.total);
-    div()
-        .id("hours-by-day")
-        .role(Role::Group)
-        .aria_label("Hours by day")
-        .w_full()
-        .max_w(px(520.))
-        .child(
-            card(Some("Hours by day"), p)
-                .child(div().pt(px(8.)).flex().gap(px(8.)).children(bars))
-                .child(
-                    div()
-                        .id("billable")
-                        .role(Role::Label)
-                        .aria_label(format!("Billable, {billable}, {percent}%"))
-                        .mt(px(8.))
-                        .pt(px(12.))
-                        .border_t_1()
-                        .border_color(p.card_border)
-                        .flex()
-                        .justify_between()
-                        .text_size(px(12.5))
-                        .child(div().text_color(p.text_muted).child("Billable"))
-                        .child(
-                            div()
-                                .font_family(theme::MONO)
-                                .font_features(theme::tabular())
-                                .child(format!("{billable} · {percent}%")),
-                        ),
-                ),
-        )
 }
 
 /// A titled group of rows, read as "Overdue, 2".
