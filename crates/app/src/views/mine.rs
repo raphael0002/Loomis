@@ -3,7 +3,7 @@
 //! or boards everything of theirs (`mine/`). J/K move, Enter opens the task in its project, Esc
 //! closes.
 mod board;
-mod menu;
+pub(super) mod menu;
 mod page;
 pub(super) mod task;
 mod work;
@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use domain::{IssueId, ProjectId};
 use gpui_kit::{
     AnyElement, Bounds, FocusHandle, Pixels, Role, ScrollHandle, Stateful, Window, div, point,
-    prelude::*,
+    prelude::*, size,
 };
 
 use super::{
@@ -257,23 +257,52 @@ impl Screen {
                 .get(&Target::Issue(*id))
                 .is_some_and(|focus| focus.is_focused(window))
         })?;
-        let moved = self.here.replace(ids[at]) != Some(ids[at]);
-        if moved && window.last_input_was_keyboard() {
-            let (top, view) = (list.top() + height * at, self.scroll.bounds());
-            let by = if top < view.top() {
-                view.top() - top
-            } else {
-                (view.bottom() - top - height).min(px(0.))
-            };
-            if by != px(0.) {
-                let offset = self.scroll.offset();
-                self.scroll.set_offset(point(offset.x, offset.y + by));
-                // This frame is laid out already, and a notify while drawing is dropped.
-                let workspace = cx.entity_id();
-                cx.defer(move |cx| cx.notify(workspace));
-            }
-        }
+        let row = Bounds::new(
+            point(list.left(), list.top() + height * at),
+            size(list.size.width, height),
+        );
+        self.reveal(ids[at], row, window, cx);
         Some(at)
+    }
+
+    /// Scrolls the page, and the board sideways, to the row or card at `place` when the keys have
+    /// just moved to it.
+    fn reveal(
+        &mut self,
+        id: IssueId,
+        place: Bounds<Pixels>,
+        window: &Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let moved = self.here.replace(id) != Some(id);
+        if !moved || !window.last_input_was_keyboard() {
+            return;
+        }
+        // How far `start..end` is outside `from..to`; the start wins when it cannot all fit.
+        let by = |start: Pixels, end: Pixels, from: Pixels, to: Pixels| {
+            if start < from {
+                from - start
+            } else {
+                (to - end).min(px(0.)).max(from - start)
+            }
+        };
+        let view = self.scroll.bounds();
+        let down = by(place.top(), place.bottom(), view.top(), view.bottom());
+        let board = self.work.as_ref().filter(|work| work.board);
+        let side = board.map_or(px(0.), |work| {
+            let view = work.across.bounds();
+            let side = by(place.left(), place.right(), view.left(), view.right());
+            let offset = work.across.offset();
+            work.across.set_offset(point(offset.x + side, offset.y));
+            side
+        });
+        if down != px(0.) || side != px(0.) {
+            let offset = self.scroll.offset();
+            self.scroll.set_offset(point(offset.x, offset.y + down));
+            // This frame is laid out already, and a notify while drawing is dropped.
+            let workspace = cx.entity_id();
+            cx.defer(move |cx| cx.notify(workspace));
+        }
     }
 }
 

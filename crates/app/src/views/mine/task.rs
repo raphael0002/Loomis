@@ -96,14 +96,7 @@ pub(super) struct Task {
 }
 
 impl Task {
-    fn of(model: &client::Model, mine: &Mine) -> Self {
-        let mut subs = (0, 0);
-        for sub in model.sub_issues(mine.issue.id) {
-            if let Some(state) = model.states().find(|state| state.id == sub.state) {
-                let (done, counted) = progress_step(state.category);
-                subs = (subs.0 + done, subs.1 + counted);
-            }
-        }
+    fn of(model: &client::Model, mine: &Mine, subs: (u32, u32)) -> Self {
         Self {
             id: mine.issue.id,
             key: issue_key(model, mine.issue),
@@ -605,6 +598,15 @@ fn row(
 pub(super) fn tasks_of(this: &Workspace, ids: impl Iterator<Item = IssueId>) -> Vec<Task> {
     let model = this.engine.model();
     let states: HashMap<_, _> = model.states().map(|state| (state.id, state)).collect();
+    // One pass for all of them: asked row by row, each would look through every issue.
+    let mut subs: HashMap<IssueId, (u32, u32)> = HashMap::new();
+    for sub in model.issues() {
+        if let (Some(parent), Some(state)) = (sub.parent, states.get(&sub.state)) {
+            let (done, counted) = progress_step(state.category);
+            let sum = subs.entry(parent).or_default();
+            *sum = (sum.0 + done, sum.1 + counted);
+        }
+    }
     ids.filter_map(|id| {
         let issue = model.issue(id)?;
         let mine = Mine {
@@ -612,7 +614,11 @@ pub(super) fn tasks_of(this: &Workspace, ids: impl Iterator<Item = IssueId>) -> 
             project: model.project(issue.project)?,
             state: states.get(&issue.state)?,
         };
-        Some(Task::of(&model, &mine))
+        Some(Task::of(
+            &model,
+            &mine,
+            subs.get(&id).copied().unwrap_or_default(),
+        ))
     })
     .collect()
 }

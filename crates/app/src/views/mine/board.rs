@@ -1,6 +1,6 @@
 //! My tasks as a board: a column per group, its cards dragged between them
 //! (`design/v3/source/MyTasks.dc.html:123-125`).
-use domain::Priority;
+use domain::{IssueId, Priority};
 use gpui_kit::{
     AnyElement, ClickEvent, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, div,
     prelude::*, relative, transparent_black,
@@ -123,6 +123,34 @@ fn card(
         )
 }
 
+/// A column's cards; one the keys have just moved to is scrolled into view.
+fn stack(
+    cards: Vec<AnyElement>,
+    places: Vec<(IssueId, FocusHandle)>,
+    cx: &Context<Workspace>,
+) -> Div {
+    let workspace = cx.entity();
+    div()
+        .on_children_prepainted(move |bounds, window, cx| {
+            let on = places.iter().zip(&bounds);
+            let Some(((id, _), place)) = on
+                .into_iter()
+                .find(|((_, focus), _)| focus.is_focused(window))
+            else {
+                return;
+            };
+            workspace.update(cx, |this, cx| {
+                if let Some(screen) = &mut this.mine {
+                    screen.reveal(*id, *place, window, cx);
+                }
+            });
+        })
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .children(cards)
+}
+
 /// One column: its heading, its cards and, past the first ones, a way to more.
 fn column(
     this: &mut Workspace,
@@ -137,9 +165,11 @@ fn column(
     let rest = total.saturating_sub(shown);
     let tasks = tasks_of(this, group.ids.iter().copied().take(shown));
     let mut cards: Vec<AnyElement> = Vec::with_capacity(tasks.len());
+    let mut places = Vec::with_capacity(tasks.len());
     for task in &tasks {
         let screen = this.mine.as_mut()?;
         let focus = screen.row_focus(Target::Issue(task.id), cx);
+        places.push((task.id, focus.clone()));
         let work = screen.work.as_ref()?;
         let (faint, chosen) = (
             work.dragged == Some(task.id),
@@ -177,7 +207,7 @@ fn column(
         .border_color(page.b1)
         .bg(page.thead)
         .child(head)
-        .child(div().flex().flex_col().gap(px(6.)).children(cards))
+        .child(stack(cards, places, cx))
         .when(rest > 0, |column| {
             let (hov, label) = (page.hov, format!("Show more, {rest} left"));
             column.child(
@@ -222,6 +252,7 @@ pub(super) fn render(
     for (at, group) in groups.iter().enumerate() {
         columns.push(column(this, at, group, p, cx)?);
     }
+    let across = this.work()?.across.clone();
     Some(
         div()
             .id("work-board")
@@ -229,6 +260,7 @@ pub(super) fn render(
             .aria_label("Board")
             .w_full()
             .overflow_x_scroll()
+            .track_scroll(&across)
             .pb(px(4.))
             .flex()
             .gap(px(14.))

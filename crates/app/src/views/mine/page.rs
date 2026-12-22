@@ -3,6 +3,8 @@
 use std::f32::consts::FRAC_PI_2;
 
 use domain::logged_text;
+use std::collections::HashSet;
+
 use gpui_kit::{
     AnyElement, BoxShadow, Div, Focusable, FontWeight, Role, SharedString, Stateful,
     Transformation, Window,
@@ -20,7 +22,7 @@ use super::{
         panel::Property,
         planning::today,
     },
-    board,
+    Target, board,
     menu::{self, Kind, stage_icon},
     task::{Fit, lines},
     work::{DAY_TARGET, Group, Key, Mark, Shown, Tab, Work},
@@ -781,9 +783,11 @@ pub(super) fn render(
     if !cx.has_active_drag() {
         work.dragged = None;
     }
-    // A task that left the page is no longer selected.
-    work.chosen
-        .retain(|id| shown.groups.iter().any(|group| group.ids.contains(id)));
+    // A task that left the page, or was folded away, is no longer selected.
+    if !work.chosen.is_empty() {
+        let there: HashSet<Target> = order.iter().copied().collect();
+        work.chosen.retain(|id| there.contains(&Target::Issue(*id)));
+    }
     let on_board = work.board;
     let folded = work.folded.clone();
 

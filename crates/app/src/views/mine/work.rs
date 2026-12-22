@@ -7,7 +7,7 @@ use domain::{
     WorkflowStateId, Workload,
 };
 use gpui_kit::{
-    Entity, FocusHandle, Focusable, Subscription, Window,
+    Entity, FocusHandle, Focusable, ScrollHandle, Subscription, Window,
     component::input::{InputEvent, InputState},
     prelude::*,
 };
@@ -20,6 +20,7 @@ use super::{
         panel::{Property, priority_label},
         picker::Value,
         planning::{date_text, issue_key, today},
+        refused,
     },
     Target,
     menu::{Kind, Menu},
@@ -126,6 +127,8 @@ pub(in crate::views) struct Work {
     /// List and Board.
     pub(super) views: [FocusHandle; 2],
     pub(super) chosen: HashSet<IssueId>,
+    /// The board's own scroll, sideways.
+    pub(super) across: ScrollHandle,
     pub(super) folded: HashSet<Key>,
     /// How many cards a board column shows, once it was asked for more than the first ones.
     pub(super) longer: HashMap<Key, usize>,
@@ -165,6 +168,7 @@ impl Work {
             board: false,
             views: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             chosen: HashSet::new(),
+            across: ScrollHandle::new(),
             folded: HashSet::new(),
             longer: HashMap::new(),
             dragged: None,
@@ -534,15 +538,21 @@ impl Workspace {
     pub(super) fn put_in(&mut self, ids: &[IssueId], key: Key, cx: &mut Context<Self>) {
         let today = today();
         let (mut ops, mut keys, mut lacking) = (Vec::new(), Vec::new(), None);
+        let mut without = 0;
         for &id in ids {
             match self.put_op(id, key, today) {
                 Ok(None) => {}
                 Ok(Some(op)) => {
-                    ops.push(op);
                     let model = self.engine.model();
-                    keys.extend(model.issue(id).map(|issue| issue_key(&model, issue)));
+                    if refused(&model, &op).is_none() {
+                        keys.extend(model.issue(id).map(|issue| issue_key(&model, issue)));
+                    }
+                    ops.push(op);
                 }
-                Err(why) => lacking = Some(why),
+                Err(why) => {
+                    lacking = Some(why);
+                    without += 1;
+                }
             }
         }
         if ops.is_empty() {
@@ -552,7 +562,11 @@ impl Workspace {
             return;
         }
         if let Some(step) = self.edit(ops, cx) {
-            self.show_undo(moved_text(&keys, key, today), step, cx);
+            let mut text = moved_text(&keys, key, today);
+            if without > 0 {
+                text = format!("{text}, {without} without that status left");
+            }
+            self.show_undo(text, step, cx);
         }
     }
 
