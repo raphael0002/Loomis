@@ -276,8 +276,19 @@ pub(super) fn card(
         ),
         Burn::Ready(chart) => ready(this, chart, window, p, cx),
     };
+    // A blank line until there are figures, so the tasks under the card stay put.
+    let sub = sub.map_or_else(
+        || {
+            div()
+                .id("sprints-burndown-sub")
+                .text_size(px(12.5))
+                .child("\u{a0}")
+        },
+        |sub| kit::sub("sprints-burndown-sub", sub, &page),
+    );
     kit::card(&page)
         .id("sprints-burndown")
+        .debug_selector(|| "sprints-burndown".to_owned())
         .role(Role::Group)
         .aria_label("Burndown")
         .px(px(16.))
@@ -286,14 +297,7 @@ pub(super) fn card(
         .flex()
         .flex_col()
         .gap(px(14.))
-        .child(
-            kit::card_head(
-                "Work left",
-                sub.map(|sub| kit::sub("sprints-burndown-sub", sub, &page)),
-                &page,
-            )
-            .children(tabs),
-        )
+        .child(kit::card_head("Work left", Some(sub), &page).children(tabs))
         .child(body)
         .child(legend(&page))
 }
