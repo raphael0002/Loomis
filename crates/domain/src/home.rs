@@ -1,5 +1,5 @@
 //! Home: which of a person's open issues need them now, and how far each project has come.
-use crate::{Day, StatusCategory};
+use crate::{Day, Health, StatusCategory};
 
 /// Home's My focus tabs (`Dashboard.dc.html:177-180`): what is due by today, within a week, or
 /// already late.
@@ -173,6 +173,40 @@ pub fn timesheet<K: Ord + Copy>(entries: &[(K, Day, u16, bool)], monday: Day) ->
         }
     }
     rows.into_values().collect()
+}
+
+/// The pill on a Home project row (`Dashboard.dc.html:116-121`): past its budget first, else the
+/// project's health from its dates (UX-06 D8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    OnTrack,
+    AtRisk,
+    OffTrack,
+    OverBudget,
+}
+
+/// A project's standing from its health and the share of its budget used; `None` when it has
+/// no dates and is within budget, or has neither.
+pub fn standing(health: Option<Health>, budget_percent: Option<u32>) -> Option<Standing> {
+    if budget_percent.is_some_and(|percent| percent > 100) {
+        return Some(Standing::OverBudget);
+    }
+    health.map(|health| match health {
+        Health::OnTrack => Standing::OnTrack,
+        Health::AtRisk => Standing::AtRisk,
+        Health::OffTrack => Standing::OffTrack,
+    })
+}
+
+/// Of milestone targets in plan order, the earliest due today or later; the first in plan order
+/// on a tie. Undated and past milestones are never next.
+pub fn next_milestone(targets: &[Option<Day>], today: Day) -> Option<usize> {
+    targets
+        .iter()
+        .enumerate()
+        .filter_map(|(at, target)| target.filter(|day| *day >= today).map(|day| (day, at)))
+        .min()
+        .map(|(_, at)| at)
 }
 
 #[cfg(test)]

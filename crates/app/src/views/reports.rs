@@ -53,7 +53,11 @@ struct Report {
 
 /// `project`'s logged minutes, cost and budgets; money only with `currency`, which finance
 /// members have.
-fn spend(model: &client::Model, project: ProjectId, currency: Option<Currency>) -> Spend {
+pub(super) fn spend(
+    model: &client::Model,
+    project: ProjectId,
+    currency: Option<Currency>,
+) -> Spend {
     let amount = |kind| model.budget(project, kind).map(|b| b.amount);
     Spend {
         minutes: i64::try_from(model.logged_minutes(project)).unwrap_or(i64::MAX),

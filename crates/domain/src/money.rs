@@ -326,6 +326,17 @@ impl Spend {
         let money = money.map(|b| burn(self.cost, b, &[]).percent);
         hours.max(money)
     }
+
+    /// Budget used to the nearest percent, as Home's project rows show it
+    /// (`Dashboard.dc.html:200`): the money budget when set, else the hours budget; `None`
+    /// with neither.
+    pub fn budget_percent(&self) -> Option<u32> {
+        match self.budgets() {
+            (_, Some(money)) => Some(nearest_percent(self.cost, money)),
+            (Some(hours), None) => Some(nearest_percent(self.minutes, hours)),
+            (None, None) => None,
+        }
+    }
 }
 
 /// Spend across projects. Only budgeted projects count against budgets, so an unbudgeted

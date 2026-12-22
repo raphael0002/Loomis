@@ -194,7 +194,7 @@ pub(super) fn avatar_slots(model: &client::Model) -> HashMap<UserId, usize> {
 }
 
 /// Schedule against leaf work done (UX-06 D8); `None` without both dates or open work.
-fn project_health(model: &client::Model, project: ProjectId) -> Option<Health> {
+pub(super) fn project_health(model: &client::Model, project: ProjectId) -> Option<Health> {
     let row = model.project(project)?;
     let category: HashMap<_, _> = model.states().map(|s| (s.id, s.category)).collect();
     let issues: Vec<_> = model

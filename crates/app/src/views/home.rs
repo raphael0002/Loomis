@@ -1,18 +1,18 @@
 //! The Dashboard's pieces for Home (`design/v3/source/Dashboard.dc.html`): the header, the
-//! "This week" strip and My focus. `mine.rs` owns the screen and its rows.
+//! "This week" strip, My focus, Hours by day and Projects. `mine.rs` owns the screen and its rows.
 use crate::scale::px;
 use domain::{
-    BulkMove, FocusRange, HomeCounts, IssueId, StatusCategory, WEEK_TARGET_MINUTES, WeekHours,
-    duration_text, logged_text, progress_percent,
+    BulkMove, FocusRange, HomeCounts, IssueId, Standing, StatusCategory, WEEK_TARGET_MINUTES,
+    WeekHours, duration_text, logged_text, progress_percent,
 };
 use gpui_kit::{
     AnimationExt, AnyElement, ClickEvent, Div, FocusHandle, FontWeight, KeyboardButton,
     KeyboardClickEvent, Rgba, Role, SharedString, Stateful, Toggled, Window, div, prelude::*,
-    transparent_black,
+    relative, transparent_black,
 };
 
 use super::{
-    CreateIssue, OpenTimeline, Workspace, list,
+    CreateIssue, OpenReports, OpenTimeline, Workspace, list,
     mine::{Line, Target},
     picker::Value,
 };
@@ -743,4 +743,233 @@ fn day_column(
                 })
                 .child(short),
         )
+}
+
+/// The table's fixed columns. Budget is the design's 190; Status and Next stand in for the
+/// browser's auto layout at 1440 (`Dashboard.dc.html:111-113`).
+const STATUS_W: f32 = 120.;
+const BUDGET_W: f32 = 190.;
+const NEXT_W: f32 = 220.;
+
+/// The pill's words (`Dashboard.dc.html:200`).
+pub(super) fn standing_text(standing: Standing) -> &'static str {
+    match standing {
+        Standing::OnTrack => "On track",
+        Standing::AtRisk => "At risk",
+        Standing::OffTrack => "Off track",
+        Standing::OverBudget => "Over budget",
+    }
+}
+
+/// Projects: a table of every live project, with a way to Reports (`Dashboard.dc.html:110-125`).
+pub(super) fn projects_card(
+    rows: Vec<AnyElement>,
+    reports: &FocusHandle,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let head = |text: &'static str| {
+        div()
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(page.mu)
+            .child(text)
+    };
+    div()
+        .id("home-projects")
+        .role(Role::Group)
+        .aria_label("Projects")
+        .min_w_0()
+        .rounded(px(14.))
+        .border_1()
+        .border_color(page.b1)
+        .bg(page.card)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .pt(px(14.))
+                .px(px(16.))
+                .pb(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(page.tx)
+                        .child("Projects"),
+                )
+                .child(
+                    div()
+                        .id("home-view-reports")
+                        .debug_selector(|| "home-view-reports".to_owned())
+                        .role(Role::Button)
+                        .aria_label("View reports")
+                        .track_focus(reports)
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(transparent_black())
+                        .focus_visible(|link| link.border_color(tokens::FOCUS_RING))
+                        .cursor_pointer()
+                        .text_size(px(12.5))
+                        .text_color(page.mu)
+                        .on_click(cx.listener(|_, _, window, cx| {
+                            window.dispatch_action(Box::new(OpenReports), cx);
+                        }))
+                        .child("View reports"),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .py(px(6.))
+                .child(head("Project").flex_1().px(px(16.)))
+                .child(head("Status").w(px(STATUS_W)).flex_none())
+                .child(head("Budget").w(px(BUDGET_W)).flex_none().px(px(1.)))
+                .child(
+                    head("Next")
+                        .w(px(NEXT_W))
+                        .flex_none()
+                        .pr(px(16.))
+                        .flex()
+                        .justify_end(),
+                ),
+        )
+        .child(
+            div()
+                .id("home-project-rows")
+                .role(Role::List)
+                .aria_label("Projects")
+                .children(rows),
+        )
+}
+
+/// The Budget cell: a 5 px track filled up to 100% and the percent beside it.
+fn budget_cell(budget: Option<u32>, fill: Rgba, page: &tokens::PageColors) -> Div {
+    div()
+        .w(px(BUDGET_W))
+        .flex_none()
+        .px(px(1.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .children(budget.map(|percent| {
+            div()
+                .flex_1()
+                .h(px(5.))
+                .rounded(px(3.))
+                .bg(page.track)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .rounded(px(3.))
+                        .bg(fill)
+                        .w(relative(ui::share(percent.min(100).into(), 100))),
+                )
+        }))
+        .child(
+            div()
+                .w(px(40.))
+                .flex_none()
+                .font_family(theme::MONO)
+                .font_features(theme::tabular())
+                .text_size(px(12.))
+                .text_color(page.tx3)
+                .child(budget.map_or_else(String::new, |percent| format!("{percent}%"))),
+        )
+}
+
+/// One project row: name, pill, budget used and next milestone. Enter or a click opens it.
+pub(super) fn project_row(
+    line: Line,
+    focus: &FocusHandle,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let page = tokens::page(p.mode);
+    let target = line.target;
+    let label = line.label();
+    let (fill_pill, text_pill, fill) = match line.standing {
+        Some(Standing::AtRisk) => (page.warn_bg, page.warn_fg, tokens::MARK_DOING),
+        Some(Standing::OffTrack | Standing::OverBudget) => {
+            (page.bad_bg, page.bad_fg, tokens::MARK_LATE)
+        }
+        Some(Standing::OnTrack) | None => (page.ok_bg, page.ok_fg, page.tx2),
+    };
+    let row = div()
+        .id(SharedString::from(format!("mine-{label}")))
+        .role(Role::ListItem)
+        .aria_label(label)
+        .track_focus(focus)
+        // 45 px under the 1 px rule above: the design's 46 px row. The clear frame turns into
+        // the focus ring.
+        .h(px(45.))
+        .border_1()
+        .border_color(transparent_black())
+        .flex()
+        .items_center()
+        .text_size(px(13.))
+        .cursor_pointer()
+        .hover(move |row| row.bg(page.row_hov_card))
+        .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
+        .on_click(cx.listener(move |this, _, window, cx| this.open_line(target, window, cx)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .px(px(16.))
+                .flex()
+                .items_center()
+                .gap(px(9.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(page.tx)
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(8.))
+                        .rounded_full()
+                        .bg(theme::hex(&line.colour, p.accent)),
+                )
+                .child(div().min_w_0().truncate().child(line.text)),
+        )
+        .child(
+            div()
+                .w(px(STATUS_W))
+                .flex_none()
+                .flex()
+                .children(line.standing.map(|standing| {
+                    div()
+                        .h(px(22.))
+                        .px(px(8.))
+                        .rounded_full()
+                        .bg(fill_pill)
+                        .text_color(text_pill)
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .child(standing_text(standing))
+                })),
+        )
+        .child(budget_cell(line.budget, fill, &page))
+        .child(
+            div()
+                .w(px(NEXT_W))
+                .flex_none()
+                .pr(px(16.))
+                .flex()
+                .justify_end()
+                .text_size(px(12.5))
+                .text_color(page.tx3)
+                .child(div().min_w_0().truncate().child(line.detail)),
+        );
+    div()
+        .border_t_1()
+        .border_color(page.b1)
+        .child(row)
+        .into_any_element()
 }

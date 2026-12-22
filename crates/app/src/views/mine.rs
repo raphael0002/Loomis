@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::scale::px;
 use domain::{
-    Day, FocusRange, HomeCounts, IssueId, ProjectId, StatusCategory, WeekHours, WorkflowStateId,
-    home_counts, progress_percent, progress_step, week_hours,
+    Day, FocusRange, HomeCounts, IssueId, ProjectId, Standing, StatusCategory, WeekHours,
+    WorkflowStateId, home_counts, next_milestone, standing, week_hours,
 };
 use gpui_kit::{
     AnyElement, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*,
@@ -16,6 +16,7 @@ use protocol::IssueRow;
 use super::{
     CreateIssue, OpenHome, OpenMyIssues, Workspace, home,
     planning::{self, date_text, day_text, today},
+    project_header, reports,
     sidebar::control,
 };
 use crate::{icons::Icon, theme, ui, ui::tokens};
@@ -42,6 +43,8 @@ pub(super) struct Screen {
     /// Hours by day: the day under the pointer and each day's tab stop.
     pub(super) hover_day: Option<usize>,
     days: [FocusHandle; 7],
+    /// Projects' View reports link.
+    reports: FocusHandle,
     rows: HashMap<Target, FocusHandle>,
 }
 
@@ -73,8 +76,9 @@ pub(super) struct Line {
     /// The project's colour, as stored.
     pub(super) colour: String,
     pub(super) overdue: bool,
-    /// Percent done, for project rows.
-    pub(super) progress: Option<u8>,
+    /// Project rows: the pill and the share of the budget used.
+    pub(super) standing: Option<Standing>,
+    pub(super) budget: Option<u32>,
     /// Home: closed from its box, shown struck through.
     pub(super) done: bool,
     /// Home: due today.
@@ -83,6 +87,16 @@ pub(super) struct Line {
 
 impl Line {
     pub(super) fn label(&self) -> String {
+        if let Target::Project(_) = self.target {
+            let mut parts = vec![self.title.clone()];
+            parts.extend(self.standing.map(|s| home::standing_text(s).to_owned()));
+            parts.push(
+                self.budget
+                    .map_or_else(|| "no budget".to_owned(), |p| format!("{p}% of budget")),
+            );
+            parts.push(self.detail.clone());
+            return parts.join(", ");
+        }
         let mut parts = vec![self.title.as_str()];
         parts.extend(self.project.as_deref());
         let detail = if self.done {
@@ -91,8 +105,6 @@ impl Line {
             self.detail.as_str()
         };
         parts.extend(Some(detail).filter(|d| !d.is_empty()));
-        let percent = self.progress.map(|percent| format!("{percent}%"));
-        parts.extend(percent.as_deref());
         parts.join(", ")
     }
 }
@@ -191,7 +203,8 @@ fn focus_group(
                 detail: due_label(due, today),
                 colour: o.colour.to_owned(),
                 overdue: !done && due < today,
-                progress: None,
+                standing: None,
+                budget: None,
                 done,
                 due_today: !done && due == today,
             }
@@ -231,7 +244,8 @@ fn group(
                 overdue: o.issue.due.is_some_and(|due| due < today),
                 done: false,
                 due_today: false,
-                progress: None,
+                standing: None,
+                budget: None,
             }
         })
         .collect();
@@ -281,6 +295,7 @@ impl Workspace {
                 ticked: HashMap::new(),
                 hover_day: None,
                 days: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+                reports: cx.focus_handle().tab_stop(true),
                 rows: HashMap::new(),
             });
         }
@@ -381,7 +396,7 @@ impl Workspace {
             Kind::MyIssues => "Nothing is assigned to you.",
         });
         let projects = if kind == Kind::Home {
-            self.project_progress()
+            self.project_rows()
         } else {
             None
         };
@@ -396,41 +411,54 @@ impl Workspace {
         })
     }
 
-    /// Each live project with how much of its work is done, canceled issues aside.
-    fn project_progress(&self) -> Option<Group> {
+    /// Each live project: its standing, budget used and next milestone (`Dashboard.dc.html:110-125`).
+    fn project_rows(&self) -> Option<Group> {
         let model = self.engine.model();
-        let category: HashMap<_, _> = model.states().map(|s| (s.id, s.category)).collect();
-        let mut counts: HashMap<ProjectId, (u32, u32)> = HashMap::new();
-        for issue in model.issues().filter(|issue| !issue.archived) {
-            if let Some(category) = category.get(&issue.state) {
-                let (done, total) = progress_step(*category);
-                let count = counts.entry(issue.project).or_default();
-                *count = (count.0 + done, count.1 + total);
-            }
-        }
+        let currency = model.currency().filter(|_| model.finance());
+        let today = super::planning::today();
         let mut projects: Vec<_> = model.projects().filter(|p| !p.archived).collect();
         projects.sort_by(|a, b| a.name.cmp(&b.name).then(a.key.cmp(&b.key)));
         let lines: Vec<Line> = projects
             .into_iter()
             .map(|project| {
-                let (done, total) = counts.get(&project.id).copied().unwrap_or_default();
+                let budget = reports::spend(&model, project.id, currency).budget_percent();
+                let health = project_header::project_health(&model, project.id);
+                let milestones = model.milestones(project.id);
+                let targets: Vec<Option<Day>> = milestones.iter().map(|m| m.target).collect();
+                let next = next_milestone(&targets, today)
+                    .and_then(|at| Some((milestones.get(at)?, targets[at]?)))
+                    .map_or_else(
+                        || {
+                            let dated = targets.iter().any(Option::is_some);
+                            if dated {
+                                "No upcoming dates"
+                            } else {
+                                "No dates set"
+                            }
+                            .to_owned()
+                        },
+                        |(milestone, day)| {
+                            format!("{} · {}", milestone.name, date_text(day, today))
+                        },
+                    );
                 Line {
                     target: Target::Project(project.id),
                     title: project.name.clone(),
                     key: None,
                     text: project.name.clone(),
                     project: None,
-                    detail: format!("{done} of {total} done"),
+                    detail: next,
                     colour: project.color.clone(),
                     overdue: false,
                     done: false,
                     due_today: false,
-                    progress: Some(progress_percent(done, total)),
+                    standing: standing(health, budget),
+                    budget,
                 }
             })
             .collect();
         (!lines.is_empty()).then_some(Group {
-            name: "Project progress",
+            name: "Projects",
             lines,
         })
     }
@@ -577,9 +605,7 @@ pub(super) fn render(
     let page = page(kind);
     let (name, page) = if let Some((me, week, budget)) = inputs {
         let (hello, date) = greeting(home::first_name(&me));
-        let projects = projects.map(|group| {
-            card(Some("Projects"), &p).children(lists(vec![group], screen, roving, false, &p, cx))
-        });
+        let projects = projects.map(|group| project_card(group, screen, roving, &p, cx));
         let page = page
             .child(home::header(hello, date, &timeline, &new_issue, &p))
             .children(summary.map(|counts| {
@@ -658,6 +684,26 @@ fn page(kind: Kind) -> Stateful<Div> {
         Kind::Home => page.pt(px(24.)).pb(px(32.)).gap(px(20.)),
         Kind::MyIssues => page.pt(px(20.)).pb(px(28.)).gap(px(18.)),
     }
+}
+
+/// Home's Projects table, its rows in the screen's roving focus.
+fn project_card(
+    group: Group,
+    screen: &mut Screen,
+    roving: Option<Target>,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let rows: Vec<AnyElement> = group
+        .lines
+        .into_iter()
+        .map(|line| {
+            let focus = row_focus(screen, line.target, roving, cx);
+            home::project_row(line, &focus, p, cx)
+        })
+        .collect();
+    let reports = screen.reports.clone();
+    home::projects_card(rows, &reports, p, cx)
 }
 
 /// `target`'s row handle, the screen's one tab stop when it is `roving`.
@@ -849,19 +895,6 @@ fn row(
                 .text_size(px(13.5))
                 .child(line.text),
         )
-        .when_some(line.progress, |row, percent| {
-            row.child(div().w(px(160.)).flex_none().child(ui::meter(
-                &[(f32::from(percent) / 100., colour)], p)))
-            .child(
-                div()
-                    .w(px(40.))
-                    .flex_none()
-                    .font_family(theme::MONO)
-                    .text_size(px(11.5))
-                    .text_color(p.text_muted)
-                    .child(format!("{percent}%")),
-            )
-        })
         .when_some(line.project, |row, project| {
             row.child(
                 div()
