@@ -895,13 +895,18 @@ fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
     };
     let open = this.title_menu == Some(Menu::Account);
     let (hov, ring) = (t.hov, tokens::FOCUS_RING);
-    let avatar = profile_avatar(&this.user_name, 30., &p);
+    let avatar = profile_avatar(this, 30., &p);
+    let label = if online(this) {
+        format!("Account menu for {}", this.user_name)
+    } else {
+        format!("Account menu for {}, offline", this.user_name)
+    };
     // The 1 px focus border comes out of the design's 7 x 8 padding, so the row stays 44 px.
     let row = div()
         .id("account")
         .debug_selector(|| "account".to_owned())
         .role(Role::Button)
-        .aria_label(format!("Account menu for {}", this.user_name))
+        .aria_label(label)
         .track_focus(&this.sidebar.account)
         .flex()
         .items_center()
@@ -962,10 +967,10 @@ fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
 }
 
 /// The signed-in person's avatar in the design's `av` and `avFg`, with the 9 px presence dot
-/// ringed in the sidebar's background.
-fn profile_avatar(name: &str, size: f32, p: &theme::Palette) -> Div {
+/// ringed in the sidebar's background: green online, grey otherwise.
+fn profile_avatar(this: &Workspace, size: f32, p: &theme::Palette) -> Div {
     let t = tokens::sidebar(p.mode);
-    ui::avatar(name, size, false, p)
+    ui::avatar(&this.user_name, size, false, p)
         .bg(t.av)
         .text_color(t.av_fg)
         .child(
@@ -975,10 +980,16 @@ fn profile_avatar(name: &str, size: f32, p: &theme::Palette) -> Div {
                 .bottom(px(-1.))
                 .size(px(9.))
                 .rounded_full()
-                .bg(t.presence)
+                .bg(if online(this) { t.presence } else { t.mu2 })
                 .border_2()
                 .border_color(t.bg),
         )
+}
+
+/// Whether the server hears this window. The sample workspace has no server and shows the
+/// design's green dot.
+fn online(this: &Workspace) -> bool {
+    cfg!(feature = "demo") || this.engine.watch().borrow().connection == client::Connection::Online
 }
 
 /// Opens the account menu with focus on its first row, or closes it.

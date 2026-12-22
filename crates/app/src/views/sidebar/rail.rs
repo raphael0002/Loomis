@@ -445,7 +445,7 @@ fn account(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Div {
         .cursor_pointer()
         .focus_visible(move |style| style.border_color(ring))
         .on_click(cx.listener(|this, _, window, cx| super::toggle_account(this, window, cx)))
-        .child(super::profile_avatar(&this.user_name, 32., p));
+        .child(super::profile_avatar(this, 32., p));
     div()
         .relative()
         .flex_none()

@@ -6,7 +6,7 @@ use crate::scale::px;
 use client::Engine;
 use domain::{
     BulkMove, Grouping, IssueId, MembershipStatus, MilestoneId, Order, Priority, ProjectId, Ranked,
-    StatusCategory, UserId, WorkflowStateId, bulk_target, priority_rank,
+    StatusCategory, UserId, WorkflowStateId, bulk_target, can_create_project, priority_rank,
 };
 use gpui_kit::{
     AnyElement, Div, DragMoveEvent, ElementId, FocusHandle, FontWeight, ListAlignment, ListOffset,
@@ -22,8 +22,8 @@ use gpui_kit::{
 use protocol::{IssueRow, Op, StateRow};
 
 use super::{
-    ArchiveIssue, CopyBranch, Layout, PickAssignee, PickDue, PickLabels, PickPriority, PickStatus,
-    TogglePin, ToggleTimer, Workspace, board,
+    ArchiveIssue, CopyBranch, CreateProject, Layout, PickAssignee, PickDue, PickLabels,
+    PickPriority, PickStatus, TogglePin, ToggleTimer, Workspace, board,
     panel::{PRIORITIES, Property, priority_label},
     picker::Value,
     planning, project_header,
@@ -1373,12 +1373,10 @@ pub(super) fn render(
             .map(|p| (p.id, SharedString::from(p.name.clone()), p.key.clone()))
     });
     let Some((project, name, key)) = project else {
-        // The sidebar carries the shortcut hint; this only keeps the pane from looking broken.
         return card
             .items_center()
             .justify_center()
-            .text_color(p.text_muted)
-            .child("Your projects and their issues show here.");
+            .child(no_project(&this.engine.model(), &p));
     };
     this.list.settle_drag(cx.has_active_drag());
     this.list.refresh(&this.engine, project, &key, &this.view);
@@ -1729,4 +1727,45 @@ impl Workspace {
         ops.extend(value.and_then(|value| self.pick_op(id, value)));
         Some(ops)
     }
+}
+
+/// The page without a project: the way to a first one, or to the sidebar's.
+fn no_project(model: &client::Model, p: &theme::Palette) -> Div {
+    let page = div().text_color(p.text_muted);
+    // Until this user's own row is here, nothing says whether there are projects.
+    let Some(actor) = model.actor(None) else {
+        return page.child("Loading your workspace…");
+    };
+    if model.projects().any(|project| !project.archived) {
+        return page.child("Pick a project in the sidebar to see its tasks.");
+    }
+    // The workspace's own setting stays on the server, which refuses with a reason.
+    if !can_create_project(&actor, None) {
+        return page.child("No projects yet. Ask an admin to add you to one.");
+    }
+    let title = "Create your first project";
+    page.max_w(px(380.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .text_center()
+        .gap(px(8.))
+        .child(
+            div()
+                .id("first-project-title")
+                .role(Role::Heading)
+                .aria_label(title)
+                .text_size(px(16.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.text)
+                .child(title),
+        )
+        .child("A project holds its tasks, timeline, sprints, documents and budget in one place.")
+        .child(
+            ui::sheet_button("first-project", "Create project", true, p)
+                .child("Create project")
+                .mt(px(8.))
+                .tooltip("Create project, Ctrl+Shift+N")
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateProject), cx)),
+        )
 }
