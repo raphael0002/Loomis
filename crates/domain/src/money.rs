@@ -112,7 +112,20 @@ impl Money {
     /// `-$1,100`; half a unit rounds up, and a currency without a symbol here ends in its code.
     pub fn short(&self) -> String {
         let scale = 10_u64.pow(self.currency.exponent());
-        let units = grouped((self.minor.unsigned_abs() + scale / 2) / scale);
+        self.with_symbol(&grouped((self.minor.unsigned_abs() + scale / 2) / scale))
+    }
+
+    /// The amount to the last minor unit behind the currency's symbol: `$45.00`.
+    pub fn exact(&self) -> String {
+        let text = self.to_string();
+        let amount = text
+            .split_once(' ')
+            .map_or(text.as_str(), |(amount, _)| amount);
+        self.with_symbol(amount.trim_start_matches('-'))
+    }
+
+    /// `amount` with the sign and the symbol, else the code, of this money.
+    fn with_symbol(&self, amount: &str) -> String {
         let sign = if self.minor < 0 { "-" } else { "" };
         let symbol = match self.currency.as_str() {
             "USD" => Some("$"),
@@ -123,8 +136,8 @@ impl Money {
             _ => None,
         };
         match symbol {
-            Some(symbol) => format!("{sign}{symbol}{units}"),
-            None => format!("{sign}{units} {}", self.currency),
+            Some(symbol) => format!("{sign}{symbol}{amount}"),
+            None => format!("{sign}{amount} {}", self.currency),
         }
     }
 }
@@ -204,6 +217,26 @@ pub struct Rate {
     /// What an hour is invoiced at, when the member has a bill rate.
     pub bill: Option<i64>,
     pub from: Day,
+}
+
+/// The default rate of `user` in force on `day`: the latest one started by then that is not for a
+/// single project.
+pub fn default_rate(user: UserId, day: Day, rates: &[Rate]) -> Option<&Rate> {
+    rates
+        .iter()
+        .filter(|rate| rate.user == user && rate.project.is_none() && rate.from <= day)
+        .max_by_key(|rate| rate.from)
+}
+
+/// What is left of an hour's `bill` after its `cost`, as a percent of the bill, rounded half away
+/// from zero; `None` with no bill.
+pub fn rate_margin(cost: i64, bill: i64) -> Option<i32> {
+    if bill == 0 {
+        return None;
+    }
+    // Round half away from zero: 405 tenths is 41 %, -405 is -41 %.
+    let share = (i128::from(bill) - i128::from(cost)) * 200 / i128::from(bill);
+    i32::try_from(i128::midpoint(share, share.signum())).ok()
 }
 
 /// Minutes someone logged on a day.
@@ -562,14 +595,7 @@ impl Profit {
 
     /// Profit as a percent of revenue, rounded half away from zero; `None` with no revenue.
     pub fn margin_percent(&self) -> Option<i32> {
-        let revenue = self.revenue.minor();
-        if revenue == 0 {
-            return None;
-        }
-        let share = i128::from(self.profit().minor()) * 200 / i128::from(revenue);
-        // Round half away from zero: 405 tenths is 41 %, -405 is -41 %.
-        let rounded = i128::midpoint(share, share.signum());
-        i32::try_from(rounded).ok()
+        rate_margin(self.total_cost().minor(), self.revenue.minor())
     }
 }
 

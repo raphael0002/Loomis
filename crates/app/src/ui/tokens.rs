@@ -72,6 +72,9 @@ pub(crate) const PRIORITY_LOW: Rgba = argb(0x22C55EFF);
 /// Marks the design draws the same in both themes: meter parts (done, in review, in
 /// progress), health dots and the milestone tick.
 pub(crate) const MARK_DONE: Rgba = argb(0x22C55EFF);
+/// Settings' "Connected" pill: fill and edge (`Settings.dc.html:155`).
+pub(crate) const CONNECTED: Rgba = argb(0x3CCB7F14);
+pub(crate) const CONNECTED_EDGE: Rgba = argb(0x3CCB7F33);
 pub(crate) const MARK_REVIEW: Rgba = argb(0x6366F1FF);
 pub(crate) const MARK_DOING: Rgba = argb(0xF59E0BFF);
 pub(crate) const MARK_LATE: Rgba = argb(0xEF4444FF);

@@ -126,6 +126,14 @@ icons! {
     Link => stroke "1.9", "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7";
     MarkDone => stroke "2.4", "M5 12l5 5l9-10";
     PutAway => stroke "1.8", "M5 12l5 5l9-10";
+    // The settings sections (`Settings.dc.html:127, 153, 226-233`).
+    NavGeneral => stroke "1.8", "M12 15a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM12 2v3M12 19v3M4.9 4.9L7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1";
+    NavMembers => stroke "1.8", "M9 11a4 4 0 1 0 0-8a4 4 0 1 0 0 8zM2 21c1-4 4-6 7-6s6 2 7 6M16 3.5a4 4 0 0 1 0 7.5M22 21c-.6-2.6-2-4.4-4-5.3";
+    NavRoles => stroke "1.8", "M12 3l8 3v6c0 4.5-3.4 8.3-8 9c-4.6-.7-8-4.5-8-9V6z";
+    NavRates => stroke "1.8", "M12 3v18M16 7.5C16 5.6 14.2 4.5 12 4.5S8 5.6 8 7.5S9.8 10.5 12 10.5S16 11.9 16 14S14.2 17.5 12 17.5S8 16.4 8 14.5";
+    NavIntegrations => stroke "1.8", "M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0zM12 16v5";
+    RatesLock => stroke "1.8", "M6 11V8a6 6 0 0 1 12 0v3M5 11h14v10H5z";
+    GithubCard => stroke "1.8", "M6 3a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM6 9v12M18 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 15V9a3 3 0 0 0-3-3h-4M13 3l-3 3l3 3";
     // My tasks (`MyTasks.dc.html:95-155, 187`).
     Chat => stroke "1.8", "M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z";
     ViewList => stroke "1.8", "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01";

@@ -135,7 +135,7 @@ pub(super) static COMMANDS: [Command; 111] = [
     command!("People", OpenPeople, ["ctrl-shift-m"], scope: Anywhere, listed: true),
     command!("Invite people", InvitePeople, ["i"], scope: People, listed: true),
     command!("Change role", ChangeRole, ["r"], scope: People, listed: false),
-    command!("Change project role", ChangeProjectRole, ["shift-r"], scope: People, listed: false),
+    command!("Change project role", ChangeProjectRole, ["shift-r"], scope: People, listed: true),
     command!("Archive or restore member", ArchivePerson, ["shift-delete"], scope: People, listed: false),
     command!("Copy invite", CopyInvite, ["shift-c"], scope: People, listed: false),
     command!("Give or take finance access", ToggleFinance, ["f"], scope: People, listed: false),
