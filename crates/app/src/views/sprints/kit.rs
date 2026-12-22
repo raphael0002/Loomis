@@ -142,7 +142,7 @@ pub(in crate::views) fn title(
 
 /// One figure of the strip under the title.
 pub(in crate::views) struct Figure {
-    pub(in crate::views) name: &'static str,
+    pub(in crate::views) name: SharedString,
     pub(in crate::views) meta: String,
     pub(in crate::views) meta_ink: Rgba,
     pub(in crate::views) value: String,
@@ -262,11 +262,13 @@ pub(in crate::views) fn search_field(
         .bg(page.card)
         .child(ui::icon(Icon::Search, 15., page.mu))
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(13.))
-                .child(Input::new(search).aria_label(label).appearance(false)),
+            div().flex_1().min_w_0().child(
+                Input::new(search)
+                    .aria_label(label)
+                    .appearance(false)
+                    .p_0()
+                    .text_size(px(13.)),
+            ),
         )
 }
 

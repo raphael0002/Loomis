@@ -717,15 +717,15 @@ pub(crate) fn breadcrumb(
 /// One cell of a v3 stat strip (`Reports.dc.html:103-105`): the name with a detail in its ink at
 /// the end, the figure, and its bar. As [`figure_in`], but every number is in the text face.
 pub(crate) fn stat(
-    name: &'static str,
+    name: impl Into<SharedString>,
     value: String,
     (detail, ink): (String, Rgba),
     track: Div,
     p: &Palette,
 ) -> Stateful<Div> {
-    let page = tokens::page(p.mode);
+    let (name, page) = (name.into(), tokens::page(p.mode));
     div()
-        .id(name)
+        .id(name.clone())
         .role(Role::Group)
         .aria_label(SharedString::from(format!("{name}, {value}, {detail}")))
         .flex_1()

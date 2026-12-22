@@ -331,6 +331,7 @@ fn row(
             .flex()
             .items_center()
     };
+    let disc = slot.map_or(page.tx3, |slot| tokens::disc(slot, &page));
     let inner = div()
         .id(SharedString::from(format!("member-{user}")))
         .role(Role::ListItem)
@@ -350,7 +351,12 @@ fn row(
         .child(
             cell(0)
                 .gap(px(12.))
-                .child(initials(&person.name, slot, 32., 11., p).font_weight(FontWeight::BOLD))
+                .child(
+                    initials(&person.name, slot, 32., 11., p)
+                        .bg(disc)
+                        .text_color(tokens::ON_DISC)
+                        .font_weight(FontWeight::BOLD),
+                )
                 .child(
                     div()
                         .min_w_0()

@@ -1014,6 +1014,8 @@ impl Render for Shell {
             .bg(p.surface)
             .text_color(p.text)
             .text_size(px(13.5))
+            // Geist's own line, which the design's `normal` is; GPUI's default is 1.618.
+            .line_height(relative(1.3))
             .font_family(theme::FONT)
             .key_context("SignIn")
             .on_action(|_: &ToggleTheme, window, cx| theme::toggle(window, cx))

@@ -348,7 +348,7 @@ fn day_button(
             this.press_sheet_menu(Open::Day, event, window, cx);
         }))
         .child(ui::icon(Icon::Calendar, 14., page.tx))
-        .child(shown);
+        .child(ui::words(shown));
     div().relative().child(button).children(menu)
 }
 

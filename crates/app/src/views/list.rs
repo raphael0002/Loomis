@@ -1423,8 +1423,7 @@ pub(super) fn render(
     let bar = view_bar::render(this, cx);
     // One toolbar row needs about 940 px of page; narrower, the view bar goes under the tabs.
     let page = f32::from(window.viewport_size().width)
-        - if this.prefs.hidden() { 68. } else { this.width }
-        - if this.panel_shown() { 420. } else { 0. };
+        - if this.prefs.hidden() { 68. } else { this.width };
     let header = project_header::render(this, project, name, bar, page >= 940., &p, cx);
     let filtered = !this.view.filter.is_empty();
     let searched = !this.view.query.trim().is_empty();
@@ -1629,7 +1628,7 @@ fn bulk_bar(count: usize, p: &theme::Palette, cx: &mut Context<Workspace>) -> St
             .text_color(page.onpri)
             .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
-            .child(label)
+            .child(ui::words(label))
     };
     div()
         .id("bulk-bar")

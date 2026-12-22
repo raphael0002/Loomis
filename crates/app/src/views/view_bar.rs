@@ -569,7 +569,7 @@ pub(super) fn render(
                 .size(px(15.))
                 .text_color(page.tx),
         )
-        .child(label)
+        .child(ui::words(label))
         .child(
             svg()
                 .path(IconName::ChevronDown.path())

@@ -672,7 +672,7 @@ fn health(
     }
     let all_points = health.waiting_points + health.planned_points;
     let share = |part: u32, all: u32| ui::share(part.into(), all.into());
-    let figure = |name: &'static str, meta: String, value: String, (part, all, ink)| Figure {
+    let figure = |name: SharedString, meta: String, value: String, (part, all, ink)| Figure {
         name,
         meta,
         meta_ink: page.mu,
@@ -682,7 +682,7 @@ fn health(
     };
     let items = |n: u32| count(usize::try_from(n).unwrap_or(usize::MAX));
     let owners = figure(
-        "Without an owner",
+        "Without an owner".into(),
         if health.unowned > 0 {
             "Assign before planning".to_owned()
         } else {
@@ -693,22 +693,22 @@ fn health(
     );
     [
         figure(
-            "Waiting to be planned",
+            "Waiting to be planned".into(),
             items(health.waiting),
             format!("{} pts", health.waiting_points),
             (health.waiting_points, all_points, page.b4),
         ),
         figure(
-            "Planned",
             target.map_or_else(
-                || items(health.planned),
-                |target| format!("{} \u{b7} {}", target.name, items(health.planned)),
+                || "Planned".into(),
+                |target| format!("Planned for {}", target.name).into(),
             ),
+            items(health.planned),
             format!("{} pts", health.planned_points),
             (health.planned_points, all_points, page.acc),
         ),
         figure(
-            "High priority",
+            "High priority".into(),
             format!("{} of {}", health.high, health.items()),
             items(health.high),
             (health.high, health.items(), tokens::MARK_LATE),
@@ -1087,11 +1087,12 @@ fn add_row(this: &mut Workspace, window: &Window, p: &Palette, cx: &mut Context<
                 .debug_selector(|| "backlog-add".to_owned())
                 .flex_1()
                 .min_w_0()
-                .text_size(px(13.5))
                 .child(
                     Input::new(&draft)
                         .aria_label("New backlog item")
-                        .appearance(false),
+                        .appearance(false)
+                        .p_0()
+                        .text_size(px(13.5)),
                 ),
         )
         .child(
@@ -1360,9 +1361,7 @@ fn by_person(items: &[Item], p: &Palette) -> Vec<(String, u32, Rgba)> {
             who.map_or_else(
                 || ("Unassigned".to_owned(), points, page.mu2),
                 |person| {
-                    let ink = person
-                        .slot
-                        .map_or(page.mu2, |slot| tokens::avatar(slot, p.mode).1);
+                    let ink = person.slot.map_or(page.mu2, tokens::person);
                     (person.first_name(), points, ink)
                 },
             )

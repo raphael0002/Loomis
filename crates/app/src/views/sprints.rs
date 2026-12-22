@@ -796,7 +796,7 @@ fn figures(sprint: &Sprint, burn: &Burn, day: Day, p: &Palette) -> [Figure; 4] {
     let all = points.committed;
     let (at, length) = sprint_day(sprint.starts, sprint.ends, day);
     let figure = |name: &'static str, meta: String, value: String, parts| Figure {
-        name,
+        name: name.into(),
         meta,
         meta_ink: page.mu,
         value,

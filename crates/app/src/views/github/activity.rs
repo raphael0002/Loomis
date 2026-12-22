@@ -270,7 +270,7 @@ fn strip(all: &[Link], p: &Palette) -> Stateful<Div> {
         "Code review at a glance",
         [
             Figure {
-                name: "Open",
+                name: "Open".into(),
                 meta: if drafts == 1 {
                     "1 draft".to_owned()
                 } else {
@@ -287,7 +287,7 @@ fn strip(all: &[Link], p: &Palette) -> Stateful<Div> {
                 mark: None,
             },
             Figure {
-                name: "Merged this week",
+                name: "Merged this week".into(),
                 meta,
                 meta_ink,
                 value: now.to_string(),
@@ -706,7 +706,7 @@ fn pull_row(link: &Link, place: &Line, now: i64, cx: &mut Context<Workspace>) ->
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(page.tx)
-                .child("Open")
+                .child(ui::words("Open"))
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     browse(&button_url, cx);
