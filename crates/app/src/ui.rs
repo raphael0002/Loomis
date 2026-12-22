@@ -659,3 +659,65 @@ pub(crate) fn row_action_button(
             window.dispatch_action(action.boxed_clone(), cx);
         })
 }
+
+/// "Workspace › Website relaunch › Backlog": 13 px muted parts with chevrons between, the page
+/// last in `tx2` (`Backlog.dc.html:48`).
+pub(crate) fn breadcrumb(
+    id: &'static str,
+    parts: impl IntoIterator<Item = SharedString>,
+    current: &'static str,
+    page: &tokens::PageColors,
+) -> Stateful<Div> {
+    let mu = page.mu;
+    div()
+        .id(id)
+        .role(Role::Navigation)
+        .aria_label("Breadcrumb")
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(13.))
+        .text_color(mu)
+        .children(
+            parts
+                .into_iter()
+                .flat_map(|part| [div().child(part), div().child(icon(Icon::Chevron, 12., mu))]),
+        )
+        .child(div().text_color(page.tx2).child(current))
+}
+
+/// One cell of a totals strip: name, a 20 px mono figure, and what it is of, a hairline to its
+/// right unless `last` (`Reports.dc.html:48-51`, `GitHub.dc.html:55`).
+pub(crate) fn total(
+    label: &'static str,
+    value: String,
+    sub: String,
+    ink: Rgba,
+    last: bool,
+    p: &Palette,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    div()
+        .id(label)
+        .role(Role::Group)
+        .aria_label(SharedString::from(format!("{label}, {value}, {sub}")))
+        .flex_1()
+        .min_w(px(190.))
+        .px(px(16.))
+        .py(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .when(!last, |cell| cell.border_r_1().border_color(page.b1))
+        .child(div().text_size(px(12.5)).text_color(page.mu).child(label))
+        .child(
+            div()
+                .font_family(theme::MONO)
+                .font_features(theme::tabular())
+                .text_size(px(20.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ink)
+                .child(value),
+        )
+        .child(div().text_size(px(12.)).text_color(page.mu).child(sub))
+}

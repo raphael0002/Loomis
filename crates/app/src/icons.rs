@@ -74,6 +74,9 @@ icons! {
     ToBacklog => stroke "2", "M12 5v14M6 13l6 6l6-6";
     Download => stroke "2", "M12 3v12M7 10l5 5l5-5M5 20h14";
     Eye => stroke "1.8", "M2 12s3.5-7 10-7s10 7 10 7s-3.5 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6a3 3 0 1 0 0 6z";
+    PullOpen => stroke "2", "M6 3a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM6 9v12M18 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 15V9a3 3 0 0 0-3-3h-4";
+    Commit => stroke "2.2", "M12 15a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM3 12h6M15 12h6";
+    Repo => stroke "1.9", "M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11";
     X => stroke "2", "M18 6L6 18M6 6l12 12";
     RemoveLabel => stroke "2.6", "M6 6l12 12M18 6L6 18";
     Check => stroke "2", "M5 12.5l4.5 4.5L19 7.5";

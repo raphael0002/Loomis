@@ -541,22 +541,12 @@ fn header(
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child(
-                    div()
-                        .id("backlog-crumbs")
-                        .role(Role::Navigation)
-                        .aria_label("Breadcrumb")
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_size(px(13.))
-                        .text_color(page.mu)
-                        .child(workspace)
-                        .child(ui::icon(Icon::Chevron, 12., page.mu))
-                        .child(project)
-                        .child(ui::icon(Icon::Chevron, 12., page.mu))
-                        .child(div().text_color(page.tx2).child("Backlog")),
-                )
+                .child(ui::breadcrumb(
+                    "backlog-crumbs",
+                    [workspace, project.into()],
+                    "Backlog",
+                    &page,
+                ))
                 .child(
                     div()
                         .flex()

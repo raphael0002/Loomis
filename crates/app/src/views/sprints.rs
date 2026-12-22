@@ -466,22 +466,12 @@ fn header(
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child(
-                    div()
-                        .id("sprints-crumbs")
-                        .role(Role::Navigation)
-                        .aria_label("Breadcrumb")
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_size(px(13.))
-                        .text_color(page.mu)
-                        .child(this.title.clone())
-                        .child(ui::icon(Icon::Chevron, 12., page.mu))
-                        .child(sprints.project.clone())
-                        .child(ui::icon(Icon::Chevron, 12., page.mu))
-                        .child(div().text_color(page.tx2).child("Sprints")),
-                )
+                .child(ui::breadcrumb(
+                    "sprints-crumbs",
+                    [this.title.clone(), sprints.project.clone().into()],
+                    "Sprints",
+                    &page,
+                ))
                 .child(title_row),
         )
         .child(

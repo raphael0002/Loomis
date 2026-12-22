@@ -412,20 +412,12 @@ fn header(
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child(
-                    div()
-                        .id("reports-crumbs")
-                        .role(Role::Navigation)
-                        .aria_label("Breadcrumb")
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_size(px(13.))
-                        .text_color(page.mu)
-                        .child(workspace)
-                        .child(ui::icon(Icon::Chevron, 12., page.mu))
-                        .child(div().text_color(page.tx2).child("Reports")),
-                )
+                .child(ui::breadcrumb(
+                    "reports-crumbs",
+                    [workspace],
+                    "Reports",
+                    &page,
+                ))
                 .child(
                     div()
                         .id("reports-title")
@@ -459,41 +451,6 @@ fn header(
                 .child(ui::icon(Icon::Download, 14., page.onpri))
                 .child("Export report"),
         )
-}
-
-/// One totals cell: label, figure, and what it is of (`Reports.dc.html:48-51`).
-fn total_cell(
-    label: &'static str,
-    value: String,
-    sub: String,
-    ink: Rgba,
-    last: bool,
-    p: &theme::Palette,
-) -> Stateful<Div> {
-    let page = tokens::page(p.mode);
-    div()
-        .id(label)
-        .role(Role::Group)
-        .aria_label(SharedString::from(format!("{label}, {value}, {sub}")))
-        .flex_1()
-        .min_w(px(190.))
-        .px(px(16.))
-        .py(px(12.))
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .when(!last, |cell| cell.border_r_1().border_color(page.b1))
-        .child(div().text_size(px(12.5)).text_color(page.mu).child(label))
-        .child(
-            div()
-                .font_family(theme::MONO)
-                .font_features(theme::tabular())
-                .text_size(px(20.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(ink)
-                .child(value),
-        )
-        .child(div().text_size(px(12.)).text_color(page.mu).child(sub))
 }
 
 /// Hours, cost (finance members), budget used and how many projects are past a budget.
@@ -546,7 +503,7 @@ fn totals(report: &Report, p: &theme::Palette) -> Stateful<Div> {
         .border_1()
         .border_color(page.b1)
         .bg(page.card)
-        .child(total_cell(
+        .child(ui::total(
             "Hours logged",
             hours(total.minutes),
             "Since projects started".to_owned(),
@@ -554,9 +511,9 @@ fn totals(report: &Report, p: &theme::Palette) -> Stateful<Div> {
             false,
             p,
         ))
-        .children(cost.map(|(cost, sub)| total_cell("Cost to date", cost, sub, page.tx, false, p)))
-        .child(total_cell("Budget used", used, of, page.tx, false, p))
-        .child(total_cell(
+        .children(cost.map(|(cost, sub)| ui::total("Cost to date", cost, sub, page.tx, false, p)))
+        .child(ui::total("Budget used", used, of, page.tx, false, p))
+        .child(ui::total(
             "Over budget",
             over.len().to_string(),
             over_names,
