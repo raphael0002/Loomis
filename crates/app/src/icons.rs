@@ -77,6 +77,7 @@ icons! {
     ToSprint => stroke "2", "M12 19V5M6 11l6-6l6 6";
     ArrowLeft => stroke "2.2", "M19 12H5M11 6l-6 6l6 6";
     Copy => stroke "1.8", "M9 9h11v11H9zM5 15H4V4h11v1";
+    List => stroke "1.8", "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01";
     Sort => stroke "1.8", "M7 4v16M3.5 16.5L7 20l3.5-3.5M17 20V4M13.5 7.5L17 4l3.5 3.5";
     ToBacklog => stroke "2", "M12 5v14M6 13l6 6l6-6";
     PullOpen => stroke "2", "M6 3a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM6 9v12M18 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 15V9a3 3 0 0 0-3-3h-4";
@@ -91,7 +92,6 @@ icons! {
     Csv => stroke "1.8", "M4 5h16v14H4zM4 10h16M10 5v14";
     ExportMain => stroke "2.2", "M12 4v11M7.5 11l4.5 4.5l4.5-4.5M5 20h14";
     Upload => stroke "1.8", "M12 15V4M7 9l5-5l5 5M20 15v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4";
-    Open => stroke "1.8", "M15 3h6v6M10 14L21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6";
     // Timesheet: the week's arrow back, Copy last week, a row's cross, billable, and an entry's
     // menu (Timesheet.dc.html:108-136, 275).
     Previous => stroke "2", "M15 6l-6 6l6 6";

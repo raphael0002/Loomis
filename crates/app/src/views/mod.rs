@@ -1069,8 +1069,11 @@ impl Workspace {
         if self.mine.is_some() {
             return self.step_mine(rows, window, cx);
         }
-        if self.reports.is_some() || self.timesheet.is_some() || self.docs.is_some() {
+        if self.reports.is_some() || self.timesheet.is_some() {
             return;
+        }
+        if self.docs.is_some() {
+            return self.step_docs(rows, window, cx);
         }
         if self.sprints.is_some() {
             return self.step_sprints(rows, window, cx);
