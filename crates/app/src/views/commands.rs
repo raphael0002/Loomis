@@ -195,7 +195,7 @@ pub(super) fn bindings(anywhere: &str, comment: &str) -> Vec<KeyBinding> {
                 Scope::People => "People && !Input",
                 Scope::Inbox => "Inbox && !Input",
                 Scope::Budget => "Budget && !Input",
-                Scope::Insights => "Insights && !Input",
+                Scope::Insights => "(Insights || Reports) && !Input",
                 Scope::Github => "Github && !Input",
                 Scope::Triage => "Triage && !Input",
             };

@@ -9,13 +9,14 @@ use gpui_kit::{
 
 use super::{
     super::{Workspace, planning::date_text},
-    Part,
-    burn::{at, frac},
-    card, card_head, dashed, days_text, swatch, tasks_text,
+    Part, card, card_head, dashed, days_text, swatch, tasks_text,
 };
 use crate::{
     theme,
-    ui::tokens::{self, PageColors},
+    ui::{
+        frac, plot_at,
+        tokens::{self, PageColors},
+    },
 };
 
 /// Both plots are this tall.
@@ -185,7 +186,7 @@ fn bands(weeks: &[[u32; 3]], top: u32, colours: [Rgba; 3]) -> gpui_kit::Canvas<(
         |_, _, _| {},
         move |bounds, (), window, _| {
             for (outline, colour) in outlines.iter().zip(colours) {
-                let points: Vec<_> = outline.iter().map(|xy| at(bounds, *xy)).collect();
+                let points: Vec<_> = outline.iter().map(|xy| plot_at(bounds, *xy)).collect();
                 let mut area = PathBuilder::fill();
                 area.add_polygon(&points, true);
                 if let Ok(path) = area.build() {

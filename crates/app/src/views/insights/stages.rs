@@ -145,7 +145,7 @@ fn stage_chip((name, share, fill, ink): (&'static str, u32, Rgba, Rgba)) -> Stat
         .aria_label(SharedString::from(format!("{name}, {share}%")))
         .min_w_0()
         .overflow_hidden()
-        .w(relative(super::burn::frac(share.into(), 100)))
+        .w(relative(crate::ui::frac(share.into(), 100)))
         .h(px(32.))
         .rounded(px(8.))
         .bg(fill)

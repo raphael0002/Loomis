@@ -333,6 +333,23 @@ pub(crate) fn share(part: i64, whole: i64) -> f32 {
     }
 }
 
+/// `n` of `d` as a fraction from 0 to 1, in whole thousandths; for drawing only.
+pub(crate) fn frac(n: i64, d: i64) -> f32 {
+    if d <= 0 {
+        return 0.;
+    }
+    let thousandths = i128::from(n).clamp(0, i128::from(d)) * 1000 / i128::from(d);
+    f32::from(u16::try_from(thousandths).unwrap_or(1000)) / 1000.
+}
+
+/// Where a point given in fractions of `bounds`, from its bottom left, is drawn.
+pub(crate) fn plot_at(bounds: Bounds<Pixels>, (x, y): (f32, f32)) -> Point<Pixels> {
+    point(
+        bounds.origin.x + bounds.size.width * x,
+        bounds.origin.y + bounds.size.height * (1. - y),
+    )
+}
+
 /// The last children of a rounded, clipped frame. Clipping is square in GPUI, so a filled row or
 /// tile at a corner would show past the curve: these cover it with `outside`, what is behind the
 /// frame, and draw the frame's `edge` round the curve again. The frame clips what is beyond it.

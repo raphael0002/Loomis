@@ -1,28 +1,25 @@
 //! Insights (Ctrl+Shift+I): how work moves through every project, or the picked one
 //! (`Insights.dc.html`).
 //! A strip of measures, each with its weekly chart, over the last 4 or 8 weeks; then its
-//! tasks by status and how long each took. The older burn and sprint charts follow until their new
-//! homes work (UX-06 ID4). D sets the project's
-//! dates. The server works the figures out and `domain` the weekly measures; this file lays
-//! them out.
+//! tasks by status and how long each took. D sets the project's dates. The server works the
+//! figures out and `domain` the weekly measures; this file lays them out.
 use std::cmp::Ordering;
 
 use crate::scale::px;
 use client::{Insights as Loaded, InsightsOf};
 use domain::{
-    Action, Currency, Day, Money, ProjectId, Target, can, change, days_tenths, median_between,
-    parse_dates, percentile, weekly_flow, weekly_medians, weekly_samples,
+    Action, Day, ProjectId, Target, can, change, days_tenths, median_between, parse_dates,
+    percentile, weekly_flow, weekly_medians, weekly_samples,
 };
 use gpui_kit::{
     Anchor, AnyElement, BoxShadow, ClickEvent, Div, FocusHandle, FontWeight, MouseDownEvent,
     PathBuilder, Pixels, Point, Rgba, Role, SharedString, Stateful, Window, anchored, canvas,
     deferred, div, point, prelude::*, relative,
 };
-use protocol::{Op, ProjectRow, Report};
+use protocol::{Op, Report};
 
 use super::{
     NextIssue, OpenInsights, PreviousIssue, SetProjectDates, Workspace,
-    budget::hours_text,
     panel::Aim,
     picker::{Picker, Typed},
     planning::{date_text, day_text, today},
@@ -33,15 +30,8 @@ use crate::{
     ui::{self, tokens},
 };
 
-mod burn;
 mod charts;
-mod cycles;
 mod stages;
-
-use burn::{
-    Chart, Tile, burn_chart, chart_element, cost_tile, frac, hours_tile, member_list, tenths_text,
-    tile_element,
-};
 
 /// The picker's first row: every project this person reads.
 const ALL: &str = "All projects";
@@ -131,6 +121,15 @@ impl Metric {
             Self::TimeToFinish => days_text(tenths),
             Self::Finished | Self::InProgress => tasks_text(tenths / 10),
         }
+    }
+}
+
+/// Tenths as "1.5" or "2".
+fn tenths_text(tenths: u32) -> String {
+    if tenths.is_multiple_of(10) {
+        (tenths / 10).to_string()
+    } else {
+        format!("{}.{}", tenths / 10, tenths % 10)
     }
 }
 
@@ -244,16 +243,6 @@ struct Measure {
     reference: Option<(String, u32)>,
 }
 
-/// The older content under the measures, until its new homes work.
-struct Older {
-    /// When the project runs.
-    dates: String,
-    tiles: Vec<Tile>,
-    charts: Vec<Chart>,
-    members: Option<Vec<String>>,
-    cycle: Option<(Vec<Tile>, Vec<Chart>)>,
-}
-
 /// What the page draws from the report.
 struct Ready {
     measures: Vec<Measure>,
@@ -263,8 +252,6 @@ struct Ready {
     done: Vec<(Day, u32)>,
     stages: stages::Stages,
     people: Vec<stages::Person>,
-    /// With one project picked.
-    older: Option<Older>,
 }
 
 impl Ready {
@@ -272,7 +259,6 @@ impl Ready {
         (project, report): (Option<ProjectId>, &Report),
         weeks: u16,
         model: &client::Model,
-        older: Option<Older>,
     ) -> Self {
         let flow: Vec<_> = report.flow.iter().map(|d| (d.day, d.counts)).collect();
         let since = report.today.plus(1 - 7 * i32::from(weeks));
@@ -287,7 +273,6 @@ impl Ready {
                 .collect(),
             stages: stages::stages(report, model),
             people: stages::people(project, model),
-            older,
         }
     }
 }
@@ -404,7 +389,7 @@ impl Workspace {
     }
 
     /// Keeps the report of `project`, or of all of them, loaded; the demo reads its own.
-    fn watch_insights(&mut self, project: Option<ProjectId>, cx: &mut Context<Self>) {
+    pub(super) fn watch_insights(&mut self, project: Option<ProjectId>, cx: &mut Context<Self>) {
         let scope = scope(project);
         #[cfg(not(feature = "demo"))]
         self.engine.open_insights(Some(scope));
@@ -651,16 +636,16 @@ impl Workspace {
         can(&actor, Action::ManageProject, &target)
     }
 
-    fn open_dates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let project = match self.insights_of() {
-            Some(InsightsOf::Workspace) => {
-                return self.show_toast("Pick one project here to set its dates.", cx);
-            }
-            Some(InsightsOf::Project(project)) => Some(project),
-            None => self.selected,
+    pub(super) fn open_dates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let project = if let Some(screen) = &self.insights {
+            screen.project
+        } else if let Some(screen) = &self.reports {
+            screen.open
+        } else {
+            self.selected
         };
         let Some(project) = project else {
-            return;
+            return self.show_toast("Pick one project here to set its dates.", cx);
         };
         if !self.may_set_dates(project) {
             return self.show_toast("Only admins and the project lead set its dates.", cx);
@@ -740,86 +725,8 @@ impl Workspace {
             Loaded::Hidden => return Some(board),
         };
         board.today = report.today;
-        board.ready = Some(Ready::new(
-            (project, report),
-            screen.weeks,
-            &model,
-            row.map(|row| older(report, row, &model)),
-        ));
+        board.ready = Some(Ready::new((project, report), screen.weeks, &model));
         Some(board)
-    }
-}
-
-/// The burn and sprint charts of one project, until their new homes work (UX-06 ID4).
-fn older(report: &Report, row: &ProjectRow, model: &client::Model) -> Older {
-    let today = today();
-    let dates = match (row.start, row.target) {
-        (Some(start), Some(target)) => format!(
-            "Runs {} to {}",
-            day_text(start, today),
-            day_text(target, today)
-        ),
-        (None, Some(target)) => format!("Due {}", day_text(target, today)),
-        (Some(start), None) => format!("Starts {}", day_text(start, today)),
-        (None, None) => "No dates".to_owned(),
-    };
-    let members = report.by_member.as_ref().map(|members| {
-        members
-            .iter()
-            .map(|(user, minutes)| {
-                let name = model.member(*user).map_or("Someone", |m| m.name.as_str());
-                let minutes = i64::try_from(*minutes).unwrap_or(i64::MAX);
-                format!("{name}, {}", hours_text(minutes))
-            })
-            .collect()
-    });
-    let currency = report
-        .money
-        .as_ref()
-        .and_then(|m| m.currency.parse::<Currency>().ok());
-    let mut tiles = vec![hours_tile(report)];
-    let mut charts = vec![burn_chart(
-        ("hours-burn", "Hours burn"),
-        &report.hours,
-        (row.start, row.target),
-        report.today,
-        &hours_text,
-        (
-            "No time logged yet. Log some on an issue with Shift+T.",
-            "Set an hours budget with Ctrl+Shift+B to plan against it.",
-        ),
-    )];
-    if let (Some(money), Some(currency)) = (&report.money, currency) {
-        let text = move |minor| Money::new(minor, currency).to_string();
-        tiles.push(cost_tile(&money.cost, money.burn_rate, &text));
-        charts.push(burn_chart(
-            ("cost-burn", "Cost burn"),
-            &money.cost,
-            (row.start, row.target),
-            report.today,
-            &text,
-            (
-                "No cost yet: it follows logged time at the rates on Time & budget.",
-                "Set a money budget with Ctrl+Shift+B to plan against it.",
-            ),
-        ));
-    }
-    let cycle_tiles = cycles::tiles(report.cycles.as_ref(), report.today);
-    let cycle = if report.cycles.is_some() {
-        Some((
-            cycle_tiles,
-            cycles::charts(report.cycles.as_ref(), report.today),
-        ))
-    } else {
-        tiles.extend(cycle_tiles);
-        None
-    };
-    Older {
-        dates,
-        tiles,
-        charts,
-        members,
-        cycle,
     }
 }
 
@@ -832,10 +739,6 @@ pub(super) fn render(
     let page = tokens::page(p.mode);
     let board = this.insights_board()?;
     let workspace = this.title.clone();
-    let may_dates = this
-        .insights_of()
-        .and_then(InsightsOf::project)
-        .is_some_and(|project| this.may_set_dates(project));
     let screen = this.insights.as_ref()?;
     let focus = screen.focus.clone();
     let (weeks, metric, hov, menu, project) = (
@@ -885,8 +788,7 @@ pub(super) fn render(
             .when(project.is_some(), |column| {
                 column.child(flow_row(&ready, shown_weeks, hov, &p, cx))
             })
-            .child(stages_row(&ready, project.is_some(), &p))
-            .children(ready.older.map(|older| older_block(older, may_dates, &p)));
+            .child(stages_row(&ready, project.is_some(), &p));
     } else {
         let text = if board.loading {
             "Working out the figures…"
@@ -1183,7 +1085,7 @@ fn strip(
             let kind = m.metric;
             let top = m.weekly.iter().flatten().copied().max().unwrap_or(0).max(1);
             let last = m.weekly.last().copied().flatten().unwrap_or(0);
-            let meter = frac(i64::from(last) * 100, i64::from(top) * 114);
+            let meter = ui::frac(i64::from(last) * 100, i64::from(top) * 114);
             let (change, good) = m.change.clone().unwrap_or_default();
             let label = if change.is_empty() {
                 format!("{}, {}", kind.name(), m.value)
@@ -1480,7 +1382,7 @@ fn weekly_card(
     let skip = usize::from(WEEKS - weeks);
     let starts = week_starts(today);
     let top = i64::from(m.weekly.iter().flatten().copied().max().unwrap_or(0).max(1)) * 114;
-    let height = |tenths: u32| frac(i64::from(tenths) * 100, top) * BAR_MAX;
+    let height = |tenths: u32| ui::frac(i64::from(tenths) * 100, top) * BAR_MAX;
     let shown = hov.unwrap_or(usize::from(weeks) - 1);
     let head_label = if hov.is_some() {
         format!("Week of {}", date_text(starts[skip + shown], today))
@@ -1572,61 +1474,4 @@ fn swatch(colour: Rgba, text: &'static str) -> Div {
         .gap(px(6.))
         .child(div().size(px(9.)).rounded(px(3.)).bg(colour))
         .child(text)
-}
-
-/// The older charts, until their new homes work (UX-06 ID4), with the project's dates.
-fn older_block(older: Older, may_dates: bool, p: &theme::Palette) -> Div {
-    let page = tokens::page(p.mode);
-    let mut block = div()
-        .flex()
-        .flex_col()
-        .gap(px(16.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(page.tx)
-                        .child("Budget and flow"),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(page.mu)
-                        .child(older.dates),
-                )
-                .child(div().flex_1())
-                .when(may_dates, |row| {
-                    row.child(ui::action_button(
-                        "set-dates",
-                        "Project dates",
-                        "D",
-                        SetProjectDates,
-                    ))
-                }),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(12.))
-                .children(older.tiles.iter().map(|tile| tile_element(tile, p))),
-        );
-    if let Some((tiles, charts)) = older.cycle {
-        block = block.child(cycles::band(&tiles, charts, p));
-    }
-    block
-        .child(
-            div().flex().flex_wrap().gap(px(12.)).children(
-                older
-                    .charts
-                    .into_iter()
-                    .map(|chart| chart_element(chart, p)),
-            ),
-        )
-        .children(older.members.map(|members| member_list(members, p)))
 }

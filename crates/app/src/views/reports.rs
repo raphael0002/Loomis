@@ -1,17 +1,20 @@
 //! Reports (G then R): hours, cost and budgets across every project this person sees
-//! (`Reports.dc.html`). Money shows for finance members only. A project's row opens its Time &
-//! budget.
+//! (`Reports.dc.html`). Money shows for finance members only. A project's row opens in place:
+//! its people, its burn against the budget, and the way to its Time & budget. D sets its dates.
+use std::f32::consts::FRAC_PI_2;
+
 use crate::scale::px;
 use domain::{Currency, Money, Portfolio, ProjectId, Spend, grouped, nearest_percent, portfolio};
 use gpui_kit::{
     AnyElement, BoxShadow, ClickEvent, Div, FocusHandle, FontWeight, MouseDownEvent, Rgba, Role,
-    SharedString, Stateful, Window, canvas, div, prelude::*, relative, transparent_black,
+    SharedString, Stateful, Transformation, Window, canvas, div, prelude::*, radians, relative,
+    transparent_black,
 };
 use protocol::BudgetKind;
 
 use super::{
     NextIssue, OpenReports, PreviousIssue, Workspace, budget::hours_text, conversation::initials,
-    home::BudgetUsed, project_header::avatar_slots,
+    home::BudgetUsed, planning::today, project_header::avatar_slots,
 };
 use crate::{
     components::segmented::{self, Size},
@@ -20,9 +23,12 @@ use crate::{
     ui::{self, tokens},
 };
 
+mod burn;
 pub(super) mod menu;
+mod open;
 
 use menu::Menu;
+use open::Open;
 
 /// What the donut shares out (`Reports.dc.html:271`); Cost is for finance members.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,7 +61,11 @@ const HEADS: [(Sort, &str, &str); 4] = [
 pub(super) struct Screen {
     /// The screen itself, focused so its keys work.
     pub(super) focus: FocusHandle,
-    /// One Open button per table row, in order.
+    /// The project whose row is open.
+    pub(super) open: Option<ProjectId>,
+    /// The open row's Project dates and Time & budget.
+    foot: [FocusHandle; 2],
+    /// One button per table row, in order.
     opens: Vec<FocusHandle>,
     /// One legend row per project, by name.
     legend: Vec<FocusHandle>,
@@ -147,6 +157,8 @@ impl Workspace {
             self.close_picker(window, cx);
             let screen = Screen {
                 focus: cx.focus_handle(),
+                open: None,
+                foot: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
                 opens: Vec::new(),
                 legend: Vec::new(),
                 heads: [(); 4].map(|()| cx.focus_handle().tab_stop(true)),
@@ -168,6 +180,7 @@ impl Workspace {
         if self.reports.take().is_none() {
             return false;
         }
+        self.engine.open_insights(None);
         self.focus.focus(window, cx);
         true
     }
@@ -293,7 +306,7 @@ impl Workspace {
         }
     }
 
-    /// A row's Open: the project's Time & budget.
+    /// The open row's way on: the project's Time & budget.
     fn open_report_line(
         &mut self,
         project: ProjectId,
@@ -375,6 +388,7 @@ pub(super) fn render(
     let page = tokens::page(p.mode);
     let report = this.report();
     let team = this.team();
+    let open = this.open_report(today());
     let workspace = this.title.clone();
     let screen = this.reports.as_mut()?;
     for handles in [&mut screen.opens, &mut screen.legend] {
@@ -390,7 +404,7 @@ pub(super) fn render(
         .or_else(|| screen.legend.iter().position(|row| row.is_focused(window)));
     let header = header(workspace, &team, &report, &page, &p);
     let toolbar = toolbar(&report, screen, &p, cx);
-    let table = table(&report, (screen.sort, &screen.heads), &screen.opens, &p, cx);
+    let table = table(&report, open, screen, &p, cx);
     let donut = donut(&report, screen.measure, (seg, &screen.legend), &p, cx);
     // `.g2`: 1.9 to 1, one column once the page is under 900 px.
     let columns = div()
@@ -846,8 +860,8 @@ fn head(
 /// Project, Hours, Cost (finance) and Budget used, over a total row (`Reports.dc.html:130-133`).
 fn table(
     report: &Report,
-    (sort, heads): ((Sort, bool), &[FocusHandle; 4]),
-    opens: &[FocusHandle],
+    mut open: Option<Open>,
+    screen: &Screen,
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
@@ -855,23 +869,34 @@ fn table(
     let money = report.currency.is_some();
     let columns: Vec<Div> = HEADS
         .iter()
-        .zip(heads)
+        .zip(&screen.heads)
         .filter(|((key, _, _), _)| money || *key != Sort::Cost)
-        .map(|(each, focus)| cell(each.0, money).child(head(*each, (sort, focus), p, cx)))
+        .map(|(each, focus)| cell(each.0, money).child(head(*each, (screen.sort, focus), p, cx)))
         .collect();
-    let rows: Vec<Stateful<Div>> = sorted(&report.lines, sort)
+    let mut rows = Vec::with_capacity(report.lines.len());
+    for (rank, (at, focus)) in sorted(&report.lines, screen.sort)
         .into_iter()
-        .zip(opens)
+        .zip(&screen.opens)
         .enumerate()
-        .map(|(rank, (at, open))| table_row(rank, &report.lines[at], report.currency, open, p, cx))
-        .collect();
+    {
+        let line = &report.lines[at];
+        let under = open.take_if(|open| open.project == line.project);
+        let state = (focus, under.is_some());
+        rows.push(table_row(rank, line, report.currency, state, p, cx).into_any_element());
+        if let Some(under) = under {
+            let colour = theme::hex(&line.colour, page.acc);
+            let [dates, budget] = &screen.foot;
+            let under = open::render(under, (dates, budget), (colour, money), p, cx);
+            rows.push(under.into_any_element());
+        }
+    }
     card("report-table", "Projects", &page)
         .overflow_hidden()
         .text_size(px(13.))
         .font_features(theme::tabular())
         .child(div().pt(px(13.)).px(px(16.)).pb(px(6.)).child(card_head(
             "Projects",
-            Some("Open a project to see its time and budget"),
+            Some("Open a project to see who worked on it"),
             &page,
         )))
         .child(div().h(px(38.)).flex().items_center().children(columns))
@@ -907,12 +932,12 @@ fn footer(report: &Report, page: &tokens::PageColors) -> Div {
 }
 
 /// One project: tile and name, hours, cost, and budget used as a bar and a percent; the whole
-/// row opens it (`Reports.dc.html:132`).
+/// row opens it in place (`Reports.dc.html:132`).
 fn table_row(
     rank: usize,
     line: &Line,
     currency: Option<Currency>,
-    open: &FocusHandle,
+    (focus, open): (&FocusHandle, bool),
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
@@ -928,8 +953,9 @@ fn table_row(
         .id(SharedString::from(format!("report-open-{rank}")))
         .debug_selector(move || format!("report-row-{rank}"))
         .role(Role::Button)
-        .aria_label(SharedString::from(format!("Open {}", line.name)))
-        .track_focus(open)
+        .aria_label(SharedString::from(line.name.clone()))
+        .aria_expanded(open)
+        .track_focus(focus)
         .absolute()
         .inset_0()
         .rounded(px(8.))
@@ -937,9 +963,10 @@ fn table_row(
         .border_color(transparent_black())
         .cursor_pointer()
         .focus_visible(|style| style.border_color(tokens::FOCUS_RING))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.open_report_line(project, window, cx);
-        }));
+        .on_click(cx.listener(move |this, _, _, cx| this.toggle_report(project, cx)));
+    let turn = if open { FRAC_PI_2 } else { 0. };
+    let chevron = ui::icon(Icon::Chevron, 13., page.mu)
+        .with_transformation(Transformation::rotate(radians(turn)));
     let tile = div()
         .flex_none()
         .size(px(30.))
@@ -964,7 +991,7 @@ fn table_row(
         .child(
             cell(Sort::Name, money)
                 .gap(px(10.))
-                .child(ui::icon(Icon::Chevron, 13., page.mu))
+                .child(chevron)
                 .child(tile)
                 .child(
                     div()
