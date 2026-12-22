@@ -94,11 +94,10 @@ pub(in crate::views) struct Menus {
 
 impl Workspace {
     fn page_menus(&mut self) -> Option<&mut Menus> {
-        match (&mut self.sprints, &mut self.backlog) {
-            (Some(screen), _) => Some(&mut screen.menus),
-            (None, Some(screen)) => Some(&mut screen.menus),
-            (None, None) => None,
-        }
+        let sprints = self.sprints.as_mut().map(|screen| &mut screen.menus);
+        let backlog = self.backlog.as_mut().map(|screen| &mut screen.menus);
+        let github = self.github.as_mut().map(|screen| &mut screen.menus);
+        sprints.or(backlog).or(github)
     }
 
     /// The button `id`: opens its menu, or closes it, unless this same press already closed it.

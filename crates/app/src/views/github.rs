@@ -1,5 +1,6 @@
-//! GitHub (Ctrl+Shift+G) for the open project: the repos it is connected to, with N to connect
-//! one (its webhook setup goes to the clipboard) and Shift+Delete to disconnect. The issue panel
+//! GitHub (Ctrl+Shift+G) for the open project: its open pull requests, branches and activity, and
+//! in Settings the rules and the repos it is connected to, with N to connect one (its webhook
+//! setup goes to the clipboard) and Shift+Delete to disconnect. The issue panel
 //! lists the branches, pull requests and commits that name the issue; Shift+B copies a branch
 //! name for it. GitHub does the linking: this file only shows it.
 mod activity;
@@ -12,8 +13,13 @@ use std::collections::HashMap;
 use crate::scale::px;
 use domain::{Action, GitLinkId, ProjectId, RepoId, Target, branch_name, can, repo_name};
 use gpui_kit::{
-    AnyElement, ClipboardItem, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Window,
-    assets::IconName, div, prelude::*, svg,
+    AnyElement, ClipboardItem, Div, Entity, FocusHandle, FontWeight, Role, SharedString, Stateful,
+    Subscription, Window,
+    assets::IconName,
+    component::input::{InputEvent, InputState},
+    div,
+    prelude::*,
+    svg,
 };
 use protocol::{GitKind, GitState, IssueRow, Op, Secret};
 use uuid::Uuid;
@@ -23,19 +29,30 @@ use super::{
     panel::Aim,
     picker::{Picker, Typed},
     sidebar::control,
+    sprints::{kit, lines::Walk, menu::Menus, rise},
 };
-use crate::{icons::Icon, motion, shell, theme, ui, ui::tokens};
+use crate::{icons::Icon, shell, theme, ui, ui::tokens};
 
 pub(super) struct Screen {
     /// The screen itself, focused while it has no rows, so its keys still work.
     focus: FocusHandle,
+    /// The connected repos in Settings.
     rows: HashMap<RepoId, FocusHandle>,
-    /// Which activity shows: pull requests, commits or branches, and their tabs.
     tab: activity::Tab,
-    tabs: [FocusHandle; 3],
-    links: HashMap<GitLinkId, FocusHandle>,
-    /// Connect repository in the header.
+    tabs: [FocusHandle; 4],
+    /// The rows of the other tabs, and the page's scroll.
+    walk: Walk<GitLinkId>,
+    pub(super) menus: Menus,
+    /// Narrows the pull requests to those whose title, number or task holds it.
+    search: Entity<InputState>,
+    query: String,
+    /// The one repo whose pull requests show.
+    repo: Option<RepoId>,
+    filter: FocusHandle,
+    /// The folded groups of pull requests: open and drafts.
+    folded: [bool; 2],
     connect: FocusHandle,
+    _search: Subscription,
 }
 
 /// The webhook events Loomis reads, as GitHub's form names them.
@@ -98,13 +115,30 @@ impl Workspace {
         self.close_sprints(window, cx);
         if self.github.is_none() {
             self.close_picker(window, cx);
+            let search =
+                cx.new(|cx| InputState::new(window, cx).placeholder("Search pull requests"));
+            let searched = cx.subscribe_in(&search, window, |this, search, event, _, cx| {
+                if let InputEvent::Change = event
+                    && let Some(screen) = &mut this.github
+                {
+                    screen.query = search.read(cx).value().trim().to_lowercase();
+                    cx.notify();
+                }
+            });
             self.github = Some(Screen {
                 focus: cx.focus_handle(),
                 rows: HashMap::new(),
                 tab: activity::Tab::default(),
                 tabs: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
-                links: HashMap::new(),
+                walk: Walk::new(),
+                menus: Menus::default(),
+                search,
+                query: String::new(),
+                repo: None,
+                filter: cx.focus_handle().tab_stop(true),
+                folded: [false; 2],
                 connect: cx.focus_handle().tab_stop(true),
+                _search: searched,
             });
         }
         if let Some(screen) = &self.github
@@ -122,6 +156,13 @@ impl Workspace {
         }
         self.focus.focus(window, cx);
         true
+    }
+
+    fn show_git_tab(&mut self, tab: activity::Tab, cx: &mut Context<Self>) {
+        if let Some(screen) = &mut self.github {
+            screen.tab = tab;
+        }
+        cx.notify();
     }
 
     /// Whether this user may connect and disconnect `project`'s repos: its managers.
@@ -145,6 +186,8 @@ impl Workspace {
             return self.show_toast("Only project leads and admins connect repos.", cx);
         }
         self.open_github(window, cx);
+        // Where the repo will show.
+        self.show_git_tab(activity::Tab::Settings, cx);
         self.show_picker(Aim::Repo(project), window, cx, |window, cx| {
             Picker::new("Connect a GitHub repo", Vec::new(), None, window, cx).typed(Typed {
                 offer: std::rc::Rc::new(offer_repo),
@@ -224,8 +267,22 @@ impl Workspace {
         })
     }
 
-    /// J/K and the arrows between repos.
-    pub(super) fn step_repo(&mut self, rows: isize, window: &mut Window, cx: &mut Context<Self>) {
+    /// J/K and the arrows between the open tab's rows.
+    pub(super) fn step_github(&mut self, rows: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = |screen: &Screen| screen.tab == activity::Tab::Settings;
+        if self.github.as_ref().is_some_and(settings) {
+            return self.step_repo(rows, window, cx);
+        }
+        let Some(project) = self.selected.filter(|_| !self.panel_shown()) else {
+            return;
+        };
+        let order = activity::order(self, project);
+        if let Some(screen) = &mut self.github {
+            screen.walk.step(&order, rows, window, cx);
+        }
+    }
+
+    fn step_repo(&mut self, rows: isize, window: &mut Window, cx: &mut Context<Self>) {
         let ids = self.shown_repos();
         let at = self
             .focused_repo(window)
@@ -504,7 +561,7 @@ struct Repo {
     links: String,
 }
 
-/// The GitHub screen in place of the issues, when open (`GitHub.dc.html:45-105`).
+/// The GitHub screen in place of the issues, when open (`GitHub.dc.html:94-119`).
 pub(super) fn render(
     this: &mut Workspace,
     window: &mut Window,
@@ -537,13 +594,101 @@ pub(super) fn render(
             .collect();
         (key, name, repos)
     };
-    let workspace = this.title.clone();
-    let activity = activity::render(this, project, &p, cx)?;
+    let screen = this.github.as_mut()?;
+    // A repo disconnected since keeps no focus and no longer narrows the list.
+    let known = |id: &RepoId| repos.iter().any(|repo| repo.id == *id);
+    screen.rows.retain(|id, _| known(id));
+    screen.repo = screen.repo.filter(known);
+    let header = header([this.title.clone(), name.into()], repos.len(), &page);
+    let lists = activity::render(this, project, may, window, &p, cx)?;
+    let body = match lists.list {
+        Some(list) => rise("git-list-in", list, 0).into_any_element(),
+        None => settings(this, &key, repos, (may, window), cx)?.into_any_element(),
+    };
+    let screen = this.github.as_ref()?;
+    Some(
+        div()
+            .id("github")
+            .key_context("Github")
+            .track_focus(&screen.focus)
+            .role(Role::Region)
+            .aria_label("GitHub")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .track_scroll(&screen.walk.scroll)
+            .bg(page.bg)
+            .child(
+                div()
+                    .pt(px(22.))
+                    .px(px(28.))
+                    .pb(px(40.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(18.))
+                    .child(header)
+                    .child(rise("git-summary-in", lists.strip, 0))
+                    .child(lists.toolbar)
+                    .child(body),
+            )
+            .into_any_element(),
+    )
+}
+
+/// Workspace › project › GitHub, and the title with Connected and the repo count.
+fn header(crumbs: [SharedString; 2], repos: usize, page: &tokens::PageColors) -> Div {
+    let count = match repos {
+        1 => "1 repository".to_owned(),
+        n => format!("{n} repositories"),
+    };
+    let connected = div()
+        .id("github-connected")
+        .role(Role::Label)
+        .aria_label("Connected")
+        .h(px(24.))
+        .px(px(9.))
+        .rounded_full()
+        .bg(page.ok_bg)
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(page.ok_fg)
+        .child(div().size(px(6.)).rounded_full().bg(page.ok_fg))
+        .child("Connected");
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(ui::breadcrumb("github-crumbs", crumbs, "GitHub", page))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(10.))
+                .gap_y(px(8.))
+                .child(kit::title("github-title", "GitHub".to_owned(), page))
+                .when(repos > 0, |row| row.child(connected))
+                .child(div().text_size(px(13.)).text_color(page.mu).child(count)),
+        )
+}
+
+/// Settings: the rules beside the repos, then this computer's GitHub account.
+fn settings(
+    this: &mut Workspace,
+    key: &str,
+    repos: Vec<Repo>,
+    (may, window): (bool, &Window),
+    cx: &mut Context<Workspace>,
+) -> Option<Div> {
+    let p = theme::palette(cx);
+    let page = tokens::page(p.mode);
+    let narrow = this.page_width(window) <= 900.;
     let account = connect::render(this, cx);
     let screen = this.github.as_mut()?;
-    screen
-        .rows
-        .retain(|id, _| repos.iter().any(|repo| repo.id == *id));
     // One Tab stop for the list: the focused repo, else the first; J and K move inside it.
     let roving = screen
         .rows
@@ -551,176 +696,48 @@ pub(super) fn render(
         .find(|(_, focus)| focus.is_focused(window))
         .map(|(id, _)| *id)
         .or_else(|| repos.first().map(|repo| repo.id));
-    let screen_focus = screen.focus.clone();
-    let connect_focus = screen.connect.clone();
-    let count = repos.len();
     let rows: Vec<AnyElement> = repos
         .into_iter()
-        .map(|repo| {
+        .enumerate()
+        .map(|(at, repo)| {
             let focus = screen
                 .rows
                 .entry(repo.id)
                 .or_insert_with(|| cx.focus_handle())
                 .clone()
                 .tab_stop(roving == Some(repo.id));
-            repo_row(repo, &focus, may, &p)
+            repo_row(at, repo, &focus, may, &p)
         })
         .collect();
-    let head = Head {
-        crumbs: [workspace, name.into()],
-        repos: count,
-        may,
-        connect: &connect_focus,
+    let rules = automations(key, &page);
+    let list = repo_list(rows, &screen.connect, may, &p);
+    let grid = div().flex().gap(px(16.));
+    let grid = if narrow {
+        grid.flex_col()
+            .child(rise("git-rules-in", rules, 0))
+            .child(rise("git-repos-in", list, 40))
+    } else {
+        let part = |card: Stateful<Div>, share: f32| card.flex_grow(share).flex_basis(px(0.));
+        grid.items_start()
+            .child(rise("git-rules-in", part(rules, 1.9), 0))
+            .child(rise("git-repos-in", part(list, 1.).min_w(px(300.)), 40))
     };
     Some(
         div()
-            .id("github")
-            .key_context("Github")
-            .track_focus(&screen_focus)
-            .role(Role::Region)
-            .aria_label("GitHub")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_y_scroll()
-            .bg(page.bg)
-            .child(
-                div()
-                    .pt(px(22.))
-                    .px(px(28.))
-                    .pb(px(32.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(18.))
-                    .child(header(&head, &p))
-                    .child(motion::rise_in("git-summary-in", activity.summary, 0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap(px(16.))
-                            .child(div().flex_1().min_w_0().child(activity.body))
-                            .child(aside(&key, rows, may, &page)),
-                    )
-                    .children(
-                        account
-                            .map(|account| aside_card("github-account-card", &page).child(account)),
-                    ),
-            )
-            .into_any_element(),
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(grid)
+            .children(account.map(|account| {
+                kit::card(&page)
+                    .id("github-account-card")
+                    .p(px(16.))
+                    .child(account)
+            })),
     )
 }
 
-/// What the header shows.
-struct Head<'a> {
-    crumbs: [SharedString; 2],
-    repos: usize,
-    may: bool,
-    connect: &'a FocusHandle,
-}
-
-/// Workspace › project › GitHub, the title with Connected and the repo count, and Connect
-/// repository for those who may (`GitHub.dc.html:46-53`).
-fn header(head: &Head<'_>, p: &theme::Palette) -> Div {
-    let page = tokens::page(p.mode);
-    let repos = match head.repos {
-        1 => "1 repository".to_owned(),
-        n => format!("{n} repositories"),
-    };
-    div()
-        .flex()
-        .flex_wrap()
-        .items_end()
-        .gap_x(px(16.))
-        .gap_y(px(12.))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(260.))
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(ui::breadcrumb(
-                    "github-crumbs",
-                    head.crumbs.clone(),
-                    "GitHub",
-                    &page,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .id("github-title")
-                                .role(Role::Heading)
-                                .aria_label("GitHub")
-                                .text_size(px(24.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(page.tx)
-                                .child("GitHub"),
-                        )
-                        .when(head.repos > 0, |row| {
-                            row.child(
-                                div()
-                                    .id("github-connected")
-                                    .role(Role::Label)
-                                    .aria_label("Connected")
-                                    .h(px(24.))
-                                    .px(px(9.))
-                                    .rounded_full()
-                                    .bg(page.ok_bg)
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(page.ok_fg)
-                                    .child(div().size(px(6.)).rounded_full().bg(tokens::SYNC_OK))
-                                    .child("Connected"),
-                            )
-                        })
-                        .child(div().text_size(px(13.)).text_color(page.mu).child(repos)),
-                ),
-        )
-        .when(head.may, |row| {
-            row.child(
-                ui::primary("repo-connect", "Connect repository", head.connect, p)
-                    .tooltip("Connect repository, N")
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(ConnectRepository), cx);
-                    })
-                    .child(ui::icon(Icon::Plus, 15., page.onpri))
-                    .child("Connect repository"),
-            )
-        })
-}
-
-/// An aside card: `border 1px b1, radius 14, card, padding 16` (`GitHub.dc.html:96`).
-fn aside_card(id: &'static str, page: &tokens::PageColors) -> Stateful<Div> {
-    div()
-        .id(id)
-        .rounded(px(14.))
-        .border_1()
-        .border_color(page.b1)
-        .bg(page.card)
-        .p(px(16.))
-        .flex()
-        .flex_col()
-}
-
-fn card_title(text: &'static str, page: &tokens::PageColors) -> Div {
-    div()
-        .text_size(px(15.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(page.tx)
-        .child(text)
-}
-
-/// The rules GitHub links follow (`GitHub.dc.html:96-99`), as text: they are fixed for every
-/// project.
+/// The rules GitHub links follow. They are the same for every project, so they have no switch.
 fn automations(key: &str, page: &tokens::PageColors) -> Stateful<Div> {
     let rules = [
         (
@@ -729,7 +746,7 @@ fn automations(key: &str, page: &tokens::PageColors) -> Stateful<Div> {
         ),
         (
             "Move to In review",
-            "When a pull request opens, its task moves to In review".to_owned(),
+            "When a pull request opens for a task".to_owned(),
         ),
         (
             "Close tasks on merge",
@@ -741,96 +758,124 @@ fn automations(key: &str, page: &tokens::PageColors) -> Stateful<Div> {
             "Back when closed",
             "A pull request closed unmerged puts its task back".to_owned(),
         ),
+        (
+            "Link commits",
+            "Attach commits that mention a task ID".to_owned(),
+        ),
     ];
-    aside_card("github-help", page)
+    let sub = kit::sub(
+        "github-rules-sub",
+        "What happens on its own when code moves",
+        page,
+    );
+    kit::card(page)
+        .id("github-help")
         .role(Role::Group)
         .aria_label("Automations")
-        .gap(px(4.))
-        .child(card_title("Automations", page).mb(px(8.)))
-        .children(rules.into_iter().map(|(name, text)| {
-            div()
-                .py(px(8.))
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(page.tx)
-                        .child(name),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .line_height(px(17.4))
-                        .text_color(page.mu)
-                        .child(text),
-                )
-        }))
+        .pt(px(13.))
+        .px(px(16.))
+        .pb(px(8.))
+        .child(kit::card_head("Automations", Some(sub), page))
+        .child(div().pt(px(6.)).children(rules.into_iter().enumerate().map(
+            |(at, (name, text))| {
+                div()
+                    .min_h(px(62.))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .gap(px(2.))
+                    .when(at > 0, |rule| rule.border_t_1().border_color(page.line))
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(page.tx)
+                            .child(name),
+                    )
+                    .child(div().text_size(px(12.5)).text_color(page.mu).child(text))
+            },
+        )))
 }
 
-fn repo_list(rows: Vec<AnyElement>, may: bool, page: &tokens::PageColors) -> Stateful<Div> {
-    let empty = rows.is_empty();
+/// The button that connects a repo, as N does.
+fn connect_button(
+    text: &'static str,
+    height: f32,
+    focus: &FocusHandle,
+    p: &theme::Palette,
+) -> ui::Button {
+    ui::outlined("repo-connect", "Connect repository", focus, p)
+        .h(px(height))
+        .px(px(12.))
+        .rounded(px(10.))
+        .border_color(tokens::page(p.mode).b2)
+        .tooltip("Connect repository, N")
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(ConnectRepository), cx))
+        .child(text)
+}
+
+fn repo_list(
+    rows: Vec<AnyElement>,
+    connect: &FocusHandle,
+    may: bool,
+    p: &theme::Palette,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
     let count = rows.len();
-    aside_card("repos-card", page)
-        .gap(px(10.))
-        .child(card_title("Repositories", page).mb(px(4.)))
+    let add = may.then(|| connect_button("Add", 30., connect, p));
+    let none = (count == 0).then(|| {
+        let text = if may {
+            "No repo connected yet. Connect one and Loomis copies its webhook setup for you."
+        } else {
+            "No repo connected. Project leads and admins connect repos."
+        };
+        div()
+            .id("repos-empty")
+            .role(Role::Label)
+            .aria_label(text)
+            .py(px(8.))
+            .text_size(px(12.5))
+            .text_color(page.mu)
+            .child(text)
+    });
+    kit::card(&page)
+        .id("repos-card")
+        .pt(px(13.))
+        .px(px(16.))
+        .pb(px(10.))
+        .child(kit::card_head("Repositories", None, &page).children(add))
         .child(
             div()
                 .id("repos")
                 .role(Role::List)
                 .aria_label(format!("Repos, {count}"))
-                .flex()
-                .flex_col()
-                .gap(px(10.))
+                .pt(px(6.))
                 .children(rows)
-                .when(empty, |list| {
-                    let text = if may {
-                        "No repo connected yet. Connect one and Loomis copies its webhook setup for you."
-                    } else {
-                        "No repo connected. Project leads and admins connect repos."
-                    };
-                    list.child(
-                        div()
-                            .id("repos-empty")
-                            .role(Role::Label)
-                            .aria_label(text)
-                            .text_size(px(12.5))
-                            .text_color(page.mu)
-                            .child(text),
-                    )
-                }),
+                .children(none),
         )
 }
 
-/// One connected repo: a book tile, its name and how many links it holds, and Disconnect for
-/// those who may (`GitHub.dc.html:102`).
-fn repo_row(repo: Repo, focus: &FocusHandle, may: bool, p: &theme::Palette) -> AnyElement {
+/// One connected repo: its name and how many links it holds, and Disconnect for those who may.
+fn repo_row(
+    at: usize,
+    repo: Repo,
+    focus: &FocusHandle,
+    may: bool,
+    p: &theme::Palette,
+) -> AnyElement {
     let page = tokens::page(p.mode);
     let label = format!("{}, {}", repo.name, repo.links);
-    control(
+    let row = control(
         SharedString::from(format!("repo-{}", repo.id)),
         Role::ListItem,
         label,
         focus,
         p,
     )
+    .min_h(px(52.))
     .flex()
     .items_center()
-    .gap(px(10.))
-    .rounded(px(8.))
-    .child(
-        div()
-            .size(px(28.))
-            .flex_none()
-            .rounded(px(8.))
-            .bg(page.seg)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(ui::icon(Icon::Repo, 14., page.tx2)),
-    )
+    .gap(px(11.))
     .child(
         div()
             .flex_1()
@@ -841,15 +886,14 @@ fn repo_row(repo: Repo, focus: &FocusHandle, may: bool, p: &theme::Palette) -> A
             .child(
                 div()
                     .truncate()
-                    .font_family(theme::MONO)
-                    .text_size(px(12.5))
+                    .text_size(px(13.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(page.tx)
                     .child(repo.name),
             )
             .child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(px(12.5))
                     .text_color(page.mu)
                     .child(repo.links),
             ),
@@ -857,31 +901,17 @@ fn repo_row(repo: Repo, focus: &FocusHandle, may: bool, p: &theme::Palette) -> A
     .when(may, |row| {
         let focus = focus.clone();
         row.child(
-            ui::form_button("repo-disconnect", "Disconnect", false).on_click(
-                move |_, window, cx| {
+            ui::form_button("repo-disconnect", "Disconnect", false)
+                .flex_none()
+                .on_click(move |_, window, cx| {
                     // The row first, so the action knows which repo.
                     focus.focus(window, cx);
                     window.dispatch_action(Box::new(DisconnectRepository), cx);
-                },
-            ),
+                }),
         )
-    })
-    .into_any_element()
-}
-
-/// The 300 px column beside the activity: the linking rules over the repos
-/// (`GitHub.dc.html:95-104`).
-fn aside(key: &str, rows: Vec<AnyElement>, may: bool, page: &tokens::PageColors) -> Div {
+    });
     div()
-        .w(px(300.))
-        .flex_none()
-        .flex()
-        .flex_col()
-        .gap(px(16.))
-        .child(motion::rise_in("git-rules-in", automations(key, page), 60))
-        .child(motion::rise_in(
-            "git-repos-in",
-            repo_list(rows, may, page),
-            100,
-        ))
+        .when(at > 0, |wrap| wrap.border_t_1().border_color(page.line))
+        .child(row)
+        .into_any_element()
 }

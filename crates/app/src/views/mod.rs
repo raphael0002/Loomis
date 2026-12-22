@@ -1074,7 +1074,7 @@ impl Workspace {
             return self.step_backlog(rows, window, cx);
         }
         if self.github.is_some() {
-            return self.step_repo(rows, window, cx);
+            return self.step_github(rows, window, cx);
         }
         if self.triage.is_some() {
             return self.step_triage(rows, window, cx);
