@@ -9,7 +9,7 @@ use std::{
     time::Instant,
 };
 
-use crate::scale::px;
+use crate::{scale::px, spots};
 use domain::{ProjectId, progress_step};
 use gpui_kit::{
     AnimationExt, AnyElement, BoxShadow, Div, ElementId, FocusHandle, FontWeight, MouseButton,
@@ -176,6 +176,7 @@ pub(super) fn control(
         .border_color(transparent_black())
         .relative()
         .child(ui::hover_fill((id, "fill"), 6., tokens::sidebar(p.mode).ctl_hov.opacity(0.), tokens::sidebar(p.mode).ctl_hov))
+        .child(spots::spot(Some(focus)))
         .focus_visible(move |style| style.border_color(crate::ui::tokens::FOCUS_RING))
 }
 

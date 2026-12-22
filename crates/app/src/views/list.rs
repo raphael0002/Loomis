@@ -30,7 +30,7 @@ use super::{
     sidebar::control,
     view_bar::{self, ViewState, facets},
 };
-use crate::{icons::Icon, theme, ui, ui::tokens};
+use crate::{icons::Icon, spots, theme, ui, ui::tokens};
 
 /// A task row and a group row, as the design draws them (`Main.dc.html:162-164`).
 const ISSUE_ROW: f32 = 44.;
@@ -558,6 +558,11 @@ impl IssueList {
         self.entries
             .iter()
             .position(|entry| matches!(entry, Entry::Issue { id, .. } if *id == active))
+    }
+
+    /// The selected row's handle, once drawn.
+    pub(super) fn active_focus(&self) -> Option<&FocusHandle> {
+        self.rows.get(&self.active?)
     }
 
     /// Selects and focuses `id`'s row.
@@ -1371,6 +1376,7 @@ fn cell(
             this.open_picker_on(vec![id], property, window, cx);
         }))
         .child(ui::hover_fill(fill, 4., p.border.opacity(0.), p.border))
+        .child(spots::spot(None))
 }
 
 /// The least height the board or the list keeps; a shorter window scrolls the page instead.
@@ -1481,7 +1487,8 @@ pub(super) fn render(
                         )
                         .size_full(),
                     ),
-            ),
+            )
+            .children(ui::corners(14., page.b1, p.surface)),
     )
 }
 

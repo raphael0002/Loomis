@@ -530,7 +530,7 @@ fn pull_list(
             list = list.child(rows(group, 62., pull_row, cx));
         }
     }
-    list
+    list.children(ui::corners(14., page.b1, page.bg))
 }
 
 /// Nothing is connected: what connecting does, and the button for those who may.
@@ -578,6 +578,7 @@ fn group_head(
         .items_center()
         .gap(px(8.))
         .bg(page.thead)
+        // The focus ring takes the frame's corners too.
         .when(first, |head| head.rounded_t(px(13.)))
         .border_t_1()
         .border_color(edge)
@@ -753,6 +754,7 @@ fn branch_table(
                     .border_color(page.line),
             )
         })
+        .children(ui::corners(14., page.b1, page.bg))
 }
 
 /// A branch; Enter or its button copies the name.

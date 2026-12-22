@@ -378,7 +378,10 @@ fn entry_menu(
             "sheet-entry-less",
             "Remove 15 minutes",
             Icon::Minus,
-            block.minutes.saturating_sub(STEP).max(STEP),
+            block
+                .minutes
+                .saturating_sub(STEP)
+                .max(STEP.min(block.minutes)),
         ),
     ];
     let rows: Vec<_> = retimed

@@ -171,23 +171,25 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Ends the typing and makes what was typed the cell's total.
-    pub(super) fn save_cell(&mut self, cx: &mut Context<Self>) {
+    /// Ends the typing and makes what was typed the cell's total. False when it is not a time.
+    pub(super) fn save_cell(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(screen) = &mut self.timesheet else {
-            return;
+            return true;
         };
         let Some(edit) = screen.grid.edit.take() else {
-            return;
+            return true;
         };
         cx.notify();
         let typed = screen.grid.editor.read(cx).value();
         if typed.trim() == edit.was {
-            return;
+            return true;
         }
-        match parse_day_time(&typed) {
-            Ok(total) => self.set_cell(edit.issue, edit.day, total, cx),
-            Err(_) => self.show_toast("Type a time like 1:30, 1.5 or 90m", cx),
-        }
+        let Ok(total) = parse_day_time(&typed) else {
+            self.show_toast("Type a time like 1:30, 1.5 or 90m", cx);
+            return false;
+        };
+        self.set_cell(edit.issue, edit.day, total, cx);
+        true
     }
 
     fn set_cell(&mut self, issue: IssueId, day: Day, total: u16, cx: &mut Context<Self>) {
@@ -289,7 +291,10 @@ impl Workspace {
 
     /// Gives `issue` a row, which stays until the week changes.
     pub(super) fn add_row(&mut self, issue: IssueId, cx: &mut Context<Self>) {
-        if let Some(screen) = &mut self.timesheet {
+        // A sync may have brought it one while the menu that adds it was open.
+        if let Some(screen) = &mut self.timesheet
+            && !screen.grid.order().contains(&issue)
+        {
             screen
                 .grid
                 .push(issue, &mut || cx.focus_handle().tab_stop(true));
@@ -509,6 +514,7 @@ pub(super) fn render(
                 .child(foot(sheet, screen, &page, cx)),
         ),
     )
+    .children(ui::corners(14., page.b1, page.bg))
 }
 
 /// The text field, standing in the cell being typed in (`Timesheet.dc.html:88`).

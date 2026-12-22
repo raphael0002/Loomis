@@ -1015,6 +1015,7 @@ fn rest_card(
                     )
                 }),
         )
+        .children(ui::corners(14., page.b1, page.bg))
         .child(drop_ring(move |id| !shown.contains(&id), &page))
         .on_drop::<DraggedCard>(cx.listener(|this, card, _, cx| {
             this.drop_item(card, false, cx);
@@ -1208,6 +1209,7 @@ fn sprint_card(
                 .text_center()
                 .child(room),
         )
+        .children(ui::corners(14., page.b1, page.bg))
         .child(drop_ring(move |id| !own.contains(&id), &page))
         .on_drop::<DraggedCard>(cx.listener(|this, card, _, cx| {
             this.drop_item(card, true, cx);

@@ -729,6 +729,7 @@ fn list(
         .overflow_hidden()
         .child(cells(head, width, heads))
         .child(rows)
+        .children(ui::corners(14., page.b1, page.bg))
 }
 
 /// A column's name; pressing it sorts by it, pressing it again turns the order.

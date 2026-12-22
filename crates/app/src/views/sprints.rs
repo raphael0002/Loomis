@@ -464,8 +464,7 @@ pub(super) fn render(
     let toolbar = toolbar(this, sprints.current.as_ref(), project, window, &p, cx);
     let bar = (tab == Tab::Active)
         .then(|| {
-            let tasks = sprints.current.iter().flat_map(|sprint| &sprint.tasks);
-            let listed: Vec<IssueId> = tasks.map(|task| task.id).collect();
+            let listed = this.sprint_shown(sprints.current.as_ref());
             picks::bulk_bar(this, &listed, &p, cx)
         })
         .flatten();
@@ -1105,7 +1104,8 @@ fn upcoming(
             .into_any_element()
         } else {
             rows
-        });
+        })
+        .children(ui::corners(14., page.b1, page.bg));
     motion::rise_over("sprints-in-upcoming", card, 0, 300).into_any_element()
 }
 
@@ -1225,6 +1225,7 @@ fn past(ended: &[Sprint], p: &Palette) -> Stateful<Div> {
             ],
         ))
         .children(rows)
+        .children(ui::corners(14., page.b1, page.bg))
 }
 
 /// Points finished in each of the last ended sprints, oldest first.

@@ -332,6 +332,27 @@ pub(crate) fn share(part: i64, whole: i64) -> f32 {
     }
 }
 
+/// The last children of a rounded, clipped frame. Clipping is square in GPUI, so a filled row or
+/// tile at a corner would show past the curve: these cover it with `outside`, what is behind the
+/// frame, and draw the frame's `edge` round the curve again. The frame clips what is beyond it.
+pub(crate) fn corners(radius: f32, edge: Rgba, outside: Rgba) -> [Div; 2] {
+    let ring = |out: f32, width: f32, round: f32, ink: Rgba| {
+        div()
+            .absolute()
+            .top(px(-out))
+            .left(px(-out))
+            .right(px(-out))
+            .bottom(px(-out))
+            .border(px(width))
+            .border_color(ink)
+            .rounded(px(round))
+    };
+    [
+        ring(1. + radius, radius, 2. * radius, outside),
+        ring(1., 1., radius, edge),
+    ]
+}
+
 /// Figures side by side in one rounded frame, hairlines between them; they wrap when narrow.
 pub(crate) fn strip(id: &'static str, p: &Palette) -> Stateful<Div> {
     div()

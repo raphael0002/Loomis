@@ -25,7 +25,8 @@ use super::{
     Target as Line,
 };
 use crate::{
-    components::priority::bar_colours, icons::Icon, scale::px, theme, theme::StatusLook, ui::tokens,
+    components::priority::bar_colours, icons::Icon, scale::px, spots, theme, theme::StatusLook,
+    ui::tokens,
 };
 
 /// How much of a row fits: the project's name goes first, then the key
@@ -183,6 +184,7 @@ fn cell(
             cx.stop_propagation();
             press(this, id, window, cx);
         }))
+        .child(spots::spot(None))
 }
 
 /// A cell that opens the picker for `property`.
@@ -398,6 +400,7 @@ pub(in crate::views) fn row(
                 _ => this.open_line(Line::Issue(id), window, cx),
             }),
         )
+        .child(spots::spot(Some(focus)))
         .child(priority_button)
         .when(fit.full, |row| {
             row.child(

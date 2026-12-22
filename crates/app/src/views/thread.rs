@@ -35,7 +35,7 @@ use super::{
 };
 use crate::{
     components::segmented::{self, Size},
-    motion, shell, theme,
+    motion, shell, spots, theme,
     ui::{self, tokens},
 };
 
@@ -1140,6 +1140,7 @@ fn comment_actions(
                 div().text_color(p.text_faint).child(text),
                 move |el, t| el.text_color(motion::lerp_color(p.text_faint, p.text, t)),
             ))
+            .child(spots::spot(None))
     };
     div()
         .flex()

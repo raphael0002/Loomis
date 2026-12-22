@@ -14,7 +14,7 @@ use super::{
 use crate::{
     scale::px,
     theme,
-    ui::tokens,
+    ui::{self, tokens},
     views::{Workspace, conversation::initials},
 };
 
@@ -91,6 +91,7 @@ pub(super) fn render(
                 .aria_label("Weeks")
                 .children(rows),
         )
+        .children(ui::corners(14., page.b1, page.bg))
 }
 
 /// One person's week: who, how it stands, and Send back and Approve while it waits.

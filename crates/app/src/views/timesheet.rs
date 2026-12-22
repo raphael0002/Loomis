@@ -259,7 +259,10 @@ impl Workspace {
 
     /// Sends the shown week for approval.
     fn submit_week(&mut self, cx: &mut Context<Self>) {
-        self.save_cell(cx);
+        // Submitting locks the week: what was typed must be in it first.
+        if !self.save_cell(cx) {
+            return;
+        }
         let Some(monday) = self.timesheet.as_ref().map(|s| s.monday) else {
             return;
         };

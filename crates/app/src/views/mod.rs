@@ -52,7 +52,7 @@ use gpui_kit::{
 };
 use protocol::{Op, RejectCode};
 
-use crate::{motion, theme, ui, ui::tokens};
+use crate::{motion, spots, theme, ui, ui::tokens};
 use list::IssueList;
 use new_project::{NewProject, Submitted};
 
@@ -1402,6 +1402,7 @@ impl Render for Workspace {
         // Read before the model: a change that lands in between is drawn again, never missed.
         self.drawn = Some(*self.engine.watch().borrow());
         planning::follow_zone(self.engine.model().time_zone());
+        spots::redraw();
         let p = theme::palette(cx);
         // Every way of moving (clicks, keys, the palette) ends in a render: note the place here.
         self.history.visit(self.place());
@@ -1410,6 +1411,7 @@ impl Render for Workspace {
         let title_bar = title_bar::render(self, window, cx);
         div()
             .id("workspace")
+            .debug_selector(|| "workspace".to_owned())
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::create_project))
@@ -1425,6 +1427,7 @@ impl Render for Workspace {
                 this.toggle_title_menu(title_bar::Menu::Search, cx);
             }))
             .on_action(cx.listener(|this, _: &LogOut, _, cx| this.log_out(cx)))
+            .capture_any_mouse_down(|event, _, _| spots::press(event.position))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 let pressed = event.pressed_button == Some(MouseButton::Left);
                 this.pointer_moved(crate::scale::design(event.position.x), pressed, cx);
@@ -1470,6 +1473,7 @@ impl Render for Workspace {
                         .flex()
                         .flex_col()
                         .bg(p.surface)
+                        .child(spots::name("page"))
                         .when(!self.prefs.hidden(), |main| {
                             main.border_l_1().border_color(p.border)
                         })
@@ -1480,13 +1484,11 @@ impl Render for Workspace {
             .children(self.sheet_layer(window, cx))
             .children(peeked)
             .children(self.dialog_layer())
-            .when_some(
-                self.picker.as_ref().map(panel::OpenPicker::view),
-                |root, picker| root.child(centered(96., motion::pop_in("picker-in", picker))),
-            )
-            .when_some(
-                self.palette.as_ref().map(palette::Shown::view),
-                |root, palette| root.child(centered(80., motion::pop_in("palette-in", palette))),
+            .children(self.picker.as_ref().map(|picker| picker.layer(window)))
+            .children(
+                self.palette
+                    .as_ref()
+                    .map(|palette| palette_layer(palette.view())),
             )
             .children(self.toast_layer(&p, cx))
     }
@@ -1790,14 +1792,14 @@ fn sidebar_actions(
     .on_action(cx.listener(|this, _: &TogglePin, _, cx| this.toggle_pin(cx)))
 }
 
-/// A floating view, centred across the window, `top` pixels down: the picker or the palette. A
-/// clear backdrop over the whole window takes the click that closes it, so that click reaches
-/// nothing else, the sheet's scrim included.
-fn centered(top: f32, view: impl IntoElement) -> impl IntoElement {
+/// Ctrl+K's palette, the one popup centred across the window. A clear backdrop over the whole
+/// window takes the click that closes it, so that click reaches nothing else, the sheet's scrim
+/// included.
+fn palette_layer(palette: Entity<palette::Palette>) -> impl IntoElement {
     div()
         .absolute()
         .top_0()
-        .pt(px(top))
+        .pt(px(80.))
         .left_0()
         .right_0()
         .bottom_0()
@@ -1805,7 +1807,7 @@ fn centered(top: f32, view: impl IntoElement) -> impl IntoElement {
         .flex()
         .justify_center()
         .items_start()
-        .child(view)
+        .child(motion::pop_in("palette-in", palette))
 }
 
 #[cfg(test)]

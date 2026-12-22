@@ -27,7 +27,7 @@ use super::{
     planning::{MONTHS, date_text, today, weekday},
     sidebar::control,
 };
-use crate::{icons::Icon, theme, ui};
+use crate::{icons::Icon, spots, theme, ui};
 
 /// The issue grid's width at first, and how far its edge may be dragged.
 const GRID: f32 = 360.;
@@ -758,6 +758,7 @@ fn bar_row(
         .aria_label(row.label())
         .aria_selected(active)
         .track_focus(focus)
+        .child(spots::spot(Some(focus)))
         .w_full()
         .h(px(ROW))
         .flex()

@@ -26,6 +26,8 @@ actions!(picker, [Up, Down]);
 /// Bound as "Picker > Input" so ↑/↓ reach the list while the filter field has focus.
 pub(super) const CONTEXT: &str = "Picker";
 
+pub(super) const WIDTH: f32 = 320.;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Value {
     State(WorkflowStateId),
@@ -322,11 +324,12 @@ impl Render for Picker {
         let offer = self.offer_row(&p, cx);
         ui::popover(&p)
             .id("picker")
+            .debug_selector(|| "picker".to_owned())
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &Up, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &Down, _, cx| this.step(1, cx)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(PickerEvent::ClickedAway)))
-            .w(px(320.))
+            .w(px(WIDTH))
             .flex()
             .flex_col()
             .child(

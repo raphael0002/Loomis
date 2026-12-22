@@ -691,6 +691,11 @@ impl Board {
             .map(|(_, slot)| slot)
     }
 
+    /// The selected card's handle, once drawn.
+    pub(super) fn active_focus(&self) -> Option<&FocusHandle> {
+        self.cards.get(&self.active?)
+    }
+
     fn card(
         &mut self,
         card: &Card,

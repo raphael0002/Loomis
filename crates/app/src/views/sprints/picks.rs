@@ -23,6 +23,7 @@ use crate::{
     icons::Icon,
     motion,
     scale::px,
+    spots,
     theme::Palette,
     ui::{self, tokens},
 };
@@ -224,7 +225,7 @@ pub(in crate::views) fn bulk_bar(
     let page = tokens::page(p.mode);
     let text = format!("{count} selected");
     let action = |id: &'static str, name: &'static str, icon: Icon, property: Property| {
-        ui::Button::new(id)
+        let button = ui::Button::new(id)
             .debug_selector(move || id.to_owned())
             .ghost()
             .accessibility_label(name)
@@ -233,14 +234,14 @@ pub(in crate::views) fn bulk_bar(
             .px(px(10.))
             .gap(px(6.))
             .rounded(px(9.))
-            .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(page.tx)
             .child(ui::icon(icon, 14., page.tx))
-            .child(name)
+            .child(ui::words(name))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.pick_for_page(property, window, cx);
-            }))
+            }));
+        div().flex_none().child(button).child(spots::spot(None))
     };
     let actions = vec![
         action("bulk-status", "Status", Icon::Ring, Property::Status),

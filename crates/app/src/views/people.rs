@@ -30,7 +30,7 @@ use super::{
     picker::{Choice, Picker, Value},
     sidebar::control,
 };
-use crate::{icons::Icon, theme, ui};
+use crate::{icons::Icon, spots, theme, ui};
 
 pub(super) struct People {
     /// The screen itself, focused while no row can be, so its keys still work.
@@ -1244,6 +1244,7 @@ fn role_button(person: &Person, p: &theme::Palette, cx: &mut Context<Workspace>)
             p.hover.opacity(0.),
             p.hover,
         ))
+        .child(spots::spot(None))
         .child(role_label(person.role))
         .child(ui::icon(Icon::ChevronDown, 12., p.text_muted))
 }

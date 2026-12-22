@@ -17,7 +17,7 @@ use super::{
     commands::{COMMANDS, Command, key_label},
     picker::{CONTEXT, Down, Up, Value, matches},
 };
-use crate::{theme, ui};
+use crate::{spots, theme, ui};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Item {
@@ -162,6 +162,7 @@ impl Render for Palette {
             .collect();
         ui::popover(&p)
             .id("palette")
+            .debug_selector(|| "palette".to_owned())
             .role(Role::Dialog)
             .aria_label("Command palette")
             .key_context(CONTEXT)
@@ -390,6 +391,7 @@ impl Workspace {
     }
 
     fn run(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
+        spots::forget_press();
         match item {
             // Focus is back where it was, so the action reaches the same handlers a key would.
             Item::Command(index) => window.dispatch_action((COMMANDS[index].action)(), cx),

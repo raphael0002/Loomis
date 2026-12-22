@@ -84,23 +84,29 @@ impl Workspace {
         };
         let sprints = self.read_sprints(project);
         match screen.tab {
-            Tab::Active => {
-                let tasks = self.sprint_tasks(sprints.current.as_ref());
-                GROUPS
-                    .iter()
-                    .zip(screen.folded)
-                    .filter(|(_, folded)| !folded)
-                    .flat_map(|((slot, _), _)| {
-                        let group = tasks.iter().filter(move |task| task.slot == *slot);
-                        group.map(|task| task.id)
-                    })
-                    .collect()
-            }
+            Tab::Active => self.sprint_shown(sprints.current.as_ref()),
             Tab::Upcoming => sprints.next.map_or_else(Vec::new, |sprint| {
                 sprint.tasks.iter().map(|task| task.id).collect()
             }),
             Tab::Done => Vec::new(),
         }
+    }
+
+    /// The running sprint's tasks on screen, top to bottom: found, and in a group that is open.
+    pub(super) fn sprint_shown(&self, sprint: Option<&Sprint>) -> Vec<IssueId> {
+        let Some(screen) = &self.sprints else {
+            return Vec::new();
+        };
+        let tasks = self.sprint_tasks(sprint);
+        GROUPS
+            .iter()
+            .zip(screen.folded)
+            .filter(|(_, folded)| !folded)
+            .flat_map(|((slot, _), _)| {
+                let group = tasks.iter().filter(move |task| task.slot == *slot);
+                group.map(|task| task.id)
+            })
+            .collect()
     }
 
     /// `sprint`'s tasks that the search and the person picked let through.
@@ -316,6 +322,7 @@ pub(super) fn card(
                 &page,
             ))
         })
+        .children(ui::corners(14., page.b1, page.bg))
 }
 
 /// One status: its header, which folds it, a button that adds a backlog task to it, and its
@@ -350,13 +357,7 @@ fn group(
         .items_center()
         .gap(px(8.))
         .bg(page.thead)
-        .map(|head| {
-            if at == 0 {
-                head.rounded_t(px(13.))
-            } else {
-                head.border_t_1().border_color(page.line)
-            }
-        })
+        .when(at > 0, |head| head.border_t_1().border_color(page.line))
         .child(fold_button(at, (count, look), folded, p, cx))
         .children(add);
     let own: Vec<IssueId> = rows.iter().map(|task| task.id).collect();

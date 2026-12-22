@@ -10,6 +10,7 @@ mod paths;
 mod scale;
 mod session;
 mod shell;
+mod spots;
 mod theme;
 mod tray;
 mod ui;

@@ -8,15 +8,15 @@ use domain::{
     TITLE_MAX, TimeEntryId, UserId, WorkflowStateId, issue_title,
 };
 use gpui_kit::{
-    AnyElement, BoxShadow, ClipboardItem, Div, Entity, FocusHandle, Focusable, FontWeight,
-    ImageSource, Resource, Rgba, Role, SharedString, Toggled, Window,
+    AnyElement, Bounds, BoxShadow, ClipboardItem, Div, Entity, FocusHandle, Focusable, FontWeight,
+    ImageSource, Pixels, Resource, Rgba, Role, SharedString, Toggled, Window,
     component::{
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
         text::TextView,
     },
-    div,
+    div, point,
     prelude::*,
-    relative,
+    relative, size,
 };
 use protocol::{ActivityField, Assignee, BudgetKind, IssuePatch, Op, Set};
 use uuid::Uuid;
@@ -29,7 +29,7 @@ use super::{
     thread::{self, Thread},
     time,
 };
-use crate::{icons::Icon, shell, theme, ui, ui::tokens};
+use crate::{icons::Icon, shell, spots, theme, ui, ui::tokens};
 
 pub(super) struct Panel {
     pub(super) issue: IssueId,
@@ -59,8 +59,8 @@ struct Editing {
 
 /// What an open picker changes.
 pub(super) enum Aim {
-    /// These issues' status, priority, assignee or type: one write each.
-    Issues(Vec<IssueId>),
+    /// These issues' status, priority, assignee, type or parent: one write each.
+    Issues(Property, Vec<IssueId>),
     /// These issues' labels, milestone, due date or estimate, which also take typed values.
     Field(Property, Vec<IssueId>),
     Filter,
@@ -114,11 +114,14 @@ pub(super) struct OpenPicker {
     view: Entity<Picker>,
     aim: Aim,
     pub(super) back: Option<FocusHandle>,
+    /// The control it opened from.
+    at: Bounds<Pixels>,
 }
 
 impl OpenPicker {
-    pub(super) fn view(&self) -> Entity<Picker> {
-        self.view.clone()
+    /// The picker under the control it opened from.
+    pub(super) fn layer(&self, window: &Window) -> impl IntoElement {
+        spots::popup(self.at, super::picker::WIDTH, self.view.clone(), window)
     }
 }
 
@@ -396,7 +399,7 @@ impl Workspace {
         if let Some(picker) = &self.picker {
             let model = self.engine.model();
             let stale = match &picker.aim {
-                Aim::Issues(ids) | Aim::Field(_, ids) => {
+                Aim::Issues(_, ids) | Aim::Field(_, ids) => {
                     ids.iter().any(|id| elsewhere(*id, &model))
                 }
                 Aim::Log(id, _) => elsewhere(*id, &model),
@@ -468,7 +471,7 @@ impl Workspace {
             .is_none_or(|issue| issue.archived && !self.view.archived);
         if gone {
             if self.picker.as_ref().is_some_and(|picker| {
-                matches!(&picker.aim, Aim::Issues(ids) | Aim::Field(_, ids) if ids.contains(&panel.issue))
+                matches!(&picker.aim, Aim::Issues(_, ids) | Aim::Field(_, ids) if ids.contains(&panel.issue))
                     || matches!(&picker.aim, Aim::Log(id, _) if *id == panel.issue)
             }) {
                 self.picker = None;
@@ -607,7 +610,7 @@ impl Workspace {
             | Property::Priority
             | Property::Assignee
             | Property::Type
-            | Property::Parent => Aim::Issues(ids),
+            | Property::Parent => Aim::Issues(property, ids),
         };
         self.show_picker(aim, window, cx, |window, cx| {
             let Options {
@@ -638,9 +641,9 @@ impl Workspace {
     ) {
         self.bar.drop_menu();
         // A picker replacing another sends focus back where the first one came from.
-        let back = match self.picker.take() {
-            Some(open) => open.back,
-            None => window.focused(cx),
+        let (back, at) = match self.picker.take() {
+            Some(open) => (open.back, open.at),
+            None => (window.focused(cx), self.popup_spot(&aim, window, cx)),
         };
         let view = cx.new(|cx| build(window, cx));
         cx.subscribe_in(&view, window, |this, view, event, window, cx| {
@@ -657,8 +660,43 @@ impl Workspace {
             }
         })
         .detach();
-        self.picker = Some(OpenPicker { view, aim, back });
+        self.picker = Some(OpenPicker {
+            view,
+            aim,
+            back,
+            at,
+        });
         cx.notify();
+    }
+
+    /// The selected row or card, for the keys that work while neither has focus.
+    fn active_row(&self) -> Option<&FocusHandle> {
+        match self.layout {
+            Layout::List => self.list.active_focus(),
+            Layout::Board => self.board.active_focus(),
+        }
+    }
+
+    /// Where the picker for `aim` opens: at the control that was pressed; from the keyboard, at
+    /// the field or button that shows what it changes, else at the focused or selected row.
+    fn popup_spot(&self, aim: &Aim, window: &Window, cx: &gpui_kit::App) -> Bounds<Pixels> {
+        let shown = || match aim {
+            Aim::Field(property, _) | Aim::Issues(property, _) => {
+                spots::held(&self.panel.as_ref()?.properties[*property as usize])
+            }
+            Aim::Filter | Aim::Grouping | Aim::Order => spots::named("filter"),
+            _ => None,
+        };
+        spots::pressed(window)
+            .or_else(shown)
+            .or_else(|| spots::held(&window.focused(cx)?))
+            .or_else(|| spots::held(self.active_row()?))
+            .unwrap_or_else(|| {
+                // Nothing on the page shows it: the page's top right corner, under its header.
+                let page = spots::named("page").unwrap_or_default();
+                let corner = point(page.right() - px(28.), page.top() + px(90.));
+                Bounds::new(corner, size(px(0.), px(0.)))
+            })
     }
 
     fn picked(&mut self, value: Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -666,7 +704,7 @@ impl Workspace {
             return;
         };
         match &open.aim {
-            Aim::Issues(ids) | Aim::Field(_, ids) => {
+            Aim::Issues(_, ids) | Aim::Field(_, ids) => {
                 let ids = ids.clone();
                 // Labels toggle, so their picker stays open for the next one.
                 if let Value::Label(label) = value {

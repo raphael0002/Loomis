@@ -24,6 +24,7 @@ use crate::{
     components::priority::bar_colours,
     icons::Icon,
     scale::{design, px},
+    spots,
     theme::{self, Palette},
     ui::{self, tokens},
 };
@@ -358,6 +359,7 @@ pub(in crate::views) fn row(
                     .inset(),
             ])
         })
+        .child(spots::spot(Some(line.focus)))
 }
 
 /// Shows while the pointer or the keyboard is on the row.
@@ -462,6 +464,7 @@ fn property(
             cx.stop_propagation();
             this.open_picker_on(vec![id], property, window, cx);
         }))
+        .child(spots::spot(None))
 }
 
 /// The three bars, 4, 7 and 11 px tall; all faint without a priority.

@@ -28,7 +28,7 @@ use super::{
     project_header,
 };
 use crate::{
-    theme,
+    spots, theme,
     ui::{self, tokens},
 };
 
@@ -611,6 +611,7 @@ pub(super) fn render(
             div()
                 .relative()
                 .flex_none()
+                .child(spots::name("filter"))
                 .child(filter)
                 .children(menu.map(|rows| filter_menu(rows, &p, cx))),
         )

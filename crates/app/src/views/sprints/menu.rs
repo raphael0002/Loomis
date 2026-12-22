@@ -65,6 +65,14 @@ impl Row {
         self.on = on;
         self
     }
+
+    fn label(&self) -> SharedString {
+        let sub = self.sub.as_ref();
+        sub.map_or_else(
+            || self.name.clone(),
+            |sub| format!("{}, {sub}", self.name).into(),
+        )
+    }
 }
 
 /// How a menu shows: its title and width, whether its right edge or its left one lines up with
@@ -79,7 +87,8 @@ pub(in crate::views) struct Look {
 struct Open {
     /// The button that opened it.
     id: SharedString,
-    rows: Vec<FocusHandle>,
+    /// Each row by its label, so a row that a sync moves keeps the keyboard.
+    rows: Vec<(SharedString, FocusHandle)>,
     back: Option<FocusHandle>,
     scroll: ScrollHandle,
 }
@@ -124,7 +133,7 @@ impl Workspace {
         let first = cx.focus_handle();
         menus.open = Some(Open {
             id: id.clone(),
-            rows: vec![first.clone()],
+            rows: vec![(SharedString::default(), first.clone())],
             back: window.focused(cx),
             scroll: ScrollHandle::new(),
         });
@@ -154,14 +163,14 @@ impl Workspace {
             return;
         };
         let count = open.rows.len();
-        let next = match open.rows.iter().position(|row| row.is_focused(window)) {
+        let next = match open.rows.iter().position(|(_, row)| row.is_focused(window)) {
             None => 0,
             Some(at) if forward => (at + 1) % count,
             Some(at) => (at + count - 1) % count,
         };
         // The title is the panel's first child.
         open.scroll.scroll_to_item(next + 1);
-        open.rows[next].clone().focus(window, cx);
+        open.rows[next].1.clone().focus(window, cx);
         cx.notify();
     }
 }
@@ -185,16 +194,25 @@ pub(in crate::views) fn under(
     }
     let rows = rows(this);
     let open = this.page_menus()?.open.as_mut()?;
-    while open.rows.len() < rows.len() {
-        open.rows.push(cx.focus_handle());
+    let mut held = Vec::new();
+    if !rows.is_empty() {
+        std::mem::swap(&mut held, &mut open.rows);
     }
-    open.rows.truncate(rows.len().max(1));
+    for row in &rows {
+        let label = row.label();
+        // The first row takes the handle the menu opened with, which has no label yet.
+        let known = held
+            .iter()
+            .position(|(known, _)| *known == label || known.is_empty());
+        let focus = known.map_or_else(|| cx.focus_handle(), |at| held.swap_remove(at).1);
+        open.rows.push((label, focus));
+    }
     let page = tokens::page(p.mode);
     let items = rows
         .into_iter()
         .zip(open.rows.clone())
         .enumerate()
-        .map(|(at, (row, focus))| item(at, row, &focus, p, cx))
+        .map(|(at, (row, (_, focus)))| item(at, row, &focus, p, cx))
         .collect::<Vec<_>>();
     let panel = div()
         .id("page-menu")
@@ -262,6 +280,7 @@ fn item(
     cx: &mut Context<Workspace>,
 ) -> Stateful<gpui_kit::Div> {
     let page = tokens::page(p.mode);
+    let label = row.label();
     let Row {
         name,
         sub,
@@ -269,9 +288,6 @@ fn item(
         on,
         pick,
     } = row;
-    let label = sub
-        .as_ref()
-        .map_or_else(|| name.clone(), |sub| format!("{name}, {sub}").into());
     let mark = match mark {
         Mark::None => None,
         Mark::Icon(icon) => Some(ui::icon(icon, 15., page.mu).into_any_element()),
