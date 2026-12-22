@@ -580,11 +580,16 @@ pub(crate) fn field(label: &'static str, control: impl IntoElement, p: &Palette)
 }
 
 /// What is wrong with the field above, read out as an alert.
-pub(crate) fn field_error(id: &'static str, text: &'static str, p: &Palette) -> Stateful<Div> {
+pub(crate) fn field_error(
+    id: &'static str,
+    text: impl Into<SharedString>,
+    p: &Palette,
+) -> Stateful<Div> {
+    let text = text.into();
     div()
         .id(id)
         .role(Role::Alert)
-        .aria_label(text)
+        .aria_label(text.clone())
         .mt(px(-8.))
         .text_size(px(12.))
         .text_color(p.danger)

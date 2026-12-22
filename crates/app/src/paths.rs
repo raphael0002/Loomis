@@ -57,6 +57,17 @@ pub(crate) fn cache_path(
     dir.join(format!("{name}.sqlite"))
 }
 
+/// The server chosen on this profile's sign-in screen, if any.
+pub(crate) fn saved_server(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join("server")).ok()?;
+    let server = text.trim();
+    (!server.is_empty()).then(|| server.to_owned())
+}
+
+pub(crate) fn save_server(dir: &Path, server: &str) -> std::io::Result<()> {
+    std::fs::write(dir.join("server"), server)
+}
+
 /// The sidebar settings beside `cache`: same user, workspace and server, so sign-out removes both.
 pub(crate) fn prefs_path(cache: &Path) -> PathBuf {
     cache.with_extension("prefs.sqlite")

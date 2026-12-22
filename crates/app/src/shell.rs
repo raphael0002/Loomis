@@ -11,7 +11,14 @@ use client::{Auth, AuthError, Cache, Config, Engine, Prefs, TokenStore};
 use domain::{UserId, WorkspaceId};
 use gpui_kit::{
     Div, ElementId, Entity, FocusHandle, FontWeight, Role, SharedString, Subscription, Task,
-    Window, div, prelude::*,
+    Window,
+    component::{
+        Disableable as _, Sizable as _,
+        button::ButtonVariants as _,
+        input::{Input, InputEvent, InputState},
+    },
+    div,
+    prelude::*,
 };
 use protocol::{Me, Provider, Tokens};
 use tokio::{
@@ -26,14 +33,16 @@ mod showcase;
 use crate::{
     icons::Icon,
     motion,
-    paths::{cache_path, prefs_path},
+    paths::{cache_path, prefs_path, save_server},
     session::{Ended, forget, keep_fresh},
     theme, ui,
-    views::{FocusNext, FocusPrevious, ToggleTheme, Workspace, WorkspaceEvent},
+    views::{Dismiss, FocusNext, FocusPrevious, ToggleTheme, Workspace, WorkspaceEvent},
 };
 
 /// Everything the session needs that outlives one sign-in.
 pub(crate) struct Profile {
+    pub(crate) name: String,
+    pub(crate) store: Arc<keyring_core::CredentialStore>,
     pub(crate) server: String,
     pub(crate) dir: PathBuf,
     pub(crate) auth: Auth,
@@ -41,6 +50,57 @@ pub(crate) struct Profile {
     /// This device's GitHub sign-in, for listing and hooking repos; never sent to the server.
     pub(crate) github: TokenStore,
     pub(crate) runtime: Handle,
+}
+
+impl Profile {
+    /// The profile `name` on `server`; an `Err` is shown to the user as is.
+    pub(crate) fn new(
+        name: String,
+        dir: PathBuf,
+        server: &str,
+        store: Arc<keyring_core::CredentialStore>,
+        runtime: Handle,
+    ) -> Result<Self, String> {
+        let auth = Auth::new(server)
+            .ok()
+            .filter(|_| !server.contains(['@', '?', '#']))
+            .ok_or_else(|| {
+                format!(
+                    "\"{server}\" is not a server Loomis can use. It must start with https://, \
+                     or http:// on this computer."
+                )
+            })?;
+        let entry = |key: &str| {
+            TokenStore::new(&store, key).map_err(|error| {
+                format!("Loomis could not reach the Windows credential store: {error}")
+            })
+        };
+        Ok(Self {
+            tokens: entry(&format!("{name}@{server}"))?,
+            github: entry(&format!("github:{name}@{server}"))?,
+            server: server.to_owned(),
+            name,
+            store,
+            dir,
+            auth,
+            runtime,
+        })
+    }
+}
+
+/// A typed server address in full: https, or http for this computer, unless it says; no slash at
+/// the end.
+fn address(typed: &str) -> String {
+    let typed = typed.trim().trim_end_matches('/');
+    if typed.contains("://") {
+        return typed.to_owned();
+    }
+    let local = ["127.0.0.1", "localhost", "[::1]"].iter().any(|host| {
+        typed
+            .strip_prefix(host)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/']))
+    });
+    format!("{}://{typed}", if local { "http" } else { "https" })
 }
 
 /// Who signed in last on this profile, so the next start opens the cache before the network.
@@ -108,8 +168,18 @@ impl Drop for Session {
     }
 }
 
+/// The server address while it is being changed on the sign-in screen.
+struct ServerField {
+    input: Entity<InputState>,
+    save: FocusHandle,
+    cancel: FocusHandle,
+    error: Option<String>,
+    _events: Subscription,
+}
+
 pub(crate) struct Shell {
     profile: Arc<Profile>,
+    server: Option<ServerField>,
     screen: Screen,
     /// The latest access token, for sign-out.
     access: Option<String>,
@@ -131,6 +201,7 @@ impl Shell {
     pub(crate) fn new(profile: Profile, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut shell = Self {
             profile: Arc::new(profile),
+            server: None,
             screen: Screen::SignIn {
                 busy: false,
                 error: None,
@@ -297,22 +368,90 @@ impl Shell {
         });
     }
 
-    /// Asks the server which providers it has; an older or unreachable server keeps the list.
+    fn edit_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let address = self.profile.server.clone();
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(address));
+        let events = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.use_server(window, cx);
+            }
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.server = Some(ServerField {
+            input,
+            save: cx.focus_handle().tab_stop(true),
+            cancel: cx.focus_handle().tab_stop(true),
+            error: None,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    /// Moves the sign-in screen to the typed server and remembers it for this profile. Sign-ins
+    /// and caches are kept per server, so nothing of the old one shows up under the new one.
+    fn use_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = &mut self.server else {
+            return;
+        };
+        let server = address(&field.input.read(cx).value());
+        let old = &self.profile;
+        let moved = Profile::new(
+            old.name.clone(),
+            old.dir.clone(),
+            &server,
+            Arc::clone(&old.store),
+            old.runtime.clone(),
+        );
+        let profile = match moved {
+            Ok(profile) => profile,
+            Err(error) => {
+                field.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        if server != old.server {
+            // It names a workspace on the old server. A missing file is the goal.
+            let _ = std::fs::remove_file(LastSession::path(&old.dir));
+        }
+        let unsaved = save_server(&profile.dir, &server)
+            .err()
+            .map(|error| format!("Loomis will forget this address when it closes: {error}").into());
+        self.profile = Arc::new(profile);
+        self.server = None;
+        self.providers = vec![Provider::Google];
+        self.show_sign_in(unsaved, window, cx);
+    }
+
+    /// Asks the server which providers it has; an older or unreachable server keeps the list, and
+    /// an unreachable one is named.
     fn load_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let profile = Arc::clone(&self.profile);
+        let asked = Arc::clone(&profile);
         let asking = self
             .profile
             .runtime
             .spawn(async move { profile.auth.providers().await });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(providers)) = asking.await
-                && !providers.is_empty()
-            {
-                let _ = this.update(cx, |this, cx| {
-                    this.providers = providers;
-                    cx.notify();
-                });
-            }
+            let Ok(answer) = asking.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                // The address may have changed meanwhile.
+                if !Arc::ptr_eq(&asked, &this.profile) {
+                    return;
+                }
+                match (answer, &mut this.screen) {
+                    (Ok(providers), _) if !providers.is_empty() => this.providers = providers,
+                    (Err(AuthError::Http(cause)), Screen::SignIn { busy: false, error })
+                        if error.is_none() =>
+                    {
+                        *error = Some(no_answer(&asked.server, cause.is_decode()));
+                    }
+                    _ => return,
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -322,6 +461,8 @@ impl Shell {
             return;
         }
         self.chosen = provider;
+        // Closed, so the address cannot change under this sign-in.
+        self.server = None;
         self.screen = Screen::SignIn {
             busy: true,
             error: None,
@@ -453,6 +594,16 @@ fn demo_session() -> Option<LastSession> {
         workspace_name: "Acme Studio".to_owned(),
         user_name: "Asha Gurung".to_owned(),
     })
+}
+
+fn no_answer(server: &str, answered: bool) -> SharedString {
+    if answered {
+        return format!("{server} is not a Loomis server. Change the address below.").into();
+    }
+    format!(
+        "No answer from {server}. Check that the server is running, or change the address below."
+    )
+    .into()
 }
 
 fn sign_in_error(error: &AuthError) -> SharedString {
@@ -588,6 +739,61 @@ impl Shell {
             .child(label)
     }
 
+    /// Which server signing in goes to, and the way to change it.
+    fn server_line(&self, busy: bool, cx: &mut Context<Self>) -> Div {
+        let p = theme::palette(cx);
+        let line = div().mt(px(16.)).flex().text_size(px(12.5));
+        let Some(field) = &self.server else {
+            let server = SharedString::from(format!("Server: {}", self.profile.server));
+            return line
+                .items_center()
+                .gap(px(8.))
+                .text_color(p.text_muted)
+                .child(
+                    div()
+                        .id("server")
+                        .role(Role::Label)
+                        .aria_label(server.clone())
+                        .min_w_0()
+                        .truncate()
+                        .child(server),
+                )
+                .child(
+                    ui::Button::new("change-server")
+                        .debug_selector(|| "change-server".to_owned())
+                        .label("Change")
+                        .accessibility_label("Change server")
+                        .ghost()
+                        .small()
+                        .flex_none()
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, window, cx| this.edit_server(window, cx))),
+                );
+        };
+        line.flex_col()
+            .gap(px(10.))
+            .child(ui::field(
+                "Server address",
+                Input::new(&field.input).aria_label("Server address"),
+                &p,
+            ))
+            .when_some(field.error.clone(), |line, error| {
+                line.child(ui::field_error("server-error", error, &p))
+            })
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(ui::cancel_button("cancel-server", &field.cancel))
+                    .child(
+                        ui::main_button("save-server", "Save", &field.save).on_click(
+                            cx.listener(|this, _, window, cx| this.use_server(window, cx)),
+                        ),
+                    ),
+            )
+    }
+
     /// The left half: the mark, what signing in does, a button per provider and any error.
     fn form(&self, busy: bool, error: Option<SharedString>, cx: &mut Context<Self>) -> Div {
         let p = theme::palette(cx);
@@ -641,6 +847,7 @@ impl Shell {
                         .child(error),
                 )
             })
+            .child(self.server_line(busy, cx))
             .child(
                 div()
                     .mt(px(28.))
@@ -690,6 +897,12 @@ impl Render for Shell {
             .font_family(theme::FONT)
             .key_context("SignIn")
             .on_action(|_: &ToggleTheme, window, cx| theme::toggle(window, cx))
+            .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                if this.server.take().is_some() {
+                    this.sign_in.focus(window, cx);
+                    cx.notify();
+                }
+            }))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .child(crate::chrome::plain(window, &p))

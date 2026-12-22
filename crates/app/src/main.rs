@@ -18,7 +18,7 @@ mod views;
 use std::{fs::File, path::PathBuf, sync::Arc};
 
 use crate::scale::px;
-use client::{Auth, TokenStore};
+use client::Auth;
 use gpui_kit::{
     AppContext as _, Context, Global, IntoElement, ParentElement as _, Render, Role, SharedString,
     Styled as _, TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, application,
@@ -38,15 +38,15 @@ impl Global for Runtime {}
 
 struct Args {
     profile: String,
-    server: String,
+    server: Option<String>,
     theme: Option<theme::Mode>,
 }
 
 /// `--profile <name>` keeps a separate sign-in and cache (two windows side by side);
-/// `--server <url>` picks the Loomis server; `--theme light|dark` overrides Windows' choice.
+/// `--server <url>` picks the Loomis server, over the one saved on the sign-in screen; `--theme light|dark` overrides Windows' choice.
 fn args() -> Result<Args, String> {
     let mut profile = "default".to_owned();
-    let mut server = DEFAULT_SERVER.to_owned();
+    let mut server = String::new();
     let mut theme = String::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -72,7 +72,8 @@ fn args() -> Result<Args, String> {
         "dark" => Some(theme::Mode::Dark),
         other => return Err(format!("--theme must be light or dark, not \"{other}\".")),
     };
-    let server = server.trim_end_matches('/').to_owned();
+    let server = server.trim_end_matches('/');
+    let server = (!server.is_empty()).then(|| server.to_owned());
     Ok(Args {
         profile,
         server,
@@ -132,33 +133,24 @@ fn prepare(args: &Args) -> Result<Ready, String> {
             return Err(format!("Loomis could not lock its profile folder: {error}"));
         }
     }
-    let auth = Auth::new(&args.server).map_err(|_| {
-        format!(
-            "\"{}\" is not a server Loomis can use. It must start with https://, or http:// \
-             on this computer.",
-            args.server
-        )
-    })?;
+    // A saved address that no longer works gives way to the default: the sign-in screen, where
+    // it can be changed, must always open.
+    let saved = || paths::saved_server(&dir).filter(|server| Auth::new(server).is_ok());
+    let server = args.server.clone().or_else(saved);
+    let server = server.as_deref().unwrap_or(DEFAULT_SERVER);
     let store = credential_store()?;
-    let unreachable =
-        |error| format!("Loomis could not reach the Windows credential store: {error}");
-    let tokens = TokenStore::new(&store, &format!("{}@{}", args.profile, args.server))
-        .map_err(unreachable)?;
-    let github = TokenStore::new(&store, &format!("github:{}@{}", args.profile, args.server))
-        .map_err(unreachable)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
         .build()
         .map_err(|error| format!("Loomis could not start: {error}"))?;
-    let profile = Profile {
-        server: args.server.clone(),
+    let profile = Profile::new(
+        args.profile.clone(),
         dir,
-        auth,
-        tokens,
-        github,
-        runtime: runtime.handle().clone(),
-    };
+        server,
+        store,
+        runtime.handle().clone(),
+    )?;
     Ok(Ready {
         profile,
         lock,
