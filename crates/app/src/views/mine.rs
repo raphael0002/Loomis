@@ -1,26 +1,24 @@
 //! Home (G then H) and My issues (G then M): this person's open issues across every project.
 //! Home picks out what needs them now and shows how each project is coming along; My issues lists
 //! everything open by status. J/K move, Enter opens the issue in its project, Esc closes.
+pub(super) mod task;
+
 use std::collections::{HashMap, HashSet};
 
 use crate::scale::px;
-use domain::{
-    Day, FocusRange, HomeCounts, IssueId, NotificationId, ProjectId, Standing, StatusCategory,
-    UserId, WeekHours, WorkflowStateId, home_counts, next_milestone, standing, week_hours,
-};
+use domain::{Day, IssueId, ProjectId, StatusCategory};
 use gpui_kit::{
     AnyElement, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*,
 };
 use protocol::IssueRow;
 
 use super::{
-    CreateIssue, OpenHome, OpenMyIssues, Workspace, home,
-    inbox::Recent,
-    planning::{self, date_text, day_text, today},
-    project_header, reports,
+    CreateIssue, Dismiss, OpenHome, OpenMyIssues, Workspace,
+    home::{self, Home},
+    planning::{date_text, day_text, today},
     sidebar::control,
 };
-use crate::{icons::Icon, motion, theme, ui, ui::tokens};
+use crate::{icons::Icon, theme, ui, ui::tokens};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -31,25 +29,11 @@ pub(super) enum Kind {
 pub(super) struct Screen {
     kind: Kind,
     /// The screen itself, focused while it has no rows, so its keys still work.
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     new_issue: FocusHandle,
-    /// Home's Timeline button.
-    timeline: FocusHandle,
-    /// Home's My focus tab, its three tab stops, and the issues closed from its boxes with the
-    /// status each had, so they stay listed while closed and can reopen; kept while the screen is
-    /// open.
-    pub(super) range: FocusRange,
-    pub(super) tabs: [FocusHandle; 3],
-    pub(super) ticked: HashMap<IssueId, WorkflowStateId>,
-    /// Hours by day: the day under the pointer and each day's tab stop.
-    pub(super) hover_day: Option<usize>,
-    days: [FocusHandle; 7],
-    /// Projects' View reports link.
-    reports: FocusHandle,
-    /// Activity's Open inbox link and its rows.
-    inbox: FocusHandle,
-    activity: HashMap<NotificationId, FocusHandle>,
     rows: HashMap<Target, FocusHandle>,
+    /// What Home alone keeps.
+    pub(super) home: Option<Home>,
 }
 
 impl Screen {
@@ -80,35 +64,13 @@ pub(super) struct Line {
     /// The project's colour, as stored.
     pub(super) colour: String,
     pub(super) overdue: bool,
-    /// Project rows: the pill and the share of the budget used.
-    pub(super) standing: Option<Standing>,
-    pub(super) budget: Option<u32>,
-    /// Home: closed from its box, shown struck through.
-    pub(super) done: bool,
-    /// Home: due today.
-    pub(super) due_today: bool,
 }
 
 impl Line {
     pub(super) fn label(&self) -> String {
-        if let Target::Project(_) = self.target {
-            let mut parts = vec![self.title.clone()];
-            parts.extend(self.standing.map(|s| home::standing_text(s).to_owned()));
-            parts.push(
-                self.budget
-                    .map_or_else(|| "no budget".to_owned(), |p| format!("{p}% of budget")),
-            );
-            parts.push(self.detail.clone());
-            return parts.join(", ");
-        }
         let mut parts = vec![self.title.as_str()];
         parts.extend(self.project.as_deref());
-        let detail = if self.done {
-            "done"
-        } else {
-            self.detail.as_str()
-        };
-        parts.extend(Some(detail).filter(|d| !d.is_empty()));
+        parts.extend(Some(self.detail.as_str()).filter(|d| !d.is_empty()));
         parts.join(", ")
     }
 }
@@ -120,16 +82,17 @@ struct Group {
 
 /// What the open screen shows: its groups, and the text for when they hold no issues.
 struct Shown {
-    kind: Kind,
     groups: Vec<Group>,
-    /// Home's project rows, in their own card after the rest.
-    projects: Option<Group>,
     empty: Option<&'static str>,
-    summary: Option<HomeCounts>,
-    /// Projects my open issues sit in.
-    spread: usize,
-    /// Home: open issues under each My focus tab, in [`home::RANGES`] order.
-    tabs: [usize; 3],
+}
+
+impl Shown {
+    fn order(&self) -> Vec<Target> {
+        self.groups
+            .iter()
+            .flat_map(|group| group.lines.iter().map(|line| line.target))
+            .collect()
+    }
 }
 
 /// Opening either screen from anywhere.
@@ -160,66 +123,6 @@ struct MyIssue<'a> {
     colour: &'a str,
 }
 
-/// Not done or canceled.
-fn is_open(category: StatusCategory) -> bool {
-    !matches!(category, StatusCategory::Done | StatusCategory::Canceled)
-}
-
-/// What a focus row says at its end: "Overdue", "Today", "Tomorrow" or "Dec 18"
-/// (`Dashboard.dc.html:185`).
-fn due_label(due: Day, today: Day) -> String {
-    if due < today {
-        "Overdue".to_owned()
-    } else if due == today {
-        "Today".to_owned()
-    } else if due == today.plus(1) {
-        "Tomorrow".to_owned()
-    } else {
-        date_text(due, today)
-    }
-}
-
-/// Home's My focus: my open issues under `range`, and those closed from their box here, earliest
-/// due first.
-fn focus_group(
-    open: &[MyIssue],
-    ticked: &HashMap<IssueId, WorkflowStateId>,
-    range: FocusRange,
-    today: Day,
-) -> Group {
-    let mut picked: Vec<(&MyIssue, Day)> = open
-        .iter()
-        .filter(|o| is_open(o.category) || ticked.contains_key(&o.issue.id))
-        .filter(|o| range.holds(o.issue.due, today))
-        .filter_map(|o| Some((o, o.issue.due?)))
-        .collect();
-    picked.sort_by_key(|(o, due)| (*due, o.key, o.issue.number));
-    let lines = picked
-        .into_iter()
-        .map(|(o, due)| {
-            let done = !is_open(o.category);
-            Line {
-                target: Target::Issue(o.issue.id),
-                title: format!("{}-{} {}", o.key, o.issue.number, o.issue.title),
-                key: Some(format!("{}-{}", o.key, o.issue.number)),
-                text: o.issue.title.clone(),
-                project: Some(o.name.to_owned()),
-                detail: due_label(due, today),
-                colour: o.colour.to_owned(),
-                overdue: !done && due < today,
-                standing: None,
-                budget: None,
-                done,
-                due_today: !done && due == today,
-            }
-        })
-        .collect();
-    Group {
-        name: "My focus",
-        lines,
-    }
-}
-
 /// The issues in `open` that `keep` picks, as rows saying `status` (else their due date):
 /// earliest due first, undated last, then by project key and number.
 fn group(
@@ -246,34 +149,10 @@ fn group(
                 detail,
                 colour: o.colour.to_owned(),
                 overdue: o.issue.due.is_some_and(|due| due < today),
-                done: false,
-                due_today: false,
-                standing: None,
-                budget: None,
             }
         })
         .collect();
     Group { name, lines }
-}
-
-/// "Good evening", with the name after it when there is one.
-fn named(greeting: &str, name: &str) -> String {
-    if name.is_empty() {
-        greeting.to_owned()
-    } else {
-        format!("{greeting}, {name}")
-    }
-}
-
-/// "Good evening, Ada" and "Saturday, December 12", on the clock `today()` reads.
-fn greeting(name: &str) -> (String, String) {
-    let now = planning::now();
-    let part = match now.hour() {
-        0..12 => "Good morning",
-        12..18 => "Good afternoon",
-        _ => "Good evening",
-    };
-    (named(part, name), now.strftime("%A, %B %-d").to_string())
 }
 
 impl Workspace {
@@ -289,20 +168,14 @@ impl Workspace {
         self.close_timeline(window, cx);
         if self.mine.as_ref().map(|screen| screen.kind) != Some(kind) {
             self.close_picker(window, cx);
+            self.close_reply(cx);
+            let home = (kind == Kind::Home).then(|| Home::new(window, cx));
             self.mine = Some(Screen {
                 kind,
                 focus: cx.focus_handle(),
                 new_issue: cx.focus_handle().tab_stop(true),
-                timeline: cx.focus_handle().tab_stop(true),
-                range: FocusRange::default(),
-                tabs: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
-                ticked: HashMap::new(),
-                hover_day: None,
-                days: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
-                reports: cx.focus_handle().tab_stop(true),
-                inbox: cx.focus_handle().tab_stop(true),
-                activity: HashMap::new(),
                 rows: HashMap::new(),
+                home,
             });
         }
         // Pressed again while open, the focused row stays.
@@ -321,6 +194,8 @@ impl Workspace {
 
     /// True if Home or My issues was open; the issues come back.
     pub(super) fn close_mine(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // A reply's thread goes with it.
+        self.close_reply(cx);
         if self.mine.take().is_none() {
             return false;
         }
@@ -328,31 +203,8 @@ impl Workspace {
         true
     }
 
-    /// Home's newest notifications and each member's avatar colours.
-    fn home_activity(&self) -> (Vec<Recent>, HashMap<UserId, usize>) {
-        (
-            self.recent_activity(home::RECENT),
-            project_header::avatar_slots(&self.engine.model()),
-        )
-    }
-
-    /// My name, this week's hours and the budget used, for Home's header and strip.
-    fn home_inputs(&self) -> (String, WeekHours, Option<home::BudgetUsed>) {
-        let model = self.engine.model();
-        let me = model
-            .actor(None)
-            .and_then(|actor| model.member(actor.user).map(|m| m.name.clone()))
-            .unwrap_or_default();
-        let entries: Vec<(Day, u16, bool)> = model
-            .my_entries()
-            .map(|e| (e.day, e.minutes, e.billable))
-            .collect();
-        drop(model);
-        (me, week_hours(&entries, today()), self.budget_used())
-    }
-
-    fn mine_shown(&self) -> Option<Shown> {
-        let kind = self.mine.as_ref()?.kind;
+    /// My issues' groups.
+    fn mine_shown(&self) -> Shown {
         let today = today();
         let model = self.engine.model();
         let category: HashMap<_, _> = model.states().map(|s| (s.id, s.category)).collect();
@@ -369,112 +221,17 @@ impl Workspace {
                 })
             })
             .collect();
-        let mut groups: Vec<Group> = match kind {
-            Kind::Home => {
-                let screen = self.mine.as_ref()?;
-                vec![focus_group(&open, &screen.ticked, screen.range, today)]
-            }
-            Kind::MyIssues => [
-                (StatusCategory::InProgress, "In progress"),
-                (StatusCategory::Todo, "To do"),
-                (StatusCategory::Backlog, "Backlog"),
-            ]
-            .into_iter()
-            .map(|(wanted, name)| group(name, &open, today, |o| o.category == wanted, |_| None))
-            .collect(),
-        };
-        let tabs = if kind == Kind::Home {
-            home::RANGES.map(|(range, ..)| {
-                open.iter()
-                    .filter(|o| is_open(o.category) && range.holds(o.issue.due, today))
-                    .count()
-            })
-        } else {
-            [0; 3]
-        };
-        let spread = if kind == Kind::Home {
-            open.iter()
-                .map(|o| o.issue.project)
-                .collect::<HashSet<_>>()
-                .len()
-        } else {
-            0
-        };
-        let summary = (kind == Kind::Home).then(|| {
-            let mine: Vec<_> = open.iter().map(|o| (o.category, o.issue.due)).collect();
-            home_counts(&mine, today)
-        });
+        let mut groups: Vec<Group> = [
+            (StatusCategory::InProgress, "In progress"),
+            (StatusCategory::Todo, "To do"),
+            (StatusCategory::Backlog, "Backlog"),
+        ]
+        .into_iter()
+        .map(|(wanted, name)| group(name, &open, today, |o| o.category == wanted, |_| None))
+        .collect();
         groups.retain(|group| !group.lines.is_empty());
-        let empty = groups.is_empty().then_some(match kind {
-            Kind::Home => "Nothing here. Nice work.",
-            Kind::MyIssues => "Nothing is assigned to you.",
-        });
-        let projects = if kind == Kind::Home {
-            self.project_rows()
-        } else {
-            None
-        };
-        Some(Shown {
-            kind,
-            groups,
-            projects,
-            empty,
-            summary,
-            spread,
-            tabs,
-        })
-    }
-
-    /// Each live project: its standing, budget used and next milestone (`Dashboard.dc.html:110-125`).
-    fn project_rows(&self) -> Option<Group> {
-        let model = self.engine.model();
-        let currency = model.currency().filter(|_| model.finance());
-        let today = super::planning::today();
-        let mut projects: Vec<_> = model.projects().filter(|p| !p.archived).collect();
-        projects.sort_by(|a, b| a.name.cmp(&b.name).then(a.key.cmp(&b.key)));
-        let lines: Vec<Line> = projects
-            .into_iter()
-            .map(|project| {
-                let budget = reports::spend(&model, project.id, currency).budget_percent();
-                let health = project_header::project_health(&model, project.id);
-                let milestones = model.milestones(project.id);
-                let targets: Vec<Option<Day>> = milestones.iter().map(|m| m.target).collect();
-                let next = next_milestone(&targets, today)
-                    .and_then(|at| Some((milestones.get(at)?, targets[at]?)))
-                    .map_or_else(
-                        || {
-                            let dated = targets.iter().any(Option::is_some);
-                            if dated {
-                                "No upcoming dates"
-                            } else {
-                                "No dates set"
-                            }
-                            .to_owned()
-                        },
-                        |(milestone, day)| {
-                            format!("{} · {}", milestone.name, date_text(day, today))
-                        },
-                    );
-                Line {
-                    target: Target::Project(project.id),
-                    title: project.name.clone(),
-                    key: None,
-                    text: project.name.clone(),
-                    project: None,
-                    detail: next,
-                    colour: project.color.clone(),
-                    overdue: false,
-                    done: false,
-                    due_today: false,
-                    standing: standing(health, budget),
-                    budget,
-                }
-            })
-            .collect();
-        (!lines.is_empty()).then_some(Group {
-            name: "Projects",
-            lines,
-        })
+        let empty = groups.is_empty().then_some("Nothing is assigned to you.");
+        Shown { groups, empty }
     }
 
     fn focused_line(&self, window: &Window) -> Option<Target> {
@@ -488,15 +245,11 @@ impl Workspace {
 
     /// J/K and ↑/↓ on Home or My issues, through every group in order.
     pub(super) fn step_mine(&mut self, rows: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(shown) = self.mine_shown() else {
-            return;
+        let order = if self.showing(Kind::Home) {
+            self.home_order()
+        } else {
+            self.mine_shown().order()
         };
-        let order: Vec<Target> = shown
-            .groups
-            .iter()
-            .chain(&shown.projects)
-            .flat_map(|group| group.lines.iter().map(|line| line.target))
-            .collect();
         let at = self
             .focused_line(window)
             .and_then(|target| order.iter().position(|t| *t == target));
@@ -545,7 +298,7 @@ impl Screen {
     /// Drops the focus handles of rows no longer shown, keeping the keys working if the focused
     /// row was one; returns the row that is the screen's one tab stop: the focused one, else the
     /// first.
-    fn settle(
+    pub(super) fn settle(
         &mut self,
         order: &[Target],
         window: &mut Window,
@@ -567,6 +320,20 @@ impl Screen {
             .map(|(target, _)| *target)
             .or_else(|| order.first().copied())
     }
+
+    /// `target`'s row handle, the screen's one tab stop when it is `roving`.
+    pub(super) fn row_focus(
+        &mut self,
+        target: Target,
+        roving: Option<Target>,
+        cx: &mut Context<Workspace>,
+    ) -> FocusHandle {
+        self.rows
+            .entry(target)
+            .or_insert_with(|| cx.focus_handle())
+            .clone()
+            .tab_stop(roving == Some(target))
+    }
 }
 
 /// Home or My issues in place of the issues, when open.
@@ -575,193 +342,59 @@ pub(super) fn render(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
-    let shown = this.mine_shown()?;
     let p = theme::palette(cx);
-    let inputs = (shown.kind == Kind::Home).then(|| this.home_inputs());
-    let recent = if shown.kind == Kind::Home {
-        this.home_activity()
-    } else {
-        (Vec::new(), HashMap::new())
+    let (name, page) = match this.mine.as_ref()?.kind {
+        Kind::Home => ("Home", home::render(this, &p, window, cx)?),
+        Kind::MyIssues => ("My issues", my_issues(this, &p, window, cx)?),
     };
+    let focus = this.mine.as_ref()?.focus.clone();
+    let region = div()
+        .id("mine")
+        .key_context("Mine")
+        .track_focus(&focus)
+        .role(Role::Region)
+        .aria_label(name)
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .bg(tokens::page(p.mode).bg)
+        .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+            if !this.leave_home_field(window, cx) {
+                cx.propagate();
+            }
+        }));
+    Some(task::row_actions(region, cx).child(page).into_any_element())
+}
+
+/// My issues' page inside the screen's region.
+fn my_issues(
+    this: &mut Workspace,
+    p: &theme::Palette,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<AnyElement> {
+    let shown = this.mine_shown();
     let screen = this.mine.as_mut()?;
-    let order: Vec<Target> = shown
-        .groups
-        .iter()
-        .chain(&shown.projects)
-        .flat_map(|group| group.lines.iter().map(|line| line.target))
-        .collect();
-    let roving = screen.settle(&order, window, cx);
-    let screen_focus = screen.focus.clone();
+    let roving = screen.settle(&shown.order(), window, cx);
     let new_issue = screen.new_issue.clone();
-    let timeline = screen.timeline.clone();
-    let (hover_day, days) = (screen.hover_day, screen.days.clone());
-    let Shown {
-        kind,
-        groups,
-        projects,
-        empty,
-        summary,
-        spread,
-        tabs,
-    } = shown;
-    let focus = if kind == Kind::Home {
-        let (range, tab_focus) = (screen.range, screen.tabs.clone());
-        let rows: Vec<AnyElement> = groups
-            .into_iter()
-            .flat_map(|group| group.lines)
-            .map(|line| {
-                let focus = row_focus(screen, line.target, roving, cx);
-                home::focus_row(line, &focus, &p, cx)
-            })
-            .collect();
-        home::focus_card(rows, empty, range, tabs, &tab_focus, &p, cx).into_any_element()
-    } else {
-        card(None, &p)
-            .when_some(empty, |card, text| card.child(empty_label(text, &p)))
-            .children(lists(groups, screen, roving, true, &p, cx))
-            .into_any_element()
-    };
-    let page = page(kind);
-    let (name, page) = if let Some((me, week, budget)) = inputs {
-        let (hello, date) = greeting(home::first_name(&me));
-        let projects = projects.map(|group| project_card(group, screen, roving, &p, cx));
-        let activity = activity_card(recent, screen, &p, cx);
-        let page = page
-            .child(home::header(hello, date, &timeline, &new_issue, &p))
-            // `Dashboard.dc.html:24-26, 47-138`: each card rises in, 0, 60, 100, 140, 180 ms apart.
-            .children(summary.map(|counts| {
-                let week = home::Week {
-                    hours: week,
-                    counts,
-                    projects: spread,
-                    budget,
-                };
-                motion::rise_in("home-in-strip", home::strip(week, &p), 0)
-            }))
-            .child(home::row(
-                motion::rise_in("home-in-focus", focus, 60),
-                motion::rise_in(
-                    "home-in-hours",
-                    home::hours_card(&week, hover_day, &days, &p, window, cx),
-                    100,
-                ),
-            ))
-            .child(home::row(
-                motion::rise_in("home-in-projects", div().children(projects), 140),
-                motion::rise_in("home-in-activity", activity, 180),
-            ));
-        ("Home", page)
-    } else {
-        let page = page
-            .child(header(
-                "My issues".to_owned(),
-                String::new(),
-                &new_issue,
-                &p,
-            ))
-            .child(focus);
-        ("My issues", page)
-    };
+    let list = card(None, p)
+        .when_some(shown.empty, |card, text| card.child(empty_label(text, p)))
+        .children(lists(shown.groups, screen, roving, true, p, cx));
     Some(
         div()
-            .id("mine")
-            .key_context("Mine")
-            .track_focus(&screen_focus)
-            .role(Role::Region)
-            .aria_label(name)
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .map(|region| frame(region, kind, &p))
-            .child(page)
+            .id("mine-page")
+            .size_full()
+            .overflow_y_scroll()
+            .pt(px(20.))
+            .px(px(28.))
+            .pb(px(28.))
+            .flex()
+            .flex_col()
+            .gap(px(18.))
+            .child(header("My issues".to_owned(), String::new(), &new_issue, p))
+            .child(list)
             .into_any_element(),
     )
-}
-
-/// Home sits on `bg` with no frame (`Dashboard.dc.html:36`); My issues keeps its card.
-fn frame(region: Stateful<Div>, kind: Kind, p: &theme::Palette) -> Stateful<Div> {
-    match kind {
-        Kind::Home => region.bg(tokens::page(p.mode).bg),
-        Kind::MyIssues => region.bg(p.surface),
-    }
-}
-
-/// The scrolling column the screen's cards stack in; Home's is the Dashboard's `main`
-/// (`Dashboard.dc.html:36`: 24 28 32, gap 20).
-fn page(kind: Kind) -> Stateful<Div> {
-    let page = div()
-        .id("mine-page")
-        .size_full()
-        .overflow_y_scroll()
-        .px(px(28.))
-        .flex()
-        .flex_col();
-    match kind {
-        Kind::Home => page.pt(px(24.)).pb(px(32.)).gap(px(20.)),
-        Kind::MyIssues => page.pt(px(20.)).pb(px(28.)).gap(px(18.)),
-    }
-}
-
-/// Home's Projects table, its rows in the screen's roving focus.
-fn project_card(
-    group: Group,
-    screen: &mut Screen,
-    roving: Option<Target>,
-    p: &theme::Palette,
-    cx: &mut Context<Workspace>,
-) -> Stateful<Div> {
-    let rows: Vec<AnyElement> = group
-        .lines
-        .into_iter()
-        .map(|line| {
-            let focus = row_focus(screen, line.target, roving, cx);
-            home::project_row(line, &focus, p, cx)
-        })
-        .collect();
-    let reports = screen.reports.clone();
-    home::projects_card(rows, &reports, p, cx)
-}
-
-/// Home's Activity card, a tab stop per row.
-fn activity_card(
-    (recent, slots): (Vec<Recent>, HashMap<UserId, usize>),
-    screen: &mut Screen,
-    p: &theme::Palette,
-    cx: &mut Context<Workspace>,
-) -> Stateful<Div> {
-    screen
-        .activity
-        .retain(|id, _| recent.iter().any(|r| r.id == *id));
-    let rows: Vec<AnyElement> = recent
-        .into_iter()
-        .enumerate()
-        .map(|(at, recent)| {
-            let focus = screen
-                .activity
-                .entry(recent.id)
-                .or_insert_with(|| cx.focus_handle().tab_stop(true))
-                .clone();
-            let slot = recent.actor.and_then(|user| slots.get(&user).copied());
-            home::activity_row(at, recent, slot, &focus, p, cx)
-        })
-        .collect();
-    let inbox = screen.inbox.clone();
-    home::activity_card(rows, &inbox, p, cx)
-}
-
-/// `target`'s row handle, the screen's one tab stop when it is `roving`.
-fn row_focus(
-    screen: &mut Screen,
-    target: Target,
-    roving: Option<Target>,
-    cx: &mut Context<Workspace>,
-) -> FocusHandle {
-    screen
-        .rows
-        .entry(target)
-        .or_insert_with(|| cx.focus_handle())
-        .clone()
-        .tab_stop(roving == Some(target))
 }
 
 /// Each group as a list of focusable rows; `headed` shows its name and count above it.
@@ -780,7 +413,7 @@ fn lists(
                 .lines
                 .into_iter()
                 .map(|line| {
-                    let focus = row_focus(screen, line.target, roving, cx);
+                    let focus = screen.row_focus(line.target, roving, cx);
                     row(line, &focus, p, cx)
                 })
                 .collect();

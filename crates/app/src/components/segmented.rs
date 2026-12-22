@@ -13,13 +13,11 @@ use crate::{
 };
 
 /// Large is the page toolbar's (30 px tabs, 11 px track); small sits in panels and the sheet
-/// (28 px tabs, 10 px track; `Main.dc.html:273-274`); mini heads a card (26 px tabs, 10 px
-/// track; `Dashboard.dc.html:75-76`).
+/// (28 px tabs, 10 px track; `Main.dc.html:273-274`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Size {
     Large,
     Small,
-    Mini,
 }
 
 /// The track: `padding: 3px; gap: 2px; background: seg; border: 1px solid b1`.
@@ -39,7 +37,7 @@ pub(crate) fn track(
         .p(px(3.))
         .rounded(px(match size {
             Size::Large => 11.,
-            Size::Small | Size::Mini => 10.,
+            Size::Small => 10.,
         }))
         .bg(t.seg)
         .border_1()
@@ -61,7 +59,6 @@ pub(crate) fn tab(
     let (height, pad, radius, text) = match size {
         Size::Large => (30., 14., 8., 13.),
         Size::Small => (28., 12., 7., 12.5),
-        Size::Mini => (26., 11., 7., 12.5),
     };
     div()
         .id(id)

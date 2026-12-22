@@ -561,13 +561,18 @@ impl Workspace {
             return (sent, None);
         }
         undo.reverse();
+        (sent, Some(self.push_undo(undo)))
+    }
+
+    /// Remembers `ops` as the newest step Ctrl+Z takes back.
+    fn push_undo(&mut self, ops: Vec<Op>) -> u64 {
         let id = self.next_step;
         self.next_step += 1;
         if self.undo.len() == UNDO_STEPS {
             self.undo.pop_front();
         }
-        self.undo.push_back(Step { id, ops: undo });
-        (sent, Some(id))
+        self.undo.push_back(Step { id, ops });
+        id
     }
 
     /// Ctrl+Z: takes back the newest edit.

@@ -1183,79 +1183,82 @@ impl Entry {
     }
 }
 
-/// A notification as Home's Activity shows it (`Dashboard.dc.html:130-136`).
-pub(super) struct Recent {
+/// An unread notification as Home's Waiting on you shows it (`Dashboard.dc.html:130-133`).
+pub(super) struct Waiting {
     pub(super) id: NotificationId,
+    pub(super) issue: IssueId,
+    /// "WEB-2".
+    pub(super) key: String,
     pub(super) actor: Option<UserId>,
-    /// "Ada Lovelace", "A former member", or "An integration".
+    /// "Ada", "A former member", or "An integration".
     pub(super) name: String,
     /// "mentioned you on WEB-2: can you review…", "assigned you WEB-7 Timeline zoom".
     pub(super) text: String,
-    /// "12m ago · Website relaunch", or "Dec 9 · Website relaunch" before today.
-    pub(super) meta: String,
-    pub(super) read: bool,
+    /// "12m ago", or "Dec 9" before today.
+    pub(super) when: String,
+    /// A comment to reply to, not an assignment.
+    pub(super) mention: bool,
 }
 
 impl Workspace {
-    /// The newest `count` notifications this client can describe, for Home.
-    pub(super) fn recent_activity(&self, count: usize) -> Vec<Recent> {
+    /// The newest `count` unread notifications this client can describe, with `keep` whatever
+    /// its place, and how many there are in all; for Home.
+    pub(super) fn waiting(
+        &self,
+        count: usize,
+        keep: Option<NotificationId>,
+    ) -> (Vec<Waiting>, usize) {
         let model = self.engine.model();
         let today = today();
-        model
+        let unread: Vec<_> = model
             .inbox()
             .into_iter()
-            .filter_map(|row| {
+            .filter(|row| row.kind != NotificationKind::Unknown)
+            .filter(|row| !row.read || Some(row.id) == keep)
+            .filter(|row| model.issue(row.issue).is_some())
+            .collect();
+        let shown = unread
+            .iter()
+            .enumerate()
+            .filter(|(at, row)| *at < count || Some(row.id) == keep)
+            .filter_map(|(_, row)| {
                 let entry = entry(&model, row)?;
-                let project = model
-                    .issue(row.issue)
-                    .and_then(|issue| model.project(issue.project))
-                    .map_or(String::new(), |project| project.name.clone());
-                let text = match row.kind {
+                let mention = row.kind == NotificationKind::Mention;
+                let text = if mention {
                     // The comment's first line once this client has it, else the issue.
-                    NotificationKind::Mention => match row
+                    match row
                         .comment
                         .and_then(|id| model.comment(id))
                         .and_then(|comment| summary(&comment.body_md))
                     {
                         Some(line) => format!("mentioned you on {}: {line}", entry.key),
                         None => format!("mentioned you on {} {}", entry.key, entry.title),
-                    },
-                    NotificationKind::Assigned => {
-                        format!("assigned you {} {}", entry.key, entry.title)
                     }
-                    NotificationKind::Unknown => return None,
-                };
-                let when = if entry.day < today {
-                    date_text(entry.day, today)
                 } else {
-                    entry.when
+                    format!("assigned you {} {}", entry.key, entry.title)
                 };
-                Some(Recent {
+                let known = row.actor.is_some_and(|user| model.member(user).is_some());
+                let name = match entry.actor.split_whitespace().next() {
+                    Some(first) if known => first.to_owned(),
+                    _ => entry.actor,
+                };
+                Some(Waiting {
                     id: entry.id,
+                    issue: entry.issue,
+                    key: entry.key,
                     actor: row.actor,
-                    name: entry.actor,
+                    name,
                     text,
-                    meta: if project.is_empty() {
-                        when
+                    when: if entry.day < today {
+                        date_text(entry.day, today)
                     } else {
-                        format!("{when} · {project}")
+                        entry.when
                     },
-                    read: entry.read,
+                    mention,
                 })
             })
-            .take(count)
-            .collect()
-    }
-
-    /// Opens the Inbox on `id`, from Home's Activity.
-    pub(super) fn open_in_inbox(
-        &mut self,
-        id: NotificationId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_inbox(window, cx);
-        self.focus_notification(id, window, cx);
+            .collect();
+        (shown, unread.len())
     }
 }
 

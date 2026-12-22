@@ -125,6 +125,7 @@ icons! {
     ChevronUp => stroke "2", "M6 15l6-6l6 6";
     Link => stroke "1.9", "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7";
     MarkDone => stroke "2.4", "M5 12l5 5l9-10";
+    PutAway => stroke "1.8", "M5 12l5 5l9-10";
     // The list's pieces (`Main.dc.html:157-176`).
     Fold => stroke "2.2", "M6 9l6 6l6-6";
     Tick => stroke "3.4", "M5 12l5 5l9-10";
@@ -133,6 +134,7 @@ icons! {
     Plus => stroke "2.2", "M12 5v14M5 12h14";
     Outward => stroke "2", "M7 17L17 7M9 7h8v8";
     PlusSmall => stroke "2", "M12 5v14M5 12h14";
+    ArrowRight => stroke "2", "M5 12h14M13 6l6 6l-6 6";
     Hammer => stroke "1.9", "M15 12l-8.4 8.4a2 2 0 0 1-2.8-2.8L12.2 9.2M17.6 6.4l-3-3L11 7l3 3l1.5-1.5l3 3l2.5-2.5z";
     SidebarCollapse => stroke "1.8", "M4 5h16v14H4zM9 5v14M15 10l-2 2l2 2";
     SidebarExpand => stroke "1.8", "M4 5h16v14H4zM9 5v14M13 10l2 2l-2 2";
