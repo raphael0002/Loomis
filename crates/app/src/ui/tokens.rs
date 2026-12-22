@@ -75,8 +75,6 @@ pub(crate) const MARK_DONE: Rgba = argb(0x22C55EFF);
 pub(crate) const MARK_REVIEW: Rgba = argb(0x6366F1FF);
 pub(crate) const MARK_DOING: Rgba = argb(0xF59E0BFF);
 pub(crate) const MARK_LATE: Rgba = argb(0xEF4444FF);
-/// More than there is room for.
-pub(crate) const LOAD_OVER: Rgba = MARK_LATE;
 
 pub(crate) const fn title_bar(mode: Mode) -> TitleBar {
     match mode {

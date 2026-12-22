@@ -1213,11 +1213,12 @@ fn strip(
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_metric(kind, cx)))
                 .when(on, |tile| {
                     tile.child(
+                        // The strip's rounded corners cut the line short at either end.
                         div()
                             .absolute()
                             .top_0()
-                            .left_0()
-                            .right_0()
+                            .left(px(if at == 0 { 7. } else { 0. }))
+                            .right(px(if at + 1 == measures.len() { 7. } else { 0. }))
                             .h(px(2.))
                             .bg(page.acc),
                     )

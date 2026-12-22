@@ -101,7 +101,9 @@ fn foot(fill: Rgba, page: &tokens::PageColors) -> Div {
         )
         .child(
             div()
-                .text_size(px(28.))
+                // 28 px in the design, whose letters sit closer: GPUI has no letter-spacing, and
+                // at 28 the line breaks.
+                .text_size(px(27.))
                 .line_height(relative(1.2))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Plan the work, track the time, know the cost."),

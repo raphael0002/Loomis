@@ -11,13 +11,19 @@ use gpui_kit::{
 };
 
 pub(crate) use gpui_kit::component::button::Button;
-use gpui_kit::component::{Sizable, button::ButtonVariants};
+use gpui_kit::component::{Sizable, Size, button::ButtonVariants};
 
 use crate::{
     icons::Icon,
     motion,
     theme::{self, Palette},
 };
+
+/// 13 px text in a kit button, which draws its content at 0.875 of a size given in pixels and
+/// ignores a `text_size` set on the button.
+fn text_13() -> Size {
+    Size::Size(px(13. / 0.875))
+}
 
 /// An icon, tinted.
 pub(crate) fn icon(icon: Icon, size: f32, color: Rgba) -> Svg {
@@ -189,7 +195,7 @@ pub(crate) fn outlined(
         .flex_none()
         .h(px(36.))
         .rounded(px(9.))
-        .text_size(px(13.))
+        .with_size(text_13())
         .font_weight(FontWeight::MEDIUM)
         .text_color(p.text)
 }
@@ -359,8 +365,7 @@ pub(crate) fn primary(
         .h(px(36.))
         .px(px(14.))
         .rounded(px(10.))
-        .gap(px(7.))
-        .text_size(px(13.))
+        .with_size(text_13())
         .font_weight(FontWeight::MEDIUM)
         .text_color(p.on_primary)
 }
@@ -380,7 +385,7 @@ pub(crate) fn sheet_button(
         .h(px(34.))
         .px(px(12.))
         .rounded(px(9.))
-        .text_size(px(13.))
+        .with_size(text_13())
         .font_weight(FontWeight::MEDIUM);
     if main {
         button.primary().text_color(p.on_primary)
@@ -682,6 +687,7 @@ pub(crate) fn breadcrumb(
         .items_center()
         .gap(px(6.))
         .text_size(px(13.))
+        .line_height(px(17.))
         .text_color(mu)
         .children(
             parts
@@ -689,42 +695,6 @@ pub(crate) fn breadcrumb(
                 .flat_map(|part| [div().child(part), div().child(icon(Icon::Chevron, 12., mu))]),
         )
         .child(div().text_color(page.tx2).child(current))
-}
-
-/// One cell of a totals strip: name, a 20 px mono figure, and what it is of, a hairline to its
-/// right unless `last` (`Reports.dc.html:48-51`, `GitHub.dc.html:55`).
-pub(crate) fn total(
-    label: &'static str,
-    value: String,
-    sub: String,
-    ink: Rgba,
-    last: bool,
-    p: &Palette,
-) -> Stateful<Div> {
-    let page = tokens::page(p.mode);
-    div()
-        .id(label)
-        .role(Role::Group)
-        .aria_label(SharedString::from(format!("{label}, {value}, {sub}")))
-        .flex_1()
-        .min_w(px(190.))
-        .px(px(16.))
-        .py(px(12.))
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .when(!last, |cell| cell.border_r_1().border_color(page.b1))
-        .child(div().text_size(px(12.5)).text_color(page.mu).child(label))
-        .child(
-            div()
-                .font_family(theme::MONO)
-                .font_features(theme::tabular())
-                .text_size(px(20.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(ink)
-                .child(value),
-        )
-        .child(div().text_size(px(12.)).text_color(page.mu).child(sub))
 }
 
 /// One cell of a v3 stat strip (`Reports.dc.html:103-105`): the name with a detail in its ink at
