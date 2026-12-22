@@ -245,7 +245,7 @@ fn item(
                     move |el, t| {
                         let turn = if open { t } else { 1.0 - t };
                         el.with_transformation(gpui_kit::Transformation::rotate(gpui_kit::radians(
-                            90.0 * turn,
+                            std::f32::consts::FRAC_PI_2 * turn,
                         )))
                     },
                 ),
