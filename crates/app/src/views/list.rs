@@ -53,22 +53,26 @@ enum Entry {
     },
     Issue {
         id: IssueId,
-        label: SharedString,
-        number: SharedString,
-        title: SharedString,
-        look: Option<theme::StatusLook>,
-        /// Its status's name.
-        status: SharedString,
-        summary: Option<SharedString>,
-        priority: Priority,
-        /// The assignee's name and avatar slot (UX-06 D10).
-        assignee: Option<(SharedString, usize)>,
-        /// "December 20, 2026", and whether it is overdue.
-        due: Option<(SharedString, bool)>,
-        archived: bool,
         /// Inside a group: whether it is the group's last row, for the tree line.
         branch: Option<bool>,
     },
+}
+
+/// One issue's row, read when it is drawn.
+struct Line {
+    label: SharedString,
+    number: SharedString,
+    title: SharedString,
+    look: Option<theme::StatusLook>,
+    /// Its status's name.
+    status: SharedString,
+    summary: Option<SharedString>,
+    priority: Priority,
+    /// The assignee's name and avatar slot (UX-06 D10).
+    assignee: Option<(SharedString, usize)>,
+    /// "December 20, 2026", and whether it is overdue.
+    due: Option<(SharedString, bool)>,
+    archived: bool,
 }
 
 /// A row's identity across rebuilds.
@@ -128,19 +132,19 @@ struct Groups {
 }
 
 /// What a row reads besides its issue.
-struct Lookup<'a> {
-    key: &'a str,
-    names: HashMap<UserId, &'a str>,
+struct Lookup {
+    key: String,
+    names: HashMap<UserId, SharedString>,
     slots: HashMap<UserId, usize>,
     states: HashMap<WorkflowStateId, (theme::StatusLook, SharedString)>,
     today: domain::Day,
 }
 
-impl Lookup<'_> {
+impl Lookup {
     fn person(&self, user: UserId) -> (SharedString, usize) {
-        let name = self.names.get(&user).copied().unwrap_or("Former member");
+        let name = self.names.get(&user).cloned();
         let slot = self.slots.get(&user).copied().unwrap_or(0);
-        (name.to_owned().into(), slot)
+        (name.unwrap_or_else(|| "Former member".into()), slot)
     }
 
     fn done(&self, issue: &IssueRow) -> bool {
@@ -155,14 +159,13 @@ fn group_entry(
     key: GroupKey,
     heading: Heading,
     issues: &[&IssueRow],
-    lookup: &Lookup<'_>,
+    lookup: &Lookup,
     open: bool,
 ) -> Entry {
-    let mut people: Vec<(SharedString, usize)> = Vec::new();
+    let mut people: Vec<UserId> = Vec::new();
     for user in issues.iter().filter_map(|issue| issue.assignee) {
-        let person = lookup.person(user);
-        if !people.contains(&person) {
-            people.push(person);
+        if !people.contains(&user) {
+            people.push(user);
         }
     }
     Entry::Group {
@@ -170,7 +173,7 @@ fn group_entry(
         heading,
         ids: issues.iter().map(|issue| issue.id).collect(),
         done: issues.iter().filter(|issue| lookup.done(issue)).count(),
-        people,
+        people: people.into_iter().map(|user| lookup.person(user)).collect(),
         latest: issues
             .iter()
             .filter_map(|issue| issue.due)
@@ -186,8 +189,8 @@ fn group_entry(
 }
 
 /// One issue's row.
-fn issue_entry(issue: &IssueRow, lookup: &Lookup<'_>, branch: Option<bool>) -> Entry {
-    let key = lookup.key;
+fn line_of(issue: &IssueRow, lookup: &Lookup) -> Line {
+    let key = &lookup.key;
     // Number 0 means the server has not confirmed the issue yet.
     let (number, label) = if issue.number == 0 {
         (format!("{key}-…"), format!("{} (saving)", issue.title))
@@ -213,8 +216,7 @@ fn issue_entry(issue: &IssueRow, lookup: &Lookup<'_>, branch: Option<bool>) -> E
             day < lookup.today && !closed,
         )
     });
-    Entry::Issue {
-        id: issue.id,
+    Line {
         label: label.into(),
         number: number.into(),
         title: issue.title.clone().into(),
@@ -225,7 +227,6 @@ fn issue_entry(issue: &IssueRow, lookup: &Lookup<'_>, branch: Option<bool>) -> E
         assignee: issue.assignee.map(|user| lookup.person(user)),
         due,
         archived: issue.archived,
-        branch,
     }
 }
 
@@ -355,6 +356,8 @@ pub(super) struct IssueList {
     /// Issues picked with X, in the order they were picked; S, P and A change them all.
     pub(super) chosen: Vec<IssueId>,
     entries: Vec<Entry>,
+    /// What the drawn rows read; none before the first build.
+    lookup: Option<Lookup>,
     target: Option<WorkflowStateId>,
     rows: HashMap<IssueId, FocusHandle>,
     active: Option<IssueId>,
@@ -385,6 +388,7 @@ impl IssueList {
             built: None,
             chosen: Vec::new(),
             entries: Vec::new(),
+            lookup: None,
             target: None,
             rows: HashMap::new(),
             active: None,
@@ -457,8 +461,11 @@ impl IssueList {
                 .is_some_and(|i| i.project == project && (view.archived || !i.archived))
         });
         let lookup = Lookup {
-            key,
-            names: model.members().map(|m| (m.user, m.name.as_str())).collect(),
+            key: key.to_owned(),
+            names: model
+                .members()
+                .map(|m| (m.user, m.name.clone().into()))
+                .collect(),
             slots: super::project_header::avatar_slots(&model),
             states: states
                 .iter()
@@ -477,6 +484,7 @@ impl IssueList {
             .active_index()
             .map(|at| at.cast_signed() - top.item_ix.cast_signed());
         self.build(&groups, &grouped, &lookup);
+        self.lookup = Some(lookup);
         let at = self.restore(anchor, top);
         // Issues in a folded group stay picked; issues in no group are not shown.
         self.shown = grouped.iter().flatten().map(|issue| issue.id).collect();
@@ -607,7 +615,7 @@ impl IssueList {
     }
 
     /// The rows: each group's row, then its issues unless it is folded.
-    fn build(&mut self, groups: &Groups, grouped: &[Vec<&IssueRow>], lookup: &Lookup<'_>) {
+    fn build(&mut self, groups: &Groups, grouped: &[Vec<&IssueRow>], lookup: &Lookup) {
         self.entries.clear();
         for ((group, header), mine) in groups.keys.iter().zip(&groups.headers).zip(grouped) {
             if mine.is_empty() {
@@ -621,8 +629,9 @@ impl IssueList {
             if open {
                 let last = mine.len() - 1;
                 self.entries
-                    .extend(mine.iter().enumerate().map(|(at, issue)| {
-                        issue_entry(issue, lookup, header.as_ref().map(|_| at == last))
+                    .extend(mine.iter().enumerate().map(|(at, issue)| Entry::Issue {
+                        id: issue.id,
+                        branch: header.as_ref().map(|_| at == last),
                     }));
             }
         }
@@ -709,12 +718,19 @@ impl IssueList {
             .tab_stop(stop)
     }
 
-    fn row(&mut self, index: usize, cx: &mut Context<Workspace>) -> AnyElement {
-        if matches!(self.entries[index], Entry::Group { .. }) {
-            self.group_row(index, cx)
-        } else {
-            self.issue_row(index, cx)
-        }
+    fn row(&mut self, index: usize, engine: &Engine, cx: &mut Context<Workspace>) -> AnyElement {
+        let Entry::Issue { id, branch } = self.entries[index] else {
+            return self.group_row(index, cx);
+        };
+        let line = engine
+            .model()
+            .issue(id)
+            .zip(self.lookup.as_ref())
+            .map(|(issue, lookup)| line_of(issue, lookup));
+        line.map_or_else(
+            || div().into_any_element(),
+            |line| self.issue_row(index, (id, branch), line, cx),
+        )
     }
 
     /// A group: fold it, pick it, and its summary in the table's columns
@@ -823,11 +839,16 @@ impl IssueList {
 
     /// An issue: pick it, open it, and its status, description, assignee, due date and priority
     /// (`Main.dc.html:174-196`). Status, assignee and priority open their pickers.
-    fn issue_row(&mut self, index: usize, cx: &mut Context<Workspace>) -> AnyElement {
+    fn issue_row(
+        &mut self,
+        index: usize,
+        (id, branch): (IssueId, Option<bool>),
+        line: Line,
+        cx: &mut Context<Workspace>,
+    ) -> AnyElement {
         let p = theme::palette(cx);
         let page = tokens::page(p.mode);
-        let Entry::Issue {
-            id,
+        let Line {
             label,
             number,
             title,
@@ -838,11 +859,7 @@ impl IssueList {
             assignee,
             due,
             archived,
-            branch,
-        } = self.entries[index].clone()
-        else {
-            return div().into_any_element();
-        };
+        } = line;
         let chosen = self.chosen.contains(&id);
         let focus = self.row_focus(id, cx);
         let dragged = board::DraggedCard::new(id, &number, &title).in_row();
@@ -1482,7 +1499,7 @@ pub(super) fn render(
                     .child(
                         gpui_kit::list(
                             scroll,
-                            cx.processor(|this, index: usize, _, cx| this.list.row(index, cx)),
+                            cx.processor(|this, index: usize, _, cx| this.list.row(index, &this.engine, cx)),
                         )
                         .size_full(),
                     ),
