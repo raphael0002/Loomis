@@ -437,10 +437,7 @@ pub(super) fn render(
             .flex_col()
             .gap_3()
             .p_4()
-            .rounded(px(8.))
             .bg(p.surface)
-            .border_1()
-            .border_color(p.border)
             .child(
                 div()
                     .flex()

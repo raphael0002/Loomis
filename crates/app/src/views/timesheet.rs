@@ -427,10 +427,7 @@ pub(super) fn render(
             .flex_1()
             .min_w_0()
             .h_full()
-            .rounded(px(8.))
             .bg(p.surface)
-            .border_1()
-            .border_color(p.border)
             .child(
                 div()
                     .id("timesheet-page")

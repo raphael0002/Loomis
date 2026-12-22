@@ -1315,8 +1315,6 @@ fn sheet(region: String, page: &tokens::PageColors) -> gpui_kit::Stateful<Div> {
         .flex()
         .flex_col()
         .bg(page.card)
-        .border_l_1()
-        .border_color(page.b1)
         .shadow(vec![
             BoxShadow::new(px(-24.), px(0.), page.sheet_sh.into()).blur_radius(px(48.)),
         ])

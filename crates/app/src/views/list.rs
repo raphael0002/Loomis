@@ -1365,10 +1365,7 @@ pub(super) fn render(
         .min_h_0()
         // Short windows: the header scrolls away and the board or list keeps its height.
         .overflow_y_scroll()
-        .rounded(px(8.))
-        .bg(p.surface)
-        .border_1()
-        .border_color(p.border);
+        .bg(p.surface);
     let project = this.selected.and_then(|id| {
         this.engine
             .model()

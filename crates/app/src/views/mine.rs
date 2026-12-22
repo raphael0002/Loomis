@@ -682,11 +682,7 @@ pub(super) fn render(
 fn frame(region: Stateful<Div>, kind: Kind, p: &theme::Palette) -> Stateful<Div> {
     match kind {
         Kind::Home => region.bg(tokens::page(p.mode).bg),
-        Kind::MyIssues => region
-            .rounded(px(8.))
-            .bg(p.surface)
-            .border_1()
-            .border_color(p.border),
+        Kind::MyIssues => region.bg(p.surface),
     }
 }
 

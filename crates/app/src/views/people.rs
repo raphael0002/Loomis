@@ -723,10 +723,7 @@ pub(super) fn render(
             .min_w_0()
             .h_full()
             .flex()
-            .rounded(px(8.))
             .bg(p.surface)
-            .border_1()
-            .border_color(p.border)
             .child(nav(
                 section,
                 shown.iter().filter(|person| !person.archived).count(),

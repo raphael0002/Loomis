@@ -1502,8 +1502,13 @@ fn view_actions(
         .on_action(cx.listener(Workspace::open_palette))
 }
 
-/// Offline, always; while connecting or signing in again, only with changes waiting.
+/// Offline, always; while connecting or signing in again, only with changes waiting. A flush
+/// strip across the page, lined up with its content.
 fn banner(connection: Connection, waiting: usize, p: &theme::Palette) -> Option<impl IntoElement> {
+    // The sample workspace has no server, so it is never anything but offline.
+    if cfg!(feature = "demo") {
+        return None;
+    }
     let state = match connection {
         Connection::Online => return None,
         Connection::Offline => "Offline.",
@@ -1521,14 +1526,18 @@ fn banner(connection: Connection, waiting: usize, p: &theme::Palette) -> Option<
             .id("offline")
             .role(Role::Status)
             .aria_label(text.clone())
-            .px_3()
-            .py_1p5()
-            .rounded(px(8.))
+            .flex_none()
+            .min_h(px(34.))
+            .px(px(28.))
+            .py(px(7.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
             .bg(p.warn_bg)
-            .border_1()
-            .border_color(p.warn.opacity(0.35))
+            .text_size(px(12.5))
             .text_color(p.warn)
-            .child(text),
+            .child(ui::icon(crate::icons::Icon::Cloud, 15., p.warn))
+            .child(div().min_w_0().child(text)),
     )
 }
 

@@ -1503,10 +1503,7 @@ pub(super) fn render(
             .h_full()
             .flex()
             .flex_col()
-            .rounded(px(8.))
             .bg(p.surface)
-            .border_1()
-            .border_color(p.border)
             .overflow_hidden()
             .child(toolbar)
             .child(

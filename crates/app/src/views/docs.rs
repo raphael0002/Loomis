@@ -206,10 +206,7 @@ pub(super) fn render(
             .flex_col()
             .gap_4()
             .p_4()
-            .rounded(px(8.))
             .bg(p.surface)
-            .border_1()
-            .border_color(p.border)
             .overflow_y_scroll()
             // Files dragged in from Explorer light the page up and upload where they land.
             .drag_over::<ExternalPaths>(move |style, _, _, _| {
