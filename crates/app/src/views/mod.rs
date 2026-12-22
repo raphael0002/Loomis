@@ -1,5 +1,6 @@
 //! The signed-in window: sidebar, issue list, offline banner and toasts. Views and view state
 //! only; rules come from `domain`, every write goes through the engine.
+mod backlog;
 mod board;
 mod budget;
 mod commands;
@@ -165,6 +166,7 @@ actions!(
         OpenTimeline,
         OpenDocs,
         OpenSprints,
+        OpenBacklog,
         ZoomIn,
         ZoomOut,
         ZoomReset,
@@ -256,7 +258,10 @@ pub(crate) struct Workspace {
     docs: Option<docs::Screen>,
     /// This device's GitHub sign-in and the repos it reaches.
     github_connect: Option<github::Connect>,
-    /// The backlog and sprints, shown instead of the issues while open.
+    /// The backlog beside the sprints, for planning, shown instead of the issues while open.
+    backlog: Option<backlog::Screen>,
+    /// The current sprint's progress, the next one and the ended ones, shown instead of the
+    /// issues while open.
     sprints: Option<sprints::Screen>,
     /// A project's Triage queue, shown instead of its issues while open.
     triage: Option<triage::Triage>,
@@ -365,6 +370,7 @@ impl Workspace {
             github: None,
             docs: None,
             github_connect: None,
+            backlog: None,
             sprints: None,
             triage: None,
             timeline: None,
@@ -875,6 +881,8 @@ impl Workspace {
             ("github", shown)
         } else if let Some(shown) = docs::render(self, window, cx) {
             ("docs", shown)
+        } else if let Some(shown) = backlog::render(self, window, cx) {
+            ("backlog", shown)
         } else if let Some(shown) = sprints::render(self, window, cx) {
             ("sprints", shown)
         } else if let Some(shown) = triage::render(self, window, cx) {
@@ -907,7 +915,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::AnyElement> {
         let rows_are_issues =
-            self.sprints.is_some() || self.github.is_some() || self.timeline.is_some();
+            self.backlog.is_some() || self.github.is_some() || self.timeline.is_some();
         if self.screen_open() && !rows_are_issues {
             return None;
         }
@@ -957,6 +965,7 @@ impl Workspace {
             || self.timesheet.is_some()
             || self.github.is_some()
             || self.docs.is_some()
+            || self.backlog.is_some()
             || self.sprints.is_some()
             || self.triage.is_some()
             || self.timeline.is_some()
@@ -1459,6 +1468,7 @@ fn screen_actions(
         timesheet::actions,
         github::actions,
         docs::actions,
+        backlog::actions,
         sprints::actions,
         triage::actions,
         timeline::actions,

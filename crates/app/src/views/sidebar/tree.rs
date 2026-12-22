@@ -59,6 +59,8 @@ fn current_page(this: &Workspace) -> Option<Page> {
         Some(Page::Docs)
     } else if this.sprints.is_some() {
         Some(Page::Sprints)
+    } else if this.backlog.is_some() {
+        Some(Page::Backlog)
     } else if this.timeline.is_some() {
         Some(Page::Timeline)
     } else if this.reports.is_some() {
@@ -89,7 +91,8 @@ impl Workspace {
                 self.focus.focus(window, cx);
                 cx.notify();
             }
-            Page::Sprints | Page::Backlog => self.open_sprints(window, cx),
+            Page::Sprints => self.open_sprints(window, cx),
+            Page::Backlog => self.open_backlog(window, cx),
             Page::Docs => self.open_docs(window, cx),
             Page::Github => self.open_github(window, cx),
             Page::Reports => self.open_reports(window, cx),

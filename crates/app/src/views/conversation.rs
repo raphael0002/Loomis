@@ -626,7 +626,18 @@ fn mine(said: &Said, page: &tokens::PageColors) -> Div {
 
 /// A round avatar in `who`'s join-order colours.
 fn avatar(who: &Person, size: f32, text: f32, p: &theme::Palette) -> Div {
-    let (fill, ink) = who.slot.map_or((p.avatar, p.avatar_text), |slot| {
+    initials(&who.name, who.slot, size, text, p)
+}
+
+/// A round avatar with `name`'s initials in its join-order colours (`slot`), or the plain ones.
+pub(super) fn initials(
+    name: &str,
+    slot: Option<usize>,
+    size: f32,
+    text: f32,
+    p: &theme::Palette,
+) -> Div {
+    let (fill, ink) = slot.map_or((p.avatar, p.avatar_text), |slot| {
         tokens::avatar(slot, p.mode)
     });
     div()
@@ -640,7 +651,7 @@ fn avatar(who: &Person, size: f32, text: f32, p: &theme::Palette) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(theme::initials(&who.name))
+        .child(theme::initials(name))
 }
 
 /// The task's details beside the conversation (`Inbox.dc.html:140-165`).

@@ -9,11 +9,11 @@ use super::{
     CreateProject, DeleteComment, DeleteView, DisconnectRepository, Dismiss, EditComment,
     EditDescription, ExportProfit, FocusNext, FocusPrevious, FoldAll, GoBack, GoForward, GroupBy,
     InvitePeople, LogTime, MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject,
-    OpenBudget, OpenDocs, OpenFilter, OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMyIssues,
-    OpenPalette, OpenPeople, OpenRepeat, OpenReports, OpenSprints, OpenTimeline, OpenTimesheet,
-    OpenTriage, OrderBy, PickAssignee, PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone,
-    PickParent, PickPriority, PickStatus, PreviousIssue, PreviousProject, Project1, Project2,
-    Project3, Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue,
+    OpenBacklog, OpenBudget, OpenDocs, OpenFilter, OpenGithub, OpenHome, OpenInbox, OpenInsights,
+    OpenMyIssues, OpenPalette, OpenPeople, OpenRepeat, OpenReports, OpenSprints, OpenTimeline,
+    OpenTimesheet, OpenTriage, OrderBy, PickAssignee, PickCycle, PickDue, PickEstimate, PickLabels,
+    PickMilestone, PickParent, PickPriority, PickStatus, PreviousIssue, PreviousProject, Project1,
+    Project2, Project3, Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue,
     ReactToComment, ReadAll, RemoveExpense, RemoveRate, ReplyToComment, SaveAsTemplate, SaveView,
     SendToTriage, SetBilling, SetHoursBudget, SetMilestoneTarget, SetMoneyBudget, SetProjectDates,
     ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleDone, ToggleExpenseBillable,
@@ -68,7 +68,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 109] = [
+pub(super) static COMMANDS: [Command; 110] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -173,6 +173,7 @@ pub(super) static COMMANDS: [Command; 109] = [
     command!("Timeline", OpenTimeline, ["g a"], scope: Free, listed: true),
     command!("Docs", OpenDocs, ["g d"], scope: Free, listed: true),
     command!("Sprints", OpenSprints, ["g s"], scope: Free, listed: true),
+    command!("Backlog", OpenBacklog, ["g b"], scope: Free, listed: true),
     command!("Accept from Triage", TriageAccept, ["enter"], scope: Triage, listed: false),
     command!("Decline from Triage", TriageDecline, ["shift-delete"], scope: Triage, listed: false),
     command!("Repeat a template", OpenRepeat, ["r"], scope: Triage, listed: true),
