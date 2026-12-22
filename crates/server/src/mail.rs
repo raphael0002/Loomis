@@ -24,6 +24,14 @@ pub enum Mailer {
     Local { dir: PathBuf },
 }
 
+/// `LOOMIS_PUBLIC_URL`: where people reach this server, for the links in its mail. A blank one
+/// is not set, as in the rest of the settings file.
+pub(crate) fn public_url() -> Option<String> {
+    std::env::var("LOOMIS_PUBLIC_URL")
+        .ok()
+        .filter(|url| !url.is_empty())
+}
+
 impl Mailer {
     /// `RESEND_API_KEY` and `MAIL_FROM` make Resend; otherwise a local folder in the temp
     /// directory (or `LOOMIS_MAIL_DIR`) keeps every message.

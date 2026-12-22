@@ -75,8 +75,7 @@ impl Write {
         )
         .fetch_one(&mut *self.tx)
         .await?;
-        let base = std::env::var("LOOMIS_PUBLIC_URL")
-            .unwrap_or_else(|_| "http://127.0.0.1:8080".to_owned());
+        let base = crate::mail::public_url().unwrap_or_else(|| "http://127.0.0.1:8080".to_owned());
         let link = format!("{}/auth/invite/{token}", base.trim_end_matches('/'));
         let (subject, text, html) = crate::mail::invite_message(&crate::mail::Invite {
             workspace: &named.workspace,

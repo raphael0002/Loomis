@@ -36,6 +36,9 @@ impl Config {
     fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         // systemd env files list every key; a blank one means "not set", not "set to nothing".
         let get = |key: &str| lookup(key).filter(|value| !value.is_empty());
+        if get("RESEND_API_KEY").is_some() && get("LOOMIS_PUBLIC_URL").is_none() {
+            tracing::warn!("LOOMIS_PUBLIC_URL is not set: invite links in mail will not open");
+        }
         let database_url = get("DATABASE_URL").ok_or(ConfigError::Missing("DATABASE_URL"))?;
         let listen: SocketAddr = get("LOOMIS_LISTEN")
             .as_deref()

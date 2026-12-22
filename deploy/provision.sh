@@ -63,7 +63,8 @@ fi
 # line left without its newline gets it first.
 [[ -z $(tail -c1 /etc/loomis/server.env) ]] || echo >>/etc/loomis/server.env
 for key in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET MICROSOFT_CLIENT_ID MICROSOFT_CLIENT_SECRET \
-	GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET GITHUB_REDIRECT_URL RESEND_API_KEY MAIL_FROM; do
+	MICROSOFT_TENANT GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET GITHUB_REDIRECT_URL \
+	LOOMIS_PUBLIC_URL RESEND_API_KEY MAIL_FROM; do
 	grep -q "^$key=" /etc/loomis/server.env || echo "$key=" >>/etc/loomis/server.env
 done
 if [[ ! -e /etc/loomis/backup.env ]]; then
@@ -143,5 +144,6 @@ cat <<'NEXT'
 Provisioned. Still to do by hand:
   1. Add the CI deploy key to /home/deploy/.ssh/authorized_keys.
   2. Fill /etc/loomis/server.env (sign-in clients, GitHub, mail) and caddy.env (domain); restart caddy.
+     LOOMIS_PUBLIC_URL is https:// and that domain: invite links in mail start with it.
   3. Optional off-site copy: define a remote in /etc/loomis/rclone.conf, set BACKUP_REMOTE.
 NEXT
