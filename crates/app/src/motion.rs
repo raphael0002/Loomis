@@ -122,12 +122,24 @@ pub(crate) fn rise_in(
     child: impl IntoElement + 'static,
     delay_ms: u16,
 ) -> gpui_kit::AnimationElement<gpui_kit::Div> {
+    rise_over(id, child, delay_ms, 400)
+}
+
+/// The same rise over `run_ms`: the Inbox's messages take .3 s (`Inbox.dc.html:28`).
+pub(crate) fn rise_over(
+    id: impl Into<ElementId>,
+    child: impl IntoElement + 'static,
+    delay_ms: u16,
+    run_ms: u16,
+) -> gpui_kit::AnimationElement<gpui_kit::Div> {
     div()
         .min_w_0()
         .with_animation(
             id,
-            Animation::new(Duration::from_millis(u64::from(delay_ms) + 400))
-                .with_easing(delayed(delay_ms, 400)),
+            Animation::new(Duration::from_millis(
+                u64::from(delay_ms) + u64::from(run_ms),
+            ))
+            .with_easing(delayed(delay_ms, run_ms)),
             |el, t| el.opacity(t).relative().top(px(6.0 * (1.0 - t))),
         )
         .child(child)

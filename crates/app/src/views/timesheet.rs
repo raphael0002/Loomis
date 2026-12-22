@@ -17,20 +17,11 @@ use protocol::{Op, TimeSource};
 use super::{
     ColumnLeft, ColumnRight, OpenTimesheet, Workspace,
     budget::hours_text,
-    planning::{clock_at, date_text, issue_key, today},
+    planning::{WEEKDAYS, clock_at, date_text, issue_key, today},
     sidebar::control,
 };
 use crate::{icons::Icon, motion, theme, ui};
 
-const WEEKDAYS: [&str; 7] = [
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
-];
 const DAY: f32 = 64.;
 const TOTAL: f32 = 80.;
 const BILLABLE: f32 = 104.;

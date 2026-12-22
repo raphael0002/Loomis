@@ -24,7 +24,7 @@ use protocol::{IssuePatch, Op, Set};
 
 use super::{
     OpenTimeline, Workspace,
-    planning::{MONTHS, date_text, today},
+    planning::{MONTHS, date_text, today, weekday},
     sidebar::control,
 };
 use crate::{icons::Icon, theme, ui};
@@ -259,11 +259,6 @@ fn day_x(day: Day, left: f32, dw: f32) -> f32 {
 /// A width of `days` days.
 fn days_wide(days: u32, dw: f32) -> f32 {
     (f32::from(u16::try_from(days).unwrap_or(u16::MAX)) * dw).max(6.)
-}
-
-/// 0 for Monday … 6 for Sunday; day 0 (1970-01-01) was a Thursday.
-const fn weekday(day: Day) -> i32 {
-    (day.days() + 3).rem_euclid(7)
 }
 
 fn month_name(month: u32) -> &'static str {

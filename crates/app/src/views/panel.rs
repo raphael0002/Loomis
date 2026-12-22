@@ -263,15 +263,7 @@ impl Workspace {
             sections: HashMap::new(),
             thread: Thread::new(window, cx),
         });
-        #[cfg(not(feature = "demo"))]
-        self.engine.open_thread(Some(issue));
-        #[cfg(feature = "demo")]
-        if let Err(error) = self
-            .engine
-            .open_seeded_thread(issue, include_str!("../../assets/demo/threads.json"))
-        {
-            self.show_toast(error.to_string(), cx);
-        }
+        self.watch_thread(issue, cx);
         cx.notify();
     }
 
@@ -399,7 +391,7 @@ impl Workspace {
             self.save_title(window, cx);
             self.save_description(false, window, cx);
             self.panel = None;
-            self.engine.open_thread(None);
+            self.release_thread();
         }
         if let Some(picker) = &self.picker {
             let model = self.engine.model();
@@ -454,7 +446,7 @@ impl Workspace {
         let Some(panel) = self.panel.take() else {
             return false;
         };
-        self.engine.open_thread(None);
+        self.release_thread();
         self.focus_issue(panel.issue, window, cx);
         cx.notify();
         true
@@ -478,7 +470,7 @@ impl Workspace {
                 self.picker = None;
             }
             self.panel = None;
-            self.engine.open_thread(None);
+            self.release_thread();
             self.show_toast("That issue was archived or deleted, so it was closed.", cx);
         }
     }

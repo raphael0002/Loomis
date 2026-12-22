@@ -399,6 +399,16 @@ pub(crate) fn status_icon(
     look: StatusLook,
     cx: &App,
 ) -> impl IntoElement {
+    status_icon_sized(id, look, 16., cx)
+}
+
+/// The same at `size` px: 18 over the Inbox's conversation (`Inbox.dc.html:81`).
+pub(crate) fn status_icon_sized(
+    id: impl Into<gpui_kit::ElementId>,
+    look: StatusLook,
+    size: f32,
+    cx: &App,
+) -> impl IntoElement {
     let (icon, label) = match look.category {
         StatusCategory::InProgress if look.review => (Icon::StatusReview, "In review"),
         StatusCategory::Backlog => (Icon::StatusBacklog, "Backlog"),
@@ -415,7 +425,7 @@ pub(crate) fn status_icon(
         .child(
             svg()
                 .path(icon.path())
-                .size(px(16.))
+                .size(px(size))
                 .text_color(look.colour(&palette(cx))),
         )
 }

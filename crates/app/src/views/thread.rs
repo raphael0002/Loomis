@@ -125,6 +125,31 @@ impl Thread {
     }
 }
 
+impl Workspace {
+    /// Loads `issue`'s comments and history, and keeps them current; the demo reads its own.
+    pub(super) fn watch_thread(&mut self, issue: IssueId, cx: &mut Context<Self>) {
+        #[cfg(not(feature = "demo"))]
+        self.engine.open_thread(Some(issue));
+        #[cfg(feature = "demo")]
+        if let Err(error) = self
+            .engine
+            .open_seeded_thread(issue, include_str!("../../assets/demo/threads.json"))
+        {
+            self.show_toast(error.to_string(), cx);
+        }
+        #[cfg(not(feature = "demo"))]
+        let _ = cx;
+    }
+
+    /// No thread is loaded any more; an open Inbox loads its chosen one again.
+    pub(super) fn release_thread(&mut self) {
+        self.engine.open_thread(None);
+        if let Some(inbox) = &mut self.inbox {
+            inbox.forget_thread();
+        }
+    }
+}
+
 /// M, wherever focus is outside a text field.
 pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
     root.on_action(cx.listener(|this, _: &CommentOnIssue, window, cx| {

@@ -60,6 +60,9 @@ icons! {
     ReadAll => stroke "1.9", "M2 12l5 5L18 6M12 16l1 1L22 8";
     KindMention => stroke "3", "M12 16a4 4 0 1 0 0-8a4 4 0 1 0 0 8zM16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8";
     KindAssigned => stroke "3", "M12 12a4 4 0 1 0 0-8a4 4 0 1 0 0 8zM4 21c1.5-4 4.5-6 8-6s6.5 2 8 6";
+    EventStatus => stroke "2.2", "M5 12l5 5l9-10";
+    EventAssign => stroke "2.2", "M12 12a4 4 0 1 0 0-8a4 4 0 1 0 0 8zM4 21c1.5-4 4.5-6 8-6s6.5 2 8 6";
+    TaskDetails => stroke "1.8", "M4 5h16v14H4zM15 5v14";
     X => stroke "2", "M18 6L6 18M6 6l12 12";
     RemoveLabel => stroke "2.6", "M6 6l12 12M18 6L6 18";
     Check => stroke "2", "M5 12.5l4.5 4.5L19 7.5";

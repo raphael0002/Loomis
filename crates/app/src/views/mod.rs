@@ -3,6 +3,7 @@
 mod board;
 mod budget;
 mod commands;
+mod conversation;
 mod docs;
 mod github;
 mod history;

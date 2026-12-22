@@ -20,7 +20,7 @@ use protocol::{NotificationKind, NotificationRow, Op};
 use super::{
     OpenInbox, ReadAll, ToggleRead, Workspace,
     board::summary,
-    panel::priority_label,
+    conversation,
     planning::{date_text, day_at, today},
     project_header,
     thread::{ago, now_ms},
@@ -65,7 +65,11 @@ pub(super) struct Inbox {
     previewed: Option<NotificationId>,
     tabs: [FocusHandle; 3],
     open: FocusHandle,
-    read: FocusHandle,
+    /// The Details toggle, and whether the aside shows (`Inbox.dc.html:87`).
+    details_toggle: FocusHandle,
+    details: bool,
+    /// The issue whose thread was last asked for, so it is asked for once.
+    watching: Option<IssueId>,
     /// The chosen notification, the one the right side shows.
     chosen: Option<NotificationId>,
     /// What the list shows, day headings among the rows; kept so the list only re-measures
@@ -200,7 +204,9 @@ impl Workspace {
                 previewed: None,
                 tabs: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
                 open: cx.focus_handle().tab_stop(true),
-                read: cx.focus_handle().tab_stop(true),
+                details_toggle: cx.focus_handle().tab_stop(true),
+                details: true,
+                watching: None,
                 chosen: None,
                 items: Vec::new(),
                 scroll: ListState::new(0, ListAlignment::Top, px(200.)),
@@ -224,6 +230,9 @@ impl Workspace {
     pub(super) fn close_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.inbox.take().is_none() {
             return false;
+        }
+        if self.panel.is_none() {
+            self.engine.open_thread(None);
         }
         self.focus.focus(window, cx);
         true
@@ -364,8 +373,8 @@ impl Workspace {
         })
     }
 
-    /// Enter or a click: the issue opens in its project, and the notification counts as read.
-    fn open_notification(
+    /// Enter or Open task: the issue opens in its project, and the notification counts as read.
+    pub(super) fn open_notification(
         &mut self,
         id: NotificationId,
         window: &mut Window,
@@ -387,6 +396,14 @@ impl Workspace {
         self.close_inbox(window, cx);
         self.select_project(project, window, cx);
         self.open_panel(issue, window, cx);
+    }
+
+    /// The Details toggle: the aside beside the conversation comes and goes.
+    pub(super) fn toggle_inbox_details(&mut self, cx: &mut Context<Self>) {
+        if let Some(inbox) = &mut self.inbox {
+            inbox.details = !inbox.details;
+        }
+        cx.notify();
     }
 
     /// A click or Space on a row: it is chosen, shown beside the list, and read.
@@ -512,9 +529,35 @@ pub(super) fn render(
     let (filter, previewed) = (inbox.filter, inbox.previewed);
     let mut shown = all.iter().filter(|entry| filter.keeps(entry.kind));
     let first = shown.clone().next();
-    let chosen = shown.find(|entry| Some(entry.id) == previewed).or(first);
-    inbox.chosen = chosen.map(|entry| entry.id);
-    let preview = chosen.map(|entry| preview_pane(this, entry, &p, cx));
+    let chosen = shown
+        .find(|entry| Some(entry.id) == previewed)
+        .or(first)
+        .map(|entry| (entry.id, entry.issue));
+    inbox.chosen = chosen.map(|(id, _)| id);
+    // The panel keeps its own thread loaded; the Inbox asks for the chosen one's otherwise.
+    let ask = chosen
+        .map(|(_, issue)| issue)
+        .filter(|issue| inbox.watching != Some(*issue));
+    if let Some(issue) = ask
+        && this.panel.is_none()
+    {
+        inbox.watching = Some(issue);
+        this.watch_thread(issue, cx);
+    }
+    let right = chosen.and_then(|(id, issue)| {
+        let conversation = conversation::read(&this.engine.model(), issue, p.accent)?;
+        let inbox = this.inbox.as_ref()?;
+        let (details, toggle, open) = (
+            inbox.details,
+            inbox.details_toggle.clone(),
+            inbox.open.clone(),
+        );
+        let talk = conversation::pane(&conversation, id, (details, &toggle), &open, &p, cx);
+        Some((
+            talk,
+            details.then(|| conversation::aside(&conversation, &p)),
+        ))
+    });
     let list = list_pane(this, all, &p, cx)?;
     let screen_focus = this.inbox.as_ref()?.focus.clone();
     Some(
@@ -530,26 +573,21 @@ pub(super) fn render(
             .flex()
             .bg(page.bg)
             .child(list)
-            .child(
-                div()
-                    .id("inbox-preview")
-                    .flex_grow(999.)
-                    .flex_shrink(1.)
-                    .flex_basis(px(420.))
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .map(|pane| match preview {
-                        Some(preview) => pane.child(preview),
-                        None => pane
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(13.))
-                            .text_color(page.mu)
-                            .child("Select a notification to read it."),
-                    }),
-            )
+            .map(|row| match right {
+                Some((talk, aside)) => row.child(talk).children(aside),
+                None => row.child(
+                    div()
+                        .flex_grow(999.)
+                        .flex_shrink(1.)
+                        .flex_basis(px(420.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(13.))
+                        .text_color(page.mu)
+                        .child("Select a notification to read it."),
+                ),
+            })
             .into_any_element(),
     )
 }
@@ -993,259 +1031,12 @@ fn lines(entry: &Entry, page: &tokens::PageColors) -> Div {
         )
 }
 
-/// The right pane: the issue behind `entry`, its details, what happened, and what to do next.
-fn preview_pane(
-    this: &Workspace,
-    entry: &Entry,
-    p: &theme::Palette,
-    cx: &mut Context<Workspace>,
-) -> Stateful<Div> {
-    let model = this.engine.model();
-    let issue = model.issue(entry.issue);
-    let project = issue.and_then(|issue| model.project(issue.project));
-    let status = issue.and_then(|issue| model.states().find(|s| s.id == issue.state));
-    let assignee = issue
-        .and_then(|issue| issue.assignee)
-        .and_then(|user| model.member(user))
-        .map_or_else(|| "Unassigned".to_owned(), |m| m.name.clone());
-    let priority = issue.map_or("No priority", |issue| priority_label(issue.priority));
-    let due = issue
-        .and_then(|issue| issue.due)
-        .map_or_else(|| "No due date".to_owned(), |due| date_text(due, today()));
-    let colour = theme::hex(project.map_or("", |p| p.color.as_str()), p.accent);
-    let status = status.map_or_else(|| "No status".to_owned(), |s| s.name.clone());
-    let place = project.map_or_else(String::new, |p| p.name.clone());
-    let project_name = place.clone();
-    drop(model);
-    let Some(inbox) = this.inbox.as_ref() else {
-        return div().id("inbox-preview-body");
-    };
-    let id = entry.id;
-    let event = match entry.kind {
-        NotificationKind::Mention => format!("{} mentioned you", entry.actor),
-        NotificationKind::Assigned | NotificationKind::Unknown => {
-            format!("{} assigned this to you", entry.actor)
-        }
-    };
-    div()
-        .id("inbox-preview-body")
-        .role(Role::Group)
-        .aria_label(format!("Preview, {} {}", entry.key, entry.title))
-        .px(px(32.))
-        .pt(px(26.))
-        .pb(px(32.))
-        .flex()
-        .flex_col()
-        .gap(px(22.))
-        .child(titled(entry, colour, place, status, p))
-        .child(
-            div()
-                .flex()
-                .gap(px(8.))
-                .child(
-                    ui::primary("inbox-open", "Open issue, Enter", &inbox.open, p)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_notification(id, window, cx);
-                        }))
-                        .child("Open issue"),
-                )
-                .child(
-                    ui::outlined(
-                        "inbox-read",
-                        if entry.read {
-                            "Mark as unread, U"
-                        } else {
-                            "Mark as read, U"
-                        },
-                        &inbox.read,
-                        p,
-                    )
-                    .px(px(14.))
-                    .on_click(cx.listener(move |this, _, _, cx| this.flip_read(id, cx)))
-                    .child(if entry.read {
-                        "Mark as unread"
-                    } else {
-                        "Mark as read"
-                    }),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(section_label("Details", p))
-                .child(
-                    div()
-                        .rounded(px(12.))
-                        .border_1()
-                        .border_color(p.card_border)
-                        .bg(p.card)
-                        .p(px(12.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.))
-                        .child(cell_pair(
-                            ("Assignee", assignee),
-                            ("Priority", priority.to_owned()),
-                            p,
-                        ))
-                        .child(cell_pair(("Due", due), ("Project", project_name), p)),
-                ),
-        )
-        .child(happened(entry, &event, p))
-}
-
-/// A small caption above a group of content.
-fn section_label(text: &'static str, p: &theme::Palette) -> Div {
-    div()
-        .text_size(px(11.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(p.text_faint)
-        .child(text)
-}
-
-/// The key, the title, and the project and status as chips.
-fn titled(
-    entry: &Entry,
-    colour: gpui_kit::Rgba,
-    place: String,
-    status: String,
-    p: &theme::Palette,
-) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(10.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .px(px(7.))
-                        .py(px(2.))
-                        .rounded(px(6.))
-                        .bg(p.well)
-                        .font_family(theme::MONO)
-                        .text_size(px(12.))
-                        .text_color(p.text_muted)
-                        .child(entry.key.clone()),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_size(px(12.5))
-                        .text_color(p.text_muted)
-                        .child(div().size(px(8.)).rounded_full().bg(colour))
-                        .child(place),
-                ),
-        )
-        .child(
-            div()
-                .text_size(px(22.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(entry.title.clone()),
-        )
-        .child(
-            div().flex().child(
-                div()
-                    .px(px(10.))
-                    .py(px(3.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(p.card_border)
-                    .bg(p.card)
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(status),
-            ),
-        )
-}
-
-/// Who did what and when, with what they wrote in a bubble beside their avatar.
-fn happened(entry: &Entry, event: &str, p: &theme::Palette) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .child(section_label("Activity", p))
-        .child(
-            div()
-                .flex()
-                .items_start()
-                .gap(px(10.))
-                .child(ui::avatar(&entry.actor, 30., false, p))
-                .child(
-                    div()
-                        .max_w(px(540.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(5.))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(p.text_muted)
-                                .child(format!("{event} · {}", entry.when)),
-                        )
-                        .child(
-                            div()
-                                .id("inbox-said")
-                                .role(Role::Label)
-                                .aria_label(entry.preview.clone())
-                                .px(px(14.))
-                                .py(px(10.))
-                                .rounded(px(12.))
-                                .bg(p.well)
-                                .border_1()
-                                .border_color(p.card_border)
-                                .text_size(px(13.5))
-                                .child(entry.preview.clone()),
-                        ),
-                ),
-        )
-}
-
-/// Two details side by side, each a caption over its value.
-fn cell_pair(
-    left: (&'static str, String),
-    right: (&'static str, String),
-    p: &theme::Palette,
-) -> Div {
-    div()
-        .flex()
-        .gap(px(12.))
-        .child(detail_cell(left.0, left.1, p))
-        .child(detail_cell(right.0, right.1, p))
-}
-
-fn detail_cell(name: &'static str, value: String, p: &theme::Palette) -> Div {
-    div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(3.))
-        .child(
-            div()
-                .text_size(px(11.5))
-                .text_color(p.text_faint)
-                .child(name),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(px(13.5))
-                .font_weight(FontWeight::MEDIUM)
-                .child(value),
-        )
-}
-
 impl Inbox {
+    /// The thread is gone (the panel let it go); the chosen one is asked for again.
+    pub(super) const fn forget_thread(&mut self) {
+        self.watching = None;
+    }
+
     /// Whether `entry` passes the filter tab and the search.
     fn shows(&self, entry: &Entry) -> bool {
         self.filter.keeps(entry.kind) && entry.mentions(&self.query)

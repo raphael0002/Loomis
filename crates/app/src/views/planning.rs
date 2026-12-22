@@ -39,6 +39,21 @@ pub(super) const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
+pub(super) const WEEKDAYS: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+
+/// 0 for Monday … 6 for Sunday; day 0 (1970-01-01) was a Thursday.
+pub(super) const fn weekday(day: Day) -> i32 {
+    (day.days() + 3).rem_euclid(7)
+}
+
 /// What a picker for one of these properties offers.
 pub(super) struct Options {
     pub(super) title: &'static str,
@@ -87,6 +102,28 @@ pub(super) fn clock_at(ms: i64) -> String {
         |_| String::new(),
         |at| zoned(at).strftime("%H:%M").to_string(),
     )
+}
+
+/// "4:10 pm": the workspace's wall clock at `ms`, as a conversation says it
+/// (`Inbox.dc.html:184`); empty if it can't be read.
+pub(super) fn chat_clock_at(ms: i64) -> String {
+    jiff::Timestamp::from_millisecond(ms).map_or_else(
+        |_| String::new(),
+        |at| zoned(at).strftime("%-I:%M %P").to_string(),
+    )
+}
+
+/// A conversation's day divider: "Today", "Yesterday", or "Wednesday, Dec 9".
+pub(super) fn day_heading(day: Day, today: Day) -> String {
+    if day == today {
+        "Today".to_owned()
+    } else if day == today.plus(-1) {
+        "Yesterday".to_owned()
+    } else {
+        let at = usize::try_from(weekday(day)).unwrap_or(0);
+        let name = WEEKDAYS.get(at).copied().unwrap_or_default();
+        format!("{name}, {}", date_text(day, today))
+    }
 }
 
 /// The calendar day of `at`.
@@ -638,7 +675,7 @@ impl Workspace {
                 .is_some_and(|panel| ids.contains(&panel.issue))
         {
             self.panel = None;
-            self.engine.open_thread(None);
+            self.release_thread();
             self.focus.focus(window, cx);
         }
         if let Some(step) = self.edit(ops, cx) {
@@ -690,7 +727,7 @@ impl Workspace {
         }
         if self.panel.as_ref().is_some_and(|panel| panel.issue == id) {
             self.panel = None;
-            self.engine.open_thread(None);
+            self.release_thread();
         }
         // The "press again" prompt has done its job.
         self.toasts
