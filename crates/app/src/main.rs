@@ -23,7 +23,7 @@ use client::Auth;
 use gpui_kit::{
     AppContext as _, Context, Global, IntoElement, ParentElement as _, Render, Role, SharedString,
     Styled as _, TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, application,
-    div, init, open_window, prelude::*, size,
+    div, open_window, prelude::*, size,
 };
 
 use crate::shell::{Profile, Shell};
@@ -234,7 +234,7 @@ fn main() {
         Err(message) => (None, Err(message)),
     };
     application().with_assets(theme::Assets).run(move |cx| {
-        init(cx);
+        theme::init(cx);
         views::bind_keys(cx);
         tray::install(cx);
         theme::load_fonts(cx).expect("bundled font");

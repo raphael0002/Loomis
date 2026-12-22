@@ -260,6 +260,24 @@ pub(crate) fn sync(window: &mut Window, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// Starts the component library with the bundled fonts already named. Otherwise it looks up a
+/// font no computer has, to learn what a missing one looks like: about 190 ms of every start.
+pub(crate) fn init(cx: &mut App) {
+    use gpui_kit::component::{Theme, ThemeRegistry};
+    let mut theme = Theme::default();
+    theme.font_family = FONT.into();
+    theme.mono_font_family = MONO.into();
+    cx.set_global(theme);
+    gpui_kit::init(cx);
+    // The library fills these in only when it makes the theme itself.
+    let registry = ThemeRegistry::global(cx);
+    let light = registry.default_light_theme().clone();
+    let dark = registry.default_dark_theme().clone();
+    let theme = Theme::global_mut(cx);
+    theme.light_theme = light;
+    theme.dark_theme = dark;
+}
+
 /// Registers the bundled fonts.
 pub(crate) fn load_fonts(cx: &App) -> gpui_kit::Result<()> {
     cx.text_system()
