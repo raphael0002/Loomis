@@ -29,8 +29,9 @@ pub use comment::{
     comment_body, mention_handles,
 };
 pub use cycles::{
-    CYCLE_DAYS_MAX, CyclePhase, SprintPoints, behind_tenths, cycle_dates, ideal_remaining,
-    ideal_tenths, overlaps, phase, rounded_percent, sprint_day, velocity_tenths,
+    CYCLE_DAYS_MAX, CyclePhase, Load, SprintPoints, backlog_rank, behind_tenths, cycle_dates,
+    ideal_remaining, ideal_tenths, in_backlog, load, overlaps, phase, plan_target, rounded_percent,
+    sprint_day, velocity_tenths,
 };
 pub use day::Day;
 pub use error::DomainError;

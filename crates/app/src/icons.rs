@@ -67,6 +67,11 @@ icons! {
     Attach => stroke "1.8", "M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4L15 7";
     Code => stroke "1.8", "M9 8l-4 4l4 4M15 8l4 4l-4 4";
     Send => stroke "2.2", "M5 12h14M13 6l6 6l-6 6";
+    TypeFeature => stroke "2.2", "M12 3l2.6 5.6L20 9.3l-4 4l1 5.7L12 16.3L7 19l1-5.7l-4-4l5.4-.7z";
+    TypeBug => stroke "2.2", "M8 6a4 4 0 0 1 8 0M6 10h12v4a6 6 0 0 1-12 0zM3 13h3M18 13h3M4 7l2.5 2M20 7l-2.5 2";
+    TypeChore => stroke "2.2", "M14.7 6.3a4 4 0 0 0 5 5L13 18a2.1 2.1 0 0 1-3-3zM5 19l4-4";
+    ToSprint => stroke "2", "M12 19V5M6 11l6-6l6 6";
+    ToBacklog => stroke "2", "M12 5v14M6 13l6 6l6-6";
     X => stroke "2", "M18 6L6 18M6 6l12 12";
     RemoveLabel => stroke "2.6", "M6 6l12 12M18 6L6 18";
     Check => stroke "2", "M5 12.5l4.5 4.5L19 7.5";

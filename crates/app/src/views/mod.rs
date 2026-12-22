@@ -735,7 +735,11 @@ impl Workspace {
             // task that could not be made keeps the modal and its title.
             if this.issue_dialog.is_some() && this.make_issue(project, made, cx) {
                 this.issue_dialog = None;
-                this.focus.focus(window, cx);
+                // Back to the page it was opened from, so its keys still work.
+                match &this.backlog {
+                    Some(screen) => screen.focus.focus(window, cx),
+                    None => this.focus.focus(window, cx),
+                }
             }
         })
         .detach();

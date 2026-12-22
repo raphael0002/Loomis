@@ -171,6 +171,11 @@ impl Workspace {
         }
     }
 
+    /// The team's average velocity in whole points, once a sprint has ended.
+    pub(super) fn velocity_points(&self, project: ProjectId) -> Option<u32> {
+        self.read_sprints(project).velocity.map(whole)
+    }
+
     fn show_sprint_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if let Some(screen) = &mut self.sprints {
             screen.tab = tab;
@@ -515,7 +520,7 @@ fn pill(name: impl Into<SharedString>, fill: Rgba, ink: Rgba) -> Div {
         .child(name.into())
 }
 
-fn mono(text: impl Into<SharedString>, size: f32) -> Div {
+pub(super) fn mono(text: impl Into<SharedString>, size: f32) -> Div {
     div()
         .font_family(theme::MONO)
         .font_features(theme::tabular())
@@ -600,7 +605,7 @@ fn active(
 }
 
 /// `.in`: rises 6 px and fades in over .35 s after `delay_ms` (`Sprints.dc.html:30`).
-fn rise(id: &'static str, card: Stateful<Div>, delay_ms: u16) -> impl IntoElement {
+pub(super) fn rise(id: &'static str, card: Stateful<Div>, delay_ms: u16) -> impl IntoElement {
     card.with_animation(
         id,
         Animation::new(Duration::from_millis(u64::from(delay_ms) + 350))

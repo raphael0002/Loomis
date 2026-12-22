@@ -1,6 +1,6 @@
 //! Cycles: optional time boxes in a project. Their dates must not overlap, and the burndown,
 //! burnup and velocity formulas (PLAN metrics) live here.
-use crate::{Day, DomainError, StatusCategory, plan_at};
+use crate::{Day, DomainError, Priority, StatusCategory, plan_at};
 
 /// The longest cycle, in days from its first to its last day inclusive.
 pub const CYCLE_DAYS_MAX: i32 = 56;
@@ -141,6 +141,56 @@ pub fn sprint_day(starts: Day, ends: Day, today: Day) -> (i32, i32) {
         (today.days() - starts.days() + 1).min(length).max(0),
         length,
     )
+}
+
+/// How full a sprint's planned points make it against its capacity (`Backlog.dc.html:159`).
+/// Under up to 85% of it, near past that up to all of it, over past all of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Load {
+    Under,
+    Near,
+    Over,
+}
+
+/// The load `planned` points put on a sprint that fits `capacity`.
+pub fn load(planned: u32, capacity: u32) -> Load {
+    if planned > capacity {
+        Load::Over
+    } else if u64::from(planned) * 100 > u64::from(capacity) * 85 {
+        Load::Near
+    } else {
+        Load::Under
+    }
+}
+
+/// Whether an issue waits in the backlog: top level, still open, and not in the sprint being
+/// planned. Sub-issues stay with their parents.
+pub const fn in_backlog(category: StatusCategory, top_level: bool, planned: bool) -> bool {
+    top_level && !planned && !matches!(category, StatusCategory::Done | StatusCategory::Canceled)
+}
+
+/// The sprint the backlog plans into: the running one, else the first still to come.
+pub fn plan_target<T>(cycles: &[T], phase_of: impl Fn(&T) -> CyclePhase) -> Option<&T> {
+    cycles
+        .iter()
+        .find(|cycle| phase_of(cycle) == CyclePhase::Current)
+        .or_else(|| {
+            cycles
+                .iter()
+                .find(|cycle| phase_of(cycle) == CyclePhase::Upcoming)
+        })
+}
+
+/// Where an issue of `priority` stands in the backlog, which is ordered by priority: urgent
+/// first, none last.
+pub const fn backlog_rank(priority: Priority) -> u8 {
+    match priority {
+        Priority::Urgent => 0,
+        Priority::High => 1,
+        Priority::Medium => 2,
+        Priority::Low => 3,
+        Priority::None => 4,
+    }
 }
 
 #[cfg(test)]
