@@ -1,6 +1,6 @@
 //! A task as a row of Home's Up next and of My tasks, and what its buttons and keys change
 //! where it stands (`Dashboard.dc.html:117`, `MyTasks.dc.html:121`).
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use domain::{
     Action, AutoTimer, Day, DomainError, IssueId, IssueType, Priority, ProjectId, StatusCategory,
@@ -596,11 +596,13 @@ fn row(
         .into_any_element()
 }
 
-/// The tasks of `ids` as this client has them now.
-pub(super) fn tasks_of(this: &Workspace, ids: impl Iterator<Item = IssueId>) -> Vec<Task> {
-    let model = this.engine.model();
+/// How many of each task's sub-tasks are done, and how many count.
+pub(in crate::views) type Subs = Rc<HashMap<IssueId, (u32, u32)>>;
+
+/// One pass over every issue for a whole page: asked row by row or group by group, each would
+/// look through all of them.
+pub(in crate::views) fn subs_of(model: &client::Model) -> Subs {
     let states: HashMap<_, _> = model.states().map(|state| (state.id, state)).collect();
-    // One pass for all of them: asked row by row, each would look through every issue.
     let mut subs: HashMap<IssueId, (u32, u32)> = HashMap::new();
     for sub in model.issues() {
         if let (Some(parent), Some(state)) = (sub.parent, states.get(&sub.state)) {
@@ -609,6 +611,17 @@ pub(super) fn tasks_of(this: &Workspace, ids: impl Iterator<Item = IssueId>) -> 
             *sum = (sum.0 + done, sum.1 + counted);
         }
     }
+    Rc::new(subs)
+}
+
+/// The tasks of `ids` as this client has them now.
+pub(super) fn tasks_of(
+    this: &Workspace,
+    ids: impl Iterator<Item = IssueId>,
+    subs: &Subs,
+) -> Vec<Task> {
+    let model = this.engine.model();
+    let states: HashMap<_, _> = model.states().map(|state| (state.id, state)).collect();
     ids.filter_map(|id| {
         let issue = model.issue(id)?;
         let mine = Mine {
@@ -636,6 +649,7 @@ pub(in crate::views) fn lines(
     ids: Vec<IssueId>,
     fit: Fit,
     round: bool,
+    subs: Subs,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let (count, height) = (ids.len(), px(ROW));
@@ -657,7 +671,7 @@ pub(in crate::views) fn lines(
                 };
                 let drawn = ids.iter().enumerate().filter(|(at, _)| near(*at));
                 let drawn: Vec<(usize, IssueId)> = drawn.map(|(at, id)| (at, *id)).collect();
-                let tasks = tasks_of(this, drawn.iter().map(|(_, id)| *id));
+                let tasks = tasks_of(this, drawn.iter().map(|(_, id)| *id), &subs);
                 let p = theme::palette(cx);
                 let mut rows = Vec::with_capacity(tasks.len());
                 for task in &tasks {

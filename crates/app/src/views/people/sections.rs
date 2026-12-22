@@ -578,7 +578,10 @@ fn field(
             .cursor_pointer()
             .hover(move |field| field.bg(hov))
             .focus_visible(|field| field.border_color(tokens::FOCUS_RING))
-            .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
+            .on_click(move |event, window, cx| {
+                spots::click(event);
+                window.dispatch_action(action(), cx);
+            })
             .child(spots::spot(None)),
         None => value_box
             .role(Role::Label)
@@ -749,3 +752,6 @@ pub(super) fn section_count(count: usize, page: &tokens::PageColors) -> AnyEleme
         .child(count.to_string())
         .into_any_element()
 }
+
+#[cfg(test)]
+mod tests;

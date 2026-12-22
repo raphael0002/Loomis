@@ -443,10 +443,28 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Ticks every task on the page: not those in a folded group, nor those a board column still
+    /// has behind "Show more".
     pub(super) fn choose_all_work(&mut self, cx: &mut Context<Self>) {
-        let order = self.work_order(cx);
+        let Some(shown) = self.work_shown(cx) else {
+            return;
+        };
+        let Some(work) = self.work() else {
+            return;
+        };
+        let mut chosen = HashSet::new();
+        for group in &shown.groups {
+            let drawn = if work.board {
+                self.cards_of(group)
+            } else if work.folded.contains(&group.key) {
+                0
+            } else {
+                group.ids.len()
+            };
+            chosen.extend(group.ids.iter().copied().take(drawn));
+        }
         if let Some(work) = self.work_mut() {
-            work.chosen = order.into_iter().filter_map(Target::issue).collect();
+            work.chosen = chosen;
         }
         cx.notify();
     }

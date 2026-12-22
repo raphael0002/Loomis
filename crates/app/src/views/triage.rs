@@ -18,7 +18,7 @@ use crate::{theme, ui};
 
 pub(super) struct Triage {
     /// The screen itself, focused while no row can be, so its keys still work.
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     /// One per row, in order: waiting issues first, then repeats.
     rows: Vec<FocusHandle>,
 }

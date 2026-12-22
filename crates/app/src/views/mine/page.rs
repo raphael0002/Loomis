@@ -24,7 +24,7 @@ use super::{
     },
     Target, board,
     menu::{self, Kind, stage_icon},
-    task::{Fit, lines},
+    task::{Fit, Subs, lines, subs_of},
     work::{DAY_TARGET, Group, Key, Mark, Shown, Tab, Work},
 };
 use crate::{
@@ -555,11 +555,10 @@ pub(super) fn takes_drops(
 
 /// One group of the list: its heading, which folds it, and its rows.
 fn section(
-    at: usize,
-    last: bool,
+    (at, last): (usize, bool),
     group: Group,
     folded: bool,
-    fit: Fit,
+    (fit, subs): (Fit, Subs),
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
@@ -621,7 +620,7 @@ fn section(
         .child(head);
     let base = takes_drops(base, &group, 0., &page, cx);
     base.when(!folded, |section| {
-        section.child(lines(group.ids, fit, last, cx))
+        section.child(lines(group.ids, fit, last, subs, cx))
     })
 }
 
@@ -689,7 +688,8 @@ fn bulk_actions(
                     .gap(px(6.))
                     .cursor_pointer()
                     .font_weight(FontWeight::MEDIUM)
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_click(cx.listener(move |this, event, window, cx| {
+                        spots::click(event);
                         let ids = this.aimed(window, cx);
                         this.change(ids, property, window, cx);
                     }))
@@ -788,6 +788,10 @@ pub(super) fn render(
     if !work.chosen.is_empty() {
         let there: HashSet<Target> = order.iter().copied().collect();
         work.chosen.retain(|id| there.contains(&Target::Issue(*id)));
+        // The bar's menu goes with the bar.
+        if work.chosen.is_empty() {
+            work.menu.take_if(|menu| menu.kind == Kind::Stage);
+        }
     }
     let on_board = work.board;
     let folded = work.folded.clone();
@@ -802,13 +806,14 @@ pub(super) fn render(
         board::render(this, &shown.groups, p, cx)?.into_any_element()
     } else {
         let last = shown.groups.len().saturating_sub(1);
+        let subs = subs_of(&this.engine.model());
         let sections: Vec<Stateful<Div>> = shown
             .groups
             .into_iter()
             .enumerate()
             .map(|(at, group)| {
                 let folded = folded.contains(&group.key);
-                section(at, at == last, group, folded, fit, p, cx)
+                section((at, at == last), group, folded, (fit, subs.clone()), p, cx)
             })
             .collect();
         div()

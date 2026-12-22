@@ -113,7 +113,7 @@ impl Render for LinkDrag {
 
 pub(super) struct Timeline {
     /// The screen itself, focused while no row can be, so its keys still work.
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     scale: Scale,
     /// One per row, in order.
     rows: Vec<FocusHandle>,

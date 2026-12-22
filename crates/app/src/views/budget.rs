@@ -29,7 +29,7 @@ use crate::{export, theme, ui};
 
 pub(super) struct Budget {
     /// The screen itself, focused while no row can be, so its keys still work.
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     rows: HashMap<RateId, FocusHandle>,
     expenses: HashMap<ExpenseId, FocusHandle>,
 }

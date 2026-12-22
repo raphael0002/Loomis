@@ -63,7 +63,7 @@ enum Open {
 
 pub(super) struct Screen {
     /// The screen itself, focused so its keys work.
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     /// The week shown, by its Monday.
     monday: Day,
     /// The day the log bar logs on, 0 for Monday.

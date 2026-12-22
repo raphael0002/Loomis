@@ -29,7 +29,7 @@ use super::{
     conversation::initials,
     mine::{
         Kind, Target,
-        task::{Fit, lines, mine},
+        task::{Fit, Subs, lines, mine, subs_of},
     },
     planning::{self, date_text, today},
     project_header::{self, avatar_slots},
@@ -562,7 +562,7 @@ fn add_row(
 
 /// Up next: its tabs, the field, the rows, and the way to My tasks (`Dashboard.dc.html:112-119`).
 fn up_next(
-    (ids, counts): (Vec<IssueId>, [usize; 3]),
+    (ids, counts, subs): (Vec<IssueId>, [usize; 3], Subs),
     home: &Home,
     fit: Fit,
     p: &theme::Palette,
@@ -583,7 +583,7 @@ fn up_next(
                 .id("focus-list")
                 .role(Role::List)
                 .aria_label("Up next")
-                .child(lines(ids, fit, false, cx)),
+                .child(lines(ids, fit, false, subs, cx)),
         )
         .when(none, |card| {
             card.child(empty(
@@ -1078,6 +1078,7 @@ pub(super) fn render(
     let replying = this.home()?.reply.as_ref().map(|reply| reply.to);
     let waiting = this.waiting(waiting::LISTED, replying);
     let slots = avatar_slots(&this.engine.model());
+    let subs = subs_of(&this.engine.model());
 
     let screen = this.mine.as_mut()?;
     screen.settle(&order(&tasks.rows, &projects), window, cx);
@@ -1100,7 +1101,7 @@ pub(super) fn render(
         figures(&hours, tasks.counts, budget, p),
         p,
     );
-    let next = up_next((tasks.rows, tasks.tabs), home, fit, p, window, cx);
+    let next = up_next((tasks.rows, tasks.tabs, subs), home, fit, p, window, cx);
     let waiting = waiting::render(waiting, &slots, home.reply.as_ref(), p, window, cx);
     let chart = hours::render(&hours, home.hover_day, &home.days, p, window, cx);
     let stack = || div().min_w_0().flex().flex_col().gap(px(16.));

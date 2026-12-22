@@ -246,7 +246,8 @@ pub(in crate::views) fn bulk_bar(
             .text_color(page.tx)
             .child(ui::icon(icon, 14., page.tx))
             .child(ui::words(name))
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_click(cx.listener(move |this, event, window, cx| {
+                spots::click(event);
                 this.pick_for_page(property, window, cx);
             }));
         div().flex_none().child(button).child(spots::spot(None))

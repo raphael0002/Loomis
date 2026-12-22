@@ -35,7 +35,7 @@ use crate::{icons::Icon, shell, theme, ui, ui::tokens};
 
 pub(super) struct Screen {
     /// The screen itself, focused while it has no rows, so its keys still work.
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     /// The connected repos in Settings.
     rows: HashMap<RepoId, FocusHandle>,
     tab: activity::Tab,

@@ -10,7 +10,7 @@ mod work;
 
 use std::collections::{HashMap, HashSet};
 
-use domain::{IssueId, ProjectId};
+use domain::{IssueId, Layout, ProjectId};
 use gpui_kit::{
     AnyElement, Bounds, FocusHandle, Pixels, Role, ScrollHandle, Stateful, Window, div, point,
     prelude::*, size,
@@ -114,7 +114,10 @@ impl Workspace {
 
     /// Whether tasks are selected on the page, so its bulk bar floats over the foot.
     pub(super) fn choosing_tasks(&self) -> bool {
-        self.work().is_some_and(|work| !work.chosen.is_empty()) || self.picking()
+        let listed = self.layout == Layout::List && !self.screen_open();
+        self.work().is_some_and(|work| !work.chosen.is_empty())
+            || self.picking()
+            || (listed && !self.list.chosen.is_empty())
     }
 
     /// True if Home or My tasks was open; the issues come back.

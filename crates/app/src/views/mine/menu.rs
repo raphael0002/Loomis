@@ -37,7 +37,7 @@ impl Kind {
 
 /// The open menu and its rows' focus.
 pub(super) struct Menu {
-    kind: Kind,
+    pub(super) kind: Kind,
     rows: Vec<FocusHandle>,
 }
 

@@ -41,7 +41,7 @@ pub(super) const OFFERED: [(WorkspaceRole, &str, &str); 3] = [
     (
         WorkspaceRole::Guest,
         "Guest",
-        "View and comment, own tasks only",
+        "Comment, and edit their own tasks",
     ),
 ];
 

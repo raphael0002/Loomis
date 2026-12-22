@@ -188,7 +188,7 @@ impl Menu {
 
 pub(super) struct Screen {
     /// The screen itself, focused so its keys work.
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     /// `None` for every project.
     project: Option<ProjectId>,
     /// 4 or 8.

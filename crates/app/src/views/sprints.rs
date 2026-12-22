@@ -65,7 +65,7 @@ const TABS: [(Tab, &str, &str); 3] = [
 
 pub(super) struct Screen {
     /// The page itself, focused when it opens so its keys work.
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     tab: Tab,
     tabs: [FocusHandle; 3],
     menus: Menus,

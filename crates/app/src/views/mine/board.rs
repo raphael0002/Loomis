@@ -10,7 +10,7 @@ use super::{
     super::{Workspace, panel::priority_label, planning::today},
     Target,
     page::{add_here, group_name, takes_drops},
-    task::{Task, bars, drag, due, is_space, tasks_of},
+    task::{Subs, Task, bars, drag, due, is_space, subs_of, tasks_of},
     work::{Group, Key},
 };
 use crate::{scale::px, spots, theme, ui, ui::tokens};
@@ -157,14 +157,15 @@ fn column(
     this: &mut Workspace,
     at: usize,
     group: &Group,
+    subs: &Subs,
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Option<Stateful<Div>> {
     let page = tokens::page(p.mode);
     let (key, total) = (group.key, group.ids.len());
-    let shown = this.work()?.longer.get(&key).copied().unwrap_or(CARDS);
+    let shown = this.cards_of(group);
     let rest = total.saturating_sub(shown);
-    let tasks = tasks_of(this, group.ids.iter().copied().take(shown));
+    let tasks = tasks_of(this, group.ids.iter().copied().take(shown), subs);
     let mut cards: Vec<AnyElement> = Vec::with_capacity(tasks.len());
     let mut places = Vec::with_capacity(tasks.len());
     for task in &tasks {
@@ -249,9 +250,10 @@ pub(super) fn render(
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Option<Stateful<Div>> {
+    let subs = subs_of(&this.engine.model());
     let mut columns = Vec::with_capacity(groups.len());
     for (at, group) in groups.iter().enumerate() {
-        columns.push(column(this, at, group, p, cx)?);
+        columns.push(column(this, at, group, &subs, p, cx)?);
     }
     let across = this.work()?.across.clone();
     Some(
@@ -270,6 +272,18 @@ pub(super) fn render(
 }
 
 impl Workspace {
+    /// How many of `group`'s cards its column draws: always enough to reach the one the keys are
+    /// on, wherever a change has moved it.
+    pub(super) fn cards_of(&self, group: &Group) -> usize {
+        let least = self
+            .work()
+            .and_then(|work| work.longer.get(&group.key).copied())
+            .unwrap_or(CARDS);
+        let here = self.mine.as_ref().and_then(|screen| screen.here);
+        let at = group.ids.iter().position(|id| Some(*id) == here);
+        at.map_or(least, |at| least.max(at + 1))
+    }
+
     /// Makes a board column show as many cards as it takes to reach `target`, for J and K.
     pub(super) fn reveal_card(&mut self, target: Target, cx: &Context<Self>) {
         let Some(id) = target.issue() else {

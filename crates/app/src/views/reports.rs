@@ -54,7 +54,7 @@ const HEADS: [(Sort, &str, &str); 4] = [
 
 pub(super) struct Screen {
     /// The screen itself, focused so its keys work.
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     /// One Open button per table row, in order.
     opens: Vec<FocusHandle>,
     /// One legend row per project, by name.

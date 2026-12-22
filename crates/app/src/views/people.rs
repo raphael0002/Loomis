@@ -33,7 +33,7 @@ use members::RoleMenu;
 
 pub(super) struct People {
     /// The screen itself, focused while no row can be, so its keys still work.
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     rows: HashMap<UserId, FocusHandle>,
     invite: Option<Invite>,
     /// The settings section shown.

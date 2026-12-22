@@ -62,7 +62,7 @@ const COLUMNS: [(Column, &str, f32); 4] = [
 
 pub(super) struct Screen {
     /// The screen itself, focused while it has no rows, so its keys still work.
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     walk: Walk<AttachmentId>,
     /// Narrows the documents to those whose name holds it.
     search: Entity<InputState>,

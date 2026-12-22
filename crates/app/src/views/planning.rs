@@ -1,9 +1,9 @@
 //! Labels, parent, milestone, due date and estimate; archive, restore and purge; attachments.
 //! Views and view state only: the rules come from `domain`, every write goes through the engine.
 use std::{
+    cell::RefCell,
     collections::HashMap,
     path::Path,
-    sync::RwLock,
     time::{Duration, Instant},
 };
 
@@ -64,30 +64,29 @@ pub(super) struct Options {
     pub(super) typed: Option<Typed>,
 }
 
-/// The workspace's time zone: days (due dates, cycles, "today") are its days, not this
-/// computer's, so everyone in the workspace agrees on them.
-// ponytail: one zone per process; pass it explicitly if a process ever holds two workspaces.
-static ZONE: RwLock<Option<(String, jiff::tz::TimeZone)>> = RwLock::new(None);
+thread_local! {
+    /// The workspace's time zone: days (due dates, cycles, "today") are its days, not this
+    /// computer's, so everyone in the workspace agrees on them. Views are drawn and take input
+    /// on one thread, the only one that asks for days.
+    // ponytail: one zone per window thread; pass it explicitly if two workspaces ever share one.
+    static ZONE: RefCell<Option<(String, jiff::tz::TimeZone)>> = const { RefCell::new(None) };
+}
 
 /// Follows the workspace's zone; an unknown name keeps this computer's.
 pub(super) fn follow_zone(name: &str) {
-    let Ok(mut zone) = ZONE.write() else {
-        return;
-    };
-    if zone.as_ref().is_some_and(|(known, _)| known == name) {
-        return;
-    }
-    *zone = jiff::tz::TimeZone::get(name)
-        .ok()
-        .map(|tz| (name.to_owned(), tz));
+    ZONE.with_borrow_mut(|zone| {
+        if zone.as_ref().is_some_and(|(known, _)| known == name) {
+            return;
+        }
+        *zone = jiff::tz::TimeZone::get(name)
+            .ok()
+            .map(|tz| (name.to_owned(), tz));
+    });
 }
 
 /// `at` in the workspace's time zone; this computer's before the first sync.
 fn zoned(at: jiff::Timestamp) -> jiff::ZonedDateTime {
-    let zone = ZONE
-        .read()
-        .ok()
-        .and_then(|zone| zone.as_ref().map(|(_, tz)| tz.clone()));
+    let zone = ZONE.with_borrow(|zone| zone.as_ref().map(|(_, tz)| tz.clone()));
     at.to_zoned_datetime(zone.unwrap_or_else(jiff::tz::TimeZone::system))
 }
 

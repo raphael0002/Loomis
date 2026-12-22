@@ -335,8 +335,10 @@ impl Workspace {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         // A focused row can scroll out of the list; the keyboard must keep working.
-        cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx))
-            .detach();
+        cx.on_focus_lost(window, |this, window, cx| {
+            this.page_focus().focus(window, cx);
+        })
+        .detach();
         // The cache is loaded already: show it now, not on the first network event.
         let selected = engine.model().projects().map(|p| p.id).min();
         let connection = engine.watch().borrow().connection;
@@ -798,10 +800,7 @@ impl Workspace {
             if this.issue_dialog.is_some() && this.make_issue(project, made, cx) {
                 this.issue_dialog = None;
                 // Back to the page it was opened from, so its keys still work.
-                match &this.backlog {
-                    Some(screen) => screen.focus.focus(window, cx),
-                    None => this.focus.focus(window, cx),
-                }
+                this.page_focus().focus(window, cx);
             }
         })
         .detach();
@@ -1042,6 +1041,26 @@ impl Workspace {
             || self.sprints.is_some()
             || self.triage.is_some()
             || self.timeline.is_some()
+    }
+
+    /// The open page's own handle: its keys work from there when no control on it has focus.
+    fn page_focus(&self) -> &FocusHandle {
+        let pages = [
+            self.people.as_ref().map(|page| &page.focus),
+            self.inbox.as_ref().map(|page| &page.focus),
+            self.budget.as_ref().map(|page| &page.focus),
+            self.insights.as_ref().map(|page| &page.focus),
+            self.mine.as_ref().map(|page| &page.focus),
+            self.reports.as_ref().map(|page| &page.focus),
+            self.timesheet.as_ref().map(|page| &page.focus),
+            self.github.as_ref().map(|page| &page.focus),
+            self.docs.as_ref().map(|page| &page.focus),
+            self.backlog.as_ref().map(|page| &page.focus),
+            self.sprints.as_ref().map(|page| &page.focus),
+            self.triage.as_ref().map(|page| &page.focus),
+            self.timeline.as_ref().map(|page| &page.focus),
+        ];
+        pages.into_iter().flatten().next().unwrap_or(&self.focus)
     }
 
     /// Selects and focuses `id` in the current layout.

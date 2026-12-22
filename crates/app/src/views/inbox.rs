@@ -61,7 +61,7 @@ impl Filter {
 
 pub(super) struct Inbox {
     /// The screen itself, focused while it has no rows, so its keys still work.
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     rows: HashMap<NotificationId, FocusHandle>,
     filter: Filter,
     /// The notification the preview shows: the focused row, or the last one focused while the

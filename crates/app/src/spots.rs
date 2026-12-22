@@ -3,8 +3,8 @@
 use std::cell::RefCell;
 
 use gpui_kit::{
-    Anchor, Bounds, DispatchPhase, FocusHandle, HitboxBehavior, MouseDownEvent, Pixels, Point,
-    Window, anchored, canvas, div, point, prelude::*, size,
+    Anchor, Bounds, ClickEvent, DispatchPhase, FocusHandle, HitboxBehavior, MouseDownEvent, Pixels,
+    Point, Window, anchored, canvas, div, point, prelude::*, size,
 };
 
 use crate::{motion, scale::px};
@@ -17,6 +17,8 @@ const MARGIN: f32 = 8.;
 struct Spots {
     /// The control under the last press; its point when no control there says where it is.
     pressed: Option<Bounds<Pixels>>,
+    /// The control Enter or Space has just pressed.
+    keyed: Option<Bounds<Pixels>>,
     named: Vec<(&'static str, Bounds<Pixels>)>,
     held: Vec<(FocusHandle, Bounds<Pixels>)>,
 }
@@ -29,6 +31,7 @@ thread_local! {
 /// Before each draw: controls that are gone must not hold a popup.
 pub(crate) fn redraw() {
     SPOTS.with_borrow_mut(|spots| {
+        spots.keyed = None;
         spots.named.clear();
         spots.held.clear();
     });
@@ -40,12 +43,19 @@ pub(crate) fn press(at: Point<Pixels>) {
     SPOTS.with_borrow_mut(|spots| spots.pressed = Some(here));
 }
 
-/// The place of the last press, unless a key came after it.
-pub(crate) fn pressed(window: &Window) -> Option<Bounds<Pixels>> {
-    if window.last_input_was_keyboard() {
-        return None;
+/// Enter or Space on a control that has no handle of its own to be found by.
+pub(crate) fn click(event: &ClickEvent) {
+    if let ClickEvent::Keyboard(key) = event {
+        SPOTS.with_borrow_mut(|spots| spots.keyed = Some(key.bounds));
     }
-    SPOTS.with_borrow(|spots| spots.pressed)
+}
+
+/// The control that was just pressed: by a key, or by the pointer with no key after it.
+pub(crate) fn pressed(window: &Window) -> Option<Bounds<Pixels>> {
+    SPOTS.with_borrow(|spots| {
+        let pointer = spots.pressed.filter(|_| !window.last_input_was_keyboard());
+        spots.keyed.or(pointer)
+    })
 }
 
 /// A command from the palette belongs to what it changes, not to the palette's row.
