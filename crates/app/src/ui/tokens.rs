@@ -268,6 +268,9 @@ pub(crate) struct PageColors {
     /// Accent text (AA on every page surface) and the accent fill under white text.
     pub(crate) acc_tx: Rgba,
     pub(crate) acc_fill: Rgba,
+    /// `acc`: the accent as a fill with no text on it, meters and today's bar
+    /// (`Dashboard.dc.html:15-16`).
+    pub(crate) acc: Rgba,
     /// Primary buttons.
     pub(crate) pri: Rgba,
     pub(crate) onpri: Rgba,
@@ -347,6 +350,7 @@ const LIGHT_PAGE: PageColors = PageColors {
     // The design's #6366F1 is 4.17:1 as text on `page`; its own fill shade reaches AA (GAPS PT2).
     acc_tx: argb(0x5B5BD6FF),
     acc_fill: argb(0x5B5BD6FF),
+    acc: argb(0x6366F1FF),
     pri: argb(0x0A0A0BFF),
     onpri: argb(0xFFFFFFFF),
     bad: argb(0xDC2626FF),
@@ -412,6 +416,7 @@ const DARK_PAGE: PageColors = PageColors {
     acc_tx: argb(0x818CF8FF),
     // The design's #6366F1 holds white at 4.47:1; the light fill reaches AA (GAPS PT1).
     acc_fill: argb(0x5B5BD6FF),
+    acc: argb(0x818CF8FF),
     pri: argb(0xF4F4F5FF),
     onpri: argb(0x0A0A0BFF),
     bad: argb(0xF87171FF),

@@ -6,6 +6,7 @@ mod commands;
 mod docs;
 mod github;
 mod history;
+mod home;
 mod inbox;
 mod insights;
 mod list;

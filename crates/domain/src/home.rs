@@ -104,7 +104,11 @@ pub fn week_hours(entries: &[(Day, u16, bool)], today: Day) -> WeekHours {
 /// The week Home measures logged time against: a full-time week, until people set their own.
 pub const WEEK_TARGET_MINUTES: u32 = 40 * 60;
 
-/// Home's figures over a person's issues: open ones, those due this week or late, those late.
+/// How many days ahead an open issue counts as due soon (`Dashboard.dc.html` dueSoon).
+const SOON_DAYS: i32 = 3;
+
+/// Home's figures over a person's issues: open ones, those due within three days or late,
+/// those late.
 /// Open counts every issue not done or canceled, dated or not, so it can exceed the focus list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HomeCounts {
@@ -125,13 +129,9 @@ pub fn home_counts(mine: &[(StatusCategory, Option<Day>)], today: Day) -> HomeCo
             continue;
         }
         counts.open += 1;
-        match section(category, due, today) {
-            Some(Section::Overdue) => {
-                counts.soon += 1;
-                counts.overdue += 1;
-            }
-            Some(Section::DueThisWeek) => counts.soon += 1,
-            Some(Section::InProgress) | None => {}
+        if let Some(due) = due {
+            counts.soon += u32::from(due <= today.plus(SOON_DAYS));
+            counts.overdue += u32::from(due < today);
         }
     }
     counts

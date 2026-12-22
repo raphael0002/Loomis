@@ -1,14 +1,14 @@
 //! Reports (G then R): hours, cost and budgets across every project this person sees. Money
 //! shows for finance members only. A project row opens its Time & budget.
 use crate::scale::px;
-use domain::{Currency, Money, Portfolio, ProjectId, Spend, burn, portfolio};
+use domain::{Currency, Money, Portfolio, ProjectId, Spend, burn, nearest_percent, portfolio};
 use gpui_kit::{
     AnyElement, Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful, Window, canvas,
     div, prelude::*,
 };
 use protocol::BudgetKind;
 
-use super::{OpenReports, Workspace, budget::hours_text, sidebar::control};
+use super::{OpenReports, Workspace, budget::hours_text, home::BudgetUsed, sidebar::control};
 use crate::{icons::Icon, theme, ui};
 
 pub(super) struct Screen {
@@ -51,6 +51,20 @@ struct Report {
     unrated: u32,
 }
 
+/// `project`'s logged minutes, cost and budgets; money only with `currency`, which finance
+/// members have.
+fn spend(model: &client::Model, project: ProjectId, currency: Option<Currency>) -> Spend {
+    let amount = |kind| model.budget(project, kind).map(|b| b.amount);
+    Spend {
+        minutes: i64::try_from(model.logged_minutes(project)).unwrap_or(i64::MAX),
+        hours_budget: amount(BudgetKind::Hours),
+        cost: currency
+            .and(model.project_cost(project))
+            .map_or(0, |c| c.cost_minor),
+        money_budget: currency.and(amount(BudgetKind::Money)),
+    }
+}
+
 /// Opening Reports from anywhere.
 pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
     root.on_action(cx.listener(|this, _: &OpenReports, window, cx| this.open_reports(window, cx)))
@@ -87,17 +101,7 @@ impl Workspace {
         projects.sort_by(|a, b| a.name.cmp(&b.name).then(a.key.cmp(&b.key)));
         let spend: Vec<Spend> = projects
             .iter()
-            .map(|project| {
-                let amount = |kind| model.budget(project.id, kind).map(|b| b.amount);
-                Spend {
-                    minutes: i64::try_from(model.logged_minutes(project.id)).unwrap_or(i64::MAX),
-                    hours_budget: amount(BudgetKind::Hours),
-                    cost: currency
-                        .and(model.project_cost(project.id))
-                        .map_or(0, |c| c.cost_minor),
-                    money_budget: currency.and(amount(BudgetKind::Money)),
-                }
-            })
+            .map(|project| spend(&model, project.id, currency))
             .collect();
         let lines = projects
             .iter()
@@ -121,6 +125,35 @@ impl Workspace {
             total: portfolio(&spend),
             currency,
             unrated,
+        }
+    }
+
+    /// Home's "Budget used": money spent against money budgets for finance members, else hours
+    /// logged against hours budgets; `None` with no budget set.
+    pub(super) fn budget_used(&self) -> Option<BudgetUsed> {
+        let model = self.engine.model();
+        let currency = model.currency().filter(|_| model.finance());
+        let spend: Vec<Spend> = model
+            .projects()
+            .filter(|p| !p.archived)
+            .map(|project| spend(&model, project.id, currency))
+            .collect();
+        drop(model);
+        let total = portfolio(&spend);
+        match currency {
+            Some(currency) if total.money_budget > 0 => Some(BudgetUsed {
+                spent: Money::new(total.budgeted_cost, currency).short(),
+                percent: nearest_percent(total.budgeted_cost, total.money_budget),
+                of: Money::new(total.money_budget, currency).short(),
+                share: ui::share(total.budgeted_cost, total.money_budget),
+            }),
+            _ if total.hours_budget > 0 => Some(BudgetUsed {
+                spent: hours_text(total.budgeted_minutes),
+                percent: nearest_percent(total.budgeted_minutes, total.hours_budget),
+                of: hours_text(total.hours_budget),
+                share: ui::share(total.budgeted_minutes, total.hours_budget),
+            }),
+            _ => None,
         }
     }
 

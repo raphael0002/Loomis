@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::scale::px;
 use domain::{
-    Day, HomeCounts, IssueId, ProjectId, Section, StatusCategory, WEEK_TARGET_MINUTES, WeekHours,
-    duration_text, home_counts, progress_percent, progress_step, section, week_hours,
+    Day, HomeCounts, IssueId, ProjectId, Section, StatusCategory, WeekHours, duration_text,
+    home_counts, progress_percent, progress_step, section, week_hours,
 };
 use gpui_kit::{
     AnimationExt, AnyElement, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Window,
@@ -15,11 +15,11 @@ use gpui_kit::{
 use protocol::IssueRow;
 
 use super::{
-    CreateIssue, OpenHome, OpenMyIssues, Workspace,
+    CreateIssue, OpenHome, OpenMyIssues, Workspace, home,
     planning::{self, date_text, day_text, today},
     sidebar::control,
 };
-use crate::{icons::Icon, motion, theme, ui};
+use crate::{icons::Icon, motion, theme, ui, ui::tokens};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -32,6 +32,8 @@ pub(super) struct Screen {
     /// The screen itself, focused while it has no rows, so its keys still work.
     focus: FocusHandle,
     new_issue: FocusHandle,
+    /// Home's Timeline button.
+    timeline: FocusHandle,
     rows: HashMap<Target, FocusHandle>,
 }
 
@@ -91,6 +93,8 @@ struct Shown {
     projects: Option<Group>,
     empty: Option<&'static str>,
     summary: Option<HomeCounts>,
+    /// Projects my open issues sit in.
+    spread: usize,
 }
 
 /// Opening either screen from anywhere.
@@ -201,6 +205,7 @@ impl Workspace {
                 kind,
                 focus: cx.focus_handle(),
                 new_issue: cx.focus_handle().tab_stop(true),
+                timeline: cx.focus_handle().tab_stop(true),
                 rows: HashMap::new(),
             });
         }
@@ -225,6 +230,21 @@ impl Workspace {
         }
         self.focus.focus(window, cx);
         true
+    }
+
+    /// My name, this week's hours and the budget used, for Home's header and strip.
+    fn home_inputs(&self) -> (String, WeekHours, Option<home::BudgetUsed>) {
+        let model = self.engine.model();
+        let me = model
+            .actor(None)
+            .and_then(|actor| model.member(actor.user).map(|m| m.name.clone()))
+            .unwrap_or_default();
+        let entries: Vec<(Day, u16, bool)> = model
+            .my_entries()
+            .map(|e| (e.day, e.minutes, e.billable))
+            .collect();
+        drop(model);
+        (me, week_hours(&entries, today()), self.budget_used())
     }
 
     fn mine_shown(&self) -> Option<Shown> {
@@ -271,6 +291,14 @@ impl Workspace {
             .map(|(wanted, name)| group(name, &open, today, |o| o.category == wanted, |_| None))
             .collect(),
         };
+        let spread = if kind == Kind::Home {
+            open.iter()
+                .map(|o| o.issue.project)
+                .collect::<HashSet<_>>()
+                .len()
+        } else {
+            0
+        };
         let summary = (kind == Kind::Home).then(|| {
             let mine: Vec<_> = open.iter().map(|o| (o.category, o.issue.due)).collect();
             home_counts(&mine, today)
@@ -294,6 +322,7 @@ impl Workspace {
             projects,
             empty,
             summary,
+            spread,
         })
     }
 
@@ -429,22 +458,7 @@ pub(super) fn render(
 ) -> Option<AnyElement> {
     let shown = this.mine_shown()?;
     let p = theme::palette(cx);
-    let (me, entries) = {
-        let model = this.engine.model();
-        let me = model
-            .actor(None)
-            .and_then(|actor| model.member(actor.user).map(|m| m.name.clone()))
-            .unwrap_or_default();
-        let entries: Vec<(Day, u16, bool)> = if shown.kind == Kind::Home {
-            model
-                .my_entries()
-                .map(|e| (e.day, e.minutes, e.billable))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        (me, entries)
-    };
+    let inputs = (shown.kind == Kind::Home).then(|| this.home_inputs());
     let screen = this.mine.as_mut()?;
     let order: Vec<Target> = shown
         .groups
@@ -455,12 +469,14 @@ pub(super) fn render(
     let roving = screen.settle(&order, window, cx);
     let screen_focus = screen.focus.clone();
     let new_issue = screen.new_issue.clone();
+    let timeline = screen.timeline.clone();
     let Shown {
         kind,
         groups,
         projects,
         empty,
         summary,
+        spread,
     } = shown;
     let focus = lists(groups, screen, roving, true, &p, cx);
     let focus = card(
@@ -472,40 +488,39 @@ pub(super) fn render(
     )
     .when_some(empty, |card, text| card.child(empty_label(text, &p)))
     .children(focus);
-    let page = page();
-    let (name, page) = match kind {
-        Kind::Home => {
-            let (hello, date) = greeting(&me);
-            let week = week_hours(&entries, today());
-            let projects = projects.map(|group| {
-                card(Some("Projects"), &p).children(lists(
-                    vec![group],
-                    screen,
-                    roving,
-                    false,
+    let page = page(kind);
+    let (name, page) = if let Some((me, week, budget)) = inputs {
+        let (hello, date) = greeting(home::first_name(&me));
+        let projects = projects.map(|group| {
+            card(Some("Projects"), &p).children(lists(vec![group], screen, roving, false, &p, cx))
+        });
+        let page = page
+            .child(home::header(hello, date, &timeline, &new_issue, &p))
+            .children(summary.map(|counts| {
+                home::strip(
+                    home::Week {
+                        hours: week,
+                        counts,
+                        projects: spread,
+                        budget,
+                    },
                     &p,
-                    cx,
-                ))
-            });
-            let page = page
-                .child(header(hello, date, &new_issue, &p))
-                .children(summary.map(|summary| figures(summary, &week, &p)))
-                .child(focus)
-                .child(hours_by_day(&week, &p))
-                .children(projects);
-            ("Home", page)
-        }
-        Kind::MyIssues => {
-            let page = page
-                .child(header(
-                    "My issues".to_owned(),
-                    String::new(),
-                    &new_issue,
-                    &p,
-                ))
-                .child(focus);
-            ("My issues", page)
-        }
+                )
+            }))
+            .child(focus)
+            .child(hours_by_day(&week, &p))
+            .children(projects);
+        ("Home", page)
+    } else {
+        let page = page
+            .child(header(
+                "My issues".to_owned(),
+                String::new(),
+                &new_issue,
+                &p,
+            ))
+            .child(focus);
+        ("My issues", page)
     };
     Some(
         div()
@@ -517,27 +532,38 @@ pub(super) fn render(
             .flex_1()
             .min_w_0()
             .h_full()
-            .rounded(px(8.))
-            .bg(p.surface)
-            .border_1()
-            .border_color(p.border)
+            .map(|region| frame(region, kind, &p))
             .child(page)
             .into_any_element(),
     )
 }
 
-/// The scrolling column the screen's cards stack in.
-fn page() -> Stateful<Div> {
-    div()
+/// Home sits on `bg` with no frame (`Dashboard.dc.html:36`); My issues keeps its card.
+fn frame(region: Stateful<Div>, kind: Kind, p: &theme::Palette) -> Stateful<Div> {
+    match kind {
+        Kind::Home => region.bg(tokens::page(p.mode).bg),
+        Kind::MyIssues => region
+            .rounded(px(8.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border),
+    }
+}
+
+/// The scrolling column the screen's cards stack in; Home's is the Dashboard's `main`
+/// (`Dashboard.dc.html:36`: 24 28 32, gap 20).
+fn page(kind: Kind) -> Stateful<Div> {
+    let page = div()
         .id("mine-page")
         .size_full()
         .overflow_y_scroll()
         .px(px(28.))
-        .pt(px(20.))
-        .pb(px(28.))
         .flex()
-        .flex_col()
-        .gap(px(18.))
+        .flex_col();
+    match kind {
+        Kind::Home => page.pt(px(24.)).pb(px(32.)).gap(px(20.)),
+        Kind::MyIssues => page.pt(px(20.)).pb(px(28.)).gap(px(18.)),
+    }
 }
 
 /// Each group as a list of focusable rows; `headed` shows its name and count above it.
@@ -600,39 +626,6 @@ fn empty_label(text: &'static str, p: &theme::Palette) -> Stateful<Div> {
         .px(px(8.))
         .text_color(p.text_muted)
         .child(text)
-}
-
-/// This week's hours, my open issues and what is overdue.
-fn figures(summary: HomeCounts, week: &WeekHours, p: &theme::Palette) -> Stateful<Div> {
-    let open = i64::from(summary.open);
-    ui::strip("home-figures", p)
-        // Clipped boxes may shrink to nothing in the scrolling column; this one keeps its height.
-        .flex_none()
-        .child(ui::figure(
-            "Hours this week",
-            duration_text(week.total),
-            Some(format!("of {}", duration_text(WEEK_TARGET_MINUTES))),
-            ui::meter(
-                &[(
-                    ui::share(week.total.into(), WEEK_TARGET_MINUTES.into()),
-                    p.accent,
-                )], p),
-            p,
-        ))
-        .child(ui::figure(
-            "My open issues",
-            summary.open.to_string(),
-            Some(format!("{} due soon", summary.soon)),
-            ui::meter(&[(ui::share(summary.soon.into(), open), p.warn)], p),
-            p,
-        ))
-        .child(ui::figure(
-            "Overdue",
-            summary.overdue.to_string(),
-            None,
-            ui::meter(&[(ui::share(summary.overdue.into(), open), p.danger)], p),
-            p,
-        ))
 }
 
 const DAYS: [(&str, &str); 7] = [
