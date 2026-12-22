@@ -1,42 +1,55 @@
-//! Sprints (G then S): the open project's current sprint with its progress, team load and
-//! tasks, the next sprint, and how the ended ones went (`Sprints.dc.html`). A sprint is a
-//! cycle; planning issues into one happens on the Backlog page.
+//! Sprints (G then S): the open project's running sprint with its figures, work left, team load
+//! and tasks, the next sprint, and how the ended ones went (`Sprints.dc.html`). A sprint is a
+//! cycle; tasks join it from here or from the Backlog page.
 pub(super) mod burndown;
+pub(super) mod kit;
+pub(super) mod lines;
+pub(super) mod menu;
+pub(super) mod picks;
+mod tasks;
 
 use std::time::Duration;
 
-use crate::scale::px;
 use client::Insights as Loaded;
 use domain::{
-    CycleId, CyclePhase, Day, ProjectId, SprintPoints, StatusCategory, phase, rounded_percent,
-    sprint_day, velocity_tenths,
+    CycleId, CyclePhase, Day, IssueId, ProjectId, SprintPoints, StatusCategory, UserId, phase,
+    rounded_percent, sprint_day, velocity_tenths,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, Div, FocusHandle, FontWeight, Rgba, Role,
-    SharedString, Stateful, Window, div, prelude::*, relative,
+    Animation, AnimationExt as _, AnyElement, ClickEvent, Div, Entity, FocusHandle, FontWeight,
+    Role, SharedString, Stateful, Subscription, Window,
+    component::input::{InputEvent, InputState},
+    div,
+    prelude::*,
+    relative,
 };
-
-use burndown::{Burn, Chart};
 use protocol::Op;
 
 use super::{
     ArchiveSprint, OpenSprints, Workspace,
-    conversation::initials,
-    planning::{date_text, today},
+    planning::{date_text, issue_key, today},
     project_header::avatar_slots,
 };
 use crate::{
     components::segmented::{self, Size},
     icons::Icon,
     motion,
-    theme::{self, StatusLook},
+    scale::px,
+    theme::{self, Palette, StatusLook},
     ui::{self, tokens},
 };
+use burndown::{Burn, Chart, tenths_text};
+use kit::{Figure, Person};
+use lines::Walk;
+use menu::{Look, Mark, Menus, Row};
+use tasks::Task;
 
-/// How many ended sprints the velocity chart compares (`Sprints.dc.html:134`).
-const VELOCITY_SHOWN: usize = 4;
+/// How many ended sprints the velocity chart compares.
+const VELOCITY_SHOWN: usize = 8;
+/// Everyone's bars in Team load share a scale of at least this many points.
+const LOAD_SCALE: u32 = 13;
 
-/// The page's tabs (`Sprints.dc.html:55-58`).
+/// The page's tabs.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Active,
@@ -55,9 +68,23 @@ pub(super) struct Screen {
     focus: FocusHandle,
     tab: Tab,
     tabs: [FocusHandle; 3],
+    menus: Menus,
+    walk: Walk,
+    burn: burndown::View,
+    /// Narrows the tasks to those whose key or title holds it.
+    search: Entity<InputState>,
+    query: String,
+    _search: Subscription,
+    /// Narrows the tasks to one person's.
+    who: Option<UserId>,
+    /// The status groups folded away, by their place on the page.
+    folded: [bool; 4],
+    /// The task the pointer last lifted.
+    drag: Option<IssueId>,
+    everyone: FocusHandle,
     add: FocusHandle,
     plan: FocusHandle,
-    /// The project whose report was last asked for, for the burndown.
+    /// The project whose report was last asked for, for the work left.
     watching: Option<ProjectId>,
 }
 
@@ -69,20 +96,9 @@ pub(super) fn actions(
         .on_action(cx.listener(|this, _: &ArchiveSprint, _, cx| this.archive_sprint(cx)))
 }
 
-/// One of a sprint's tasks as the table lists it.
-struct Task {
-    key: String,
-    title: String,
-    look: Option<StatusLook>,
-    status: String,
-    points: Option<u16>,
-    who: Option<(String, Option<usize>)>,
-}
-
 /// One person's share of a sprint.
 struct Load {
-    name: String,
-    slot: Option<usize>,
+    person: Person,
     points: SprintPoints,
 }
 
@@ -94,6 +110,7 @@ struct Sprint {
     ends: Day,
     phase: CyclePhase,
     points: SprintPoints,
+    /// None for an ended sprint, which shows only its points.
     tasks: Vec<Task>,
     /// Assignees in join order.
     load: Vec<Load>,
@@ -128,10 +145,29 @@ impl Workspace {
         if self.sprints.is_none() {
             self.close_screens(window, cx);
             self.close_picker(window, cx);
+            let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search this sprint"));
+            let events = cx.subscribe_in(&search, window, |this, search, event, _, cx| {
+                if let InputEvent::Change = event
+                    && let Some(screen) = &mut this.sprints
+                {
+                    screen.query = search.read(cx).value().trim().to_lowercase();
+                    cx.notify();
+                }
+            });
             let screen = Screen {
                 focus: cx.focus_handle(),
                 tab: Tab::Active,
                 tabs: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
+                menus: Menus::default(),
+                walk: Walk::new(),
+                burn: burndown::View::new(cx),
+                search,
+                query: String::new(),
+                _search: events,
+                who: None,
+                folded: [false; 4],
+                drag: None,
+                everyone: cx.focus_handle().tab_stop(true),
                 add: cx.focus_handle().tab_stop(true),
                 plan: cx.focus_handle().tab_stop(true),
                 watching: None,
@@ -184,8 +220,8 @@ impl Workspace {
         }
     }
 
-    /// The running sprint's burndown from the server's report, while it covers `current`.
-    fn burn(&self, project: ProjectId, current: Option<CycleId>, day: Day) -> Burn {
+    /// The running sprint's work left from the server's report, while it covers `current`.
+    fn burn(&self, project: ProjectId, current: CycleId, day: Day) -> Burn {
         let model = self.engine.model();
         match model.insights(client::InsightsOf::Project(project)) {
             Loaded::Loading
@@ -199,7 +235,7 @@ impl Workspace {
                 .cycles
                 .as_ref()
                 .and_then(|cycles| cycles.shown.as_ref())
-                .filter(|shown| Some(shown.id) == current)
+                .filter(|shown| shown.id == current)
                 .map_or(Burn::Missing, |shown| Burn::Ready(Chart::of(shown, day))),
         }
     }
@@ -212,6 +248,15 @@ impl Workspace {
     fn show_sprint_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if let Some(screen) = &mut self.sprints {
             screen.tab = tab;
+            screen.walk.picked.clear();
+            cx.notify();
+        }
+    }
+
+    /// Shows only `who`'s tasks, or everyone's.
+    fn show_sprint_person(&mut self, who: Option<UserId>, cx: &mut Context<Self>) {
+        if let Some(screen) = &mut self.sprints {
+            screen.who = who;
             cx.notify();
         }
     }
@@ -219,9 +264,6 @@ impl Workspace {
     fn read_sprints(&self, project: ProjectId) -> Sprints {
         let model = self.engine.model();
         let day = today();
-        let key = model
-            .project(project)
-            .map_or_else(String::new, |row| row.key.clone());
         let slots = avatar_slots(&model);
         let states: std::collections::HashMap<_, _> =
             model.states().map(|state| (state.id, state)).collect();
@@ -240,9 +282,16 @@ impl Workspace {
             velocity: None,
         };
         for cycle in model.cycles(project) {
-            let mut points = SprintPoints::default();
-            let mut tasks = Vec::new();
-            let mut load: Vec<Load> = Vec::new();
+            let mut sprint = Sprint {
+                id: cycle.id,
+                name: sprint_name(cycle.number),
+                starts: cycle.starts,
+                ends: cycle.ends,
+                phase: phase(cycle.starts, cycle.ends, day),
+                points: SprintPoints::default(),
+                tasks: Vec::new(),
+                load: Vec::new(),
+            };
             for issue in issues.iter().filter(|issue| issue.cycle == Some(cycle.id)) {
                 let state = states.get(&issue.state).copied();
                 let look = state.map(StatusLook::of);
@@ -251,59 +300,50 @@ impl Workspace {
                     continue;
                 }
                 let review = look.is_some_and(|look| look.slot() == 2);
-                points.add(category, review, issue.estimate);
+                sprint.points.add(category, review, issue.estimate);
+                if sprint.phase == CyclePhase::Ended {
+                    continue;
+                }
                 let who = issue
                     .assignee
                     .and_then(|user| model.member(user))
-                    .map(|member| (member.name.clone(), slots.get(&member.user).copied()));
-                if let Some((name, slot)) = &who {
-                    let at = load
-                        .iter()
-                        .position(|row| &row.name == name)
-                        .unwrap_or_else(|| {
-                            load.push(Load {
-                                name: name.clone(),
-                                slot: *slot,
-                                points: SprintPoints::default(),
-                            });
-                            load.len() - 1
+                    .map(|member| Person {
+                        user: member.user,
+                        name: member.name.clone(),
+                        slot: slots.get(&member.user).copied(),
+                    });
+                if let Some(person) = &who {
+                    let load = &mut sprint.load;
+                    let at = load.iter().position(|row| row.person == *person);
+                    let at = at.unwrap_or_else(|| {
+                        load.push(Load {
+                            person: person.clone(),
+                            points: SprintPoints::default(),
                         });
-                    if let Some(row) = load.get_mut(at) {
-                        row.points.add(category, review, issue.estimate);
-                    }
+                        load.len() - 1
+                    });
+                    load[at].points.add(category, review, issue.estimate);
                 }
-                let number = if issue.number == 0 {
-                    "…".to_owned()
-                } else {
-                    issue.number.to_string()
-                };
-                tasks.push(Task {
-                    key: format!("{key}-{number}"),
+                sprint.tasks.push(Task {
+                    id: issue.id,
+                    key: issue_key(&model, issue),
                     title: issue.title.clone(),
-                    look,
+                    slot: look.map_or(0, StatusLook::slot),
                     status: state.map_or_else(|| "No status".to_owned(), |s| s.name.clone()),
+                    priority: issue.priority,
+                    label: issue
+                        .labels
+                        .first()
+                        .and_then(|label| model.label(*label))
+                        .map(|label| label.name.clone()),
+                    due: issue.due,
                     points: issue.estimate,
                     who,
                 });
             }
-            // Done first, then in review, in progress and to do (`Sprints.dc.html:131`).
-            tasks.sort_by_key(|task| std::cmp::Reverse(task.look.map_or(0, StatusLook::slot)));
-            load.sort_by_key(|row| (row.slot.is_none(), row.slot));
-            let number = if cycle.number == 0 {
-                "…".to_owned()
-            } else {
-                cycle.number.to_string()
-            };
-            let sprint = Sprint {
-                id: cycle.id,
-                name: format!("Sprint {number}"),
-                starts: cycle.starts,
-                ends: cycle.ends,
-                phase: phase(cycle.starts, cycle.ends, day),
-                points,
-                tasks,
-                load,
-            };
+            sprint
+                .load
+                .sort_by_key(|row| (row.person.slot.is_none(), row.person.slot));
             match sprint.phase {
                 CyclePhase::Ended => sprints.ended.push(sprint),
                 CyclePhase::Current if sprints.current.is_none() => sprints.current = Some(sprint),
@@ -317,27 +357,33 @@ impl Workspace {
     }
 }
 
-/// "Dec 7 – Dec 20 · 9 days left" (`Sprints.dc.html:51`).
-fn dates(sprint: &Sprint, day: Day) -> String {
-    // A sprint names its days without a year, as the design does across New Year.
-    let range = format!(
-        "{} \u{2013} {}",
-        date_text(sprint.starts, sprint.starts),
-        date_text(sprint.ends, sprint.ends)
-    );
-    let when = match sprint.phase {
-        CyclePhase::Current => match sprint.ends.days() - day.days() {
-            0 => "last day".to_owned(),
-            1 => "1 day left".to_owned(),
-            left => format!("{left} days left"),
-        },
-        CyclePhase::Upcoming => match sprint.starts.days() - day.days() {
-            1 => "starts tomorrow".to_owned(),
-            wait => format!("starts in {wait} days"),
-        },
-        CyclePhase::Ended => "ended".to_owned(),
+/// "Sprint 14", or "Sprint …" until the server numbers it.
+pub(super) fn sprint_name(number: u32) -> String {
+    if number == 0 {
+        "Sprint …".to_owned()
+    } else {
+        format!("Sprint {number}")
+    }
+}
+
+/// "Dec 7 – 20", or "Dec 21 – Jan 3" across months. A sprint names its days without a year, as
+/// the design does across New Year.
+pub(super) fn dates(starts: Day, ends: Day) -> String {
+    let same = starts.ymd().1 == ends.ymd().1 && starts.ymd().0 == ends.ymd().0;
+    let last = if same {
+        ends.ymd().2.to_string()
+    } else {
+        date_text(ends, ends)
     };
-    format!("{range} \u{b7} {when}")
+    format!("{} \u{2013} {last}", date_text(starts, starts))
+}
+
+/// "starts in 10 days".
+fn wait_text(starts: Day, day: Day) -> String {
+    match starts.days() - day.days() {
+        1 => "starts tomorrow".to_owned(),
+        wait => format!("starts in {wait} days"),
+    }
 }
 
 /// Whole points from tenths, rounded to nearest.
@@ -345,123 +391,148 @@ const fn whole(tenths: u32) -> u32 {
     (tenths + 5) / 10
 }
 
-/// `part` of `whole` as a 0-1 share for a bar, at most all.
+/// `part` of `of` as a share for a bar.
 fn share(part: u32, of: u32) -> f32 {
-    if of == 0 {
-        0.
-    } else {
-        ui::share(part.into(), of.into())
-    }
+    ui::share(part.into(), of.into())
 }
 
 /// The Sprints page in place of the issues, when open.
 pub(super) fn render(
     this: &mut Workspace,
-    _: &mut Window,
+    window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
-    let screen = this.sprints.as_ref()?;
-    let (focus, tab, tabs, add, plan) = (
-        screen.focus.clone(),
-        screen.tab,
-        screen.tabs.clone(),
-        screen.add.clone(),
-        screen.plan.clone(),
-    );
+    let tab = this.sprints.as_ref()?.tab;
     let p = theme::palette(cx);
     let page = tokens::page(p.mode);
     let project = this.selected?;
     let sprints = this.read_sprints(project);
     let day = today();
+    let width = this.page_width(window);
     if this.sprints.as_ref()?.watching != Some(project) {
         this.engine
             .open_insights(Some(client::InsightsOf::Project(project)));
         this.sprints.as_mut()?.watching = Some(project);
     }
-    let burn = this.burn(project, sprints.current.as_ref().map(|s| s.id), day);
+    let burn = sprints
+        .current
+        .as_ref()
+        .map(|sprint| this.burn(project, sprint.id, day));
+    let strip = (sprints.current.as_ref())
+        .zip(burn.as_ref())
+        .map(|(sprint, burn)| {
+            let figures = figures(sprint, burn, day, &p);
+            kit::figures("sprints-stats", "Sprint progress", figures, &p)
+        });
     let body = match tab {
-        Tab::Active => sprints.current.as_ref().map_or_else(
-            || empty("No sprint is running.", &p),
-            |sprint| {
-                active(
-                    sprint,
-                    &burn,
-                    sprints.velocity,
-                    sprints.ended.len(),
-                    day,
-                    &p,
-                )
-            },
-        ),
-        Tab::Upcoming => sprints.next.as_ref().map_or_else(
-            || empty("No sprint is planned yet.", &p),
-            |sprint| upcoming(sprint, sprints.velocity, day, &plan, &p, cx),
-        ),
-        Tab::Done if sprints.ended.is_empty() => empty("No sprint has ended yet.", &p),
-        Tab::Done => velocity(&sprints.ended, &p),
-    };
-    let track = segmented::track("sprints-tabs", "Sprints", Size::Large, p.mode).children(
-        TABS.iter().zip(&tabs).map(|((each, name, id), handle)| {
-            let each = *each;
-            segmented::tab(
-                (*id).into(),
-                *name,
-                each == tab,
-                handle,
-                Size::Large,
-                p.mode,
-            )
-            .min_w(px(92.))
-            .on_click(cx.listener(move |this, _, _, cx| this.show_sprint_tab(each, cx)))
-            .child(*name)
-        }),
-    );
-    let header = header(this, &sprints, day, &add, &p, cx);
-    Some(
-        div()
-            .id("sprints")
-            .key_context("Sprints")
-            .track_focus(&focus)
-            .role(Role::Region)
-            .aria_label("Sprints")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_y_scroll()
-            .bg(page.bg)
-            .child(
+        Tab::Active => match (&sprints.current, &burn) {
+            (Some(sprint), Some(burn)) => {
+                let chart = burndown::card(this, burn, window, &p, cx);
+                let load = team_load(this, sprint, &sprints, &p, cx);
                 div()
-                    .pt(px(22.))
-                    .px(px(28.))
-                    .pb(px(32.))
                     .flex()
                     .flex_col()
-                    .gap(px(18.))
-                    .child(header)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(track),
-                    )
-                    .child(body),
-            )
-            .into_any_element(),
-    )
+                    .gap(px(16.))
+                    .child(pair(
+                        width,
+                        ("sprints-in-burndown", chart),
+                        ("sprints-in-load", load),
+                    ))
+                    .child(motion::rise_over(
+                        "sprints-in-tasks",
+                        tasks::card(this, sprint, project, &p, cx),
+                        0,
+                        300,
+                    ))
+                    .into_any_element()
+            }
+            _ => empty("No sprint is running.", &page),
+        },
+        Tab::Upcoming => sprints.next.as_ref().map_or_else(
+            || empty("No sprint is planned yet.", &page),
+            |sprint| upcoming(sprint, sprints.velocity, day, &p, cx),
+        ),
+        Tab::Done if sprints.ended.is_empty() => empty("No sprint has ended yet.", &page),
+        Tab::Done => pair(
+            width,
+            ("sprints-in-past", past(&sprints.ended, &p)),
+            ("sprints-in-velocity", velocity(&sprints.ended, &page)),
+        )
+        .into_any_element(),
+    };
+    let header = header(this, project, &sprints, &p);
+    let toolbar = toolbar(this, sprints.current.as_ref(), project, window, &p, cx);
+    let bar = (tab == Tab::Active)
+        .then(|| {
+            let tasks = sprints.current.iter().flat_map(|sprint| &sprint.tasks);
+            let listed: Vec<IssueId> = tasks.map(|task| task.id).collect();
+            picks::bulk_bar(this, &listed, &p, cx)
+        })
+        .flatten();
+    let screen = this.sprints.as_ref()?;
+    let scroll = div()
+        .id("sprints-scroll")
+        .size_full()
+        .overflow_y_scroll()
+        .track_scroll(&screen.walk.scroll)
+        .child(
+            div()
+                .pt(px(22.))
+                .px(px(28.))
+                .pb(px(40.))
+                .flex()
+                .flex_col()
+                .gap(px(18.))
+                .child(header)
+                .children(strip.map(|strip| rise("sprints-in-stats", strip, 0)))
+                .child(toolbar)
+                .child(body),
+        );
+    let root = div()
+        .id("sprints")
+        .key_context("Sprints")
+        .track_focus(&screen.focus)
+        .role(Role::Region)
+        .aria_label("Sprints")
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .bg(page.bg)
+        .child(scroll)
+        .children(bar);
+    Some(tasks::keys(picks::keys(root, cx), cx).into_any_element())
 }
 
-/// Breadcrumb, the sprint's name, phase and dates, and Add from backlog
-/// (`Sprints.dc.html:46-53`).
-fn header(
-    this: &Workspace,
-    sprints: &Sprints,
-    day: Day,
-    add: &FocusHandle,
-    p: &theme::Palette,
-    cx: &mut Context<Workspace>,
+/// Two cards side by side, 1.9 to 1 with the second at least 300 wide; one under the other on a
+/// narrow page.
+fn pair(
+    width: f32,
+    (first_id, first): (&'static str, Stateful<Div>),
+    (second_id, second): (&'static str, Stateful<Div>),
 ) -> Div {
+    if width <= 900. {
+        return div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(rise(first_id, first, 0))
+            .child(rise(second_id, second, 50));
+    }
+    div()
+        .flex()
+        .items_start()
+        .gap(px(16.))
+        .child(rise(first_id, first.flex_grow(1.9).flex_basis(px(0.)), 0))
+        .child(rise(
+            second_id,
+            second.flex_grow(1.).flex_basis(px(0.)).min_w(px(300.)),
+            50,
+        ))
+}
+
+/// Breadcrumb, the sprint's name, phase and dates, and the team.
+fn header(this: &Workspace, project: ProjectId, sprints: &Sprints, p: &Palette) -> Div {
     let page = tokens::page(p.mode);
     let headline = sprints.headline();
     let title = headline.map_or_else(|| "Sprints".to_owned(), |sprint| sprint.name.clone());
@@ -469,23 +540,15 @@ fn header(
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(10.))
-        .child(
-            div()
-                .id("sprints-title")
-                .role(Role::Heading)
-                .aria_label(SharedString::from(title.clone()))
-                .text_size(px(24.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(page.tx)
-                .child(title),
-        )
+        .gap_x(px(10.))
+        .gap_y(px(8.))
+        .child(kit::title("sprints-title", title, &page))
         .children(headline.map(|sprint| phase_pill(sprint.phase, &page)))
         .children(headline.map(|sprint| {
             div()
                 .text_size(px(13.))
                 .text_color(page.mu)
-                .child(dates(sprint, day))
+                .child(dates(sprint.starts, sprint.ends))
         }));
     div()
         .flex()
@@ -496,7 +559,7 @@ fn header(
         .child(
             div()
                 .flex_1()
-                .min_w(px(260.))
+                .min_w(px(240.))
                 .flex()
                 .flex_col()
                 .gap(px(8.))
@@ -508,26 +571,16 @@ fn header(
                 ))
                 .child(title_row),
         )
-        .child(
-            ui::primary("sprints-add", "Add from backlog", add, p)
-                .on_click(cx.listener(|this, _, window, cx| this.open_backlog(window, cx)))
-                .child(ui::icon(Icon::Plus, 14., page.onpri))
-                .child("Add from backlog"),
-        )
+        .child(kit::team(this, project, "sprints-team", p))
 }
 
-/// Active on `infoBg`, as the design draws it; upcoming and ended in the to-do and done looks.
+/// "Active", "Upcoming" or "Completed" after a 6 px dot, 24 px tall.
 fn phase_pill(phase: CyclePhase, page: &tokens::PageColors) -> Div {
     let (name, fill, ink) = match phase {
         CyclePhase::Current => ("Active", page.info_bg, page.info_fg),
         CyclePhase::Upcoming => ("Upcoming", page.seg, page.tx2),
-        CyclePhase::Ended => ("Ended", page.ok_bg, page.ok_fg),
+        CyclePhase::Ended => ("Completed", page.seg, page.tx2),
     };
-    pill(name, fill, ink)
-}
-
-/// A 24 px pill with a 6 px dot in its ink (`Sprints.dc.html:50, 100`).
-fn pill(name: impl Into<SharedString>, fill: Rgba, ink: Rgba) -> Div {
     div()
         .flex_none()
         .h(px(24.))
@@ -541,7 +594,170 @@ fn pill(name: impl Into<SharedString>, fill: Rgba, ink: Rgba) -> Div {
         .items_center()
         .gap(px(6.))
         .child(div().size(px(6.)).rounded_full().bg(ink))
-        .child(name.into())
+        .child(name)
+}
+
+/// The tabs, then on Active the search, whose tasks and Add from backlog, elsewhere Plan in
+/// Backlog. Without a running sprint, Add from backlog goes to the page that plans one.
+fn toolbar(
+    this: &mut Workspace,
+    current: Option<&Sprint>,
+    project: ProjectId,
+    window: &Window,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let page = tokens::page(p.mode);
+    let Some(screen) = &this.sprints else {
+        return div();
+    };
+    let tab = screen.tab;
+    let track = segmented::track("sprints-tabs", "Sprints", Size::Large, p.mode).children(
+        TABS.iter()
+            .zip(&screen.tabs)
+            .map(|((each, name, id), handle)| {
+                let each = *each;
+                segmented::tab(
+                    (*id).into(),
+                    *name,
+                    each == tab,
+                    handle,
+                    Size::Large,
+                    p.mode,
+                )
+                .px(px(13.))
+                .on_click(cx.listener(move |this, _, _, cx| this.show_sprint_tab(each, cx)))
+                .child(*name)
+            }),
+    );
+    let bar = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(10.))
+        .child(track)
+        .child(div().flex_1());
+    if tab != Tab::Active {
+        return bar.child(
+            ui::outlined("sprints-plan", "Plan in Backlog", &screen.plan, p)
+                .px(px(12.))
+                .rounded(px(10.))
+                .border_color(page.b2)
+                .gap(px(7.))
+                .on_click(cx.listener(|this, _, window, cx| this.open_backlog(window, cx)))
+                .child(ui::icon(Icon::Bolt, 15., page.tx))
+                .child("Plan in Backlog"),
+        );
+    }
+    let (search, add) = (screen.search.clone(), screen.add.clone());
+    let may = this.may_plan(project).0;
+    let running = current.is_some();
+    let everyone = current.map(|sprint| everyone(this, sprint, p, cx));
+    let menu = Look {
+        title: "Add from the backlog",
+        width: 320.,
+        right: true,
+        under: 36.,
+    };
+    let menu = menu::under(
+        this,
+        "sprints-add",
+        &menu,
+        |this| tasks::add_rows(this, None),
+        p,
+        cx,
+    );
+    bar.when(running, |bar| {
+        bar.child(kit::search_field(
+            ("sprints-search", "Search this sprint"),
+            (&search, 200.),
+            window,
+            &page,
+            cx,
+        ))
+    })
+    .children(everyone)
+    .when(may || !running, |bar| {
+        bar.child(
+            div()
+                .relative()
+                .child(
+                    ui::primary("sprints-add", "Add from backlog", &add, p)
+                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            if running {
+                                this.press_menu(&"sprints-add".into(), event, window, cx);
+                            } else {
+                                this.open_backlog(window, cx);
+                            }
+                        }))
+                        .child(ui::icon(Icon::Plus, 14., page.onpri))
+                        .child("Add from backlog"),
+                )
+                .children(menu),
+        )
+    })
+}
+
+/// Whose tasks show: a button naming them, and its menu of everyone with a task here.
+fn everyone(
+    this: &mut Workspace,
+    sprint: &Sprint,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let page = tokens::page(p.mode);
+    let people: Vec<Person> = sprint.load.iter().map(|row| row.person.clone()).collect();
+    let (who, focus) = this.sprints.as_ref().map_or_else(
+        || (None, cx.focus_handle()),
+        |screen| (screen.who, screen.everyone.clone()),
+    );
+    let name = people
+        .iter()
+        .find(|person| Some(person.user) == who)
+        .map_or_else(|| "Everyone".to_owned(), Person::first_name);
+    let look = Look {
+        title: "Show tasks for",
+        width: 210.,
+        right: false,
+        under: 36.,
+    };
+    let menu = menu::under(
+        this,
+        "sprints-everyone",
+        &look,
+        |_| {
+            let everyone = Row::new("Everyone", |this, _, cx| this.show_sprint_person(None, cx))
+                .mark(Mark::Icon(Icon::User))
+                .on(who.is_none());
+            let people = people.into_iter().map(|person| {
+                let user = person.user;
+                Row::new(person.name.clone(), move |this, _, cx| {
+                    this.show_sprint_person(Some(user), cx);
+                })
+                .on(who == Some(user))
+                .mark(Mark::Face(person))
+            });
+            std::iter::once(everyone).chain(people).collect()
+        },
+        p,
+        cx,
+    );
+    div()
+        .relative()
+        .child(
+            ui::outlined("sprints-everyone", "Show tasks for", &focus, p)
+                .px(px(12.))
+                .rounded(px(10.))
+                .border_color(page.b2)
+                .gap(px(7.))
+                .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                    this.press_menu(&"sprints-everyone".into(), event, window, cx);
+                }))
+                .child(ui::icon(Icon::Lines, 15., page.tx))
+                .child(name)
+                .child(ui::icon(Icon::ChevronDown, 12., page.tx)),
+        )
+        .children(menu)
 }
 
 pub(super) fn mono(text: impl Into<SharedString>, size: f32) -> Div {
@@ -552,28 +768,8 @@ pub(super) fn mono(text: impl Into<SharedString>, size: f32) -> Div {
         .child(text.into())
 }
 
-/// `border: 1px solid b1; border-radius: 14px; background: card` (`Sprints.dc.html:62`).
-fn card(p: &theme::Palette) -> Div {
-    let page = tokens::page(p.mode);
-    div()
-        .rounded(px(14.))
-        .border_1()
-        .border_color(page.b1)
-        .bg(page.card)
-}
-
-fn heading(text: &'static str, size: f32) -> Stateful<Div> {
-    div()
-        .id(text)
-        .role(Role::Heading)
-        .text_size(px(size))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(text)
-}
-
-fn empty(text: &'static str, p: &theme::Palette) -> AnyElement {
-    let page = tokens::page(p.mode);
-    card(p)
+fn empty(text: &'static str, page: &tokens::PageColors) -> AnyElement {
+    kit::card(page)
         .id("sprints-empty")
         .role(Role::Label)
         .aria_label(text)
@@ -584,377 +780,273 @@ fn empty(text: &'static str, p: &theme::Palette) -> AnyElement {
         .into_any_element()
 }
 
-/// Stats, team load and the tasks of the running sprint (`Sprints.dc.html:63-101`).
-fn active(
-    sprint: &Sprint,
-    burn: &Burn,
-    velocity: Option<u32>,
-    ended: usize,
-    day: Day,
-    p: &theme::Palette,
-) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(16.))
-        .child(motion::rise_over(
-            "sprints-in-stats",
-            stats(sprint, day, p),
-            0,
-            350,
-        ))
-        // Burndown 1.7 to team load's 1, team load at least 280 wide; both as tall as the
-        // taller (`Sprints.dc.html:67`).
-        .child(
-            div()
-                .flex()
-                .gap(px(16.))
-                .child(rise("sprints-in-burndown", burndown::card(burn, p), 0))
-                .child(rise(
-                    "sprints-in-load",
-                    team_load(sprint, velocity, ended, p)
-                        .flex_grow(1.)
-                        .flex_basis(px(0.))
-                        .min_w(px(280.)),
-                    60,
-                )),
-        )
-        .child(motion::rise_over(
-            "sprints-in-tasks",
-            tasks(sprint, p),
-            100,
-            350,
-        ))
-        .into_any_element()
-}
-
-/// `.in`: rises 6 px and fades in over .35 s after `delay_ms` (`Sprints.dc.html:30`).
+/// `.in`: rises 6 px and fades in over .3 s after `delay_ms`.
 pub(super) fn rise(id: &'static str, card: Stateful<Div>, delay_ms: u16) -> impl IntoElement {
     card.with_animation(
         id,
-        Animation::new(Duration::from_millis(u64::from(delay_ms) + 350))
-            .with_easing(motion::delayed(delay_ms, 350)),
+        Animation::new(Duration::from_millis(u64::from(delay_ms) + 300))
+            .with_easing(motion::delayed(delay_ms, 300)),
         |card, t| card.opacity(t).relative().top(px(6. * (1. - t))),
     )
 }
 
-/// Committed, Done, In review and Time elapsed (`Sprints.dc.html:64`).
-fn stats(sprint: &Sprint, day: Day, p: &theme::Palette) -> Stateful<Div> {
+/// Progress, Time, Pace and Scope. Pace and the scope's change come with the server's report.
+fn figures(sprint: &Sprint, burn: &Burn, day: Day, p: &Palette) -> [Figure; 4] {
     let page = tokens::page(p.mode);
     let points = sprint.points;
-    let (elapsed, length) = sprint_day(sprint.starts, sprint.ends, day);
-    let (elapsed, length) = (
-        u32::try_from(elapsed).unwrap_or(0),
-        u32::try_from(length).unwrap_or(0),
-    );
-    let tasks = |n: u32| {
-        if n == 1 {
-            "1 task".to_owned()
-        } else {
-            format!("{n} tasks")
-        }
+    let all = points.committed;
+    let (at, length) = sprint_day(sprint.starts, sprint.ends, day);
+    let figure = |name: &'static str, meta: String, value: String, parts| Figure {
+        name,
+        meta,
+        meta_ink: page.mu,
+        value,
+        parts,
+        mark: None,
     };
-    let cells = [
-        (
-            "Committed",
-            format!("{} pts", points.committed),
-            tasks(points.tasks),
-            1.,
-            page.b4,
-        ),
-        (
-            "Done",
-            format!("{} pts", points.done),
-            format!("{}%", rounded_percent(points.done, points.committed)),
-            share(points.done, points.committed),
-            tokens::MARK_DONE,
-        ),
-        (
-            "In review",
-            format!("{} pts", points.review),
-            tasks(points.review_tasks),
-            share(points.review, points.committed),
-            page.acc,
-        ),
-        (
-            "Time elapsed",
-            format!("{elapsed} of {length} days"),
-            format!("{}%", rounded_percent(elapsed, length)),
-            share(elapsed, length),
-            page.tx2,
-        ),
-    ];
-    let last = cells.len() - 1;
-    card(p)
-        .id("sprints-stats")
-        .role(Role::Group)
-        .aria_label("Sprint progress")
-        .flex()
-        .flex_wrap()
-        .children(
-            cells
-                .into_iter()
-                .enumerate()
-                .map(|(at, (name, value, meta, fill, colour))| {
-                    div()
-                        .id(name)
-                        .role(Role::Group)
-                        .aria_label(SharedString::from(format!("{name}, {value}, {meta}")))
-                        .flex_1()
-                        .min_w(px(180.))
-                        .px(px(16.))
-                        .py(px(12.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .when(at != last, |cell| cell.border_r_1().border_color(page.b1))
-                        .child(
-                            div()
-                                .flex()
-                                .text_size(px(12.5))
-                                .text_color(page.mu)
-                                .child(div().flex_1().child(name))
-                                .child(mono(meta, 12.)),
-                        )
-                        .child(
-                            mono(value, 20.)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(page.tx),
-                        )
-                        .child(
-                            div()
-                                .h(px(5.))
-                                .rounded(px(3.))
-                                .overflow_hidden()
-                                .bg(page.track)
-                                .child(
-                                    div().h_full().rounded(px(3.)).bg(colour).with_animation(
-                                        ("sprints-stat-fill", at),
-                                        // `.gx`: 800 ms (`Sprints.dc.html:31`).
-                                        Animation::new(Duration::from_millis(800))
-                                            .with_easing(motion::delayed(0, 800)),
-                                        move |bar, t| bar.w(relative(fill * t)),
-                                    ),
-                                ),
-                        )
-                }),
-        )
+    let progress = figure(
+        "Progress",
+        format!("{} of {all} pts", points.done),
+        format!("{}%", rounded_percent(points.done, all)),
+        vec![
+            (share(points.done, all), tokens::MARK_DONE),
+            (share(points.review, all), tokens::MARK_REVIEW),
+            (share(points.doing, all), tokens::MARK_DOING),
+        ],
+    );
+    let time = figure(
+        "Time",
+        match sprint.ends.days() - day.days() {
+            0 => "Last day".to_owned(),
+            1 => "1 day left".to_owned(),
+            left => format!("{left} days left"),
+        },
+        format!("Day {at} of {length}"),
+        vec![(ui::share(at.into(), length.into()), page.mu2)],
+    );
+    let last = if let Burn::Ready(chart) = burn {
+        let (left, ideal, behind) = chart.pace();
+        let (first, now) = chart.scope();
+        let ink = if behind > 0 {
+            tokens::MARK_DOING
+        } else {
+            tokens::MARK_DONE
+        };
+        let most = now.max(first).max(1);
+        let speed = Figure {
+            mark: Some(ui::share(ideal, i64::from(most) * 10)),
+            ..figure(
+                "Pace",
+                format!("Ideal is {} left", tenths_text(ideal)),
+                pace_text(behind),
+                vec![(share(left, most), ink)],
+            )
+        };
+        let scope = figure(
+            "Scope",
+            match i64::from(now) - i64::from(first) {
+                0 => "No change".to_owned(),
+                more if more > 0 => format!("+{more} since start"),
+                fewer => format!("\u{2212}{} since start", fewer.unsigned_abs()),
+            },
+            format!("{now} pts"),
+            vec![
+                (share(first.min(now), most), page.b4),
+                (share(now.saturating_sub(first), most), page.acc),
+            ],
+        );
+        [speed, scope]
+    } else {
+        let wait = match burn {
+            Burn::Offline => "Offline",
+            Burn::Missing | Burn::Ready(_) => "Not known",
+            Burn::Loading => "Loading",
+        };
+        [
+            figure("Pace", wait.to_owned(), "\u{2013}".to_owned(), Vec::new()),
+            figure(
+                "Scope",
+                wait.to_owned(),
+                format!("{all} pts"),
+                vec![(share(all, all), page.b4)],
+            ),
+        ]
+    };
+    let [speed, scope] = last;
+    [progress, time, speed, scope]
 }
 
-/// Each person's done of committed points, then the average velocity
-/// (`Sprints.dc.html:88-94`).
+/// "4.5 pts behind", "2 pts ahead" or "On pace".
+fn pace_text(behind: i64) -> String {
+    match behind {
+        0 => "On pace".to_owned(),
+        behind if behind > 0 => format!("{} pts behind", tenths_text(behind)),
+        ahead => format!("{} pts ahead", tenths_text(ahead)),
+    }
+}
+
+/// Each person's points by where their tasks stand; pressing one shows only their tasks.
 fn team_load(
+    this: &Workspace,
     sprint: &Sprint,
-    velocity: Option<u32>,
-    ended: usize,
-    p: &theme::Palette,
+    sprints: &Sprints,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
-    let most = sprint
+    let who = this.sprints.as_ref().and_then(|screen| screen.who);
+    let note = sprints.velocity.map(|tenths| {
+        let over = match sprints.ended.len() {
+            1 => "in the last sprint",
+            2 => "per sprint on average over the last two sprints",
+            _ => "per sprint on average over the last three sprints",
+        };
+        format!("The team finished {} points {over}.", whole(tenths))
+    });
+    let people: Vec<_> = sprint
         .load
         .iter()
-        .map(|row| row.points.committed)
-        .max()
-        .unwrap_or(0);
-    let note = velocity.map(|tenths| {
-        let over = match ended.min(3) {
-            1 => "the last sprint",
-            2 => "the last two sprints",
-            _ => "the last three sprints",
-        };
-        format!("Average velocity over {over} is {} points.", whole(tenths))
+        .enumerate()
+        .map(|(at, row)| person_load(at, row, who == Some(row.person.user), p, cx))
+        .collect();
+    let nobody = people.is_empty().then(|| {
+        div()
+            .px(px(8.))
+            .py(px(9.))
+            .text_size(px(13.))
+            .text_color(page.mu)
+            .child("Nobody has a task in this sprint yet.")
     });
-    card(p)
+    kit::card(&page)
         .id("sprints-load")
         .role(Role::Group)
         .aria_label("Team load")
-        .py(px(16.))
-        .px(px(18.))
+        .pt(px(13.))
+        .px(px(10.))
+        .pb(px(10.))
         .flex()
         .flex_col()
-        .gap(px(14.))
+        .gap(px(8.))
+        .child(div().px(px(6.)).child(kit::card_head(
+            "Team load",
+            Some(kit::sub(
+                "sprints-load-sub",
+                "Pick a person to filter the tasks",
+                &page,
+            )),
+            &page,
+        )))
         .child(
             div()
                 .flex()
-                .items_baseline()
-                .child(heading("Team load", 15.).flex_1())
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(page.mu)
-                        .child("Points, done of committed"),
-                ),
+                .flex_col()
+                .gap(px(2.))
+                .children(people)
+                .children(nobody),
         )
-        .children(sprint.load.iter().map(|row| {
-            let (done, committed) = (row.points.done, row.points.committed);
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(initials(&row.name, row.slot, 26., 9.5, p))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(5.))
-                        .child(
-                            div()
-                                .flex()
-                                .text_size(px(13.))
-                                .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
-                                .child(
-                                    mono(format!("{done} / {committed}"), 12.).text_color(page.tx3),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .h(px(6.))
-                                .rounded(px(3.))
-                                .overflow_hidden()
-                                .bg(page.track)
-                                .flex()
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(share(done, most)))
-                                        .bg(tokens::MARK_DONE),
-                                )
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(share(committed - done, most)))
-                                        .bg(page.b4),
-                                ),
-                        ),
-                )
-        }))
         .children(note.map(|note| {
             div()
+                .id("sprints-velocity-note")
+                .role(Role::Label)
+                .aria_label(SharedString::from(note.clone()))
                 .pt(px(12.))
+                .px(px(8.))
+                .pb(px(4.))
                 .border_t_1()
-                .border_color(page.b1)
+                .border_color(page.line)
                 .text_size(px(12.5))
-                .line_height(relative(1.55))
+                .line_height(relative(1.5))
                 .text_color(page.mu)
                 .child(note)
         }))
 }
 
-/// The table's five columns: ID 92, Task, Status 130, Points 80, Assignee 170
-/// (`Sprints.dc.html:98`).
-fn columns<E: ParentElement + Styled>(row: E, [id, task, status, points, who]: [Div; 5]) -> E {
-    row.flex()
-        .items_center()
-        .child(id.flex_none().w(px(92.)).px(px(16.)))
-        .child(task.flex_1().min_w_0())
-        .child(status.flex_none().w(px(130.)))
-        .child(points.flex_none().w(px(80.)))
-        .child(who.flex_none().w(px(170.)).pr(px(16.)))
-}
-
-/// The table of the sprint's tasks (`Sprints.dc.html:96-101`).
-fn tasks(sprint: &Sprint, p: &theme::Palette) -> Stateful<Div> {
+/// One person: face, name and "0 of 7 pts" over a bar of done, in review, in progress and to do.
+fn person_load(
+    at: usize,
+    row: &Load,
+    on: bool,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
     let page = tokens::page(p.mode);
-    let head = |name: &'static str| div().font_weight(FontWeight::MEDIUM).child(name);
-    let rows = sprint.tasks.iter().enumerate().map(|(at, task)| {
-        let done = task.look.is_some_and(|look| look.slot() == 3);
-        let status = task.look.map_or_else(
-            || div().text_color(page.mu).child(task.status.clone()),
-            |look| {
-                let (fill, ink) = page.status_pills[look.slot()];
-                div().flex().child(pill(task.status.clone(), fill, ink))
-            },
-        );
-        let points = div().flex().children(task.points.map(|points| {
-            mono(points.to_string(), 12.)
-                .min_w(px(26.))
-                .h(px(22.))
-                .px(px(7.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(page.b2)
-                .flex()
-                .items_center()
-                .justify_center()
-        }));
-        let who = task.who.as_ref().map_or_else(
-            || div().text_color(page.mu).child("Unassigned"),
-            |(name, slot)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .text_color(page.tx2)
-                    .child(initials(name, *slot, 22., 9., p))
-                    .child(div().min_w_0().truncate().child(name.clone()))
-            },
-        );
-        let row = div()
-            .id(("sprints-task", at))
-            .role(Role::Row)
-            .aria_label(SharedString::from(format!(
-                "{} {}, {}",
-                task.key, task.title, task.status
-            )))
-            .h(px(46.))
-            .border_b_1()
-            .border_color(page.b1)
-            .hover(move |row| row.bg(page.row_hov));
-        columns(
-            row,
-            [
-                mono(task.key.clone(), 12.).text_color(page.mu),
-                div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if done { page.mu } else { page.tx })
-                    .child(task.title.clone()),
-                status,
-                points,
-                who,
-            ],
-        )
-    });
-    card(p)
-        .id("sprints-tasks")
-        .role(Role::Table)
-        .aria_label("Sprint tasks")
-        .overflow_hidden()
+    let points = row.points;
+    let most = points.committed.max(LOAD_SCALE);
+    let text = format!("{} of {} pts", points.done, points.committed);
+    let user = row.person.user;
+    div()
+        .id(("sprints-person", at))
+        .debug_selector(move || format!("sprints-person-{at}"))
+        .role(Role::Button)
+        .aria_label(SharedString::from(format!("{}, {text}", row.person.name)))
+        .aria_toggled(on.into())
+        .tab_index(0)
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(11.))
+        .px(px(8.))
+        .py(px(9.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(gpui_kit::transparent_black())
+        .m(px(-1.))
+        .cursor_pointer()
+        .when(on, |row| row.bg(page.hov))
+        .hover(move |row| row.bg(page.hov))
+        .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.show_sprint_person((!on).then_some(user), cx);
+        }))
+        .child(kit::face(Some(&row.person), 28., 10., p))
         .child(
-            div().id("sprints-tasks-scroll").overflow_x_scroll().child(
-                div()
-                    .min_w(px(760.))
-                    .text_size(px(13.))
-                    .child(columns(
-                        div()
-                            .h(px(40.))
-                            .border_b_1()
-                            .border_color(page.b1)
-                            .bg(page.thead)
-                            .text_size(px(12.))
-                            .text_color(page.mu),
-                        [
-                            head("ID"),
-                            head("Task"),
-                            head("Status"),
-                            head("Points"),
-                            head("Assignee"),
-                        ],
-                    ))
-                    .children(rows),
-            ),
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(7.))
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(8.))
+                        .text_size(px(13.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(page.tx)
+                                .child(row.person.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .font_features(theme::tabular())
+                                .text_size(px(12.5))
+                                .text_color(page.tx3)
+                                .child(text),
+                        ),
+                )
+                .child(ui::meter(
+                    &[
+                        (share(points.done, most), tokens::MARK_DONE),
+                        (share(points.review, most), tokens::MARK_REVIEW),
+                        (share(points.doing, most), tokens::MARK_DOING),
+                        (share(points.to_do(), most), page.b4),
+                    ],
+                    p,
+                )),
         )
 }
 
-/// The next sprint: its dates, how much is planned against the team's velocity, and Plan in
-/// Backlog (`Sprints.dc.html:105-111`).
+/// The next sprint: its dates, how much is planned against the team's velocity, and its tasks.
 fn upcoming(
     sprint: &Sprint,
     velocity: Option<u32>,
     day: Day,
-    plan: &FocusHandle,
-    p: &theme::Palette,
+    p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let page = tokens::page(p.mode);
@@ -964,198 +1056,255 @@ fn upcoming(
         || format!("{planned} pts planned"),
         |target| format!("{planned} of {target} pts planned"),
     );
-    let fill = target.map_or(0., |target| share(planned, target.max(1)));
-    let card = card(p)
+    let fill = target.map_or(0., |target| share(planned, target.max(1)).min(1.));
+    let when = format!(
+        "{} \u{b7} {}",
+        dates(sprint.starts, sprint.ends),
+        wait_text(sprint.starts, day)
+    );
+    let rows = tasks::upcoming_rows(sprint.tasks.clone(), cx);
+    let card = kit::card(&page)
         .id("sprints-upcoming")
         .role(Role::Group)
         .aria_label(SharedString::from(sprint.name.clone()))
-        .py(px(18.))
-        .px(px(20.))
-        .flex()
-        .flex_col()
-        .gap(px(14.))
+        .overflow_hidden()
         .child(
             div()
+                .px(px(16.))
+                .py(px(14.))
                 .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .id("sprints-upcoming-name")
-                        .role(Role::Heading)
-                        .text_size(px(16.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(sprint.name.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(page.mu)
-                        .child(dates(sprint, day)),
-                )
-                .child(div().flex_1())
-                .child(
-                    ui::outlined("sprints-plan", "Plan in Backlog", plan, p)
-                        .h(px(34.))
-                        .px(px(12.))
-                        .rounded(px(10.))
-                        .border_color(page.b2)
-                        .on_click(cx.listener(|this, _, window, cx| this.open_backlog(window, cx)))
-                        .child("Plan in Backlog"),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
+                .flex_col()
                 .gap(px(12.))
                 .child(
-                    div()
-                        .flex_1()
-                        .h(px(8.))
-                        .rounded(px(4.))
-                        .overflow_hidden()
-                        .bg(page.track)
-                        .child(div().h_full().w(relative(fill)).bg(page.acc)),
+                    kit::card_head(
+                        &sprint.name,
+                        Some(kit::sub("sprints-upcoming-dates", when, &page)),
+                        &page,
+                    )
+                    .child(
+                        div()
+                            .id("sprints-upcoming-planned")
+                            .role(Role::Label)
+                            .aria_label(SharedString::from(label.clone()))
+                            .font_features(theme::tabular())
+                            .text_size(px(13.))
+                            .text_color(page.tx3)
+                            .child(label),
+                    ),
                 )
-                .child(mono(label, 13.).text_color(page.tx2)),
+                .child(bar(6., &page).child(filled("sprints-upcoming-fill", fill, page.acc))),
         )
+        .child(if sprint.tasks.is_empty() {
+            kit::nothing(
+                "Nothing planned yet",
+                "Plan tasks into this sprint from the backlog.",
+                &page,
+            )
+            .border_t_1()
+            .border_color(page.line)
+            .into_any_element()
+        } else {
+            rows
+        });
+    motion::rise_over("sprints-in-upcoming", card, 0, 300).into_any_element()
+}
+
+/// A bar's track.
+fn bar(height: f32, page: &tokens::PageColors) -> Div {
+    div()
+        .h(px(height))
+        .rounded(px(3.))
+        .overflow_hidden()
+        .bg(page.track)
+}
+
+/// `.gx`: a bar's fill growing to its share over .6 s.
+fn filled(id: impl Into<gpui_kit::ElementId>, share: f32, ink: gpui_kit::Rgba) -> impl IntoElement {
+    div().h_full().rounded(px(3.)).bg(ink).with_animation(
+        id,
+        Animation::new(Duration::from_millis(600)).with_easing(motion::delayed(0, 600)),
+        move |bar, t| bar.w(relative(share * t)),
+    )
+}
+
+/// The Past sprints table's columns: Sprint 22%, Dates 24%, Completed 36% and Points 18%.
+fn past_columns<E: ParentElement + Styled>(row: E, [name, dates, done, points]: [Div; 4]) -> E {
+    let cell = |cell: Div, share: f32| {
+        cell.w(relative(share))
+            .flex_none()
+            .min_w_0()
+            .px(px(10.))
+            .whitespace_nowrap()
+    };
+    row.flex()
+        .items_center()
+        .child(cell(name, 0.22).pl(px(16.)))
+        .child(cell(dates, 0.24))
+        .child(cell(done, 0.36))
+        .child(cell(points, 0.18).pr(px(16.)).text_right())
+}
+
+/// The ended sprints, newest first: when each ran and how much of it was finished.
+fn past(ended: &[Sprint], p: &Palette) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let rows = ended.iter().rev().enumerate().map(|(at, sprint)| {
+        let SprintPoints {
+            done, committed, ..
+        } = sprint.points;
+        let percent = rounded_percent(done, committed);
+        let ink = if done == committed {
+            tokens::MARK_DONE
+        } else {
+            page.acc
+        };
+        let figures = |text: String| div().font_features(theme::tabular()).child(text);
+        let row = div()
+            .id(("sprints-past", at))
+            .role(Role::Row)
+            .aria_label(SharedString::from(format!(
+                "{}, {}, {done} of {committed} points",
+                sprint.name,
+                dates(sprint.starts, sprint.ends)
+            )))
+            .h(px(46.))
+            .when(at + 1 < ended.len(), |row| {
+                row.border_b_1().border_color(page.line)
+            })
+            .hover(move |row| row.bg(page.row_hov));
+        past_columns(
+            row,
+            [
+                div()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(sprint.name.clone()),
+                div()
+                    .text_color(page.tx3)
+                    .child(dates(sprint.starts, sprint.ends)),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(bar(5., &page).flex_1().child(filled(
+                        ("sprints-past-fill", at),
+                        share(done, committed).min(1.),
+                        ink,
+                    )))
+                    .child(figures(format!("{percent}%")).w(px(40.))),
+                figures(format!("{done} of {committed}")),
+            ],
+        )
+    });
+    let head = |name: &'static str| div().font_weight(FontWeight::MEDIUM).child(name);
+    kit::card(&page)
+        .id("sprints-past")
+        .role(Role::Table)
+        .aria_label("Past sprints")
+        .overflow_hidden()
+        .text_size(px(13.))
+        .text_color(page.tx)
         .child(
             div()
-                .text_size(px(13.))
-                .text_color(page.mu)
-                .child(planned_note(
-                    &sprint
-                        .tasks
-                        .iter()
-                        .map(|task| task.title.as_str())
-                        .collect::<Vec<_>>(),
-                    velocity.is_some(),
-                )),
-        );
-    motion::rise_over("sprints-in-upcoming", card, 0, 350).into_any_element()
+                .px(px(16.))
+                .pt(px(13.))
+                .pb(px(6.))
+                .child(kit::card_head("Past sprints", None, &page)),
+        )
+        .child(past_columns(
+            div()
+                .h(px(38.))
+                .border_b_1()
+                .border_color(page.line)
+                .text_size(px(12.))
+                .text_color(page.mu),
+            [
+                head("Sprint"),
+                head("Dates"),
+                head("Completed"),
+                head("Points"),
+            ],
+        ))
+        .children(rows)
 }
 
-/// "Three items are planned: A, B, and C. Add more from the backlog to reach the team's
-/// average velocity." (`Sprints.dc.html:110`).
-pub(super) fn planned_note(titles: &[&str], velocity: bool) -> String {
-    const COUNTS: [&str; 11] = [
-        "No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
-    ];
-    let count = COUNTS
-        .get(titles.len())
-        .map_or_else(|| titles.len().to_string(), |word| (*word).to_owned());
-    let first = match titles {
-        [] => "No items are planned yet.".to_owned(),
-        [one] => format!("One item is planned: {one}."),
-        [rest @ .., last] => format!(
-            "{count} items are planned: {}, and {last}.",
-            rest.join(", ")
-        ),
-    };
-    let more = if velocity {
-        "Add more from the backlog to reach the team's average velocity."
-    } else {
-        "Add more from the backlog."
-    };
-    format!("{first} {more}")
-}
-
-/// Committed against completed points for the last ended sprints (`Sprints.dc.html:113-120`).
-fn velocity(ended: &[Sprint], p: &theme::Palette) -> AnyElement {
-    let page = tokens::page(p.mode);
+/// Points finished in each of the last ended sprints, oldest first.
+fn velocity(ended: &[Sprint], page: &tokens::PageColors) -> Stateful<Div> {
     let shown = &ended[ended.len().saturating_sub(VELOCITY_SHOWN)..];
-    let most = shown
-        .iter()
-        .map(|s| s.points.committed.max(s.points.done))
-        .max()
-        .unwrap_or(0);
-    let legend = |name: &'static str, colour: Rgba| {
+    let most = shown.iter().map(|s| s.points.committed.max(s.points.done));
+    let [top, ..] = burndown::y_ticks(most.max().unwrap_or(0));
+    let columns = shown.iter().enumerate().map(|(at, sprint)| {
+        let done = sprint.points.done;
+        let height = 120. * share(done, top);
         div()
+            .id(("sprints-velocity-sprint", at))
+            .role(Role::Group)
+            .aria_label(SharedString::from(format!(
+                "{}, {done} points finished",
+                sprint.name
+            )))
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .flex()
+            .flex_col()
+            .justify_end()
             .items_center()
             .gap(px(6.))
-            .text_size(px(12.))
-            .text_color(page.mu)
-            .child(div().size(px(10.)).rounded(px(3.)).bg(colour))
-            .child(name)
-    };
-    let bar = |id: (&'static str, usize), points: u32, colour: Rgba| {
-        let height = 150. * share(points, most);
-        div()
-            .flex_1()
-            .rounded_t(px(6.))
-            .rounded_b(px(2.))
-            .bg(colour)
-            .with_animation(
-                id,
-                // `.gy`: 700 ms (`Sprints.dc.html:32`).
-                Animation::new(Duration::from_millis(700)).with_easing(motion::delayed(0, 700)),
-                move |bar, t| bar.h(px(height * t)),
+            .child(
+                div()
+                    .font_features(theme::tabular())
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(page.tx)
+                    .child(done.to_string()),
             )
-    };
-    let card = card(p)
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(56.))
+                    .rounded_t(px(7.))
+                    .rounded_b(px(3.))
+                    .bg(page.acc)
+                    .with_animation(
+                        ("sprints-completed", at),
+                        // `.gy`: .5 s.
+                        Animation::new(Duration::from_millis(500))
+                            .with_easing(motion::delayed(0, 500)),
+                        move |bar, t| bar.h(px(height * t)),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(page.mu)
+                    .child(sprint.name.replace("Sprint ", "S")),
+            )
+    });
+    kit::card(page)
         .id("sprints-velocity")
         .role(Role::Group)
         .aria_label("Velocity")
-        .py(px(18.))
-        .px(px(20.))
+        .px(px(16.))
+        .pt(px(13.))
+        .pb(px(16.))
         .flex()
         .flex_col()
-        .gap(px(14.))
+        .gap(px(16.))
+        .child(kit::card_head(
+            "Velocity",
+            Some(kit::sub(
+                "sprints-velocity-sub",
+                "Points finished per sprint",
+                page,
+            )),
+            page,
+        ))
         .child(
             div()
-                .flex()
-                .items_center()
-                .gap(px(14.))
-                .child(heading("Velocity", 15.).flex_1())
-                .child(legend("Committed", page.b4))
-                .child(legend("Completed", page.acc)),
-        )
-        .child(
-            div()
-                .h(px(180.))
-                .px(px(8.))
+                .h(px(170.))
                 .flex()
                 .items_end()
-                .gap(px(28.))
-                .children(shown.iter().enumerate().map(|(at, sprint)| {
-                    let (done, committed) = (sprint.points.done, sprint.points.committed);
-                    div()
-                        .id(("sprints-velocity-sprint", at))
-                        .role(Role::Group)
-                        .aria_label(SharedString::from(format!(
-                            "{}, completed {done} of {committed} points",
-                            sprint.name
-                        )))
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .w_full()
-                                .max_w(px(120.))
-                                .h(px(150.))
-                                .flex()
-                                .items_end()
-                                .gap(px(6.))
-                                .child(bar(("sprints-committed", at), committed, page.b4))
-                                .child(bar(("sprints-completed", at), done, page.acc)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .text_size(px(12.))
-                                .text_color(page.mu)
-                                .child(format!("{} \u{b7} ", sprint.name))
-                                .child(
-                                    mono(format!("{done}/{committed}"), 12.).text_color(page.tx2),
-                                ),
-                        )
-                })),
-        );
-    motion::rise_over("sprints-in-velocity", card, 0, 350).into_any_element()
+                .gap(px(14.))
+                .children(columns),
+        )
 }

@@ -972,6 +972,7 @@ impl Workspace {
     fn sheet_fits(&self) -> bool {
         !self.screen_open()
             || self.backlog.is_some()
+            || self.sprints.is_some()
             || self.github.is_some()
             || self.timeline.is_some()
     }
@@ -1063,12 +1064,11 @@ impl Workspace {
         if self.mine.is_some() {
             return self.step_mine(rows, window, cx);
         }
-        if self.reports.is_some()
-            || self.timesheet.is_some()
-            || self.docs.is_some()
-            || self.sprints.is_some()
-        {
+        if self.reports.is_some() || self.timesheet.is_some() || self.docs.is_some() {
             return;
+        }
+        if self.sprints.is_some() {
+            return self.step_sprints(rows, window, cx);
         }
         if self.backlog.is_some() {
             return self.step_backlog(rows, window, cx);
@@ -1127,6 +1127,7 @@ impl Workspace {
         if self.close_insights_menu(window, cx)
             || self.close_reports_menu(window, cx)
             || self.close_timesheet_menu(window, cx)
+            || self.close_page_menu(window, cx)
         {
             return;
         }
@@ -1160,6 +1161,7 @@ impl Workspace {
             || self.leave_composer(window, cx)
             || self.revert_title(window, cx)
             || !std::mem::take(&mut self.list.chosen).is_empty()
+            || self.clear_page_picks(window, cx)
             // The sheet lies over the page.
             || (self.sheet_fits() && self.panel_shown() && self.close_panel(window, cx))
             || self.close_people(window, cx)

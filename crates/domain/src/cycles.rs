@@ -103,6 +103,8 @@ pub struct SprintPoints {
     pub done: u32,
     pub review_tasks: u32,
     pub review: u32,
+    /// In progress and not in review.
+    pub doing: u32,
 }
 
 impl SprintPoints {
@@ -120,7 +122,14 @@ impl SprintPoints {
         } else if review {
             self.review_tasks += 1;
             self.review += points;
+        } else if category == StatusCategory::InProgress {
+            self.doing += points;
         }
+    }
+
+    /// The points nobody has started.
+    pub const fn to_do(&self) -> u32 {
+        self.committed - self.done - self.review - self.doing
     }
 }
 

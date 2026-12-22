@@ -224,7 +224,7 @@ pub(crate) fn meter_marked(parts: &[(f32, Rgba)], ticks: &[(f32, Rgba)], p: &Pal
                 .map(|(at, (share, color))| {
                     let share = share.min(1.);
                     let color = *color;
-                    div().h_full().bg(color).with_spring(
+                    div().h_full().rounded(px(3.)).bg(color).with_spring(
                         ("meter-part", at),
                         gpui_kit::SpringAnimation::new(motion::METER_SPRING)
                             .to(share)

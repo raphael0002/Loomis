@@ -10,12 +10,12 @@ use domain::{
 };
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::{
-    AnyElement, Bounds, Div, Entity, FocusHandle, FontWeight, Pixels, Role, ScrollHandle,
-    SharedString, Stateful, Subscription, Window, canvas,
+    AnyElement, Div, Entity, FocusHandle, FontWeight, Role, SharedString, Stateful, Subscription,
+    Window,
     component::input::{Input, InputEvent, InputState},
-    div, point,
+    div,
     prelude::*,
-    relative, size,
+    relative,
 };
 use protocol::{IssuePatch, Op, Set};
 use uuid::Uuid;
@@ -27,7 +27,11 @@ use super::{
     planning::{date_text, day_text, today},
     project_header::avatar_slots,
     sidebar::control,
-    sprints,
+    sprints::{
+        self,
+        lines::{Rows, Walk, lines},
+        menu::Menus,
+    },
 };
 use crate::{
     components::{
@@ -77,10 +81,8 @@ impl Kind {
 pub(super) struct Screen {
     /// The screen itself, focused while it has no rows, so keys still work.
     pub(super) focus: FocusHandle,
-    rows: HashMap<IssueId, FocusHandle>,
-    scroll: ScrollHandle,
-    /// The row last focused: J and K go on from it.
-    here: Option<IssueId>,
+    pub(super) walk: Walk,
+    pub(super) menus: Menus,
     /// Narrows the backlog and the sprint to items whose key or title holds it.
     search: Entity<InputState>,
     query: String,
@@ -185,9 +187,8 @@ impl Workspace {
             });
             let screen = Screen {
                 focus: cx.focus_handle(),
-                rows: HashMap::new(),
-                scroll: ScrollHandle::new(),
-                here: None,
+                walk: Walk::new(),
+                menus: Menus::default(),
                 search,
                 query: String::new(),
                 _search: events,
@@ -212,23 +213,6 @@ impl Workspace {
         true
     }
 
-    fn row_focus(&mut self, id: IssueId, cx: &mut Context<Self>) -> Option<FocusHandle> {
-        let rows = &mut self.backlog.as_mut()?.rows;
-        let focus = rows.entry(id);
-        Some(
-            focus
-                .or_insert_with(|| cx.focus_handle().tab_stop(true))
-                .clone(),
-        )
-    }
-
-    fn row_focused(&self, id: IssueId, window: &Window) -> bool {
-        let screen = self.backlog.as_ref();
-        screen
-            .and_then(|screen| screen.rows.get(&id))
-            .is_some_and(|focus| focus.is_focused(window))
-    }
-
     /// J and K: the next or previous item, through the sprint's rows into the backlog's.
     pub(super) fn step_backlog(
         &mut self,
@@ -242,7 +226,7 @@ impl Workspace {
         if self.panel_shown() {
             return;
         }
-        let (query, kind, here) = (screen.query.clone(), screen.kind, screen.here);
+        let (query, kind) = (screen.query.clone(), screen.kind);
         let (backlog, target) = self.plan_board(project);
         let planned = target.map_or_else(Vec::new, |target| target.items);
         let order: Vec<IssueId> = planned
@@ -251,57 +235,9 @@ impl Workspace {
             .filter(|item| kind.holds(item.kind) && item.matches(&query))
             .map(|item| item.id)
             .collect();
-        // Back from an open task, no row has focus.
-        let at = order
-            .iter()
-            .position(|id| self.row_focused(*id, window))
-            .or_else(|| order.iter().position(|id| Some(*id) == here));
-        let last = order.len().saturating_sub(1);
-        let next = at.map_or(0, |at| at.saturating_add_signed(delta).min(last));
-        let Some(&id) = order.get(next) else {
-            return;
-        };
-        if let Some(focus) = self.row_focus(id, cx) {
-            focus.focus(window, cx);
-        }
-        // Forgotten, so that a row scrolled out of view shows again even when J stays on it.
         if let Some(screen) = &mut self.backlog {
-            screen.here = None;
+            screen.walk.step(&order, delta, window, cx);
         }
-        cx.notify();
-    }
-
-    /// Which of `items` has focus, and `here` with it. A row focus just came to by a key is
-    /// scrolled to show whole; under a click the page stands still.
-    fn follow_focus(
-        &mut self,
-        items: &[Item],
-        list: Bounds<Pixels>,
-        height: Pixels,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        let at = items
-            .iter()
-            .position(|item| self.row_focused(item.id, window))?;
-        let screen = self.backlog.as_mut()?;
-        let moved = screen.here.replace(items[at].id) != Some(items[at].id);
-        if moved && window.last_input_was_keyboard() {
-            let (top, view) = (list.top() + height * at, screen.scroll.bounds());
-            let by = if top < view.top() {
-                view.top() - top
-            } else {
-                (view.bottom() - top - height).min(px(0.))
-            };
-            if by != px(0.) {
-                let offset = screen.scroll.offset();
-                screen.scroll.set_offset(point(offset.x, offset.y + by));
-                // This frame is laid out already, and a notify while drawing is dropped.
-                let workspace = cx.entity_id();
-                cx.defer(move |cx| cx.notify(workspace));
-            }
-        }
-        Some(at)
     }
 
     /// Whether the user may plan `project`'s issues, and whether they may start sprints.
@@ -540,11 +476,11 @@ pub(super) fn render(
         screen.new_item.clone(),
         screen.start.clone(),
     );
-    let scroll = screen.scroll.clone();
+    let scroll = screen.walk.scroll.clone();
     let planned = target.as_ref().map_or(&[][..], |target| &target.items[..]);
     let (counts, summary) = totals(planned, &backlog);
     let shown = |item: &Item| kind.holds(item.kind) && item.matches(&query);
-    let sprint_rows = lines(
+    let sprint_rows = rows(
         planned.iter().filter(|item| shown(item)).cloned().collect(),
         move |item| (may_plan && !item.done).then_some(Move::Out),
         cx,
@@ -554,7 +490,7 @@ pub(super) fn render(
         .filter(|_| may_plan)
         .map(|target| (target.id, target.name.clone()));
     let rest = (count(backlog.len()), points(&backlog));
-    let backlog_rows = lines(
+    let backlog_rows = rows(
         backlog.into_iter().filter(shown).collect(),
         move |_| into.clone().map(|(id, name)| Move::Into(id, name)),
         cx,
@@ -997,54 +933,25 @@ fn rest_card(
         )
 }
 
-/// How many rows are drawn past each edge of the view.
-const SPARE: f32 = 4.;
-
-/// The rows of one list and how many there are. Only those in view are drawn, with both ends and
-/// the focused row's neighbours, so that Tab enters, walks and leaves the list in order.
-fn lines(
+/// The rows of one list and how many there are.
+fn rows(
     items: Vec<Item>,
     action: impl Fn(&Item) -> Option<Move> + 'static,
     cx: &mut Context<Workspace>,
 ) -> (usize, AnyElement) {
-    let (count, height) = (items.len(), px(ROW));
-    let workspace = cx.entity();
-    let drawn = canvas(
-        move |bounds, window, cx| {
-            let seen = window.content_mask().bounds;
-            let (from, to) = (seen.top() - height * SPARE, seen.bottom() + height * SPARE);
-            let mut rows = workspace.update(cx, |this, cx| {
-                let focused = this.follow_focus(&items, bounds, height, window, cx);
-                let p = theme::palette(cx);
-                let mut rows = Vec::new();
-                for (at, item) in items.iter().enumerate() {
-                    let top = bounds.top() + height * at;
-                    let near = at == 0
-                        || at + 1 == items.len()
-                        || focused.is_some_and(|focused| focused.abs_diff(at) <= 1);
-                    if !near && !(from..to).contains(&top) {
-                        continue;
-                    }
-                    if let Some(focus) = this.row_focus(item.id, cx) {
-                        rows.push((top, row(item, &focus, action(item), &p, cx)));
-                    }
-                }
-                rows
-            });
-            for (top, row) in &mut rows {
-                let space = size(bounds.size.width.into(), height.into());
-                row.layout_as_root(space, window, cx);
-                row.prepaint_at(point(bounds.left(), *top), window, cx);
-            }
-            rows
-        },
-        |_, mut rows, window, cx| {
-            for (_, row) in &mut rows {
-                row.paint(window, cx);
-            }
-        },
+    let count = items.len();
+    let rows = Rows {
+        items,
+        height: ROW,
+        id: |item: &Item| item.id,
+        walk: |this| this.backlog.as_mut().map(|screen| &mut screen.walk),
+    };
+    let drawn = lines(
+        rows,
+        move |_, item, line, cx| row(item, line.focus, action(item), line.p, cx),
+        cx,
     );
-    (count, drawn.w_full().h(height * count).into_any_element())
+    (count, drawn)
 }
 
 /// Where an issue's button sends it.

@@ -148,6 +148,10 @@ icons! {
     Github => stroke "1.8", "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 9a9 9 0 0 1-9 9";
     More => fill "M6 13.5a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3zM12 13.5a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3zM18 13.5a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3z";
     UserPlus => stroke "1.8", "M15 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1M8.5 11a3.5 3.5 0 1 0 0-7a3.5 3.5 0 1 0 0 7M19 8v6M16 11h6";
+    User => stroke "1.8", "M12 12a4 4 0 1 0 0-8a4 4 0 1 0 0 8zM4 21c1-4 4-6 8-6s7 2 8 6";
+    Bolt => stroke "1.8", "M13 3L5 14h6l-1 7l8-11h-6z";
+    Bars => stroke "1.8", "M5 20v-4M12 20V10M19 20V4";
+    Ring => stroke "1.8", "M12 21a9 9 0 1 0 0-18a9 9 0 1 0 0 18z";
     Stop => fill "M6 6h12v12H6z";
     Play => fill "M7 4.5v15a1 1 0 0 0 1.5.9l12-7.5a1 1 0 0 0 0-1.8l-12-7.5A1 1 0 0 0 7 4.5z";
     StatusBacklog => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2" stroke-dasharray="1.5 3.2"/>"##;
