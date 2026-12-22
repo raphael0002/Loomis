@@ -123,7 +123,8 @@ impl Workspace {
         let dates = (row.start, row.target);
         let figures = match model.insights(InsightsOf::Project(project)) {
             Loaded::Ready(report) => Ok(Figures {
-                people: people(report, &model),
+                // The report in hand may be from before a change of role.
+                people: people(report, &model).filter(|_| may_dates),
                 charts: charts(report, dates),
             }),
             Loaded::Loading if self.engine.watch().borrow().connection != Connection::Online => {

@@ -64,7 +64,7 @@ pub(super) struct Screen {
     /// The project whose row is open.
     pub(super) open: Option<ProjectId>,
     /// The open row's Project dates and Time & budget.
-    foot: [FocusHandle; 2],
+    pub(super) foot: [FocusHandle; 2],
     /// One button per table row, in order.
     opens: Vec<FocusHandle>,
     /// One legend row per project, by name.

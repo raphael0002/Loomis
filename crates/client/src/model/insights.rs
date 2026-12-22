@@ -78,11 +78,11 @@ pub(crate) fn touches(row: &Row, scope: InsightsOf) -> bool {
         Row::ProjectProfit(r) => covers(r.project),
         Row::Purged(r) => covers(r.project),
         Row::Cycle(r) => covers(r.project),
-        // The zone moves which day is today.
-        Row::Rate(_) | Row::Currency(_) | Row::TimeZone(_) => true,
-        Row::Member(_)
-        | Row::View(_)
-        | Row::ProjectMember(_)
+        // Who runs the project decides whose hours the report names.
+        Row::ProjectMember(r) => covers(r.project),
+        // A member's role reaches every project; the zone moves which day is today.
+        Row::Member(_) | Row::Rate(_) | Row::Currency(_) | Row::TimeZone(_) => true,
+        Row::View(_)
         | Row::Comment(_)
         | Row::Reaction(_)
         | Row::Notification(_)

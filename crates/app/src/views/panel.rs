@@ -682,6 +682,7 @@ impl Workspace {
                 spots::held(&self.panel.as_ref()?.properties[*property as usize])
             }
             Aim::Filter | Aim::Grouping | Aim::Order => spots::named("filter"),
+            Aim::Dates(_) => spots::held(&self.reports.as_ref()?.foot[0]),
             _ => None,
         };
         spots::pressed(window)

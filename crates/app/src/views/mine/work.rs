@@ -444,7 +444,7 @@ impl Workspace {
     }
 
     /// Ticks every task on the page: not those in a folded group, nor those a board column still
-    /// has behind "Show more".
+    /// has behind "Show more". The columns keep that length, so no ticked card is hidden later.
     pub(super) fn choose_all_work(&mut self, cx: &mut Context<Self>) {
         let Some(shown) = self.work_shown(cx) else {
             return;
@@ -453,9 +453,12 @@ impl Workspace {
             return;
         };
         let mut chosen = HashSet::new();
+        let mut longer = work.longer.clone();
         for group in &shown.groups {
             let drawn = if work.board {
-                self.cards_of(group)
+                let drawn = self.cards_of(group);
+                longer.insert(group.key, drawn);
+                drawn
             } else if work.folded.contains(&group.key) {
                 0
             } else {
@@ -465,6 +468,7 @@ impl Workspace {
         }
         if let Some(work) = self.work_mut() {
             work.chosen = chosen;
+            work.longer = longer;
         }
         cx.notify();
     }

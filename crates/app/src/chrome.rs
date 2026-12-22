@@ -69,7 +69,7 @@ pub(crate) fn plain(window: &Window, p: &Palette) -> Stateful<Div> {
         theme::Mode::Light => ("Switch to dark theme", Icon::Moon),
         theme::Mode::Dark => ("Switch to light theme", Icon::Sun),
     };
-    let right = div().mr(px(8.)).child(
+    let right = div().mr(px(2.)).child(
         button("theme", label, icon, p)
             .tab_index(0)
             .on_click(|_, window, cx| theme::toggle(window, cx)),
