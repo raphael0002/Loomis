@@ -974,7 +974,7 @@ fn members(
         ui::primary("people-invite", "Invite people", invite_button, p)
             .on_click(cx.listener(|this, _, window, cx| this.start_invite(window, cx)))
             .child(ui::icon(Icon::Plus, 14., p.on_primary))
-            .child("Invite people")
+            .child(ui::words("Invite people"))
     });
     let alone = shown.len() < 2;
     div()

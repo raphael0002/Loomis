@@ -669,13 +669,13 @@ fn time_controls(
     let glyph = if running { Icon::Stop } else { Icon::Play };
     let log = ui::sheet_button("time-log", "Log, Shift+T", false, p)
         .text_size(px(12.5))
-        .child("Log")
+        .child(ui::words("Log"))
         .on_click(cx.listener(|this, _, window, cx| this.log_typed(window, cx)));
     let timer = ui::sheet_button("timer-toggle", label, true, p)
         .text_size(px(12.5))
         .gap(px(6.))
         .child(ui::icon(glyph, 11., page.onpri))
-        .child(label)
+        .child(ui::words(label))
         .on_click(cx.listener(|this, _, _, cx| this.toggle_timer(cx)));
     let input = div()
         .debug_selector(|| "time-field".to_owned())

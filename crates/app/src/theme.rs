@@ -73,7 +73,6 @@ pub(crate) struct Palette {
     pub(crate) warn_bg: Rgba,
     pub(crate) bad: Rgba,
     pub(crate) bad_bg: Rgba,
-    pub(crate) info_bg: Rgba,
     pub(crate) key: Rgba,
     /// Popovers and menus.
     pub(crate) popover: Rgba,
@@ -138,7 +137,6 @@ impl Palette {
             warn_bg: t.warn_bg,
             bad: t.bad_fg,
             bad_bg: t.bad_bg,
-            info_bg: t.info_bg,
             key: bar.kbd,
             popover: bar.pop,
             close: tokens::CLOSE_HOVER,

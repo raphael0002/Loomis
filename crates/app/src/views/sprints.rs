@@ -646,7 +646,7 @@ fn toolbar(
                 .gap(px(7.))
                 .on_click(cx.listener(|this, _, window, cx| this.open_backlog(window, cx)))
                 .child(ui::icon(Icon::Bolt, 15., page.tx))
-                .child("Plan in Backlog"),
+                .child(ui::words("Plan in Backlog")),
         );
     }
     let (search, add) = (screen.search.clone(), screen.add.clone());
@@ -691,7 +691,7 @@ fn toolbar(
                             }
                         }))
                         .child(ui::icon(Icon::Plus, 14., page.onpri))
-                        .child("Add from backlog"),
+                        .child(ui::words("Add from backlog")),
                 )
                 .children(menu),
         )
@@ -754,7 +754,7 @@ fn everyone(
                     this.press_menu(&"sprints-everyone".into(), event, window, cx);
                 }))
                 .child(ui::icon(Icon::Lines, 15., page.tx))
-                .child(name)
+                .child(ui::words(name))
                 .child(ui::icon(Icon::ChevronDown, 12., page.tx)),
         )
         .children(menu)

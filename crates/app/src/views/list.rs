@@ -1793,7 +1793,7 @@ fn no_project(model: &client::Model, p: &theme::Palette) -> Div {
         .child("A project holds its tasks, timeline, sprints, documents and budget in one place.")
         .child(
             ui::sheet_button("first-project", "Create project", true, p)
-                .child("Create project")
+                .child(ui::words("Create project"))
                 .mt(px(8.))
                 .tooltip("Create project, Ctrl+Shift+N")
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateProject), cx)),

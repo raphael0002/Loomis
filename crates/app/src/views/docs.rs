@@ -452,7 +452,7 @@ fn toolbar(
                     .tooltip("Upload documents, or drop files on this page")
                     .on_click(cx.listener(|this, _, window, cx| this.upload_docs(window, cx)))
                     .child(ui::icon(Icon::Upload, 14., page.onpri))
-                    .child("Upload"),
+                    .child(ui::words("Upload")),
             )
         })
 }

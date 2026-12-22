@@ -746,7 +746,7 @@ fn header(
             .gap(px(7.))
             .on_click(cx.listener(|this, _, window, cx| this.open_sprints(window, cx)))
             .child(ui::icon(Icon::Bolt, 15., page.tx))
-            .child("View sprints")
+            .child(ui::words("View sprints"))
     });
     div()
         .flex()
@@ -865,7 +865,7 @@ fn toolbar(
                     }
                 }))
                 .child(ui::icon(Icon::Plus, 14., page.onpri))
-                .child("New item"),
+                .child(ui::words("New item")),
         )
 }
 
@@ -920,7 +920,7 @@ fn sort_button(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -
                     this.press_menu(&"backlog-sort".into(), event, window, cx);
                 }))
                 .child(ui::icon(Icon::Sort, 15., page.tx))
-                .child(format!("Sort: {name}"))
+                .child(ui::words(format!("Sort: {name}")))
                 .child(ui::icon(Icon::ChevronDown, 12., page.tx)),
         )
         .children(menu)
@@ -1109,7 +1109,7 @@ fn add_row(this: &mut Workspace, window: &Window, p: &Palette, cx: &mut Context<
                         .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                             this.press_menu(&"backlog-new-kind".into(), event, window, cx);
                         }))
-                        .child(name)
+                        .child(ui::words(name))
                         .child(ui::icon(Icon::ChevronDown, 11., page.tx2)),
                 )
                 .children(menu),
@@ -1139,7 +1139,7 @@ fn sprint_card(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.start_sprint(&name, starts, (planned, capacity), cx);
                 }))
-                .child("Start sprint")
+                .child(ui::words("Start sprint"))
         });
     let over = over(planned, capacity).is_some();
     let room = match capacity {
@@ -1231,7 +1231,7 @@ fn no_sprint(
         ui::primary("sprint-new", "New sprint", &screen.start, p)
             .h(px(32.))
             .on_click(cx.listener(|this, _, _, cx| this.new_sprint(cx)))
-            .child("New sprint")
+            .child(ui::words("New sprint"))
     });
     kit::card(&page)
         .id("backlog-sprint")

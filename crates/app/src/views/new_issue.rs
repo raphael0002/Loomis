@@ -269,7 +269,7 @@ impl NewIssue {
                 ui::sheet_button("cancel-issue", "Cancel", false, p)
                     .track_focus(&self.cancel)
                     .font_weight(FontWeight::NORMAL)
-                    .child("Cancel")
+                    .child(ui::words("Cancel"))
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(Dismiss), cx)),
             )
             .child(
@@ -277,7 +277,7 @@ impl NewIssue {
                     .track_focus(&self.create)
                     .px(px(14.))
                     .opacity(if self.blank { 0.4 } else { 1. })
-                    .child("Create task")
+                    .child(ui::words("Create task"))
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             )
     }

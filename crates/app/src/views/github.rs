@@ -478,7 +478,7 @@ pub(super) fn render_section(
                             .px(px(10.))
                             .rounded(px(8.))
                             .text_size(px(12.5))
-                            .child("Copy branch name")
+                            .child(ui::words("Copy branch name"))
                             .on_click(cx.listener(|this, _, _, cx| this.copy_branch(cx))),
                     ),
             )
@@ -811,7 +811,7 @@ fn connect_button(
         .border_color(tokens::page(p.mode).b2)
         .tooltip("Connect repository, N")
         .on_click(|_, window, cx| window.dispatch_action(Box::new(ConnectRepository), cx))
-        .child(text)
+        .child(ui::words(text))
 }
 
 fn repo_list(

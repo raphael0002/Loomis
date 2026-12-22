@@ -912,7 +912,7 @@ fn composer(
                                     .h(px(30.))
                                     .rounded(px(8.))
                                     .text_size(px(12.5))
-                                    .child("Cancel")
+                                    .child(ui::words("Cancel"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.leave_composer(window, cx);
                                     })),
@@ -924,7 +924,7 @@ fn composer(
                                 .rounded(px(8.))
                                 .text_size(px(12.5))
                                 .opacity(if empty { 0.4 } else { 1. })
-                                .child(send)
+                                .child(ui::words(send))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.send_comment(window, cx);
                                 })),

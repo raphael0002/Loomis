@@ -424,7 +424,7 @@ pub(super) fn render(
     let add = ui::primary("sheet-log", "Log time", &log.add, p)
         .h(px(34.))
         .on_click(cx.listener(|this, _, window, cx| this.log_line(window, cx)))
-        .child("Log time");
+        .child(ui::words("Log time"));
     card("sheet-log-bar", "Log time", &page)
         .when(within, |bar| bar.border_color(page.acc).shadow(glow()))
         .p(px(8.))

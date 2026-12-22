@@ -1472,7 +1472,7 @@ fn footer(meta: String, done: bool, p: &theme::Palette) -> Div {
             ui::sheet_button("panel-archive", "Delete", false, p)
                 .accessibility_label("Delete, Ctrl+Delete")
                 .text_color(page.bad_fg)
-                .child("Delete")
+                .child(ui::words("Delete"))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ArchiveIssue), cx)),
         )
         .child(
@@ -1481,7 +1481,7 @@ fn footer(meta: String, done: bool, p: &theme::Palette) -> Div {
                 .px(px(14.))
                 .gap(px(6.))
                 .child(ui::icon(Icon::MarkDone, 13., page.onpri))
-                .child(label)
+                .child(ui::words(label))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleDone), cx)),
         )
 }

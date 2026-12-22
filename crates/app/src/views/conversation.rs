@@ -922,12 +922,11 @@ fn send_button(
         // The kit keeps these over its disabled look; the design only fades it.
         .bg(page.pri)
         .text_color(page.onpri)
-        .text_size(px(13.))
         .disabled(blank)
         .when(blank, |button| button.opacity(0.4))
         .on_click(cx.listener(|this, _, window, cx| {
             this.send_inbox_message(window, cx);
         }))
-        .child(div().text_size(px(13.)).child("Send"))
+        .child(ui::words("Send"))
         .child(ui::icon(Icon::Send, 13., page.onpri))
 }

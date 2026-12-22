@@ -543,7 +543,7 @@ fn header(
             .px(px(12.))
             .rounded(px(10.))
             .on_click(cx.listener(|this, _, window, cx| this.move_week(None, window, cx)))
-            .child("This week")
+            .child(ui::words("This week"))
     });
     let switch = div()
         .id("sheet-week")
@@ -592,7 +592,7 @@ fn header(
         ui::primary("sheet-submit", "Submit week", &screen.submit, p)
             .on_click(cx.listener(|this, _, _, cx| this.submit_week(cx)))
             .child(ui::icon(Icon::EventStatus, 14., page.onpri))
-            .child("Submit week")
+            .child(ui::words("Submit week"))
     });
     div()
         .flex()
@@ -749,7 +749,7 @@ fn toolbar(
             .gap(px(7.))
             .on_click(cx.listener(|this, _, _, cx| this.copy_last_week(cx)))
             .child(ui::icon(Icon::Copy, 15., page.tx))
-            .child("Copy last week")
+            .child(ui::words("Copy last week"))
     });
     div()
         .flex()

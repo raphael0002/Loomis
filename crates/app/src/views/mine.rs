@@ -524,7 +524,7 @@ fn header(title: String, subtitle: String, new_issue: &FocusHandle, p: &theme::P
             ui::primary("home-new-issue", "New issue", new_issue, p)
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
                 .child(ui::icon(Icon::Plus, 14., p.on_primary))
-                .child("New issue"),
+                .child(ui::words("New issue")),
         )
 }
 

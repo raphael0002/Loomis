@@ -624,7 +624,7 @@ fn top(this: &Workspace, p: &theme::Palette) -> Div {
                 .font_weight(FontWeight::MEDIUM)
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
                 .child(ui::icon(Icon::Plus, 14., tokens::sidebar(p.mode).tx))
-                .child("Create task"),
+                .child(ui::words("Create task")),
         )
         .child(tip(
             outlined(collapse, "collapse-sidebar")

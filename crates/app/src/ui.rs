@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 pub(crate) use gpui_kit::component::button::Button;
-use gpui_kit::component::{Sizable, Size, button::ButtonVariants};
+use gpui_kit::component::{Sizable, button::ButtonVariants};
 
 use crate::{
     icons::Icon,
@@ -19,10 +19,9 @@ use crate::{
     theme::{self, Palette},
 };
 
-/// 13 px text in a kit button, which draws its content at 0.875 of a size given in pixels and
-/// ignores a `text_size` set on the button.
-fn text_13() -> Size {
-    Size::Size(px(13. / 0.875))
+/// The 13 px text of a button: the kit's own button draws 12, 14 or 16 px whatever it is told.
+pub(crate) fn words(text: impl Into<SharedString>) -> Div {
+    div().text_size(px(13.)).child(text.into())
 }
 
 /// An icon, tinted.
@@ -195,7 +194,6 @@ pub(crate) fn outlined(
         .flex_none()
         .h(px(36.))
         .rounded(px(9.))
-        .with_size(text_13())
         .font_weight(FontWeight::MEDIUM)
         .text_color(p.text)
 }
@@ -365,7 +363,6 @@ pub(crate) fn primary(
         .h(px(36.))
         .px(px(14.))
         .rounded(px(10.))
-        .with_size(text_13())
         .font_weight(FontWeight::MEDIUM)
         .text_color(p.on_primary)
 }
@@ -385,7 +382,6 @@ pub(crate) fn sheet_button(
         .h(px(34.))
         .px(px(12.))
         .rounded(px(9.))
-        .with_size(text_13())
         .font_weight(FontWeight::MEDIUM);
     if main {
         button.primary().text_color(p.on_primary)

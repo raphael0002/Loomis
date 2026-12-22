@@ -987,7 +987,7 @@ fn header(
                         this.press_insights_button(kind, event, window, cx);
                     }))
                     .child(ui::icon(icon, 15., page.tx))
-                    .child(label)
+                    .child(ui::words(label))
                     .child(
                         div()
                             .opacity(0.6)

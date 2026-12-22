@@ -67,7 +67,7 @@ fn title(
         .gap(px(7.))
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))
         .child(ui::icon(Icon::UserPlus, 15., p.text))
-        .child("Invite");
+        .child(ui::words("Invite"));
     div()
         .flex()
         .items_start()
@@ -488,7 +488,7 @@ fn toolbar(
         ui::primary("new-issue", "New task", &this.list.new_issue, p)
             .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
             .child(ui::icon(Icon::Plus, 14., p.on_primary))
-            .child("New task")
+            .child(ui::words("New task"))
     });
     let row = div().flex().items_center().gap(px(10.)).child(tabs);
     if wide {

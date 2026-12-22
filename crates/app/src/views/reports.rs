@@ -581,7 +581,7 @@ fn toolbar(
         .aria_expanded(open)
         .on_click(cx.listener(Workspace::press_export))
         .child(ui::icon(Icon::ExportMain, 14., page.onpri))
-        .child("Export")
+        .child(ui::words("Export"))
         .child(
             div()
                 .opacity(0.7)

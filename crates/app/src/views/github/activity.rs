@@ -433,7 +433,7 @@ fn repo_button(
                     this.press_menu(&"git-repo".into(), event, window, cx);
                 }))
                 .child(ui::icon(Icon::Lines, 15., page.tx))
-                .child(name)
+                .child(ui::words(name))
                 .child(ui::icon(Icon::ChevronDown, 12., page.tx)),
         )
         .children(menu)
