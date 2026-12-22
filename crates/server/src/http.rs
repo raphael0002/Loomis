@@ -97,8 +97,8 @@ pub async fn serve(
             limited,
         ));
     let api = api_routes(Arc::clone(&api_limit));
-    // GitHub signs each delivery; the limit, and the handler reading at most `BODY_MAX` once the
-    // repo is known, bound what an unsigned flood costs.
+    // GitHub signs each delivery; the limit, and the handler's own caps on size, time and large
+    // bodies at once, bound what an unsigned flood costs.
     let hooks = Router::new()
         .route("/github/{repo}", post(crate::github::hook))
         .route_layer(middleware::from_fn_with_state(
@@ -168,7 +168,7 @@ fn per_client() -> Limiter {
 
 /// GitHub delivers every workspace's hooks from a few shared addresses and does not retry a
 /// refused delivery on its own, so the bucket is wide; with the body cap it still bounds what a
-/// burst holds in memory (200 x 2 MB).
+/// burst holds in memory (200 x 2 MB, and the few large ones `github` lets in).
 fn hooks() -> Limiter {
     Limiter::new(200, 20)
 }

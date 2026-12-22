@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT i.id, i.state_id, s.category FROM issues i JOIN workflow_states s ON s.id = i.state_id WHERE i.project_id = $1 AND i.number = $2 AND i.archived_at IS NULL",
+  "query": "SELECT id, category, sort_key FROM workflow_states WHERE project_id = $1 AND category = $2 AND archived_at IS NULL ORDER BY lower(name) = $3 DESC, sort_key LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -9,24 +9,13 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "issues",
+            "table": "workflow_states",
             "name": "id"
           }
         }
       },
       {
         "ordinal": 1,
-        "name": "state_id",
-        "type_info": "Uuid",
-        "origin": {
-          "Table": {
-            "table": "issues",
-            "name": "state_id"
-          }
-        }
-      },
-      {
-        "ordinal": 2,
         "name": "category",
         "type_info": "Text",
         "origin": {
@@ -35,12 +24,24 @@
             "name": "category"
           }
         }
+      },
+      {
+        "ordinal": 2,
+        "name": "sort_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workflow_states",
+            "name": "sort_key"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
         "Uuid",
-        "Int4"
+        "Text",
+        "Text"
       ]
     },
     "nullable": [
@@ -49,5 +50,5 @@
       false
     ]
   },
-  "hash": "5f1631db7b30ff6c7ab61b527390bb4e3da17de1cf992ec0ccbea422264b28ba"
+  "hash": "10f6ef4b6bbde0a28e0420e6b24deb67dbf66723407a5790bca4999a7ce7a5f3"
 }

@@ -1,6 +1,6 @@
 //! GitHub: which issues a branch, pull request or commit names, and how the default automations
 //! move them.
-use crate::StatusCategory;
+use crate::{SortKey, StatusCategory};
 
 /// Most issue references read from one branch, title, body or message.
 pub(crate) const REFS_MAX: usize = 20;
@@ -42,6 +42,13 @@ pub enum Move {
     Finish,
     /// Back to the state the pull request moved it from, if it is still where that put it.
     Revert,
+}
+
+/// Whether an automation may send an issue from one state to another, each given as its category
+/// and its place in the project's workflow: never back to an earlier column of the same category,
+/// such as from "Testing" to "In review".
+pub fn forward(from: (StatusCategory, &SortKey), to: (StatusCategory, &SortKey)) -> bool {
+    from.0 != to.0 || from.1 < to.1
 }
 
 /// Issues named in `text`, in order of first mention: a project key, a dash and a number, on

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO git_links (id, workspace_id, project_id, issue_id, repo_id, kind,\n                   external, title, url, state)\n               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)\n               ON CONFLICT (issue_id, repo_id, kind, external) DO UPDATE\n                   SET title = EXCLUDED.title, url = EXCLUDED.url, state = EXCLUDED.state,\n                       updated_at = now()\n                   WHERE (git_links.title, git_links.url, git_links.state)\n                       IS DISTINCT FROM (EXCLUDED.title, EXCLUDED.url, EXCLUDED.state)\n               RETURNING id, (xmax = 0) AS \"inserted!\", moved_from, moved_to,\n                   (extract(epoch FROM updated_at) * 1000)::bigint AS \"updated_ms!\"",
+  "query": "INSERT INTO git_links (id, workspace_id, project_id, issue_id, repo_id, kind,\n                   external, title, url, state, updated_at)\n               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,\n                   COALESCE($11::text::timestamptz, now()))\n               ON CONFLICT (issue_id, repo_id, kind, external) DO UPDATE\n                   SET title = EXCLUDED.title, url = EXCLUDED.url, state = EXCLUDED.state,\n                       updated_at = EXCLUDED.updated_at\n                   WHERE (git_links.title, git_links.url, git_links.state)\n                       IS DISTINCT FROM (EXCLUDED.title, EXCLUDED.url, EXCLUDED.state)\n               RETURNING id, (xmax = 0) AS \"inserted!\", moved_from, moved_to,\n                   (extract(epoch FROM updated_at) * 1000)::bigint AS \"updated_ms!\"",
   "describe": {
     "columns": [
       {
@@ -60,6 +60,7 @@
         "Text",
         "Text",
         "Text",
+        "Text",
         "Text"
       ]
     },
@@ -71,5 +72,5 @@
       null
     ]
   },
-  "hash": "adf10d80610f2f9df35baad1158050174700d67ef27e8d0274f57ad5135d3abc"
+  "hash": "2f5efd7c8c9531a64f4ac39b77c2d7d55789c48158b9da953c46956fbed6150c"
 }

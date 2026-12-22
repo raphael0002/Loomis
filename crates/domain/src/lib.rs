@@ -37,8 +37,8 @@ pub use day::Day;
 pub use error::DomainError;
 pub use gantt::{Edge, Scale, Span, violated, would_cycle};
 pub use github::{
-    GitEvent, IssueRef, Move, PullDelivery, PullState, automation, branch_name, issue_refs,
-    pull_event, pull_refs, repo_name, valid_secret,
+    GitEvent, IssueRef, Move, PullDelivery, PullState, automation, branch_name, forward,
+    issue_refs, pull_event, pull_refs, repo_name, valid_secret,
 };
 pub use home::{
     FocusRange, HomeCounts, SheetRow, Standing, WEEK_TARGET_MINUTES, WeekHours, home_counts,

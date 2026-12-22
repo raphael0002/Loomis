@@ -710,6 +710,7 @@ fn repo_list(
         .take(50)
         .collect();
     let count = shown.len();
+    let private = shown.iter().any(|repo| repo.private);
     let rows: Vec<AnyElement> = shown
         .into_iter()
         .enumerate()
@@ -725,6 +726,19 @@ fn repo_list(
                 .debug_selector(|| "github-search".to_owned())
                 .child(Input::new(search).aria_label("Search your repos")),
         )
+        .when(private, |list| {
+            let text = "Everyone who can see this project sees the names of a private repo's \
+                        branches, commits and pull requests.";
+            list.child(
+                div()
+                    .id("private-repos")
+                    .role(Role::Label)
+                    .aria_label(text)
+                    .text_size(px(12.))
+                    .text_color(p.text_muted)
+                    .child(text),
+            )
+        })
         .child(
             div()
                 .id("github-repos")

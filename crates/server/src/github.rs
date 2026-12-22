@@ -1,20 +1,34 @@
 //! GitHub webhooks (P1-M22). Each connected repo posts to `/github/{repo}`, signed with its own
 //! secret: a delivery is verified before it is parsed, applied at most once, and its links and
 //! status moves reach clients like any other change, made by "an integration".
+use std::{
+    collections::HashSet,
+    sync::{LazyLock, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
+
 use axum::{
     Form,
     body::{Body, Bytes, to_bytes},
-    extract::{FromRequest, Path, Request, State},
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header::CONTENT_TYPE},
+    extract::{DefaultBodyLimit, FromRequest, Path, Request, State},
+    http::{
+        HeaderMap, HeaderValue, Method, StatusCode,
+        header::{CONTENT_LENGTH, CONTENT_TYPE},
+    },
 };
 use domain::{
     GitEvent, IssueId, IssueRef, Move, ProjectId, PullDelivery, PullState, RepoId, SortKey,
-    StatusCategory, WorkflowStateId, WorkspaceId, automation, issue_refs, pull_event, pull_refs,
+    StatusCategory, WorkflowStateId, WorkspaceId, automation, forward, issue_refs, pull_event,
+    pull_refs,
 };
 use hmac::{Hmac, KeyInit, Mac};
 use protocol::{Change, GitLinkRow, Row};
 use serde::Deserialize;
 use sha2::Sha256;
+use tokio::{
+    sync::{Semaphore, SemaphorePermit},
+    time::timeout,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -23,13 +37,19 @@ use crate::{
     mutate::stamp_sql,
 };
 
-/// Largest delivery read: pull requests and pushes are kilobytes; a push listing thousands of
-/// changed files is refused rather than held in memory.
-pub(crate) const BODY_MAX: usize = 2 * 1024 * 1024;
+/// Largest delivery read at any time: pull requests and most pushes are kilobytes.
+const BODY_MAX: usize = 2 * 1024 * 1024;
+/// GitHub's own cap: a push listing thousands of changed files. Only `LARGE_AT_ONCE` of these
+/// are in memory at a time.
+const LARGE_MAX: usize = 25 * 1024 * 1024;
+const LARGE_AT_ONCE: usize = 2;
+const LARGE_WAIT: Duration = Duration::from_secs(4);
+/// How long a delivery may take to arrive: GitHub gives up after 10 s.
+const READ_TIME: Duration = Duration::from_secs(10);
+static LARGE: Semaphore = Semaphore::const_new(LARGE_AT_ONCE);
 const FORM: &str = "application/x-www-form-urlencoded";
-const COMMITS_MAX: usize = 100;
-/// Most issues one delivery links or moves: it runs under the workspace's writer lock.
-const LINKS_MAX: usize = 50;
+/// Most links one delivery makes: it runs under the workspace's writer lock.
+const LINKS_MAX: usize = 250;
 const TITLE_MAX: usize = 300;
 const EXTERNAL_MAX: usize = 255;
 const URL_MAX: usize = 500;
@@ -44,6 +64,8 @@ enum HookError {
     Malformed,
     #[error("delivery too large")]
     TooLarge,
+    #[error("too many large deliveries at once, or one that came too slowly")]
+    Busy,
     #[error(transparent)]
     Db(#[from] DbError),
 }
@@ -66,6 +88,7 @@ pub(crate) async fn hook(
         Err(HookError::Unsigned) => StatusCode::UNAUTHORIZED,
         Err(HookError::Malformed) => StatusCode::BAD_REQUEST,
         Err(HookError::TooLarge) => StatusCode::PAYLOAD_TOO_LARGE,
+        Err(HookError::Busy) => StatusCode::SERVICE_UNAVAILABLE,
         Err(HookError::Db(error)) => {
             tracing::error!(%error, "a GitHub delivery failed");
             StatusCode::INTERNAL_SERVER_ERROR
@@ -89,9 +112,7 @@ async fn receive(
     .await?
     .ok_or(HookError::Unknown)?;
     // Read only once the repo is known: an unknown address costs one lookup, not a body.
-    let body = to_bytes(body, BODY_MAX)
-        .await
-        .map_err(|_| HookError::TooLarge)?;
+    let (body, turn) = read(repo, headers, body).await?;
     let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
     if !signed(&found.secret, &body, header("x-hub-signature-256")) {
         return Err(HookError::Unsigned);
@@ -101,10 +122,13 @@ async fn receive(
         .ok_or(HookError::Malformed)?;
     let name = header("x-github-event").ok_or(HookError::Malformed)?;
     let event = if header("content-type").is_some_and(|kind| kind.starts_with(FORM)) {
-        parse(name, payload(body).await?.as_bytes())?
+        parse(name, payload(body.clone()).await?.as_bytes())?
     } else {
         parse(name, &body)?
     };
+    // Only what counts is left in `event`; others may have the memory while this waits its turn
+    // to write.
+    drop((body, turn));
     if matches!(event, Event::Ignored) {
         return Ok(());
     }
@@ -148,6 +172,58 @@ async fn receive(
     Ok(())
 }
 
+/// Marks a repo as having a large delivery under way until dropped, also when the sender hangs up.
+struct Place(RepoId);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        reading().remove(&self.0);
+    }
+}
+
+/// A large delivery's turn, held until it is read, checked and parsed. A repo has at most one: a
+/// sender who knows only a repo's address cannot take them all.
+async fn turn(repo: RepoId) -> Option<(Place, SemaphorePermit<'static>)> {
+    if !reading().insert(repo) {
+        return None;
+    }
+    let place = Place(repo);
+    let permit = timeout(LARGE_WAIT, LARGE.acquire()).await.ok()?.ok()?;
+    Some((place, permit))
+}
+
+/// The repos with a large delivery under way.
+fn reading() -> MutexGuard<'static, HashSet<RepoId>> {
+    static READING: LazyLock<Mutex<HashSet<RepoId>>> = LazyLock::new(Mutex::default);
+    READING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The whole body and, for a large one, its turn.
+async fn read(
+    repo: RepoId,
+    headers: &HeaderMap,
+    body: Body,
+) -> Result<(Bytes, Option<(Place, SemaphorePermit<'static>)>), HookError> {
+    let length = headers
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok()?.parse::<usize>().ok());
+    if length.is_none_or(|length| length <= BODY_MAX) {
+        return Ok((arrived(body, BODY_MAX).await?, None));
+    }
+    if length.is_some_and(|length| length > LARGE_MAX) {
+        return Err(HookError::TooLarge);
+    }
+    let turn = turn(repo).await.ok_or(HookError::Busy)?;
+    Ok((arrived(body, LARGE_MAX).await?, Some(turn)))
+}
+
+async fn arrived(body: Body, max: usize) -> Result<Bytes, HookError> {
+    timeout(READ_TIME, to_bytes(body, max))
+        .await
+        .map_err(|_| HookError::Busy)?
+        .map_err(|_| HookError::TooLarge)
+}
+
 /// The JSON in a form-encoded delivery, which GitHub's own webhook form sends by default.
 async fn payload(body: Bytes) -> Result<String, HookError> {
     #[derive(Deserialize)]
@@ -159,6 +235,8 @@ async fn payload(body: Bytes) -> Result<String, HookError> {
     request
         .headers_mut()
         .insert(CONTENT_TYPE, HeaderValue::from_static(FORM));
+    // `read` has already held the body to its limit.
+    DefaultBodyLimit::disable().apply(&mut request);
     Form::<Sent>::from_request(request, &())
         .await
         .map(|Form(sent)| sent.payload)
@@ -233,6 +311,8 @@ struct Pull {
     #[serde(default)]
     merged: bool,
     #[serde(default)]
+    merged_at: Option<String>,
+    #[serde(default)]
     state: String,
     head: Branch,
     base: Branch,
@@ -244,12 +324,19 @@ struct Branch {
     name: String,
 }
 
+/// A commit whose message names issues.
+struct Naming {
+    id: String,
+    title: String,
+    refs: Vec<IssueRef>,
+}
+
 enum Event {
     Branch {
         name: String,
         created: bool,
     },
-    Push(Vec<Commit>),
+    Push(Vec<Naming>),
     Pull(Box<PullEvent>),
     /// `ping`, tags and every event Loomis does not act on.
     Ignored,
@@ -270,10 +357,21 @@ fn parse(event: &str, body: &[u8]) -> Result<Event, HookError> {
         }
         "push" => {
             let found: PushEvent = serde_json::from_slice(body).map_err(json)?;
-            Event::Push(found.commits)
+            Event::Push(found.commits.iter().filter_map(naming).collect())
         }
         "pull_request" => Event::Pull(serde_json::from_slice(body).map_err(json)?),
         _ => Event::Ignored,
+    })
+}
+
+/// `None` for a commit that names no issue, or whose id is none.
+fn naming(commit: &Commit) -> Option<Naming> {
+    let refs = issue_refs(&commit.message);
+    let title = commit.message.lines().next().unwrap_or_default();
+    (commit_id(&commit.id) && !refs.is_empty()).then(|| Naming {
+        id: commit.id.clone(),
+        title: title.chars().take(TITLE_MAX).collect(),
+        refs,
     })
 }
 
@@ -298,6 +396,10 @@ fn commit_id(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn place(sort_key: String) -> Result<SortKey, DbError> {
+    SortKey::try_from(sort_key).map_err(|_| DbError::Stored("workflow state sort key"))
+}
+
 /// One delivery's writes, in one transaction under the workspace's writer lock.
 struct Apply {
     tx: Tx,
@@ -319,6 +421,8 @@ struct Open {
     id: IssueId,
     state: WorkflowStateId,
     category: StatusCategory,
+    /// Where the state stands in the project's workflow.
+    place: SortKey,
 }
 
 /// What a link remembers of the move its pull request made.
@@ -331,7 +435,7 @@ impl Apply {
     async fn event(&mut self, event: Event) -> Result<(), HookError> {
         match event {
             Event::Branch { name, created } => self.branch(&name, created).await,
-            Event::Push(commits) => self.push(&commits).await,
+            Event::Push(commits) => self.push(commits).await,
             Event::Pull(pull) => self.pull(&pull).await,
             Event::Ignored => Ok(()),
         }
@@ -360,6 +464,7 @@ impl Apply {
                 title: name,
                 url: &url,
                 state: if created { "open" } else { "closed" },
+                merged_at: None,
             };
             // A deleted branch only closes a link it made; it never makes one.
             if !created && !self.linked(&issue, &link).await? {
@@ -369,30 +474,27 @@ impl Apply {
                 continue;
             }
             if created && automation(GitEvent::BranchCreated, issue.category) == Some(Move::Start) {
-                let target = self.state_for(Move::Start).await?;
+                let target = self.state_for(Move::Start, &issue).await?;
                 self.move_issue(&issue, target).await?;
             }
         }
         Ok(())
     }
 
-    async fn push(&mut self, commits: &[Commit]) -> Result<(), HookError> {
-        for commit in commits.iter().take(COMMITS_MAX) {
-            if !commit_id(&commit.id) {
-                continue;
-            }
-            let title = commit.message.lines().next().unwrap_or_default();
+    async fn push(&mut self, commits: Vec<Naming>) -> Result<(), HookError> {
+        for commit in commits {
             let url = format!("{}/commit/{}", self.home, commit.id);
-            for found in self.ours(issue_refs(&commit.message)) {
+            for found in self.ours(commit.refs) {
                 let Some(issue) = self.issue(found.number).await? else {
                     continue;
                 };
                 let link = Link {
                     kind: "commit",
                     external: &commit.id,
-                    title,
+                    title: &commit.title,
                     url: &url,
                     state: "open",
+                    merged_at: None,
                 };
                 self.link(&issue, &link).await?;
             }
@@ -435,6 +537,7 @@ impl Apply {
                 title: &pull.title,
                 url: &url,
                 state,
+                merged_at: pull.merged_at.as_deref(),
             };
             let new = !self.linked(&issue, &link).await?;
             let Some((id, moved)) = self.link(&issue, &link).await? else {
@@ -448,26 +551,17 @@ impl Apply {
             let target = if step == Move::Revert {
                 self.revert_to(&issue, id, &moved).await?
             } else {
-                self.state_for(step).await?
+                self.state_for(step, &issue).await?
             };
-            if self.move_issue(&issue, target).await? {
-                let noted = match step {
-                    // Undone: no pull request of this issue may put it back again.
-                    Move::Revert => sqlx::query!(
-                        "UPDATE git_links SET moved_from = NULL, moved_to = NULL \
-                         WHERE issue_id = $1 AND kind = 'pull'",
-                        issue.id.as_uuid()
-                    )
-                    .execute(&mut *self.tx),
-                    Move::Start | Move::Review | Move::Finish => sqlx::query!(
-                        "UPDATE git_links SET moved_from = $2, moved_to = $3 WHERE id = $1",
-                        id,
-                        issue.state.as_uuid(),
-                        target.map(WorkflowStateId::as_uuid)
-                    )
-                    .execute(&mut *self.tx),
-                };
-                noted.await?;
+            if self.move_issue(&issue, target).await? && step != Move::Revert {
+                sqlx::query!(
+                    "UPDATE git_links SET moved_from = $2, moved_to = $3 WHERE id = $1",
+                    id,
+                    issue.state.as_uuid(),
+                    target.map(WorkflowStateId::as_uuid)
+                )
+                .execute(&mut *self.tx)
+                .await?;
             }
         }
         Ok(())
@@ -475,7 +569,8 @@ impl Apply {
 
     /// Where a closed pull request puts its issue back: the state the issue's pull requests moved
     /// it from (this one's own move, or a sibling's when this one opened after the move), if
-    /// nobody moved the issue since and no other pull request for it is still open.
+    /// nobody moved the issue since, no other pull request for it is open and none was merged
+    /// after the move.
     async fn revert_to(
         &mut self,
         issue: &Open,
@@ -502,7 +597,9 @@ impl Apply {
         };
         let others = sqlx::query_scalar!(
             r#"SELECT EXISTS (SELECT 1 FROM git_links WHERE issue_id = $1 AND kind = 'pull'
-                   AND state IN ('open', 'draft') AND id <> $2) AS "open!""#,
+                   AND id <> $2 AND (state IN ('open', 'draft') OR (state = 'merged'
+                       AND updated_at > (SELECT max(created_at) FROM activity
+                                         WHERE issue_id = $1 AND field = 'state')))) AS "holds!""#,
             issue.id.as_uuid(),
             link
         )
@@ -516,7 +613,7 @@ impl Apply {
             return Ok(None);
         };
         let found = sqlx::query!(
-            "SELECT i.id, i.state_id, s.category FROM issues i \
+            "SELECT i.id, i.state_id, s.category, s.sort_key FROM issues i \
              JOIN workflow_states s ON s.id = i.state_id \
              WHERE i.project_id = $1 AND i.number = $2 AND i.archived_at IS NULL",
             self.project.as_uuid(),
@@ -530,22 +627,27 @@ impl Apply {
                     id: IssueId::from_uuid(row.id),
                     state: WorkflowStateId::from_uuid(row.state_id),
                     category: db::category(&row.category)?,
+                    place: place(row.sort_key)?,
                 })
             })
             .transpose()
     }
 
     /// The project's state an automation sends issues to: the first live one of its category,
-    /// a state named "In review" first for reviews.
-    async fn state_for(&mut self, step: Move) -> Result<Option<WorkflowStateId>, HookError> {
+    /// a state named "In review" first for reviews. `None` when that would send `issue` back.
+    async fn state_for(
+        &mut self,
+        step: Move,
+        issue: &Open,
+    ) -> Result<Option<WorkflowStateId>, HookError> {
         let (category, prefer) = match step {
             Move::Start => ("in_progress", ""),
             Move::Review => ("in_progress", "in review"),
             Move::Finish => ("done", ""),
             Move::Revert => return Ok(None),
         };
-        let found = sqlx::query_scalar!(
-            "SELECT id FROM workflow_states \
+        let found = sqlx::query!(
+            "SELECT id, category, sort_key FROM workflow_states \
              WHERE project_id = $1 AND category = $2 AND archived_at IS NULL \
              ORDER BY lower(name) = $3 DESC, sort_key LIMIT 1",
             self.project.as_uuid(),
@@ -554,7 +656,12 @@ impl Apply {
         )
         .fetch_optional(&mut *self.tx)
         .await?;
-        Ok(found.map(WorkflowStateId::from_uuid))
+        let Some(found) = found else {
+            return Ok(None);
+        };
+        let to = (db::category(&found.category)?, place(found.sort_key)?);
+        Ok(forward((issue.category, &issue.place), (to.0, &to.1))
+            .then(|| WorkflowStateId::from_uuid(found.id)))
     }
 
     /// Whether the issue already has this link.
@@ -588,11 +695,12 @@ impl Apply {
         // branch arrive as deliveries too.
         let changed = sqlx::query!(
             r#"INSERT INTO git_links (id, workspace_id, project_id, issue_id, repo_id, kind,
-                   external, title, url, state)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                   external, title, url, state, updated_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+                   COALESCE($11::text::timestamptz, now()))
                ON CONFLICT (issue_id, repo_id, kind, external) DO UPDATE
                    SET title = EXCLUDED.title, url = EXCLUDED.url, state = EXCLUDED.state,
-                       updated_at = now()
+                       updated_at = EXCLUDED.updated_at
                    WHERE (git_links.title, git_links.url, git_links.state)
                        IS DISTINCT FROM (EXCLUDED.title, EXCLUDED.url, EXCLUDED.state)
                RETURNING id, (xmax = 0) AS "inserted!", moved_from, moved_to,
@@ -606,7 +714,8 @@ impl Apply {
             link.external,
             title,
             link.url,
-            link.state
+            link.state,
+            link.merged_at
         )
         .fetch_optional(&mut *self.tx)
         .await?;
@@ -649,6 +758,7 @@ impl Apply {
     }
 
     /// Moves `issue` to the end of `target` as an integration; false when there is nowhere to go.
+    /// Earlier moves by its pull requests no longer stand, so none of them can be undone.
     async fn move_issue(
         &mut self,
         issue: &Open,
@@ -685,6 +795,13 @@ impl Apply {
             stamp_sql(lifecycle.started),
             stamp_sql(lifecycle.completed),
             stamp_sql(lifecycle.canceled),
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        sqlx::query!(
+            "UPDATE git_links SET moved_from = NULL, moved_to = NULL \
+             WHERE issue_id = $1 AND kind = 'pull'",
+            issue.id.as_uuid()
         )
         .execute(&mut *self.tx)
         .await?;
@@ -736,6 +853,9 @@ struct Link<'a> {
     title: &'a str,
     url: &'a str,
     state: &'static str,
+    /// When a merged pull request was merged; it stands for the link's last change, so an edit
+    /// long after the merge does not look like new work.
+    merged_at: Option<&'a str>,
 }
 
 #[cfg(test)]
