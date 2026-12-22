@@ -447,7 +447,11 @@ impl Workspace {
             return false;
         };
         self.release_thread();
-        self.focus_issue(panel.issue, window, cx);
+        if self.screen_open() {
+            self.focus.focus(window, cx);
+        } else {
+            self.focus_issue(panel.issue, window, cx);
+        }
         cx.notify();
         true
     }

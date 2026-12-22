@@ -342,7 +342,7 @@ impl Workspace {
             week_start: monday,
             note: String::new(),
         };
-        if self.edit(vec![op], cx).is_some() {
+        if self.send(vec![op], cx) {
             self.show_toast("Week submitted for approval.", cx);
         }
     }
@@ -361,7 +361,7 @@ impl Workspace {
             approved,
             note: String::new(),
         };
-        if self.edit(vec![op], cx).is_some() {
+        if self.send(vec![op], cx) {
             self.show_toast(
                 if approved {
                     "Week approved."

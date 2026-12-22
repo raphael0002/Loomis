@@ -190,7 +190,7 @@ impl Workspace {
                     id,
                     action: TriageAction::Accept,
                 };
-                if self.edit(vec![op], cx).is_some() {
+                if self.send(vec![op], cx) {
                     self.show_toast("Accepted into the project.", cx);
                 }
             }
@@ -248,7 +248,7 @@ impl Workspace {
             state,
             sort_key,
         };
-        if self.edit(vec![op], cx).is_some() {
+        if self.send(vec![op], cx) {
             self.show_toast("Made an issue from the template.", cx);
         }
     }

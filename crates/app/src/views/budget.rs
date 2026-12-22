@@ -901,7 +901,7 @@ impl Workspace {
             );
         }
         let toast = format!("Amounts are now in {code}.");
-        if self.edit(vec![Op::SetCurrency { code }], cx).is_some() {
+        if self.send(vec![Op::SetCurrency { code }], cx) {
             self.show_toast(toast, cx);
         }
     }

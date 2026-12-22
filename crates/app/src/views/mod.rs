@@ -510,10 +510,21 @@ impl Workspace {
         kept
     }
 
-    /// Sends `ops` as one step that Ctrl+Z takes back. `None` when nothing could be sent.
+    /// Sends `ops` as one step that Ctrl+Z takes back. `None` when nothing could be sent, or
+    /// nothing of it can be taken back: see `send`.
     fn edit(&mut self, ops: Vec<Op>, cx: &mut Context<Self>) -> Option<u64> {
+        self.apply(ops, cx).1
+    }
+
+    /// As `edit`, for changes that may have no way back. True when something was sent.
+    fn send(&mut self, ops: Vec<Op>, cx: &mut Context<Self>) -> bool {
+        self.apply(ops, cx).0
+    }
+
+    /// Whether anything was sent, and the step that takes it back.
+    fn apply(&mut self, ops: Vec<Op>, cx: &mut Context<Self>) -> (bool, Option<u64>) {
         if ops.is_empty() || !self.can_write(cx) {
-            return None;
+            return (false, None);
         }
         let ops = self.permitted(ops, cx);
         let auto = self.auto_timer_for(&ops);
@@ -529,8 +540,10 @@ impl Workspace {
         };
         // Only what was sent can be taken back.
         let mut undo = Vec::new();
+        let mut sent = false;
         for (op, inverse) in paired {
             if self.mutate(op, cx) {
+                sent = true;
                 undo.extend(inverse);
             }
         }
@@ -538,7 +551,7 @@ impl Workspace {
             self.run_auto_timer(todo, issue, cx);
         }
         if undo.is_empty() {
-            return None;
+            return (sent, None);
         }
         undo.reverse();
         let id = self.next_step;
@@ -547,7 +560,7 @@ impl Workspace {
             self.undo.pop_front();
         }
         self.undo.push_back(Step { id, ops: undo });
-        Some(id)
+        (sent, Some(id))
     }
 
     /// Ctrl+Z: takes back the newest edit.
@@ -929,6 +942,14 @@ impl Workspace {
         }
     }
 
+    /// Whether the details sheet can show over what is open.
+    fn sheet_fits(&self) -> bool {
+        !self.screen_open()
+            || self.backlog.is_some()
+            || self.github.is_some()
+            || self.timeline.is_some()
+    }
+
     /// The details sheet over everything under the title bar, on a scrim that closes it
     /// (`Main.dc.html:199-201`). Pages whose rows are issues open it too.
     fn sheet_layer(
@@ -936,9 +957,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::AnyElement> {
-        let rows_are_issues =
-            self.backlog.is_some() || self.github.is_some() || self.timeline.is_some();
-        if self.screen_open() && !rows_are_issues {
+        if !self.sheet_fits() {
             return None;
         }
         let sheet = panel::render(self, window, cx)?;
@@ -1018,7 +1037,12 @@ impl Workspace {
         if self.mine.is_some() {
             return self.step_mine(rows, window, cx);
         }
-        if self.reports.is_some() || self.timesheet.is_some() {
+        if self.reports.is_some()
+            || self.timesheet.is_some()
+            || self.docs.is_some()
+            || self.backlog.is_some()
+            || self.sprints.is_some()
+        {
             return;
         }
         if self.github.is_some() {
@@ -1104,6 +1128,8 @@ impl Workspace {
             || self.leave_composer(window, cx)
             || self.revert_title(window, cx)
             || !std::mem::take(&mut self.list.chosen).is_empty()
+            // The sheet lies over the page.
+            || (self.sheet_fits() && self.panel_shown() && self.close_panel(window, cx))
             || self.close_people(window, cx)
             || self.close_inbox(window, cx)
             || self.close_budget(window, cx)
@@ -1112,6 +1138,8 @@ impl Workspace {
             || self.close_reports(window, cx)
             || self.close_timesheet(window, cx)
             || self.close_github(window, cx)
+            || self.close_docs(window, cx)
+            || self.close_sprints(window, cx)
             || self.close_triage(window, cx)
             || self.close_timeline(window, cx)
             || self.close_panel(window, cx)
