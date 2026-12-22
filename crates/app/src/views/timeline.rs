@@ -643,11 +643,11 @@ impl Workspace {
     /// One row per issue, for the virtualized list.
     fn timeline_slots(
         &mut self,
+        bars: &[Row],
         range: std::ops::Range<usize>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let p = theme::palette(cx);
-        let bars = self.bars();
         let Some(screen) = self.timeline.as_ref() else {
             return Vec::new();
         };
@@ -1444,11 +1444,13 @@ pub(super) fn render(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
+    // First: every page but this one asks on each draw, and the bars take a pass over all tasks.
+    this.timeline.as_ref()?;
     if !cx.has_active_drag() {
         forget_drag(this);
     }
     let p = theme::palette(cx);
-    let bars = this.bars();
+    let bars = Rc::new(this.bars());
     let count = bars.len();
     let milestones = milestones(this);
     let screen = this.timeline.as_mut()?;
@@ -1472,8 +1474,9 @@ pub(super) fn render(
     let list = uniform_list(
         "timeline-rows",
         count,
-        cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-            this.timeline_slots(range, cx)
+        cx.processor({
+            let bars = bars.clone();
+            move |this, range: std::ops::Range<usize>, _, cx| this.timeline_slots(&bars, range, cx)
         }),
     )
     .track_scroll(&scroll)

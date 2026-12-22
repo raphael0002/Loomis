@@ -343,6 +343,12 @@ fn ranked(issue: &IssueRow) -> Ranked<'_> {
     }
 }
 
+/// The state new issues start in, from a project's states in board order.
+fn start_state(states: &[&protocol::StateRow]) -> Option<WorkflowStateId> {
+    let order: Vec<_> = states.iter().map(|s| (s.id, s.category)).collect();
+    domain::start_state(&order)
+}
+
 pub(super) struct IssueList {
     /// (model version, project, view revision) the entries were built for.
     built: Option<(u64, ProjectId, u64)>,
@@ -487,8 +493,29 @@ impl IssueList {
         }
         let first = self.issue_ids().next();
         self.first = first;
-        let order: Vec<_> = states.iter().map(|s| (s.id, s.category)).collect();
-        self.target = domain::start_state(&order);
+        self.target = start_state(&states);
+    }
+
+    /// `refresh` for the board, which needs only the state new issues start in: the rows are
+    /// built when the list shows again. Issues picked with X still need all of it.
+    fn refresh_for_board(
+        &mut self,
+        engine: &Engine,
+        project: ProjectId,
+        key: &str,
+        view: &ViewState,
+    ) {
+        if !self.chosen.is_empty() {
+            return self.refresh(engine, project, key, view);
+        }
+        // Folds belong to one project.
+        if self.built.is_some_and(|(_, was, _)| was != project) {
+            self.folded.clear();
+        }
+        let model = engine.model();
+        let mut states: Vec<_> = model.states().filter(|s| s.project == project).collect();
+        states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+        self.target = start_state(&states);
     }
 
     /// The state new issues start in; none while the project's states are syncing.
@@ -1379,9 +1406,12 @@ pub(super) fn render(
             .child(no_project(&this.engine.model(), &p));
     };
     this.list.settle_drag(cx.has_active_drag());
-    this.list.refresh(&this.engine, project, &key, &this.view);
     if this.layout == Layout::Board {
-        this.board.refresh(&this.engine, project, &key, &this.view);
+        let (engine, view) = (&this.engine, &this.view);
+        this.list.refresh_for_board(engine, project, &key, view);
+        this.board.refresh(engine, project, &key, view);
+    } else {
+        this.list.refresh(&this.engine, project, &key, &this.view);
     }
     this.ensure_search(window, cx);
     let bar = view_bar::render(this, cx);

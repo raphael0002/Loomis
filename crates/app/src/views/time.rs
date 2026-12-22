@@ -292,6 +292,7 @@ impl Workspace {
     }
 
     fn set_carry(&mut self, carry: Option<TimerCarry>, cx: &mut Context<Self>) {
+        cx.notify();
         if let Err(error) = self.prefs.set_timer_carry(carry) {
             self.show_toast(
                 format!("Loomis could not save the paused timer: {error}"),

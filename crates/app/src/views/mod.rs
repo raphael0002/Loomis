@@ -40,7 +40,7 @@ use std::{
 };
 
 use crate::scale::px;
-use client::{Connection, Engine, EngineError, Prefs, Trouble};
+use client::{Connection, Engine, EngineError, Prefs, Status, Trouble};
 use domain::{Action, IssueId, Layout, ProjectId, Target, TemplateId, WorkspaceRole, can};
 use gpui_kit::component::{
     Sizable as _,
@@ -289,6 +289,8 @@ pub(crate) struct Workspace {
     timer_tick: Option<Task<()>>,
     /// The tray tooltip last set, empty with no timer; `None` before the tray is first set up.
     tray_tooltip: Option<String>,
+    /// The engine's state as last drawn, so its echo of an edit already on screen draws nothing.
+    drawn: Option<Status>,
     /// Last connection state seen, so `NeedsAuth` is reported once per refusal.
     connection: Connection,
     _bridge: Task<()>,
@@ -387,6 +389,7 @@ impl Workspace {
             window: window.window_handle(),
             timer_tick: None,
             tray_tooltip: None,
+            drawn: None,
             connection,
             _bridge: bridge,
         }
@@ -454,7 +457,6 @@ impl Workspace {
 
     /// The engine changed the model or the connection.
     fn synced(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        planning::follow_zone(self.engine.model().time_zone());
         let mut refused = Vec::new();
         while let Ok(rejection) = self.engine.rejections().try_recv() {
             refused.push(rejection);
@@ -472,14 +474,18 @@ impl Workspace {
             .is_none_or(|id| self.engine.model().project(id).is_none())
         {
             self.selected = self.engine.model().projects().map(|p| p.id).min();
+            cx.notify();
         }
-        let connection = self.engine.watch().borrow().connection;
+        let status = *self.engine.watch().borrow();
+        let connection = status.connection;
         if connection == Connection::NeedsAuth && self.connection != Connection::NeedsAuth {
             cx.emit(WorkspaceEvent::NeedsAuth);
         }
         self.connection = connection;
         self.timer_changed(cx);
-        cx.notify();
+        if self.drawn != Some(status) {
+            cx.notify();
+        }
     }
 
     pub(crate) fn show_toast(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -1378,6 +1384,9 @@ fn refusal(code: RejectCode) -> &'static str {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Read before the model: a change that lands in between is drawn again, never missed.
+        self.drawn = Some(*self.engine.watch().borrow());
+        planning::follow_zone(self.engine.model().time_zone());
         let p = theme::palette(cx);
         // Every way of moving (clicks, keys, the palette) ends in a render: note the place here.
         self.history.visit(self.place());
