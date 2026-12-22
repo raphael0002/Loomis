@@ -57,10 +57,15 @@ if [[ ! -e /etc/loomis/server.env ]]; then
 	cat >/etc/loomis/server.env <<'ENV'
 DATABASE_URL=postgres://loomis@%2Fvar%2Frun%2Fpostgresql/loomis
 LOOMIS_LISTEN=127.0.0.1:8080
-GOOGLE_CLIENT_ID=
-GOOGLE_CLIENT_SECRET=
 ENV
 fi
+# Added empty where missing, also to a file from an earlier run: an empty one is off. A last
+# line left without its newline gets it first.
+[[ -z $(tail -c1 /etc/loomis/server.env) ]] || echo >>/etc/loomis/server.env
+for key in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET MICROSOFT_CLIENT_ID MICROSOFT_CLIENT_SECRET \
+	GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET GITHUB_REDIRECT_URL RESEND_API_KEY MAIL_FROM; do
+	grep -q "^$key=" /etc/loomis/server.env || echo "$key=" >>/etc/loomis/server.env
+done
 if [[ ! -e /etc/loomis/backup.env ]]; then
 	cat >/etc/loomis/backup.env <<'ENV'
 BACKUP_DIR=/srv/backups
@@ -137,6 +142,6 @@ systemctl enable loomis-server
 cat <<'NEXT'
 Provisioned. Still to do by hand:
   1. Add the CI deploy key to /home/deploy/.ssh/authorized_keys.
-  2. Fill /etc/loomis/server.env (Google client) and caddy.env (domain); restart caddy.
+  2. Fill /etc/loomis/server.env (sign-in clients, GitHub, mail) and caddy.env (domain); restart caddy.
   3. Optional off-site copy: define a remote in /etc/loomis/rclone.conf, set BACKUP_REMOTE.
 NEXT
