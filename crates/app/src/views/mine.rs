@@ -20,7 +20,7 @@ use super::{
     project_header, reports,
     sidebar::control,
 };
-use crate::{icons::Icon, theme, ui, ui::tokens};
+use crate::{icons::Icon, motion, theme, ui, ui::tokens};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -628,22 +628,28 @@ pub(super) fn render(
         let activity = activity_card(recent, screen, &p, cx);
         let page = page
             .child(home::header(hello, date, &timeline, &new_issue, &p))
+            // `Dashboard.dc.html:24-26, 47-138`: each card rises in, 0, 60, 100, 140, 180 ms apart.
             .children(summary.map(|counts| {
-                home::strip(
-                    home::Week {
-                        hours: week,
-                        counts,
-                        projects: spread,
-                        budget,
-                    },
-                    &p,
-                )
+                let week = home::Week {
+                    hours: week,
+                    counts,
+                    projects: spread,
+                    budget,
+                };
+                motion::rise_in("home-in-strip", home::strip(week, &p), 0)
             }))
             .child(home::row(
-                focus,
-                home::hours_card(&week, hover_day, &days, &p, window, cx),
+                motion::rise_in("home-in-focus", focus, 60),
+                motion::rise_in(
+                    "home-in-hours",
+                    home::hours_card(&week, hover_day, &days, &p, window, cx),
+                    100,
+                ),
             ))
-            .child(home::row(div().children(projects), activity));
+            .child(home::row(
+                motion::rise_in("home-in-projects", div().children(projects), 140),
+                motion::rise_in("home-in-activity", activity, 180),
+            ));
         ("Home", page)
     } else {
         let page = page

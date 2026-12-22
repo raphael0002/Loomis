@@ -657,6 +657,7 @@ fn day_column(
     } = *day;
     let (short, long) = DAYS[at];
     let height = bar_height(minutes);
+    let grow_delay = 100 + 60 * u16::try_from(at).unwrap_or(0);
     let colour = if today {
         page.acc
     } else if tipped {
@@ -728,7 +729,9 @@ fn day_column(
                 .bg(colour)
                 .with_animation(
                     ("hours-bar-fill", at),
-                    gpui_kit::Animation::new(motion::GROW).with_easing(motion::ease_standard),
+                    // `.gy`: 700 ms, the first day 100 ms in, each next one 60 ms later.
+                    gpui_kit::Animation::new(std::time::Duration::from_millis(u64::from(grow_delay) + 700))
+                        .with_easing(motion::delayed(grow_delay, 700)),
                     move |bar, t| bar.h(px(height * t)),
                 ),
         )

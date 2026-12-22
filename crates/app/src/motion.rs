@@ -103,6 +103,36 @@ pub(crate) fn fade_rise(
         .child(child)
 }
 
+/// The standard curve held at 0 for `delay_ms`, then run over `run_ms`: one animation of
+/// `delay_ms + run_ms` that starts late, as CSS `animation-delay` with `backwards` fill does.
+pub(crate) fn delayed(delay_ms: u16, run_ms: u16) -> impl Fn(f32) -> f32 + 'static {
+    let total = f32::from(delay_ms) + f32::from(run_ms);
+    let start = if total > 0.0 {
+        f32::from(delay_ms) / total
+    } else {
+        0.0
+    };
+    move |t| ease_standard(((t - start) / (1.0 - start)).clamp(0.0, 1.0))
+}
+
+/// The Dashboard's `.in` (`Dashboard.dc.html:24-26`): a card fades in while rising 6 px over
+/// .4 s, `delay_ms` after it appears.
+pub(crate) fn rise_in(
+    id: impl Into<ElementId>,
+    child: impl IntoElement + 'static,
+    delay_ms: u16,
+) -> gpui_kit::AnimationElement<gpui_kit::Div> {
+    div()
+        .min_w_0()
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(u64::from(delay_ms) + 400))
+                .with_easing(delayed(delay_ms, 400)),
+            |el, t| el.opacity(t).relative().top(px(6.0 * (1.0 - t))),
+        )
+        .child(child)
+}
+
 /// A popover arriving: fades in while dropping a few pixels into place.
 pub(crate) fn pop_in(
     id: impl Into<ElementId>,
