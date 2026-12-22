@@ -169,7 +169,7 @@ pub(super) fn burn_chart(
         (Some(budget), None) => {
             plot.dashed.push(vec![(0., y(budget)), (1., y(budget))]);
             format!(
-                "{title}: {} of {} logged. Set the project's dates to see the plan.",
+                "{title}: {} of {} logged. Set a target date to see the plan.",
                 text(last),
                 text(budget)
             )

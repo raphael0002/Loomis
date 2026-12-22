@@ -198,7 +198,8 @@ fn offer_dates(query: &str) -> Option<String> {
             )
         }
         (None, Some(target)) => format!("Due {}", day_text(target, today)),
-        _ => "Clear the dates".to_owned(),
+        (Some(start), None) => format!("Starts {}, no target", day_text(start, today)),
+        (None, None) => "Clear the dates".to_owned(),
     })
 }
 
@@ -542,14 +543,11 @@ impl Workspace {
                 .collect::<Vec<_>>();
             (key, rows)
         };
-        let folder = crate::paths::documents();
-        let name = format!("insights-{key}-{weeks}-weeks.csv");
-        let written = std::fs::create_dir_all(&folder)
-            .and_then(|()| std::fs::write(folder.join(&name), crate::export::insights_csv(&rows)));
-        match written {
-            Ok(()) => self.show_toast(format!("Exported {name} to Documents."), cx),
-            Err(error) => self.show_toast(format!("Could not export: {error}"), cx),
-        }
+        Self::save_export(
+            format!("insights-{key}-{weeks}-weeks"),
+            vec![("csv", crate::export::insights_csv(&rows).into_bytes())],
+            cx,
+        );
     }
 
     pub(super) fn may_set_dates(&self, project: ProjectId) -> bool {
@@ -580,7 +578,7 @@ impl Workspace {
             Picker::new(format!("Dates for {key}"), Vec::new(), None, window, cx).typed(Typed {
                 offer: std::rc::Rc::new(offer_dates),
                 hint: "Type a start and a target such as today to 2027-03-31, to 2027-03-31 for \
-                       a target only, or clear.",
+                       a target only, today to for a start only, or clear.",
             })
         });
     }
@@ -605,7 +603,8 @@ impl Workspace {
                 day_text(target, today)
             ),
             (None, Some(target)) => format!("{key} is due {}.", day_text(target, today)),
-            _ => format!("{key} has no dates now."),
+            (Some(start), None) => format!("{key} starts {}.", day_text(start, today)),
+            (None, None) => format!("{key} has no dates now."),
         };
         if current == (dates.start, dates.target) {
             return self.show_toast(format!("{key} has those dates already."), cx);
@@ -635,7 +634,8 @@ impl Workspace {
                 day_text(target, today)
             ),
             (None, Some(target)) => format!("Due {}", day_text(target, today)),
-            _ => "No dates".to_owned(),
+            (Some(start), None) => format!("Starts {}", day_text(start, today)),
+            (None, None) => "No dates".to_owned(),
         };
         let mut board = Board {
             name: row.name.clone(),

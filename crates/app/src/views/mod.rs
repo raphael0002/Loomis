@@ -657,6 +657,25 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Writes an export to Documents off the window's thread, then says where it is, or why not.
+    fn save_export(stem: String, files: Vec<(&'static str, Vec<u8>)>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let folder = crate::paths::documents();
+            let shown = folder.display().to_string();
+            let saved = cx
+                .background_executor()
+                .spawn(async move { crate::export::save(&folder, &stem, &files) })
+                .await;
+            let text = match saved {
+                Ok(name) => format!("Exported {name} to {shown}"),
+                Err(error) => format!("Could not export to {shown}: {error}"),
+            };
+            // The window may be gone; the file is there all the same.
+            let _ = this.update(cx, |this, cx| this.show_toast(text, cx));
+        })
+        .detach();
+    }
+
     /// Shows `op` at once and sends it, or keeps it until Loomis reconnects.
     fn mutate(&mut self, op: Op, cx: &mut Context<Self>) -> bool {
         let repo = match &op {

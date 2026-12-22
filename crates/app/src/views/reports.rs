@@ -224,14 +224,11 @@ impl Workspace {
         if rows.is_empty() {
             return self.show_toast("Nothing to export: there is no project yet.", cx);
         }
-        let folder = crate::paths::documents();
-        let path = folder.join(format!("loomis-time-{}.csv", super::planning::today()));
-        let written = std::fs::create_dir_all(&folder)
-            .and_then(|()| std::fs::write(&path, crate::export::time_csv(&rows)));
-        match written {
-            Ok(()) => self.show_toast(format!("Exported to {}", path.display()), cx),
-            Err(error) => self.show_toast(format!("Could not export: {error}"), cx),
-        }
+        Self::save_export(
+            format!("loomis-time-{}", super::planning::today()),
+            vec![("csv", crate::export::time_csv(&rows).into_bytes())],
+            cx,
+        );
     }
 
     /// A row's Open: the project's Time & budget.

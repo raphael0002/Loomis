@@ -1,6 +1,6 @@
 //! Exports of a profitability report: CSV for spreadsheets, PDF for sending on. Pure functions
-//! over plain rows, so they are tested without a window; the views write the files.
-use std::fmt::Write as _;
+//! over plain rows, so they are tested without a window; `save` writes the files.
+use std::{fmt::Write as _, fs, io, path::Path};
 
 use domain::{Currency, Day};
 
@@ -181,6 +181,42 @@ pub(super) fn pdf(title: &str, on: Day, lines: &[Line], currency: Currency) -> V
         objects.len() + 1
     );
     out.into_bytes()
+}
+
+/// Writes `files`, each an ending and its bytes, to `folder` under one name: `stem`, or
+/// "stem (2)" and so on while a file has it, so an earlier export is never written over. All of
+/// them or none; returns their names, such as "stem.csv and stem.pdf".
+pub(super) fn save(folder: &Path, stem: &str, files: &[(&str, Vec<u8>)]) -> io::Result<String> {
+    fs::create_dir_all(folder)?;
+    let mut name = stem.to_owned();
+    let mut copy = 1;
+    while files
+        .iter()
+        .any(|(ending, _)| folder.join(format!("{name}.{ending}")).exists())
+    {
+        copy += 1;
+        name = format!("{stem} ({copy})");
+    }
+    let names: Vec<String> = files
+        .iter()
+        .map(|(ending, _)| format!("{name}.{ending}"))
+        .collect();
+    let mut made = Vec::new();
+    for (name, (_, bytes)) in names.iter().zip(files) {
+        let path = folder.join(name);
+        let written = fs::File::create_new(&path).and_then(|mut file| {
+            made.push(path);
+            io::Write::write_all(&mut file, bytes)
+        });
+        if let Err(error) = written {
+            for path in &made {
+                // The reason to show is why it could not be written.
+                let _ = fs::remove_file(path);
+            }
+            return Err(error);
+        }
+    }
+    Ok(names.join(" and "))
 }
 
 /// `text` cut to `width` characters, two dots when it was longer.

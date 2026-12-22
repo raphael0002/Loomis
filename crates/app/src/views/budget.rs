@@ -769,17 +769,11 @@ impl Workspace {
         let day = today();
         let csv = export::csv(&lines, currency);
         let pdf = export::pdf("Loomis profitability", day, &lines, currency);
-        let folder = crate::paths::documents();
-        let base = format!("loomis-profitability-{day}");
-        let csv_path = folder.join(format!("{base}.csv"));
-        let pdf_path = folder.join(format!("{base}.pdf"));
-        let written = std::fs::create_dir_all(&folder)
-            .and_then(|()| std::fs::write(&csv_path, csv))
-            .and_then(|()| std::fs::write(&pdf_path, pdf));
-        match written {
-            Ok(()) => self.show_toast(format!("Exported to {}", folder.display()), cx),
-            Err(error) => self.show_toast(format!("Could not export: {error}"), cx),
-        }
+        Self::save_export(
+            format!("loomis-profitability-{day}"),
+            vec![("csv", csv.into_bytes()), ("pdf", pdf)],
+            cx,
+        );
     }
 
     /// One line per project for the export, or `None` when no project has money rows.

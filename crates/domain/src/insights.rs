@@ -93,8 +93,8 @@ pub struct Dates {
     pub target: Option<Day>,
 }
 
-/// `2026-01-05 to 2026-03-31`, `to 2026-03-31` or `clear`; `today` and `tomorrow` work for
-/// either day. The target never comes before the start.
+/// `2026-01-05 to 2026-03-31`, `to 2026-03-31`, `2026-01-05 to` or `clear`; `today` and
+/// `tomorrow` work for either day. The target never comes before the start.
 pub fn parse_dates(text: &str, today: Day) -> Result<Dates, DomainError> {
     let text = text.trim().to_ascii_lowercase();
     if text == "clear" {
@@ -110,17 +110,18 @@ pub fn parse_dates(text: &str, today: Day) -> Result<Dates, DomainError> {
     };
     let padded = format!(" {text} ");
     let (start, target) = match padded.split_once(" to ") {
-        Some((start, target)) if start.trim().is_empty() => (None, day(target)?),
-        Some((start, target)) => (Some(day(start)?), day(target)?),
+        Some((start, target)) if start.trim().is_empty() => (None, Some(day(target)?)),
+        Some((start, target)) if target.trim().is_empty() => (Some(day(start)?), None),
+        Some((start, target)) => (Some(day(start)?), Some(day(target)?)),
         None => return Err(DomainError::InvalidDate),
     };
-    if start.is_some_and(|s| s > target) {
+    if start
+        .zip(target)
+        .is_some_and(|(start, target)| start > target)
+    {
         return Err(DomainError::InvalidDate);
     }
-    Ok(Dates {
-        start,
-        target: Some(target),
-    })
+    Ok(Dates { start, target })
 }
 
 /// Hours as days, in tenths, half up: 70 hours is 29 (2.9 days).

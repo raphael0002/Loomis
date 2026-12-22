@@ -309,13 +309,14 @@ fn schedule(
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
     let Some(target) = target else {
-        return ui::figure(
-            "Schedule",
-            "No dates".to_owned(),
-            None,
-            ui::meter(&[], p),
-            p,
-        );
+        let (value, detail) = match start {
+            Some(start) => (
+                "No target",
+                Some(format!("starts {}", date_text(start, today()))),
+            ),
+            None => ("No dates", None),
+        };
+        return ui::figure("Schedule", value.to_owned(), detail, ui::meter(&[], p), p);
     };
     let left = target.days() - today().days();
     let value = match left {
