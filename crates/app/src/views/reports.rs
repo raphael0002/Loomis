@@ -1,23 +1,40 @@
 //! Reports (G then R): hours, cost and budgets across every project this person sees
-//! (`Reports.dc.html`). Money shows for finance members only. A project's Open button goes to
-//! its Time & budget.
+//! (`Reports.dc.html`). Money shows for finance members only. A project's row opens its Time &
+//! budget.
 use crate::scale::px;
 use domain::{Currency, Money, Portfolio, ProjectId, Spend, grouped, nearest_percent, portfolio};
 use gpui_kit::{
-    AnyElement, Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful, Window, canvas,
-    component::tooltip::Tooltip, div, prelude::*, relative,
+    AnyElement, BoxShadow, ClickEvent, Div, FocusHandle, FontWeight, MouseDownEvent, Rgba, Role,
+    SharedString, Stateful, Window, canvas, div, prelude::*, relative, transparent_black,
 };
 use protocol::BudgetKind;
 
 use super::{
-    OpenReports, Workspace, budget::hours_text, conversation::initials, home::BudgetUsed,
-    project_header::avatar_slots,
+    NextIssue, OpenReports, PreviousIssue, Workspace, budget::hours_text, conversation::initials,
+    home::BudgetUsed, project_header::avatar_slots,
 };
 use crate::{
+    components::segmented::{self, Size},
     icons::Icon,
     motion, theme,
     ui::{self, tokens},
 };
+
+pub(super) mod menu;
+
+use menu::Menu;
+
+/// What the donut shares out (`Reports.dc.html:271`); Cost is for finance members.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Measure {
+    Hours,
+    Cost,
+}
+
+const MEASURES: [(Measure, &str, &str); 2] = [
+    (Measure::Hours, "Hours", "reports-tab-hours"),
+    (Measure::Cost, "Cost", "reports-tab-cost"),
+];
 
 /// What the Projects table is ordered by (`Reports.dc.html:241`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -40,9 +57,14 @@ pub(super) struct Screen {
     focus: FocusHandle,
     /// One Open button per table row, in order.
     opens: Vec<FocusHandle>,
+    /// One legend row per project, by name.
+    legend: Vec<FocusHandle>,
     heads: [FocusHandle; 4],
+    tabs: [FocusHandle; 2],
     export: FocusHandle,
-    export_table: FocusHandle,
+    /// Export's menu.
+    menu: Menu<()>,
+    measure: Measure,
     /// The key, and whether it runs high to low.
     sort: (Sort, bool),
     /// The project whose slice of the donut is under the pointer, by its place in the table's
@@ -126,9 +148,12 @@ impl Workspace {
             let screen = Screen {
                 focus: cx.focus_handle(),
                 opens: Vec::new(),
+                legend: Vec::new(),
                 heads: [(); 4].map(|()| cx.focus_handle().tab_stop(true)),
                 export: cx.focus_handle().tab_stop(true),
-                export_table: cx.focus_handle().tab_stop(true),
+                tabs: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
+                menu: Menu::new(),
+                measure: Measure::Hours,
                 sort: (Sort::Hours, true),
                 seg: None,
             };
@@ -213,8 +238,38 @@ impl Workspace {
         }
     }
 
+    /// True if Export's menu was open; focus goes back to its button.
+    pub(super) fn close_reports_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(screen) = &mut self.reports else {
+            return false;
+        };
+        if screen.menu.close().is_none() {
+            return false;
+        }
+        screen.export.focus(window, cx);
+        cx.notify();
+        true
+    }
+
+    fn press_export(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_reports_menu(window, cx) {
+            return;
+        }
+        if let Some(screen) = &mut self.reports
+            && !screen.menu.just_closed(event)
+        {
+            screen.menu.open((), 1, window, cx);
+            cx.notify();
+        }
+    }
+
     /// Writes hours per project as CSV in Documents, or says why not.
-    fn export_report(&mut self, cx: &mut Context<Self>) {
+    fn export_report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_reports_menu(window, cx);
         let rows: Vec<(String, i64, Option<u32>)> = self
             .report()
             .lines
@@ -229,6 +284,13 @@ impl Workspace {
             vec![("csv", crate::export::time_csv(&rows).into_bytes())],
             cx,
         );
+    }
+
+    fn pick_measure(&mut self, measure: Measure, cx: &mut Context<Self>) {
+        if let Some(screen) = &mut self.reports {
+            screen.measure = measure;
+            cx.notify();
+        }
     }
 
     /// A row's Open: the project's Time & budget.
@@ -270,8 +332,8 @@ impl Workspace {
         }
     }
 
-    /// The first four active members by join order, for the team pill.
-    fn team(&self) -> Vec<(String, Option<usize>)> {
+    /// The first four active members by join order, for the team pill, and how many more there are.
+    fn team(&self) -> (Vec<(String, Option<usize>)>, usize) {
         let model = self.engine.model();
         let slots = avatar_slots(&model);
         let mut team: Vec<(String, Option<usize>)> = model
@@ -280,8 +342,9 @@ impl Workspace {
             .map(|m| (m.name.clone(), slots.get(&m.user).copied()))
             .collect();
         team.sort_by_key(|(_, slot)| (slot.is_none(), *slot));
+        let more = team.len().saturating_sub(4);
         team.truncate(4);
-        team
+        (team, more)
     }
 }
 
@@ -304,7 +367,7 @@ fn sorted(lines: &[Line], (key, high_first): (Sort, bool)) -> Vec<usize> {
 /// Reports in place of the issues, when open.
 pub(super) fn render(
     this: &mut Workspace,
-    _: &mut Window,
+    window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     this.reports.as_ref()?;
@@ -314,27 +377,46 @@ pub(super) fn render(
     let team = this.team();
     let workspace = this.title.clone();
     let screen = this.reports.as_mut()?;
-    while screen.opens.len() < report.lines.len() {
-        screen.opens.push(cx.focus_handle().tab_stop(true));
+    for handles in [&mut screen.opens, &mut screen.legend] {
+        handles.resize_with(report.lines.len(), || cx.focus_handle().tab_stop(true));
     }
-    screen.opens.truncate(report.lines.len());
-    let (focus, opens, heads, export, export_table, sort, seg) = (
-        screen.focus.clone(),
-        screen.opens.clone(),
-        screen.heads.clone(),
-        screen.export.clone(),
-        screen.export_table.clone(),
-        screen.sort,
-        screen.seg,
-    );
-    let header = header(workspace, &team, &export, &p, cx);
-    let table = table(&report, (sort, &heads), &opens, &export_table, &p, cx);
-    let donut = donut(&report, seg, &p, cx);
+    if report.currency.is_none() {
+        screen.measure = Measure::Hours;
+    }
+    let screen = this.reports.as_ref()?;
+    // A legend row under the keyboard picks its slice as the pointer does.
+    let seg = screen
+        .seg
+        .or_else(|| screen.legend.iter().position(|row| row.is_focused(window)));
+    let header = header(workspace, &team, &report, &page, &p);
+    let toolbar = toolbar(&report, screen, &p, cx);
+    let table = table(&report, (screen.sort, &screen.heads), &screen.opens, &p, cx);
+    let donut = donut(&report, screen.measure, (seg, &screen.legend), &p, cx);
+    // `.g2`: 1.9 to 1, one column once the page is under 900 px.
+    let columns = div()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .gap(px(16.))
+        .child(
+            div()
+                .flex_grow(1.9)
+                .flex_basis(relative(0.))
+                .min_w(px(528.))
+                .child(motion::rise_over("reports-table-in", table, 50, 300)),
+        )
+        .child(
+            div()
+                .flex_grow(1.)
+                .flex_basis(relative(0.))
+                .min_w(px(300.))
+                .child(motion::rise_over("reports-donut-in", donut, 80, 300)),
+        );
     Some(
         div()
             .id("reports")
             .key_context("Reports")
-            .track_focus(&focus)
+            .track_focus(&screen.focus)
             .role(Role::Region)
             .aria_label("Reports")
             .flex_1()
@@ -344,68 +426,106 @@ pub(super) fn render(
             .bg(page.bg)
             .child(
                 div()
-                    .pt(px(20.))
-                    .px(px(24.))
-                    .pb(px(28.))
+                    .pt(px(22.))
+                    .px(px(28.))
+                    .pb(px(40.))
                     .flex()
                     .flex_col()
-                    .gap(px(16.))
+                    .gap(px(18.))
                     .child(header)
-                    .child(motion::rise_in("reports-totals-in", totals(&report, &p), 0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_stretch()
-                            .gap(px(16.))
-                            .child(
-                                div()
-                                    .flex_grow(2.1)
-                                    .flex_basis(relative(0.))
-                                    .min_w_0()
-                                    .child(motion::rise_in("reports-table-in", table, 60)),
-                            )
-                            .child(
-                                div()
-                                    .flex_grow(1.)
-                                    .flex_basis(relative(0.))
-                                    .min_w(px(280.))
-                                    .child(motion::rise_in("reports-donut-in", donut, 100)),
-                            ),
-                    ),
+                    .child(motion::rise_over(
+                        "reports-totals-in",
+                        totals(&report, &p),
+                        0,
+                        300,
+                    ))
+                    .child(toolbar)
+                    .child(columns),
             )
             .into_any_element(),
     )
 }
 
-/// Workspace › Reports and the title, the team, and Export report (`Reports.dc.html:35-45`).
+/// Workspace › Reports, the title with what it covers, and the team (`Reports.dc.html:95-101`).
 fn header(
     workspace: SharedString,
-    team: &[(String, Option<usize>)],
-    export: &FocusHandle,
+    (team, more): &(Vec<(String, Option<usize>)>, usize),
+    report: &Report,
+    page: &tokens::PageColors,
     p: &theme::Palette,
-    cx: &mut Context<Workspace>,
 ) -> Div {
-    let page = tokens::page(p.mode);
     let faces = team.iter().enumerate().map(|(at, (name, slot))| {
-        initials(name, *slot, 26., 10., p)
-            .border_2()
-            .border_color(page.seg)
-            .when(at > 0, |face| face.ml(px(-8.)))
+        initials(name, *slot, 24., 9.1, p)
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(0.), page.seg.into()).spread_radius(px(2.)),
+            ])
+            .when(at > 0, |face| face.ml(px(-3.)))
     });
-    let names = team
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let mut names: Vec<String> = team.iter().map(|(name, _)| name.clone()).collect();
+    if *more > 0 {
+        names.push(format!("{more} more"));
+    }
+    let what = if report.currency.is_some() {
+        "Hours and money"
+    } else {
+        "Hours"
+    };
+    let title = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(10.))
+        .gap_y(px(8.))
+        .child(
+            div()
+                .id("reports-title")
+                .role(Role::Heading)
+                .aria_label("Reports")
+                .text_size(px(24.))
+                .line_height(px(30.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(page.tx)
+                .child("Reports"),
+        )
+        .child(
+            div()
+                .text_size(px(13.))
+                .text_color(page.mu)
+                .child(format!("{what} across {}", projects(report.lines.len()))),
+        );
+    let pill = (!team.is_empty()).then(|| {
+        div()
+            .id("reports-team")
+            .role(Role::Group)
+            .aria_label(SharedString::from(format!("Team, {}", names.join(", "))))
+            .h(px(34.))
+            .pl(px(5.))
+            .pr(px(9.))
+            .rounded_full()
+            .bg(page.seg)
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(div().flex().children(faces))
+            .when(*more > 0, |pill| {
+                pill.child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(page.tx3)
+                        .child(format!("+{more}")),
+                )
+            })
+    });
     div()
         .flex()
         .flex_wrap()
         .items_end()
-        .gap(px(12.))
+        .gap_x(px(16.))
+        .gap_y(px(12.))
         .child(
             div()
                 .flex_1()
-                .min_w(px(260.))
+                .min_w(px(240.))
                 .flex()
                 .flex_col()
                 .gap(px(8.))
@@ -413,142 +533,274 @@ fn header(
                     "reports-crumbs",
                     [workspace],
                     "Reports",
-                    &page,
+                    page,
                 ))
-                .child(
-                    div()
-                        .id("reports-title")
-                        .role(Role::Heading)
-                        .aria_label("Reports")
-                        .text_size(px(24.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(page.tx)
-                        .child("Reports"),
-                ),
+                .child(title),
         )
-        .when(!team.is_empty(), |row| {
-            row.child(
-                div()
-                    .id("reports-team")
-                    .role(Role::Group)
-                    .aria_label(SharedString::from(format!("Team, {names}")))
-                    .h(px(34.))
-                    .px(px(4.))
-                    .rounded_full()
-                    .bg(page.seg)
-                    .flex()
-                    .items_center()
-                    .children(faces),
-            )
-        })
+        .children(pill)
+}
+
+fn projects(count: usize) -> String {
+    if count == 1 {
+        "1 project".to_owned()
+    } else {
+        format!("{count} projects")
+    }
+}
+
+/// Hours and Cost for finance members, and Export (`Reports.dc.html:107-115`).
+fn toolbar(
+    report: &Report,
+    screen: &Screen,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let page = tokens::page(p.mode);
+    let tabs = report.currency.map(|_| {
+        segmented::track("reports-measure", "Measure", Size::Large, p.mode).children(
+            MEASURES
+                .iter()
+                .zip(&screen.tabs)
+                .map(|(&(measure, name, id), focus)| {
+                    segmented::tab(
+                        id.into(),
+                        name,
+                        screen.measure == measure,
+                        focus,
+                        Size::Large,
+                        p.mode,
+                    )
+                    .px(px(12.))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_measure(measure, cx)))
+                    .child(name)
+                }),
+        )
+    });
+    let open = screen.menu.is_open(());
+    let export = ui::primary("export-report", "Export", &screen.export, p)
+        .aria_expanded(open)
+        .on_click(cx.listener(Workspace::press_export))
+        .child(ui::icon(Icon::ExportMain, 14., page.onpri))
+        .child("Export")
         .child(
-            ui::primary("export-report", "Export report", export, p)
-                .px(px(14.))
-                .on_click(cx.listener(|this, _, _, cx| this.export_report(cx)))
-                .child(ui::icon(Icon::Download, 14., page.onpri))
-                .child("Export report"),
+            div()
+                .opacity(0.7)
+                .child(ui::icon(Icon::ChevronDown, 12., page.onpri)),
+        );
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(10.))
+        .children(tabs)
+        .child(div().flex_1())
+        .child(
+            div()
+                .relative()
+                .child(export)
+                .when(open, |wrap| wrap.child(export_menu(screen, &page, cx))),
         )
 }
 
-/// Hours, cost (finance members), budget used and how many projects are past a budget.
+/// CSV, for a spreadsheet (`Reports.dc.html:273`).
+fn export_menu(screen: &Screen, page: &tokens::PageColors, cx: &mut Context<Workspace>) -> Div {
+    let csv = menu::item(
+        "reports-export-csv",
+        screen.menu.rows().first(),
+        Some(Icon::Csv),
+        menu::Text {
+            name: "CSV".to_owned(),
+            sub: Some("Rows for a spreadsheet"),
+            ..menu::Text::default()
+        },
+        false,
+        page,
+    )
+    .on_click(cx.listener(|this, _, window, cx| this.export_report(window, cx)));
+    let panel = menu::panel("Export", 230., page)
+        .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+            if let Some(screen) = &mut this.reports {
+                screen.menu.pressed_outside(event.position);
+            }
+            this.close_reports_menu(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &NextIssue, window, cx| {
+            if let Some(screen) = &this.reports {
+                screen.menu.step(true, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &PreviousIssue, window, cx| {
+            if let Some(screen) = &this.reports {
+                screen.menu.step(false, window, cx);
+            }
+        }))
+        .child(csv);
+    menu::under(36., panel)
+}
+
+/// Percent of all budgets used and what they come to: money's for finance members when any is
+/// set, else hours'; `None` with no budget.
+fn overall(report: &Report) -> Option<(u32, f32, String)> {
+    let total = &report.total;
+    let (spent, budget, of) = match report.currency {
+        Some(currency) if total.money_budget > 0 => (
+            total.budgeted_cost,
+            total.money_budget,
+            Money::new(total.money_budget, currency).short(),
+        ),
+        _ if total.hours_budget > 0 => (
+            total.budgeted_minutes,
+            total.hours_budget,
+            hours(total.hours_budget),
+        ),
+        _ => return None,
+    };
+    Some((nearest_percent(spent, budget), ui::share(spent, budget), of))
+}
+
+/// Hours, cost (finance members), budget used and how many projects are past a budget
+/// (`Reports.dc.html:102-106, 274`).
 fn totals(report: &Report, p: &theme::Palette) -> Stateful<Div> {
     let page = tokens::page(p.mode);
     let total = &report.total;
+    // The parts fill 98%, leaving room for the gaps between them.
+    let parts = |value: &dyn Fn(&Line) -> i64, whole: i64| -> Vec<(f32, Rgba)> {
+        report
+            .lines
+            .iter()
+            .map(|line| {
+                let share = ui::share(value(line), whole) * 0.98;
+                (share, theme::hex(&line.colour, page.acc))
+            })
+            .collect()
+    };
     let cost = report.currency.map(|currency| {
-        let sub = if report.unrated > 0 {
+        let detail = if report.unrated > 0 {
             format!("{} without a rate", hours_text(report.unrated.into()))
         } else {
             "At member rates".to_owned()
         };
-        (Money::new(total.cost, currency).short(), sub)
+        ui::stat(
+            "Cost to date",
+            Money::new(total.cost, currency).short(),
+            (detail, page.mu),
+            ui::meter(&parts(&|line| line.cost.unwrap_or(0), total.cost), p),
+            p,
+        )
     });
-    let (used, of) = match report.currency {
-        Some(currency) if total.money_budget > 0 => (
-            format!(
-                "{}%",
-                nearest_percent(total.budgeted_cost, total.money_budget)
-            ),
-            format!("of {}", Money::new(total.money_budget, currency).short()),
-        ),
-        _ if total.hours_budget > 0 => (
-            format!(
-                "{}%",
-                nearest_percent(total.budgeted_minutes, total.hours_budget)
-            ),
-            format!("of {}", hours(total.hours_budget)),
-        ),
-        _ => ("None set".to_owned(), "Set one in Time & budget".to_owned()),
-    };
+    let (used, share, of) = overall(report).map_or_else(
+        || {
+            let set = "Set one in Time & budget".to_owned();
+            ("None set".to_owned(), 0., set)
+        },
+        |(percent, share, of)| (format!("{percent}%"), share, format!("of {of}")),
+    );
     let over: Vec<&str> = report
         .lines
         .iter()
         .filter(|line| line.over)
         .map(|line| line.name.as_str())
         .collect();
-    let over_ink = if over.is_empty() { page.tx } else { page.bad };
-    let over_names = if over.is_empty() {
-        "None".to_owned()
+    let over_detail = if over.is_empty() {
+        ("None".to_owned(), page.ok_fg)
     } else {
-        over.join(", ")
+        (over.join(", "), page.bad_fg)
     };
-    div()
-        .id("report-figures")
+    let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+    let over_share = ui::share(count(over.len()), count(report.lines.len()));
+    ui::strip("report-figures", p)
         .role(Role::Group)
         .aria_label("Totals")
-        .flex()
-        .rounded(px(14.))
-        .border_1()
-        .border_color(page.b1)
-        .bg(page.card)
-        .child(ui::total(
+        .child(ui::stat(
             "Hours logged",
             hours(total.minutes),
-            "Since projects started".to_owned(),
-            page.tx,
-            false,
+            (projects(report.lines.len()), page.mu),
+            ui::meter(&parts(&|line| line.minutes, total.minutes), p),
             p,
         ))
-        .children(cost.map(|(cost, sub)| ui::total("Cost to date", cost, sub, page.tx, false, p)))
-        .child(ui::total("Budget used", used, of, page.tx, false, p))
-        .child(ui::total(
+        .children(cost)
+        .child(ui::stat(
+            "Budget used",
+            used,
+            (of, page.mu),
+            ui::meter(&[(share, page.tx2)], p),
+            p,
+        ))
+        .child(ui::stat(
             "Over budget",
-            over.len().to_string(),
-            over_names,
-            over_ink,
-            true,
+            projects(over.len()),
+            over_detail,
+            ui::meter(&[(over_share, tokens::MARK_LATE)], p),
             p,
         ))
 }
 
 /// `border: 1px solid b1; border-radius: 14px; background: card`.
-fn card(id: &'static str, label: &'static str, page: &tokens::PageColors) -> Stateful<Div> {
+fn card(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    page: &tokens::PageColors,
+) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Group)
         .aria_label(label)
+        .min_w_0()
         .rounded(px(14.))
         .border_1()
         .border_color(page.b1)
         .bg(page.card)
+        .flex()
+        .flex_col()
 }
 
-/// The Projects table's column widths (`Reports.dc.html:120-127`, measured).
-const NO: f32 = 36.;
-const HOURS: f32 = 104.;
-const COST: f32 = 104.;
-const USED: f32 = 139.;
-const ACTION: f32 = 76.;
-
-fn mono(text: impl Into<SharedString>, size: f32) -> Div {
+/// A card's 15 px title, with a line under it.
+fn card_head(title: &'static str, sub: Option<&'static str>, page: &tokens::PageColors) -> Div {
     div()
-        .font_family(theme::MONO)
-        .font_features(theme::tabular())
-        .text_size(px(size))
-        .child(text.into())
+        .min_h(px(30.))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(px(2.))
+        .child(
+            div()
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(page.tx)
+                .child(title),
+        )
+        .children(sub.map(|sub| div().text_size(px(12.5)).text_color(page.mu).child(sub)))
 }
 
-/// A sortable header: its name and an arrow, full strength when it orders the table
-/// (`Reports.dc.html:120-127`).
+/// A cell of `key`'s column: the design's shares of the table's width (36, 13, 14 and 24) over
+/// the columns this person sees; Project takes what is left.
+fn cell(key: Sort, money: bool) -> Div {
+    let shown = if money { 87. } else { 73. };
+    let share = match key {
+        Sort::Name => {
+            return div()
+                .flex_1()
+                .min_w_0()
+                .pl(px(16.))
+                .pr(px(10.))
+                .flex()
+                .items_center();
+        }
+        Sort::Hours => 13.,
+        Sort::Cost => 14.,
+        Sort::Used => 24.,
+    };
+    div()
+        .w(relative(share / shown))
+        .flex_none()
+        .pl(px(10.))
+        .pr(px(if key == Sort::Used { 16. } else { 10. }))
+        .flex()
+        .items_center()
+        .justify_end()
+}
+
+/// A sortable header: its name, and an arrow when it orders the table (`Reports.dc.html:131`).
 fn head(
     (key, name, id): (Sort, &'static str, &'static str),
     (sort, focus): ((Sort, bool), &FocusHandle),
@@ -570,6 +822,10 @@ fn head(
         .aria_label(SharedString::from(format!("{name}, {state}")))
         .track_focus(focus)
         .cursor_pointer()
+        .h(px(26.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(transparent_black())
         .flex()
         .items_center()
         .gap(px(5.))
@@ -582,380 +838,211 @@ fn head(
         .child(name)
         .child(
             div()
-                .opacity(if on { 1. } else { 0.35 })
+                .opacity(if on { 1. } else { 0. })
                 .child(ui::icon(arrow, 11., ink)),
         )
 }
 
-/// No, Project, Hours, Cost (finance), Budget used and Open, over a total row
-/// (`Reports.dc.html:110-152`).
+/// Project, Hours, Cost (finance) and Budget used, over a total row (`Reports.dc.html:130-133`).
 fn table(
     report: &Report,
     (sort, heads): ((Sort, bool), &[FocusHandle; 4]),
     opens: &[FocusHandle],
-    export: &FocusHandle,
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
-    let order = sorted(&report.lines, sort);
-    let header = columns(report.currency.is_some(), (sort, heads), p, cx);
-    let rows: Vec<Stateful<Div>> = order
+    let money = report.currency.is_some();
+    let columns: Vec<Div> = HEADS
         .iter()
+        .zip(heads)
+        .filter(|((key, _, _), _)| money || *key != Sort::Cost)
+        .map(|(each, focus)| cell(each.0, money).child(head(*each, (sort, focus), p, cx)))
+        .collect();
+    let rows: Vec<Stateful<Div>> = sorted(&report.lines, sort)
+        .into_iter()
+        .zip(opens)
         .enumerate()
-        .map(|(rank, at)| {
-            let line = &report.lines[*at];
-            table_row(rank, line, report.currency, opens.get(rank), p, cx)
-        })
+        .map(|(rank, (at, open))| table_row(rank, &report.lines[at], report.currency, open, p, cx))
         .collect();
     card("report-table", "Projects", &page)
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .child(table_head(export, p, cx))
+        .overflow_hidden()
+        .text_size(px(13.))
+        .font_features(theme::tabular())
+        .child(div().pt(px(13.)).px(px(16.)).pb(px(6.)).child(card_head(
+            "Projects",
+            Some("Open a project to see its time and budget"),
+            &page,
+        )))
+        .child(div().h(px(38.)).flex().items_center().children(columns))
         .child(
             div()
-                .px(px(10.))
-                .pb(px(10.))
-                .text_size(px(13.))
-                .child(header)
-                .child(
-                    div()
-                        .id("report-rows")
-                        .role(Role::List)
-                        .aria_label("Projects")
-                        .children(rows),
-                )
-                .child(footer(report)),
+                .id("report-rows")
+                .role(Role::List)
+                .aria_label("Projects")
+                .children(rows),
         )
+        .child(footer(report, &page))
 }
 
-/// No, the sortable headers and Action on the header band (`Reports.dc.html:119-128`).
-fn columns(
-    money: bool,
-    (sort, heads): ((Sort, bool), &[FocusHandle; 4]),
-    p: &theme::Palette,
-    cx: &mut Context<Workspace>,
-) -> Div {
-    let page = tokens::page(p.mode);
-    div()
-        .h(px(38.))
-        .rounded(px(9.))
-        .bg(page.thead)
-        .flex()
-        .items_center()
-        .text_size(px(12.))
-        .text_color(page.mu)
-        .child(
-            div()
-                .w(px(NO))
-                .pl(px(10.))
-                .flex_none()
-                .font_weight(FontWeight::BOLD)
-                .child("No"),
-        )
-        .children(
-            HEADS
-                .iter()
-                .zip(heads)
-                .filter(|((key, _, _), _)| money || *key != Sort::Cost)
-                .map(|(each, focus)| {
-                    let cell = head(*each, (sort, focus), p, cx);
-                    match each.0 {
-                        Sort::Name => div().flex_1().min_w_0().child(cell),
-                        Sort::Hours | Sort::Cost => div()
-                            .w(px(HOURS))
-                            .flex_none()
-                            .pr(px(22.))
-                            .flex()
-                            .justify_end()
-                            .child(cell),
-                        Sort::Used => div().w(px(USED)).flex_none().pr(px(16.)).child(cell),
-                    }
-                }),
-        )
-        .child(
-            div()
-                .w(px(ACTION))
-                .flex_none()
-                .pr(px(10.))
-                .flex()
-                .justify_end()
-                .font_weight(FontWeight::MEDIUM)
-                .child("Action"),
-        )
-}
-
-/// Total hours, cost and budget used (`Reports.dc.html:143-150`).
-fn footer(report: &Report) -> Div {
-    let total = &report.total;
+/// Total hours, cost and budget used (`Reports.dc.html:133`).
+fn footer(report: &Report, page: &tokens::PageColors) -> Div {
+    let money = report.currency.is_some();
     let cost = report
         .currency
-        .map(|currency| Money::new(total.cost, currency).short());
-    let used = match report.currency {
-        Some(_) if total.money_budget > 0 => {
-            Some(nearest_percent(total.budgeted_cost, total.money_budget))
-        }
-        _ if total.hours_budget > 0 => {
-            Some(nearest_percent(total.budgeted_minutes, total.hours_budget))
-        }
-        _ => None,
-    };
+        .map(|currency| Money::new(report.total.cost, currency).short());
+    let used = overall(report).map_or_else(String::new, |(percent, _, _)| format!("{percent}%"));
     div()
         .h(px(46.))
+        .border_t_1()
+        .border_color(page.b1)
         .flex()
         .items_center()
         .font_weight(FontWeight::SEMIBOLD)
-        .child(div().w(px(NO)).flex_none())
-        .child(div().flex_1().child("Total"))
-        .child(
-            mono(hours(total.minutes), 13.)
-                .w(px(HOURS))
-                .flex_none()
-                .pr(px(22.))
-                .flex()
-                .justify_end(),
-        )
-        .when_some(cost, |row, cost| {
-            row.child(
-                mono(cost, 13.)
-                    .w(px(COST))
-                    .flex_none()
-                    .pr(px(22.))
-                    .flex()
-                    .justify_end(),
-            )
-        })
-        .child(
-            mono(used.map_or_else(String::new, |n| format!("{n}%")), 12.5)
-                .w(px(USED))
-                .flex_none()
-                .pr(px(16.))
-                .flex()
-                .justify_end(),
-        )
-        .child(div().w(px(ACTION)).flex_none())
+        .text_color(page.tx)
+        .child(cell(Sort::Name, money).child("Total"))
+        .child(cell(Sort::Hours, money).child(hours(report.total.minutes)))
+        .children(cost.map(|cost| cell(Sort::Cost, money).child(cost)))
+        .child(cell(Sort::Used, money).child(used))
 }
 
-/// "Projects (i)" and the card's Export (`Reports.dc.html:111-117`).
-fn table_head(export: &FocusHandle, p: &theme::Palette, cx: &mut Context<Workspace>) -> Div {
-    let page = tokens::page(p.mode);
-    div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .px(px(18.))
-        .pt(px(16.))
-        .pb(px(12.))
-        .child(
-            div()
-                .text_size(px(15.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(page.tx)
-                .child("Projects"),
-        )
-        .child(
-            div()
-                .id("reports-about")
-                .tooltip(|window, cx| {
-                    Tooltip::new("Hours and cost from every logged entry").build(window, cx)
-                })
-                .size(px(16.))
-                .rounded_full()
-                .border(px(1.5))
-                .border_color(page.mu2)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(10.))
-                .font_weight(FontWeight::BOLD)
-                .text_color(page.mu2)
-                .child("i"),
-        )
-        .child(div().flex_1())
-        .child(
-            ui::outlined("export-table", "Export", export, p)
-                .h(px(32.))
-                .px(px(11.))
-                .gap(px(7.))
-                .rounded(px(9.))
-                .text_size(px(12.5))
-                .border_color(page.b2)
-                .on_click(cx.listener(|this, _, _, cx| this.export_report(cx)))
-                .child(ui::icon(Icon::Download, 14., page.tx))
-                .child("Export"),
-        )
-}
-
-/// One project: rank, tile and name, hours, cost, budget used as a bar and a percent, and Open
-/// (`Reports.dc.html:129-140`).
+/// One project: tile and name, hours, cost, and budget used as a bar and a percent; the whole
+/// row opens it (`Reports.dc.html:132`).
 fn table_row(
     rank: usize,
     line: &Line,
     currency: Option<Currency>,
-    open: Option<&FocusHandle>,
+    open: &FocusHandle,
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
+    let money = currency.is_some();
     let project = line.project;
     let colour = theme::hex(&line.colour, page.acc);
     let tint = colour.opacity(match p.mode {
         theme::Mode::Light => 0.102,
         theme::Mode::Dark => 0.149,
     });
-    let name = line.name.clone();
-    let open = open.map(|focus| {
-        ui::icon_button_sized(
-            SharedString::from(format!("report-open-{rank}")),
-            format!("Open {name}"),
-            Icon::Eye,
-            15.,
-            p,
-        )
+    let button = div()
+        .id(SharedString::from(format!("report-open-{rank}")))
         .debug_selector(move || format!("report-row-{rank}"))
-        .track_focus(focus)
-        .size(px(28.))
-        .rounded(px(7.))
+        .role(Role::Button)
+        .aria_label(SharedString::from(format!("Open {}", line.name)))
+        .track_focus(open)
+        .absolute()
+        .inset_0()
+        .rounded(px(8.))
+        .border_2()
+        .border_color(transparent_black())
+        .cursor_pointer()
+        .focus_visible(|style| style.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.open_report_line(project, window, cx);
-        }))
-    });
+        }));
+    let tile = div()
+        .flex_none()
+        .size(px(30.))
+        .rounded(px(9.))
+        .bg(tint)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(div().size(px(8.)).rounded_full().bg(colour));
     div()
         .id(SharedString::from(format!("report-line-{rank}")))
         .role(Role::ListItem)
         .aria_label(SharedString::from(line.label(currency)))
-        .h(px(48.))
-        .border_b_1()
-        .border_color(page.b1)
-        .hover(move |row| row.bg(page.row_hov))
+        .relative()
+        .h(px(46.))
+        .border_t_1()
+        .border_color(page.line)
+        .hover(move |row| row.bg(page.row_hov_card))
         .flex()
         .items_center()
+        .text_color(page.tx)
         .child(
-            mono((rank + 1).to_string(), 13.)
-                .w(px(NO))
-                .flex_none()
-                .pl(px(10.))
-                .text_color(page.mu),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
+            cell(Sort::Name, money)
                 .gap(px(10.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(page.tx)
+                .child(ui::icon(Icon::Chevron, 13., page.mu))
+                .child(tile)
                 .child(
                     div()
-                        .flex_none()
-                        .size(px(26.))
-                        .rounded(px(8.))
-                        .bg(tint)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(div().size(px(8.)).rounded_full().bg(colour)),
-                )
-                .child(div().min_w_0().truncate().child(line.name.clone())),
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(line.name.clone()),
+                ),
         )
-        .child(
-            mono(hours(line.minutes), 13.)
-                .w(px(HOURS))
-                .flex_none()
-                .pr(px(22.))
-                .flex()
-                .justify_end()
-                .text_color(page.tx),
-        )
-        .when_some(line.cost.zip(currency), |row, (cost, currency)| {
-            row.child(
-                mono(Money::new(cost, currency).short(), 13.)
-                    .w(px(COST))
-                    .flex_none()
-                    .pr(px(22.))
-                    .flex()
-                    .justify_end()
-                    .text_color(page.tx),
-            )
-        })
-        .child(used_cell(line, colour, &page))
-        .child(
-            div()
-                .w(px(ACTION))
-                .flex_none()
-                .pr(px(10.))
-                .flex()
-                .justify_end()
-                .children(open),
-        )
+        .child(cell(Sort::Hours, money).child(hours(line.minutes)))
+        .children(line.cost.zip(currency).map(|(cost, currency)| {
+            cell(Sort::Cost, money).child(Money::new(cost, currency).short())
+        }))
+        .child(used_cell(line, money, colour, p))
+        .child(button)
 }
 
-/// Budget used: a 6 px bar in the project's colour, red past all of it, and the percent
-/// (`Reports.dc.html:135-137`).
-fn used_cell(line: &Line, colour: Rgba, page: &tokens::PageColors) -> Div {
+/// Budget used: a 5 px bar in the project's colour, red past all of it, and the percent.
+fn used_cell(line: &Line, money: bool, colour: Rgba, p: &theme::Palette) -> Div {
+    let page = tokens::page(p.mode);
     let (fill, ink) = if line.percent.is_some_and(|n| n > 100) {
-        (tokens::LOAD_OVER, page.bad)
+        (tokens::MARK_LATE, page.bad_fg)
     } else {
         (colour, page.tx2)
     };
-    let share = line
+    let share = line.percent.map_or(0., |n| ui::share(n.into(), 100));
+    let percent = line
         .percent
-        .map_or(0., |n| ui::share(n.into(), 100).min(1.));
-    div()
-        .w(px(USED))
-        .flex_none()
-        .pr(px(16.))
-        .flex()
-        .items_center()
+        .map_or_else(|| "\u{2014}".to_owned(), |n| format!("{n}%"));
+    cell(Sort::Used, money)
         .gap(px(10.))
         .child(
             div()
                 .flex_1()
-                .h(px(6.))
-                .rounded(px(3.))
-                .bg(page.track)
-                .overflow_hidden()
-                .child(div().h_full().w(relative(share)).rounded(px(3.)).bg(fill)),
+                .max_w(px(110.))
+                .child(ui::meter(&[(share, fill)], p)),
         )
         .child(
-            mono(
-                line.percent
-                    .map_or_else(|| "\u{2014}".to_owned(), |n| format!("{n}%")),
-                12.5,
-            )
-            .w(px(40.))
-            .flex()
-            .justify_end()
-            .text_color(ink),
+            div()
+                .w(px(44.))
+                .flex_none()
+                .flex()
+                .justify_end()
+                .text_color(ink)
+                .child(percent),
         )
 }
 
-/// `2.2` of the ring's `2π × 46` units between slices (`Reports.dc.html:226`).
-const GAP: f32 = 2.2 / (std::f32::consts::TAU * 46.);
+/// `2.5` of the ring's `2π × 48` units between slices (`Reports.dc.html:271, 285`).
+const GAP: f32 = 2.5 / (std::f32::consts::TAU * 48.);
 
-/// The donut's slices: share, colour and whether it is the one under the pointer, painted
-/// with a gap after each when there is more than one (`Reports.dc.html:224-233`).
-fn donut_ring(slices: Vec<(f32, Rgba, bool)>, hovered: bool, track: Rgba) -> impl IntoElement {
+/// The donut's slices: share, colour and whether it is the picked one, painted with a gap after
+/// each when there is more than one; a bare `track` when there is nothing to share
+/// (`Reports.dc.html:135, 285`).
+fn donut_ring(slices: Vec<(f32, Rgba, bool)>, track: Rgba) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, (), window, _| {
             let centre = bounds.center();
+            // The design's 120-unit view box is drawn 186 px wide.
             let band = |width: f32| ui::Band {
-                radius: 80.5,
-                width,
+                radius: 74.4,
+                width: width * 1.55,
                 round: false,
             };
-            ui::arc(centre, band(26.25), (0., 1.), track, window);
+            if slices.is_empty() {
+                ui::arc(centre, band(14.), (0., 1.), track, window);
+            }
+            let picked = slices.iter().any(|(_, _, on)| *on);
             let gap = if slices.len() > 1 { GAP } else { 0. };
             let mut from = 0.;
             for (share, colour, on) in &slices {
                 let to = (from + share - gap).max(from);
-                let (width, colour) = match (hovered, *on) {
-                    (true, true) => (31.5, *colour),
-                    (true, false) => (26.25, colour.opacity(0.25)),
-                    (false, _) => (26.25, *colour),
+                let (width, colour) = match (picked, *on) {
+                    (true, true) => (17., *colour),
+                    (true, false) => (14., colour.opacity(0.3)),
+                    (false, _) => (14., *colour),
                 };
                 if to > from {
                     ui::arc(centre, band(width), (from, to), colour, window);
@@ -968,157 +1055,152 @@ fn donut_ring(slices: Vec<(f32, Rgba, bool)>, hovered: bool, track: Rgba) -> imp
     .size_full()
 }
 
-/// The legend in two columns, the hovered project on `seg` (`Reports.dc.html:166-171`).
-fn legend(
-    report: &Report,
-    seg: Option<usize>,
+/// One legend row: swatch, name, share and amount; pointing at it or focusing it picks its slice
+/// (`Reports.dc.html:136`).
+fn legend_row(
+    at: usize,
+    line: &Line,
+    (percent, amount): (u32, String),
+    focus: &FocusHandle,
     page: &tokens::PageColors,
     cx: &mut Context<Workspace>,
-) -> Vec<Div> {
-    let page = *page;
-    let colour = |line: &Line| theme::hex(&line.colour, page.acc);
-    let item = |at: usize, line: &Line, cx: &mut Context<Workspace>| {
-        div()
-            .id(SharedString::from(format!("reports-legend-{at}")))
-            .h(px(30.))
-            .px(px(8.))
-            .rounded(px(8.))
-            .when(seg == Some(at), |item| item.bg(page.seg))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .text_size(px(12.5))
-            .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
-                this.hover_slice(at, *inside, cx);
-            }))
-            .child(
-                div()
-                    .size(px(9.))
-                    .flex_none()
-                    .rounded(px(3.))
-                    .bg(colour(line)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(page.tx2)
-                    .child(line.name.clone()),
-            )
-            .child(mono(hours(line.minutes), 11.5).text_color(page.mu))
-            .flex_1()
-            .min_w_0()
-    };
-    // Two columns, as `grid-template-columns: repeat(2, minmax(0, 1fr))`.
-    report
-        .lines
-        .chunks(2)
-        .enumerate()
-        .map(|(pair, lines)| {
-            let mut row = div().flex().gap(px(10.));
-            for (at, line) in lines.iter().enumerate() {
-                row = row.child(item(pair * 2 + at, line, cx));
-            }
-            if lines.len() == 1 {
-                row = row.child(div().flex_1());
-            }
-            row
-        })
-        .collect()
+) -> Stateful<Div> {
+    let hov = page.hov;
+    div()
+        .id(SharedString::from(format!("reports-legend-{at}")))
+        .debug_selector(move || format!("reports-legend-{at}"))
+        .role(Role::Image)
+        .aria_label(SharedString::from(format!(
+            "{}, {percent}%, {amount}",
+            line.name
+        )))
+        .track_focus(focus)
+        .h(px(32.))
+        .px(px(7.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(transparent_black())
+        .focus_visible(|style| style.border_color(tokens::FOCUS_RING))
+        .hover(move |row| row.bg(hov))
+        .flex()
+        .items_center()
+        .gap(px(9.))
+        .text_size(px(13.))
+        .text_color(page.tx)
+        .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
+            this.hover_slice(at, *inside, cx);
+        }))
+        .child(
+            div()
+                .size(px(9.))
+                .flex_none()
+                .rounded(px(3.))
+                .bg(theme::hex(&line.colour, page.acc)),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(line.name.clone()))
+        .child(
+            div()
+                .text_size(px(12.5))
+                .text_color(page.mu)
+                .child(format!("{percent}%")),
+        )
+        .child(
+            div()
+                .min_w(px(56.))
+                .flex()
+                .justify_end()
+                .font_weight(FontWeight::MEDIUM)
+                .child(amount),
+        )
 }
 
-/// Each project's share of logged hours as a ring, the total or the hovered project inside,
-/// and a two-column legend (`Reports.dc.html:154-173`).
+/// Each project's share of the hours, or of the cost on the Cost tab, as a ring with the total or
+/// the picked project inside, over a legend (`Reports.dc.html:134-136`).
 fn donut(
     report: &Report,
-    seg: Option<usize>,
+    measure: Measure,
+    (seg, focus): (Option<usize>, &[FocusHandle]),
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
-    let total = report.total.minutes;
-    let colour = |line: &Line| theme::hex(&line.colour, page.acc);
+    let cost = report.currency.filter(|_| measure == Measure::Cost);
+    let value = |line: &Line| match cost {
+        Some(_) => line.cost.unwrap_or(0),
+        None => line.minutes,
+    };
+    let text = |amount: i64| match cost {
+        Some(currency) => Money::new(amount, currency).short(),
+        None => hours(amount),
+    };
+    let (title, total) = match cost {
+        Some(_) => ("Share of cost", report.total.cost),
+        None => ("Share of hours", report.total.minutes),
+    };
     let slices: Vec<(f32, Rgba, bool)> = report
         .lines
         .iter()
         .enumerate()
-        .filter(|(_, line)| line.minutes > 0)
+        .filter(|(_, line)| value(line) > 0)
         .map(|(at, line)| {
-            (
-                ui::share(line.minutes, total),
-                colour(line),
-                seg == Some(at),
-            )
+            let colour = theme::hex(&line.colour, page.acc);
+            (ui::share(value(line), total), colour, seg == Some(at))
         })
         .collect();
-    let shown = seg.and_then(|at| report.lines.get(at));
-    let (value, label, dot) = shown.map_or_else(
-        || (hours(total), "Total hours".to_owned(), page.acc),
-        |line| {
-            (
-                hours(line.minutes),
-                format!(
-                    "{} \u{b7} {}%",
-                    line.name,
-                    nearest_percent(line.minutes, total)
-                ),
-                colour(line),
-            )
-        },
+    let (middle, under) = seg.and_then(|at| report.lines.get(at)).map_or_else(
+        || (text(total), "Total".to_owned()),
+        |line| (text(value(line)), line.name.clone()),
     );
-    let value = value.trim_end_matches(" h").to_owned();
-    let aria = if total == 0 {
-        "Hours by project, nothing logged yet".to_owned()
+    let label = if total == 0 {
+        format!("{title}, nothing logged yet")
     } else {
-        format!("Hours by project, {} in total", hours(total))
+        format!("{title}, {} in total", text(total))
     };
-    let rows = legend(report, seg, &page, cx);
-    card("hours-by-project", "Hours by project", &page)
-        .aria_label(SharedString::from(aria))
-        .min_w_0()
-        .pt(px(16.))
-        .px(px(18.))
-        .pb(px(18.))
-        .flex()
-        .flex_col()
-        .gap(px(14.))
-        .child(
-            div()
-                .h(px(30.))
-                .flex()
-                .items_center()
-                .text_size(px(15.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(page.tx)
-                .child("Hours by project"),
-        )
+    let rows: Vec<Stateful<Div>> = report
+        .lines
+        .iter()
+        .zip(focus)
+        .enumerate()
+        .map(|(at, (line, focus))| {
+            let amount = value(line);
+            let share = nearest_percent(amount, total);
+            legend_row(at, line, (share, text(amount)), focus, &page, cx)
+        })
+        .collect();
+    card("report-share", label, &page)
+        .pt(px(13.))
+        .pr(px(10.))
+        .pb(px(12.))
+        .pl(px(16.))
+        .gap(px(16.))
+        .font_features(theme::tabular())
+        .child(card_head(title, None, &page))
         .child(
             div()
                 .relative()
                 .self_center()
-                .size(px(210.))
+                .size(px(186.))
                 .flex()
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(4.))
-                .child(donut_ring(slices, seg.is_some(), page.track))
+                .gap(px(1.))
+                .child(donut_ring(slices, page.track))
                 .child(
-                    mono(value, 30.)
+                    div()
+                        .text_size(px(23.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(page.tx),
+                        .text_color(page.tx)
+                        .child(middle),
                 )
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
+                        .max_w(px(130.))
+                        .truncate()
                         .text_size(px(12.))
                         .text_color(page.mu)
-                        .child(div().size(px(7.)).rounded_full().bg(dot))
-                        .child(label),
+                        .child(under),
                 ),
         )
-        .child(div().flex().flex_col().gap(px(4.)).children(rows))
+        .child(div().flex().flex_col().ml(px(-6.)).children(rows))
 }

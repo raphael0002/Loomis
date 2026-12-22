@@ -72,8 +72,6 @@ icons! {
     TypeChore => stroke "2.2", "M14.7 6.3a4 4 0 0 0 5 5L13 18a2.1 2.1 0 0 1-3-3zM5 19l4-4";
     ToSprint => stroke "2", "M12 19V5M6 11l6-6l6 6";
     ToBacklog => stroke "2", "M12 5v14M6 13l6 6l6-6";
-    Download => stroke "2", "M12 3v12M7 10l5 5l5-5M5 20h14";
-    Eye => stroke "1.8", "M2 12s3.5-7 10-7s10 7 10 7s-3.5 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6a3 3 0 1 0 0 6z";
     PullOpen => stroke "2", "M6 3a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM6 9v12M18 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 15V9a3 3 0 0 0-3-3h-4";
     Commit => stroke "2.2", "M12 15a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM3 12h6M15 12h6";
     Repo => stroke "1.9", "M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11";
@@ -84,6 +82,8 @@ icons! {
     RemoveLabel => stroke "2.6", "M6 6l12 12M18 6L6 18";
     Check => stroke "2", "M5 12.5l4.5 4.5L19 7.5";
     Doc => stroke "1.8", "M7 3h7l5 5v13H7zM14 3v5h5";
+    Csv => stroke "1.8", "M4 5h16v14H4zM4 10h16M10 5v14";
+    ExportMain => stroke "2.2", "M12 4v11M7.5 11l4.5 4.5l4.5-4.5M5 20h14";
     Upload => stroke "1.8", "M12 15V4M7 9l5-5l5 5M20 15v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4";
     Open => stroke "1.8", "M15 3h6v6M10 14L21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6";
     Trash => stroke "1.8", "M3 6h18M8 6V4.5A1.5 1.5 0 0 1 9.5 3h5A1.5 1.5 0 0 1 16 4.5V6M18.5 6l-.9 13.1A2 2 0 0 1 15.6 21H8.4a2 2 0 0 1-2-1.9L5.5 6";

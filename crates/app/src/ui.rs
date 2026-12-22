@@ -726,3 +726,60 @@ pub(crate) fn total(
         )
         .child(div().text_size(px(12.)).text_color(page.mu).child(sub))
 }
+
+/// One cell of a v3 stat strip (`Reports.dc.html:103-105`): the name with a detail in its ink at
+/// the end, the figure, and its bar. As [`figure_in`], but every number is in the text face.
+pub(crate) fn stat(
+    name: &'static str,
+    value: String,
+    (detail, ink): (String, Rgba),
+    track: Div,
+    p: &Palette,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    div()
+        .id(name)
+        .role(Role::Group)
+        .aria_label(SharedString::from(format!("{name}, {value}, {detail}")))
+        .flex_1()
+        .min_w(px(190.))
+        .ml(px(-1.))
+        .mt(px(-1.))
+        .border_l_1()
+        .border_t_1()
+        .border_color(page.b1)
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .px(px(16.))
+        .pt(px(12.))
+        .pb(px(14.))
+        .font_features(theme::tabular())
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .justify_between()
+                .gap(px(8.))
+                .text_color(page.mu)
+                .child(div().flex_none().text_size(px(12.5)).child(name))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(ink)
+                        .child(detail),
+                ),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_size(px(20.))
+                .line_height(px(26.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(page.tx)
+                .child(value),
+        )
+        .child(track)
+}

@@ -344,6 +344,10 @@ pub(crate) struct PageColors {
     pub(crate) pop_sh: Rgba,
     /// A ticked subtask box: fill and edge (`Main.dc.html:439`).
     pub(crate) check_on: Rgba,
+    /// Row separators (`Dashboard.dc.html:17-18`).
+    pub(crate) line: Rgba,
+    /// Menus, tooltips and dialogs (`Dashboard.dc.html:17-18`).
+    pub(crate) menu: Rgba,
 }
 
 pub(crate) const fn page(mode: Mode) -> PageColors {
@@ -426,6 +430,8 @@ const LIGHT_PAGE: PageColors = PageColors {
     modal_scrim: argb(0x0A0A0B66),
     pop_sh: argb(0x1010141F),
     check_on: argb(0x16A34AFF),
+    line: argb(0xF1F1F3FF),
+    menu: argb(0xFFFFFFFF),
 };
 
 const DARK_PAGE: PageColors = PageColors {
@@ -498,6 +504,8 @@ const DARK_PAGE: PageColors = PageColors {
     modal_scrim: argb(0x0A0A0B66),
     pop_sh: argb(0x0000008C),
     check_on: argb(0x22C55EFF),
+    line: argb(0x1A1A1FFF),
+    menu: argb(0x18181CFF),
 };
 
 /// The design's four avatar pairs (`tokens.json` "avatars", light then dark), in its people's
