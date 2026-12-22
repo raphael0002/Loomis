@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::scale::px;
 use domain::{
-    Day, FocusRange, HomeCounts, IssueId, ProjectId, Standing, StatusCategory, WeekHours,
-    WorkflowStateId, home_counts, next_milestone, standing, week_hours,
+    Day, FocusRange, HomeCounts, IssueId, NotificationId, ProjectId, Standing, StatusCategory,
+    UserId, WeekHours, WorkflowStateId, home_counts, next_milestone, standing, week_hours,
 };
 use gpui_kit::{
     AnyElement, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*,
@@ -15,6 +15,7 @@ use protocol::IssueRow;
 
 use super::{
     CreateIssue, OpenHome, OpenMyIssues, Workspace, home,
+    inbox::Recent,
     planning::{self, date_text, day_text, today},
     project_header, reports,
     sidebar::control,
@@ -45,6 +46,9 @@ pub(super) struct Screen {
     days: [FocusHandle; 7],
     /// Projects' View reports link.
     reports: FocusHandle,
+    /// Activity's Open inbox link and its rows.
+    inbox: FocusHandle,
+    activity: HashMap<NotificationId, FocusHandle>,
     rows: HashMap<Target, FocusHandle>,
 }
 
@@ -296,6 +300,8 @@ impl Workspace {
                 hover_day: None,
                 days: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
                 reports: cx.focus_handle().tab_stop(true),
+                inbox: cx.focus_handle().tab_stop(true),
+                activity: HashMap::new(),
                 rows: HashMap::new(),
             });
         }
@@ -320,6 +326,14 @@ impl Workspace {
         }
         self.focus.focus(window, cx);
         true
+    }
+
+    /// Home's newest notifications and each member's avatar colours.
+    fn home_activity(&self) -> (Vec<Recent>, HashMap<UserId, usize>) {
+        (
+            self.recent_activity(home::RECENT),
+            project_header::avatar_slots(&self.engine.model()),
+        )
     }
 
     /// My name, this week's hours and the budget used, for Home's header and strip.
@@ -564,6 +578,11 @@ pub(super) fn render(
     let shown = this.mine_shown()?;
     let p = theme::palette(cx);
     let inputs = (shown.kind == Kind::Home).then(|| this.home_inputs());
+    let recent = if shown.kind == Kind::Home {
+        this.home_activity()
+    } else {
+        (Vec::new(), HashMap::new())
+    };
     let screen = this.mine.as_mut()?;
     let order: Vec<Target> = shown
         .groups
@@ -606,6 +625,7 @@ pub(super) fn render(
     let (name, page) = if let Some((me, week, budget)) = inputs {
         let (hello, date) = greeting(home::first_name(&me));
         let projects = projects.map(|group| project_card(group, screen, roving, &p, cx));
+        let activity = activity_card(recent, screen, &p, cx);
         let page = page
             .child(home::header(hello, date, &timeline, &new_issue, &p))
             .children(summary.map(|counts| {
@@ -619,17 +639,11 @@ pub(super) fn render(
                     &p,
                 )
             }))
-            // `Dashboard.dc.html:71`: three tracks, 16 apart; My focus spans two.
-            .child(
-                div()
-                    .grid()
-                    .grid_cols(3)
-                    .gap(px(16.))
-                    .items_start()
-                    .child(div().col_span(2).min_w_0().child(focus))
-                    .child(home::hours_card(&week, hover_day, &days, &p, window, cx)),
-            )
-            .children(projects);
+            .child(home::row(
+                focus,
+                home::hours_card(&week, hover_day, &days, &p, window, cx),
+            ))
+            .child(home::row(div().children(projects), activity));
         ("Home", page)
     } else {
         let page = page
@@ -704,6 +718,33 @@ fn project_card(
         .collect();
     let reports = screen.reports.clone();
     home::projects_card(rows, &reports, p, cx)
+}
+
+/// Home's Activity card, a tab stop per row.
+fn activity_card(
+    (recent, slots): (Vec<Recent>, HashMap<UserId, usize>),
+    screen: &mut Screen,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    screen
+        .activity
+        .retain(|id, _| recent.iter().any(|r| r.id == *id));
+    let rows: Vec<AnyElement> = recent
+        .into_iter()
+        .enumerate()
+        .map(|(at, recent)| {
+            let focus = screen
+                .activity
+                .entry(recent.id)
+                .or_insert_with(|| cx.focus_handle().tab_stop(true))
+                .clone();
+            let slot = recent.actor.and_then(|user| slots.get(&user).copied());
+            home::activity_row(at, recent, slot, &focus, p, cx)
+        })
+        .collect();
+    let inbox = screen.inbox.clone();
+    home::activity_card(rows, &inbox, p, cx)
 }
 
 /// `target`'s row handle, the screen's one tab stop when it is `roving`.

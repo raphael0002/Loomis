@@ -1,18 +1,20 @@
 //! The Dashboard's pieces for Home (`design/v3/source/Dashboard.dc.html`): the header, the
-//! "This week" strip, My focus, Hours by day and Projects. `mine.rs` owns the screen and its rows.
+//! "This week" strip, My focus, Hours by day, Projects and Activity. `mine.rs` owns the screen and its rows.
 use crate::scale::px;
 use domain::{
     BulkMove, FocusRange, HomeCounts, IssueId, Standing, StatusCategory, WEEK_TARGET_MINUTES,
     WeekHours, duration_text, logged_text, progress_percent,
 };
 use gpui_kit::{
-    AnimationExt, AnyElement, ClickEvent, Div, FocusHandle, FontWeight, KeyboardButton,
-    KeyboardClickEvent, Rgba, Role, SharedString, Stateful, Toggled, Window, div, prelude::*,
-    relative, transparent_black,
+    AnimationExt, AnyElement, ClickEvent, Div, FocusHandle, FontWeight, HighlightStyle,
+    KeyboardButton, KeyboardClickEvent, Rgba, Role, SharedString, Stateful, StyledText, Toggled,
+    Window, div, prelude::*, relative, transparent_black,
 };
 
 use super::{
-    CreateIssue, OpenReports, OpenTimeline, Workspace, list,
+    CreateIssue, OpenReports, OpenTimeline, Workspace,
+    inbox::Recent,
+    list,
     mine::{Line, Target},
     picker::Value,
 };
@@ -801,23 +803,11 @@ pub(super) fn projects_card(
                         .child("Projects"),
                 )
                 .child(
-                    div()
-                        .id("home-view-reports")
-                        .debug_selector(|| "home-view-reports".to_owned())
-                        .role(Role::Button)
-                        .aria_label("View reports")
-                        .track_focus(reports)
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(transparent_black())
-                        .focus_visible(|link| link.border_color(tokens::FOCUS_RING))
-                        .cursor_pointer()
-                        .text_size(px(12.5))
-                        .text_color(page.mu)
-                        .on_click(cx.listener(|_, _, window, cx| {
+                    link("home-view-reports", "View reports", reports, &page).on_click(
+                        cx.listener(|_, _, window, cx| {
                             window.dispatch_action(Box::new(OpenReports), cx);
-                        }))
-                        .child("View reports"),
+                        }),
+                    ),
                 ),
         )
         .child(
@@ -971,5 +961,200 @@ pub(super) fn project_row(
         .border_t_1()
         .border_color(page.b1)
         .child(row)
+        .into_any_element()
+}
+
+/// A row of the page's three 16-apart tracks: `wide` spans two, `narrow` takes the third
+/// (`Dashboard.dc.html:71, 109`).
+pub(super) fn row(wide: impl IntoElement, narrow: impl IntoElement) -> Div {
+    div()
+        .grid()
+        .grid_cols(3)
+        .gap(px(16.))
+        .items_start()
+        .child(div().col_span(2).min_w_0().child(wide))
+        .child(narrow)
+}
+
+/// How many notifications Activity lists (`Dashboard.dc.html:167`).
+pub(super) const RECENT: usize = 4;
+
+/// Activity: the newest notifications, each opening in the Inbox, and a way there
+/// (`Dashboard.dc.html:127-138`).
+pub(super) fn activity_card(
+    rows: Vec<AnyElement>,
+    inbox: &FocusHandle,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let empty = rows.is_empty();
+    div()
+        .id("home-activity")
+        .role(Role::Group)
+        .aria_label("Recent activity")
+        .min_w_0()
+        .rounded(px(14.))
+        .border_1()
+        .border_color(page.b1)
+        .bg(page.card)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .pt(px(14.))
+                .px(px(16.))
+                .pb(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(page.tx)
+                        .child("Activity"),
+                )
+                .child(
+                    link("home-open-inbox", "Open inbox", inbox, &page)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_inbox(window, cx))),
+                ),
+        )
+        .child(
+            div()
+                .id("home-activity-rows")
+                .role(Role::List)
+                .aria_label("Activity")
+                .px(px(6.))
+                .pb(px(8.))
+                .flex()
+                .flex_col()
+                .children(rows)
+                .when(empty, |list| {
+                    list.child(
+                        div()
+                            .id("home-activity-empty")
+                            .role(Role::Label)
+                            .aria_label("No activity yet.")
+                            .py(px(28.))
+                            .px(px(10.))
+                            .flex()
+                            .justify_center()
+                            .text_color(page.mu)
+                            .child("No activity yet."),
+                    )
+                }),
+        )
+}
+
+/// A card header's quiet link, "View reports" or "Open inbox": a tab stop with a focus ring.
+fn link(
+    id: &'static str,
+    text: &'static str,
+    focus: &FocusHandle,
+    page: &tokens::PageColors,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .role(Role::Button)
+        .aria_label(text)
+        .track_focus(focus)
+        .rounded(px(4.))
+        .border_1()
+        .border_color(transparent_black())
+        .focus_visible(|link| link.border_color(tokens::FOCUS_RING))
+        .cursor_pointer()
+        .text_size(px(12.5))
+        .text_color(page.mu)
+        .child(text)
+}
+
+/// One Activity row: avatar, who and what, when and where, and a dot while unread.
+pub(super) fn activity_row(
+    at: usize,
+    recent: Recent,
+    slot: Option<usize>,
+    focus: &FocusHandle,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let page = tokens::page(p.mode);
+    let (fill, ink) = slot.map_or((p.avatar, p.avatar_text), |slot| {
+        tokens::avatar(slot, p.mode)
+    });
+    let unread = if recent.read { "" } else { ", unread" };
+    let label = format!("{} {}, {}{unread}", recent.name, recent.text, recent.meta);
+    let id = recent.id;
+    let selector = format!("home-activity-{at}");
+    div()
+        .id(("home-activity-row", at))
+        .debug_selector(move || selector.clone())
+        .role(Role::Button)
+        .aria_label(label)
+        .track_focus(focus)
+        .flex()
+        .gap(px(10.))
+        .py(px(9.))
+        .px(px(10.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(transparent_black())
+        .cursor_pointer()
+        .hover(move |row| row.bg(page.row_hov_card))
+        .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
+        .on_click(cx.listener(move |this, _, window, cx| this.open_in_inbox(id, window, cx)))
+        .child(
+            div()
+                .flex_none()
+                .size(px(26.))
+                .rounded_full()
+                .bg(fill)
+                .text_color(ink)
+                .text_size(px(9.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(theme::initials(&recent.name)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .line_height(px(18.2))
+                        // The name at 500 in tx, what they did in tx3.
+                        .text_color(page.tx3)
+                        .child(
+                            StyledText::new(format!("{} {}", recent.name, recent.text))
+                                .with_highlights([(
+                                    0..recent.name.len(),
+                                    HighlightStyle {
+                                        color: Some(page.tx.into()),
+                                        font_weight: Some(FontWeight::MEDIUM),
+                                        ..HighlightStyle::default()
+                                    },
+                                )]),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(page.mu)
+                        .child(recent.meta),
+                ),
+        )
+        .child(
+            div()
+                .flex_none()
+                .mt(px(6.))
+                .size(px(7.))
+                .rounded_full()
+                .when(!recent.read, |dot| dot.bg(page.acc)),
+        )
         .into_any_element()
 }

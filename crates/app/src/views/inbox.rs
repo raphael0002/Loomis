@@ -5,7 +5,7 @@ use crate::components::segmented::{self, Size};
 use std::collections::HashMap;
 
 use crate::scale::px;
-use domain::{Day, IssueId, NotificationId, READ_BATCH_MAX, toast_worthy};
+use domain::{Day, IssueId, NotificationId, READ_BATCH_MAX, UserId, toast_worthy};
 use gpui_kit::{
     AnyElement, Div, Entity, FocusHandle, FontWeight, Role, ScrollStrategy, SharedString, Stateful,
     Subscription, UniformListScrollHandle, Window,
@@ -301,7 +301,7 @@ impl Workspace {
         })
     }
 
-    fn focus_notification(
+    pub(super) fn focus_notification(
         &mut self,
         id: NotificationId,
         window: &mut Window,
@@ -1106,5 +1106,81 @@ impl Entry {
             || [&self.actor, &self.key, &self.title, &self.text]
                 .iter()
                 .any(|field| field.to_lowercase().contains(query))
+    }
+}
+
+/// A notification as Home's Activity shows it (`Dashboard.dc.html:130-136`).
+pub(super) struct Recent {
+    pub(super) id: NotificationId,
+    pub(super) actor: Option<UserId>,
+    /// "Ada Lovelace", "A former member", or "An integration".
+    pub(super) name: String,
+    /// "mentioned you on WEB-2: can you review…", "assigned you WEB-7 Timeline zoom".
+    pub(super) text: String,
+    /// "12m ago · Website relaunch", or "Dec 9 · Website relaunch" before today.
+    pub(super) meta: String,
+    pub(super) read: bool,
+}
+
+impl Workspace {
+    /// The newest `count` notifications this client can describe, for Home.
+    pub(super) fn recent_activity(&self, count: usize) -> Vec<Recent> {
+        let model = self.engine.model();
+        let today = today();
+        model
+            .inbox()
+            .into_iter()
+            .filter_map(|row| {
+                let entry = entry(&model, row)?;
+                let project = model
+                    .issue(row.issue)
+                    .and_then(|issue| model.project(issue.project))
+                    .map_or(String::new(), |project| project.name.clone());
+                let text = match row.kind {
+                    // The comment's first line once this client has it, else the issue.
+                    NotificationKind::Mention => match row
+                        .comment
+                        .and_then(|id| model.comment(id))
+                        .and_then(|comment| summary(&comment.body_md))
+                    {
+                        Some(line) => format!("mentioned you on {}: {line}", entry.key),
+                        None => format!("mentioned you on {} {}", entry.key, entry.title),
+                    },
+                    NotificationKind::Assigned => {
+                        format!("assigned you {} {}", entry.key, entry.title)
+                    }
+                    NotificationKind::Unknown => return None,
+                };
+                let when = if entry.day < today {
+                    date_text(entry.day, today)
+                } else {
+                    entry.when
+                };
+                Some(Recent {
+                    id: entry.id,
+                    actor: row.actor,
+                    name: entry.actor,
+                    text,
+                    meta: if project.is_empty() {
+                        when
+                    } else {
+                        format!("{when} · {project}")
+                    },
+                    read: entry.read,
+                })
+            })
+            .take(count)
+            .collect()
+    }
+
+    /// Opens the Inbox on `id`, from Home's Activity.
+    pub(super) fn open_in_inbox(
+        &mut self,
+        id: NotificationId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_inbox(window, cx);
+        self.focus_notification(id, window, cx);
     }
 }
