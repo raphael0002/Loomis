@@ -32,9 +32,15 @@ const HEAD: f32 = 51.;
 /// The narrowest column, from the design's `minmax(230px, 1fr)`.
 const COLUMN: f32 = 230.;
 
-struct Card {
+/// A card's place on the board. What it says is read when it is drawn: a change to a board of
+/// thousands then costs the text of the few dozen cards in view.
+struct Entry {
     id: IssueId,
     sort_key: SortKey,
+}
+
+struct Card {
+    id: IssueId,
     label: SharedString,
     number: SharedString,
     title: SharedString,
@@ -53,9 +59,9 @@ struct Card {
 }
 
 /// What a card reads besides its issue.
-struct Lookup<'a> {
-    key: &'a str,
-    names: HashMap<UserId, &'a str>,
+struct Lookup {
+    key: String,
+    names: HashMap<UserId, SharedString>,
     slots: HashMap<UserId, usize>,
     category: HashMap<WorkflowStateId, StatusCategory>,
     subs: HashMap<IssueId, (u32, u32)>,
@@ -63,8 +69,8 @@ struct Lookup<'a> {
 }
 
 /// One issue's card.
-fn card_of(issue: &IssueRow, lookup: &Lookup<'_>, pulls: usize) -> Card {
-    let key = lookup.key;
+fn card_of(issue: &IssueRow, lookup: &Lookup, pulls: usize) -> Card {
+    let key = &lookup.key;
     // Number 0 means the server has not confirmed the issue yet.
     let (number, label) = if issue.number == 0 {
         (format!("{key}-…"), format!("{} (saving)", issue.title))
@@ -84,9 +90,9 @@ fn card_of(issue: &IssueRow, lookup: &Lookup<'_>, pulls: usize) -> Card {
         Some(StatusCategory::Done | StatusCategory::Canceled)
     );
     let assignee = issue.assignee.map(|user| {
-        let name = lookup.names.get(&user).copied().unwrap_or("Former member");
+        let name = lookup.names.get(&user).cloned();
         let slot = lookup.slots.get(&user).copied().unwrap_or(0);
-        (SharedString::from(name.to_owned()), slot)
+        (name.unwrap_or_else(|| "Former member".into()), slot)
     });
     let due = issue.due.map(|day| {
         (
@@ -97,7 +103,6 @@ fn card_of(issue: &IssueRow, lookup: &Lookup<'_>, pulls: usize) -> Card {
     let subs = lookup.subs.get(&issue.id).copied().unwrap_or_default();
     Card {
         id: issue.id,
-        sort_key: issue.sort_key.clone(),
         label: label.into(),
         number: number.into(),
         title: issue.title.clone().into(),
@@ -145,7 +150,7 @@ struct Column {
     state: WorkflowStateId,
     name: SharedString,
     look: theme::StatusLook,
-    cards: Vec<Card>,
+    cards: Vec<Entry>,
 }
 
 /// What is being dragged: enough to draw the lifted card.
@@ -218,6 +223,7 @@ pub(super) struct Board {
     /// (model version, project) the columns were built for.
     built: Option<(u64, ProjectId, u64, Day)>,
     columns: Vec<Column>,
+    lookup: Option<Lookup>,
     /// Kept by state across rebuilds, so a column keeps its scroll position.
     scrolls: HashMap<WorkflowStateId, UniformListScrollHandle>,
     cards: HashMap<IssueId, FocusHandle>,
@@ -244,6 +250,7 @@ impl Board {
         Self {
             built: None,
             columns: Vec::new(),
+            lookup: None,
             scrolls: HashMap::new(),
             cards: HashMap::new(),
             active: None,
@@ -358,8 +365,11 @@ impl Board {
         issues.sort_by(|a, b| (&a.sort_key, a.id).cmp(&(&b.sort_key, b.id)));
         let category: HashMap<_, _> = states.iter().map(|s| (s.id, s.category)).collect();
         let lookup = Lookup {
-            key,
-            names: model.members().map(|m| (m.user, m.name.as_str())).collect(),
+            key: key.to_owned(),
+            names: model
+                .members()
+                .map(|m| (m.user, m.name.clone().into()))
+                .collect(),
             slots: super::project_header::avatar_slots(&model),
             subs: sub_issues(&model, project, &category),
             category,
@@ -383,16 +393,13 @@ impl Board {
             let Some(&column) = column_of.get(&issue.state) else {
                 continue;
             };
-            let pulls = model
-                .git_links(issue.id)
-                .iter()
-                .filter(|link| link.kind == GitKind::Pull)
-                .count();
-            let card = card_of(issue, &lookup, pulls);
-            self.columns[column].cards.push(card);
+            self.columns[column].cards.push(Entry {
+                id: issue.id,
+                sort_key: issue.sort_key.clone(),
+            });
         }
-        drop(lookup);
         drop(model);
+        self.lookup = Some(lookup);
         let shown: std::collections::HashSet<_> = self
             .columns
             .iter()
@@ -596,9 +603,19 @@ impl Board {
         }
     }
 
+    /// What the card at `row` says now; `None` once its task is gone, until the next refresh.
+    fn read_card(&self, engine: &Engine, column: usize, row: usize) -> Option<Card> {
+        let id = self.columns.get(column)?.cards.get(row)?.id;
+        let model = engine.model();
+        let links = model.git_links(id).into_iter();
+        let pulls = links.filter(|link| link.kind == GitKind::Pull).count();
+        Some(card_of(model.issue(id)?, self.lookup.as_ref()?, pulls))
+    }
+
     /// The drawn slots of a column: its cards plus, while a card hovers, the gap it would fill.
     fn slots(
         &mut self,
+        engine: &Engine,
         column: usize,
         range: Range<usize>,
         cx: &mut Context<Workspace>,
@@ -638,15 +655,13 @@ impl Board {
                     Some(gap) if slot > gap => slot - 1,
                     _ => slot,
                 };
+                let Some(card) = self.read_card(engine, column, row) else {
+                    return div().h(px(SLOT)).into_any_element();
+                };
                 // Where this card sat before the gap last moved, in slots from where it is now.
                 let below = |gap: Option<usize>| gap.is_some_and(|gap| row >= gap);
                 let shift = f32::from(u8::from(below(was))) - f32::from(u8::from(below(gap)));
-                let dimmed = dragging.is_some_and(|id| {
-                    self.columns[column]
-                        .cards
-                        .get(row)
-                        .is_some_and(|c| c.id == id)
-                });
+                let dimmed = dragging == Some(card.id);
                 let card = div()
                     .h(px(SLOT))
                     .px(px(6.))
@@ -654,7 +669,7 @@ impl Board {
                     .relative()
                     // The card in hand stays behind at 0.45 (`Main.dc.html:396`).
                     .when(dimmed, |slot| slot.opacity(0.45))
-                    .child(self.card(column, row, &p, cx));
+                    .child(self.card(&card, (column, row), &p, cx));
                 if shift == 0. || dragging.is_none() {
                     return card.into_any_element();
                 }
@@ -678,13 +693,12 @@ impl Board {
 
     fn card(
         &mut self,
-        column: usize,
-        row: usize,
+        card: &Card,
+        (column, row): (usize, usize),
         p: &theme::Palette,
         cx: &mut Context<Workspace>,
     ) -> AnyElement {
         let total = self.columns[column].cards.len();
-        let card = &self.columns[column].cards[row];
         let id = card.id;
         let focus = self
             .cards
@@ -882,7 +896,7 @@ fn column(
                 ("cards", index),
                 slots,
                 cx.processor(move |this, range: Range<usize>, _, cx| {
-                    this.board.slots(index, range, cx)
+                    this.board.slots(&this.engine, index, range, cx)
                 }),
             )
             .track_scroll(&scroll)

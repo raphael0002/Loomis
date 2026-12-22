@@ -5,6 +5,7 @@
 use crate::ui::tokens;
 use std::{
     collections::{HashMap, HashSet},
+    rc::Rc,
     time::Instant,
 };
 
@@ -76,7 +77,12 @@ pub(super) struct Focus {
     opened: HashSet<ProjectId>,
     /// Selected projects their person closed in the tree.
     closed: HashSet<ProjectId>,
+    /// The open tasks counted for the engine state being drawn.
+    counts: Option<(client::Status, Rc<OpenCounts>)>,
 }
+
+/// Open issues per project, and this person's open issues.
+type OpenCounts = (HashMap<ProjectId, usize>, usize);
 
 impl Focus {
     pub(super) fn new(cx: &mut Context<Workspace>) -> Self {
@@ -104,6 +110,7 @@ impl Focus {
             keyed: HashMap::new(),
             opened: HashSet::new(),
             closed: HashSet::new(),
+            counts: None,
         }
     }
 
@@ -261,9 +268,19 @@ fn projects(this: &Workspace, p: &theme::Palette) -> Vec<Project> {
     projects
 }
 
-/// Open issues per project, and this person's open issues: work left, canceled excluded.
-// ponytail: one pass over every issue per sidebar render; cache by sync id if 50k+ issues stutter.
-fn open_counts(this: &Workspace) -> (HashMap<ProjectId, usize>, usize) {
+/// Work left, canceled excluded; counted again only when the engine's state changes.
+fn open_counts(this: &mut Workspace) -> Rc<OpenCounts> {
+    if let Some((status, counts)) = &this.sidebar.counts
+        && this.drawn == Some(*status)
+    {
+        return counts.clone();
+    }
+    let counts = Rc::new(count_open(this));
+    this.sidebar.counts = this.drawn.map(|status| (status, counts.clone()));
+    counts
+}
+
+fn count_open(this: &Workspace) -> OpenCounts {
     let model = this.engine.model();
     let category: HashMap<_, _> = model.states().map(|s| (s.id, s.category)).collect();
     let open = |issue: &protocol::IssueRow| {
@@ -495,7 +512,8 @@ pub(super) fn place(
 fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> Stateful<Div> {
     let p = theme::palette(cx);
     let all = projects(this, &p);
-    let (counts, mine) = open_counts(this);
+    let open = open_counts(this);
+    let (counts, mine) = &*open;
     let body = div()
         .id("sidebar-body")
         .flex_1()
@@ -506,8 +524,8 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .gap(px(14.))
         .px(px(10.))
         .pb(px(12.))
-        .child(nav(this, mine, &p))
-        .child(tree::render(this, &all, &counts, &p, cx));
+        .child(nav(this, *mine, &p))
+        .child(tree::render(this, &all, counts, &p, cx));
     // The design's body ends with the timer card (gap 14 above, padding 12 below), then the
     // workspace switcher. Here the card stays put while the list above it scrolls.
     let bottom = div()
