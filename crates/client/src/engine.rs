@@ -14,7 +14,7 @@ use domain::{AttachmentId, IssueId, ProjectId, RepoId, UserId, WorkspaceId};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
     ActivityRow, Change, ClientMessage, CommentRow, Envelope, MAX_FRAME, Mutation, NotificationRow,
-    Op, PROTOCOL_VERSION, RejectCode, Row, ServerMessage, decode, encode,
+    Op, PROTOCOL_VERSION, ProtocolError, RejectCode, Row, ServerMessage, decode, encode,
 };
 use reqwest::Url;
 use tokio::{
@@ -73,18 +73,34 @@ pub enum Connection {
     NeedsAuth,
 }
 
+/// What keeps an `Offline` Loomis from its server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trouble {
+    /// No answer, or one that broke off; retried with growing waits.
+    Unreachable,
+    /// The server no longer speaks this version. Waits for `retry` or a new token.
+    TooOld,
+    /// This user is no longer a member. Waits for `retry` or a new token.
+    Removed,
+}
+
 /// `version` changes whenever the model does, so the UI knows to redraw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Status {
     pub connection: Connection,
+    /// Set while `Offline`.
+    pub trouble: Option<Trouble>,
+    /// This computer's disk refused the last save: waiting changes would not survive a restart.
+    pub unsaved: bool,
     pub version: u64,
 }
 
 /// A write the server refused; the model already shows the state before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rejection {
     pub mutation: Uuid,
     pub code: RejectCode,
+    pub op: Op,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -93,6 +109,8 @@ pub enum EngineError {
     /// The sync thread is gone, so nothing can keep a write.
     #[error("Loomis stopped syncing; restart it to save changes")]
     Offline,
+    #[error("that text is too long to save")]
+    TooLarge,
     #[error("too many changes are waiting for the server")]
     Full,
     #[error("the server address must be https (plain http only for this machine)")]
@@ -131,10 +149,18 @@ impl Shared {
         self.status.send_modify(|status| status.version += 1);
     }
 
-    fn connection(&self, connection: Connection) {
+    fn connection(&self, connection: Connection, trouble: Option<Trouble>) {
         self.status.send_if_modified(|status| {
-            let modified = status.connection != connection;
-            status.connection = connection;
+            let modified = (status.connection, status.trouble) != (connection, trouble);
+            (status.connection, status.trouble) = (connection, trouble);
+            modified
+        });
+    }
+
+    fn unsaved(&self, unsaved: bool) {
+        self.status.send_if_modified(|status| {
+            let modified = status.unsaved != unsaved;
+            status.unsaved = unsaved;
             modified
         });
     }
@@ -143,6 +169,8 @@ impl Shared {
 enum Command {
     Send(Mutation),
     Token(String),
+    /// Connect now instead of waiting.
+    Retry,
     /// Load this issue's history now and again after each reconnect or snapshot; `None` stops.
     Watch(Option<IssueId>),
     /// Keep this project's Insights loaded and current; `None` stops.
@@ -167,6 +195,19 @@ impl Engine {
         format!("{}/github/{repo}", self.server)
     }
 
+    /// The address of the server, without a trailing slash.
+    pub fn server(&self) -> &str {
+        &self.server
+    }
+
+    /// Connects now if Loomis is waiting to.
+    pub fn retry(&self) {
+        if let Some(commands) = &self.commands {
+            // A closed channel means the thread is gone; there is nothing left to connect.
+            let _ = commands.send(Command::Retry);
+        }
+    }
+
     /// Loads the cache into memory, then connects in the background.
     pub fn start(config: Config, mut cache: Cache) -> Result<Self, EngineError> {
         let url = sync_url(&config.server, config.workspace)?;
@@ -186,6 +227,8 @@ impl Engine {
         }
         let (status, _) = watch::channel(Status {
             connection: Connection::Connecting,
+            trouble: None,
+            unsaved: false,
             version: 0,
         });
         let shared = Arc::new(Shared {
@@ -254,7 +297,8 @@ impl Engine {
     }
 
     /// Shows `op` at once and sends it, or keeps it for when Loomis reconnects; returns the
-    /// mutation id `Rejection`s refer to. `Full` once `OUTBOX_MAX` writes are waiting.
+    /// mutation id `Rejection`s refer to. `Full` once `OUTBOX_MAX` writes are waiting; `TooLarge`,
+    /// and nothing shown, when no message could carry it.
     pub fn mutate(&self, op: Op) -> Result<Uuid, EngineError> {
         if self.model().waiting() >= OUTBOX_MAX {
             return Err(EngineError::Full);
@@ -264,6 +308,9 @@ impl Engine {
             op,
         };
         let id = mutation.id;
+        if frame(ClientMessage::Mutate(mutation.clone())).is_err() {
+            return Err(EngineError::TooLarge);
+        }
         self.shared.model().push(mutation.clone());
         self.shared.changed();
         let sent = self
@@ -408,6 +455,8 @@ enum Ended {
     Stop,
     Closed(Option<u16>),
     Unauthorized,
+    /// Trying again would end the same way.
+    Refused(Trouble),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -415,6 +464,7 @@ pub(crate) enum Next {
     Now,
     Backoff,
     NeedsAuth,
+    Wait(Trouble),
 }
 
 pub(crate) fn after_close(code: Option<u16>) -> Next {
@@ -505,13 +555,46 @@ impl SyncTask {
     /// still waits in memory and goes out on the next connection; only a restart before then
     /// loses it.
     fn keep(&mut self, mutation: &Mutation) {
-        let _ = self.cache.queue(mutation);
+        let kept = self.cache.queue(mutation);
+        let _ = self.saved(kept);
+    }
+
+    /// Notes whether this computer could save; passes `result` on. The first save after a failed
+    /// one takes along every write still waiting.
+    fn saved(&mut self, result: Result<(), CacheError>) -> Result<(), CacheError> {
+        let behind = self.shared.status.borrow().unsaved;
+        let mut kept = result.is_ok();
+        if kept && behind {
+            let model = self.shared.read();
+            kept = self.cache.requeue(model.unacked()).is_ok();
+        }
+        self.shared.unsaved(!kept);
+        result
     }
 
     /// Takes an answered write out of the outbox. Should the disk refuse, it is sent again on
     /// the next start and answered again: an applied one by its receipt, a refused one refused.
     fn answered(&mut self, mutation: Uuid) {
-        let _ = self.cache.unqueue(mutation);
+        let removed = self.cache.unqueue(mutation);
+        let _ = self.saved(removed);
+    }
+
+    /// Takes back a write that will never be applied, and tells the UI which it was.
+    fn refuse(&mut self, mutation: Uuid, code: RejectCode) {
+        let op = {
+            let model = self.shared.read();
+            let mut unacked = model.unacked();
+            unacked.find(|m| m.id == mutation).map(|m| m.op.clone())
+        };
+        if let Some(op) = op {
+            self.shared.model().reject(mutation);
+            self.shared.changed();
+            self.answered(mutation);
+            // The UI may have stopped listening; the model is already rolled back.
+            let _ = self.rejected.send(Rejection { mutation, code, op });
+        } else {
+            self.answered(mutation);
+        }
     }
 
     /// On close: writes still in the channel go to the outbox, to be sent on the next start.
@@ -529,7 +612,7 @@ impl SyncTask {
             // Once retries back off, stay Offline until one gets through: a refused connect
             // can take seconds, and the state should not flicker on every attempt.
             if attempt == 0 {
-                self.shared.connection(Connection::Connecting);
+                self.shared.connection(Connection::Connecting, None);
             }
             let tried = self.token.clone();
             let (ended, reached) = self.connect().await;
@@ -545,18 +628,24 @@ impl SyncTask {
                 Ended::Unauthorized if self.token != tried => Next::Now,
                 Ended::Unauthorized => Next::NeedsAuth,
                 Ended::Closed(code) => after_close(code),
+                Ended::Refused(trouble) => Next::Wait(trouble),
             };
             let carry_on = match next {
                 // Retry at once, with a little jitter so a restarting server is not stampeded.
                 Next::Now => self.wait(Some(backoff(0, random()))).await,
                 Next::Backoff => {
-                    self.shared.connection(Connection::Offline);
+                    self.shared
+                        .connection(Connection::Offline, Some(Trouble::Unreachable));
                     let delay = backoff(attempt, random());
                     attempt = attempt.saturating_add(1);
                     self.wait(Some(delay)).await
                 }
                 Next::NeedsAuth => {
-                    self.shared.connection(Connection::NeedsAuth);
+                    self.shared.connection(Connection::NeedsAuth, None);
+                    self.wait(None).await
+                }
+                Next::Wait(trouble) => {
+                    self.shared.connection(Connection::Offline, Some(trouble));
                     self.wait(None).await
                 }
             };
@@ -566,7 +655,7 @@ impl SyncTask {
         }
     }
 
-    /// Sleeps for `delay`, or until a new token when `None`. False when the engine is dropped.
+    /// Sleeps for `delay`, or until a new token or a retry when `None`. False when the engine is dropped.
     async fn wait(&mut self, delay: Option<Duration>) -> bool {
         let deadline = delay.map(|delay| Instant::now() + delay);
         loop {
@@ -582,6 +671,10 @@ impl SyncTask {
                     None => return false,
                     Some(Command::Token(token)) => {
                         self.token = token;
+                        return true;
+                    }
+                    Some(Command::Retry) => {
+                        self.shared.connection(Connection::Connecting, None);
                         return true;
                     }
                     Some(Command::Watch(issue)) => self.watching = issue,
@@ -629,11 +722,18 @@ impl SyncTask {
             self.insights.asked = true;
         }
         for message in greeting {
-            if send(&mut socket, message).await.is_err() {
-                return (Ended::Closed(close_code(&mut socket).await), false);
+            let write = match &message {
+                ClientMessage::Mutate(mutation) => Some(mutation.id),
+                _ => None,
+            };
+            match (send(&mut socket, message).await, write) {
+                (Ok(()), _) => {}
+                // One an older Loomis queued: refused here, so it cannot hold back the rest.
+                (Err(Unsent::TooLarge), Some(id)) => self.refuse(id, RejectCode::Invalid),
+                (Err(_), _) => return (why_closed(&mut socket).await, false),
             }
         }
-        self.shared.connection(Connection::Online);
+        self.shared.connection(Connection::Online, None);
         self.serve(&mut socket).await
     }
 
@@ -656,14 +756,11 @@ impl SyncTask {
         .await
         {
             Ok(Ok((socket, _))) => Ok(socket),
-            Ok(Err(tungstenite::Error::Http(response)))
-                if matches!(
-                    response.status(),
-                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-                ) =>
-            {
-                Err(Ended::Unauthorized)
-            }
+            Ok(Err(tungstenite::Error::Http(response))) => Err(match response.status() {
+                StatusCode::UNAUTHORIZED => Ended::Unauthorized,
+                StatusCode::FORBIDDEN => Ended::Refused(Trouble::Removed),
+                _ => Ended::Closed(None),
+            }),
             Ok(Err(_)) | Err(_) => Err(Ended::Closed(None)),
         }
     }
@@ -674,6 +771,7 @@ impl SyncTask {
             match self.inbox.recv().await {
                 None => return Ended::Stop,
                 Some(Command::Token(token)) => self.token = token,
+                Some(Command::Retry) => {}
                 Some(Command::Send(mutation)) => self.keep(&mutation),
                 Some(Command::Watch(issue)) => self.watching = issue,
                 Some(Command::Insights(project)) => self.insights.project = project,
@@ -703,8 +801,10 @@ impl SyncTask {
                         Some(Ok(_)) => continue,
                         Some(Err(_)) | None => return Ended::Closed(None),
                     };
-                    let Ok(envelope) = decode::<ServerMessage>(&message) else {
-                        return Ended::Closed(None);
+                    let envelope = match decode::<ServerMessage>(&message) {
+                        answer if too_old(&answer) => return Ended::Refused(Trouble::TooOld),
+                        Ok(envelope) => envelope,
+                        Err(_) => return Ended::Closed(None),
                     };
                     *answered = true;
                     match self.receive(envelope.body, &mut snapshot) {
@@ -714,12 +814,12 @@ impl SyncTask {
                             if self.reload_history(socket).await.is_err()
                                 || self.ask_insights(socket).await.is_err()
                             {
-                                return Ended::Closed(close_code(socket).await);
+                                return why_closed(socket).await;
                             }
                         }
                         Ok(Received::Touched) => {
                             if self.ask_insights(socket).await.is_err() {
-                                return Ended::Closed(close_code(socket).await);
+                                return why_closed(socket).await;
                             }
                         }
                         Ok(Received::Other) => {}
@@ -728,6 +828,7 @@ impl SyncTask {
                 command = self.inbox.recv() => match command {
                     None => return Ended::Stop,
                     Some(Command::Token(token)) => self.token = token,
+                    Some(Command::Retry) => {}
                     // The greeting may have sent it already, and the server may even have
                     // answered it: a refused write has no receipt, so sending it again could
                     // apply what the UI already took back.
@@ -745,20 +846,20 @@ impl SyncTask {
                             continue;
                         }
                         if send(socket, ClientMessage::Mutate(mutation)).await.is_err() {
-                            return Ended::Closed(close_code(socket).await);
+                            return why_closed(socket).await;
                         }
                     }
                     Some(Command::Watch(issue)) => {
                         self.watching = issue;
                         let shown = send(socket, ClientMessage::Presence { viewing: issue }).await;
                         if shown.is_err() || self.reload_history(socket).await.is_err() {
-                            return Ended::Closed(close_code(socket).await);
+                            return why_closed(socket).await;
                         }
                     }
                     Some(Command::Insights(project)) => {
                         self.insights.project = project;
                         if self.ask_insights(socket).await.is_err() {
-                            return Ended::Closed(close_code(socket).await);
+                            return why_closed(socket).await;
                         }
                     }
                 },
@@ -782,7 +883,7 @@ impl SyncTask {
     }
 
     /// Asks again for the watched issue's history, if any.
-    async fn reload_history(&self, socket: &mut Socket) -> Result<(), ()> {
+    async fn reload_history(&self, socket: &mut Socket) -> Result<(), Unsent> {
         match self.watching {
             Some(issue) => send(socket, ClientMessage::LoadHistory { issue }).await,
             None => Ok(()),
@@ -790,7 +891,7 @@ impl SyncTask {
     }
 
     /// Asks for the watched project's Insights, or marks them stale while an answer is due.
-    async fn ask_insights(&mut self, socket: &mut Socket) -> Result<(), ()> {
+    async fn ask_insights(&mut self, socket: &mut Socket) -> Result<(), Unsent> {
         let Some(project) = self.insights.project else {
             return Ok(());
         };
@@ -814,17 +915,15 @@ impl SyncTask {
                 self.answered(mutation);
             }
             ServerMessage::Reject { mutation, code } => {
-                self.answered(mutation);
-                if self.shared.model().reject(mutation) {
-                    // The UI may have stopped listening; the model is already rolled back.
-                    let _ = self.rejected.send(Rejection { mutation, code });
-                }
+                self.refuse(mutation, code);
+                return Ok(Received::Other);
             }
             ServerMessage::Delta { changes, up_to } => {
                 let cursor = self.shared.read().cursor();
                 let fresh: Vec<_> = changes.into_iter().filter(|c| c.sync_id > cursor).collect();
                 self.announce(&fresh);
-                self.cache.apply(&fresh, up_to)?;
+                let applied = self.cache.apply(&fresh, up_to);
+                self.saved(applied)?;
                 self.shared.model().apply(&fresh, up_to);
                 let touched = self
                     .insights
@@ -841,7 +940,8 @@ impl SyncTask {
                     return Ok(Received::Other);
                 }
                 let rows = std::mem::take(snapshot);
-                self.cache.replace(&rows, up_to)?;
+                let replaced = self.cache.replace(&rows, up_to);
+                self.saved(replaced)?;
                 self.shared.model().replace(rows, up_to);
                 self.shared.changed();
                 return Ok(Received::Snapshot);
@@ -888,29 +988,60 @@ enum Received {
     Other,
 }
 
-/// After a failed send: the close frame the server sent first, if any, says why it ended.
-async fn close_code(socket: &mut Socket) -> Option<u16> {
-    let read = async {
-        while let Some(Ok(message)) = socket.next().await {
-            if let Message::Close(frame) = message {
-                return frame.map(|frame| u16::from(frame.code));
+/// Whether the server's `answer` says that it and this Loomis are versions apart.
+fn too_old(answer: &Result<Envelope<ServerMessage>, ProtocolError>) -> bool {
+    match answer {
+        Ok(envelope) => matches!(
+            envelope.body,
+            ServerMessage::Reject {
+                code: RejectCode::VersionTooOld,
+                ..
             }
-        }
-        None
-    };
-    timeout(CLOSE_READ_TIMEOUT, read).await.ok().flatten()
+        ),
+        Err(error) => matches!(error, ProtocolError::UnsupportedVersion { .. }),
+    }
 }
 
-async fn send(socket: &mut Socket, body: ClientMessage) -> Result<(), ()> {
-    let frame = encode(&Envelope {
+/// After a failed send: what the server said before it closed, if anything, tells why.
+async fn why_closed(socket: &mut Socket) -> Ended {
+    let read = async {
+        while let Some(Ok(message)) = socket.next().await {
+            match message {
+                Message::Binary(bytes) if too_old(&decode(&bytes)) => {
+                    return Ended::Refused(Trouble::TooOld);
+                }
+                Message::Close(frame) => {
+                    return Ended::Closed(frame.map(|frame| u16::from(frame.code)));
+                }
+                _ => {}
+            }
+        }
+        Ended::Closed(None)
+    };
+    timeout(CLOSE_READ_TIMEOUT, read)
+        .await
+        .unwrap_or(Ended::Closed(None))
+}
+
+/// Why a message did not go out.
+enum Unsent {
+    TooLarge,
+    Closed,
+}
+
+fn frame(body: ClientMessage) -> Result<Vec<u8>, ProtocolError> {
+    encode(&Envelope {
         v: PROTOCOL_VERSION,
         id: Uuid::now_v7(),
         body,
     })
-    .map_err(|_| ())?;
+}
+
+async fn send(socket: &mut Socket, body: ClientMessage) -> Result<(), Unsent> {
+    let frame = frame(body).map_err(|_| Unsent::TooLarge)?;
     match timeout(SEND_TIMEOUT, socket.send(Message::Binary(frame.into()))).await {
         Ok(Ok(())) => Ok(()),
-        Ok(Err(_)) | Err(_) => Err(()),
+        Ok(Err(_)) | Err(_) => Err(Unsent::Closed),
     }
 }
 

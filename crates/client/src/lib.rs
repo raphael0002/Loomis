@@ -11,7 +11,7 @@ mod token_store;
 
 pub use auth::{Auth, AuthError, random_secret};
 pub use cache::{Cache, CacheError};
-pub use engine::{Config, Connection, Engine, EngineError, OUTBOX_MAX, Rejection, Status};
+pub use engine::{Config, Connection, Engine, EngineError, OUTBOX_MAX, Rejection, Status, Trouble};
 pub use github::{Device, GitHub, GitHubError, GitHubRepo, Poll};
 pub use model::{History, Hit, Insights, Model};
 pub use prefs::{Pin, PinTarget, Prefs, TimerCarry};

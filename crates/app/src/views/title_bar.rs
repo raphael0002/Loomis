@@ -101,19 +101,14 @@ pub(super) fn render(
             this.history.can_go_forward().then_some(&f.forward),
             &t,
         ));
-    let watch = this.engine.watch().borrow().connection;
+    let status = *this.engine.watch().borrow();
     let model = this.engine.model();
     let (waiting, unread) = (model.waiting(), model.unread());
     drop(model);
     let right = div()
         .flex()
         .items_center()
-        .child(sync(
-            watch,
-            waiting,
-            this.title_menu == Some(Menu::Sync),
-            &t,
-        ))
+        .child(sync(this, (status, waiting), &t, cx))
         .child(theme_switch(&f.theme, p.mode, &t))
         .child(bell(unread, &f.bell, &t));
     div()
@@ -542,7 +537,13 @@ fn key_chip(key: &'static str, fill: Rgba, border: Rgba, ink: Rgba) -> impl Into
 /// The sync status: a cloud with a dot, which opens the status popover. Green when every change is
 /// on the server, indigo while sending, amber while offline or connecting, red when the sign-in
 /// has lapsed.
-fn sync(connection: Connection, waiting: usize, open: bool, t: &Tokens) -> impl IntoElement {
+fn sync(
+    this: &Workspace,
+    (status, waiting): (client::Status, usize),
+    t: &Tokens,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
+    let connection = status.connection;
     let (dot, label, detail) = match (connection, waiting) {
         (Connection::Online, 0) => (
             SYNC_OK,
@@ -562,12 +563,12 @@ fn sync(connection: Connection, waiting: usize, open: bool, t: &Tokens) -> impl 
         (Connection::Offline, _) => (
             SYNC_OFF,
             "Working offline",
-            "Changes are saved on this device".to_owned(),
+            super::sync_trouble(status, waiting, this.engine.server()).unwrap_or_default(),
         ),
         (Connection::NeedsAuth, _) => (
             UNREAD,
-            "Signed out: sign in again to sync",
-            "Sign in again to sync".to_owned(),
+            "Signing in again to sync",
+            "Renewing your sign-in".to_owned(),
         ),
     };
     let (hov, tx2) = (t.hov, t.tx2);
@@ -599,15 +600,14 @@ fn sync(connection: Connection, waiting: usize, open: bool, t: &Tokens) -> impl 
                 .border_2()
                 .border_color(t.bar),
         );
+    let open = this.title_menu == Some(Menu::Sync);
+    let retry = (connection == Connection::Offline).then(|| super::sync_now("sync-now", cx));
+    let server = this.engine.server().to_owned();
     div().relative().child(button).when(open, |wrap| {
-        wrap.child(sync_popover(
-            label,
-            detail,
-            dot,
-            connection_label,
-            pending,
-            t,
-        ))
+        wrap.child(
+            sync_popover(label, detail, dot, (connection_label, server, pending), t)
+                .children(retry),
+        )
     })
 }
 
@@ -617,20 +617,19 @@ fn connection_name(connection: Connection) -> &'static str {
         Connection::Online => "Online",
         Connection::Connecting => "Connecting",
         Connection::Offline => "Offline",
-        Connection::NeedsAuth => "Signed out",
+        Connection::NeedsAuth => "Signing in",
     }
 }
 
 /// The popover under the cloud: 280 px, 14 px padding, 14 px radius; a status header and a soft
-/// table of pending changes and the connection.
+/// table of pending changes, the connection and the server.
 fn sync_popover(
     title: &'static str,
     detail: String,
     dot: Rgba,
-    connection: &'static str,
-    pending: String,
+    (connection, server, pending): (&'static str, String, String),
     t: &Tokens,
-) -> impl IntoElement {
+) -> Div {
     let (bd2, mu, tx, soft, pop) = (t.bd2, t.mu, t.tx, t.soft, t.pop);
     div()
         .absolute()
@@ -669,6 +668,7 @@ fn sync_popover(
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(2.))
@@ -687,7 +687,8 @@ fn sync_popover(
                 .bg(soft)
                 .text_size(px(12.5))
                 .child(table_row("Pending changes", pending, mu, true))
-                .child(table_row("Connection", connection.to_owned(), mu, false)),
+                .child(table_row("Connection", connection.to_owned(), mu, false))
+                .child(table_row("Server", server, mu, false)),
         )
 }
 

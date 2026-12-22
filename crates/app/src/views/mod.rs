@@ -40,7 +40,7 @@ use std::{
 };
 
 use crate::scale::px;
-use client::{Connection, Engine, EngineError, Prefs};
+use client::{Connection, Engine, EngineError, Prefs, Trouble};
 use domain::{Action, IssueId, Layout, ProjectId, Target, TemplateId, WorkspaceRole, can};
 use gpui_kit::component::{
     Sizable as _,
@@ -196,6 +196,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", picker::Down, Some("Picker > Input")),
         // Before sign-in there is no workspace, so the sign-in screen takes these keys itself.
         KeyBinding::new("ctrl-shift-l", ToggleTheme, Some("SignIn")),
+        KeyBinding::new("escape", Dismiss, Some("SignIn")),
         KeyBinding::new("tab", FocusNext, Some("SignIn")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("SignIn")),
     ]);
@@ -454,8 +455,13 @@ impl Workspace {
     /// The engine changed the model or the connection.
     fn synced(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         planning::follow_zone(self.engine.model().time_zone());
+        let mut refused = Vec::new();
         while let Ok(rejection) = self.engine.rejections().try_recv() {
-            self.show_toast(refusal(rejection.code), cx);
+            refused.push(rejection);
+        }
+        let text = refusals(&refused, |op| subject(op, &self.engine.model()));
+        if let Some(text) = text {
+            self.show_toast(text, cx);
         }
         self.run_hook_jobs(cx);
         self.announce_arrivals(window, cx);
@@ -658,6 +664,10 @@ impl Workspace {
                     "Loomis stopped syncing. Restart it to save this change.",
                     cx,
                 );
+                false
+            }
+            Err(EngineError::TooLarge) => {
+                self.show_toast("That text is too long to save. Shorten it first.", cx);
                 false
             }
             Err(error) => {
@@ -1257,6 +1267,50 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
     }
 }
 
+/// What the person called the thing `op` changed, if it has a name.
+fn subject(op: &Op, model: &client::Model) -> Option<String> {
+    match op {
+        Op::CreateIssue { title, .. } => Some(title.clone()),
+        Op::CreateProject { name, .. } => Some(name.clone()),
+        Op::UpdateIssue { id, .. }
+        | Op::MoveIssue { id, .. }
+        | Op::PurgeIssue { id }
+        | Op::CreateComment { issue: id, .. }
+        | Op::StartTimer { issue: id, .. }
+        | Op::LogTime { issue: id, .. } => model.issue(*id).map(|issue| issue.title.clone()),
+        _ => None,
+    }
+}
+
+/// One toast for every change the server just refused, with the names `name` finds: several come
+/// at once after working offline.
+fn refusals(refused: &[client::Rejection], name: impl Fn(&Op) -> Option<String>) -> Option<String> {
+    let first = refused.first()?;
+    let mut names: Vec<String> = Vec::new();
+    for found in refused.iter().filter_map(|rejection| name(&rejection.op)) {
+        if !names.contains(&found) {
+            names.push(found);
+        }
+    }
+    if refused.len() == 1 {
+        let why = refusal(first.code);
+        return Some(match names.pop() {
+            Some(name) => format!("{name}: {why}"),
+            None => why.to_owned(),
+        });
+    }
+    let count = refused.len();
+    let shown: Vec<String> = names.into_iter().take(3).collect();
+    Some(if shown.is_empty() {
+        format!("The server refused {count} changes. They were undone.")
+    } else {
+        format!(
+            "The server refused {count} changes, such as {}. They were undone.",
+            shown.join(", ")
+        )
+    })
+}
+
 fn refusal(code: RejectCode) -> &'static str {
     match code {
         RejectCode::Forbidden => "You're not allowed to do that here. The change was undone.",
@@ -1278,8 +1332,7 @@ impl Render for Workspace {
         let p = theme::palette(cx);
         // Every way of moving (clicks, keys, the palette) ends in a render: note the place here.
         self.history.visit(self.place());
-        let connection = self.engine.watch().borrow().connection;
-        let banner = banner(connection, self.engine.model().waiting(), &p);
+        let banner = banner(self, cx);
         let (sidebar, peeked) = sidebar::place(self, window, cx);
         let title_bar = title_bar::render(self, window, cx);
         div()
@@ -1510,25 +1563,55 @@ fn view_actions(
         .on_action(cx.listener(Workspace::open_palette))
 }
 
-/// Offline, always; while connecting or signing in again, only with changes waiting. A flush
-/// strip across the page, lined up with its content.
-fn banner(connection: Connection, waiting: usize, p: &theme::Palette) -> Option<impl IntoElement> {
+/// Why changes are not reaching the server, or not this computer's disk; `None` when they are.
+/// While connecting or signing in again, only with changes waiting.
+fn sync_trouble(status: client::Status, waiting: usize, server: &str) -> Option<String> {
+    let queued = match waiting {
+        0 => String::new(),
+        1 => " 1 change waiting to sync.".to_owned(),
+        n => format!(" {n} changes waiting to sync."),
+    };
+    let unsaved = match (status.unsaved, waiting) {
+        (false, _) => "",
+        (true, 0) => "Loomis cannot save on this computer; its disk may be full.",
+        (true, _) => {
+            "Loomis cannot save on this computer; its disk may be full. Keep Loomis open until \
+             your changes sync."
+        }
+    };
+    let connection = match (status.connection, status.trouble) {
+        (Connection::Online, _) => String::new(),
+        (Connection::Connecting | Connection::NeedsAuth, _) if waiting == 0 => String::new(),
+        (Connection::Connecting | Connection::NeedsAuth, _) => format!("Reconnecting.{queued}"),
+        (Connection::Offline, Some(Trouble::TooOld)) => {
+            format!("This version of Loomis is too old for the server. Update it to sync.{queued}")
+        }
+        (Connection::Offline, Some(Trouble::Removed)) => format!(
+            "You no longer have access to this workspace. Ask its admin to add you again.{queued}"
+        ),
+        (Connection::Offline, Some(Trouble::Unreachable) | None) if waiting == 0 => format!(
+            "Offline. Changes you make now are kept and sent when Loomis reconnects. No answer \
+             from {server}."
+        ),
+        (Connection::Offline, Some(Trouble::Unreachable) | None) => {
+            format!("Offline.{queued} No answer from {server}.")
+        }
+    };
+    let text = format!("{unsaved} {connection}");
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// `sync_trouble` as a flush strip across the page, lined up with its content.
+fn banner(this: &Workspace, cx: &mut Context<Workspace>) -> Option<impl IntoElement + use<>> {
     // The sample workspace has no server, so it is never anything but offline.
     if cfg!(feature = "demo") {
         return None;
     }
-    let state = match connection {
-        Connection::Online => return None,
-        Connection::Offline => "Offline.",
-        Connection::Connecting | Connection::NeedsAuth if waiting == 0 => return None,
-        Connection::Connecting | Connection::NeedsAuth => "Reconnecting.",
-    };
-    let text: SharedString = match waiting {
-        0 => format!("{state} Changes you make now are kept and sent when Loomis reconnects."),
-        1 => format!("{state} 1 change waiting to sync."),
-        n => format!("{state} {n} changes waiting to sync."),
-    }
-    .into();
+    let p = theme::palette(cx);
+    let status = *this.engine.watch().borrow();
+    let waiting = this.engine.model().waiting();
+    let text: SharedString = sync_trouble(status, waiting, this.engine.server())?.into();
     Some(
         div()
             .id("offline")
@@ -1537,7 +1620,7 @@ fn banner(connection: Connection, waiting: usize, p: &theme::Palette) -> Option<
             .flex_none()
             .min_h(px(34.))
             .px(px(28.))
-            .py(px(7.))
+            .py(px(4.))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -1545,8 +1628,22 @@ fn banner(connection: Connection, waiting: usize, p: &theme::Palette) -> Option<
             .text_size(px(12.5))
             .text_color(p.warn)
             .child(ui::icon(crate::icons::Icon::Cloud, 15., p.warn))
-            .child(div().min_w_0().child(text)),
+            .child(div().flex_1().min_w_0().child(text))
+            .when(status.connection == Connection::Offline, |strip| {
+                strip.child(sync_now("strip-sync-now", cx))
+            }),
     )
+}
+
+/// Connects at once instead of at the next retry.
+fn sync_now(id: &'static str, cx: &mut Context<Workspace>) -> ui::Button {
+    ui::Button::new(id)
+        .debug_selector(move || id.to_owned())
+        .label("Sync now")
+        .outline()
+        .small()
+        .flex_none()
+        .on_click(cx.listener(|this, _, _, _| this.engine.retry()))
 }
 
 fn toast_view(

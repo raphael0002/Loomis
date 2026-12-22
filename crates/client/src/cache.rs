@@ -143,13 +143,20 @@ impl Cache {
 
     /// Keeps `mutation` until the server answers it; keeping it twice keeps its first place.
     pub(crate) fn queue(&mut self, mutation: &Mutation) -> Result<(), CacheError> {
-        self.conn
-            .prepare_cached("INSERT OR IGNORE INTO outbox (id, payload) VALUES (?1, ?2)")?
-            .execute(params![
-                mutation.id.as_bytes().as_slice(),
-                encode_mutation(mutation)?
-            ])?;
-        Ok(())
+        enqueue(&self.conn, mutation)
+    }
+
+    /// Makes the outbox hold exactly `waiting`, in that order.
+    pub(crate) fn requeue<'a>(
+        &mut self,
+        waiting: impl Iterator<Item = &'a Mutation>,
+    ) -> Result<(), CacheError> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM outbox", [])?;
+        for mutation in waiting {
+            enqueue(&tx, mutation)?;
+        }
+        Ok(tx.commit()?)
     }
 
     /// Forgets an answered write.
@@ -307,6 +314,15 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
         Row::Currency(_) => Some(("currency", Uuid::nil())),
         Row::TimeZone(_) => Some(("time_zone", Uuid::nil())),
     }
+}
+
+fn enqueue(conn: &Connection, mutation: &Mutation) -> Result<(), CacheError> {
+    conn.prepare_cached("INSERT OR IGNORE INTO outbox (id, payload) VALUES (?1, ?2)")?
+        .execute(params![
+            mutation.id.as_bytes().as_slice(),
+            encode_mutation(mutation)?
+        ])?;
+    Ok(())
 }
 
 #[cfg(test)]
