@@ -136,7 +136,11 @@ impl Workspace {
     }
 
     /// The first of `project`'s statuses a group's tasks can take, never Canceled.
-    fn group_state(&self, project: ProjectId, slot: usize) -> Option<WorkflowStateId> {
+    pub(in crate::views) fn group_state(
+        &self,
+        project: ProjectId,
+        slot: usize,
+    ) -> Option<WorkflowStateId> {
         let model = self.engine.model();
         let mut states: Vec<_> = model
             .states()

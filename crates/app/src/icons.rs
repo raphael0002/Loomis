@@ -75,6 +75,8 @@ icons! {
     TypeBug => stroke "2.2", "M8 6a4 4 0 0 1 8 0M6 10h12v4a6 6 0 0 1-12 0zM3 13h3M18 13h3M4 7l2.5 2M20 7l-2.5 2";
     TypeChore => stroke "2.2", "M14.7 6.3a4 4 0 0 0 5 5L13 18a2.1 2.1 0 0 1-3-3zM5 19l4-4";
     ToSprint => stroke "2", "M12 19V5M6 11l6-6l6 6";
+    ArrowLeft => stroke "2.2", "M19 12H5M11 6l-6 6l6 6";
+    Sort => stroke "1.8", "M7 4v16M3.5 16.5L7 20l3.5-3.5M17 20V4M13.5 7.5L17 4l3.5 3.5";
     ToBacklog => stroke "2", "M12 5v14M6 13l6 6l6-6";
     PullOpen => stroke "2", "M6 3a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM6 9v12M18 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 15V9a3 3 0 0 0-3-3h-4";
     Commit => stroke "2.2", "M12 15a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM3 12h6M15 12h6";

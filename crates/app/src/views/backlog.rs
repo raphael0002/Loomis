@@ -1,54 +1,51 @@
-//! Backlog (G then B): the open project's backlog under the sprint it plans into
+//! Backlog (G then B): the open project's unplanned items beside the sprint they are planned into
 //! (`Backlog.dc.html`). A sprint is a cycle; planning sets an issue's cycle, unplanning clears
 //! it. Project leads start the next two-week sprint from here when none is running or planned.
 use std::collections::HashMap;
 
-use crate::scale::px;
 use domain::{
-    Action, CycleId, CyclePhase, Day, IssueId, IssueType, Load, Priority, ProjectId,
-    StatusCategory, Target, backlog_rank, can, in_backlog, load, overlaps, phase, plan_target,
+    Action, BacklogHealth, BacklogOrder, CycleId, CyclePhase, Day, IssueId, IssueType, Priority,
+    ProjectId, StatusCategory, Target, can, in_backlog, over_capacity, overlaps, phase,
+    plan_target, rounded_percent,
 };
-use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::{
-    AnyElement, Div, Entity, FocusHandle, FontWeight, Role, SharedString, Stateful, Subscription,
-    Window,
+    AnyElement, ClickEvent, Div, Entity, FocusHandle, Focusable as _, FontWeight, Rgba, Role,
+    SharedString, Stateful, Subscription, Window,
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
-    relative,
+    relative, transparent_black,
 };
 use protocol::{IssuePatch, Op, Set};
 use uuid::Uuid;
 
 use super::{
-    OpenBacklog, Workspace,
-    conversation::initials,
-    panel::{priority_label, type_label},
-    planning::{date_text, day_text, today},
+    ChooseAll, OpenBacklog, Workspace,
+    board::DraggedCard,
+    panel::type_label,
+    planning::{date_text, day_text, issue_key, today},
     project_header::avatar_slots,
-    sidebar::control,
     sprints::{
-        self,
-        lines::{Rows, Walk, lines},
-        menu::Menus,
+        self, dates,
+        kit::{self, Figure, Person},
+        lines::{Line, Rows, Walk, lines},
+        menu::{self, Look, Mark, Menus, Row},
+        picks::{self, check, glyph},
+        sprint_name,
     },
 };
 use crate::{
-    components::{
-        priority,
-        segmented::{self, Size},
-    },
+    components::segmented::{self, Size},
     icons::Icon,
-    theme,
+    scale::px,
+    theme::{self, Palette},
     ui::{self, tokens},
 };
 
-/// Every row's height (`Backlog.dc.html:72`).
-const ROW: f32 = 48.;
 /// A new sprint runs two weeks.
 const SPRINT_DAYS: i32 = 14;
 
-/// The type tabs (`Backlog.dc.html:157`). Improvements count as features and tasks as chores.
+/// The type tabs. Improvements count as features and tasks as chores.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     All,
@@ -62,6 +59,19 @@ const KINDS: [(Kind, &str, &str); 4] = [
     (Kind::Feature, "Features", "backlog-type-features"),
     (Kind::Bug, "Bugs", "backlog-type-bugs"),
     (Kind::Chore, "Chores", "backlog-type-chores"),
+];
+
+/// What a new item can be, as the design names them.
+const NEW_KINDS: [(IssueType, &str, Icon); 3] = [
+    (IssueType::Feature, "Feature", Icon::TypeFeature),
+    (IssueType::Bug, "Bug", Icon::TypeBug),
+    (IssueType::Task, "Chore", Icon::TypeChore),
+];
+
+const ORDERS: [(BacklogOrder, &str); 3] = [
+    (BacklogOrder::Priority, "Priority"),
+    (BacklogOrder::Smallest, "Smallest first"),
+    (BacklogOrder::Newest, "Newest"),
 ];
 
 impl Kind {
@@ -83,16 +93,24 @@ pub(super) struct Screen {
     pub(super) focus: FocusHandle,
     pub(super) walk: Walk,
     pub(super) menus: Menus,
-    /// Narrows the backlog and the sprint to items whose key or title holds it.
+    /// Narrows both lists to items whose key, title or label holds it.
     search: Entity<InputState>,
     query: String,
-    _search: Subscription,
     kind: Kind,
     kinds: [FocusHandle; 4],
+    order: BacklogOrder,
+    sort: FocusHandle,
     view: FocusHandle,
     new_item: FocusHandle,
+    /// The next item's title, added by Enter, and its type.
+    draft: Entity<InputState>,
+    new_kind: IssueType,
+    new_kind_focus: FocusHandle,
     /// Start sprint, or New sprint when there is none.
     start: FocusHandle,
+    /// The item the pointer last lifted.
+    drag: Option<IssueId>,
+    _inputs: [Subscription; 2],
 }
 
 pub(super) fn actions(
@@ -108,23 +126,28 @@ struct Item {
     id: IssueId,
     key: String,
     title: String,
+    number: u32,
     kind: IssueType,
     priority: Priority,
     points: Option<u16>,
-    who: Option<(String, Option<usize>)>,
-    labels: Vec<String>,
-    /// Done work stays in its sprint: it has no button back to the backlog.
+    who: Option<Person>,
+    label: Option<String>,
+    /// Done work stays in its sprint: it has no way back to the backlog.
     done: bool,
 }
 
 impl Item {
-    /// Whether "key title" holds `query` (already lowercase); an empty query holds all
-    /// (`Backlog.dc.html:143`).
+    /// Whether "key title label" holds `query` (already lowercase); an empty query holds all.
     fn matches(&self, query: &str) -> bool {
         query.is_empty()
-            || format!("{} {}", self.key, self.title)
-                .to_lowercase()
-                .contains(query)
+            || format!(
+                "{} {} {}",
+                self.key,
+                self.title,
+                self.label.as_deref().unwrap_or_default()
+            )
+            .to_lowercase()
+            .contains(query)
     }
 }
 
@@ -147,18 +170,6 @@ fn points(items: &[Item]) -> u32 {
         .sum()
 }
 
-/// How many items of each type, and "9 items · 36 points" (`Backlog.dc.html:149-157`).
-fn totals(planned: &[Item], backlog: &[Item]) -> ([usize; 4], String) {
-    let all: Vec<&Item> = planned.iter().chain(backlog).collect();
-    let counts = KINDS.map(|(each, _, _)| all.iter().filter(|item| each.holds(item.kind)).count());
-    let summary = format!(
-        "{} \u{b7} {} points",
-        count(all.len()),
-        points(planned) + points(backlog)
-    );
-    (counts, summary)
-}
-
 /// "1 item", "6 items".
 fn count(n: usize) -> String {
     if n == 1 {
@@ -166,6 +177,23 @@ fn count(n: usize) -> String {
     } else {
         format!("{n} items")
     }
+}
+
+/// "1 point", "36 points".
+fn point_count(n: u32) -> String {
+    if n == 1 {
+        "1 point".to_owned()
+    } else {
+        format!("{n} points")
+    }
+}
+
+/// How many items of each type.
+fn type_counts(planned: &[Item], backlog: &[Item]) -> [usize; 4] {
+    KINDS.map(|(each, _, _)| {
+        let all = planned.iter().chain(backlog);
+        all.filter(|item| each.holds(item.kind)).count()
+    })
 }
 
 impl Workspace {
@@ -177,12 +205,19 @@ impl Workspace {
             self.close_screens(window, cx);
             self.close_picker(window, cx);
             let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search backlog"));
-            let events = cx.subscribe_in(&search, window, |this, search, event, _, cx| {
+            let searched = cx.subscribe_in(&search, window, |this, search, event, _, cx| {
                 if let InputEvent::Change = event
                     && let Some(screen) = &mut this.backlog
                 {
                     screen.query = search.read(cx).value().trim().to_lowercase();
                     cx.notify();
+                }
+            });
+            let draft =
+                cx.new(|cx| InputState::new(window, cx).placeholder("Add an item and press Enter"));
+            let added = cx.subscribe_in(&draft, window, |this, _, event, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.add_backlog_item(window, cx);
                 }
             });
             let screen = Screen {
@@ -191,12 +226,18 @@ impl Workspace {
                 menus: Menus::default(),
                 search,
                 query: String::new(),
-                _search: events,
                 kind: Kind::All,
                 kinds: [(); 4].map(|()| cx.focus_handle().tab_stop(true)),
+                order: BacklogOrder::Priority,
+                sort: cx.focus_handle().tab_stop(true),
                 view: cx.focus_handle().tab_stop(true),
                 new_item: cx.focus_handle().tab_stop(true),
+                draft,
+                new_kind: IssueType::Feature,
+                new_kind_focus: cx.focus_handle().tab_stop(true),
                 start: cx.focus_handle().tab_stop(true),
+                drag: None,
+                _inputs: [searched, added],
             };
             screen.focus.focus(window, cx);
             self.backlog = Some(screen);
@@ -213,28 +254,41 @@ impl Workspace {
         true
     }
 
-    /// J and K: the next or previous item, through the sprint's rows into the backlog's.
+    /// Both lists' items the tabs and the search let through, as drawn: the backlog, then the
+    /// sprint.
+    fn backlog_order(&self) -> Vec<IssueId> {
+        let (Some(project), Some(screen)) = (self.selected, &self.backlog) else {
+            return Vec::new();
+        };
+        let (backlog, target) = self.plan_board(project);
+        let planned = target.map_or_else(Vec::new, |target| target.items);
+        backlog
+            .iter()
+            .chain(&planned)
+            .filter(|item| screen.kind.holds(item.kind) && item.matches(&screen.query))
+            .map(|item| item.id)
+            .collect()
+    }
+
+    fn pick_backlog(&mut self, cx: &mut Context<Self>) {
+        let all = self.backlog_order();
+        if let Some(screen) = &mut self.backlog {
+            screen.walk.picked = all;
+            cx.notify();
+        }
+    }
+
+    /// J and K: the next or previous item, through the backlog's rows into the sprint's.
     pub(super) fn step_backlog(
         &mut self,
         delta: isize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(project), Some(screen)) = (self.selected, &self.backlog) else {
-            return;
-        };
         if self.panel_shown() {
             return;
         }
-        let (query, kind) = (screen.query.clone(), screen.kind);
-        let (backlog, target) = self.plan_board(project);
-        let planned = target.map_or_else(Vec::new, |target| target.items);
-        let order: Vec<IssueId> = planned
-            .iter()
-            .chain(&backlog)
-            .filter(|item| kind.holds(item.kind) && item.matches(&query))
-            .map(|item| item.id)
-            .collect();
+        let order = self.backlog_order();
         if let Some(screen) = &mut self.backlog {
             screen.walk.step(&order, delta, window, cx);
         }
@@ -296,8 +350,7 @@ impl Workspace {
         }
     }
 
-    /// Puts `issue` in `sprint`, or back in the backlog with `None`, and says so
-    /// (`Backlog.dc.html:148`).
+    /// Puts `issue` in `sprint`, or back in the backlog with `None`, and says so.
     fn plan(
         &mut self,
         issue: IssueId,
@@ -314,44 +367,34 @@ impl Workspace {
         };
         if let Some(step) = self.edit(vec![op], cx) {
             let text = sprint.map_or_else(
-                || format!("{key} moved to the backlog"),
-                |(_, name)| format!("{key} added to {name}"),
+                || format!("{key} moved back to the backlog"),
+                |(_, name)| format!("{key} planned in {name}"),
             );
             self.show_undo(text, step, cx);
         }
     }
 
     /// Start sprint only says when the sprint starts and how full it is: sprints start on their
-    /// first day (`Backlog.dc.html:160`).
+    /// first day.
     fn start_sprint(
         &mut self,
         name: &str,
         starts: Day,
-        planned: u32,
-        capacity: Option<u32>,
+        (planned, capacity): (u32, Option<u32>),
         cx: &mut Context<Self>,
     ) {
-        let over = capacity.and_then(|capacity| planned.checked_sub(capacity).filter(|n| *n > 0));
-        let text = over.map_or_else(
-            || {
-                format!(
-                    "{name} will start on {} with {planned} pts",
-                    date_text(starts, starts)
-                )
-            },
-            |over| format!("{name} is over capacity by {over} pts"),
-        );
+        let text = match over(planned, capacity) {
+            Some(over) => format!(
+                "{name} is {} over. Move something back first.",
+                point_count(over)
+            ),
+            None => format!(
+                "{name} will start on {} with {}",
+                date_text(starts, starts),
+                point_count(planned)
+            ),
+        };
         self.show_toast(text, cx);
-    }
-
-    /// The workspace and project names for the breadcrumb.
-    fn crumbs(&self, project: ProjectId) -> (SharedString, String) {
-        let name = self
-            .engine
-            .model()
-            .project(project)
-            .map_or_else(String::new, |row| row.name.clone());
-        (self.title.clone(), name)
     }
 
     fn show_kind(&mut self, kind: Kind, cx: &mut Context<Self>) {
@@ -361,21 +404,48 @@ impl Workspace {
         }
     }
 
-    /// Opens the new issue dialog here, so the new item lands in the backlog in view.
-    fn new_backlog_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.can_write(cx) && !self.open_new_issue("", None, window, cx) {
-            self.show_toast("The project is still loading. Try again in a moment.", cx);
+    /// Enter in the add row: a new item in the project's To do, and the row ready for the next.
+    /// The tabs go back to All, or the item could vanish under them.
+    fn add_backlog_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(project), Some(screen)) = (self.selected, &self.backlog) else {
+            return;
+        };
+        let (draft, issue_type) = (screen.draft.clone(), screen.new_kind);
+        let title = draft.read(cx).value().trim().to_owned();
+        if title.is_empty() || !self.can_write(cx) {
+            return;
         }
+        let place = self
+            .group_state(project, 0)
+            .and_then(|state| Some((state, self.end_of(project, state)?)));
+        let Some((state, sort_key)) = place else {
+            return self.show_toast("The project is still loading. Try again in a moment.", cx);
+        };
+        let op = Op::CreateIssue {
+            id: IssueId::from_uuid(Uuid::now_v7()),
+            project,
+            title: title.clone(),
+            description_md: String::new(),
+            state,
+            issue_type,
+            priority: Priority::None,
+            assignee: None,
+            sort_key,
+        };
+        if !self.mutate(op, cx) {
+            return;
+        }
+        draft.update(cx, |draft, cx| draft.set_value("", window, cx));
+        self.show_kind(Kind::All, cx);
+        // The server numbers it, so it has no key to name yet.
+        self.show_toast(format!("“{title}” added to the backlog"), cx);
     }
 
-    /// The backlog (open top-level issues in no running or coming sprint, by priority) and the
-    /// sprint it plans into. Sub-issues stay with their parents.
+    /// The backlog (open top-level issues in no running or coming sprint, in the order picked)
+    /// and the sprint it plans into. Sub-issues stay with their parents.
     fn plan_board(&self, project: ProjectId) -> (Vec<Item>, Option<Planned>) {
         let model = self.engine.model();
         let day = today();
-        let key = model
-            .project(project)
-            .map_or_else(String::new, |row| row.key.clone());
         let slots = avatar_slots(&model);
         let states: HashMap<_, _> = model.states().map(|s| (s.id, s.category)).collect();
         let cycles = model.cycles(project);
@@ -395,25 +465,25 @@ impl Workspace {
         let item = |issue: &protocol::IssueRow| Item {
             id: issue.id,
             done: category(issue) == StatusCategory::Done,
-            key: if issue.number == 0 {
-                format!("{key}-…")
-            } else {
-                format!("{key}-{}", issue.number)
-            },
+            key: issue_key(&model, issue),
             title: issue.title.clone(),
+            number: issue.number,
             kind: issue.issue_type,
             priority: issue.priority,
             points: issue.estimate,
             who: issue
                 .assignee
                 .and_then(|user| model.member(user))
-                .map(|member| (member.name.clone(), slots.get(&member.user).copied())),
-            labels: issue
+                .map(|member| Person {
+                    user: member.user,
+                    name: member.name.clone(),
+                    slot: slots.get(&member.user).copied(),
+                }),
+            label: issue
                 .labels
-                .iter()
-                .filter_map(|label| model.label(*label))
-                .map(|label| label.name.clone())
-                .collect(),
+                .first()
+                .and_then(|label| model.label(*label))
+                .map(|label| label.name.clone()),
         };
         let mut backlog: Vec<Item> = issues
             .iter()
@@ -426,15 +496,15 @@ impl Workspace {
             })
             .map(|issue| item(issue))
             .collect();
-        // Stable, so equal priorities keep their order.
-        backlog.sort_by_key(|item| backlog_rank(item.priority));
+        let order = self
+            .backlog
+            .as_ref()
+            .map_or(BacklogOrder::Priority, |screen| screen.order);
+        // Stable, so equal items keep their order.
+        backlog.sort_by_key(|item| order.rank(item.priority, item.points, item.number));
         let target = target.map(|cycle| Planned {
             id: cycle.id,
-            name: if cycle.number == 0 {
-                "Sprint …".to_owned()
-            } else {
-                format!("Sprint {}", cycle.number)
-            },
+            name: sprint_name(cycle.number),
             starts: cycle.starts,
             ends: cycle.ends,
             phase: phase(cycle.starts, cycle.ends, day),
@@ -453,98 +523,231 @@ impl Workspace {
     }
 }
 
+/// How many points `planned` stands above `capacity`, when it does.
+fn over(planned: u32, capacity: Option<u32>) -> Option<u32> {
+    over_capacity(planned, capacity?)
+}
+
+/// Where a row's button or a drag sends an item.
+#[derive(Clone)]
+enum Move {
+    Into(CycleId, String),
+    Out,
+}
+
 /// The Backlog page in place of the issues, when open.
 pub(super) fn render(
     this: &mut Workspace,
-    _: &mut Window,
+    window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     this.backlog.as_ref()?;
     let p = theme::palette(cx);
     let page = tokens::page(p.mode);
     let project = this.selected?;
+    let width = this.page_width(window);
     let (may_plan, may_start) = this.may_plan(project);
     let (backlog, target) = this.plan_board(project);
     let capacity = this.velocity_points(project);
-    let screen = this.backlog.as_mut()?;
+    let screen = this.backlog.as_ref()?;
     let (query, kind) = (screen.query.clone(), screen.kind);
-    let (focus, search, kinds, view, new_item, start) = (
-        screen.focus.clone(),
-        screen.search.clone(),
-        screen.kinds.clone(),
-        screen.view.clone(),
-        screen.new_item.clone(),
-        screen.start.clone(),
-    );
-    let scroll = screen.walk.scroll.clone();
     let planned = target.as_ref().map_or(&[][..], |target| &target.items[..]);
-    let (counts, summary) = totals(planned, &backlog);
+    let counts = type_counts(planned, &backlog);
+    let strip = kit::figures(
+        "backlog-health",
+        "Backlog health",
+        health(planned, &backlog, target.as_ref(), &p),
+        &p,
+    );
+    let summary = format!(
+        "{} \u{b7} {}",
+        count(counts[0]),
+        point_count(points(planned) + points(&backlog))
+    );
+    // Which list the item under the pointer comes from: true for the sprint.
+    let from_sprint = screen
+        .drag
+        .filter(|_| cx.has_active_drag())
+        .map(|id| planned.iter().any(|item| item.id == id));
     let shown = |item: &Item| kind.holds(item.kind) && item.matches(&query);
     let sprint_rows = rows(
         planned.iter().filter(|item| shown(item)).cloned().collect(),
+        (width, true),
         move |item| (may_plan && !item.done).then_some(Move::Out),
         cx,
     );
     let into = target
         .as_ref()
         .filter(|_| may_plan)
-        .map(|target| (target.id, target.name.clone()));
-    let rest = (count(backlog.len()), points(&backlog));
+        .map(|target| Move::Into(target.id, target.name.clone()));
+    let rest = (backlog.len(), points(&backlog));
     let backlog_rows = rows(
         backlog.into_iter().filter(shown).collect(),
-        move |_| into.clone().map(|(id, name)| Move::Into(id, name)),
+        (width, false),
+        move |_| into.clone(),
         cx,
     );
-    let filters = filters(&kinds, counts, kind, &search, &p, cx);
-    let header = header(this.crumbs(project), summary, [&view, &new_item], &p, cx);
-    let sprint = sprint_card(
-        target.as_ref(),
-        sprint_rows,
-        capacity,
-        (may_start, &start),
-        &p,
-        cx,
-    );
-    let rest = rest_card(backlog_rows, rest, &p);
-    Some(
-        div()
-            .id("backlog")
-            .key_context("Backlog")
-            .track_focus(&focus)
-            .role(Role::Region)
-            .aria_label("Backlog")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_y_scroll()
-            .track_scroll(&scroll)
-            .bg(page.bg)
-            .child(
-                div()
-                    .pt(px(22.))
-                    .px(px(28.))
-                    .pb(px(32.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(18.))
-                    .child(header)
-                    .child(filters)
-                    .child(sprints::rise("backlog-sprint-in", sprint, 0))
-                    .child(sprints::rise("backlog-rest-in", rest, 60)),
-            )
-            .into_any_element(),
-    )
+    // Not `backlog_order`, which would read every issue again.
+    let listed = [&backlog_rows.0[..], &sprint_rows.0[..]].concat();
+    let toolbar = toolbar(this, counts, window, &p, cx);
+    let header = header(this, project, summary, &p, cx);
+    let left = rest_card(this, backlog_rows, rest, (may_plan, window), &p, cx);
+    let right = match &target {
+        Some(target) => sprint_card(
+            this,
+            target,
+            sprint_rows,
+            (capacity, may_start, from_sprint == Some(false)),
+            &p,
+            cx,
+        ),
+        None => no_sprint(this, may_start, &p, cx),
+    };
+    let bar = picks::bulk_bar(this, &listed, &p, cx);
+    let screen = this.backlog.as_ref()?;
+    let scroll = div()
+        .id("backlog-scroll")
+        .size_full()
+        .overflow_y_scroll()
+        .track_scroll(&screen.walk.scroll)
+        .child(
+            div()
+                .pt(px(22.))
+                .px(px(28.))
+                .pb(px(40.))
+                .flex()
+                .flex_col()
+                .gap(px(18.))
+                .child(header)
+                .child(sprints::rise("backlog-health-in", strip, 0))
+                .child(toolbar)
+                .child(columns(width, left, right)),
+        );
+    let root = div()
+        .id("backlog")
+        .key_context("Backlog")
+        .track_focus(&screen.focus)
+        .role(Role::Region)
+        .aria_label("Backlog")
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .bg(page.bg)
+        .on_action(cx.listener(|this, _: &ChooseAll, _, cx| this.pick_backlog(cx)))
+        .child(scroll)
+        .children(bar);
+    Some(picks::keys(root, cx).into_any_element())
 }
 
-/// Breadcrumb, title and summary, View sprints and New item (`Backlog.dc.html:46-53`).
+/// The two cards side by side, equally wide; one under the other on a narrow page.
+fn columns(width: f32, left: Stateful<Div>, right: Stateful<Div>) -> Div {
+    let columns = div().flex().gap(px(16.));
+    if width <= 980. {
+        return columns
+            .flex_col()
+            .child(sprints::rise("backlog-rest-in", left, 0))
+            .child(sprints::rise("backlog-sprint-in", right, 50));
+    }
+    let half = |card: Stateful<Div>| card.flex_grow(1.).flex_basis(px(0.));
+    columns
+        .items_start()
+        .child(sprints::rise("backlog-rest-in", half(left), 0))
+        .child(sprints::rise("backlog-sprint-in", half(right), 50))
+}
+
+/// Waiting to be planned, planned for the sprint, high priority and without an owner.
+fn health(
+    planned: &[Item],
+    backlog: &[Item],
+    target: Option<&Planned>,
+    p: &Palette,
+) -> [Figure; 4] {
+    let page = tokens::page(p.mode);
+    let mut health = BacklogHealth::default();
+    for (items, is_planned) in [(backlog, false), (planned, true)] {
+        for item in items {
+            health.add(item.priority, item.points, item.who.is_some(), is_planned);
+        }
+    }
+    let all_points = health.waiting_points + health.planned_points;
+    let share = |part: u32, all: u32| ui::share(part.into(), all.into());
+    let figure = |name: &'static str, meta: String, value: String, (part, all, ink)| Figure {
+        name,
+        meta,
+        meta_ink: page.mu,
+        value,
+        parts: vec![(share(part, all), ink)],
+        mark: None,
+    };
+    let items = |n: u32| count(usize::try_from(n).unwrap_or(usize::MAX));
+    let owners = figure(
+        "Without an owner",
+        if health.unowned > 0 {
+            "Assign before planning".to_owned()
+        } else {
+            "All assigned".to_owned()
+        },
+        items(health.unowned),
+        (health.unowned, health.items(), tokens::MARK_DOING),
+    );
+    [
+        figure(
+            "Waiting to be planned",
+            items(health.waiting),
+            format!("{} pts", health.waiting_points),
+            (health.waiting_points, all_points, page.b4),
+        ),
+        figure(
+            "Planned",
+            target.map_or_else(
+                || items(health.planned),
+                |target| format!("{} \u{b7} {}", target.name, items(health.planned)),
+            ),
+            format!("{} pts", health.planned_points),
+            (health.planned_points, all_points, page.acc),
+        ),
+        figure(
+            "High priority",
+            format!("{} of {}", health.high, health.items()),
+            items(health.high),
+            (health.high, health.items(), tokens::MARK_LATE),
+        ),
+        Figure {
+            meta_ink: if health.unowned > 0 {
+                page.warn_fg
+            } else {
+                page.ok_fg
+            },
+            ..owners
+        },
+    ]
+}
+
+/// Breadcrumb, title and summary, the team and View sprints.
 fn header(
-    (workspace, project): (SharedString, String),
+    this: &Workspace,
+    project: ProjectId,
     summary: String,
-    [view, new_item]: [&FocusHandle; 2],
-    p: &theme::Palette,
+    p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
     let page = tokens::page(p.mode);
+    let name = this
+        .engine
+        .model()
+        .project(project)
+        .map_or_else(String::new, |row| row.name.clone());
+    let view = this.backlog.as_ref().map(|screen| {
+        ui::outlined("backlog-view-sprints", "View sprints", &screen.view, p)
+            .px(px(12.))
+            .rounded(px(10.))
+            .border_color(page.b2)
+            .gap(px(7.))
+            .on_click(cx.listener(|this, _, window, cx| this.open_sprints(window, cx)))
+            .child(ui::icon(Icon::Bolt, 15., page.tx))
+            .child("View sprints")
+    });
     div()
         .flex()
         .flex_wrap()
@@ -554,13 +757,13 @@ fn header(
         .child(
             div()
                 .flex_1()
-                .min_w(px(260.))
+                .min_w(px(240.))
                 .flex()
                 .flex_col()
                 .gap(px(8.))
                 .child(ui::breadcrumb(
                     "backlog-crumbs",
-                    [workspace, project.into()],
+                    [this.title.clone(), name.into()],
                     "Backlog",
                     &page,
                 ))
@@ -569,17 +772,9 @@ fn header(
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .id("backlog-title")
-                                .role(Role::Heading)
-                                .aria_label("Backlog")
-                                .text_size(px(24.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(page.tx)
-                                .child("Backlog"),
-                        )
+                        .gap_x(px(10.))
+                        .gap_y(px(8.))
+                        .child(kit::title("backlog-title", "Backlog".to_owned(), &page))
                         .child(
                             div()
                                 .id("backlog-summary")
@@ -592,34 +787,32 @@ fn header(
                 ),
         )
         .child(
-            ui::outlined("backlog-view-sprints", "View sprints", view, p)
-                .px(px(12.))
-                .rounded(px(10.))
-                .border_color(page.b2)
-                .on_click(cx.listener(|this, _, window, cx| this.open_sprints(window, cx)))
-                .child("View sprints"),
-        )
-        .child(
-            ui::primary("backlog-new-item", "New item", new_item, p)
-                .on_click(cx.listener(|this, _, window, cx| this.new_backlog_item(window, cx)))
-                .child(ui::icon(Icon::Plus, 14., page.onpri))
-                .child("New item"),
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(10.))
+                .child(kit::team(this, project, "backlog-team", p))
+                .children(view),
         )
 }
 
-/// The type tabs with their counts, then the search (`Backlog.dc.html:54-60`).
-fn filters(
-    kinds: &[FocusHandle; 4],
+/// The type tabs with their counts, the search, the order and New item.
+fn toolbar(
+    this: &mut Workspace,
     counts: [usize; 4],
-    kind: Kind,
-    search: &Entity<InputState>,
-    p: &theme::Palette,
+    window: &Window,
+    p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
     let page = tokens::page(p.mode);
-    let tabs = KINDS
+    let Some(screen) = &this.backlog else {
+        return div();
+    };
+    let kind = screen.kind;
+    let tabs: Vec<_> = KINDS
         .iter()
-        .zip(kinds)
+        .zip(&screen.kinds)
         .zip(counts)
         .map(|(((each, name, id), handle), n)| {
             let each = *each;
@@ -631,13 +824,29 @@ fn filters(
                 Size::Large,
                 p.mode,
             )
-            .min_w(px(84.))
-            .px(px(12.))
+            .px(px(13.))
+            .gap(px(7.))
             .on_click(cx.listener(move |this, _, _, cx| this.show_kind(each, cx)))
             .child(*name)
-            .child(sprints::mono(n.to_string(), 11.).opacity(0.7))
+            .child(
+                div()
+                    .font_features(theme::tabular())
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(page.mu)
+                    .child(n.to_string()),
+            )
         })
-        .collect::<Vec<_>>();
+        .collect();
+    let (search, new_item) = (screen.search.clone(), screen.new_item.clone());
+    let sort = sort_button(this, p, cx);
+    let search = kit::search_field(
+        ("backlog-search", "Search backlog"),
+        (&search, 200.),
+        window,
+        &page,
+        cx,
+    );
     div()
         .flex()
         .flex_wrap()
@@ -645,152 +854,371 @@ fn filters(
         .gap(px(10.))
         .child(segmented::track("backlog-types", "Type", Size::Large, p.mode).children(tabs))
         .child(div().flex_1())
-        .child(search_field(search, &page))
-}
-
-/// 260 by 36, the search glyph then the field (`Backlog.dc.html:59`).
-fn search_field(search: &Entity<InputState>, page: &tokens::PageColors) -> Div {
-    div()
-        .debug_selector(|| "backlog-search".to_owned())
-        .w(px(260.))
-        .h(px(36.))
-        .px(px(12.))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .rounded(px(10.))
-        .border_1()
-        .border_color(page.b2)
-        .bg(page.card)
-        .child(ui::icon(Icon::Search, 15., page.mu))
+        .child(search)
+        .child(sort)
         .child(
-            div().flex_1().min_w_0().text_size(px(13.)).child(
-                Input::new(search)
-                    .aria_label("Search backlog")
-                    .appearance(false),
-            ),
+            ui::primary("backlog-new-item", "New item", &new_item, p)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let draft = this.backlog.as_ref().map(|screen| screen.draft.clone());
+                    if let Some(draft) = draft {
+                        draft.focus_handle(cx).focus(window, cx);
+                    }
+                }))
+                .child(ui::icon(Icon::Plus, 14., page.onpri))
+                .child("New item"),
         )
 }
 
-/// `border: 1px solid b1; border-radius: 14px; background: card; overflow: hidden`.
-fn card(id: &'static str, page: &tokens::PageColors) -> Stateful<Div> {
+/// "Sort: Priority" and its menu.
+fn sort_button(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Div {
+    let page = tokens::page(p.mode);
+    let Some(screen) = &this.backlog else {
+        return div();
+    };
+    let (order, focus) = (screen.order, screen.sort.clone());
+    let name = ORDERS
+        .iter()
+        .find(|(each, _)| *each == order)
+        .map_or("Priority", |(_, name)| *name);
+    let look = Look {
+        title: "Sort by",
+        width: 180.,
+        right: false,
+        under: 36.,
+    };
+    let menu = menu::under(
+        this,
+        "backlog-sort",
+        &look,
+        |_| {
+            ORDERS
+                .iter()
+                .map(|(each, name)| {
+                    let each = *each;
+                    Row::new(*name, move |this, _, cx| {
+                        if let Some(screen) = &mut this.backlog {
+                            screen.order = each;
+                            cx.notify();
+                        }
+                    })
+                    .on(each == order)
+                })
+                .collect()
+        },
+        p,
+        cx,
+    );
     div()
-        .id(id)
-        .rounded(px(14.))
-        .border_1()
-        .border_color(page.b1)
-        .bg(page.card)
-        .overflow_hidden()
+        .relative()
+        .child(
+            ui::outlined("backlog-sort", "Sort by", &focus, p)
+                .px(px(12.))
+                .rounded(px(10.))
+                .border_color(page.b2)
+                .gap(px(7.))
+                .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                    this.press_menu(&"backlog-sort".into(), event, window, cx);
+                }))
+                .child(ui::icon(Icon::Sort, 15., page.tx))
+                .child(format!("Sort: {name}"))
+                .child(ui::icon(Icon::ChevronDown, 12., page.tx)),
+        )
+        .children(menu)
 }
 
-/// A 22 px padded row under a 1 px rule, for a list with nothing to show.
-fn empty_row(text: &'static str, page: &tokens::PageColors) -> Stateful<Div> {
+/// A ring inside a card while an item that can land there is dragged over it.
+fn drop_ring(from_other: impl Fn(IssueId) -> bool + 'static, page: &tokens::PageColors) -> Div {
+    let ink = page.acc;
     div()
-        .id(text)
-        .role(Role::Label)
-        .aria_label(text)
-        .p(px(22.))
-        .border_t_1()
-        .border_color(page.b1)
-        .text_size(px(13.))
-        .text_color(page.mu)
-        .text_center()
-        .child(text)
+        .absolute()
+        .inset_0()
+        .rounded(px(13.))
+        .border_2()
+        .border_color(transparent_black())
+        .drag_over::<DraggedCard>(move |ring, card, _, _| {
+            if from_other(card.id) {
+                ring.border_color(ink)
+            } else {
+                ring
+            }
+        })
 }
 
-/// The sprint's name, days and how many items, its capacity and Start sprint, then its rows
-/// (`Backlog.dc.html:62-86`). Without a sprint, New sprint for those who may start one.
-fn sprint_card(
-    target: Option<&Planned>,
-    (shown, rows): (usize, AnyElement),
-    capacity: Option<u32>,
-    (may_start, start): (bool, &FocusHandle),
-    p: &theme::Palette,
+/// "Not planned yet 6  …  25 points", the add row, then its items. An item dragged here from the
+/// sprint goes back to the backlog.
+fn rest_card(
+    this: &mut Workspace,
+    (shown, rows): (Vec<IssueId>, AnyElement),
+    (all, pts): (usize, u32),
+    (may_plan, window): (bool, &Window),
+    p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
-    let tile = div()
-        .flex_none()
-        .size(px(30.))
-        .rounded(px(9.))
-        .bg(page.info_bg)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(ui::icon(Icon::Sprint, 15., page.info_fg));
     let head = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_x(px(14.))
-        .gap_y(px(10.))
+        .h(px(52.))
         .px(px(16.))
-        .py(px(14.))
-        .child(tile);
-    let Some(target) = target else {
-        return no_sprint(head, (may_start, start), p, cx);
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            div()
+                .id("backlog-rest-title")
+                .role(Role::Heading)
+                .aria_label(format!("Not planned yet, {all}"))
+                .flex_1()
+                .flex()
+                .gap(px(4.))
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(page.tx)
+                .child("Not planned yet")
+                .child(
+                    div()
+                        .font_features(theme::tabular())
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(page.mu)
+                        .child(all.to_string()),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(12.5))
+                .text_color(page.mu)
+                .child(point_count(pts)),
+        );
+    let add = may_plan.then(|| add_row(this, window, p, cx));
+    let label = format!("Backlog, {}", count(shown.len()));
+    let none = shown.is_empty();
+    kit::card(&page)
+        .id("backlog-rest")
+        .debug_selector(|| "backlog-rest".to_owned())
+        .relative()
+        .overflow_hidden()
+        .child(head)
+        .children(add)
+        .child(
+            div()
+                .id("backlog-list")
+                .role(Role::List)
+                .aria_label(label)
+                .child(rows)
+                .when(none, |list| {
+                    list.child(
+                        kit::nothing(
+                            "Nothing here",
+                            "Everything that matches is already planned.",
+                            &page,
+                        )
+                        .border_t_1()
+                        .border_color(page.line),
+                    )
+                }),
+        )
+        .child(drop_ring(move |id| !shown.contains(&id), &page))
+        .on_drop::<DraggedCard>(cx.listener(|this, card, _, cx| {
+            this.drop_item(card, false, cx);
+        }))
+}
+
+/// "Add an item and press Enter", and the type it will have.
+fn add_row(this: &mut Workspace, window: &Window, p: &Palette, cx: &mut Context<Workspace>) -> Div {
+    let page = tokens::page(p.mode);
+    let Some(screen) = &this.backlog else {
+        return div();
     };
-    let planned = points(&target.items);
-    let range = format!(
-        "{} \u{2013} {} \u{b7} {}",
-        date_text(target.starts, target.starts),
-        date_text(target.ends, target.ends),
-        count(target.items.len())
+    let (draft, kind, focus) = (
+        screen.draft.clone(),
+        screen.new_kind,
+        screen.new_kind_focus.clone(),
     );
+    let typing = draft.focus_handle(cx).is_focused(window);
+    let name = NEW_KINDS
+        .iter()
+        .find(|(each, _, _)| *each == kind)
+        .map_or("Feature", |(_, name, _)| *name);
+    let look = Look {
+        title: "Type",
+        width: 170.,
+        right: true,
+        under: 28.,
+    };
+    let menu = menu::under(
+        this,
+        "backlog-new-kind",
+        &look,
+        |_| {
+            NEW_KINDS
+                .iter()
+                .map(|(each, name, icon)| {
+                    let each = *each;
+                    Row::new(*name, move |this, _, cx| {
+                        if let Some(screen) = &mut this.backlog {
+                            screen.new_kind = each;
+                            cx.notify();
+                        }
+                    })
+                    .mark(Mark::Icon(*icon))
+                    .on(each == kind)
+                })
+                .collect()
+        },
+        p,
+        cx,
+    );
+    div()
+        .h(px(44.))
+        .pl(px(15.))
+        .pr(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .border_t_1()
+        .border_color(page.line)
+        .when(typing, |row| {
+            row.border_b_1()
+                .border_color(page.acc)
+                .shadow(kit::typing_ring(&page))
+        })
+        .child(ui::icon(Icon::Plus, 16., page.mu))
+        .child(
+            div()
+                .debug_selector(|| "backlog-add".to_owned())
+                .flex_1()
+                .min_w_0()
+                .text_size(px(13.5))
+                .child(
+                    Input::new(&draft)
+                        .aria_label("New backlog item")
+                        .appearance(false),
+                ),
+        )
+        .child(
+            div()
+                .relative()
+                .child(
+                    ui::outlined("backlog-new-kind", "Type of the new item", &focus, p)
+                        .h(px(28.))
+                        .px(px(9.))
+                        .rounded(px(8.))
+                        .border_color(page.b2)
+                        .gap(px(6.))
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(page.tx2)
+                        .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                            this.press_menu(&"backlog-new-kind".into(), event, window, cx);
+                        }))
+                        .child(name)
+                        .child(ui::icon(Icon::ChevronDown, 11., page.tx2)),
+                )
+                .children(menu),
+        )
+}
+
+/// The sprint: its name and days, Start sprint before it runs, how full it is and by whom, its
+/// items, and where to drop more.
+fn sprint_card(
+    this: &Workspace,
+    target: &Planned,
+    (shown, rows): (Vec<IssueId>, AnyElement),
+    (capacity, may_start, offered): (Option<u32>, bool, bool),
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let planned = points(&target.items);
     let (name, starts) = (target.name.clone(), target.starts);
-    let starting = may_start && target.phase == CyclePhase::Upcoming;
-    card("backlog-sprint", &page)
+    let start = this
+        .backlog
+        .as_ref()
+        .filter(|_| may_start && target.phase == CyclePhase::Upcoming)
+        .map(|screen| {
+            ui::primary("backlog-start", "Start sprint", &screen.start, p)
+                .h(px(32.))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.start_sprint(&name, starts, (planned, capacity), cx);
+                }))
+                .child("Start sprint")
+        });
+    let over = over(planned, capacity).is_some();
+    let room = match capacity {
+        _ if over => "This is more than the team usually finishes. Move something back.".to_owned(),
+        Some(capacity) => format!(
+            "Drag items here. There is room for about {}.",
+            match capacity - planned {
+                1 => "1 more point".to_owned(),
+                room => format!("{room} more points"),
+            }
+        ),
+        None => "Drag items here.".to_owned(),
+    };
+    let own: Vec<IssueId> = target.items.iter().map(|item| item.id).collect();
+    kit::card(&page)
+        .id("backlog-sprint")
+        .debug_selector(|| "backlog-sprint".to_owned())
         .role(Role::Group)
         .aria_label(SharedString::from(target.name.clone()))
+        .relative()
+        .overflow_hidden()
         .child(
-            head.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(page.tx)
-                            .child(target.name.clone()),
+            div()
+                .pt(px(12.))
+                .pr(px(12.))
+                .pb(px(14.))
+                .pl(px(16.))
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .child(
+                    kit::card_head(
+                        &target.name,
+                        Some(kit::sub(
+                            "backlog-sprint-dates",
+                            dates(target.starts, target.ends),
+                            &page,
+                        )),
+                        &page,
                     )
-                    .child(div().text_size(px(12.5)).text_color(page.mu).child(range)),
-            )
-            .child(div().flex_1())
-            .child(capacity_block(planned, capacity, &page))
-            .when(starting, |head| {
-                head.child(
-                    ui::primary("backlog-start", "Start sprint", start, p)
-                        .h(px(34.))
-                        .px(px(12.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.start_sprint(&name, starts, planned, capacity, cx);
-                        }))
-                        .child("Start sprint"),
+                    .children(start),
                 )
-            }),
+                .child(capacity_block(&target.items, capacity, p)),
         )
         .child(
             div()
                 .id("backlog-planned")
                 .role(Role::List)
-                .aria_label(format!("{} items, {shown}", target.name))
-                .child(rows)
-                .when(shown == 0, |list| {
-                    list.child(empty_row(
-                        "No items planned yet. Add items from the backlog below.",
-                        &page,
-                    ))
-                }),
+                .aria_label(format!("{} items, {}", target.name, shown.len()))
+                .child(rows),
         )
+        .child(
+            div()
+                .id("backlog-drop")
+                .role(Role::Label)
+                .aria_label(SharedString::from(room.clone()))
+                .m(px(12.))
+                .p(px(16.))
+                .rounded(px(11.))
+                .border(px(1.5))
+                .border_dashed()
+                .border_color(if offered { page.acc } else { page.b2 })
+                .text_size(px(13.))
+                .line_height(relative(1.5))
+                .text_color(page.mu)
+                .text_center()
+                .child(room),
+        )
+        .child(drop_ring(move |id| !own.contains(&id), &page))
+        .on_drop::<DraggedCard>(cx.listener(|this, card, _, cx| {
+            this.drop_item(card, true, cx);
+        }))
 }
 
 /// The sprint card when none is running or planned: New sprint for those who may start one.
 fn no_sprint(
-    head: Div,
-    (may_start, start): (bool, &FocusHandle),
-    p: &theme::Palette,
+    this: &Workspace,
+    may_start: bool,
+    p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
@@ -799,172 +1227,194 @@ fn no_sprint(
     } else {
         "No sprint yet. Project leads start sprints."
     };
-    card("backlog-sprint", &page).child(
-        head.child(
+    let start = this.backlog.as_ref().filter(|_| may_start).map(|screen| {
+        ui::primary("sprint-new", "New sprint", &screen.start, p)
+            .h(px(32.))
+            .on_click(cx.listener(|this, _, _, cx| this.new_sprint(cx)))
+            .child("New sprint")
+    });
+    kit::card(&page)
+        .id("backlog-sprint")
+        .debug_selector(|| "backlog-sprint".to_owned())
+        .pt(px(12.))
+        .pr(px(12.))
+        .pb(px(14.))
+        .pl(px(16.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(
             div()
                 .id("no-sprint")
                 .role(Role::Label)
                 .aria_label(text)
                 .flex_1()
+                .min_w_0()
                 .text_size(px(13.))
                 .text_color(page.mu)
                 .child(text),
         )
-        .when(may_start, |head| {
-            head.child(
-                ui::primary("sprint-new", "New sprint", start, p)
-                    .h(px(34.))
-                    .px(px(12.))
-                    .on_click(cx.listener(|this, _, _, cx| this.new_sprint(cx)))
-                    .child("New sprint"),
-            )
-        }),
-    )
+        .children(start)
 }
 
-/// "Capacity  11 of 31 pts" over a bar that turns amber past 85% and red past all of it
-/// (`Backlog.dc.html:159`). Without a velocity yet there is nothing to fill against.
-fn capacity_block(planned: u32, capacity: Option<u32>, page: &tokens::PageColors) -> Stateful<Div> {
-    let (text, fill, ink, share) = match capacity {
-        None => (format!("{planned} pts"), page.acc, page.tx2, None),
-        Some(capacity) => {
-            let (fill, ink) = match load(planned, capacity) {
-                Load::Under => (page.acc, page.tx2),
-                Load::Near => (tokens::LOAD_NEAR, page.tx2),
-                Load::Over => (tokens::LOAD_OVER, page.bad_fg),
-            };
-            let share = if planned == 0 {
-                0.
-            } else if capacity == 0 {
-                1.
-            } else {
-                ui::share(planned.into(), capacity.into()).min(1.)
-            };
-            (
-                format!("{planned} of {capacity} pts"),
-                fill,
-                ink,
-                Some(share),
-            )
-        }
+/// "Planned  11 of 31 pts" over a bar with one part per person, and who they are. Without a
+/// velocity yet the bar measures against what is planned.
+fn capacity_block(items: &[Item], capacity: Option<u32>, p: &Palette) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let planned = points(items);
+    let over = over(planned, capacity);
+    let text = match (capacity, over) {
+        (None, _) => format!("{planned} pts"),
+        (Some(capacity), None) => format!("{planned} of {capacity} pts"),
+        (Some(capacity), Some(over)) => format!("{planned} of {capacity} pts, {over} over"),
     };
+    let all = capacity.unwrap_or(0).max(planned);
+    let parts = by_person(items, p);
+    let label = format!(
+        "Planned, {text}, {}%",
+        rounded_percent(planned, capacity.unwrap_or(planned))
+    );
     div()
         .id("backlog-capacity")
         .role(Role::Label)
-        .aria_label(SharedString::from(format!("Capacity, {text}")))
-        .w(px(260.))
+        .aria_label(SharedString::from(label))
         .flex()
         .flex_col()
-        .gap(px(6.))
+        .gap(px(7.))
         .child(
             div()
                 .flex()
                 .text_size(px(12.5))
-                .child(div().flex_1().text_color(page.mu).child("Capacity"))
-                .child(sprints::mono(text, 12.5).text_color(ink)),
-        )
-        .when_some(share, |block, share| {
-            block.child(
-                div()
-                    .relative()
-                    .h(px(6.))
-                    .rounded(px(3.))
-                    .bg(page.track)
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top_0()
-                            .bottom_0()
-                            .w(relative(share))
-                            .rounded(px(3.))
-                            .bg(fill),
-                    ),
-            )
-        })
-}
-
-/// "Backlog  6 items · 25 pts  …  Ordered by priority", then its rows
-/// (`Backlog.dc.html:88-106`).
-fn rest_card(
-    (shown, rows): (usize, AnyElement),
-    (items, pts): (String, u32),
-    p: &theme::Palette,
-) -> Stateful<Div> {
-    let page = tokens::page(p.mode);
-    card("backlog-rest", &page)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .px(px(16.))
-                .py(px(14.))
+                .child(div().flex_1().text_color(page.mu).child("Planned"))
                 .child(
                     div()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(page.tx)
-                        .child("Backlog"),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(page.mu)
-                        .child(format!("{items} \u{b7} {pts} pts")),
-                )
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(page.mu)
-                        .child("Ordered by priority"),
+                        .font_features(theme::tabular())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if over.is_some() {
+                            page.bad_fg
+                        } else {
+                            page.tx2
+                        })
+                        .child(text),
                 ),
         )
         .child(
             div()
-                .id("backlog-list")
-                .role(Role::List)
-                .aria_label(format!("Backlog, {}", count(shown)))
-                .child(rows)
-                .when(shown == 0, |list| {
-                    list.child(empty_row("Nothing matches.", &page))
-                }),
+                .h(px(8.))
+                .flex()
+                .gap(px(2.))
+                .overflow_hidden()
+                .rounded(px(4.))
+                .bg(page.track)
+                .children(parts.iter().map(|(_, points, ink)| {
+                    div()
+                        .h_full()
+                        .w(relative(ui::share((*points).into(), all.into())))
+                        .rounded(px(4.))
+                        .bg(*ink)
+                })),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_x(px(14.))
+                .gap_y(px(4.))
+                .text_size(px(12.))
+                .text_color(page.mu)
+                .children(parts.into_iter().map(|(name, points, ink)| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(div().size(px(8.)).rounded(px(3.)).bg(ink))
+                        .child(name)
+                        .child(
+                            div()
+                                .font_features(theme::tabular())
+                                .text_color(page.tx2)
+                                .child(points.to_string()),
+                        )
+                })),
         )
 }
 
-/// The rows of one list and how many there are.
+/// Each person's planned points in join order with their colour, then nobody's; none at 0.
+fn by_person(items: &[Item], p: &Palette) -> Vec<(String, u32, Rgba)> {
+    let page = tokens::page(p.mode);
+    let mut people: Vec<(Option<&Person>, u32)> = Vec::new();
+    for item in items {
+        let points = u32::from(item.points.unwrap_or(0));
+        match people.iter_mut().find(|(who, _)| *who == item.who.as_ref()) {
+            Some((_, sum)) => *sum += points,
+            None => people.push((item.who.as_ref(), points)),
+        }
+    }
+    people.retain(|(_, points)| *points > 0);
+    people.sort_by_key(|(who, _)| who.map_or((true, None), |person| (false, person.slot)));
+    people
+        .into_iter()
+        .map(|(who, points)| {
+            who.map_or_else(
+                || ("Unassigned".to_owned(), points, page.mu2),
+                |person| {
+                    let ink = person
+                        .slot
+                        .map_or(page.mu2, |slot| tokens::avatar(slot, p.mode).1);
+                    (person.first_name(), points, ink)
+                },
+            )
+        })
+        .collect()
+}
+
+impl Workspace {
+    /// An item dropped on the sprint or on the backlog moves there; one that is there already,
+    /// or done, stays.
+    fn drop_item(&mut self, card: &DraggedCard, to_sprint: bool, cx: &mut Context<Self>) {
+        let Some(project) = self.selected.filter(|project| self.may_plan(*project).0) else {
+            return;
+        };
+        let (backlog, target) = self.plan_board(project);
+        let Some(target) = target else {
+            return;
+        };
+        let from = if to_sprint { &backlog } else { &target.items };
+        let Some(item) = from.iter().find(|item| item.id == card.id && !item.done) else {
+            return;
+        };
+        let to = to_sprint.then_some((target.id, target.name));
+        self.plan(item.id, to, &item.key, cx);
+    }
+}
+
+/// The rows of one list, and which they are.
 fn rows(
     items: Vec<Item>,
+    (page, planned): (f32, bool),
     action: impl Fn(&Item) -> Option<Move> + 'static,
     cx: &mut Context<Workspace>,
-) -> (usize, AnyElement) {
-    let count = items.len();
+) -> (Vec<IssueId>, AnyElement) {
+    let ids = items.iter().map(|item| item.id).collect();
     let rows = Rows {
         items,
-        height: ROW,
+        height: kit::ROW,
         id: |item: &Item| item.id,
         walk: |this| this.backlog.as_mut().map(|screen| &mut screen.walk),
     };
     let drawn = lines(
         rows,
-        move |_, item, line, cx| row(item, line.focus, action(item), line.p, cx),
+        move |this, item, line, cx| row(this, item, line, (page, planned, action(item)), cx),
         cx,
     );
-    (count, drawn)
+    (ids, drawn)
 }
 
-/// Where an issue's button sends it.
-enum Move {
-    Into(CycleId, String),
-    Out,
-}
-
-/// The type's tile: star, bug or wrench (`Backlog.dc.html:118`).
+/// The type's tile: star, bug or wrench.
 fn type_tile(item: &Item, page: &tokens::PageColors) -> Stateful<Div> {
-    let (glyph, fill, ink) = match Kind::of(item.kind) {
+    let (icon, fill, ink) = match Kind::of(item.kind) {
         Kind::Bug => (Icon::TypeBug, page.bad_bg, page.bad_fg),
-        Kind::Chore => (Icon::TypeChore, page.seg, page.tx2),
+        Kind::Chore => (Icon::TypeChore, page.seg, page.tx3),
         Kind::Feature | Kind::All => (Icon::TypeFeature, page.info_bg, page.info_fg),
     };
     div()
@@ -978,33 +1428,10 @@ fn type_tile(item: &Item, page: &tokens::PageColors) -> Stateful<Div> {
         .flex()
         .items_center()
         .justify_center()
-        .child(ui::icon(glyph, 13., ink))
+        .child(ui::icon(icon, 13., ink))
 }
 
-/// The assignee's initials, or a dashed "?" (`Backlog.dc.html:145-147`).
-fn avatar(item: &Item, p: &theme::Palette, page: &tokens::PageColors) -> Div {
-    item.who.as_ref().map_or_else(
-        || {
-            div()
-                .flex_none()
-                .size(px(24.))
-                .rounded_full()
-                .border(px(1.5))
-                .border_dashed()
-                .border_color(page.b4)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(9.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(page.mu2)
-                .child("?")
-        },
-        |(name, slot)| initials(name, *slot, 24., 9., p).flex_none(),
-    )
-}
-
-/// Add to the sprint, or move back to the backlog (`Backlog.dc.html:81, 148`).
+/// Plan in the sprint, or move back to the backlog.
 fn move_button(
     item: &Item,
     action: Move,
@@ -1013,156 +1440,95 @@ fn move_button(
 ) -> ui::Button {
     let id = item.id;
     let key = item.key.clone();
-    let (selector, label, glyph, to) = match action {
+    let (selector, label, icon, to) = match action {
         Move::Into(sprint, name) => (
             format!("plan-{key}"),
-            format!("Add {key} to {name}"),
-            Icon::ToSprint,
+            format!("Plan in {name}"),
+            Icon::Send,
             Some((sprint, name)),
         ),
         Move::Out => (
             format!("unplan-{key}"),
-            format!("Move {key} back to the backlog"),
-            Icon::ToBacklog,
+            "Move back to the backlog".to_owned(),
+            Icon::ArrowLeft,
             None,
         ),
     };
-    ui::Button::new(SharedString::from(format!("{selector}-button")))
-        .debug_selector(move || selector.clone())
-        .ghost()
-        .accessibility_label(label.clone())
-        .tooltip(label)
+    glyph(selector.into(), label, icon, page)
         .tab_stop(false)
-        .flex_none()
-        .size(px(30.))
-        .px_0()
-        .rounded(px(8.))
         .border_1()
         .border_color(page.b2)
         .bg(page.card)
-        .child(ui::icon(glyph, 14., page.tx2))
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             this.plan(id, to.clone(), &key, cx);
         }))
 }
 
-/// The item's labels, outlined, without their colours (`Backlog.dc.html:77`).
-fn chips(labels: &[String], page: &tokens::PageColors) -> Div {
-    div()
-        .flex_none()
-        .flex()
-        .gap(px(4.))
-        .children(labels.iter().map(|label| {
-            div()
-                .h(px(22.))
-                .px(px(8.))
-                .flex()
-                .items_center()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(page.b2)
-                .text_size(px(11.5))
-                .text_color(page.tx3)
-                .child(label.clone())
-        }))
-}
-
-/// One item: grip, type, key, title, labels, priority, estimate, assignee and the button that
-/// moves it (`Backlog.dc.html:72-82`). A click opens the issue.
+/// One item. In the backlog it can be ticked and shows its priority and label.
 fn row(
+    this: &mut Workspace,
     item: &Item,
-    focus: &FocusHandle,
-    action: Option<Move>,
-    p: &theme::Palette,
+    line: &Line,
+    (width, planned, action): (f32, bool, Option<Move>),
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    let page = tokens::page(p.mode);
+    let page = tokens::page(line.p.mode);
     let id = item.id;
+    let at = (id, item.key.as_str());
+    let (picked, lifted) = this.backlog.as_ref().map_or((false, false), |screen| {
+        (
+            screen.walk.picked.contains(&id),
+            screen.drag == Some(id) && cx.has_active_drag(),
+        )
+    });
+    let tracking = this
+        .engine
+        .model()
+        .running_timer()
+        .is_some_and(|entry| entry.issue == id);
+    let (middle, wide) = (width > 720., width >= 1240.);
+    let movable = action.is_some();
     let button = action.map(|action| move_button(item, action, &page, cx));
-    let flag = priority::flag(
-        SharedString::from(format!("priority-{}", item.key)),
-        item.priority,
-        13.,
-        p.mode,
-    );
-    let word = (item.priority != Priority::None).then(|| priority_label(item.priority));
-    let estimate = item
-        .points
-        .map_or_else(|| "\u{2013}".to_owned(), |points| points.to_string());
-    control(
-        SharedString::from(format!("plan-row-{id}")),
-        Role::ListItem,
-        format!("{} {}", item.key, item.title),
-        focus,
-        p,
+    let label = item.label.as_ref().filter(|_| wide && !planned);
+    let row = kit::row(
+        format!("plan-row-{id}").into(),
+        (Role::ListItem, format!("{} {}", item.key, item.title)),
+        line,
+        (12., picked),
     )
     .debug_selector({
         let key = item.key.clone();
         move || format!("backlog-{key}")
     })
-    .w_full()
-    .h(px(ROW))
-    .pl(px(10.))
-    .pr(px(12.))
-    .border_t_1()
-    .border_color(page.b1)
-    .hover(move |row| row.bg(page.row_hov))
-    .flex()
-    .items_center()
-    .gap(px(12.))
     .on_click(cx.listener(move |this, _, window, cx| this.open_panel(id, window, cx)))
-    .child(ui::icon(Icon::Grip, 14., page.mu2))
-    .child(type_tile(item, &page))
-    .child(
-        sprints::mono(item.key.clone(), 12.)
-            .flex_none()
-            .w(px(62.))
-            .text_color(page.mu),
-    )
-    .child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .text_size(px(14.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(page.tx)
-            .child(item.title.clone()),
-    )
-    .when(!item.labels.is_empty(), |row| {
-        row.child(chips(&item.labels, &page))
+    .when(middle, |row| row.child(kit::grip(line.focused, &page)))
+    .when(!planned, |row| {
+        row.child(check(at, picked, line.focused, &page, cx))
+            .child(kit::priority(at, item.priority, line.p, cx))
     })
-    .child(
-        div()
-            .flex_none()
-            .w(px(74.))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .text_size(px(12.5))
-            .text_color(page.tx2)
-            .children(flag)
-            .children(word),
-    )
-    .child(
-        sprints::mono(estimate, 12.)
-            .flex_none()
-            .min_w(px(30.))
-            .h(px(22.))
-            .px(px(7.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(page.seg)
-            .text_color(if item.points.is_some() {
-                page.tx
-            } else {
-                page.mu
-            }),
-    )
-    .child(avatar(item, p, &page))
+    .child(type_tile(item, &page))
+    .when(middle, |row| row.child(kit::key(&item.key, &page)))
+    .child(kit::task_title(&item.title, (item.done, tracking), &page))
+    .children(label.map(|label| kit::chip(label, &page)))
+    .when(middle, |row| {
+        row.child(kit::estimate(at, item.points, &page, cx))
+    })
+    .child(kit::assignee(at, item.who.as_ref(), line.p, cx))
     .children(button)
+    .when(lifted, |row| row.opacity(0.4));
+    if !movable {
+        return row.into_any_element();
+    }
+    let dragged = DraggedCard::new(id, &item.key.clone().into(), &item.title.clone().into());
+    let workspace = cx.entity();
+    row.on_drag(dragged.in_row(), move |card, _, _, cx| {
+        workspace.update(cx, |this, _| {
+            if let Some(screen) = &mut this.backlog {
+                screen.drag = Some(id);
+            }
+        });
+        cx.new(|_| card.clone())
+    })
     .into_any_element()
 }

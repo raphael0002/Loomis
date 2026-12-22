@@ -152,24 +152,9 @@ pub fn sprint_day(starts: Day, ends: Day, today: Day) -> (i32, i32) {
     )
 }
 
-/// How full a sprint's planned points make it against its capacity (`Backlog.dc.html:159`).
-/// Under up to 85% of it, near past that up to all of it, over past all of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Load {
-    Under,
-    Near,
-    Over,
-}
-
-/// The load `planned` points put on a sprint that fits `capacity`.
-pub fn load(planned: u32, capacity: u32) -> Load {
-    if planned > capacity {
-        Load::Over
-    } else if u64::from(planned) * 100 > u64::from(capacity) * 85 {
-        Load::Near
-    } else {
-        Load::Under
-    }
+/// How many points `planned` stands above `capacity`, when it does.
+pub fn over_capacity(planned: u32, capacity: u32) -> Option<u32> {
+    planned.checked_sub(capacity).filter(|over| *over > 0)
 }
 
 /// Whether an issue waits in the backlog: top level, still open, and not in the sprint being
@@ -199,6 +184,58 @@ pub const fn backlog_rank(priority: Priority) -> u8 {
         Priority::Medium => 2,
         Priority::Low => 3,
         Priority::None => 4,
+    }
+}
+
+/// The orders a backlog can be read in; the lowest rank comes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BacklogOrder {
+    Priority,
+    /// Fewest points first; work nobody estimated comes last.
+    Smallest,
+    Newest,
+}
+
+impl BacklogOrder {
+    pub fn rank(self, priority: Priority, points: Option<u16>, number: u32) -> u32 {
+        match self {
+            Self::Priority => u32::from(backlog_rank(priority)),
+            Self::Smallest => points.map_or(u32::MAX, u32::from),
+            // A task the server has not numbered yet (0) is the newest of all.
+            Self::Newest if number == 0 => 0,
+            Self::Newest => u32::MAX - number,
+        }
+    }
+}
+
+/// What a backlog and the sprint it plans into hold, item by item and in points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BacklogHealth {
+    pub waiting: u32,
+    pub waiting_points: u32,
+    pub planned: u32,
+    pub planned_points: u32,
+    /// High and urgent items, planned or not.
+    pub high: u32,
+    pub unowned: u32,
+}
+
+impl BacklogHealth {
+    pub fn add(&mut self, priority: Priority, points: Option<u16>, owned: bool, planned: bool) {
+        let points = u32::from(points.unwrap_or(0));
+        if planned {
+            self.planned += 1;
+            self.planned_points += points;
+        } else {
+            self.waiting += 1;
+            self.waiting_points += points;
+        }
+        self.high += u32::from(matches!(priority, Priority::Urgent | Priority::High));
+        self.unowned += u32::from(!owned);
+    }
+
+    pub const fn items(&self) -> u32 {
+        self.waiting + self.planned
     }
 }
 
