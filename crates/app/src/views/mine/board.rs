@@ -13,7 +13,7 @@ use super::{
     task::{Task, bars, drag, due, is_space, tasks_of},
     work::{Group, Key},
 };
-use crate::{scale::px, theme, ui, ui::tokens};
+use crate::{scale::px, spots, theme, ui, ui::tokens};
 
 /// How many cards a column shows before "Show more", and how many that adds: a column is not
 /// scrolled by itself, so all of a long one would be drawn on every frame.
@@ -62,6 +62,7 @@ fn card(
             }
         }));
     drag(card, task, false, cx)
+        .child(spots::spot(Some(focus)))
         .child(
             div()
                 .flex()

@@ -73,6 +73,14 @@ impl Workspace {
         }
     }
 
+    /// Whether rows of the open sprint page are picked.
+    pub(in crate::views) fn picking(&self) -> bool {
+        let sprints = self.sprints.as_ref().map(|screen| &screen.walk);
+        sprints
+            .or(self.backlog.as_ref().map(|screen| &screen.walk))
+            .is_some_and(|walk| !walk.picked.is_empty())
+    }
+
     /// The page's focused task.
     fn page_row(&mut self, window: &Window) -> Option<IssueId> {
         self.page_walk()?.current(window)

@@ -27,7 +27,7 @@ use super::{
     Target as Line,
 };
 use crate::{
-    components::priority::bar_colours, icons::Icon, scale::px, theme, theme::StatusLook, ui,
+    components::priority::bar_colours, icons::Icon, scale::px, spots, theme, theme::StatusLook, ui,
     ui::tokens,
 };
 
@@ -202,6 +202,7 @@ fn cell(
             cx.stop_propagation();
             press(this, id, window, cx);
         }))
+        .child(spots::spot(None))
 }
 
 /// A cell that opens the picker for `property`.
@@ -561,6 +562,7 @@ fn row(
         None => inner,
     };
     let inner = inner
+        .child(spots::spot(Some(focus)))
         .child(priority(task, &page, p.mode, cx))
         .when(fit.full, |row| {
             row.child(

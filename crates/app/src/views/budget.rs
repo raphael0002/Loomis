@@ -872,7 +872,10 @@ impl Workspace {
         if !self.may_rates() {
             return self.show_toast("Only admins with finance access change the currency.", cx);
         }
-        self.open_budget(window, cx);
+        // Settings shows the currency too, and changes it there.
+        if self.people.is_none() {
+            self.open_budget(window, cx);
+        }
         self.show_picker(Aim::Currency, window, cx, |window, cx| {
             Picker::new("Workspace currency", Vec::new(), None, window, cx).typed(Typed {
                 offer: std::rc::Rc::new(offer_currency),

@@ -21,7 +21,7 @@ use crate::{
     icons::Icon,
     motion,
     scale::px,
-    theme, ui,
+    spots, theme, ui,
     ui::tokens,
 };
 
@@ -167,7 +167,7 @@ pub(super) fn render(
                 }
             }))
             .child(ui::icon(Icon::Plus, 15., page.onpri))
-            .child("Invite people")
+            .child(ui::words("Invite people"))
     });
     let slots = avatar_slots(&this.engine.model());
     let last = shown.len().saturating_sub(1);
@@ -290,7 +290,7 @@ fn invite_card(this: &Workspace, p: &theme::Palette, cx: &mut Context<Workspace>
                     .tab_index(0)
                     .px(px(13.))
                     .on_click(cx.listener(|this, _, window, cx| this.send_invite(window, cx)))
-                    .child("Send invite"),
+                    .child(ui::words("Send invite")),
             )
             .when(invite.wrong, |card| {
                 let text = "Enter a valid email address.";
@@ -336,6 +336,7 @@ fn row(
         .role(Role::ListItem)
         .aria_label(person.label(project.as_deref()))
         .track_focus(focus)
+        .child(spots::spot(Some(focus)))
         .size_full()
         .flex()
         .items_center()

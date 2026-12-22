@@ -82,8 +82,6 @@ pub(crate) struct Palette {
     /// Sidebar rows under the pointer, and the row that is open.
     pub(crate) hover: Rgba,
     pub(crate) active: Rgba,
-    /// Outlined buttons on the sidebar.
-    pub(crate) control: Rgba,
     /// Cards on the canvas (the timer) and their outline.
     pub(crate) card: Rgba,
     pub(crate) card_border: Rgba,
@@ -142,7 +140,6 @@ impl Palette {
             close: tokens::CLOSE_HOVER,
             hover: t.hov,
             active: t.sel,
-            control: side.ctl,
             card: t.card,
             card_border: t.b3,
             avatar: side.av,

@@ -13,7 +13,7 @@ use super::{
     },
     members::switch,
 };
-use crate::{icons::Icon, scale::px, theme, ui, ui::tokens};
+use crate::{icons::Icon, scale::px, spots, theme, ui, ui::tokens};
 
 /// What each role may do, as `domain::permission` decides it. The design's "Billing and workspace
 /// deletion" is not here: Loomis has neither.
@@ -578,7 +578,8 @@ fn field(
             .cursor_pointer()
             .hover(move |field| field.bg(hov))
             .focus_visible(|field| field.border_color(tokens::FOCUS_RING))
-            .on_click(move |_, window, cx| window.dispatch_action(action(), cx)),
+            .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
+            .child(spots::spot(None)),
         None => value_box
             .role(Role::Label)
             .aria_label(format!("{name}, {value}")),

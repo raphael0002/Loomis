@@ -112,9 +112,9 @@ impl Workspace {
         self.mine.as_ref().is_some_and(|screen| screen.kind == kind)
     }
 
-    /// Whether tasks are selected on My tasks, so its bulk bar is up.
+    /// Whether tasks are selected on the page, so its bulk bar floats over the foot.
     pub(super) fn choosing_tasks(&self) -> bool {
-        self.work().is_some_and(|work| !work.chosen.is_empty())
+        self.work().is_some_and(|work| !work.chosen.is_empty()) || self.picking()
     }
 
     /// True if Home or My tasks was open; the issues come back.

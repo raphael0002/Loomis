@@ -32,7 +32,7 @@ use crate::{
     icons::Icon,
     motion,
     scale::px,
-    theme, ui,
+    spots, theme, ui,
     ui::tokens,
 };
 
@@ -694,7 +694,8 @@ fn bulk_actions(
                         this.change(ids, property, window, cx);
                     }))
                     .child(ui::icon(icon, 14., page.tx))
-                    .child(name),
+                    .child(name)
+                    .child(spots::spot(None)),
             )
             .when(status, |place| {
                 place.children(menu::render(this, Kind::Stage, true, p, window, cx))
