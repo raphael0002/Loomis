@@ -1515,18 +1515,9 @@ impl Workspace {
                 .iter()
                 .filter_map(|&id| {
                     let issue = model.issue(id)?;
-                    let target = *by_project.entry(issue.project).or_insert_with(|| {
-                        let mut states: Vec<_> = model
-                            .states()
-                            .filter(|state| state.project == issue.project)
-                            .collect();
-                        states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
-                        let named: Vec<_> = states
-                            .iter()
-                            .map(|state| (state.id, state.category, state.name.as_str()))
-                            .collect();
-                        bulk_target(&named, to)
-                    });
+                    let target = *by_project
+                        .entry(issue.project)
+                        .or_insert_with(|| move_target(&model, issue.project, to));
                     Some((id, target?))
                 })
                 .collect()
@@ -1566,6 +1557,25 @@ impl Workspace {
         self.focus.focus(window, cx);
         cx.notify();
     }
+}
+
+/// The status a bulk move (or Home's done box) puts `project`'s issues in; `None` when the
+/// project has none.
+pub(super) fn move_target(
+    model: &client::Model,
+    project: ProjectId,
+    to: BulkMove,
+) -> Option<WorkflowStateId> {
+    let mut states: Vec<_> = model
+        .states()
+        .filter(|state| state.project == project)
+        .collect();
+    states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+    let named: Vec<_> = states
+        .iter()
+        .map(|state| (state.id, state.category, state.name.as_str()))
+        .collect();
+    bulk_target(&named, to)
 }
 
 /// The bulk bar over the list while tasks are picked: how many, Mark done, Move to In review and

@@ -39,8 +39,8 @@ pub use github::{
     repo_name, valid_secret,
 };
 pub use home::{
-    HomeCounts, Section, SheetRow, WEEK_TARGET_MINUTES, WeekHours, home_counts, progress_percent,
-    progress_step, section, task_percent, timesheet, week_hours, week_start,
+    FocusRange, HomeCounts, SheetRow, WEEK_TARGET_MINUTES, WeekHours, home_counts,
+    progress_percent, progress_step, task_percent, timesheet, week_hours, week_start,
 };
 pub use id::{
     AttachmentId, CommentId, CycleId, ExpenseId, GitLinkId, IssueId, LabelId, MilestoneId,

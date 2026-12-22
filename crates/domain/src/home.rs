@@ -1,12 +1,25 @@
 //! Home: which of a person's open issues need them now, and how far each project has come.
 use crate::{Day, StatusCategory};
 
-/// Where an open issue shows on Home; each issue shows once, in the first that fits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Section {
+/// Home's My focus tabs (`Dashboard.dc.html:177-180`): what is due by today, within a week, or
+/// already late.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FocusRange {
+    Today,
+    #[default]
+    Week,
     Overdue,
-    DueThisWeek,
-    InProgress,
+}
+
+impl FocusRange {
+    /// Whether an issue due `due` shows under this tab as of `today`; undated ones never do.
+    pub fn holds(self, due: Option<Day>, today: Day) -> bool {
+        due.is_some_and(|due| match self {
+            Self::Today => due <= today,
+            Self::Week => due <= today.plus(7),
+            Self::Overdue => due < today,
+        })
+    }
 }
 
 /// Sunday of `day`'s week (weeks run Monday to Sunday).
@@ -19,19 +32,6 @@ fn week_end(day: Day) -> Day {
 /// Monday of `day`'s week.
 pub fn week_start(day: Day) -> Day {
     week_end(day).plus(-6)
-}
-
-/// The Home section of an issue in `category` due `due`, as of `today`; `None` when it stays
-/// off Home.
-pub fn section(category: StatusCategory, due: Option<Day>, today: Day) -> Option<Section> {
-    if matches!(category, StatusCategory::Done | StatusCategory::Canceled) {
-        return None;
-    }
-    match due {
-        Some(due) if due < today => Some(Section::Overdue),
-        Some(due) if due <= week_end(today) => Some(Section::DueThisWeek),
-        _ => (category == StatusCategory::InProgress).then_some(Section::InProgress),
-    }
 }
 
 /// What an issue in `category` adds to its project's (done, total): canceled work counts for

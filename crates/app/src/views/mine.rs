@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::scale::px;
 use domain::{
-    Day, HomeCounts, IssueId, ProjectId, Section, StatusCategory, WeekHours, duration_text,
-    home_counts, progress_percent, progress_step, section, week_hours,
+    Day, FocusRange, HomeCounts, IssueId, ProjectId, StatusCategory, WeekHours, WorkflowStateId,
+    duration_text, home_counts, progress_percent, progress_step, week_hours,
 };
 use gpui_kit::{
     AnimationExt, AnyElement, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Window,
@@ -34,6 +34,12 @@ pub(super) struct Screen {
     new_issue: FocusHandle,
     /// Home's Timeline button.
     timeline: FocusHandle,
+    /// Home's My focus tab, its three tab stops, and the issues closed from its boxes with the
+    /// status each had, so they stay listed while closed and can reopen; kept while the screen is
+    /// open.
+    pub(super) range: FocusRange,
+    pub(super) tabs: [FocusHandle; 3],
+    pub(super) ticked: HashMap<IssueId, WorkflowStateId>,
     rows: HashMap<Target, FocusHandle>,
 }
 
@@ -44,36 +50,45 @@ impl Screen {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Target {
+pub(super) enum Target {
     Issue(IssueId),
     Project(ProjectId),
 }
 
 /// One row as the screen shows it.
-struct Line {
-    target: Target,
+pub(super) struct Line {
+    pub(super) target: Target,
     /// "WEB-3 Fix login", or a project's name.
-    title: String,
+    pub(super) title: String,
     /// "WEB-3" on issue rows.
-    key: Option<String>,
+    pub(super) key: Option<String>,
     /// The issue's title or the project's name, as drawn after the key.
-    text: String,
+    pub(super) text: String,
     /// The issue's project; `None` on project rows.
-    project: Option<String>,
+    pub(super) project: Option<String>,
     /// "overdue since Dec 9", "in progress", or "1 of 4 done"; may be empty.
-    detail: String,
+    pub(super) detail: String,
     /// The project's colour, as stored.
-    colour: String,
-    overdue: bool,
+    pub(super) colour: String,
+    pub(super) overdue: bool,
     /// Percent done, for project rows.
-    progress: Option<u8>,
+    pub(super) progress: Option<u8>,
+    /// Home: closed from its box, shown struck through.
+    pub(super) done: bool,
+    /// Home: due today.
+    pub(super) due_today: bool,
 }
 
 impl Line {
-    fn label(&self) -> String {
+    pub(super) fn label(&self) -> String {
         let mut parts = vec![self.title.as_str()];
         parts.extend(self.project.as_deref());
-        parts.extend(Some(self.detail.as_str()).filter(|d| !d.is_empty()));
+        let detail = if self.done {
+            "done"
+        } else {
+            self.detail.as_str()
+        };
+        parts.extend(Some(detail).filter(|d| !d.is_empty()));
         let percent = self.progress.map(|percent| format!("{percent}%"));
         parts.extend(percent.as_deref());
         parts.join(", ")
@@ -95,6 +110,8 @@ struct Shown {
     summary: Option<HomeCounts>,
     /// Projects my open issues sit in.
     spread: usize,
+    /// Home: open issues under each My focus tab, in [`home::RANGES`] order.
+    tabs: [usize; 3],
 }
 
 /// Opening either screen from anywhere.
@@ -125,13 +142,62 @@ struct MyIssue<'a> {
     colour: &'a str,
 }
 
-/// What a Home row says after its project: "overdue since Dec 9", "due today", "in progress".
-fn home_status(category: StatusCategory, due: Option<Day>, today: Day) -> String {
-    let due = due.map(|due| due_text(due, today));
-    match (category == StatusCategory::InProgress, due) {
-        (true, Some(due)) => format!("in progress, {due}"),
-        (true, None) => "in progress".to_owned(),
-        (false, due) => due.unwrap_or_default(),
+/// Not done or canceled.
+fn is_open(category: StatusCategory) -> bool {
+    !matches!(category, StatusCategory::Done | StatusCategory::Canceled)
+}
+
+/// What a focus row says at its end: "Overdue", "Today", "Tomorrow" or "Dec 18"
+/// (`Dashboard.dc.html:185`).
+fn due_label(due: Day, today: Day) -> String {
+    if due < today {
+        "Overdue".to_owned()
+    } else if due == today {
+        "Today".to_owned()
+    } else if due == today.plus(1) {
+        "Tomorrow".to_owned()
+    } else {
+        date_text(due, today)
+    }
+}
+
+/// Home's My focus: my open issues under `range`, and those closed from their box here, earliest
+/// due first.
+fn focus_group(
+    open: &[MyIssue],
+    ticked: &HashMap<IssueId, WorkflowStateId>,
+    range: FocusRange,
+    today: Day,
+) -> Group {
+    let mut picked: Vec<(&MyIssue, Day)> = open
+        .iter()
+        .filter(|o| is_open(o.category) || ticked.contains_key(&o.issue.id))
+        .filter(|o| range.holds(o.issue.due, today))
+        .filter_map(|o| Some((o, o.issue.due?)))
+        .collect();
+    picked.sort_by_key(|(o, due)| (*due, o.key, o.issue.number));
+    let lines = picked
+        .into_iter()
+        .map(|(o, due)| {
+            let done = !is_open(o.category);
+            Line {
+                target: Target::Issue(o.issue.id),
+                title: format!("{}-{} {}", o.key, o.issue.number, o.issue.title),
+                key: Some(format!("{}-{}", o.key, o.issue.number)),
+                text: o.issue.title.clone(),
+                project: Some(o.name.to_owned()),
+                detail: due_label(due, today),
+                colour: o.colour.to_owned(),
+                overdue: !done && due < today,
+                progress: None,
+                done,
+                due_today: !done && due == today,
+            }
+        })
+        .collect();
+    Group {
+        name: "My focus",
+        lines,
     }
 }
 
@@ -161,6 +227,8 @@ fn group(
                 detail,
                 colour: o.colour.to_owned(),
                 overdue: o.issue.due.is_some_and(|due| due < today),
+                done: false,
+                due_today: false,
                 progress: None,
             }
         })
@@ -206,6 +274,9 @@ impl Workspace {
                 focus: cx.focus_handle(),
                 new_issue: cx.focus_handle().tab_stop(true),
                 timeline: cx.focus_handle().tab_stop(true),
+                range: FocusRange::default(),
+                tabs: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+                ticked: HashMap::new(),
                 rows: HashMap::new(),
             });
         }
@@ -266,22 +337,10 @@ impl Workspace {
             })
             .collect();
         let mut groups: Vec<Group> = match kind {
-            Kind::Home => [
-                (Section::Overdue, "Overdue"),
-                (Section::DueThisWeek, "Due this week"),
-                (Section::InProgress, "In progress"),
-            ]
-            .into_iter()
-            .map(|(wanted, name)| {
-                group(
-                    name,
-                    &open,
-                    today,
-                    |o| section(o.category, o.issue.due, today) == Some(wanted),
-                    |o| Some(home_status(o.category, o.issue.due, today)),
-                )
-            })
-            .collect(),
+            Kind::Home => {
+                let screen = self.mine.as_ref()?;
+                vec![focus_group(&open, &screen.ticked, screen.range, today)]
+            }
             Kind::MyIssues => [
                 (StatusCategory::InProgress, "In progress"),
                 (StatusCategory::Todo, "To do"),
@@ -290,6 +349,15 @@ impl Workspace {
             .into_iter()
             .map(|(wanted, name)| group(name, &open, today, |o| o.category == wanted, |_| None))
             .collect(),
+        };
+        let tabs = if kind == Kind::Home {
+            home::RANGES.map(|(range, ..)| {
+                open.iter()
+                    .filter(|o| is_open(o.category) && range.holds(o.issue.due, today))
+                    .count()
+            })
+        } else {
+            [0; 3]
         };
         let spread = if kind == Kind::Home {
             open.iter()
@@ -305,10 +373,7 @@ impl Workspace {
         });
         groups.retain(|group| !group.lines.is_empty());
         let empty = groups.is_empty().then_some(match kind {
-            Kind::Home => {
-                "Nothing needs you right now. Issues assigned to you show here when they are \
-                 overdue, due this week or in progress."
-            }
+            Kind::Home => "Nothing here. Nice work.",
             Kind::MyIssues => "Nothing is assigned to you.",
         });
         let projects = if kind == Kind::Home {
@@ -323,6 +388,7 @@ impl Workspace {
             empty,
             summary,
             spread,
+            tabs,
         })
     }
 
@@ -353,6 +419,8 @@ impl Workspace {
                     detail: format!("{done} of {total} done"),
                     colour: project.color.clone(),
                     overdue: false,
+                    done: false,
+                    due_today: false,
                     progress: Some(progress_percent(done, total)),
                 }
             })
@@ -402,7 +470,12 @@ impl Workspace {
     }
 
     /// Enter or a click: an issue opens in its project with its panel; a project opens.
-    fn open_line(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_line(
+        &mut self,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (project, issue) = match target {
             Target::Issue(issue) => {
                 let Some(project) = self.engine.model().issue(issue).map(|row| row.project) else {
@@ -477,17 +550,25 @@ pub(super) fn render(
         empty,
         summary,
         spread,
+        tabs,
     } = shown;
-    let focus = lists(groups, screen, roving, true, &p, cx);
-    let focus = card(
-        match kind {
-            Kind::Home => Some("My focus"),
-            Kind::MyIssues => None,
-        },
-        &p,
-    )
-    .when_some(empty, |card, text| card.child(empty_label(text, &p)))
-    .children(focus);
+    let focus = if kind == Kind::Home {
+        let (range, tab_focus) = (screen.range, screen.tabs.clone());
+        let rows: Vec<AnyElement> = groups
+            .into_iter()
+            .flat_map(|group| group.lines)
+            .map(|line| {
+                let focus = row_focus(screen, line.target, roving, cx);
+                home::focus_row(line, &focus, &p, cx)
+            })
+            .collect();
+        home::focus_card(rows, empty, range, tabs, &tab_focus, &p, cx).into_any_element()
+    } else {
+        card(None, &p)
+            .when_some(empty, |card, text| card.child(empty_label(text, &p)))
+            .children(lists(groups, screen, roving, true, &p, cx))
+            .into_any_element()
+    };
     let page = page(kind);
     let (name, page) = if let Some((me, week, budget)) = inputs {
         let (hello, date) = greeting(home::first_name(&me));
@@ -507,8 +588,16 @@ pub(super) fn render(
                     &p,
                 )
             }))
-            .child(focus)
-            .child(hours_by_day(&week, &p))
+            // `Dashboard.dc.html:71`: three tracks, 16 apart; My focus spans two.
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(3)
+                    .gap(px(16.))
+                    .items_start()
+                    .child(div().col_span(2).min_w_0().child(focus))
+                    .child(hours_by_day(&week, &p)),
+            )
             .children(projects);
         ("Home", page)
     } else {
@@ -566,6 +655,21 @@ fn page(kind: Kind) -> Stateful<Div> {
     }
 }
 
+/// `target`'s row handle, the screen's one tab stop when it is `roving`.
+fn row_focus(
+    screen: &mut Screen,
+    target: Target,
+    roving: Option<Target>,
+    cx: &mut Context<Workspace>,
+) -> FocusHandle {
+    screen
+        .rows
+        .entry(target)
+        .or_insert_with(|| cx.focus_handle())
+        .clone()
+        .tab_stop(roving == Some(target))
+}
+
 /// Each group as a list of focusable rows; `headed` shows its name and count above it.
 fn lists(
     groups: Vec<Group>,
@@ -582,12 +686,7 @@ fn lists(
                 .lines
                 .into_iter()
                 .map(|line| {
-                    let focus = screen
-                        .rows
-                        .entry(line.target)
-                        .or_insert_with(|| cx.focus_handle())
-                        .clone()
-                        .tab_stop(roving == Some(line.target));
+                    let focus = row_focus(screen, line.target, roving, cx);
                     row(line, &focus, p, cx)
                 })
                 .collect();

@@ -1,11 +1,26 @@
-//! The Dashboard's pieces for Home (`design/v3/source/Dashboard.dc.html`): the header and the
-//! "This week" strip. `mine.rs` owns the screen; these only draw.
+//! The Dashboard's pieces for Home (`design/v3/source/Dashboard.dc.html`): the header, the
+//! "This week" strip and My focus. `mine.rs` owns the screen and its rows.
 use crate::scale::px;
-use domain::{HomeCounts, WEEK_TARGET_MINUTES, WeekHours, duration_text};
-use gpui_kit::{Div, FocusHandle, FontWeight, Rgba, Role, Stateful, div, prelude::*};
+use domain::{
+    BulkMove, FocusRange, HomeCounts, IssueId, StatusCategory, WEEK_TARGET_MINUTES, WeekHours,
+    duration_text,
+};
+use gpui_kit::{
+    AnyElement, ClickEvent, Div, FocusHandle, FontWeight, KeyboardButton, KeyboardClickEvent, Rgba,
+    Role, SharedString, Stateful, Toggled, div, prelude::*, transparent_black,
+};
 
-use super::{CreateIssue, OpenTimeline};
-use crate::{icons::Icon, theme, ui, ui::tokens};
+use super::{
+    CreateIssue, OpenTimeline, Workspace, list,
+    mine::{Line, Target},
+    picker::Value,
+};
+use crate::{
+    components::segmented::{self, Size},
+    icons::Icon,
+    theme, ui,
+    ui::tokens,
+};
 
 /// Budget used across projects, as the strip's third cell shows it.
 pub(super) struct BudgetUsed {
@@ -190,4 +205,304 @@ pub(super) fn strip(week: Week, p: &theme::Palette) -> Stateful<Div> {
                 .enumerate()
                 .map(|(at, c)| cell(c, at == last, p)),
         )
+}
+
+/// The My focus tabs, in order: the range, its name and its selector's end.
+pub(super) const RANGES: [(FocusRange, &str, &str); 3] = [
+    (FocusRange::Today, "Today", "today"),
+    (FocusRange::Week, "This week", "week"),
+    (FocusRange::Overdue, "Overdue", "overdue"),
+];
+
+/// My focus: its title and Range tabs, then the rows or what to say when there are none
+/// (`Dashboard.dc.html:72-91`).
+pub(super) fn focus_card(
+    rows: Vec<AnyElement>,
+    empty: Option<&'static str>,
+    range: FocusRange,
+    counts: [usize; 3],
+    tabs: &[FocusHandle; 3],
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let track = segmented::track("focus-range", "Range", Size::Mini, p.mode).children(
+        RANGES
+            .iter()
+            .zip(counts)
+            .zip(tabs)
+            .map(|(((at, name, end), count), focus)| {
+                let at = *at;
+                segmented::tab(
+                    SharedString::from(format!("focus-tab-{end}")),
+                    format!("{name}, {count}"),
+                    at == range,
+                    focus,
+                    Size::Mini,
+                    p.mode,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.set_focus_range(at, cx)))
+                .child(*name)
+                .child(
+                    div()
+                        .font_family(theme::MONO)
+                        .font_features(theme::tabular())
+                        .text_size(px(11.))
+                        .opacity(0.7)
+                        .child(count.to_string()),
+                )
+            }),
+    );
+    div()
+        .id("home-focus")
+        .role(Role::Group)
+        .aria_label("My focus")
+        .min_w_0()
+        .rounded(px(14.))
+        .border_1()
+        .border_color(page.b1)
+        .bg(page.card)
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(10.))
+                .pt(px(14.))
+                .px(px(16.))
+                .pb(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(page.tx)
+                        .child("My focus"),
+                )
+                .child(track),
+        )
+        .child(
+            div()
+                .id("focus-list")
+                .role(Role::List)
+                .aria_label("My focus")
+                .px(px(6.))
+                .pb(px(8.))
+                .flex()
+                .flex_col()
+                .children(rows)
+                .children(empty.map(|text| {
+                    div()
+                        .id("mine-empty")
+                        .role(Role::Label)
+                        .aria_label(text)
+                        .py(px(28.))
+                        .px(px(10.))
+                        .flex()
+                        .justify_center()
+                        .text_color(page.mu)
+                        .child(text)
+                })),
+        )
+}
+
+/// The round done box: green with a tick once closed (`Dashboard.dc.html:81`).
+fn done_box(
+    id: IssueId,
+    key: &str,
+    title: &str,
+    done: bool,
+    page: &tokens::PageColors,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let selector = format!("focus-check-{key}");
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .role(Role::CheckBox)
+        .aria_label(format!("Mark {title} done"))
+        .aria_toggled(Toggled::from(done))
+        .flex_none()
+        .size(px(18.))
+        .rounded_full()
+        .border(px(1.5))
+        .border_color(if done { page.check_on } else { page.b4 })
+        .when(done, |check| check.bg(page.check_on))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .when(done, |check| {
+            check.child(ui::icon(Icon::Tick, 10., tokens::WHITE))
+        })
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.toggle_focus_done(id, cx);
+        }))
+}
+
+/// One focus row: the done box, key, title, project and due (`Dashboard.dc.html:80-88`). Enter
+/// or a click opens the issue; Space or the box closes it or puts it back.
+pub(super) fn focus_row(
+    line: Line,
+    focus: &FocusHandle,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let page = tokens::page(p.mode);
+    let target = line.target;
+    let Target::Issue(id) = target else {
+        return div().into_any_element();
+    };
+    let label = line.label();
+    let key = line.key.clone().unwrap_or_default();
+    let done = line.done;
+    let (due_colour, due_weight) = if done {
+        (page.mu, FontWeight::NORMAL)
+    } else if line.overdue {
+        (page.bad_fg, FontWeight::MEDIUM)
+    } else if line.due_today {
+        (page.warn_fg, FontWeight::MEDIUM)
+    } else {
+        (page.mu, FontWeight::NORMAL)
+    };
+    let check = done_box(id, &key, &line.text, done, &page, cx);
+    div()
+        .id(SharedString::from(format!("mine-issue-{id}")))
+        .role(Role::ListItem)
+        .aria_label(label)
+        .track_focus(focus)
+        .h(px(48.))
+        .px(px(10.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(transparent_black())
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .cursor_pointer()
+        .hover(move |row| row.bg(page.row_hov_card))
+        .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
+        .on_click(
+            cx.listener(move |this, event: &ClickEvent, window, cx| match event {
+                ClickEvent::Keyboard(KeyboardClickEvent {
+                    button: KeyboardButton::Space,
+                    ..
+                }) => this.toggle_focus_done(id, cx),
+                _ => this.open_line(target, window, cx),
+            }),
+        )
+        .child(check)
+        .child(
+            div()
+                .w(px(62.))
+                .flex_none()
+                .font_family(theme::MONO)
+                .font_features(theme::tabular())
+                .text_size(px(11.5))
+                .text_color(page.mu)
+                .child(key),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(14.))
+                .text_color(if done { page.mu } else { page.tx })
+                .when(done, Styled::line_through)
+                .child(line.text),
+        )
+        .children(line.project.map(|project| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .whitespace_nowrap()
+                .text_size(px(12.))
+                .text_color(page.mu)
+                .child(
+                    div()
+                        .size(px(7.))
+                        .rounded_full()
+                        .bg(theme::hex(&line.colour, p.accent)),
+                )
+                .child(project)
+        }))
+        .child(
+            div()
+                .w(px(76.))
+                .flex_none()
+                .flex()
+                .justify_end()
+                .text_size(px(12.))
+                .text_color(due_colour)
+                .font_weight(due_weight)
+                .child(line.detail),
+        )
+        .into_any_element()
+}
+
+impl Workspace {
+    fn set_focus_range(&mut self, range: FocusRange, cx: &mut Context<Self>) {
+        if let Some(screen) = &mut self.mine {
+            screen.range = range;
+        }
+        cx.notify();
+    }
+
+    /// The focus box: an open issue moves to its project's first done status and stays listed;
+    /// one closed here goes back to the status it had before. Both come with Undo.
+    fn toggle_focus_done(&mut self, id: IssueId, cx: &mut Context<Self>) {
+        let Some(prior) = self
+            .mine
+            .as_ref()
+            .map(|screen| screen.ticked.get(&id).copied())
+        else {
+            return;
+        };
+        let (key, now, to, done) = {
+            let model = self.engine.model();
+            let Some(issue) = model.issue(id) else {
+                return;
+            };
+            let Some(project) = model.project(issue.project) else {
+                return;
+            };
+            let done = model.states().any(|state| {
+                state.id == issue.state
+                    && matches!(
+                        state.category,
+                        StatusCategory::Done | StatusCategory::Canceled
+                    )
+            });
+            let to = if done {
+                prior
+            } else {
+                list::move_target(&model, issue.project, BulkMove::Done)
+            };
+            let key = format!("{}-{}", project.key, issue.number);
+            (key, issue.state, to, done)
+        };
+        let Some(to) = to else {
+            // Closed elsewhere, so there is no status of ours to go back to.
+            if !done {
+                self.show_toast("This project has no done status.", cx);
+            }
+            return;
+        };
+        let Some(op) = self.pick_op(id, Value::State(to)) else {
+            return;
+        };
+        let Some(step) = self.edit(vec![op], cx) else {
+            return;
+        };
+        // Kept after a reopen, so Undo of either step leaves the row where it was.
+        if let (false, Some(screen)) = (done, &mut self.mine) {
+            screen.ticked.insert(id, now);
+        }
+        let did = if done { "reopened" } else { "marked done" };
+        self.show_undo(format!("{key} {did}."), step, cx);
+    }
 }
