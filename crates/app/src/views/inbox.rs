@@ -494,6 +494,7 @@ impl Workspace {
             body_md: body,
         };
         if self.mutate(op, cx) {
+            self.mention = None;
             composer.update(cx, |state, cx| state.set_value("", window, cx));
         }
     }
@@ -672,6 +673,7 @@ pub(super) fn render(
             let left = inbox.composer_for.replace(issue);
             let back = swap_draft(&mut inbox.drafts, left, draft, issue);
             inbox.blank = back.trim().is_empty();
+            this.mention = None;
             inbox
                 .composer
                 .update(cx, |state, cx| state.set_value(back, window, cx));

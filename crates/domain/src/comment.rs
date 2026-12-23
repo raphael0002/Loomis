@@ -122,6 +122,8 @@ pub fn mention_at(body: &str, cursor: usize) -> Option<(Range<usize>, String)> {
         return None;
     }
     let left = rest.find(|c| !handle_char(c)).unwrap_or(rest.len());
+    // Dots at the end belong to the sentence.
+    let left = rest[..left].trim_end_matches('.').len();
     Some((at..cursor + left, handle.to_ascii_lowercase()))
 }
 

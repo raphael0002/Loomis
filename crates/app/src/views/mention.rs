@@ -118,6 +118,8 @@ struct Open {
     field: Field,
     range: Range<usize>,
     offers: Vec<Offer>,
+    /// The chosen row; the list may have shortened since it was chosen.
+    chosen: usize,
 }
 
 impl Workspace {
@@ -176,6 +178,7 @@ impl Workspace {
         Some(Open {
             field,
             range,
+            chosen: mention.chosen.min(offers.len() - 1),
             offers,
         })
     }
@@ -213,30 +216,30 @@ impl Workspace {
                 });
             }
         }
+        // A handle written out in full comes first: Enter must not swap it for someone else.
+        offers.sort_by_key(|offer| offer.handle != written);
         offers.truncate(LISTED);
         offers
     }
 
     fn step_mention(&mut self, forward: bool, window: &Window, cx: &mut Context<Self>) {
-        let count = self
-            .open_mention(window, cx)
-            .map_or(0, |open| open.offers.len());
-        if let Some(mention) = &mut self.mention
-            && count > 0
+        if let Some(open) = self.open_mention(window, cx)
+            && let Some(mention) = &mut self.mention
         {
+            let count = open.offers.len();
             let by = if forward { 1 } else { count - 1 };
-            mention.chosen = (mention.chosen + by) % count;
+            mention.chosen = (open.chosen + by) % count;
             cx.notify();
         }
     }
 
     /// Writes the handle of the row at `at`, or of the chosen one.
     fn write_mention(&mut self, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.open_mention(window, cx);
-        let Some((open, mention)) = open.zip(self.mention.take()) else {
+        let Some(open) = self.open_mention(window, cx) else {
             return;
         };
-        if let Some(offer) = open.offers.get(at.unwrap_or(mention.chosen)) {
+        self.mention = None;
+        if let Some(offer) = open.offers.get(at.unwrap_or(open.chosen)) {
             open.field.write(open.range, &offer.handle, window, cx);
         }
         cx.notify();
@@ -257,7 +260,7 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let open = self.open_mention(window, cx)?;
         let mention = self.mention.as_ref()?;
-        let (at, chosen) = (mention.at, mention.chosen);
+        let (at, chosen) = (mention.at, open.chosen);
         let spot = open.field.spot(at, cx);
         // That is where the field was last drawn; if this frame moves it, the list follows.
         cx.on_next_frame(window, move |this, window, cx| {

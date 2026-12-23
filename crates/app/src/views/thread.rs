@@ -256,6 +256,7 @@ impl Workspace {
     }
 
     fn reset_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mention = None;
         if let Some(panel) = &mut self.panel {
             panel.thread.mode = Mode::New;
             panel
@@ -333,6 +334,7 @@ impl Workspace {
             return self.show_toast("You can edit only your own comments.", cx);
         }
         if let Some(panel) = &mut self.panel {
+            self.mention = None;
             panel.thread.mode = Mode::Edit(id);
             panel
                 .thread
