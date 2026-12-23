@@ -26,7 +26,7 @@ use super::{
     board::summary,
     conversation,
     planning::{date_text, day_at, today},
-    project_header,
+    project_header, scroll,
     thread::{NOT_IN_PROJECT, ago, now_ms},
 };
 use crate::{icons::Icon, theme, ui, ui::tokens};
@@ -89,7 +89,7 @@ pub(super) struct Inbox {
     _composer: Subscription,
     /// The chosen notification, the one the right side shows.
     chosen: Option<NotificationId>,
-    /// The rows' one Tab stop: the focused row, else the chosen one, else the first.
+    /// The rows' one Tab stop: the focused row, else the chosen one, else the first in view.
     stop: Option<NotificationId>,
     /// What the list shows, day headings among the rows; kept so the list only re-measures
     /// when they change.
@@ -790,10 +790,6 @@ fn list_pane(
     inbox
         .rows
         .retain(|id, _| shown.iter().any(|entry| entry.id == *id));
-    let focused = inbox.rows.iter().find(|(_, row)| row.is_focused(window));
-    let at = focused.map(|(id, _)| *id).or(inbox.chosen);
-    let at = at.filter(|id| shown.iter().any(|entry| entry.id == *id));
-    inbox.stop = at.or_else(|| shown.first().map(|entry| entry.id));
     let items = grouped(shown, &slots, today());
     if inbox
         .items
@@ -805,6 +801,13 @@ fn list_pane(
     }
     let empty = items.is_empty();
     inbox.items = items;
+    let focused = inbox.rows.iter().find(|(_, row)| row.is_focused(window));
+    let wanted = focused.map(|(id, _)| *id).or(inbox.chosen);
+    let line = |id| inbox.items.iter().position(|item| item.id() == Some(id));
+    let stop = scroll::tab_line(&inbox.scroll, wanted.and_then(line), ROW, |line| {
+        inbox.items[line].id().is_some()
+    });
+    inbox.stop = stop.and_then(|line| inbox.items[line].id());
     let tabs = filter_tabs(&inbox.tabs, filter, counts, p, cx);
     let search = inbox.search.clone();
     let scroll = inbox.scroll.clone();

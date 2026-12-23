@@ -13,8 +13,8 @@ use crate::{scale::px, spots};
 use domain::{ProjectId, progress_step};
 use gpui_kit::{
     AnimationExt, AnyElement, App, BoxShadow, Div, ElementId, FocusHandle, FontWeight, MouseButton,
-    Rgba, Role, SharedString, Stateful, Toggled, Window, actions, component::tooltip::Tooltip, div,
-    prelude::*, transparent_black,
+    Pixels, Rgba, Role, ScrollHandle, SharedString, Stateful, Toggled, Window, actions,
+    component::tooltip::Tooltip, div, point, prelude::*, transparent_black,
 };
 
 use super::{
@@ -39,6 +39,10 @@ const MIN_WIDTH: f32 = 210.;
 const MAX_WIDTH: f32 = 320.;
 /// How close to the left edge the pointer must come to peek a collapsed sidebar.
 const EDGE: f32 = 6.;
+/// A row of the pages or the tree, 1 px from the next.
+const ROW: f32 = 32.;
+/// The space under the tree.
+const BODY_END: f32 = 12.;
 /// How far one arrow key moves the sidebar edge.
 const RESIZE_STEP: f32 = 8.;
 
@@ -72,6 +76,7 @@ pub(super) struct Focus {
     /// Tree rows, project shortcuts and rail buttons, by element id.
     // ponytail: never pruned; a few bytes per project or view ever shown this run.
     keyed: HashMap<SharedString, FocusHandle>,
+    scroll: ScrollHandle,
     /// The tree's rows as last drawn, from the top.
     tree: Vec<FocusHandle>,
     /// Projects other than the selected one that are open in the tree.
@@ -103,6 +108,7 @@ impl Focus {
             timer_timesheet: stop(),
             splitter: stop(),
             keyed: HashMap::new(),
+            scroll: ScrollHandle::new(),
             tree: Vec::new(),
             opened: HashSet::new(),
             closed: HashSet::new(),
@@ -155,11 +161,23 @@ fn walked(
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let step = move |this: &Workspace, by: isize, window: &mut Window, cx: &mut App| {
-        let rows = rows(&this.sidebar);
+        let (rows, scroll) = (rows(&this.sidebar), &this.sidebar.scroll);
         let at = rows.iter().position(|row| row.is_focused(window));
-        if let Some(next) = at.and_then(|at| rows.get(at.checked_add_signed(by)?)) {
-            next.focus(window, cx);
-        }
+        let next = at.and_then(|at| at.checked_add_signed(by));
+        let Some((next, row)) = next.and_then(|next| Some((next, rows.get(next)?))) else {
+            return;
+        };
+        row.focus(window, cx);
+        // The pages start the scrolled part of the sidebar and the tree ends it.
+        let (view, most) = (scroll.bounds().size.height, scroll.max_offset().y);
+        let top = if this.sidebar.pages.contains(row) {
+            px(ROW + 1.) * next
+        } else {
+            view + most - px(BODY_END) - px(ROW + 1.) * (rows.len() - next)
+        };
+        let now = scroll.offset();
+        let y = now.y.min(view - top - px(ROW + 1.)).max(-top);
+        scroll.set_offset(point(now.x, y.clamp(-most, Pixels::ZERO)));
     };
     group
         .key_context(CONTEXT)
@@ -228,7 +246,7 @@ pub(super) fn row(
             }
         })
         .track_focus(focus)
-        .h(px(32.))
+        .h(px(ROW))
         .flex_none()
         .rounded(px(8.))
         .border_1()
@@ -533,14 +551,16 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
     let (counts, mine) = &*open;
     let body = div()
         .id("sidebar-body")
+        .debug_selector(|| "sidebar-body".to_owned())
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
+        .track_scroll(&this.sidebar.scroll)
         .flex()
         .flex_col()
         .gap(px(14.))
         .px(px(10.))
-        .pb(px(12.))
+        .pb(px(BODY_END))
         .child(nav(this, *mine, &p, window, cx))
         .child(tree::render(this, &all, counts, &p, window, cx));
     // The design's body ends with the timer card (gap 14 above, padding 12 below), then the

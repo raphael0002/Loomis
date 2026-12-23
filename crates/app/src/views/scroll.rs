@@ -51,6 +51,27 @@ impl Page {
     }
 }
 
+/// The line that is a list's one Tab stop: `wanted` while it is in view, else the first row in
+/// view. Lines out of view are not drawn, so Tab would pass the whole list.
+pub(super) fn tab_line(
+    list: &ListState,
+    wanted: Option<usize>,
+    height: f32,
+    is_row: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let (view, top) = (list.viewport_bounds(), list.logical_scroll_top().item_ix);
+    let in_view = |line: &usize| match list.bounds_for_item(*line) {
+        Some(row) => row.intersects(&view),
+        // Not measured since the lines last changed.
+        None => {
+            *line >= top
+                && (view.is_empty() || px(height) * line.saturating_sub(top) < view.size.height)
+        }
+    };
+    let first = || (top..list.item_count()).find(|line| is_row(*line));
+    wanted.filter(in_view).or_else(first)
+}
+
 impl Workspace {
     /// The open page's scroll, or the open sheet's, when all of it is drawn.
     pub(super) fn whole_page(&self) -> Option<&ScrollHandle> {

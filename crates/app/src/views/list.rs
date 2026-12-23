@@ -26,7 +26,7 @@ use super::{
     PickPriority, PickStatus, TogglePin, ToggleTimer, Workspace, board,
     panel::{PRIORITIES, Property, priority_label},
     picker::Value,
-    planning, project_header,
+    planning, project_header, scroll,
     sidebar::control,
     view_bar::{self, ViewState, facets},
 };
@@ -362,7 +362,7 @@ pub(super) struct IssueList {
     rows: HashMap<IssueId, FocusHandle>,
     active: Option<IssueId>,
     /// First issue in the list: the Tab stop while none is active.
-    first: Option<IssueId>,
+    stop: Option<IssueId>,
     /// The row being dragged and the row under it, while a drag is on (`ldrag`, `lover`).
     drag: Option<IssueId>,
     over: Option<IssueId>,
@@ -392,7 +392,7 @@ impl IssueList {
             target: None,
             rows: HashMap::new(),
             active: None,
-            first: None,
+            stop: None,
             scroll: ListState::new(0, ListAlignment::Top, px(200.)),
             drag: None,
             over: None,
@@ -499,8 +499,6 @@ impl IssueList {
             }
             Some(_) => {}
         }
-        let first = self.issue_ids().next();
-        self.first = first;
         self.target = start_state(&states);
     }
 
@@ -539,13 +537,6 @@ impl IssueList {
     /// The selected issue; `refresh` clears it when its row leaves the list.
     pub(super) const fn active(&self) -> Option<IssueId> {
         self.active
-    }
-
-    fn issue_ids(&self) -> impl Iterator<Item = IssueId> + use<'_> {
-        self.entries.iter().filter_map(|entry| match entry {
-            Entry::Issue { id, .. } => Some(*id),
-            Entry::Group { .. } => None,
-        })
     }
 
     /// X: adds the selected row to the multi-selection, or takes it out.
@@ -706,16 +697,25 @@ impl IssueList {
         }
     }
 
+    /// Picks the list's one Tab stop: the selected row, else the first in view.
+    fn settle_stop(&mut self) {
+        let row = |line: usize| match self.entries[line] {
+            Entry::Issue { id, .. } => Some(id),
+            Entry::Group { .. } => None,
+        };
+        let stop = scroll::tab_line(&self.scroll, self.active_index(), ISSUE_ROW, |line| {
+            row(line).is_some()
+        });
+        self.stop = stop.and_then(row);
+    }
+
     /// A row's focus handle; one Tab stop for the whole list, J/K and the arrows move within it.
     fn row_focus(&mut self, id: IssueId, cx: &mut Context<Workspace>) -> FocusHandle {
-        let stop = self
-            .active
-            .map_or(self.first == Some(id), |active| active == id);
         self.rows
             .entry(id)
             .or_insert_with(|| cx.focus_handle())
             .clone()
-            .tab_stop(stop)
+            .tab_stop(self.stop == Some(id))
     }
 
     fn row(&mut self, index: usize, engine: &Engine, cx: &mut Context<Workspace>) -> AnyElement {
@@ -1445,6 +1445,7 @@ pub(super) fn render(
     let filtered = !this.view.filter.is_empty();
     let searched = !this.view.query.trim().is_empty();
     let head = table_head(this, &p, cx);
+    this.list.settle_stop();
     let scroll = this.list.scroll.clone();
     let page = tokens::page(p.mode);
     let list = &this.list;

@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use crate::scale::px;
 use domain::{MilestoneId, ProjectId};
 use gpui_kit::{
-    AnimationExt, AnyElement, Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Window, div,
-    prelude::*,
+    AnimationExt, AnyElement, ClickEvent, Div, FocusHandle, FontWeight, Rgba, Role, SharedString,
+    Window, div, prelude::*,
 };
 
 use super::{Project, Workspace, row, tip, walked};
@@ -120,35 +120,15 @@ pub(super) fn render(
             item(this, (at, total), project, (count, stop.as_ref()), p, cx)
         })
         .collect();
+    // The focused row just left the tree: draw again, now with another stop.
+    if stop.is_some_and(|stop| !this.sidebar.tree.contains(&stop)) {
+        let workspace = cx.entity_id();
+        cx.defer(move |cx| cx.notify(workspace));
+    }
     let projects = match total {
         1 => "1 project".to_owned(),
         n => format!("{n} projects"),
     };
-    let (over, ring) = (tokens::sidebar(p.mode).hov, crate::ui::tokens::FOCUS_RING);
-    let new_project = div()
-        .id("new-project")
-        .role(Role::Button)
-        .aria_label("New project")
-        .aria_keyshortcuts("Control+Shift+N")
-        .track_focus(&this.sidebar.new_project)
-        .size(px(22.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(gpui_kit::transparent_black())
-        .relative()
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .focus_visible(move |style| style.border_color(ring))
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateProject), cx))
-        .child(ui::hover_fill(
-            "new-project-fill",
-            6.,
-            over.opacity(0.),
-            over,
-        ))
-        .child(ui::icon(Icon::Plus, 13., tokens::sidebar(p.mode).mu));
     let header = div()
         .flex()
         .items_center()
@@ -174,7 +154,7 @@ pub(super) fn render(
                 .text_color(tokens::sidebar(p.mode).mu2)
                 .child(projects),
         )
-        .child(tip(new_project, "New project  Ctrl+Shift+N"));
+        .child(new_project(this, p));
     let empty = items.is_empty();
     div()
         .flex()
@@ -207,6 +187,36 @@ pub(super) fn render(
                     .child(text),
             )
         })
+}
+
+/// The + beside the projects' count.
+fn new_project(this: &Workspace, p: &Palette) -> gpui_kit::Stateful<Div> {
+    let (over, ring) = (tokens::sidebar(p.mode).hov, crate::ui::tokens::FOCUS_RING);
+    let button = div()
+        .id("new-project")
+        .role(Role::Button)
+        .aria_label("New project")
+        .aria_keyshortcuts("Control+Shift+N")
+        .track_focus(&this.sidebar.new_project)
+        .size(px(22.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(gpui_kit::transparent_black())
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .focus_visible(move |style| style.border_color(ring))
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateProject), cx))
+        .child(ui::hover_fill(
+            "new-project-fill",
+            6.,
+            over.opacity(0.),
+            over,
+        ))
+        .child(ui::icon(Icon::Plus, 13., tokens::sidebar(p.mode).mu));
+    tip(button, "New project  Ctrl+Shift+N")
 }
 
 /// The tree's one Tab stop: the focused row, else the selected project, else the first. The rows
@@ -293,6 +303,7 @@ fn item(
                 ),
             )
     };
+    let selector = key.to_string();
     let head = row(
         key,
         Role::TreeItem,
@@ -301,6 +312,7 @@ fn item(
         selected && !open,
         p,
     )
+    .debug_selector(move || selector.clone())
     .aria_selected(selected)
     .aria_expanded(open)
     .aria_level(1)
@@ -309,10 +321,14 @@ fn item(
     .gap(px(6.))
     .pl(px(2.))
     .pr(px(8.))
-    .on_click(cx.listener(move |this, _, window, cx| {
+    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
         this.issue_dialog = None;
         this.select_project(id, window, cx);
         this.show_project_pages(id, true, cx);
+        // After a click the arrows walk the tasks; the keyboard stays in the tree.
+        if !matches!(event, ClickEvent::Keyboard(_)) {
+            this.focus.focus(window, cx);
+        }
     }))
     .on_action(cx.listener(move |this, _: &ColumnRight, _, cx| {
         this.show_project_pages(id, true, cx);
