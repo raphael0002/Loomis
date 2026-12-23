@@ -612,8 +612,8 @@ impl Workspace {
         if !self.can_write(cx) {
             return;
         }
-        if let Some(why) = self.restore_refused(step) {
-            return self.show_toast(why, cx);
+        if self.restore_refused(step) {
+            return self.show_toast(view_bar::views_full_text(), cx);
         }
         let Some(Step { ops, .. }) = self
             .undo
@@ -624,7 +624,7 @@ impl Workspace {
             return;
         };
         self.toasts.retain(|toast| toast.undo != Some(step));
-        let live: Vec<Op> = {
+        let mut live: Vec<Op> = {
             let model = self.engine.model();
             ops.into_iter()
                 .filter(|op| still_there(&model, op))
@@ -636,31 +636,37 @@ impl Workspace {
                 cx,
             );
         }
-        for op in live {
+        // Removed time comes back last: a day it overfills could not take the other changes.
+        live.sort_by_key(|op| {
+            matches!(
+                op,
+                Op::UpdateTimeEntry {
+                    archived: Some(false),
+                    ..
+                }
+            )
+        });
+        for op in self.permitted(live, cx) {
             self.mutate(op, cx);
         }
     }
 
-    /// Why `step` has no room: it brings back a deleted view into a project already at the
-    /// limit, or time into a full day. The step stays, so making room and undoing again works.
-    fn restore_refused(&self, step: u64) -> Option<String> {
+    /// True when `step` brings back a deleted view into a project already at the limit; the
+    /// step stays, so deleting another view and undoing again works.
+    fn restore_refused(&self, step: u64) -> bool {
         let model = self.engine.model();
         self.undo
             .iter()
             .filter(|s| s.id == step)
             .flat_map(|s| &s.ops)
-            .find_map(|op| match op {
+            .any(|op| match op {
                 Op::ArchiveView {
                     id,
                     archived: false,
                 } => model
                     .view(*id)
-                    .is_some_and(|v| v.archived && model.views_full(v.project))
-                    .then(view_bar::views_full_text),
-                _ => (!model.day_holds(op)).then(|| {
-                    "That day is full, 24 hours at most. Remove some time from it, then undo."
-                        .to_owned()
-                }),
+                    .is_some_and(|v| v.archived && model.views_full(v.project)),
+                _ => false,
             })
     }
 
