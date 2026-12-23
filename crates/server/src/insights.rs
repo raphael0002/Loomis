@@ -328,6 +328,8 @@ struct Cycle {
     number: u32,
     starts: Day,
     ends: Day,
+    /// The day someone completed it on.
+    completed: Option<Day>,
 }
 
 /// The current cycle by day (else the last ended one) and what the last ended cycles finished;
@@ -339,7 +341,9 @@ async fn cycles(
 ) -> Result<Option<CycleReport>, DbError> {
     let cycles = sqlx::query!(
         r#"SELECT id, number, starts_on - DATE '1970-01-01' AS "starts!",
-               ends_on - DATE '1970-01-01' AS "ends!"
+               ends_on - DATE '1970-01-01' AS "ends!",
+               (completed_at AT TIME ZONE (SELECT time_zone FROM workspaces))::date
+                   - DATE '1970-01-01' AS completed
            FROM cycles WHERE project_id = $1 AND archived_at IS NULL ORDER BY starts_on"#,
         project.as_uuid()
     )
@@ -352,13 +356,14 @@ async fn cycles(
             number: u32::try_from(r.number).map_err(|_| DbError::Stored("cycle number"))?,
             starts: Day::from_days(r.starts),
             ends: Day::from_days(r.ends),
+            completed: r.completed.map(Day::from_days),
         })
     })
     .collect::<Result<Vec<Cycle>, DbError>>()?;
     if cycles.is_empty() {
         return Ok(None);
     }
-    let at = |c: &&Cycle| phase(c.starts, c.ends, today);
+    let at = |c: &&Cycle| phase(c.starts, c.ends, c.completed, today);
     let current = cycles.iter().find(|c| at(c) == CyclePhase::Current);
     let ended: Vec<&Cycle> = cycles
         .iter()
@@ -381,7 +386,8 @@ fn count(n: i32) -> Result<u32, DbError> {
     u32::try_from(n).map_err(|_| DbError::Stored("cycle figure"))
 }
 
-/// The cycle's nightly days, then today's live figures while it runs.
+/// The cycle's nightly days, then today's live figures while it runs. One completed today already
+/// has today's row.
 async fn progress(
     tx: &mut Tx,
     cycle: &Cycle,
@@ -392,9 +398,12 @@ async fn progress(
         r#"SELECT day - DATE '1970-01-01' AS "day!", scope_points, done_points, scope_issues,
                done_issues
            FROM cycle_snapshots WHERE cycle_id = $1 AND day < DATE '1970-01-01' + $2::integer
+               AND day BETWEEN DATE '1970-01-01' + $3::integer AND DATE '1970-01-01' + $4::integer
            ORDER BY day"#,
         cycle.id.as_uuid(),
-        today.days()
+        today.days() + i32::from(!running),
+        cycle.starts.days(),
+        cycle.ends.days()
     )
     .fetch_all(&mut **tx)
     .await?
@@ -439,8 +448,8 @@ async fn progress(
     })
 }
 
-/// Per ended cycle, in order: the done issues in it completed by its last day, in the
-/// workspace's time zone.
+/// Per ended cycle, in order: the done issues in it completed by its last day, or by the day it
+/// was completed on, in the workspace's time zone.
 async fn finished(tx: &mut Tx, ended: &[&Cycle]) -> Result<Vec<CycleDone>, DbError> {
     let ids: Vec<Uuid> = ended.iter().map(|c| c.id.as_uuid()).collect();
     let totals: HashMap<Uuid, (i32, i32)> = sqlx::query!(
@@ -449,7 +458,8 @@ async fn finished(tx: &mut Tx, ended: &[&Cycle]) -> Result<Vec<CycleDone>, DbErr
            FROM cycles c
            LEFT JOIN issues i ON i.cycle_id = c.id AND i.archived_at IS NULL
                AND (i.completed_at AT TIME ZONE (SELECT time_zone FROM workspaces))::date
-                   <= c.ends_on
+                   <= least(c.ends_on, (c.completed_at AT TIME ZONE
+                                        (SELECT time_zone FROM workspaces))::date)
                AND EXISTS (SELECT 1 FROM workflow_states s
                            WHERE s.id = i.state_id AND s.category = 'done')
            WHERE c.id = ANY($1)

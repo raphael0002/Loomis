@@ -174,6 +174,8 @@ actions!(
         OpenDocs,
         OpenSprints,
         ArchiveSprint,
+        EditSprint,
+        CompleteSprint,
         OpenBacklog,
         ZoomIn,
         ZoomOut,
@@ -1210,7 +1212,10 @@ impl Workspace {
             }
             return;
         }
-        if self.close_palette(window, cx) || self.close_picker(window, cx) {
+        if self.close_palette(window, cx)
+            || self.close_picker(window, cx)
+            || self.close_completing(window, cx)
+        {
             return;
         }
         if self.bar.search_focused(window, cx) {
@@ -1301,9 +1306,11 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         // GitHub: the GitHub screen offers these to project managers only.
         | Op::ConnectRepo { .. }
         | Op::ArchiveRepo { .. }
-        // Cycles: the cycle picker offers creating one to project managers only.
+        // Cycles: the cycle picker and Sprints offer these to project managers only.
         | Op::CreateCycle { .. }
         | Op::ArchiveCycle { .. }
+        | Op::UpdateCycle { .. }
+        | Op::CompleteCycle { .. }
         // People offers the time zone to owners and admins only.
         | Op::SetTimeZone { .. }
         // Approval is checked against the stored week; nobody else's time is edited here.
@@ -1362,6 +1369,9 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         }
         Op::SetFinanceAccess { user, .. } => model.member(*user).is_some(),
         Op::ArchiveCycle { id, .. } => model.cycle(*id).is_some(),
+        Op::UpdateCycle { id, .. } | Op::CompleteCycle { id, .. } => {
+            model.cycle(*id).is_some_and(|cycle| !cycle.archived)
+        }
         Op::SetMilestoneTarget { id, .. } => model.milestone(*id).is_some_and(|m| !m.archived),
         Op::ArchiveRepo { id, .. } => model
             .repo(*id)
@@ -1558,6 +1568,7 @@ impl Render for Workspace {
             .children(peeked)
             .children(mentions)
             .children(self.dialog_layer())
+            .children(sprints::change::layer(self, cx))
             .children(self.picker.as_ref().map(|picker| picker.layer(window)))
             .children(
                 self.palette

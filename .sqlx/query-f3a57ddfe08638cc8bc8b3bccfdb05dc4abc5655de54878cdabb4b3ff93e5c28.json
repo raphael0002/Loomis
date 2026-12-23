@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT 1 AS \"one!\" FROM cycles\n               WHERE id = $1 AND project_id = $2 AND archived_at IS NULL",
+  "query": "SELECT 1 AS \"one!\" FROM cycles\n               WHERE id = $1 AND project_id = $2 AND archived_at IS NULL\n                   AND completed_at IS NULL",
   "describe": {
     "columns": [
       {
@@ -20,5 +20,5 @@
       null
     ]
   },
-  "hash": "c3060498c0a09840c5a7baf88935114535942b95614f2da8d4b6d97af9005256"
+  "hash": "f3a57ddfe08638cc8bc8b3bccfdb05dc4abc5655de54878cdabb4b3ff93e5c28"
 }

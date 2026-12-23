@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use domain::{
     Action, BacklogHealth, BacklogOrder, CycleId, CyclePhase, Day, IssueId, IssueType, Priority,
-    ProjectId, StatusCategory, Target, can, in_backlog, over_capacity, overlaps, phase,
+    ProjectId, StatusCategory, Target, can, held_days, in_backlog, over_capacity, phase,
     plan_target, rounded_percent,
 };
 use gpui_kit::{
@@ -23,7 +23,7 @@ use super::{
     ChooseAll, OpenBacklog, Workspace,
     board::DraggedCard,
     panel::type_label,
-    planning::{date_text, day_text, issue_key, today},
+    planning::{day_text, issue_key, today},
     project_header::avatar_slots,
     sprints::{
         self, dates,
@@ -154,7 +154,6 @@ impl Item {
 /// The sprint the backlog plans into: the running one, else the next.
 struct Planned {
     id: CycleId,
-    /// "Sprint 15", or "Sprint …" until the server numbers it.
     name: String,
     starts: Day,
     ends: Day,
@@ -321,13 +320,12 @@ impl Workspace {
             let cycles = model.cycles(project);
             let starts = cycles
                 .iter()
-                .map(|cycle| cycle.ends.plus(1))
+                .filter_map(|cycle| held_days(cycle.starts, cycle.ends, cycle.completed))
+                .map(|(_, last)| last.plus(1))
                 .max()
                 .map_or(day, |next| next.max(day));
             let ends = starts.plus(SPRINT_DAYS - 1);
-            let clash = cycles
-                .iter()
-                .any(|cycle| overlaps((cycle.starts, cycle.ends), (starts, ends)));
+            let clash = model.cycle_on(project, None, (starts, ends)).is_some();
             (starts, clash)
         };
         if clash {
@@ -374,27 +372,25 @@ impl Workspace {
         }
     }
 
-    /// Start sprint only says when the sprint starts and how full it is: sprints start on their
-    /// first day.
+    /// Start sprint brings its first day forward to today; its last day stays. One planned over
+    /// the team's pace waits until something moves back.
     fn start_sprint(
         &mut self,
+        id: CycleId,
         name: &str,
-        starts: Day,
+        ends: Day,
         (planned, capacity): (u32, Option<u32>),
         cx: &mut Context<Self>,
     ) {
-        let text = match over(planned, capacity) {
-            Some(over) => format!(
+        if let Some(over) = over(planned, capacity) {
+            let text = format!(
                 "{name} is {} over. Move something back first.",
                 point_count(over)
-            ),
-            None => format!(
-                "{name} will start on {} with {}",
-                date_text(starts, starts),
-                point_count(planned)
-            ),
-        };
-        self.show_toast(text, cx);
+            );
+            return self.show_toast(text, cx);
+        }
+        let text = format!("{name} started today with {}", point_count(planned));
+        self.set_sprint_days(id, (today(), ends), Some(text), cx);
     }
 
     fn show_kind(&mut self, kind: Kind, cx: &mut Context<Self>) {
@@ -449,7 +445,9 @@ impl Workspace {
         let slots = avatar_slots(&model);
         let states: HashMap<_, _> = model.states().map(|s| (s.id, s.category)).collect();
         let cycles = model.cycles(project);
-        let target = plan_target(&cycles, |cycle| phase(cycle.starts, cycle.ends, day));
+        let target = plan_target(&cycles, |cycle| {
+            phase(cycle.starts, cycle.ends, cycle.completed, day)
+        });
         let planned_into = target.map(|cycle| cycle.id);
         let mut issues: Vec<_> = model
             .issues()
@@ -504,10 +502,10 @@ impl Workspace {
         backlog.sort_by_key(|item| order.rank(item.priority, item.points, item.number));
         let target = target.map(|cycle| Planned {
             id: cycle.id,
-            name: sprint_name(cycle.number),
+            name: sprint_name(cycle),
             starts: cycle.starts,
             ends: cycle.ends,
-            phase: phase(cycle.starts, cycle.ends, day),
+            phase: phase(cycle.starts, cycle.ends, cycle.completed, day),
             // Committed work: top level, not canceled (as on Sprints).
             items: issues
                 .iter()
@@ -1130,7 +1128,7 @@ fn sprint_card(
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
     let planned = points(&target.items);
-    let (name, starts) = (target.name.clone(), target.starts);
+    let (id, name, ends) = (target.id, target.name.clone(), target.ends);
     let start = this
         .backlog
         .as_ref()
@@ -1139,7 +1137,7 @@ fn sprint_card(
             ui::primary("backlog-start", "Start sprint", &screen.start, p)
                 .h(px(32.))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.start_sprint(&name, starts, (planned, capacity), cx);
+                    this.start_sprint(id, &name, ends, (planned, capacity), cx);
                 }))
                 .child(ui::words("Start sprint"))
         });

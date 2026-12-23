@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT starts_on - DATE '1970-01-01' AS \"starts!\", ends_on - DATE '1970-01-01' AS \"ends!\",\n                   (completed_at AT TIME ZONE (SELECT time_zone FROM workspaces))::date\n                       - DATE '1970-01-01' AS completed\n               FROM cycles WHERE project_id = $1 AND id <> $2 AND archived_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "starts!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "ends!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "completed",
+        "type_info": "Int4",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "db670f22bad390473e3aa8e43da67da3d1b98eab67f3c1d3dcd906a836b65b98"
+}

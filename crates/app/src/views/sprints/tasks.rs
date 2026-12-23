@@ -264,7 +264,7 @@ pub(super) fn add_rows(this: &Workspace, slot: Option<usize>) -> Vec<Row> {
                 .cycle
                 .and_then(|cycle| model.cycle(cycle))
                 .filter(|cycle| !cycle.archived)
-                .map_or_else(|| "Backlog".to_owned(), |cycle| sprint_name(cycle.number));
+                .map_or_else(|| "Backlog".to_owned(), sprint_name);
             let points = issue
                 .estimate
                 .map_or_else(|| "No estimate".to_owned(), points_text);

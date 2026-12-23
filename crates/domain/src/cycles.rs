@@ -4,6 +4,10 @@ use crate::{Day, DomainError, Priority, StatusCategory, plan_at};
 
 /// The longest cycle, in days from its first to its last day inclusive.
 pub const CYCLE_DAYS_MAX: i32 = 56;
+/// Longest cycle name, in characters.
+pub const CYCLE_NAME_MAX: usize = 60;
+/// Longest cycle goal, in characters.
+pub const CYCLE_GOAL_MAX: usize = 200;
 
 /// A cycle runs from `starts` to `ends`, both included: at least one day and at most
 /// `CYCLE_DAYS_MAX`.
@@ -20,6 +24,42 @@ pub fn overlaps(a: (Day, Day), b: (Day, Day)) -> bool {
     a.0 <= b.1 && b.0 <= a.1
 }
 
+/// A cycle name: trimmed, up to `CYCLE_NAME_MAX`; an empty one leaves it named by its number.
+pub fn cycle_name(raw: &str) -> Result<&str, DomainError> {
+    short(raw, CYCLE_NAME_MAX)
+}
+
+/// A cycle goal: trimmed, up to `CYCLE_GOAL_MAX`; an empty one is none.
+pub fn cycle_goal(raw: &str) -> Result<&str, DomainError> {
+    short(raw, CYCLE_GOAL_MAX)
+}
+
+fn short(raw: &str, max: usize) -> Result<&str, DomainError> {
+    let text = raw.trim();
+    if text.chars().count() > max {
+        Err(DomainError::NameTooLong)
+    } else {
+        Ok(text)
+    }
+}
+
+/// The days a cycle keeps from others. One completed before its last day gives back the rest,
+/// from the day it was completed; `None` when that was its first day.
+pub fn held_days(starts: Day, ends: Day, completed: Option<Day>) -> Option<(Day, Day)> {
+    let last = completed.map_or(ends, |day| ends.min(day.plus(-1)));
+    (starts <= last).then_some((starts, last))
+}
+
+/// Whether a cycle can be completed on `today`: it has started, and nobody completed it yet.
+pub fn can_complete(starts: Day, completed: Option<Day>, today: Day) -> bool {
+    completed.is_none() && starts <= today
+}
+
+/// Whether completing a cycle moves an issue of `category` on: it is neither done nor canceled.
+pub const fn unfinished(category: StatusCategory) -> bool {
+    !matches!(category, StatusCategory::Done | StatusCategory::Canceled)
+}
+
 /// Where a cycle stands on `today`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CyclePhase {
@@ -28,11 +68,12 @@ pub enum CyclePhase {
     Ended,
 }
 
-pub fn phase(starts: Day, ends: Day, today: Day) -> CyclePhase {
-    if today < starts {
-        CyclePhase::Upcoming
-    } else if today > ends {
+/// A completed cycle has ended, whatever its days.
+pub fn phase(starts: Day, ends: Day, completed: Option<Day>, today: Day) -> CyclePhase {
+    if completed.is_some() || today > ends {
         CyclePhase::Ended
+    } else if today < starts {
+        CyclePhase::Upcoming
     } else {
         CyclePhase::Current
     }
@@ -160,7 +201,7 @@ pub fn over_capacity(planned: u32, capacity: u32) -> Option<u32> {
 /// Whether an issue waits in the backlog: top level, still open, and not in the sprint being
 /// planned. Sub-issues stay with their parents.
 pub const fn in_backlog(category: StatusCategory, top_level: bool, planned: bool) -> bool {
-    top_level && !planned && !matches!(category, StatusCategory::Done | StatusCategory::Canceled)
+    top_level && !planned && unfinished(category)
 }
 
 /// The sprint the backlog plans into: the running one, else the first still to come.

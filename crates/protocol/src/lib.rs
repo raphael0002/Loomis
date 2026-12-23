@@ -25,7 +25,7 @@ pub use insights::{
     Series, StatusTime,
 };
 pub use message::{Change, ClientMessage, RejectCode, ServerMessage};
-pub use mutation::{Assignee, IssuePatch, Mutation, Op, Secret, Set, TriageAction};
+pub use mutation::{Assignee, CyclePatch, IssuePatch, Mutation, Op, Secret, Set, TriageAction};
 pub use row::{
     ActivityField, ActivityRow, AttachmentRow, Billing, BillingRow, BudgetKind, BudgetRow,
     CommentRow, CurrencyRow, CycleRow, DependencyRow, ExpenseRow, GitKind, GitLinkRow, GitState,

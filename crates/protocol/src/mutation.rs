@@ -171,6 +171,21 @@ pub enum Op {
         id: CycleId,
         archived: bool,
     },
+    /// Project managers only: a cycle's name, goal or days. A completed cycle keeps its days.
+    UpdateCycle {
+        id: CycleId,
+        patch: CyclePatch,
+    },
+    /// Project managers only: ends a cycle now and moves its unfinished issues `to` another cycle
+    /// of the project, or to the backlog.
+    CompleteCycle {
+        id: CycleId,
+        to: Option<CycleId>,
+        /// Set by Undo: opens the cycle again and brings these issues back from `to`. One that
+        /// has moved on since then stays where it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        undo: Option<Vec<IssueId>>,
+    },
     /// Removing an attachment archives it; `archived: false` is its Undo.
     ArchiveAttachment {
         id: AttachmentId,
@@ -387,6 +402,19 @@ pub enum Op {
     /// An operation from a newer client; the server rejects it.
     #[serde(other)]
     Unknown,
+}
+
+/// Changed fields of a cycle. Absent = unchanged; an empty name or goal clears it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CyclePatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts: Option<Day>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends: Option<Day>,
 }
 
 /// Changed fields only (per-field last-writer-wins). Absent = unchanged.

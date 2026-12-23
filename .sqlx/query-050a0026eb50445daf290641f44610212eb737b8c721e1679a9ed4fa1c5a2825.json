@@ -1,16 +1,16 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT c.id, c.starts_on - DATE '1970-01-01' AS \"starts!\",\n               c.ends_on - DATE '1970-01-01' AS \"ends!\",\n               (c.created_at AT TIME ZONE $1)::date - DATE '1970-01-01' AS \"made!\",\n               (SELECT max(s.day) FROM cycle_snapshots s WHERE s.cycle_id = c.id)\n                   - DATE '1970-01-01' AS last_row\n           FROM cycles c JOIN projects p ON p.id = c.project_id AND p.archived_at IS NULL\n           WHERE c.archived_at IS NULL AND c.ends_on >= DATE '1970-01-01' + $2::int",
+  "query": "SELECT project_id, starts_on - DATE '1970-01-01' AS \"starts!\",\n                   ends_on - DATE '1970-01-01' AS \"ends!\", archived_at IS NOT NULL AS \"archived!\",\n                   (completed_at AT TIME ZONE (SELECT time_zone FROM workspaces))::date\n                       - DATE '1970-01-01' AS completed\n               FROM cycles WHERE id = $1 FOR UPDATE",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "id",
+        "name": "project_id",
         "type_info": "Uuid",
         "origin": {
           "Table": {
             "table": "cycles",
-            "name": "id"
+            "name": "project_id"
           }
         }
       },
@@ -28,21 +28,20 @@
       },
       {
         "ordinal": 3,
-        "name": "made!",
-        "type_info": "Int4",
+        "name": "archived!",
+        "type_info": "Bool",
         "origin": "Expression"
       },
       {
         "ordinal": 4,
-        "name": "last_row",
+        "name": "completed",
         "type_info": "Int4",
         "origin": "Expression"
       }
     ],
     "parameters": {
       "Left": [
-        "Text",
-        "Int4"
+        "Uuid"
       ]
     },
     "nullable": [
@@ -53,5 +52,5 @@
       null
     ]
   },
-  "hash": "51ecb89755a775837bb8494fbabc2c8d24177643852f453f6cd1474eb17a9afd"
+  "hash": "050a0026eb50445daf290641f44610212eb737b8c721e1679a9ed4fa1c5a2825"
 }

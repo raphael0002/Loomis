@@ -264,7 +264,11 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         Op::CreateMilestone { id, .. } | Op::SetMilestoneTarget { id, .. } => {
             Some(Entity::Milestone(*id))
         }
-        Op::CreateCycle { id, .. } | Op::ArchiveCycle { id, .. } => Some(Entity::Cycle(*id)),
+        // Completing one moves issues too: see `moves_many`.
+        Op::CreateCycle { id, .. }
+        | Op::ArchiveCycle { id, .. }
+        | Op::UpdateCycle { id, .. }
+        | Op::CompleteCycle { id, .. } => Some(Entity::Cycle(*id)),
         Op::ArchiveAttachment { id, .. } => Some(Entity::Attachment(*id)),
         Op::StartTimer { .. }
         | Op::StopTimer { .. }
@@ -298,6 +302,11 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         Op::ConnectRepo { id, .. } | Op::ArchiveRepo { id, .. } => Some(Entity::Repo(*id)),
         Op::Unknown => None,
     }
+}
+
+/// Whether `op` changes rows beyond its `entity`, which only the rows themselves can name.
+const fn moves_many(op: &Op) -> bool {
+    matches!(op, Op::CompleteCycle { .. })
 }
 
 #[derive(Debug)]
@@ -435,10 +444,9 @@ impl Model {
                 id: *id,
                 archived: true,
             }),
-            Op::ArchiveCycle { id, .. } => Some(Op::ArchiveCycle {
-                id: *id,
-                archived: self.shown.cycles.get(id)?.archived,
-            }),
+            Op::ArchiveCycle { .. } | Op::UpdateCycle { .. } | Op::CompleteCycle { .. } => {
+                self.cycle_inverse(op)
+            }
             Op::ArchiveAttachment { id, .. } => Some(Op::ArchiveAttachment {
                 id: *id,
                 archived: self.shown.attachments.get(id)?.archived,
@@ -697,10 +705,8 @@ impl Model {
         let Some(index) = self.pending.iter().position(|p| p.mutation.id == mutation) else {
             return false;
         };
-        let removed = self.pending.remove(index);
-        if let Some(entity) = entity(self.me, &removed.mutation.op) {
-            self.recompute(entity);
-        }
+        let op = self.pending.remove(index).mutation.op;
+        self.refresh(entity(self.me, &op), moves_many(&op));
         true
     }
 
@@ -736,9 +742,7 @@ impl Model {
                 }
             }
         }
-        for entity in touched {
-            self.recompute(entity);
-        }
+        self.refresh(touched, false);
         self.cursor = self.cursor.max(up_to);
         self.settle();
     }
@@ -751,9 +755,27 @@ impl Model {
         self.cursor = up_to;
         self.pending
             .retain(|p| p.acked.is_none_or(|sync_id| sync_id > up_to));
+        self.rebuild();
+    }
+
+    /// Shown rows = confirmed rows with every pending write applied in order.
+    fn rebuild(&mut self) {
         self.shown = self.confirmed.clone();
         for pending in &self.pending {
             apply_op(self.me, &mut self.shown, &pending.mutation.op);
+        }
+    }
+
+    /// Shows `touched` again. While a write that moves many rows is pending, or when `many` says
+    /// one just left, that is every row.
+    // ponytail: copies all rows, for the moment completing a cycle takes; track its issues if a
+    // workspace grows big enough to notice.
+    fn refresh(&mut self, touched: impl IntoIterator<Item = Entity>, many: bool) {
+        if many || self.pending.iter().any(|p| moves_many(&p.mutation.op)) {
+            return self.rebuild();
+        }
+        for entity in touched {
+            self.recompute(entity);
         }
     }
 
@@ -762,15 +784,17 @@ impl Model {
         let cursor = self.cursor;
         let me = self.me;
         let mut settled = HashSet::new();
+        let mut many = false;
         self.pending.retain(|p| match p.acked {
             Some(sync_id) if sync_id <= cursor => {
                 settled.extend(entity(me, &p.mutation.op));
+                many |= moves_many(&p.mutation.op);
                 false
             }
             _ => true,
         });
-        for entity in settled {
-            self.recompute(entity);
+        if !settled.is_empty() {
+            self.refresh(settled, many);
         }
     }
 
@@ -1039,6 +1063,8 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::SetMilestoneTarget { .. }
         | Op::CreateCycle { .. }
         | Op::ArchiveCycle { .. }
+        | Op::UpdateCycle { .. }
+        | Op::CompleteCycle { .. }
         | Op::ArchiveAttachment { .. }
         | Op::PurgeIssue { .. }
         | Op::AddDependency { .. }
@@ -1192,6 +1218,8 @@ fn apply_people_op(rows: &mut Rows, op: &Op) {
         | Op::SetMilestoneTarget { .. }
         | Op::CreateCycle { .. }
         | Op::ArchiveCycle { .. }
+        | Op::UpdateCycle { .. }
+        | Op::CompleteCycle { .. }
         | Op::ArchiveAttachment { .. }
         | Op::PurgeIssue { .. }
         | Op::AddDependency { .. }
@@ -1277,6 +1305,8 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::SetMilestoneTarget { .. }
         | Op::CreateCycle { .. }
         | Op::ArchiveCycle { .. }
+        | Op::UpdateCycle { .. }
+        | Op::CompleteCycle { .. }
         | Op::ArchiveAttachment { .. }
         | Op::PurgeIssue { .. }
         | Op::AddDependency { .. }

@@ -10,9 +10,9 @@ use std::{
 use crate::scale::px;
 use client::AuthError;
 use domain::{
-    ATTACHMENT_MAX_BYTES, Action, AttachmentId, CYCLE_DAYS_MAX, CycleId, Day, IssueId, LabelId,
-    MilestoneId, SortKey, Target, can, can_purge, creates_cycle, cycle_dates, estimate,
-    issue_labels, label_name, milestone_name, overlaps, parse_dates,
+    ATTACHMENT_MAX_BYTES, Action, AttachmentId, CYCLE_DAYS_MAX, CycleId, CyclePhase, Day, IssueId,
+    LabelId, MilestoneId, SortKey, Target, can, can_purge, creates_cycle, cycle_dates, estimate,
+    issue_labels, label_name, milestone_name, parse_dates, phase,
 };
 use gpui_kit::{
     AnyElement, FocusHandle, FontWeight, PathPromptOptions, Role, SharedString, Window, div,
@@ -26,6 +26,7 @@ use super::{
     panel::{Aim, Property},
     picker::{Choice, Picker, Typed, Value},
     sidebar::control,
+    sprints::sprint_name,
 };
 use crate::{shell, theme, ui, ui::tokens};
 use gpui_kit::component::button::ButtonVariants as _;
@@ -186,17 +187,16 @@ pub(super) fn sprint_text(cycle: &CycleRow) -> String {
     let (_, from_month, from) = cycle.starts.ymd();
     let (_, to_month, to) = cycle.ends.ymd();
     let month = |m: u32| MONTHS[(m as usize).saturating_sub(1) % 12];
-    let number = if cycle.number == 0 {
-        "…".to_owned()
-    } else {
-        cycle.number.to_string()
-    };
     let end = if to_month == from_month {
         to.to_string()
     } else {
         format!("{} {to}", month(to_month))
     };
-    format!("Sprint {number} · {} {from} – {end}", month(from_month))
+    format!(
+        "{} · {} {from} – {end}",
+        sprint_name(cycle),
+        month(from_month)
+    )
 }
 
 /// "December 20, 2026", as the list's Due date column shows it (`Main.dc.html:366`).
@@ -273,15 +273,15 @@ fn offer_milestone(query: &str) -> Option<String> {
         .map(|name| format!("Create milestone “{name}”"))
 }
 
-/// "Cycle 3, Jan 5 to Jan 18"; "Cycle …" until the server numbers it.
+/// "Cycle 3, Jan 5 to Jan 18", or by its own name; "Cycle …" until the server numbers it.
 pub(super) fn cycle_text(cycle: &CycleRow, today: Day) -> String {
-    let number = if cycle.number == 0 {
-        "…".to_owned()
-    } else {
-        cycle.number.to_string()
+    let name = match cycle.number {
+        _ if !cycle.name.is_empty() => cycle.name.clone(),
+        0 => "Cycle …".to_owned(),
+        number => format!("Cycle {number}"),
     };
     format!(
-        "Cycle {number}, {} to {}",
+        "{name}, {} to {}",
         day_text(cycle.starts, today),
         day_text(cycle.ends, today)
     )
@@ -413,12 +413,15 @@ impl Workspace {
             Property::Cycle => {
                 let today = today();
                 let mut choices = vec![plain("No cycle", Value::Cycle(None))];
-                // Ended cycles are history; only the issue's own stays listed.
+                // Ended and completed cycles are history; only the issue's own stays listed.
                 choices.extend(
                     model
                         .cycles(issue.project)
                         .into_iter()
-                        .filter(|c| c.ends >= today || issue.cycle == Some(c.id))
+                        .filter(|c| {
+                            phase(c.starts, c.ends, c.completed, today) != CyclePhase::Ended
+                                || issue.cycle == Some(c.id)
+                        })
                         .map(|c| plain(cycle_text(c, today), Value::Cycle(Some(c.id)))),
                 );
                 let typed = Typed {
@@ -585,11 +588,7 @@ impl Workspace {
             else {
                 return;
             };
-            let cycles = model.cycles(project);
-            if let Some(other) = cycles
-                .iter()
-                .find(|c| overlaps((c.starts, c.ends), (starts, ends)))
-            {
+            if let Some(other) = model.cycle_on(project, None, (starts, ends)) {
                 Err(format!("Those days overlap {}.", cycle_text(other, today)))
             } else {
                 let id = CycleId::from_uuid(Uuid::now_v7());

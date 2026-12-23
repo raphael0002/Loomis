@@ -128,6 +128,19 @@ impl Workspace {
             self.close_page_menu(window, cx);
             return;
         }
+        self.open_page_menu(id, window, cx);
+    }
+
+    /// Opens the menu of the button `id`; its first row takes the keyboard.
+    pub(in crate::views) fn open_page_menu(
+        &mut self,
+        id: &SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(menus) = self.page_menus() else {
+            return;
+        };
         let first = cx.focus_handle();
         menus.open = Some(Open {
             id: id.clone(),

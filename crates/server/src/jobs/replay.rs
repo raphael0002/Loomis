@@ -161,7 +161,8 @@ async fn project_spans(
     .collect())
 }
 
-/// Live cycles of live projects over their days up to yesterday, from the day each was made.
+/// Live cycles of live projects over their days up to yesterday, from the day each was made. The
+/// day a cycle is completed on is written then, and none come after it.
 async fn cycle_spans(
     tx: &mut Tx,
     zone: &str,
@@ -171,8 +172,10 @@ async fn cycle_spans(
     Ok(sqlx::query!(
         r#"SELECT c.id, c.starts_on - DATE '1970-01-01' AS "starts!",
                c.ends_on - DATE '1970-01-01' AS "ends!",
+               (c.completed_at AT TIME ZONE $1)::date - DATE '1970-01-01' AS completed,
                (c.created_at AT TIME ZONE $1)::date - DATE '1970-01-01' AS "made!",
-               (SELECT max(s.day) FROM cycle_snapshots s WHERE s.cycle_id = c.id)
+               (SELECT max(s.day) FROM cycle_snapshots s WHERE s.cycle_id = c.id
+                    AND s.day IS DISTINCT FROM (c.completed_at AT TIME ZONE $1)::date)
                    - DATE '1970-01-01' AS last_row
            FROM cycles c JOIN projects p ON p.id = c.project_id AND p.archived_at IS NULL
            WHERE c.archived_at IS NULL AND c.ends_on >= DATE '1970-01-01' + $2::int"#,
@@ -184,7 +187,8 @@ async fn cycle_spans(
     .into_iter()
     .filter_map(|r| {
         let starts = r.made.max(r.starts).max(oldest);
-        Span::new(r.id, r.last_row, starts, r.ends.min(yesterday), yesterday)
+        let last = r.completed.map_or(r.ends, |day| r.ends.min(day - 1));
+        Span::new(r.id, r.last_row, starts, last.min(yesterday), yesterday)
     })
     .collect())
 }

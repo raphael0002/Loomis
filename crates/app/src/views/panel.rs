@@ -109,6 +109,8 @@ pub(super) enum Aim {
     RepeatTemplate(ProjectId),
     /// The interval of a repeat, in days.
     RepeatDays(domain::TemplateId),
+    /// A sprint's name, goal or days.
+    Sprint(super::sprints::change::Detail, domain::CycleId),
 }
 
 pub(super) struct OpenPicker {
@@ -425,7 +427,8 @@ impl Workspace {
                 | Aim::Fee(_)
                 | Aim::NewIssue(_)
                 | Aim::RepeatTemplate(_)
-                | Aim::RepeatDays(_) => true,
+                | Aim::RepeatDays(_)
+                | Aim::Sprint(..) => true,
                 Aim::Member(_) | Aim::Currency | Aim::TimeZone => false,
             };
             drop(model);
@@ -796,7 +799,8 @@ impl Workspace {
             | Aim::Repo(_)
             | Aim::Expense(_)
             | Aim::Fee(_)
-            | Aim::RepeatDays(_) => {}
+            | Aim::RepeatDays(_)
+            | Aim::Sprint(..) => {}
         }
         self.close_picker(window, cx);
     }
@@ -944,6 +948,12 @@ impl Workspace {
             Some(Aim::RepeatDays(template)) => {
                 let template = *template;
                 self.typed_repeat_days(template, text, cx);
+                self.close_picker(window, cx);
+                return;
+            }
+            Some(Aim::Sprint(detail, id)) => {
+                let (detail, id) = (*detail, *id);
+                self.typed_sprint(detail, id, text, cx);
                 self.close_picker(window, cx);
                 return;
             }

@@ -2,6 +2,7 @@
 //! and tasks, the next sprint, and how the ended ones went (`Sprints.dc.html`). A sprint is a
 //! cycle; tasks join it from here or from the Backlog page.
 pub(super) mod burndown;
+pub(super) mod change;
 pub(super) mod kit;
 pub(super) mod lines;
 pub(super) mod menu;
@@ -23,7 +24,7 @@ use gpui_kit::{
     prelude::*,
     relative,
 };
-use protocol::Op;
+use protocol::{CycleRow, Op};
 
 use super::{
     ArchiveSprint, OpenSprints, Workspace,
@@ -83,6 +84,10 @@ pub(super) struct Screen {
     drag: Option<IssueId>,
     everyone: FocusHandle,
     add: FocusHandle,
+    edit: FocusHandle,
+    /// "Complete sprint", and the dialog it opens.
+    finish: FocusHandle,
+    closing: Option<change::Closing>,
     plan: FocusHandle,
     /// The project whose report was last asked for, for the work left.
     watching: Option<ProjectId>,
@@ -92,7 +97,8 @@ pub(super) fn actions(
     root: gpui_kit::Stateful<gpui_kit::Div>,
     cx: &mut Context<Workspace>,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
-    root.on_action(cx.listener(|this, _: &OpenSprints, window, cx| this.open_sprints(window, cx)))
+    change::actions(root, cx)
+        .on_action(cx.listener(|this, _: &OpenSprints, window, cx| this.open_sprints(window, cx)))
         .on_action(cx.listener(|this, _: &ArchiveSprint, _, cx| this.archive_sprint(cx)))
 }
 
@@ -104,8 +110,10 @@ struct Load {
 
 struct Sprint {
     id: CycleId,
-    /// "Sprint 14", or "Sprint …" until the server numbers it.
+    /// 0 until the server numbers it.
+    number: u32,
     name: String,
+    goal: String,
     starts: Day,
     ends: Day,
     phase: CyclePhase,
@@ -134,6 +142,15 @@ impl Sprints {
             .as_ref()
             .or(self.next.as_ref())
             .or_else(|| self.ended.last())
+    }
+
+    /// The one sprint `tab` shows; Completed lists many.
+    fn on(&self, tab: Tab) -> Option<&Sprint> {
+        match tab {
+            Tab::Active => self.current.as_ref(),
+            Tab::Upcoming => self.next.as_ref(),
+            Tab::Done => None,
+        }
     }
 }
 
@@ -169,6 +186,9 @@ impl Workspace {
                 drag: None,
                 everyone: cx.focus_handle().tab_stop(true),
                 add: cx.focus_handle().tab_stop(true),
+                edit: cx.focus_handle().tab_stop(true),
+                finish: cx.focus_handle().tab_stop(true),
+                closing: None,
                 plan: cx.focus_handle().tab_stop(true),
                 watching: None,
             };
@@ -192,31 +212,12 @@ impl Workspace {
     /// Archives the sprint the open tab shows. Its tasks go back to the backlog; Undo brings all
     /// of it back.
     fn archive_sprint(&mut self, cx: &mut Context<Self>) {
-        let (Some(project), Some(tab)) = (self.selected, self.sprints.as_ref().map(|s| s.tab))
-        else {
-            return self.show_toast("Open Sprints first: press G then S.", cx);
+        let Some((id, name)) = self.sprint_to("archive", cx) else {
+            return;
         };
-        if !self.may_plan(project).1 {
-            return self.show_toast("Only project leads can archive sprints.", cx);
-        }
-        let sprints = self.read_sprints(project);
-        let shown = match tab {
-            Tab::Active => sprints.current.as_ref(),
-            Tab::Upcoming => sprints.next.as_ref(),
-            Tab::Done => {
-                let text = "Open Active or Upcoming to archive the sprint shown there.";
-                return self.show_toast(text, cx);
-            }
-        };
-        let Some(sprint) = shown else {
-            return self.show_toast("No sprint to archive.", cx);
-        };
-        let op = Op::ArchiveCycle {
-            id: sprint.id,
-            archived: true,
-        };
+        let op = Op::ArchiveCycle { id, archived: true };
         if let Some(step) = self.edit(vec![op], cx) {
-            self.show_undo(format!("Archived {}.", sprint.name), step, cx);
+            self.show_undo(format!("Archived {name}."), step, cx);
         }
     }
 
@@ -284,10 +285,12 @@ impl Workspace {
         for cycle in model.cycles(project) {
             let mut sprint = Sprint {
                 id: cycle.id,
-                name: sprint_name(cycle.number),
+                number: cycle.number,
+                name: sprint_name(cycle),
+                goal: cycle.goal.clone(),
                 starts: cycle.starts,
                 ends: cycle.ends,
-                phase: phase(cycle.starts, cycle.ends, day),
+                phase: phase(cycle.starts, cycle.ends, cycle.completed, day),
                 points: SprintPoints::default(),
                 tasks: Vec::new(),
                 load: Vec::new(),
@@ -357,12 +360,12 @@ impl Workspace {
     }
 }
 
-/// "Sprint 14", or "Sprint …" until the server numbers it.
-pub(super) fn sprint_name(number: u32) -> String {
-    if number == 0 {
-        "Sprint …".to_owned()
-    } else {
-        format!("Sprint {number}")
+/// Its own name, else "Sprint 14", or "Sprint …" until the server numbers it.
+pub(super) fn sprint_name(cycle: &CycleRow) -> String {
+    match cycle.number {
+        _ if !cycle.name.is_empty() => cycle.name.clone(),
+        0 => "Sprint …".to_owned(),
+        number => format!("Sprint {number}"),
     }
 }
 
@@ -460,8 +463,8 @@ pub(super) fn render(
         )
         .into_any_element(),
     };
-    let header = header(this, project, &sprints, &p);
-    let toolbar = toolbar(this, sprints.current.as_ref(), project, window, &p, cx);
+    let header = header(this, project, &sprints, &p, cx);
+    let toolbar = toolbar(this, &sprints, project, window, &p, cx);
     let bar = (tab == Tab::Active)
         .then(|| {
             let listed = this.sprint_shown(sprints.current.as_ref());
@@ -483,6 +486,7 @@ pub(super) fn render(
                 .flex_col()
                 .gap(px(18.))
                 .child(header)
+                .children(goal(sprints.headline(), &page))
                 .children(strip.map(|strip| rise("sprints-in-stats", strip, 0)))
                 .child(toolbar)
                 .child(body),
@@ -530,9 +534,34 @@ fn pair(
         ))
 }
 
-/// Breadcrumb, the sprint's name, phase and dates, and the team.
-fn header(this: &Workspace, project: ProjectId, sprints: &Sprints, p: &Palette) -> Div {
+/// "Goal: ship sign-in", close under the header, for a sprint that has one.
+fn goal(sprint: Option<&Sprint>, page: &tokens::PageColors) -> Option<Stateful<Div>> {
+    let goal = &sprint.filter(|sprint| !sprint.goal.is_empty())?.goal;
+    let text = SharedString::from(format!("Goal: {goal}"));
+    Some(
+        div()
+            .id("sprints-goal")
+            .role(Role::Label)
+            .aria_label(text.clone())
+            .mt(px(-8.))
+            .text_size(px(13.5))
+            .text_color(page.tx3)
+            .child(text),
+    )
+}
+
+/// Breadcrumb, the sprint's name, phase and dates, the team, and Complete sprint while one runs.
+fn header(
+    this: &Workspace,
+    project: ProjectId,
+    sprints: &Sprints,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
     let page = tokens::page(p.mode);
+    let running = sprints.current.is_some();
+    let complete = running.then(|| change::complete_button(this, project, p, cx));
+    let complete = complete.flatten();
     let headline = sprints.headline();
     let title = headline.map_or_else(|| "Sprints".to_owned(), |sprint| sprint.name.clone());
     let title_row = div()
@@ -570,7 +599,15 @@ fn header(this: &Workspace, project: ProjectId, sprints: &Sprints, p: &Palette) 
                 ))
                 .child(title_row),
         )
-        .child(kit::team(this, project, "sprints-team", p))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(10.))
+                .child(kit::team(this, project, "sprints-team", p))
+                .children(complete),
+        )
 }
 
 /// "Active", "Upcoming" or "Completed" after a 6 px dot, 24 px tall.
@@ -596,17 +633,21 @@ fn phase_pill(phase: CyclePhase, page: &tokens::PageColors) -> Div {
         .child(name)
 }
 
-/// The tabs, then on Active the search, whose tasks and Add from backlog, elsewhere Plan in
+/// The tabs and Edit sprint, then on Active the search, whose tasks and Add from backlog, elsewhere Plan in
 /// Backlog. Without a running sprint, Add from backlog goes to the page that plans one.
 fn toolbar(
     this: &mut Workspace,
-    current: Option<&Sprint>,
+    sprints: &Sprints,
     project: ProjectId,
     window: &Window,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
     let page = tokens::page(p.mode);
+    let shown = this.sprints.as_ref().and_then(|s| sprints.on(s.tab));
+    let may_edit = shown.filter(|_| this.may_plan(project).1);
+    let edit = may_edit.and_then(|sprint| change::edit_button(this, sprint, p, cx));
+    let current = sprints.current.as_ref();
     let Some(screen) = &this.sprints else {
         return div();
     };
@@ -635,7 +676,8 @@ fn toolbar(
         .items_center()
         .gap(px(10.))
         .child(track)
-        .child(div().flex_1());
+        .child(div().flex_1())
+        .children(edit);
     if tab != Tab::Active {
         return bar.child(
             ui::outlined("sprints-plan", "Plan in Backlog", &screen.plan, p)
@@ -1278,7 +1320,10 @@ fn velocity(ended: &[Sprint], page: &tokens::PageColors) -> Stateful<Div> {
                 div()
                     .text_size(px(12.))
                     .text_color(page.mu)
-                    .child(sprint.name.replace("Sprint ", "S")),
+                    .child(match sprint.number {
+                        0 => "S…".to_owned(),
+                        number => format!("S{number}"),
+                    }),
             )
     });
     kit::card(page)

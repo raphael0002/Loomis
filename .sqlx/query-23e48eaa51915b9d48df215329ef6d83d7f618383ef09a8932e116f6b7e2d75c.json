@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE cycles SET archived_at = CASE WHEN $2 THEN COALESCE(archived_at, now()) END\n             WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "23e48eaa51915b9d48df215329ef6d83d7f618383ef09a8932e116f6b7e2d75c"
+}

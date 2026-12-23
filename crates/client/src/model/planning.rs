@@ -1,13 +1,16 @@
 //! Labels, milestones, cycles, sub-issues and attachments as the UI reads them, and the optimistic
 //! effect of writing them.
-use domain::{AttachmentId, CycleId, Day, IssueId, LabelId, MilestoneId, ProjectId, issue_labels};
+use domain::{
+    AttachmentId, CycleId, Day, IssueId, LabelId, MilestoneId, ProjectId, held_days, issue_labels,
+    overlaps, unfinished,
+};
 use protocol::{
-    AttachmentRow, CycleRow, DependencyRow, IssuePatch, IssueRow, LabelRow, MilestoneRow, Op,
-    RecurringRow, TemplateRow, TriageAction,
+    AttachmentRow, CyclePatch, CycleRow, DependencyRow, IssuePatch, IssueRow, LabelRow,
+    MilestoneRow, Op, RecurringRow, TemplateRow, TriageAction,
 };
 use uuid::Uuid;
 
-use super::{Model, Rows};
+use super::{Model, Rows, time::now_ms};
 
 impl Model {
     /// `project`'s live templates, by name.
@@ -98,6 +101,19 @@ impl Model {
 }
 
 impl Rows {
+    /// An issue whose status has not synced yet counts as unfinished.
+    fn unfinished_in(&self, id: CycleId) -> Vec<IssueId> {
+        self.issues
+            .values()
+            .filter(|issue| issue.cycle == Some(id) && !issue.archived)
+            .filter(|issue| {
+                let state = self.states.get(&issue.state);
+                state.is_none_or(|state| unfinished(state.category))
+            })
+            .map(|issue| issue.id)
+            .collect()
+    }
+
     /// Drops a purged issue and everything this client holds about it.
     pub(super) fn forget(&mut self, issue: IssueId) {
         self.issues.remove(&issue);
@@ -172,6 +188,53 @@ impl Model {
 
     pub fn cycle(&self, id: CycleId) -> Option<&CycleRow> {
         self.shown.cycles.get(&id)
+    }
+
+    /// The live cycle of `project`, other than `except`, that holds one of `days`.
+    pub fn cycle_on(
+        &self,
+        project: ProjectId,
+        except: Option<CycleId>,
+        days: (Day, Day),
+    ) -> Option<&CycleRow> {
+        self.cycles(project).into_iter().find(|cycle| {
+            Some(cycle.id) != except
+                && held_days(cycle.starts, cycle.ends, cycle.completed)
+                    .is_some_and(|held| overlaps(held, days))
+        })
+    }
+
+    /// The issues completing cycle `id` moves on.
+    pub fn unfinished_in(&self, id: CycleId) -> Vec<IssueId> {
+        self.shown.unfinished_in(id)
+    }
+
+    /// `inverse` for a write to a cycle that is already there.
+    pub(super) fn cycle_inverse(&self, op: &Op) -> Option<Op> {
+        match op {
+            Op::ArchiveCycle { id, .. } => Some(Op::ArchiveCycle {
+                id: *id,
+                archived: self.cycle(*id)?.archived,
+            }),
+            Op::UpdateCycle { id, patch } => {
+                let was = self.cycle(*id)?;
+                Some(Op::UpdateCycle {
+                    id: *id,
+                    patch: CyclePatch {
+                        name: patch.name.as_ref().map(|_| was.name.clone()),
+                        goal: patch.goal.as_ref().map(|_| was.goal.clone()),
+                        starts: patch.starts.map(|_| was.starts),
+                        ends: patch.ends.map(|_| was.ends),
+                    },
+                })
+            }
+            Op::CompleteCycle { id, to, undo: None } => Some(Op::CompleteCycle {
+                id: *id,
+                to: *to,
+                undo: Some(self.unfinished_in(*id)),
+            }),
+            _ => None,
+        }
     }
 
     /// The issue's sub-issues, by number.
@@ -267,6 +330,48 @@ fn archive_attachment(rows: &mut Rows, id: AttachmentId, archived: bool) {
     }
 }
 
+/// The optimistic effect of changing, completing or reopening a cycle.
+fn change_cycle(rows: &mut Rows, op: &Op) {
+    match op {
+        Op::ArchiveCycle { id, archived } => {
+            if let Some(cycle) = rows.cycles.get_mut(id) {
+                cycle.archived = *archived;
+            }
+        }
+        Op::UpdateCycle { id, patch } => {
+            if let Some(cycle) = rows.cycles.get_mut(id) {
+                if let Some(name) = &patch.name {
+                    name.trim().clone_into(&mut cycle.name);
+                }
+                if let Some(goal) = &patch.goal {
+                    goal.trim().clone_into(&mut cycle.goal);
+                }
+                cycle.starts = patch.starts.unwrap_or(cycle.starts);
+                cycle.ends = patch.ends.unwrap_or(cycle.ends);
+            }
+        }
+        Op::CompleteCycle { id, to, undo } => {
+            let (moved, from, to) = match undo {
+                None => (rows.unfinished_in(*id), Some(*id), *to),
+                Some(issues) => (issues.clone(), *to, Some(*id)),
+            };
+            if let Some(cycle) = rows.cycles.get_mut(id) {
+                // This UTC day until the server answers with the workspace's.
+                cycle.completed = undo.is_none().then(|| Day::from_ms(now_ms()));
+            }
+            for issue in moved {
+                if let Some(issue) = rows.issues.get_mut(&issue)
+                    && issue.cycle == from
+                    && !issue.archived
+                {
+                    issue.cycle = to;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// A create never overwrites a row the server already confirmed.
 pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
     match op {
@@ -323,12 +428,13 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
                 starts: *starts,
                 ends: *ends,
                 archived: false,
+                name: String::new(),
+                goal: String::new(),
+                completed: None,
             });
         }
-        Op::ArchiveCycle { id, archived } => {
-            if let Some(cycle) = rows.cycles.get_mut(id) {
-                cycle.archived = *archived;
-            }
+        Op::ArchiveCycle { .. } | Op::UpdateCycle { .. } | Op::CompleteCycle { .. } => {
+            change_cycle(rows, op);
         }
         Op::ArchiveAttachment { id, archived } => archive_attachment(rows, *id, *archived),
         // Only the issue goes: its comments, files and notifications go with the server's row.

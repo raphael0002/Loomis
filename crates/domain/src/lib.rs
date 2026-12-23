@@ -29,9 +29,10 @@ pub use comment::{
     comment_body, mention_at, mention_handle, mention_handles,
 };
 pub use cycles::{
-    BacklogHealth, BacklogOrder, CYCLE_DAYS_MAX, CyclePhase, SprintPoints, backlog_rank,
-    behind_tenths, cycle_dates, ideal_remaining, ideal_tenths, in_backlog, over_capacity, overlaps,
-    phase, plan_target, rounded_percent, sprint_day, velocity_tenths,
+    BacklogHealth, BacklogOrder, CYCLE_DAYS_MAX, CYCLE_GOAL_MAX, CYCLE_NAME_MAX, CyclePhase,
+    SprintPoints, backlog_rank, behind_tenths, can_complete, cycle_dates, cycle_goal, cycle_name,
+    held_days, ideal_remaining, ideal_tenths, in_backlog, over_capacity, overlaps, phase,
+    plan_target, rounded_percent, sprint_day, unfinished, velocity_tenths,
 };
 pub use day::Day;
 pub use error::DomainError;

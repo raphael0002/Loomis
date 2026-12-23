@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, project_id, number, starts_on - DATE '1970-01-01' AS \"starts!\",\n               ends_on - DATE '1970-01-01' AS \"ends!\", false AS \"archived!\"\n           FROM cycles WHERE archived_at IS NULL ORDER BY project_id, number",
+  "query": "SELECT id, number, starts_on - DATE '1970-01-01' AS \"starts!\",\n               ends_on - DATE '1970-01-01' AS \"ends!\",\n               (completed_at AT TIME ZONE (SELECT time_zone FROM workspaces))::date\n                   - DATE '1970-01-01' AS completed\n           FROM cycles WHERE project_id = $1 AND archived_at IS NULL ORDER BY starts_on",
   "describe": {
     "columns": [
       {
@@ -16,17 +16,6 @@
       },
       {
         "ordinal": 1,
-        "name": "project_id",
-        "type_info": "Uuid",
-        "origin": {
-          "Table": {
-            "table": "cycles",
-            "name": "project_id"
-          }
-        }
-      },
-      {
-        "ordinal": 2,
         "name": "number",
         "type_info": "Int4",
         "origin": {
@@ -37,29 +26,30 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 2,
         "name": "starts!",
         "type_info": "Int4",
         "origin": "Expression"
       },
       {
-        "ordinal": 4,
+        "ordinal": 3,
         "name": "ends!",
         "type_info": "Int4",
         "origin": "Expression"
       },
       {
-        "ordinal": 5,
-        "name": "archived!",
-        "type_info": "Bool",
+        "ordinal": 4,
+        "name": "completed",
+        "type_info": "Int4",
         "origin": "Expression"
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Uuid"
+      ]
     },
     "nullable": [
-      false,
       false,
       false,
       null,
@@ -67,5 +57,5 @@
       null
     ]
   },
-  "hash": "564146b15990edbd4e5f3ce724c9912df415e08285eee440fb21cfcccf5e3f58"
+  "hash": "fceae9e322a5b03cb46f4d8c7332a39abb421fa68dbdc23d1962258478225675"
 }

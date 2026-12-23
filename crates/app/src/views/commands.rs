@@ -5,21 +5,21 @@ use gpui_kit::{Action, KeyBinding};
 use super::{
     AddExpense, AddRate, ArchiveIssue, ArchivePerson, ArchiveSprint, AttachFile, ChangeCurrency,
     ChangeProjectRole, ChangeRole, ChangeTimeZone, ChooseAll, ClearFilters, ColumnLeft,
-    ColumnRight, CommentOnIssue, ConnectRepository, CopyBranch, CopyInvite, CreateIssue,
-    CreateProject, DeleteComment, DeleteView, DisconnectRepository, Dismiss, EditComment,
-    EditDescription, ExportProfit, FocusNext, FocusPrevious, FoldAll, GoBack, GoForward, GroupBy,
-    InvitePeople, LogTime, MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject,
-    OpenBacklog, OpenBudget, OpenDocs, OpenFilter, OpenGithub, OpenHome, OpenInbox, OpenInsights,
-    OpenMyIssues, OpenPalette, OpenPeople, OpenRepeat, OpenReports, OpenSprints, OpenTimeline,
-    OpenTimesheet, OpenTriage, OrderBy, PageDown, PageEnd, PageStart, PageUp, PickAssignee,
-    PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone, PickParent, PickPriority,
-    PickStatus, PreviousIssue, PreviousProject, Project1, Project2, Project3, Project4, Project5,
-    Project6, Project7, Project8, Project9, PurgeIssue, ReactToComment, ReadAll, RemoveExpense,
-    RemoveRate, ReplyToComment, SaveAsTemplate, SaveView, SendToTriage, SetBilling, SetHoursBudget,
-    SetMilestoneTarget, SetMoneyBudget, SetProjectDates, ToggleArchived, ToggleAutoTimer,
-    ToggleChosen, ToggleDone, ToggleExpenseBillable, ToggleFinance, ToggleLayout, TogglePin,
-    ToggleRead, ToggleSidebar, ToggleTheme, ToggleTimer, TriageAccept, TriageDecline, Undo, ZoomIn,
-    ZoomOut, ZoomReset,
+    ColumnRight, CommentOnIssue, CompleteSprint, ConnectRepository, CopyBranch, CopyInvite,
+    CreateIssue, CreateProject, DeleteComment, DeleteView, DisconnectRepository, Dismiss,
+    EditComment, EditDescription, EditSprint, ExportProfit, FocusNext, FocusPrevious, FoldAll,
+    GoBack, GoForward, GroupBy, InvitePeople, LogTime, MoveDown, MoveLeft, MoveRight, MoveUp,
+    NextIssue, NextProject, OpenBacklog, OpenBudget, OpenDocs, OpenFilter, OpenGithub, OpenHome,
+    OpenInbox, OpenInsights, OpenMyIssues, OpenPalette, OpenPeople, OpenRepeat, OpenReports,
+    OpenSprints, OpenTimeline, OpenTimesheet, OpenTriage, OrderBy, PageDown, PageEnd, PageStart,
+    PageUp, PickAssignee, PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone, PickParent,
+    PickPriority, PickStatus, PreviousIssue, PreviousProject, Project1, Project2, Project3,
+    Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue, ReactToComment,
+    ReadAll, RemoveExpense, RemoveRate, ReplyToComment, SaveAsTemplate, SaveView, SendToTriage,
+    SetBilling, SetHoursBudget, SetMilestoneTarget, SetMoneyBudget, SetProjectDates,
+    ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleDone, ToggleExpenseBillable,
+    ToggleFinance, ToggleLayout, TogglePin, ToggleRead, ToggleSidebar, ToggleTheme, ToggleTimer,
+    TriageAccept, TriageDecline, Undo, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// Where a command's keys work.
@@ -69,7 +69,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 115] = [
+pub(super) static COMMANDS: [Command; 117] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -179,6 +179,8 @@ pub(super) static COMMANDS: [Command; 115] = [
     command!("Docs", OpenDocs, ["g d"], scope: Free, listed: true),
     command!("Sprints", OpenSprints, ["g s"], scope: Free, listed: true),
     command!("Archive sprint", ArchiveSprint, ["alt-delete"], scope: Free, listed: true),
+    command!("Edit sprint", EditSprint, ["alt-e"], scope: Free, listed: true),
+    command!("Complete sprint", CompleteSprint, ["alt-c"], scope: Free, listed: true),
     command!("Backlog", OpenBacklog, ["g b"], scope: Free, listed: true),
     command!("Accept from Triage", TriageAccept, ["enter"], scope: Triage, listed: false),
     command!("Decline from Triage", TriageDecline, ["shift-delete"], scope: Triage, listed: false),
