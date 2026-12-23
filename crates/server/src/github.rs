@@ -255,7 +255,8 @@ async fn note(tx: &mut Tx, repo: RepoId, error: Option<&str>) -> Result<Option<C
         r#"UPDATE github_repos SET
                last_delivery_at = CASE WHEN $2::text IS NULL THEN clock_timestamp()
                                        ELSE last_delivery_at END,
-               last_error_at = CASE WHEN $2::text IS NULL
+               last_error_at = CASE WHEN $2::text IS NULL AND last_error_at IS NULL THEN NULL
+                                    WHEN $2::text IS NULL
                                     THEN LEAST(last_error_at, clock_timestamp())
                                     ELSE clock_timestamp() END,
                last_error = COALESCE($2, last_error)

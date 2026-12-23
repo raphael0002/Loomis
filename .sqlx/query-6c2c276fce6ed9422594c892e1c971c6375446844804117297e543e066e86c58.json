@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE github_repos SET\n               last_delivery_at = CASE WHEN $2::text IS NULL THEN clock_timestamp()\n                                       ELSE last_delivery_at END,\n               last_error_at = CASE WHEN $2::text IS NULL\n                                    THEN LEAST(last_error_at, clock_timestamp())\n                                    ELSE clock_timestamp() END,\n               last_error = COALESCE($2, last_error)\n           WHERE id = $1 AND EXISTS (SELECT 1 FROM projects p\n                                     WHERE p.id = project_id AND p.archived_at IS NULL)\n           RETURNING id, project_id, full_name, false AS \"archived!\",\n               (extract(epoch FROM last_delivery_at) * 1000)::bigint AS last_delivery_ms,\n               last_error, (extract(epoch FROM last_error_at) * 1000)::bigint AS last_error_ms",
+  "query": "UPDATE github_repos SET\n               last_delivery_at = CASE WHEN $2::text IS NULL THEN clock_timestamp()\n                                       ELSE last_delivery_at END,\n               last_error_at = CASE WHEN $2::text IS NULL AND last_error_at IS NULL THEN NULL\n                                    WHEN $2::text IS NULL\n                                    THEN LEAST(last_error_at, clock_timestamp())\n                                    ELSE clock_timestamp() END,\n               last_error = COALESCE($2, last_error)\n           WHERE id = $1 AND EXISTS (SELECT 1 FROM projects p\n                                     WHERE p.id = project_id AND p.archived_at IS NULL)\n           RETURNING id, project_id, full_name, false AS \"archived!\",\n               (extract(epoch FROM last_delivery_at) * 1000)::bigint AS last_delivery_ms,\n               last_error, (extract(epoch FROM last_error_at) * 1000)::bigint AS last_error_ms",
   "describe": {
     "columns": [
       {
@@ -82,5 +82,5 @@
       null
     ]
   },
-  "hash": "8a7be93fdb576dfb7dbb6ac53a11aca0856b340522d60b77928628e26578578c"
+  "hash": "6c2c276fce6ed9422594c892e1c971c6375446844804117297e543e066e86c58"
 }
