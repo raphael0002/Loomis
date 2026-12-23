@@ -298,8 +298,9 @@ impl Write {
         Ok(())
     }
 
-    /// Undo of `complete_cycle`, while the cycle's days are still free. An issue comes back only
-    /// from `from`, where completing put it: one moved or archived since then stays.
+    /// Undo of `complete_cycle`, while the cycle's days are still free. What completing moved comes
+    /// back, with the `issues` the app saw go: it may not have known of all of them. An issue
+    /// comes back only from `from`, where completing put it: one moved or archived since stays.
     async fn reopen_cycle(
         &mut self,
         id: CycleId,
@@ -310,8 +311,30 @@ impl Write {
         if cycle.completed.is_none() {
             return Err(reject(RejectCode::Conflict));
         }
+        // The issues of a completed cycle are its history.
+        if let Some(from) = from
+            && self.managed_cycle(from).await?.completed.is_some()
+        {
+            return Err(reject(RejectCode::Conflict));
+        }
         self.require_free_days(cycle.project, id, (cycle.starts, cycle.ends))
             .await?;
+        let ids: Vec<_> = issues.iter().map(|issue| issue.as_uuid()).collect();
+        let back = sqlx::query_scalar!(
+            "SELECT id FROM issues i WHERE project_id = $2 AND archived_at IS NULL
+                 AND cycle_id IS NOT DISTINCT FROM $3
+                 AND (id = ANY($1) OR EXISTS (
+                     SELECT 1 FROM activity a JOIN cycles c ON c.completed_at = a.created_at
+                     WHERE a.issue_id = i.id AND a.field = 'cycle' AND c.id = $4
+                         AND a.old_value = c.id::text))
+             ORDER BY sort_key, id",
+            &ids,
+            cycle.project.as_uuid(),
+            from.map(CycleId::as_uuid),
+            id.as_uuid()
+        )
+        .fetch_all(&mut *self.tx)
+        .await?;
         sqlx::query!(
             "UPDATE cycles SET completed_at = NULL WHERE id = $1",
             id.as_uuid()
@@ -319,17 +342,6 @@ impl Write {
         .execute(&mut *self.tx)
         .await?;
         self.log_cycle(cycle.project, id, "update").await?;
-        let ids: Vec<_> = issues.iter().map(|issue| issue.as_uuid()).collect();
-        let back = sqlx::query_scalar!(
-            "SELECT id FROM issues WHERE id = ANY($1) AND project_id = $2
-                 AND cycle_id IS NOT DISTINCT FROM $3 AND archived_at IS NULL
-             ORDER BY sort_key, id",
-            &ids,
-            cycle.project.as_uuid(),
-            from.map(CycleId::as_uuid)
-        )
-        .fetch_all(&mut *self.tx)
-        .await?;
         for issue in back {
             self.set_cycle(IssueId::from_uuid(issue), Some(id)).await?;
         }

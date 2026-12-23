@@ -1489,7 +1489,18 @@ fn refusals(refused: &[client::Rejection], name: impl Fn(&Op) -> Option<String>)
         }
     }
     if refused.len() == 1 {
-        let why = refusal(first.code);
+        let why = match (&first.op, first.code) {
+            (
+                Op::CreateCycle { .. }
+                | Op::ArchiveCycle { .. }
+                | Op::UpdateCycle { .. }
+                | Op::CompleteCycle { .. },
+                RejectCode::Conflict,
+            ) => {
+                "The sprint changed meanwhile, or another one has those days. The change was undone."
+            }
+            (_, code) => refusal(code),
+        };
         return Some(match names.pop() {
             Some(name) => format!("{name}: {why}"),
             None => why.to_owned(),

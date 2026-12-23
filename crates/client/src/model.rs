@@ -450,14 +450,10 @@ impl Model {
             Op::React {
                 comment, reaction, ..
             } => Some(self.reaction_inverse(*comment, *reaction)),
-            // A cycle made by mistake goes by archiving it.
-            Op::CreateCycle { id, .. } => Some(Op::ArchiveCycle {
-                id: *id,
-                archived: true,
-            }),
-            Op::ArchiveCycle { .. } | Op::UpdateCycle { .. } | Op::CompleteCycle { .. } => {
-                self.cycle_inverse(op)
-            }
+            Op::CreateCycle { .. }
+            | Op::ArchiveCycle { .. }
+            | Op::UpdateCycle { .. }
+            | Op::CompleteCycle { .. } => self.cycle_inverse(op),
             Op::ArchiveAttachment { id, .. } => Some(Op::ArchiveAttachment {
                 id: *id,
                 archived: self.shown.attachments.get(id)?.archived,
@@ -1029,44 +1025,51 @@ fn restore_set<K: Eq + std::hash::Hash>(set: &mut HashSet<K>, key: K, present: b
     }
 }
 
+/// A new project with its statuses and its maker's Lead role, as the server makes them.
+fn apply_create_project(me: UserId, rows: &mut Rows, op: &Op) {
+    let Op::CreateProject {
+        id,
+        key,
+        name,
+        color,
+        visibility,
+        states,
+    } = op
+    else {
+        return;
+    };
+    rows.projects.entry(*id).or_insert_with(|| ProjectRow {
+        id: *id,
+        key: key.clone(),
+        name: name.clone(),
+        color: color.clone(),
+        lead: Some(me),
+        visibility: *visibility,
+        archived: false,
+        start: None,
+        target: None,
+        health: None,
+    });
+    let role = rows.project_roles.entry((*id, me));
+    role.or_insert(ProjectRole::Lead);
+    // The same rows the server makes for these IDs; they may arrive after the project.
+    let keys = SortKey::spread(DEFAULT_STATES.len()).unwrap_or_default();
+    for ((state, sort_key), state_id) in DEFAULT_STATES.iter().zip(keys).zip(states) {
+        let row = StateRow {
+            id: *state_id,
+            project: *id,
+            name: state.name.into(),
+            category: state.category,
+            sort_key,
+        };
+        rows.states.entry(*state_id).or_insert(row);
+    }
+}
+
 /// The optimistic effect of `op`. A create never overwrites a row the server already confirmed.
 fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
     match op {
-        Op::CreateProject {
-            id,
-            key,
-            name,
-            color,
-            visibility,
-            states,
-        } => {
-            rows.projects.entry(*id).or_insert_with(|| ProjectRow {
-                id: *id,
-                key: key.clone(),
-                name: name.clone(),
-                color: color.clone(),
-                lead: Some(me),
-                visibility: *visibility,
-                archived: false,
-                start: None,
-                target: None,
-                health: None,
-            });
-            let role = rows.project_roles.entry((*id, me));
-            role.or_insert(ProjectRole::Lead);
-            // The same rows the server makes for these IDs; they may arrive after the project.
-            let keys = SortKey::spread(DEFAULT_STATES.len()).unwrap_or_default();
-            for ((state, sort_key), state_id) in DEFAULT_STATES.iter().zip(keys).zip(states) {
-                let row = StateRow {
-                    id: *state_id,
-                    project: *id,
-                    name: state.name.into(),
-                    category: state.category,
-                    sort_key,
-                };
-                rows.states.entry(*state_id).or_insert(row);
-            }
-        }
+        Op::CreateProject { .. } => apply_create_project(me, rows, op),
         Op::CreateIssue { .. } => apply_create_issue(rows, op),
         Op::UpdateIssue { id, patch } => {
             if let Some(issue) = rows.issues.get_mut(id) {

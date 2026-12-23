@@ -212,6 +212,11 @@ impl Model {
     /// `inverse` for a write to a cycle that is already there.
     pub(super) fn cycle_inverse(&self, op: &Op) -> Option<Op> {
         match op {
+            // A cycle made by mistake goes by archiving it.
+            Op::CreateCycle { id, .. } => Some(Op::ArchiveCycle {
+                id: *id,
+                archived: true,
+            }),
             Op::ArchiveCycle { id, .. } => Some(Op::ArchiveCycle {
                 id: *id,
                 archived: self.cycle(*id)?.archived,
@@ -355,21 +360,33 @@ fn set_milestone_target(rows: &mut Rows, id: MilestoneId, target: Option<Day>) {
     }
 }
 
-fn archive_cycle(rows: &mut Rows, id: CycleId, archived: bool) {
-    if let Some(cycle) = rows.cycles.get_mut(&id) {
-        cycle.archived = archived;
-    }
-}
-
 fn archive_attachment(rows: &mut Rows, id: AttachmentId, archived: bool) {
     if let Some(attachment) = rows.attachments.get_mut(&id) {
         attachment.archived = archived;
     }
 }
 
-/// The optimistic effect of changing, completing or reopening a cycle.
+/// The optimistic effect of making, changing, completing or reopening a cycle.
 fn change_cycle(rows: &mut Rows, op: &Op) {
     match op {
+        Op::CreateCycle {
+            id,
+            project,
+            starts,
+            ends,
+        } => {
+            rows.cycles.entry(*id).or_insert_with(|| CycleRow {
+                id: *id,
+                project: *project,
+                number: 0,
+                starts: *starts,
+                ends: *ends,
+                archived: false,
+                name: String::new(),
+                goal: String::new(),
+                completed: None,
+            });
+        }
         Op::ArchiveCycle { id, archived } => {
             if let Some(cycle) = rows.cycles.get_mut(id) {
                 cycle.archived = *archived;
@@ -454,25 +471,10 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
                 archived: false,
             });
         }
-        Op::CreateCycle {
-            id,
-            project,
-            starts,
-            ends,
-        } => {
-            rows.cycles.entry(*id).or_insert_with(|| CycleRow {
-                id: *id,
-                project: *project,
-                number: 0,
-                starts: *starts,
-                ends: *ends,
-                archived: false,
-                name: String::new(),
-                goal: String::new(),
-                completed: None,
-            });
-        }
-        Op::ArchiveCycle { .. } | Op::UpdateCycle { .. } | Op::CompleteCycle { .. } => {
+        Op::CreateCycle { .. }
+        | Op::ArchiveCycle { .. }
+        | Op::UpdateCycle { .. }
+        | Op::CompleteCycle { .. } => {
             change_cycle(rows, op);
         }
         Op::ArchiveAttachment { id, archived } => archive_attachment(rows, *id, *archived),

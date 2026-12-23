@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id FROM projects WHERE archived_at IS NULL",
+  "query": "SELECT id FROM projects",
   "describe": {
     "columns": [
       {
@@ -22,5 +22,5 @@
       false
     ]
   },
-  "hash": "0c26e99ed87ce24e2d36ac20b2d8dae4f90e32a205a23c059043cc596ea5bcf6"
+  "hash": "9198ca97bb589d6485e50cbfdb1f8f13f48c9263fcfb54db6451d1fb1a9a7781"
 }
