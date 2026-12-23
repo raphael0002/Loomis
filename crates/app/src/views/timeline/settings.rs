@@ -261,16 +261,17 @@ fn conflict_box(
 }
 
 /// A plain control: its name, its tab stop and its focus ring.
-fn button(
+pub(super) fn button(
     this: &mut Workspace,
-    id: &'static str,
+    id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
-    let focus = this.sidebar.keyed(&id.into(), cx);
+    let id = id.into();
+    let focus = this.sidebar.keyed(&id, cx);
     div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
+        .id(id.clone())
+        .debug_selector(move || id.to_string())
         .role(Role::Button)
         .aria_label(label)
         .track_focus(&focus)

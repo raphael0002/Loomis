@@ -327,6 +327,10 @@ impl Maker<'_> {
                     .milestone
                     .filter(|id| milestones.iter().any(|milestone| milestone.id == *id));
             }
+            // Undated sub-tasks are steps of their task: they count in its progress and its sheet.
+            if depth > 0 && issue.start.is_none() && issue.due.is_none() {
+                continue;
+            }
             let parts = parts.get(&issue.id).map_or(&[][..], Vec::as_slice);
             let finished = parts.iter().filter(|part| done(part)).count();
             let percent = if done(issue) {

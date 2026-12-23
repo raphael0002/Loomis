@@ -56,19 +56,15 @@ pub(super) const SWATCHES: [(&str, &str); 7] = [
 
 /// The colour someone picked for a task, or the one its number gives it.
 pub(super) fn colour_of(item: &Item) -> Rgba {
-    let number: usize = item
-        .key
-        .rsplit('-')
-        .next()
-        .and_then(|number| number.parse().ok())
-        .unwrap_or(0);
-    let own = theme::hex(
-        SWATCHES[number % SWATCHES.len()].1,
-        theme::hex_const(0x0025_63EB),
-    );
-    item.color
-        .as_deref()
-        .map_or(own, |color| theme::hex(color, own))
+    let number = item.key.rsplit('-').next();
+    let number = number.and_then(|number| number.parse().ok()).unwrap_or(0);
+    colour(item.color.as_deref(), number)
+}
+
+pub(super) fn colour(color: Option<&str>, number: u32) -> Rgba {
+    let at = usize::try_from(number).unwrap_or(0) % SWATCHES.len();
+    let own = theme::hex(SWATCHES[at].1, theme::hex_const(0x0025_63EB));
+    color.map_or(own, |color| theme::hex(color, own))
 }
 
 /// The days on screen, one more at each side.

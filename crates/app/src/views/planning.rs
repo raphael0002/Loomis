@@ -438,7 +438,19 @@ impl Workspace {
                     typed: self.may(id, Action::ManageProject).then_some(typed),
                 }
             }
-            Property::Due => due_options(issue),
+            Property::Due => {
+                let mut options = due_options(issue);
+                if let Some(days) = self.timeline_due(id) {
+                    options.choices = days
+                        .into_iter()
+                        .map(|(name, day)| {
+                            let label = format!("{name} · {}", date_text(day, today()));
+                            plain(label, Value::Due(Some(day)))
+                        })
+                        .collect();
+                }
+                options
+            }
 
             Property::Estimate => {
                 let mut choices = vec![plain("No estimate", Value::Estimate(None))];

@@ -39,9 +39,11 @@ mod links;
 mod menus;
 mod plan;
 mod settings;
+mod sheet;
 
 use links::Drawn;
 use plan::{GroupKey, Item, Plan, Query, Show};
+pub(super) use sheet::linked_tasks;
 
 /// Height of one line.
 const ROW: f32 = 52.;
@@ -514,6 +516,38 @@ impl Workspace {
             skip_days_off,
         };
         self.plan_edit(op, text, cx);
+    }
+
+    /// What a due date can move to from the sheet while this page is open: today, or later than now
+    /// (`duePop`, `Timeline.dc.html`).
+    pub(super) fn timeline_due(&self, id: IssueId) -> Option<Vec<(&'static str, Day)>> {
+        if !self.may_plan_timeline() {
+            return None;
+        }
+        let end = self.span_of(PlanItem::Issue(id))?.end;
+        let calendar = self.page_schedule()?.calendar;
+        let week = |weeks: i32| calendar.step(end, 0).plus(weeks * 7);
+        Some(vec![
+            ("Today", calendar.step(today(), 0)),
+            ("1 day later", calendar.step(end, 1)),
+            ("2 days later", calendar.step(end, 2)),
+            ("1 week later", week(1)),
+            ("2 weeks later", week(2)),
+        ])
+    }
+
+    /// Ends a task's bar on `day` with what is linked after it; false away from this page.
+    pub(super) fn run_until(&mut self, id: IssueId, day: Day, cx: &mut Context<Self>) -> bool {
+        let item = PlanItem::Issue(id);
+        let Some(span) = self.span_of(item).filter(|_| self.may_plan_timeline()) else {
+            return false;
+        };
+        let to = Span {
+            start: span.start.min(day),
+            end: day,
+        };
+        self.move_bar(item, to, Said::Runs, cx);
+        true
     }
 
     /// The tick on a task's line: done, or back to work.

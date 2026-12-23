@@ -27,7 +27,7 @@ use crate::{
 
 const BAR: &str = "timeline-bar-menu";
 const AFTER: &str = "timeline-link-after";
-const BEFORE: &str = "timeline-link-before";
+pub(super) const BEFORE: &str = "timeline-link-before";
 
 fn switch(this: &Workspace, what: Show, name: &'static str) -> Row {
     let on = this.shows(what);

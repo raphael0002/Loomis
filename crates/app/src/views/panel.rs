@@ -194,13 +194,11 @@ impl Workspace {
 
     /// The issue S, P, A and E act on: the open one, else the focused row.
     pub(super) fn target(&self) -> Option<IssueId> {
-        if self.screen_open() {
-            return None;
+        match &self.panel {
+            Some(panel) if self.sheet_fits() => Some(panel.issue),
+            _ if self.screen_open() => None,
+            _ => self.selection(),
         }
-        self.panel
-            .as_ref()
-            .map(|panel| panel.issue)
-            .or(self.selection())
     }
 
     /// Opens `issue` in the panel on purpose (Enter, a click, Ctrl+K, a pin).
@@ -850,6 +848,11 @@ impl Workspace {
 
     /// Gives every issue in `ids` `value`, as one undo step.
     fn pick_all(&mut self, ids: &[IssueId], value: Value, cx: &mut Context<Self>) {
+        if let (&[id], Value::Due(Some(day))) = (ids, value)
+            && self.run_until(id, day, cx)
+        {
+            return;
+        }
         let ops: Vec<Op> = ids
             .iter()
             .filter_map(|id| self.pick_op(*id, value))
@@ -1288,6 +1291,8 @@ pub(super) fn render(
     let steps = !this.screen_open();
     let page = tokens::page(p.mode);
     let said = this.mention_said(window, cx);
+    let open = this.panel.as_ref()?.issue;
+    let linked = super::timeline::linked_tasks(this, open, &p, cx);
     let panel = this.panel.as_mut()?;
     let model = this.engine.model();
     let issue = model.issue(panel.issue)?;
@@ -1374,6 +1379,7 @@ pub(super) fn render(
                     .child(grid)
                     .child(description_section(description, &p))
                     .child(subtasks)
+                    .children(linked)
                     .child(sections)
                     .child(git)
                     .child(time)
