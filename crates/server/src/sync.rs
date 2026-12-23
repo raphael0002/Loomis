@@ -56,6 +56,10 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const SOCKETS_PER_USER: usize = 10;
 /// Shortest gap between two Insights reports on one connection.
 const REPORT_EVERY: Duration = Duration::from_secs(1);
+/// Messages one connection may send at once, more than a full offline queue (1,000 writes), and
+/// the gap it is held to after that.
+const BURST: u32 = 1_200;
+const PACE: Duration = Duration::from_millis(10);
 
 /// Live fan-out within this process. The server runs as one process (systemd), so publishing
 /// under a per-workspace mutex makes delivery order equal commit order.
@@ -239,6 +243,8 @@ pub(crate) struct Connection {
     told: HashMap<UserId, IssueId>,
     /// When this client was last sent a report, to pace the next.
     reported: Option<Instant>,
+    /// When the messages so far would have ended, sent one every `PACE`.
+    paid: Instant,
     /// The last report sent: what it covers, the cursor it was made at, and the answer. A report
     /// is only as fresh as the rows, so the same cursor gets the same answer without the work.
     report: Option<SentReport>,
@@ -275,6 +281,7 @@ impl Connection {
             looking: None,
             told: HashMap::new(),
             reported: None,
+            paid: Instant::now(),
             report: None,
         }
     }
@@ -403,6 +410,11 @@ impl Connection {
             Message::Close(_) => return Ok(Some(End::Gone)),
             Message::Ping(_) | Message::Pong(_) => return Ok(None),
         };
+        let wait = hold(&mut self.paid, Instant::now());
+        // A timer rounds up to a millisecond, even for nothing.
+        if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
+        }
         let envelope = match decode::<ClientMessage>(&bytes) {
             Ok(envelope) => envelope,
             // ADR 0005: the version is read before the body, so the reply names the envelope.
@@ -1142,3 +1154,12 @@ async fn send_message(socket: &mut WebSocket, message: Message) -> Result<(), Sy
         .map_err(|_| SyncError::Stalled)??;
     Ok(())
 }
+
+/// How long a message that came at `now` waits, so a flood slows only its own connection.
+fn hold(paid: &mut Instant, now: Instant) -> Duration {
+    *paid = (*paid).max(now) + PACE;
+    paid.duration_since(now).saturating_sub(PACE * BURST)
+}
+
+#[cfg(test)]
+mod tests;
