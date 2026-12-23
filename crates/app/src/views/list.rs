@@ -1445,8 +1445,8 @@ pub(super) fn render(
     this.ensure_search(window, cx);
     let bar = view_bar::render(this, cx);
     // One toolbar row needs about 940 px of page; narrower, the view bar goes under the tabs.
-    let page = f32::from(window.viewport_size().width)
-        - if this.prefs.hidden() { 68. } else { this.width };
+    let page =
+        f32::from(window.viewport_size().width) - if this.folded() { 68. } else { this.width };
     let header = project_header::render(this, project, name, bar, page >= 940., &p, cx);
     let filtered = !this.view.filter.is_empty();
     let searched = !this.view.query.trim().is_empty();

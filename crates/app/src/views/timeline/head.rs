@@ -120,6 +120,15 @@ fn toolbar(
             cx,
         )
     });
+    // Under 780 px of page the row breaks before the search, which takes the room left
+    // (`.sp` and `.sf`, `Timeline.dc.html`).
+    let two_rows = this.page_width(window) <= 780.;
+    let search = search.map(|field| field.when(two_rows, |field| field.flex_1().min_w(px(150.))));
+    let space = if two_rows {
+        div().w_full().h_0().my(px(-5.))
+    } else {
+        div().flex_1()
+    };
     let active = [Show::OnlyMine, Show::HideDone]
         .into_iter()
         .filter(|show| this.shows(*show))
@@ -137,7 +146,7 @@ fn toolbar(
         .child(tabs(this, p, cx))
         .child(zoom(this, p, cx))
         .children(conflicts(this, plan, p, cx))
-        .child(div().flex_1())
+        .child(space)
         .children(search)
         .child(menu_button(
             this,

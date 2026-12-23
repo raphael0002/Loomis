@@ -269,6 +269,8 @@ pub(crate) struct Workspace {
     resizing: bool,
     /// The hidden sidebar shows over the content while the pointer is near it.
     peek: bool,
+    /// The window is too narrow for the whole sidebar: its rail shows, whatever the setting.
+    narrow: bool,
     /// The People screen, shown instead of the issues while open.
     people: Option<people::People>,
     /// The Inbox, shown instead of the issues while open.
@@ -401,6 +403,7 @@ impl Workspace {
             prefs,
             resizing: false,
             peek: false,
+            narrow: false,
             people: None,
             inbox: None,
             budget: None,
@@ -1568,6 +1571,8 @@ impl Render for Workspace {
         self.drawn = Some(*self.engine.watch().borrow());
         planning::follow_zone(self.engine.model().time_zone());
         spots::redraw();
+        self.narrow = crate::scale::design(window.viewport_size().width) < sidebar::WHOLE;
+        self.peek &= self.folded();
         let p = theme::palette(cx);
         // Every way of moving (clicks, keys, the palette) ends in a render: note the place here.
         self.history.visit(self.place());
@@ -1645,7 +1650,7 @@ impl Render for Workspace {
                         .flex_col()
                         .bg(p.surface)
                         .child(spots::name("page"))
-                        .when(!self.prefs.hidden(), |main| {
+                        .when(!self.folded(), |main| {
                             main.border_l_1().border_color(p.border)
                         })
                         .children(banner)

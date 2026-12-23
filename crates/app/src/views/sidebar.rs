@@ -35,6 +35,8 @@ mod tree;
 pub(super) const WIDTH: f32 = 264.;
 /// The collapsed rail's width.
 pub(super) const RAIL: f32 = 68.;
+/// The narrowest window that has room for the whole sidebar (`breakpoints_px`, `tokens.json`).
+pub(super) const WHOLE: f32 = 1100.;
 const MIN_WIDTH: f32 = 210.;
 const MAX_WIDTH: f32 = 320.;
 /// How close to the left edge the pointer must come to peek a collapsed sidebar.
@@ -408,8 +410,18 @@ impl Workspace {
         self.go_to_project(next + 1, window, cx);
     }
 
-    /// Ctrl+\: collapses the sidebar to its rail, or expands it, on this device.
+    /// Whether the rail stands in for the sidebar: by choice, or for want of room.
+    pub(super) fn folded(&self) -> bool {
+        self.prefs.hidden() || self.narrow
+    }
+
+    /// Ctrl+\: collapses the sidebar to its rail, or expands it, on this device. A narrow window
+    /// shows it over the page instead.
     pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.narrow {
+            self.peek = !self.peek;
+            return cx.notify();
+        }
         let hidden = !self.prefs.hidden();
         let now = self.fold_frame().unwrap_or(if self.prefs.hidden() {
             RAIL
@@ -452,7 +464,7 @@ impl Workspace {
             self.fold = None;
             self.width = clamp(x);
             cx.notify();
-        } else if self.prefs.hidden() {
+        } else if self.folded() {
             let peek = x < if self.peek { self.width } else { EDGE };
             if peek != self.peek {
                 // Asking for the peek ends a fold in progress; the peek shows the sidebar.
@@ -526,7 +538,7 @@ pub(super) fn place(
         window.request_animation_frame();
         let p = theme::palette(cx);
         // The state being folded to, so the tree never holds both sidebars at once.
-        let shown: AnyElement = if this.prefs.hidden() {
+        let shown: AnyElement = if this.folded() {
             rail::render(this, window, cx).into_any_element()
         } else {
             div()
@@ -547,7 +559,7 @@ pub(super) fn place(
             .child(shown);
         return (Some(column.into_any_element()), None);
     }
-    if !this.prefs.hidden() {
+    if !this.folded() {
         return (Some(render(this, window, cx).into_any_element()), None);
     }
     let rail = rail::render(this, window, cx).into_any_element();
