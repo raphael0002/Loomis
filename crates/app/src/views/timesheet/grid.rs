@@ -170,7 +170,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Ends the typing and makes what was typed the cell's total. False when it is not a time.
+    /// Ends the typing and makes what was typed the cell's total. False when it is not a time or
+    /// could not be saved.
     pub(super) fn save_cell(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(screen) = &mut self.timesheet else {
             return true;
@@ -187,13 +188,14 @@ impl Workspace {
             self.show_toast("Type a time like 1:30, 1.5 or 90m", cx);
             return false;
         };
-        self.set_cell(edit.issue, edit.day, total, cx);
-        true
+        self.set_cell(edit.issue, edit.day, total, cx)
     }
 
-    fn set_cell(&mut self, issue: IssueId, day: Day, total: u16, cx: &mut Context<Self>) {
+    /// Makes `total` the cell's time; false, saying why, when it could not.
+    fn set_cell(&mut self, issue: IssueId, day: Day, total: u16, cx: &mut Context<Self>) -> bool {
         if self.week_locked() {
-            return self.show_toast("This week is locked", cx);
+            self.show_toast("This week is locked", cx);
+            return false;
         }
         let entries = self.cell_entries(issue, day);
         let had: Vec<u16> = entries.iter().map(|(_, minutes)| *minutes).collect();
@@ -202,10 +204,9 @@ impl Workspace {
             new,
         } = retime(&had, total);
         if new > 0 {
-            self.add_time(issue, day, new, String::new(), cx);
-            return;
+            return self.add_time(issue, day, new, String::new(), cx);
         }
-        let ops = entries
+        let ops: Vec<Op> = entries
             .iter()
             .zip(minutes)
             .filter(|((_, had), minutes)| had != minutes)
@@ -215,7 +216,7 @@ impl Workspace {
                 archived: (minutes == 0).then_some(true),
             })
             .collect();
-        self.edit(ops, cx);
+        ops.is_empty() || self.send(ops, cx)
     }
 
     /// Logs `minutes` of your time on `issue` on `day`; false, saying why, when it could not.

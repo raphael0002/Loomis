@@ -67,12 +67,10 @@ impl Model {
             } => (*id, *day, *minutes),
             Op::UpdateTimeEntry {
                 id,
-                minutes,
+                minutes: Some(minutes),
                 archived,
             } => match self.time_entry(*id) {
-                Some(entry) if !archived.unwrap_or(entry.archived) => {
-                    (*id, entry.day, minutes.unwrap_or(entry.minutes))
-                }
+                Some(entry) if !archived.unwrap_or(entry.archived) => (*id, entry.day, *minutes),
                 _ => return true,
             },
             _ => return true,

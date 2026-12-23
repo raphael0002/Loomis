@@ -181,9 +181,9 @@ impl Write {
         if refused {
             return Err(reject(RejectCode::Invalid));
         }
-        if !archived.unwrap_or(stored.archived) {
-            let minutes = minutes.map_or(stored.minutes, i32::from);
-            self.day_must_hold(id, stored.day, minutes).await?;
+        // Bringing back removed time is never refused, so Undo loses none.
+        if let Some(minutes) = minutes.filter(|_| !archived.unwrap_or(stored.archived)) {
+            self.day_must_hold(id, stored.day, minutes.into()).await?;
         }
         let record = sqlx::query_as!(
             TimeEntryRecord,

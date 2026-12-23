@@ -612,8 +612,8 @@ impl Workspace {
         if !self.can_write(cx) {
             return;
         }
-        if self.restore_refused(step) {
-            return self.show_toast(view_bar::views_full_text(), cx);
+        if let Some(why) = self.restore_refused(step) {
+            return self.show_toast(why, cx);
         }
         let Some(Step { ops, .. }) = self
             .undo
@@ -641,22 +641,26 @@ impl Workspace {
         }
     }
 
-    /// True when `step` brings back a deleted view into a project already at the limit; the
-    /// step stays, so deleting another view and undoing again works.
-    fn restore_refused(&self, step: u64) -> bool {
+    /// Why `step` has no room: it brings back a deleted view into a project already at the
+    /// limit, or time into a full day. The step stays, so making room and undoing again works.
+    fn restore_refused(&self, step: u64) -> Option<String> {
         let model = self.engine.model();
         self.undo
             .iter()
             .filter(|s| s.id == step)
             .flat_map(|s| &s.ops)
-            .any(|op| match op {
+            .find_map(|op| match op {
                 Op::ArchiveView {
                     id,
                     archived: false,
                 } => model
                     .view(*id)
-                    .is_some_and(|v| v.archived && model.views_full(v.project)),
-                _ => false,
+                    .is_some_and(|v| v.archived && model.views_full(v.project))
+                    .then(view_bar::views_full_text),
+                _ => (!model.day_holds(op)).then(|| {
+                    "That day is full, 24 hours at most. Remove some time from it, then undo."
+                        .to_owned()
+                }),
             })
     }
 
