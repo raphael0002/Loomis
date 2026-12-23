@@ -83,6 +83,7 @@ pub(super) struct Block {
     /// Minutes after midnight.
     pub(super) start: u16,
     pub(super) minutes: u16,
+    pub(super) billable: bool,
 }
 
 /// Someone else's week, for an admin.
@@ -129,7 +130,7 @@ impl Sheet {
     pub(super) fn waiting(&self) -> usize {
         self.people
             .iter()
-            .filter(|person| person.status == Some(Approval::Submitted))
+            .filter(|person| person.status.is_some_and(Approval::waits))
             .count()
     }
 }
@@ -324,6 +325,7 @@ fn blocks(model: &client::Model, entries: &[&TimeEntryRow], monday: Day) -> Vec<
                 day: place_in(monday, e.day)?,
                 start: minute_of_day(e.started_ms?)?,
                 minutes: e.minutes,
+                billable: e.billable,
             })
         })
         .collect();
@@ -360,7 +362,7 @@ fn team(model: &client::Model, monday: Day) -> (bool, Vec<Person>) {
     let others = model
         .week_approvals()
         .into_iter()
-        .filter(|week| week.status == Approval::Submitted && can_approve_week(&actor, week.user))
+        .filter(|week| week.status.waits() && can_approve_week(&actor, week.user))
         .filter(|week| {
             !people
                 .iter()

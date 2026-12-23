@@ -13,7 +13,7 @@ use gpui_kit::{
 use protocol::Op;
 
 use super::{
-    ColumnLeft, ColumnRight, OpenTimesheet, Workspace,
+    ColumnLeft, ColumnRight, OpenTimesheet, WithdrawWeek, Workspace,
     menu::{self, Menu},
     planning::{WEEKDAYS, date_text, today},
     sidebar::control,
@@ -73,7 +73,7 @@ pub(super) struct Screen {
     tabs: [FocusHandle; 3],
     /// Previous week, this week, next week.
     week: [FocusHandle; 3],
-    /// Submits the shown week.
+    /// Submits the shown week, or takes it back while it waits.
     submit: FocusHandle,
     copy: FocusHandle,
     menu: Menu<Open>,
@@ -92,6 +92,10 @@ pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> State
     root.on_action(
         cx.listener(|this, _: &OpenTimesheet, window, cx| this.open_timesheet(window, cx)),
     )
+    .on_action(cx.listener(|this, _: &WithdrawWeek, window, cx| {
+        this.open_timesheet(window, cx);
+        this.withdraw_week(cx);
+    }))
 }
 
 impl Workspace {
@@ -171,12 +175,9 @@ impl Workspace {
 
     /// Whether the shown week was submitted or approved, so its time stands.
     fn week_locked(&self) -> bool {
-        self.timesheet.as_ref().is_some_and(|screen| {
-            let model = self.engine.model();
-            model
-                .week_approval(model.me(), screen.monday)
-                .is_some_and(|week| week.status.locks())
-        })
+        self.timesheet
+            .as_ref()
+            .is_some_and(|screen| self.engine.model().week_locked(screen.monday))
     }
 
     /// True if one of the page's menus was open; focus goes back to its button.
@@ -222,7 +223,7 @@ impl Workspace {
         };
         let rows = match kind {
             Open::Day => 7,
-            Open::Entry(_) => 3,
+            Open::Entry(_) => 4,
             Open::Task | Open::Add if choices.is_empty() => {
                 return self.show_toast(
                     "No other task is assigned to you. Shift+T logs time on any task.",
@@ -273,6 +274,25 @@ impl Workspace {
         };
         if self.send(vec![op], cx) {
             self.show_toast("Sent for approval", cx);
+        }
+    }
+
+    /// Takes the shown week back before it is decided; Undo sends it again.
+    fn withdraw_week(&mut self, cx: &mut Context<Self>) {
+        let Some(monday) = self.timesheet.as_ref().map(|s| s.monday) else {
+            return;
+        };
+        let waits = {
+            let model = self.engine.model();
+            model
+                .week_approval(model.me(), monday)
+                .is_some_and(|week| week.status.waits())
+        };
+        if !waits {
+            return self.show_toast("This week is not waiting for approval", cx);
+        }
+        if let Some(step) = self.edit(vec![Op::WithdrawWeek { week_start: monday }], cx) {
+            self.show_undo("Week withdrawn. Submit it again when it is ready", step, cx);
         }
     }
 }
@@ -454,6 +474,7 @@ fn standing(
         Some(Approval::Submitted) => ("Submitted", (page.info_bg, page.info_fg)),
         Some(Approval::Approved) => ("Approved", (page.ok_bg, page.ok_fg)),
         Some(Approval::Rejected) => ("Sent back", (page.bad_bg, page.bad_fg)),
+        Some(Approval::Withdrawn) => ("Withdrawn", (page.warn_bg, page.warn_fg)),
     }
 }
 
@@ -471,6 +492,7 @@ fn title(sheet: &Sheet, page: &tokens::PageColors) -> Div {
         Some(Approval::Submitted) => Some("Waiting for approval".to_owned()),
         Some(Approval::Approved) => by("Approved"),
         Some(Approval::Rejected) => by("Sent back"),
+        Some(Approval::Withdrawn) => Some("Not sent for approval".to_owned()),
     };
     let label = note
         .iter()
@@ -526,7 +548,7 @@ fn arrow(
         .child(ui::icon(glyph, 14., tokens::page(p.mode).tx3))
 }
 
-/// Workspace › Timesheet, the title, the week with its arrows, and Submit week
+/// Workspace › Timesheet, the title, the week with its arrows, and Submit week or Withdraw
 /// (`Timesheet.dc.html:104-110`).
 fn header(
     workspace: SharedString,
@@ -589,12 +611,7 @@ fn header(
                 },
             ),
         );
-    let submit = (!sheet.locked()).then(|| {
-        ui::primary("sheet-submit", "Submit week", &screen.submit, p)
-            .on_click(cx.listener(|this, _, _, cx| this.submit_week(cx)))
-            .child(ui::icon(Icon::EventStatus, 14., page.onpri))
-            .child(ui::words("Submit week"))
-    });
+    let send = send_button(sheet, &screen.submit, p, cx);
     div()
         .flex()
         .flex_wrap()
@@ -624,8 +641,38 @@ fn header(
                 .gap(px(10.))
                 .children(back)
                 .child(switch)
-                .children(submit),
+                .children(send),
         )
+}
+
+/// Submit week while its time may change, Withdraw while it waits; nothing once it is approved.
+fn send_button(
+    sheet: &Sheet,
+    focus: &FocusHandle,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Option<AnyElement> {
+    let page = tokens::page(p.mode);
+    if sheet.approval.is_some_and(Approval::waits) {
+        let withdraw = ui::outlined("sheet-withdraw", "Withdraw week", focus, p)
+            .px(px(12.))
+            .rounded(px(10.))
+            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                // It stands where Submit stood: the second press of a double click is not for it.
+                if event.click_count() < 2 {
+                    this.withdraw_week(cx);
+                }
+            }))
+            .child(ui::words("Withdraw"));
+        return Some(withdraw.into_any_element());
+    }
+    (!sheet.locked()).then(|| {
+        ui::primary("sheet-submit", "Submit week", focus, p)
+            .on_click(cx.listener(|this, _, _, cx| this.submit_week(cx)))
+            .child(ui::icon(Icon::EventStatus, 14., page.onpri))
+            .child(ui::words("Submit week"))
+            .into_any_element()
+    })
 }
 
 /// Logged, billable, what that is worth (finance members), and what is left of 40 hours

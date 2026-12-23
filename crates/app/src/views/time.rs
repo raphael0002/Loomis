@@ -521,14 +521,32 @@ impl Workspace {
         self.log_time(issue, log, cx);
     }
 
-    /// Enter or a click on an entry: change its duration or remove it.
+    /// Enter or a click on an entry: change its duration, bill it or not, or remove it.
     pub(super) fn open_entry(
         &mut self,
         id: TimeEntryId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let choices = vec![plain("Remove entry", Value::RemoveEntry)];
+        let (billable, locked) = {
+            let model = self.engine.model();
+            let Some(entry) = model.time_entry(id) else {
+                return;
+            };
+            (entry.billable, model.week_locked(entry.day))
+        };
+        if locked {
+            return self.show_toast("That week was sent for approval, so its time stands.", cx);
+        }
+        let bill = if billable {
+            "Mark as not billable"
+        } else {
+            "Mark as billable"
+        };
+        let choices = vec![
+            plain(bill, Value::EntryBillable(!billable)),
+            plain("Remove entry", Value::RemoveEntry),
+        ];
         self.show_picker(Aim::Entry(id), window, cx, |window, cx| {
             Picker::new("Time entry", choices, None, window, cx).typed(Typed {
                 offer: std::rc::Rc::new(offer_change),
@@ -561,6 +579,7 @@ impl Workspace {
         }
         let op = Op::UpdateTimeEntry {
             id,
+            billable: None,
             minutes,
             archived: minutes.is_none().then_some(true),
         };
@@ -568,6 +587,32 @@ impl Workspace {
             && minutes.is_none()
         {
             let text = format!("Removed {} from {key}.", duration_text(was.into()));
+            self.show_undo(text, step, cx);
+        }
+    }
+
+    /// Marks your entries billable or not; Undo takes it back.
+    pub(super) fn bill_entries(
+        &mut self,
+        entries: impl IntoIterator<Item = TimeEntryId>,
+        billable: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let ops = entries
+            .into_iter()
+            .map(|id| Op::UpdateTimeEntry {
+                id,
+                billable: Some(billable),
+                minutes: None,
+                archived: None,
+            })
+            .collect();
+        if let Some(step) = self.edit(ops, cx) {
+            let text = if billable {
+                "The time is now billable."
+            } else {
+                "The time is no longer billable."
+            };
             self.show_undo(text, step, cx);
         }
     }
@@ -743,12 +788,15 @@ pub(super) fn section(model: &client::Model, issue: &IssueRow) -> Section {
                 TimeSource::Manual | TimeSource::Unknown => "by hand",
             };
             let duration = duration_text(entry.minutes.into());
-            let label = format!("{day}, {duration}, {how}");
-            let shown = if entry.note.is_empty() {
-                format!("{day} · {duration}")
-            } else {
-                format!("{day} · {duration} · {}", entry.note)
-            };
+            let mut label = format!("{day}, {duration}, {how}");
+            let mut shown = format!("{day} · {duration}");
+            if !entry.billable {
+                label.push_str(", not billable");
+                shown.push_str(" · Not billable");
+            }
+            if !entry.note.is_empty() {
+                shown = format!("{shown} · {}", entry.note);
+            }
             (entry.id, label.into(), shown.into())
         })
         .collect();

@@ -362,6 +362,7 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
         | Op::SetCurrency { .. }
         | Op::SetTimeZone { .. }
         | Op::SubmitWeek { .. }
+        | Op::WithdrawWeek { .. }
         | Op::DecideWeek { .. }
         | Op::ConnectRepo { .. }
         | Op::ArchiveRepo { .. }

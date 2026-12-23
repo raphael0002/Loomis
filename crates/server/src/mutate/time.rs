@@ -2,7 +2,7 @@
 //! rows and writes. Timer minutes come from the server clock only.
 use domain::{
     Action, Day, ENTRY_MAX_MINUTES, IssueId, NOTE_MAX, ProjectId, Target, TimeEntryId, UserId, can,
-    can_edit_entry, day_holds, elapsed_minutes,
+    can_edit_entry, day_holds, elapsed_minutes, loggable,
 };
 use protocol::{Op, RejectCode, Row, TimeEntryRow};
 
@@ -36,9 +36,13 @@ impl Write {
             }
             Op::UpdateTimeEntry {
                 id,
+                billable,
                 minutes,
                 archived,
-            } => self.update_time_entry(id, minutes, archived).await,
+            } => {
+                self.update_time_entry(id, billable, minutes, archived)
+                    .await
+            }
             _ => Err(reject(RejectCode::Invalid)),
         }
     }
@@ -51,7 +55,7 @@ impl Write {
         issue: IssueId,
         day: Day,
     ) -> Result<(), MutationError> {
-        let day = day.checked().map_err(|_| reject(RejectCode::Invalid))?;
+        self.day_must_be_near(day).await?;
         self.week_must_be_open(day).await?;
         let project = self.may_log_on(issue).await?;
         let running = sqlx::query_scalar!(
@@ -130,7 +134,7 @@ impl Write {
         note: &str,
         billable: bool,
     ) -> Result<(), MutationError> {
-        let day = day.checked().map_err(|_| reject(RejectCode::Invalid))?;
+        self.day_must_be_near(day).await?;
         if !(1..=ENTRY_MAX_MINUTES).contains(&minutes) || note.chars().count() > NOTE_MAX {
             return Err(reject(RejectCode::Invalid));
         }
@@ -162,10 +166,12 @@ impl Write {
         self.entry_changed(record, true).await
     }
 
-    /// The owner changes an entry's minutes, or archives it (`Some(false)` restores it).
+    /// The owner changes an entry's minutes or whether it is billed, or archives it
+    /// (`Some(false)` restores it).
     async fn update_time_entry(
         &mut self,
         id: TimeEntryId,
+        billable: Option<bool>,
         minutes: Option<u16>,
         archived: Option<bool>,
     ) -> Result<(), MutationError> {
@@ -175,7 +181,7 @@ impl Write {
         self.week_must_be_open(stored.day).await?;
         // A running timer is stopped, never edited; a timer that logged nothing has nothing to
         // bring back.
-        let refused = stored.running && (minutes.is_some() || archived.is_some())
+        let refused = stored.running
             || minutes.is_some_and(|m| !(1..=ENTRY_MAX_MINUTES).contains(&m))
             || archived == Some(false) && minutes.is_none() && stored.minutes == 0;
         if refused {
@@ -188,7 +194,7 @@ impl Write {
         let record = sqlx::query_as!(
             TimeEntryRecord,
             r#"UPDATE time_entries
-               SET minutes = COALESCE($2, minutes),
+               SET minutes = COALESCE($2, minutes), billable = COALESCE($4, billable),
                    archived_at = CASE WHEN $3::boolean IS NULL THEN archived_at
                                       WHEN $3 THEN COALESCE(archived_at, now()) END
                WHERE id = $1
@@ -199,11 +205,28 @@ impl Write {
                    minutes, billable, note, source, archived_at IS NOT NULL AS "archived!""#,
             id.as_uuid(),
             minutes.map(i32::from),
-            archived
+            archived,
+            billable
         )
         .fetch_one(&mut *self.tx)
         .await?;
         self.entry_changed(record, true).await
+    }
+
+    /// Refuses new time on a day too far from the workspace's today.
+    async fn day_must_be_near(&mut self, day: Day) -> Result<(), MutationError> {
+        let today = sqlx::query_scalar!(
+            r#"SELECT (now() AT TIME ZONE time_zone)::date - DATE '1970-01-01' AS "day!"
+               FROM workspaces WHERE id = $1"#,
+            self.workspace.as_uuid()
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        if loggable(day, Day::from_days(today)) {
+            Ok(())
+        } else {
+            Err(reject(RejectCode::Invalid))
+        }
     }
 
     /// The issue's project, when the actor may log time on it (anyone who may edit it).

@@ -1,9 +1,10 @@
 //! Entity rows streamed to clients. Archive is a field: rows are never deleted.
 use domain::{
-    AttachmentId, CommentId, CycleId, Day, ExpenseId, Filter, GitLinkId, Grouping, IssueId,
-    IssueType, LabelId, Layout, MembershipStatus, MilestoneId, NotificationId, Order, Priority,
-    ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, SortKey, StatusCategory,
-    TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId, WorkflowStateId, WorkspaceRole,
+    Approval, AttachmentId, CommentId, CycleId, Day, ExpenseId, Filter, GitLinkId, Grouping,
+    IssueId, IssueType, LabelId, Layout, MembershipStatus, MilestoneId, NotificationId, Order,
+    Priority, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, SortKey,
+    StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId,
+    WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -624,13 +625,65 @@ pub struct RecurringRow {
 
 /// One person's timesheet for one week, Monday to Sunday.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "WireWeek", into = "WireWeek")]
 pub struct WeekApprovalRow {
     pub user: UserId,
     pub week_start: Day,
-    pub status: domain::Approval,
-    #[serde(default)]
+    pub status: Approval,
     pub note: String,
-    /// Who decided it; absent while submitted.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Who decided it; absent while submitted or withdrawn.
     pub decided_by: Option<UserId>,
+}
+
+/// How a week approval travels and is stored. The first desktop versions cannot read a row whose
+/// `status` they do not know, so a withdrawn week says `Rejected` there, which is open too, and
+/// `withdrawn` beside it, which they skip.
+#[derive(Serialize, Deserialize)]
+struct WireWeek {
+    user: UserId,
+    week_start: Day,
+    status: String,
+    #[serde(default)]
+    note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    decided_by: Option<UserId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    withdrawn: bool,
+}
+
+impl From<WeekApprovalRow> for WireWeek {
+    fn from(row: WeekApprovalRow) -> Self {
+        let status = match row.status {
+            Approval::Submitted => "Submitted",
+            Approval::Approved => "Approved",
+            Approval::Rejected | Approval::Withdrawn => "Rejected",
+        };
+        Self {
+            user: row.user,
+            week_start: row.week_start,
+            status: status.to_owned(),
+            note: row.note,
+            decided_by: row.decided_by,
+            withdrawn: row.status == Approval::Withdrawn,
+        }
+    }
+}
+
+impl From<WireWeek> for WeekApprovalRow {
+    fn from(wire: WireWeek) -> Self {
+        let status = match wire.status.as_str() {
+            "Submitted" => Approval::Submitted,
+            "Approved" => Approval::Approved,
+            "Rejected" if !wire.withdrawn => Approval::Rejected,
+            // Withdrawn, or a status from a newer server: shown as open, and the server decides.
+            _ => Approval::Withdrawn,
+        };
+        Self {
+            user: wire.user,
+            week_start: wire.week_start,
+            status,
+            note: wire.note,
+            decided_by: wire.decided_by,
+        }
+    }
 }

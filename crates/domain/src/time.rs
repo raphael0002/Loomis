@@ -9,6 +9,19 @@ pub fn day_holds(was: u32, now: u32) -> bool {
     now <= ENTRY_MAX_MINUTES.into() || now <= was
 }
 
+/// How many days after today time may be logged on.
+const LOG_AHEAD_DAYS: i32 = 7;
+
+/// Whether new time may go on `day`: from today's date a year back to a week ahead. Time already
+/// logged further back can still change.
+pub fn loggable(day: Day, today: Day) -> bool {
+    let (year, month, date) = today.ymd();
+    let first = Day::from_ymd(year - 1, month, date)
+        // 29 February has no date a year back.
+        .or_else(|| Day::from_ymd(year - 1, month, 28));
+    first.is_some_and(|first| (first..=today.plus(LOG_AHEAD_DAYS)).contains(&day))
+}
+
 /// Characters in a worklog note.
 pub const NOTE_MAX: usize = 500;
 /// How far back the snapshot sends your own entries.
@@ -268,19 +281,26 @@ pub fn can_edit_entry(actor: &Actor, owner: UserId) -> bool {
 }
 
 /// How a week's timesheet stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Approval {
     /// Waiting for an admin's decision.
     Submitted,
     Approved,
     /// Sent back: the week's time may change again and be resubmitted.
     Rejected,
+    /// Taken back by the person who sent it, before a decision: open again too.
+    Withdrawn,
 }
 
 impl Approval {
     /// A submitted or approved week keeps its time as submitted.
     pub fn locks(self) -> bool {
         matches!(self, Self::Submitted | Self::Approved)
+    }
+
+    /// Only a week still waiting for its decision can be decided, or withdrawn by its owner.
+    pub fn waits(self) -> bool {
+        self == Self::Submitted
     }
 }
 

@@ -18,8 +18,8 @@ use super::{
     RemoveRate, ReplyToComment, SaveAsTemplate, SaveView, SendToTriage, SetBilling, SetHoursBudget,
     SetMilestoneTarget, SetMoneyBudget, SetProjectDates, ToggleArchived, ToggleAutoTimer,
     ToggleChosen, ToggleDone, ToggleExpenseBillable, ToggleFinance, ToggleLayout, TogglePin,
-    ToggleRead, ToggleSidebar, ToggleTheme, ToggleTimer, TriageAccept, TriageDecline, Undo, ZoomIn,
-    ZoomOut, ZoomReset,
+    ToggleRead, ToggleSidebar, ToggleTheme, ToggleTimer, TriageAccept, TriageDecline, Undo,
+    WithdrawWeek, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// Where a command's keys work.
@@ -69,7 +69,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 115] = [
+pub(super) static COMMANDS: [Command; 116] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -153,6 +153,7 @@ pub(super) static COMMANDS: [Command; 115] = [
     command!("Home", OpenHome, ["g h"], scope: Free, listed: true),
     command!("My tasks", OpenMyIssues, ["g m"], scope: Free, listed: true),
     command!("Timesheet", OpenTimesheet, ["g t"], scope: Free, listed: true),
+    command!("Withdraw the week sent for approval", WithdrawWeek, ["alt-w"], scope: Free, listed: true),
     command!("Reports", OpenReports, ["g r"], scope: Free, listed: true),
     command!("Mark read or unread", ToggleRead, ["u"], scope: Inbox, listed: false),
     command!("Mark all notifications read", ReadAll, ["shift-u"], scope: Inbox, listed: true),

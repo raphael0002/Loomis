@@ -44,7 +44,9 @@ use std::{
 
 use crate::scale::px;
 use client::{Connection, Engine, EngineError, Prefs, Status, Trouble};
-use domain::{Action, IssueId, Layout, ProjectId, Target, TemplateId, WorkspaceRole, can};
+use domain::{
+    Action, Day, IssueId, Layout, ProjectId, Target, TemplateId, WorkspaceRole, can, loggable,
+};
 use gpui_kit::component::{
     Sizable as _,
     button::{ButtonCustomVariant, ButtonVariants as _},
@@ -160,6 +162,7 @@ actions!(
         OpenMyIssues,
         OpenReports,
         OpenTimesheet,
+        WithdrawWeek,
         OpenGithub,
         ConnectRepository,
         DisconnectRepository,
@@ -1256,14 +1259,28 @@ impl Workspace {
     }
 }
 
+/// As [`refused`], for time on `day`: a far-off day, a week sent for approval or a full day.
+fn refused_time(model: &client::Model, op: &Op, day: Option<Day>) -> Option<&'static str> {
+    let new = matches!(op, Op::LogTime { .. });
+    if new && day.is_some_and(|day| !loggable(day, planning::today())) {
+        Some("Time can be logged from 1 year back to 1 week ahead, so that was not saved.")
+    } else if day.is_some_and(|day| model.week_locked(day)) {
+        Some("That week was sent for approval, so its time was not changed.")
+    } else if !model.day_holds(op) {
+        Some("A day holds at most 24 hours, so that time was not saved.")
+    } else {
+        None
+    }
+}
+
 /// Why this user may not make `op`, for issue edits the rules forbid and days that are full;
 /// `None` when allowed or not yet known (the server still checks).
 fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
     let id = match op {
         Op::UpdateIssue { id, .. } | Op::MoveIssue { id, .. } => *id,
-        Op::LogTime { .. } | Op::UpdateTimeEntry { .. } => {
-            return (!model.day_holds(op))
-                .then_some("A day holds at most 24 hours, so that time was not saved.");
+        Op::LogTime { day, .. } => return refused_time(model, op, Some(*day)),
+        Op::UpdateTimeEntry { id, .. } => {
+            return refused_time(model, op, model.time_entry(*id).map(|entry| entry.day));
         }
         Op::CreateProject { .. }
         // The thread offers comment actions only to people who may use them.
@@ -1308,6 +1325,7 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::SetTimeZone { .. }
         // Approval is checked against the stored week; nobody else's time is edited here.
         | Op::SubmitWeek { .. }
+        | Op::WithdrawWeek { .. }
         | Op::DecideWeek { .. }
         | Op::CreateTemplate { .. }
         | Op::ArchiveTemplate { .. }
@@ -1375,6 +1393,7 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::SetCurrency { .. }
         | Op::SetTimeZone { .. }
         | Op::SubmitWeek { .. }
+        | Op::WithdrawWeek { .. }
         | Op::DecideWeek { .. }
         | Op::CreateTemplate { .. }
         | Op::ArchiveTemplate { .. }
