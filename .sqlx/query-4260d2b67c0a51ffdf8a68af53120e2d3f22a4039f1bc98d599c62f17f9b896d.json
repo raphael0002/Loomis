@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE issues SET\n                   title = COALESCE($2, title),\n                   description_md = COALESCE($3, description_md),\n                   priority = COALESCE($4, priority),\n                   type = COALESCE($5, type),\n                   assignee_id = CASE WHEN $6 THEN $7 ELSE assignee_id END,\n                   archived_at = CASE WHEN $8::boolean IS NULL THEN archived_at\n                                      WHEN $8 THEN COALESCE(archived_at, now()) END,\n                   parent_id = CASE WHEN $9 THEN $10 ELSE parent_id END,\n                   milestone_id = CASE WHEN $11 THEN $12 ELSE milestone_id END,\n                   due_date = CASE WHEN $13 THEN DATE '1970-01-01' + $14::integer\n                                   ELSE due_date END,\n                   estimate_points = CASE WHEN $15 THEN $16 ELSE estimate_points END,\n                   cycle_id = CASE WHEN $17 THEN $18 ELSE cycle_id END,\n                   start_date = CASE WHEN $19 THEN DATE '1970-01-01' + $20::integer\n                                     ELSE start_date END,\n                   first_start_date = CASE WHEN ($13 OR $19) AND first_due_date IS NULL\n                                           THEN COALESCE(first_start_date, start_date)\n                                           ELSE first_start_date END,\n                   first_due_date = CASE WHEN ($13 OR $19) AND first_start_date IS NULL\n                                         THEN COALESCE(first_due_date, due_date)\n                                         ELSE first_due_date END,\n                   bar_color = CASE WHEN $21 THEN $22 ELSE bar_color END\n               WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Int2",
+        "Text",
+        "Bool",
+        "Uuid",
+        "Bool",
+        "Bool",
+        "Uuid",
+        "Bool",
+        "Uuid",
+        "Bool",
+        "Int4",
+        "Bool",
+        "Int2",
+        "Bool",
+        "Uuid",
+        "Bool",
+        "Int4",
+        "Bool",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4260d2b67c0a51ffdf8a68af53120e2d3f22a4039f1bc98d599c62f17f9b896d"
+}

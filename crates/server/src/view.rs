@@ -103,6 +103,7 @@ impl View {
             Row::Template(template) => self.sees_project(template.project),
             Row::Recurring(recurring) => self.sees_project(recurring.project),
             Row::Dependency(dependency) => self.sees_project(dependency.project),
+            Row::MilestoneLink(link) => self.sees_project(link.project),
             // A webhook URL is a secret: only those who manage the project get it.
             Row::Webhook(hook) => self.may(hook.project, Action::ManageProject),
             // Private to the person who logged it (finance views come with rates).
@@ -128,7 +129,7 @@ impl View {
             Row::Billing(billing) => self.sees_money(billing.project),
             Row::ProjectProfit(profit) => self.sees_money(profit.project),
             Row::Currency(_) => self.finance(),
-            Row::TimeZone(_) => true,
+            Row::TimeZone(_) | Row::Calendar(_) => true,
             Row::Unknown => false,
         }
     }
@@ -166,6 +167,8 @@ impl View {
             | Row::Template(_)
             | Row::Recurring(_)
             | Row::Dependency(_)
+            | Row::MilestoneLink(_)
+            | Row::Calendar(_)
             | Row::Webhook(_)
             | Row::Unknown => false,
         })

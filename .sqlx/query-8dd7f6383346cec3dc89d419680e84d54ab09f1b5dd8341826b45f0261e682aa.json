@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, key, name, color, lead_id, visibility, health,\n                   archived_at IS NOT NULL AS \"archived!\",\n                   start_date - DATE '1970-01-01' AS start,\n                   target_date - DATE '1970-01-01' AS target\n               FROM projects WHERE id = $1",
+  "query": "SELECT id, key, name, color, lead_id, visibility, health,\n               archived_at IS NOT NULL AS \"archived!\",\n               start_date - DATE '1970-01-01' AS start, target_date - DATE '1970-01-01' AS target,\n               linked_moves\n           FROM projects ORDER BY created_at",
   "describe": {
     "columns": [
       {
@@ -97,12 +97,21 @@
         "name": "target",
         "type_info": "Int4",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "linked_moves",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "projects",
+            "name": "linked_moves"
+          }
+        }
       }
     ],
     "parameters": {
-      "Left": [
-        "Uuid"
-      ]
+      "Left": []
     },
     "nullable": [
       false,
@@ -114,8 +123,9 @@
       true,
       null,
       null,
-      null
+      null,
+      false
     ]
   },
-  "hash": "eb30acd3a40ddf2ef7756ccf8116776b30c48a1293845e69742ca9f41b36711b"
+  "hash": "8dd7f6383346cec3dc89d419680e84d54ab09f1b5dd8341826b45f0261e682aa"
 }

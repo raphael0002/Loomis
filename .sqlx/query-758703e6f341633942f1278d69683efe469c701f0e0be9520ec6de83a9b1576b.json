@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE projects SET name = COALESCE($2, name), color = COALESCE($3, color),\n                   lead_id = CASE WHEN $4 THEN $5 ELSE lead_id END,\n                   health = CASE WHEN $6 THEN $7 ELSE health END,\n                   linked_moves = COALESCE($8, linked_moves)\n               WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Bool",
+        "Uuid",
+        "Bool",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "758703e6f341633942f1278d69683efe469c701f0e0be9520ec6de83a9b1576b"
+}

@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use domain::{
-    Action, AttachmentId, Day, IssueId, LabelId, MilestoneId, ProjectId, SortKey, Target, UserId,
-    attachment_name, can, can_purge, creates_cycle, estimate, issue_labels, label_color,
+    Action, AttachmentId, Day, IssueId, LabelId, MilestoneId, PlanItem, ProjectId, SortKey, Target,
+    UserId, attachment_name, can, can_purge, creates_cycle, estimate, issue_labels, label_color,
     label_name, milestone_name,
 };
 use protocol::{
@@ -87,27 +87,12 @@ impl Write {
         }
         let project = first.project;
         if on {
-            let edges = sqlx::query!(
-                "SELECT blocker_id, blocked_id FROM issue_dependencies \
-                 WHERE project_id = $1 AND removed_at IS NULL",
-                project.as_uuid()
-            )
-            .fetch_all(&mut *self.tx)
-            .await?;
-            let edges: Vec<(IssueId, IssueId)> = edges
-                .into_iter()
-                .map(|edge| {
-                    (
-                        IssueId::from_uuid(edge.blocker_id),
-                        IssueId::from_uuid(edge.blocked_id),
-                    )
-                })
-                .collect();
-            if domain::would_cycle(&edges, blocker, waits) {
+            let plan = self.schedule(project, true).await?;
+            if plan.loops(PlanItem::Issue(blocker), PlanItem::Issue(waits)) {
                 return Err(reject(RejectCode::Conflict));
             }
         }
-        let removed = sqlx::query!(
+        let stored = sqlx::query!(
             r#"INSERT INTO issue_dependencies (workspace_id, project_id, blocker_id, blocked_id,
                    removed_at)
                VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN NULL ELSE now() END)
@@ -115,7 +100,7 @@ impl Write {
                    SET removed_at = CASE WHEN $5 THEN NULL ELSE COALESCE(issue_dependencies.removed_at, now()) END
                    WHERE issue_dependencies.removed_at IS DISTINCT FROM
                          (CASE WHEN $5 THEN NULL::timestamptz ELSE now() END)
-               RETURNING removed_at IS NOT NULL AS "removed!""#,
+               RETURNING removed_at IS NOT NULL AS "removed!", rule, gap_days"#,
             self.workspace.as_uuid(),
             project.as_uuid(),
             blocker.as_uuid(),
@@ -129,7 +114,9 @@ impl Write {
             project,
             blocker,
             blocked: waits,
-            removed: removed.removed,
+            removed: stored.removed,
+            rule: db::link_rule(&stored.rule)?,
+            gap: stored.gap_days,
         });
         self.log(project, row, waits.as_uuid(), "update").await
     }
@@ -280,19 +267,7 @@ impl Write {
         if !can(&actor, Action::ManageProject, &visibility_only(visibility)) {
             return Err(reject(RejectCode::Forbidden));
         }
-        let record = sqlx::query_as!(
-            MilestoneRecord,
-            r#"UPDATE milestones SET target_date = DATE '1970-01-01' + $2::integer
-               WHERE id = $1
-               RETURNING id, project_id, name, description,
-                   target_date - DATE '1970-01-01' AS target, sort_key, false AS "archived!""#,
-            id.as_uuid(),
-            target.map(Day::days)
-        )
-        .fetch_one(&mut *self.tx)
-        .await?;
-        let row = Row::Milestone(MilestoneRow::try_from(record)?);
-        self.log(project, row, id.as_uuid(), "update").await
+        self.save_target(id, target).await
     }
 
     async fn require_milestone(
@@ -421,7 +396,8 @@ impl Write {
             r#"INSERT INTO milestones (id, workspace_id, project_id, name, target_date, sort_key)
                VALUES ($1, $2, $3, $4, DATE '1970-01-01' + $5::integer, $6)
                RETURNING id, project_id, name, description,
-                   target_date - DATE '1970-01-01' AS target, sort_key, false AS "archived!""#,
+                   target_date - DATE '1970-01-01' AS target, sort_key, false AS "archived!",
+                   dates_locked"#,
             id.as_uuid(),
             self.workspace.as_uuid(),
             project.as_uuid(),
@@ -631,6 +607,15 @@ impl Write {
             .execute(&mut *self.tx)
             .await?;
         sqlx::query!("DELETE FROM issue_labels WHERE issue_id = $1", issue)
+            .execute(&mut *self.tx)
+            .await?;
+        sqlx::query!(
+            "DELETE FROM issue_dependencies WHERE blocker_id = $1 OR blocked_id = $1",
+            issue
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        sqlx::query!("DELETE FROM milestone_links WHERE issue_id = $1", issue)
             .execute(&mut *self.tx)
             .await?;
         sqlx::query!("DELETE FROM issues WHERE id = $1", issue)

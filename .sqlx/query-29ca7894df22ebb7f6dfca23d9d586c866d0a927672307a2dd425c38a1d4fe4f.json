@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO issue_dependencies (workspace_id, project_id, blocker_id,\n                           blocked_id, rule, gap_days, removed_at)\n                       VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $7 THEN now() END)\n                       ON CONFLICT (blocker_id, blocked_id) DO UPDATE\n                           SET rule = EXCLUDED.rule, gap_days = EXCLUDED.gap_days,\n                               removed_at = EXCLUDED.removed_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int2",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "29ca7894df22ebb7f6dfca23d9d586c866d0a927672307a2dd425c38a1d4fe4f"
+}
