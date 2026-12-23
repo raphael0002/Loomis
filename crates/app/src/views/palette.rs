@@ -329,7 +329,7 @@ impl Workspace {
             .collect();
         let model = self.engine.model();
         let key = |project| model.project(project).map_or("", |p| p.key.as_str());
-        if let Some((issue, state)) = model.move_intent(query) {
+        for (issue, state) in model.move_intent(query) {
             let issue = model.issue(issue);
             let state = model.states().find(|s| s.id == state);
             if let (Some(issue), Some(state)) = (issue, state) {

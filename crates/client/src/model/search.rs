@@ -71,29 +71,31 @@ impl Model {
     }
 
     /// "move WEB-5 to in progress", "web-5 done": an issue key plus the name, or the start of
-    /// the name, of one of its project's states.
-    pub fn move_intent(&self, query: &str) -> Option<(IssueId, WorkflowStateId)> {
+    /// the name, of its project's states. Every state that starts so, in the workflow's order.
+    pub fn move_intent(&self, query: &str) -> Vec<(IssueId, WorkflowStateId)> {
         let words = words(query);
-        let (at, issue) = words
-            .iter()
-            .enumerate()
-            .find_map(|(at, word)| Some((at, self.issue_by_key(word)?)))?;
-        let project = self.issue(issue)?.project;
+        let Some((at, issue, project)) = words.iter().enumerate().find_map(|(at, word)| {
+            let issue = self.issue_by_key(word)?;
+            Some((at, issue, self.issue(issue)?.project))
+        }) else {
+            return Vec::new();
+        };
         let rest: Vec<&str> = words
             .iter()
             .enumerate()
             .filter(|&(i, word)| i != at && word != "move")
             .map(|(_, word)| word.as_str())
             .collect();
-        let states: Vec<(String, WorkflowStateId)> = self
+        let mut states: Vec<_> = self
             .states()
             .filter(|s| s.project == project)
-            .map(|s| (s.name.to_lowercase().replace(' ', ""), s.id))
+            .map(|s| (&s.sort_key, s.name.to_lowercase().replace(' ', ""), s.id))
             .collect();
+        states.sort();
         // "to do" is the Todo state before it is "to" + the start of "Done".
         let joined = rest.concat();
-        if let Some(&(_, state)) = states.iter().find(|(name, _)| *name == joined) {
-            return Some((issue, state));
+        if let Some((.., state)) = states.iter().find(|(_, name, _)| *name == joined) {
+            return vec![(issue, *state)];
         }
         let wanted: String = rest
             .iter()
@@ -101,13 +103,13 @@ impl Model {
             .copied()
             .collect();
         if wanted.is_empty() {
-            return None;
+            return Vec::new();
         }
-        let mut starts = states.iter().filter(|(name, _)| name.starts_with(&wanted));
-        match (starts.next(), starts.next()) {
-            (Some(&(_, state)), None) => Some((issue, state)),
-            _ => None,
-        }
+        states
+            .iter()
+            .filter(|(_, name, _)| name.starts_with(&wanted))
+            .map(|(.., state)| (issue, *state))
+            .collect()
     }
 
     /// The live issue a word like `web-12` names.
