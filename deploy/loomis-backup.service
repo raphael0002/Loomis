@@ -2,6 +2,7 @@
 Description=Loomis backup (base backup, dump, retention, off-site copy)
 After=postgresql.service
 Requires=postgresql.service
+OnFailure=loomis-alert@%n.service
 
 [Service]
 Type=oneshot

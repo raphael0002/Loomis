@@ -1,0 +1,9 @@
+[Unit]
+Description=Loomis WAL archiving check, four times a day
+
+[Timer]
+OnCalendar=*-*-* 00/6:45:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

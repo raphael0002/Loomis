@@ -1,6 +1,7 @@
 [Unit]
 Description=Loomis restore test (newest backup into throwaway clusters)
 After=postgresql.service
+OnFailure=loomis-alert@%n.service
 
 [Service]
 Type=oneshot

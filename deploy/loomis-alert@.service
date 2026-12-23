@@ -1,0 +1,8 @@
+[Unit]
+Description=Mail that %i failed
+
+[Service]
+Type=oneshot
+DynamicUser=true
+EnvironmentFile=/etc/loomis/server.env
+ExecStart=/opt/loomis/deploy/alert.sh %i

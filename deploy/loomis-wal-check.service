@@ -1,0 +1,9 @@
+[Unit]
+Description=Loomis WAL archiving check
+After=postgresql.service
+OnFailure=loomis-alert@%n.service
+
+[Service]
+Type=oneshot
+User=postgres
+ExecStart=/opt/loomis/deploy/wal-check.sh

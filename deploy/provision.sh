@@ -42,12 +42,13 @@ rm -f "$rule"
 
 # Scripts and units, root-owned so neither service user can change what root runs.
 install -d -m 755 /opt/loomis /opt/loomis/releases /opt/loomis/deploy
-for file in release.sh backup.sh restore-test.sh wal-archive.sh; do
+for file in release.sh backup.sh restore-test.sh wal-archive.sh wal-check.sh alert.sh; do
 	install -m 755 "$here/$file" /opt/loomis/deploy/
 done
 install -m 644 "$here/counts.sql" /opt/loomis/deploy/
 for unit in loomis-server.service loomis-backup.service loomis-backup.timer \
-	loomis-restore-test.service loomis-restore-test.timer; do
+	loomis-restore-test.service loomis-restore-test.timer \
+	loomis-wal-check.service loomis-wal-check.timer loomis-alert@.service; do
 	install -m 644 "$here/$unit" /etc/systemd/system/
 done
 
@@ -64,7 +65,7 @@ fi
 [[ -z $(tail -c1 /etc/loomis/server.env) ]] || echo >>/etc/loomis/server.env
 for key in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET MICROSOFT_CLIENT_ID MICROSOFT_CLIENT_SECRET \
 	MICROSOFT_TENANT GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET GITHUB_REDIRECT_URL \
-	LOOMIS_PUBLIC_URL RESEND_API_KEY MAIL_FROM; do
+	LOOMIS_PUBLIC_URL RESEND_API_KEY MAIL_FROM ALERT_EMAIL; do
 	grep -q "^$key=" /etc/loomis/server.env || echo "$key=" >>/etc/loomis/server.env
 done
 if [[ ! -e /etc/loomis/backup.env ]]; then
@@ -134,9 +135,9 @@ sshd -t
 systemctl daemon-reload
 systemctl enable --now nftables
 systemctl try-reload-or-restart ssh
-systemctl enable caddy loomis-backup.timer loomis-restore-test.timer
+systemctl enable caddy loomis-backup.timer loomis-restore-test.timer loomis-wal-check.timer
 systemctl restart caddy
-systemctl start loomis-backup.timer loomis-restore-test.timer
+systemctl start loomis-backup.timer loomis-restore-test.timer loomis-wal-check.timer
 # The server starts with the first release (release.sh); enabling it now makes it survive reboots.
 systemctl enable loomis-server
 
@@ -145,5 +146,7 @@ Provisioned. Still to do by hand:
   1. Add the CI deploy key to /home/deploy/.ssh/authorized_keys.
   2. Fill /etc/loomis/server.env (sign-in clients, GitHub, mail) and caddy.env (domain); restart caddy.
      LOOMIS_PUBLIC_URL is https:// and that domain: invite links in mail start with it.
+     ALERT_EMAIL is told when a backup, a restore test or WAL archiving fails; it needs the mail
+     settings too. A whole VM that is down needs an outside uptime check on /healthz.
   3. Optional off-site copy: define a remote in /etc/loomis/rclone.conf, set BACKUP_REMOTE.
 NEXT
