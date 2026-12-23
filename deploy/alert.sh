@@ -15,7 +15,7 @@ body=$(printf '{"from":%s,"to":[%s],"subject":%s,"text":%s}' \
 	"$(json "$unit failed on $host. To see why: journalctl -u $unit -n 50")")
 
 # The key goes in through a file handle: arguments show in the process list.
-curl -fsS --max-time 30 --retry 3 --retry-connrefused \
+curl -fsS --max-time 30 --retry 3 --retry-delay 30 --retry-all-errors \
 	--config <(printf 'header = "Authorization: Bearer %s"\n' "$RESEND_API_KEY") \
 	--header 'Content-Type: application/json' --data "$body" \
 	"${MAIL_API:-https://api.resend.com/emails}" >/dev/null

@@ -6,6 +6,8 @@ OnFailure=loomis-alert@%n.service
 
 [Service]
 Type=oneshot
+# A oneshot has no limit of its own: a step that hangs would never count as failed.
+TimeoutStartSec=6h
 User=postgres
 Environment=PATH=/usr/lib/postgresql/18/bin:/usr/bin:/bin
 ExecStart=/opt/loomis/deploy/backup.sh
