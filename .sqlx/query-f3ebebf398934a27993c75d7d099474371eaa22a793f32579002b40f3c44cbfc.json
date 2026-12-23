@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE projects SET\n                   archived_at = CASE WHEN $2 THEN COALESCE(archived_at, now()) END\n               WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f3ebebf398934a27993c75d7d099474371eaa22a793f32579002b40f3c44cbfc"
+}

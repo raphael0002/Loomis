@@ -7,16 +7,22 @@ use std::collections::HashMap;
 use crate::scale::px;
 use domain::{
     Day, Health, Money, ProjectId, REVIEW_STATE as REVIEW, StatusCategory, UserId, health,
-    leaf_progress, nearest_percent, plan_at, progress_percent, progress_step,
+    leaf_progress, nearest_percent, plan_at, progress_percent, progress_step, shown_health,
 };
-use gpui_kit::{Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful, div, prelude::*};
+use gpui_kit::{
+    Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful,
+    component::{menu::DropdownMenu as _, tooltip::Tooltip},
+    div,
+    prelude::*,
+};
 
 use super::{
     CreateIssue, Layout, OpenPeople, Workspace,
     budget::{Card, MoneyFigures},
     planning::{date_text, today},
+    project_menu::project_menu,
 };
-use crate::{icons::Icon, theme::Palette, ui, ui::tokens};
+use crate::{icons::Icon, spots, theme::Palette, ui, ui::tokens};
 
 /// Avatars shown before "+N".
 const FACES: usize = 4;
@@ -57,6 +63,13 @@ fn title(
     let health = project_health(&model, project);
     drop(model);
     let stack = people_stack(this, project, p);
+    let menu = this.may_manage(project).then(|| {
+        let focus = this.focus.clone();
+        ui::icon_button_sized("project-menu", "Project menu", Icon::ChevronDown, 14., p)
+            .size(px(24.))
+            .debug_selector(|| "project-menu".to_owned())
+            .dropdown_menu(move |menu, _, _| project_menu(menu, focus.clone()))
+    });
     let invite = ui::outlined("invite", "Invite people", invite, p)
         .h(px(34.))
         .rounded(px(10.))
@@ -100,12 +113,16 @@ fn title(
                                 .id("project-title")
                                 .role(Role::Heading)
                                 .aria_label(name.clone())
+                                .relative()
                                 .min_w_0()
                                 .truncate()
                                 .text_size(px(24.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(name),
+                                .child(name)
+                                // The commands' popups open under it.
+                                .child(spots::name("project-name")),
                         )
+                        .children(menu)
                         .children(health.map(|health| health_pill(health, p))),
                 ),
         )
@@ -134,8 +151,20 @@ fn people_stack(this: &Workspace, project: ProjectId, p: &Palette) -> Stateful<D
         .map(|m| (m.user, m.name.clone()))
         .collect();
     people.sort_unstable();
+    let lead = (model.project(project).and_then(|row| row.lead))
+        .and_then(|user| model.member(user))
+        .map(|member| member.name.clone());
     drop(model);
     let count = people.len();
+    let mut label = if count == 1 {
+        "1 person".to_owned()
+    } else {
+        format!("{count} people")
+    };
+    if let Some(lead) = lead {
+        label = format!("{label}, led by {lead}");
+    }
+    let tip = SharedString::from(label.clone());
     let faces = people
         .iter()
         .take(FACES)
@@ -157,11 +186,8 @@ fn people_stack(this: &Workspace, project: ProjectId, p: &Palette) -> Stateful<D
     div()
         .id("project-people")
         .role(Role::Label)
-        .aria_label(if count == 1 {
-            "1 person".to_owned()
-        } else {
-            format!("{count} people")
-        })
+        .aria_label(label)
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .h(px(34.))
         .pl(px(4.))
         .pr(px(8.))
@@ -193,7 +219,8 @@ pub(super) fn avatar_slots(model: &client::Model) -> HashMap<UserId, usize> {
         .collect()
 }
 
-/// Schedule against leaf work done (UX-06 D8); `None` without both dates or open work.
+/// The health someone set, else schedule against leaf work done (UX-06 D8); `None` with neither,
+/// as without both dates or open work.
 pub(super) fn project_health(model: &client::Model, project: ProjectId) -> Option<Health> {
     let row = model.project(project)?;
     let category: HashMap<_, _> = model.states().map(|s| (s.id, s.category)).collect();
@@ -203,16 +230,27 @@ pub(super) fn project_health(model: &client::Model, project: ProjectId) -> Optio
         .filter_map(|i| Some((i.id, i.parent, *category.get(&i.state)?)))
         .collect();
     let (done, leaves) = leaf_progress(&issues);
-    health(row.start, row.target, today(), done, leaves)
+    let worked_out = health(row.start, row.target, today(), done, leaves);
+    shown_health(row.health, worked_out)
+}
+
+/// A health in words.
+pub(super) fn health_text(health: Health) -> &'static str {
+    match health {
+        Health::OnTrack => "On track",
+        Health::AtRisk => "At risk",
+        Health::OffTrack => "Off track",
+    }
 }
 
 /// "On track", "At risk" or "Off track" beside the project's name.
 fn health_pill(health: Health, p: &Palette) -> Stateful<Div> {
     let page = tokens::page(p.mode);
-    let (text, bg, fg, dot) = match health {
-        Health::OnTrack => ("On track", page.ok_bg, page.ok_fg, tokens::MARK_DONE),
-        Health::AtRisk => ("At risk", page.warn_bg, page.warn_fg, tokens::MARK_DOING),
-        Health::OffTrack => ("Off track", page.bad_bg, page.bad_fg, tokens::MARK_LATE),
+    let text = health_text(health);
+    let (bg, fg, dot) = match health {
+        Health::OnTrack => (page.ok_bg, page.ok_fg, tokens::MARK_DONE),
+        Health::AtRisk => (page.warn_bg, page.warn_fg, tokens::MARK_DOING),
+        Health::OffTrack => (page.bad_bg, page.bad_fg, tokens::MARK_LATE),
     };
     div()
         .id("project-health")

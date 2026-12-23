@@ -192,7 +192,10 @@ impl Workspace {
             | Value::Zone(_)
             | Value::Billing(_)
             | Value::Template(_)
-            | Value::NewIssue => {}
+            | Value::NewIssue
+            | Value::Color(_)
+            | Value::Health(_)
+            | Value::Project(_) => {}
         });
     }
 
@@ -223,7 +226,10 @@ impl Workspace {
             | Value::Zone(_)
             | Value::Billing(_)
             | Value::Template(_)
-            | Value::NewIssue => {}
+            | Value::NewIssue
+            | Value::Color(_)
+            | Value::Health(_)
+            | Value::Project(_) => {}
         });
     }
 

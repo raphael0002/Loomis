@@ -17,7 +17,11 @@ use crate::{
     motion,
     theme::{self, Palette},
     ui,
-    views::{ColumnLeft, ColumnRight, CreateProject, planning::date_text, planning::today},
+    views::{
+        ColumnLeft, ColumnRight, CreateProject,
+        planning::{date_text, today},
+        project_menu::with_project_menu,
+    },
 };
 
 /// A page of a project, as the tree lists it.
@@ -346,6 +350,7 @@ fn item(
             .child(name.clone()),
     )
     .child(ui::count(count, p));
+    let head = with_project_menu(this, head, id, &focus, cx);
     let item = div().flex().flex_col().gap(px(1.)).child(head);
     if !open {
         return item.into_any_element();

@@ -8,7 +8,10 @@ use crate::db::CycleRecord;
 
 impl Write {
     /// Managers only: cycles shape the project's plan.
-    async fn require_manager(&mut self, project: ProjectId) -> Result<(), MutationError> {
+    pub(super) async fn require_manager(
+        &mut self,
+        project: ProjectId,
+    ) -> Result<(), MutationError> {
         let (actor, visibility) = self.in_project(project).await?;
         if can(&actor, Action::ManageProject, &visibility_only(visibility)) {
             Ok(())

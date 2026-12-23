@@ -354,6 +354,7 @@ impl Workspace {
             .issues()
             .filter(|issue| {
                 project.is_none_or(|project| issue.project == project)
+                    && model.is_open(issue.project)
                     && !issue.archived
                     && !issue.triage
             })
@@ -1431,6 +1432,7 @@ fn milestones(this: &Workspace) -> Vec<(Day, String)> {
     let portfolio = this.timeline.as_ref().is_some_and(|s| s.portfolio);
     let mut shown: Vec<(Day, String)> = model
         .projects()
+        .filter(|project| !project.archived)
         .filter(|project| portfolio || Some(project.id) == this.selected)
         .flat_map(|project| model.milestones(project.id))
         .filter(|milestone| !milestone.archived)

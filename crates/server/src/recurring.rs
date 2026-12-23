@@ -18,11 +18,14 @@ struct Due {
     labels: Vec<Uuid>,
     estimate: Option<i16>,
     created_by: Uuid,
+    /// The project's.
+    archived: bool,
 }
 
 /// Makes the issues due by `today` for every live recurrence of the transaction's workspace,
 /// then moves each recurrence past them. One issue per recurrence and day (a unique index), so
-/// running it twice makes nothing twice. A project with no Todo state waits for the next run.
+/// running it twice makes nothing twice. A project with no Todo state waits for the next run. An
+/// archived project gets none, and still moves on: restoring it brings no pile of missed issues.
 pub(crate) async fn make_due(
     tx: &mut Tx,
     workspace: WorkspaceId,
@@ -32,8 +35,9 @@ pub(crate) async fn make_due(
         Due,
         r#"SELECT r.id, r.project_id, r.every_days, r.next_on - DATE '1970-01-01' AS "next_on!",
                t.title, t.name, t.description_md, t.issue_type, t.priority, t.labels, t.estimate,
-               t.created_by
+               t.created_by, p.archived_at IS NOT NULL AS "archived!"
            FROM recurring_issues r JOIN issue_templates t ON t.id = r.template_id
+               JOIN projects p ON p.id = r.project_id
            WHERE r.archived_at IS NULL AND t.archived_at IS NULL
              AND r.next_on <= DATE '1970-01-01' + $1::integer
            ORDER BY r.next_on, r.id
@@ -56,6 +60,7 @@ pub(crate) async fn make_due(
         let every = u32::try_from(repeat.every_days).unwrap_or(1);
         let (made, next) = recurrence_due(Day::from_days(repeat.next_on), today, every);
         let mut on = Day::from_days(repeat.next_on);
+        let made = if repeat.archived { 0 } else { made };
         for _ in 0..made {
             make_one(tx, workspace, &repeat, state, on).await?;
             on = on.plus(repeat.every_days);

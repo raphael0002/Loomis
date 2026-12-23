@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use crate::{Day, IssueId, StatusCategory, progress_step};
+use crate::{Day, DomainError, IssueId, StatusCategory, planning::name, progress_step};
 
 /// Public projects are readable by every workspace member; private ones only by project members.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -44,8 +44,16 @@ pub fn suggest_key(name: &str) -> Option<String> {
     valid_key(&key).then_some(key)
 }
 
-/// How a project is doing against its dates (UX-06 D8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Longest project name, in characters.
+pub const PROJECT_NAME_MAX: usize = 100;
+
+/// A project name: trimmed, 1 to 100 characters.
+pub fn project_name(raw: &str) -> Result<&str, DomainError> {
+    name(raw, PROJECT_NAME_MAX)
+}
+
+/// How a project is doing against its dates (UX-06 D8), or as a person set it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Health {
     OnTrack,
     AtRisk,
@@ -88,6 +96,11 @@ pub fn health(
     } else {
         Health::AtRisk
     })
+}
+
+/// The health a project shows: the one a person `set`, else the one worked out from its dates.
+pub fn shown_health(set: Option<Health>, worked_out: Option<Health>) -> Option<Health> {
+    set.or(worked_out)
 }
 
 /// Done and counted leaf issues: work with no sub-issues of its own, so a parent counts

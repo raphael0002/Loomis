@@ -75,7 +75,7 @@ pub use notification::{
 };
 pub use permission::{
     Action, Actor, FinanceDenied, MEMBERS_CREATE_PROJECTS_BY_DEFAULT, Target, can,
-    can_create_project, can_invite, can_manage_member, can_purge, can_set_finance,
+    can_create_project, can_invite, can_lead, can_manage_member, can_purge, can_set_finance,
     can_set_project_role, can_set_time_zone, can_view_emails, can_view_members, finance_denied,
     project_role_for,
 };
@@ -85,7 +85,10 @@ pub use planning::{
     TEMPLATE_NAME_MAX, attachment_mime, attachment_name, creates_cycle, estimate, issue_labels,
     label_color, label_name, milestone_name, recurrence_due, template_name,
 };
-pub use project::{Health, Visibility, health, leaf_progress, suggest_key, valid_key};
+pub use project::{
+    Health, PROJECT_NAME_MAX, Visibility, health, leaf_progress, project_name, shown_health,
+    suggest_key, valid_key,
+};
 pub use role::{MembershipStatus, ProjectRole, WorkspaceRole};
 pub use sort_key::SortKey;
 pub use time::{
