@@ -12,9 +12,9 @@ use std::{
 use crate::{scale::px, spots};
 use domain::{ProjectId, progress_step};
 use gpui_kit::{
-    AnimationExt, AnyElement, App, BoxShadow, Div, ElementId, FocusHandle, FontWeight, MouseButton,
-    Pixels, Rgba, Role, ScrollHandle, SharedString, Stateful, Toggled, Window, actions,
-    component::tooltip::Tooltip, div, point, prelude::*, transparent_black,
+    AnimationExt, AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, FocusHandle, FontWeight,
+    MouseButton, Pixels, Rgba, Role, ScrollHandle, SharedString, Stateful, Toggled, Window,
+    actions, component::tooltip::Tooltip, div, point, prelude::*, transparent_black,
 };
 
 use super::{
@@ -59,6 +59,11 @@ pub(super) struct Focus {
     collapse: FocusHandle,
     /// Home, Inbox, My tasks, Timesheet, Reports, Insights and Settings, from the top.
     pages: [FocusHandle; 7],
+    /// The same pages on the rail, which a peek shows beside the whole sidebar.
+    rail_pages: [FocusHandle; 7],
+    /// The rail's projects as last drawn.
+    rail_projects: Vec<FocusHandle>,
+    rail_scroll: ScrollHandle,
     new_project: FocusHandle,
     /// The workspace switcher's radio and its Create a workspace link.
     workspace: FocusHandle,
@@ -97,6 +102,9 @@ impl Focus {
             create: stop(),
             collapse: stop(),
             pages: std::array::from_fn(|_| cx.focus_handle()),
+            rail_pages: std::array::from_fn(|_| cx.focus_handle()),
+            rail_projects: Vec::new(),
+            rail_scroll: ScrollHandle::new(),
             new_project: stop(),
             workspace: stop(),
             create_workspace: stop(),
@@ -147,6 +155,28 @@ impl Focus {
         }
     }
 
+    /// The pages start the scrolled part of the sidebar.
+    fn show_page(&self, at: usize, window: &Window) {
+        let pitch = pitch(window.scale_factor());
+        self.show(pitch * at, pitch);
+    }
+
+    /// The tree ends it.
+    fn show_row(&self, at: usize, window: &Window) {
+        let pitch = pitch(window.scale_factor());
+        let all = self.scroll.bounds().size.height + self.scroll.max_offset().y;
+        self.show(all - px(BODY_END) - pitch * (self.tree.len() - at), pitch);
+    }
+
+    /// Scrolls just enough for the row from `top`, `height` tall, to be in view.
+    fn show(&self, top: Pixels, height: Pixels) {
+        let (view, most) = (self.scroll.bounds().size.height, self.scroll.max_offset().y);
+        let now = self.scroll.offset();
+        let y = now.y.min(view - top - height).max(-top);
+        self.scroll
+            .set_offset(point(now.x, y.clamp(-most, Pixels::ZERO)));
+    }
+
     /// A project chosen from anywhere shows its pages again.
     pub(super) fn reveal(&mut self, project: ProjectId) {
         self.closed.remove(&project);
@@ -160,32 +190,22 @@ fn pitch(scale: f32) -> Pixels {
     whole(ROW) + whole(1.)
 }
 
-/// Up and Down move inside the pages or the tree, each of which is one Tab stop; J and K still
-/// walk the tasks.
+/// Up and Down move inside `group`, which is one Tab stop; J and K still walk the tasks. `show`
+/// scrolls the row at a place into view.
 fn walked(
     group: Stateful<Div>,
     rows: fn(&Focus) -> &[FocusHandle],
+    show: fn(&Focus, usize, &Window),
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let step = move |this: &Workspace, by: isize, window: &mut Window, cx: &mut App| {
-        let (rows, scroll) = (rows(&this.sidebar), &this.sidebar.scroll);
+        let rows = rows(&this.sidebar);
         let at = rows.iter().position(|row| row.is_focused(window));
         let next = at.and_then(|at| at.checked_add_signed(by));
-        let Some((next, row)) = next.and_then(|next| Some((next, rows.get(next)?))) else {
-            return;
-        };
-        row.focus(window, cx);
-        let pitch = pitch(window.scale_factor());
-        // The pages start the scrolled part of the sidebar and the tree ends it.
-        let (view, most) = (scroll.bounds().size.height, scroll.max_offset().y);
-        let top = if this.sidebar.pages.contains(row) {
-            pitch * next
-        } else {
-            view + most - px(BODY_END) - pitch * (rows.len() - next)
-        };
-        let now = scroll.offset();
-        let y = now.y.min(view - top - pitch).max(-top);
-        scroll.set_offset(point(now.x, y.clamp(-most, Pixels::ZERO)));
+        if let Some((next, row)) = next.and_then(|next| Some((next, rows.get(next)?))) {
+            row.focus(window, cx);
+            show(&this.sidebar, next, window);
+        }
     };
     group
         .key_context(CONTEXT)
@@ -359,6 +379,13 @@ impl Workspace {
         }
     }
 
+    /// After a click the arrows walk the tasks; the keyboard stays in the sidebar.
+    fn leave_sidebar(&self, event: &ClickEvent, window: &mut Window, cx: &mut App) {
+        if !matches!(event, ClickEvent::Keyboard(_)) {
+            self.focus.focus(window, cx);
+        }
+    }
+
     /// Ctrl+Alt+← and →: the previous or next project, wrapping around.
     pub(super) fn step_project(
         &mut self,
@@ -500,7 +527,7 @@ pub(super) fn place(
         let p = theme::palette(cx);
         // The state being folded to, so the tree never holds both sidebars at once.
         let shown: AnyElement = if this.prefs.hidden() {
-            rail::render(this, cx).into_any_element()
+            rail::render(this, window, cx).into_any_element()
         } else {
             div()
                 .w(px(this.width))
@@ -523,7 +550,7 @@ pub(super) fn place(
     if !this.prefs.hidden() {
         return (Some(render(this, window, cx).into_any_element()), None);
     }
-    let rail = rail::render(this, cx).into_any_element();
+    let rail = rail::render(this, window, cx).into_any_element();
     if !this.peek {
         return (Some(rail), None);
     }
@@ -737,7 +764,7 @@ fn nav(
         0 => "My tasks, G then M".to_owned(),
         n => format!("My tasks, {n} open, G then M"),
     };
-    let stops = page_stops(this, window);
+    let stops = page_stops(this, &this.sidebar.pages, window);
     let group = div()
         .id("sidebar-pages")
         .flex()
@@ -787,12 +814,11 @@ fn nav(
             }),
         )
         .children(plain_pages(this, &stops, p));
-    walked(group, |focus| &focus.pages, cx)
+    walked(group, |focus| &focus.pages, Focus::show_page, cx)
 }
 
 /// The pages' handles, one of them a Tab stop: the focused one, else the open page, else Home.
-fn page_stops(this: &Workspace, window: &Window) -> [FocusHandle; 7] {
-    let pages = &this.sidebar.pages;
+fn page_stops(this: &Workspace, pages: &[FocusHandle; 7], window: &Window) -> [FocusHandle; 7] {
     let open = [
         this.showing(Kind::Home),
         this.inbox.is_some(),

@@ -1,11 +1,13 @@
 //! The collapsed sidebar: a 68 px rail of icons, each named in a tooltip.
 use crate::scale::px;
 use crate::ui::tokens;
-use gpui_kit::{Div, ElementId, FocusHandle, Role, SharedString, Stateful, div, prelude::*};
+use gpui_kit::{
+    Div, ElementId, FocusHandle, Role, SharedString, Stateful, Window, div, prelude::*,
+};
 
 use domain::{clock_text, seconds_clock_text};
 
-use super::{Workspace, projects, tip, title_bar::Menu};
+use super::{Workspace, page_stops, projects, tip, title_bar::Menu, walked};
 use crate::{
     icons::Icon,
     theme::{self, Palette},
@@ -140,30 +142,22 @@ fn unread_dot(p: &Palette) -> Div {
         .border_color(tokens::sidebar(p.mode).bg)
 }
 
-/// Expand, Create task and the main pages.
-fn pages(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Vec<Stateful<Div>> {
-    let mut focus = |id: &'static str| this.sidebar.keyed(&SharedString::from(id), cx);
-    let (expand, create, home, inbox, mine, timesheet, reports, insights, settings) = (
-        focus("rail-expand"),
-        focus("rail-create"),
-        focus("rail-home"),
-        focus("rail-inbox"),
-        focus("rail-my-issues"),
-        focus("rail-timesheet"),
-        focus("rail-reports"),
-        focus("rail-insights"),
-        focus("rail-settings"),
-    );
+/// The main pages, one Tab stop.
+fn pages(
+    this: &Workspace,
+    p: &Palette,
+    window: &Window,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let stops = page_stops(this, &this.sidebar.rail_pages, window);
     let unread = this.engine.model().unread() > 0;
-    let expand = expand_button(&expand, p);
-    let create = create_button(&create, p);
     let nav = [
         button(
             "rail-home",
             "Home, G then H",
             Icon::Home,
             this.showing(Kind::Home),
-            &home,
+            &stops[0],
             p,
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenHome), cx)),
@@ -176,7 +170,7 @@ fn pages(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Vec<
             },
             Icon::Inbox,
             this.inbox.is_some(),
-            &inbox,
+            &stops[1],
             p,
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInbox), cx))
@@ -186,7 +180,7 @@ fn pages(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Vec<
             "My tasks, G then M",
             Icon::Tasks,
             this.showing(Kind::MyIssues),
-            &mine,
+            &stops[2],
             p,
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenMyIssues), cx)),
@@ -195,7 +189,7 @@ fn pages(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Vec<
             "Timesheet, G then T",
             Icon::Clock,
             this.timesheet.is_some(),
-            &timesheet,
+            &stops[3],
             p,
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenTimesheet), cx)),
@@ -204,7 +198,7 @@ fn pages(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Vec<
             "Reports, G then R",
             Icon::Reports,
             this.reports.is_some(),
-            &reports,
+            &stops[4],
             p,
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenReports), cx)),
@@ -213,7 +207,7 @@ fn pages(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Vec<
             "Insights, Ctrl+Shift+I",
             Icon::Insights,
             this.insights.is_some(),
-            &insights,
+            &stops[5],
             p,
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInsights), cx)),
@@ -222,24 +216,51 @@ fn pages(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Vec<
             "Settings, Ctrl+Shift+M",
             Icon::Settings,
             this.people.is_some(),
-            &settings,
+            &stops[6],
             p,
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx)),
     ];
-    let mut all = vec![expand, create];
-    all.extend(nav);
-    all
+    let group = div()
+        .id("rail-pages")
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(4.))
+        .children(nav);
+    walked(group, |focus| &focus.rail_pages, |_, _, _| {}, cx)
 }
 
-/// One button per project.
-fn shortcuts(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Vec<Stateful<Div>> {
+/// One button per project, all of them one Tab stop: the focused one, else the selected project,
+/// else the first.
+fn shortcuts(
+    this: &mut Workspace,
+    p: &Palette,
+    window: &Window,
+    cx: &mut Context<Workspace>,
+) -> Vec<Stateful<Div>> {
     let screen = this.screen_open();
-    projects(this, p)
-        .into_iter()
-        .map(|(id, name, color)| {
+    let all = projects(this, p);
+    let rows: Vec<FocusHandle> = all
+        .iter()
+        .map(|(id, ..)| {
             let element = SharedString::from(format!("rail-project-{id}"));
-            let focus = this.sidebar.keyed(&element, cx);
+            this.sidebar.keyed(&element, cx)
+        })
+        .collect();
+    let stop = rows
+        .iter()
+        .position(|row| row.is_focused(window))
+        .or_else(|| all.iter().position(|(id, ..)| this.selected == Some(*id)))
+        .unwrap_or(0);
+    this.sidebar.rail_projects.clone_from(&rows);
+    all.into_iter()
+        .zip(rows)
+        .enumerate()
+        .map(|(at, ((id, name, color), focus))| {
+            let element = SharedString::from(format!("rail-project-{id}"));
+            let focus = focus.tab_stop(at == stop);
             let current = this.selected == Some(id) && !screen;
             let (fill, ring) = (
                 if current {
@@ -280,9 +301,10 @@ fn shortcuts(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> 
                     fill,
                 ))
                 .focus_visible(move |style| style.border_color(ring))
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_click(cx.listener(move |this, event, window, cx| {
                     this.issue_dialog = None;
                     this.select_project(id, window, cx);
+                    this.leave_sidebar(event, window, cx);
                 }))
                 .child(ui::icon(Icon::Project, 16., color));
             tip(control, name)
@@ -351,10 +373,16 @@ fn timer(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Stat
     )
 }
 
-pub(super) fn render(this: &mut Workspace, cx: &mut Context<Workspace>) -> Stateful<Div> {
+pub(super) fn render(
+    this: &mut Workspace,
+    window: &Window,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
     let p = theme::palette(cx);
-    let pages = pages(this, &p, cx);
-    let shortcuts = shortcuts(this, &p, cx);
+    let expand = this.sidebar.keyed(&"rail-expand".into(), cx);
+    let create = this.sidebar.keyed(&"rail-create".into(), cx);
+    let pages = pages(this, &p, window, cx);
+    let shortcuts = shortcuts(this, &p, window, cx);
     let timer = timer(this, &p, cx);
     div()
         .id("rail")
@@ -373,7 +401,9 @@ pub(super) fn render(this: &mut Workspace, cx: &mut Context<Workspace>) -> State
         .pb(px(10.))
         .bg(tokens::sidebar(p.mode).bg)
         .text_color(tokens::sidebar(p.mode).tx)
-        .children(pages)
+        .child(expand_button(&expand, &p))
+        .child(create_button(&create, &p))
+        .child(pages)
         .child(
             div()
                 .flex_none()
@@ -382,19 +412,23 @@ pub(super) fn render(this: &mut Workspace, cx: &mut Context<Workspace>) -> State
                 .my(px(8.))
                 .bg(tokens::sidebar(p.mode).ctl_bd),
         )
-        .child(
+        .child(walked(
             div()
                 .id("rail-projects")
                 .flex_1()
                 .min_h_0()
                 .w_full()
                 .overflow_y_scroll()
+                .track_scroll(&this.sidebar.rail_scroll)
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(4.))
                 .children(shortcuts),
-        )
+            |focus| &focus.rail_projects,
+            |focus, at, _| focus.rail_scroll.scroll_to_item(at),
+            cx,
+        ))
         .child(workspaces(this, &p, cx))
         .child(timer)
         .child(account(this, &p, cx))

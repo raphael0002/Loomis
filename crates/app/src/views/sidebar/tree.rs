@@ -11,7 +11,7 @@ use gpui_kit::{
     Window, div, prelude::*,
 };
 
-use super::{Project, Workspace, row, tip, walked};
+use super::{Focus, Project, Workspace, row, tip, walked};
 use crate::{
     icons::Icon,
     motion,
@@ -171,6 +171,7 @@ pub(super) fn render(
                 .gap(px(1.))
                 .children(items),
             |focus| &focus.tree,
+            Focus::show_row,
             cx,
         ))
         .when(empty, |tree| {
@@ -325,10 +326,7 @@ fn item(
         this.issue_dialog = None;
         this.select_project(id, window, cx);
         this.show_project_pages(id, true, cx);
-        // After a click the arrows walk the tasks; the keyboard stays in the tree.
-        if !matches!(event, ClickEvent::Keyboard(_)) {
-            this.focus.focus(window, cx);
-        }
+        this.leave_sidebar(event, window, cx);
     }))
     .on_action(cx.listener(move |this, _: &ColumnRight, _, cx| {
         this.show_project_pages(id, true, cx);
