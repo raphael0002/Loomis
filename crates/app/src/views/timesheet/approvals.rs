@@ -111,7 +111,7 @@ fn row(
         None => format!("{}, {word}", person.name),
     };
     let decide = focus
-        .filter(|_| person.status == Some(Approval::Submitted))
+        .filter(|_| person.status.is_some_and(Approval::waits))
         .map(|focus| decision(at, person, focus, p, cx));
     let hov = page.row_hov_card;
     div()

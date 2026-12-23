@@ -738,9 +738,11 @@ impl Workspace {
                 }
             }
             Aim::Entry(id) => {
+                let id = *id;
                 if value == Value::RemoveEntry {
-                    let id = *id;
                     self.change_entry(id, None, cx);
+                } else if let Value::EntryBillable(billable) = value {
+                    self.bill_entries([id], billable, cx);
                 }
             }
             Aim::Budget(project, kind) => {
@@ -1136,6 +1138,7 @@ impl Workspace {
             | Value::Due(_)
             | Value::Estimate(_)
             | Value::Minutes(_)
+            | Value::EntryBillable(_)
             | Value::RemoveEntry
             | Value::ClearBudget
             | Value::Zone(_)

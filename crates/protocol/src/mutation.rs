@@ -200,9 +200,12 @@ pub enum Op {
         note: String,
         billable: bool,
     },
-    /// Changes your entry's minutes, or archives it (`archived: false` is its Undo).
+    /// Changes your entry's minutes or whether it is billed, or archives it (`archived: false` is
+    /// its Undo).
     UpdateTimeEntry {
         id: TimeEntryId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        billable: Option<bool>,
         #[serde(default)]
         minutes: Option<u16>,
         #[serde(default)]
@@ -276,6 +279,10 @@ pub enum Op {
         week_start: Day,
         #[serde(default)]
         note: String,
+    },
+    /// Takes back your own week before anyone decided it; its time may change again.
+    WithdrawWeek {
+        week_start: Day,
     },
     /// An admin's decision on someone's submitted week: approving or rejecting it.
     DecideWeek {

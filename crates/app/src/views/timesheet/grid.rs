@@ -44,6 +44,7 @@ pub(super) struct Row {
     issue: IssueId,
     cells: [FocusHandle; 7],
     remove: FocusHandle,
+    billable: FocusHandle,
 }
 
 /// The cell being typed in, and what it read before.
@@ -104,6 +105,7 @@ impl Grid {
             issue,
             cells: std::array::from_fn(|_| stop()),
             remove: stop(),
+            billable: stop(),
         });
     }
 
@@ -212,6 +214,7 @@ impl Workspace {
             .filter(|((_, had), minutes)| had != minutes)
             .map(|((id, _), minutes)| Op::UpdateTimeEntry {
                 id: *id,
+                billable: None,
                 minutes: (minutes > 0).then_some(minutes),
                 archived: (minutes == 0).then_some(true),
             })
@@ -328,6 +331,23 @@ impl Workspace {
         self.show_toast(text, cx);
     }
 
+    /// Bills all of a row's week, or none of it (`Timesheet.dc.html:286`).
+    fn bill_row(&mut self, issue: IssueId, billable: bool, cx: &mut Context<Self>) {
+        self.save_cell(cx);
+        let Some(monday) = self.timesheet.as_ref().map(|screen| screen.monday) else {
+            return;
+        };
+        let entries: Vec<TimeEntryId> = self
+            .engine
+            .model()
+            .my_entries()
+            .filter(|e| e.issue == issue && e.billable != billable)
+            .filter(|e| place_in(monday, e.day).is_some())
+            .map(|e| e.id)
+            .collect();
+        self.bill_entries(entries, billable, cx);
+    }
+
     /// Takes a row and its week's time off the sheet; Undo brings the time back.
     fn remove_row(&mut self, issue: IssueId, window: &mut Window, cx: &mut Context<Self>) {
         self.save_cell(cx);
@@ -344,6 +364,7 @@ impl Workspace {
                 .filter(|e| e.issue == issue && place_in(monday, e.day).is_some())
                 .map(|e| Op::UpdateTimeEntry {
                     id: e.id,
+                    billable: None,
                     minutes: None,
                     archived: Some(true),
                 })
@@ -669,7 +690,7 @@ fn task_row(
                 .text_color(page.tx)
                 .child(sum_text(task.row.total)),
         )
-        .child(billable(at, task, page))
+        .child(billable(at, task, sheet, &row.billable, page, cx))
 }
 
 /// The row's ✕, which shows under the pointer or the keys.
@@ -761,24 +782,54 @@ fn task_name(
         .children(remove)
 }
 
-/// Whether the row's time is billed. It only tells: logged time keeps the flag it was logged with.
-fn billable(at: usize, task: &Task, page: &tokens::PageColors) -> Div {
+/// Whether the row's time is billed; a press changes it, unless the week is locked or nothing is
+/// logged.
+fn billable(
+    at: usize,
+    task: &Task,
+    sheet: &Sheet,
+    focus: &FocusHandle,
+    page: &tokens::PageColors,
+    cx: &mut Context<Workspace>,
+) -> Div {
     let (label, ink) = match (task.row.billable, task.row.total) {
         (0, 0) => ("Nothing logged yet", page.b4),
         (0, _) => ("Not billable", page.b4),
         (billed, total) if billed == total => ("Billable", page.ok_fg),
         _ => ("Partly billable", page.ok_fg),
     };
+    let (issue, all) = (task.issue, task.row.billable == task.row.total);
+    let still = sheet.locked() || task.row.total == 0;
+    let tip = if still {
+        label.to_owned()
+    } else {
+        format!("{label}. Click to change")
+    };
+    let hov = page.hov;
     div().w(relative(BILLABLE)).flex_none().pl(px(6.)).child(
         div()
             .id(("sheet-billable", at))
-            .role(Role::Image)
-            .aria_label(label)
+            .debug_selector(move || format!("sheet-billable-{at}"))
             .size(px(28.))
             .flex()
             .items_center()
             .justify_center()
-            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .map(|mark| {
+                if still {
+                    return mark.role(Role::Image).aria_label(label);
+                }
+                mark.role(Role::Button)
+                    .aria_label(SharedString::from(format!("{label}, {}", task.title)))
+                    .track_focus(focus)
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .cursor_pointer()
+                    .hover(move |mark| mark.bg(hov))
+                    .focus_visible(|mark| mark.border_color(tokens::FOCUS_RING))
+                    .on_click(cx.listener(move |this, _, _, cx| this.bill_row(issue, !all, cx)))
+            })
             .child(ui::icon(Icon::Dollar, 15., ink)),
     )
 }

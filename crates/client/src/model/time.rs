@@ -2,7 +2,7 @@
 //! writes. The server's clock decides the minutes; these show the local guess until it answers.
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use domain::{IssueId, TimeEntryId, UserId, elapsed_minutes};
+use domain::{Approval, Day, IssueId, TimeEntryId, UserId, elapsed_minutes, week_start};
 use protocol::{Op, TimeEntryRow, TimeSource, WeekApprovalRow};
 
 use super::{Model, Rows};
@@ -22,8 +22,14 @@ impl Model {
     }
 
     /// The approval of `user`'s week that starts on `monday`.
-    pub fn week_approval(&self, user: UserId, monday: domain::Day) -> Option<&WeekApprovalRow> {
+    pub fn week_approval(&self, user: UserId, monday: Day) -> Option<&WeekApprovalRow> {
         self.shown.week_approvals.get(&(user, monday))
+    }
+
+    /// Whether your week with `day` in it was submitted or approved, so its time stands.
+    pub fn week_locked(&self, day: Day) -> bool {
+        self.week_approval(self.me, week_start(day))
+            .is_some_and(|week| week.status.locks())
     }
 
     /// Every week approval held, in week then person order.
@@ -33,22 +39,33 @@ impl Model {
         weeks
     }
 
-    /// The update that puts back what `op` (an entry update) changes.
-    pub(super) fn entry_inverse(&self, op: &Op) -> Option<Op> {
-        let Op::UpdateTimeEntry {
-            id,
-            minutes,
-            archived,
-        } = op
-        else {
-            return None;
-        };
-        let was = self.shown.time_entries.get(id)?;
-        Some(Op::UpdateTimeEntry {
-            id: *id,
-            minutes: minutes.map(|_| was.minutes),
-            archived: archived.map(|_| was.archived),
-        })
+    /// The write that puts back what `op` changes: an entry update, or a week taken back, which
+    /// is sent again.
+    pub(super) fn time_inverse(&self, op: &Op) -> Option<Op> {
+        match op {
+            Op::UpdateTimeEntry {
+                id,
+                billable,
+                minutes,
+                archived,
+            } => {
+                let was = self.shown.time_entries.get(id)?;
+                Some(Op::UpdateTimeEntry {
+                    id: *id,
+                    billable: billable.map(|_| was.billable),
+                    minutes: minutes.map(|_| was.minutes),
+                    archived: archived.map(|_| was.archived),
+                })
+            }
+            Op::WithdrawWeek { week_start: day } => {
+                let was = self.week_approval(self.me, week_start(*day))?;
+                Some(Op::SubmitWeek {
+                    week_start: was.week_start,
+                    note: was.note.clone(),
+                })
+            }
+            _ => None,
+        }
     }
 
     /// All your entries that hold time: not archived, not a running timer.
@@ -69,6 +86,7 @@ impl Model {
                 id,
                 minutes: Some(minutes),
                 archived,
+                ..
             } => match self.time_entry(*id) {
                 Some(entry) if !archived.unwrap_or(entry.archived) => (*id, entry.day, *minutes),
                 _ => return true,
@@ -184,10 +202,14 @@ pub(super) fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         }
         Op::UpdateTimeEntry {
             id,
+            billable,
             minutes,
             archived,
         } => {
             if let Some(entry) = rows.time_entries.get_mut(id) {
+                if let Some(billable) = billable {
+                    entry.billable = *billable;
+                }
                 if let Some(minutes) = minutes {
                     entry.minutes = *minutes;
                 }
@@ -196,7 +218,9 @@ pub(super) fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
                 }
             }
         }
-        Op::SubmitWeek { .. } | Op::DecideWeek { .. } => apply_approval(rows, me, op),
+        Op::SubmitWeek { .. } | Op::WithdrawWeek { .. } | Op::DecideWeek { .. } => {
+            apply_approval(rows, me, op);
+        }
         _ => {}
     }
 }
@@ -204,33 +228,43 @@ pub(super) fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
 /// The optimistic effect of a week approval write.
 fn apply_approval(rows: &mut Rows, me: UserId, op: &Op) {
     match op {
-        Op::SubmitWeek { week_start, note } => {
-            let key = (me, domain::week_start(*week_start));
+        Op::SubmitWeek {
+            week_start: day,
+            note,
+        } => {
+            let key = (me, week_start(*day));
             rows.week_approvals.insert(
                 key,
                 WeekApprovalRow {
                     user: me,
                     week_start: key.1,
-                    status: domain::Approval::Submitted,
+                    status: Approval::Submitted,
                     note: note.trim().to_owned(),
                     decided_by: None,
                 },
             );
         }
+        Op::WithdrawWeek { week_start: day } => {
+            if let Some(week) = rows.week_approvals.get_mut(&(me, week_start(*day)))
+                && week.status.waits()
+            {
+                week.status = Approval::Withdrawn;
+            }
+        }
         Op::DecideWeek {
             user,
-            week_start,
+            week_start: day,
             approved,
             note,
         } => {
-            let key = (*user, domain::week_start(*week_start));
+            let key = (*user, week_start(*day));
             if let Some(week) = rows.week_approvals.get_mut(&key)
-                && week.status == domain::Approval::Submitted
+                && week.status.waits()
             {
                 week.status = if *approved {
-                    domain::Approval::Approved
+                    Approval::Approved
                 } else {
-                    domain::Approval::Rejected
+                    Approval::Rejected
                 };
                 week.decided_by = Some(me);
                 note.trim().clone_into(&mut week.note);

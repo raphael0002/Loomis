@@ -274,7 +274,7 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         Op::SetBudget { project, kind, .. } => Some(Entity::Budget(*project, *kind)),
         Op::AddExpense { id, .. } | Op::UpdateExpense { id, .. } => Some(Entity::Expense(*id)),
         Op::SetBilling { project, .. } => Some(Entity::Billing(*project)),
-        Op::SubmitWeek { week_start, .. } => {
+        Op::SubmitWeek { week_start, .. } | Op::WithdrawWeek { week_start } => {
             Some(Entity::Week(me, domain::week_start(*week_start)))
         }
         Op::DecideWeek {
@@ -443,7 +443,9 @@ impl Model {
                 id: *id,
                 archived: self.shown.attachments.get(id)?.archived,
             }),
-            Op::UpdateTimeEntry { .. } => self.entry_inverse(op),
+            Op::UpdateTimeEntry { .. } | Op::WithdrawWeek { .. } => {
+                self.time_inverse(op)
+            }
             Op::CreateTemplate { .. }
             | Op::ArchiveTemplate { .. }
             | Op::CreateRecurring { .. }
@@ -1053,6 +1055,7 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::LogTime { .. }
         | Op::UpdateTimeEntry { .. }
         | Op::SubmitWeek { .. }
+        | Op::WithdrawWeek { .. }
         | Op::DecideWeek { .. } => time::apply_op(me, rows, op),
         Op::SetRate { .. }
         | Op::ArchiveRate { .. }
@@ -1215,6 +1218,7 @@ fn apply_people_op(rows: &mut Rows, op: &Op) {
         | Op::SetCurrency { .. }
         | Op::SetTimeZone { .. }
         | Op::SubmitWeek { .. }
+        | Op::WithdrawWeek { .. }
         | Op::DecideWeek { .. }
         | Op::ConnectRepo { .. }
         | Op::ArchiveRepo { .. }
@@ -1300,6 +1304,7 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::SetCurrency { .. }
         | Op::SetTimeZone { .. }
         | Op::SubmitWeek { .. }
+        | Op::WithdrawWeek { .. }
         | Op::DecideWeek { .. }
         | Op::ConnectRepo { .. }
         | Op::ArchiveRepo { .. }

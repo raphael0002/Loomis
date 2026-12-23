@@ -64,6 +64,7 @@ impl Workspace {
     fn retime_entry(&mut self, id: TimeEntryId, minutes: u16, cx: &mut Context<Self>) {
         let op = Op::UpdateTimeEntry {
             id,
+            billable: None,
             minutes: Some(minutes),
             archived: None,
         };
@@ -75,6 +76,7 @@ impl Workspace {
     fn delete_entry(&mut self, id: TimeEntryId, cx: &mut Context<Self>) {
         let op = Op::UpdateTimeEntry {
             id,
+            billable: None,
             minutes: None,
             archived: Some(true),
         };
@@ -359,7 +361,7 @@ fn entry(
         .children(menu)
 }
 
-/// Fifteen minutes more or less, and Delete (`Timesheet.dc.html:275`).
+/// Fifteen minutes more or less, billable or not, and Delete (`Timesheet.dc.html:275`).
 fn entry_menu(
     block: &Block,
     screen: &Screen,
@@ -405,9 +407,30 @@ fn entry_menu(
             }))
         })
         .collect();
+    let billable = block.billable;
+    let bill = menu::item(
+        "sheet-entry-billable",
+        screen.menu.rows().get(2),
+        menu::Text {
+            name: if billable {
+                "Mark as not billable"
+            } else {
+                "Mark as billable"
+            }
+            .to_owned(),
+            mark: menu::Mark::Icon(Icon::Dollar),
+            ..menu::Text::default()
+        },
+        false,
+        page,
+    )
+    .on_click(cx.listener(move |this, _, window, cx| {
+        this.close_timesheet_menu(window, cx);
+        this.bill_entries([id], !billable, cx);
+    }));
     let delete = menu::item(
         "sheet-entry-delete",
-        screen.menu.rows().get(2),
+        screen.menu.rows().get(3),
         menu::Text {
             name: "Delete entry".to_owned(),
             mark: menu::Mark::Icon(Icon::Bin),
@@ -426,5 +449,6 @@ fn entry_menu(
     let title = format!("{} · {}", block.title, total_text(block.minutes.into()));
     drop_menu(title, 230., page, cx)
         .children(rows)
+        .child(bill)
         .child(div().w(relative(1.)).child(delete))
 }

@@ -187,6 +187,7 @@ impl Workspace {
             | Value::Due(_)
             | Value::Estimate(_)
             | Value::Minutes(_)
+            | Value::EntryBillable(_)
             | Value::RemoveEntry
             | Value::ClearBudget
             | Value::Zone(_)
@@ -218,6 +219,7 @@ impl Workspace {
             | Value::Due(_)
             | Value::Estimate(_)
             | Value::Minutes(_)
+            | Value::EntryBillable(_)
             | Value::RemoveEntry
             | Value::ClearBudget
             | Value::Zone(_)

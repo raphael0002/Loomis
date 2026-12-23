@@ -1,5 +1,5 @@
-//! Weekly timesheet approval: a person submits a week, an admin decides it. The rules come from
-//! `domain::time`; this checks them against stored rows and writes.
+//! Weekly timesheet approval: a person submits a week, or takes it back, and an admin decides it.
+//! The rules come from `domain::time`; this checks them against stored rows and writes.
 use domain::{APPROVAL_NOTE_MAX, Approval, Day, UserId, can_approve_week, week_start};
 use protocol::{Op, RejectCode, Row, WeekApprovalRow};
 use uuid::Uuid;
@@ -22,6 +22,7 @@ pub(crate) fn approval(text: &str) -> Result<Approval, DbError> {
         "submitted" => Ok(Approval::Submitted),
         "approved" => Ok(Approval::Approved),
         "rejected" => Ok(Approval::Rejected),
+        "withdrawn" => Ok(Approval::Withdrawn),
         _ => Err(DbError::Stored("approval")),
     }
 }
@@ -44,6 +45,7 @@ impl Write {
     pub(super) async fn approval_op(&mut self, op: Op) -> Result<(), MutationError> {
         match op {
             Op::SubmitWeek { week_start, note } => self.submit_week(week_start, &note).await,
+            Op::WithdrawWeek { week_start } => self.withdraw_week(week_start).await,
             Op::DecideWeek {
                 user,
                 week_start,
@@ -80,6 +82,25 @@ impl Write {
         .await?;
         // An approved week is reopened only by an admin rejecting it.
         let record = record.ok_or(reject(RejectCode::Conflict))?;
+        self.approval_changed(record).await
+    }
+
+    /// Only the actor's own week is reached, and only while it waits.
+    async fn withdraw_week(&mut self, day: Day) -> Result<(), MutationError> {
+        day.checked().map_err(|_| reject(RejectCode::Invalid))?;
+        let record = sqlx::query_as!(
+            ApprovalRecord,
+            r#"UPDATE week_approvals SET status = 'withdrawn', updated_at = now()
+               WHERE user_id = $1 AND week_start = DATE '1970-01-01' + $2::integer
+                 AND status = 'submitted'
+               RETURNING user_id, week_start - DATE '1970-01-01' AS "week_start!", status, note,
+                   decided_by"#,
+            self.actor.user.as_uuid(),
+            week_start(day).days()
+        )
+        .fetch_optional(&mut *self.tx)
+        .await?
+        .ok_or(reject(RejectCode::Invalid))?;
         self.approval_changed(record).await
     }
 

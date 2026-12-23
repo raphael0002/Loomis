@@ -306,7 +306,9 @@ impl Write {
             Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => self.github_op(op).await,
             Op::CreateCycle { .. } | Op::ArchiveCycle { .. } => self.cycle_op(op).await,
             Op::SetTimeZone { name } => self.set_time_zone(&name).await,
-            Op::SubmitWeek { .. } | Op::DecideWeek { .. } => self.approval_op(op).await,
+            Op::SubmitWeek { .. } | Op::WithdrawWeek { .. } | Op::DecideWeek { .. } => {
+                self.approval_op(op).await
+            }
             Op::CreateTemplate { .. }
             | Op::ArchiveTemplate { .. }
             | Op::CreateIssueFromTemplate { .. }
