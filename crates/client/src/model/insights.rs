@@ -95,6 +95,8 @@ pub(crate) fn touches(row: &Row, scope: InsightsOf) -> bool {
         | Row::Template(_)
         | Row::Recurring(_)
         | Row::Dependency(_)
+        | Row::MilestoneLink(_)
+        | Row::Calendar(_)
         | Row::Webhook(_)
         | Row::Unknown => false,
     }

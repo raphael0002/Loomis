@@ -5,16 +5,16 @@ use std::collections::{HashMap, HashSet};
 
 use domain::{
     Action, Actor, AttachmentId, CommentId, CycleId, DEFAULT_STATES, Day, ExpenseId, GitLinkId,
-    IssueId, LabelId, MembershipStatus, MilestoneId, NotificationId, ProjectId, ProjectRole,
-    RateId, Reaction, RecurringId, RepoId, SortKey, Target, TemplateId, TimeEntryId, UserId,
-    VIEWS_MAX, ViewId, WebhookId, WorkflowStateId, can, project_role_for,
+    IssueId, LabelId, LinkedMoves, MembershipStatus, MilestoneId, NotificationId, PlanItem,
+    ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, SortKey, Target, TemplateId,
+    TimeEntryId, UserId, VIEWS_MAX, ViewId, WebhookId, WorkflowStateId, can, project_role_for,
 };
 use protocol::{
-    Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, Change, CommentRow, CycleRow,
-    DependencyRow, ExpenseRow, GitLinkRow, IssuePatch, IssueRow, LabelRow, MemberRow, MilestoneRow,
-    Mutation, NotificationRow, Op, ProjectCostRow, ProjectMemberRow, ProjectPatch,
-    ProjectProfitRow, ProjectRow, RateRow, RecurringRow, RepoRow, Row, Set, StateRow, TemplateRow,
-    TimeEntryRow, ViewRow, WebhookRow, WeekApprovalRow,
+    Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, CalendarRow, Change, CommentRow,
+    CycleRow, DependencyRow, ExpenseRow, GitLinkRow, IssuePatch, IssueRow, LabelRow, MemberRow,
+    MilestoneLinkRow, MilestoneRow, Mutation, NotificationRow, Op, ProjectCostRow,
+    ProjectMemberRow, ProjectPatch, ProjectProfitRow, ProjectRow, RateRow, RecurringRow, RepoRow,
+    Row, Set, StateRow, TemplateRow, TimeEntryRow, ViewRow, WebhookRow, WeekApprovalRow,
 };
 use uuid::Uuid;
 
@@ -23,6 +23,7 @@ mod inbox;
 mod insights;
 mod money;
 mod planning;
+mod schedule;
 mod search;
 mod thread;
 mod time;
@@ -76,6 +77,10 @@ struct Rows {
     /// Keyed by (blocker, blocked); removed ones stay with their flag.
     dependencies: HashMap<(IssueId, IssueId), DependencyRow>,
     webhooks: HashMap<WebhookId, WebhookRow>,
+    /// Keyed by milestone and task; removed ones stay with their flag.
+    milestone_links: HashMap<(MilestoneId, IssueId), MilestoneLinkRow>,
+    /// The usual week until a server says otherwise.
+    calendar: CalendarRow,
 }
 
 impl Rows {
@@ -98,6 +103,25 @@ impl Rows {
             all.put(row);
         }
         all
+    }
+
+    /// `put` for the workspace's own settings.
+    fn put_setting(&mut self, row: Row) -> Option<Entity> {
+        match row {
+            Row::Currency(currency) => {
+                self.currency = Some(currency.code);
+                Some(Entity::Currency)
+            }
+            Row::TimeZone(zone) => {
+                self.time_zone = Some(zone.name);
+                Some(Entity::TimeZone)
+            }
+            Row::Calendar(calendar) => {
+                self.calendar = calendar;
+                Some(Entity::Calendar)
+            }
+            _ => None,
+        }
     }
 
     fn put(&mut self, row: Row) -> Option<Entity> {
@@ -168,14 +192,7 @@ impl Rows {
                 self.profits.insert(profit.project, profit);
                 None
             }
-            Row::Currency(currency) => {
-                self.currency = Some(currency.code);
-                Some(Entity::Currency)
-            }
-            Row::TimeZone(zone) => {
-                self.time_zone = Some(zone.name);
-                Some(Entity::TimeZone)
-            }
+            Row::Currency(_) | Row::TimeZone(_) | Row::Calendar(_) => self.put_setting(row),
             Row::Repo(repo) => Some(Entity::Repo(keep(&mut self.repos, repo.id, repo))),
             // Written by GitHub only; no write here changes it.
             Row::GitLink(link) => {
@@ -190,6 +207,10 @@ impl Rows {
             ))),
             Row::Dependency(dependency) => {
                 Some(dependency_entity(&mut self.dependencies, dependency))
+            }
+            Row::MilestoneLink(link) => {
+                schedule::keep_link(&mut self.milestone_links, link);
+                Some(Entity::Plan)
             }
             Row::Webhook(hook) => Some(Entity::Webhook(keep(&mut self.webhooks, hook.id, hook))),
             Row::Recurring(repeat) => Some(Entity::Recurring(keep(
@@ -233,6 +254,9 @@ enum Entity {
     Template(TemplateId),
     Recurring(RecurringId),
     Dependency(IssueId, IssueId),
+    /// A move or link may change any date of a project: see `moves_many`.
+    Plan,
+    Calendar,
     Webhook(WebhookId),
     Currency,
     TimeZone,
@@ -295,6 +319,15 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         Op::AddDependency { blocker, blocked } | Op::RemoveDependency { blocker, blocked } => {
             Some(Entity::Dependency(*blocker, *blocked))
         }
+        Op::Reschedule { .. }
+        | Op::LinkTasks { .. }
+        | Op::UnlinkTasks { .. }
+        | Op::RestorePlan { .. } => Some(Entity::Plan),
+        Op::LockDates { item, .. } => Some(match item {
+            PlanItem::Issue(id) => Entity::Issue(*id),
+            PlanItem::Milestone(id) => Entity::Milestone(*id),
+        }),
+        Op::SetWorkWeek { .. } | Op::SetDayOff { .. } => Some(Entity::Calendar),
         Op::ConnectWebhook { id, .. } | Op::ArchiveWebhook { id, .. } => Some(Entity::Webhook(*id)),
         Op::CreateIssueFromTemplate { id, .. } | Op::TriageIssue { id, .. } => {
             Some(Entity::Issue(*id))
@@ -308,7 +341,14 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
 
 /// Whether `op` changes rows beyond its `entity`, which only the rows themselves can name.
 const fn moves_many(op: &Op) -> bool {
-    matches!(op, Op::CompleteCycle { .. })
+    matches!(
+        op,
+        Op::CompleteCycle { .. }
+            | Op::Reschedule { .. }
+            | Op::LinkTasks { .. }
+            | Op::UnlinkTasks { .. }
+            | Op::RestorePlan { .. }
+    )
 }
 
 #[derive(Debug)]
@@ -439,17 +479,9 @@ impl Model {
                 self.project_inverse(op)
             }
             Op::SetMilestoneTarget { id, .. } => self.target_inverse(*id),
-            Op::EditComment { id, .. } => Some(Op::EditComment {
-                id: *id,
-                body_md: self.comment(*id)?.body_md.clone(),
-            }),
-            Op::ArchiveComment { id, .. } => Some(Op::ArchiveComment {
-                id: *id,
-                archived: self.comment(*id)?.archived,
-            }),
-            Op::React {
-                comment, reaction, ..
-            } => Some(self.reaction_inverse(*comment, *reaction)),
+            Op::EditComment { .. } | Op::ArchiveComment { .. } | Op::React { .. } => {
+                self.comment_inverse(op)
+            }
             Op::CreateCycle { .. }
             | Op::ArchiveCycle { .. }
             | Op::UpdateCycle { .. }
@@ -468,6 +500,13 @@ impl Model {
             | Op::TriageIssue { .. }
             | Op::AddDependency { .. }
             | Op::RemoveDependency { .. } => self.planning_inverse(op),
+            Op::Reschedule { .. }
+            | Op::LinkTasks { .. }
+            | Op::UnlinkTasks { .. }
+            | Op::RestorePlan { .. }
+            | Op::LockDates { .. }
+            | Op::SetWorkWeek { .. }
+            | Op::SetDayOff { .. } => self.schedule_inverse(op),
             Op::ArchiveRate { .. }
             | Op::SetRate { .. }
             | Op::SetBudget { .. }
@@ -549,15 +588,32 @@ impl Model {
         self.shown.members.get(&user)
     }
 
-    /// `inverse` for an issue edit: the patched fields as they are now.
-    fn reaction_inverse(&self, comment: CommentId, reaction: Reaction) -> Op {
-        Op::React {
-            comment,
-            reaction,
-            on: self.shown.reactions.contains(&(comment, self.me, reaction)),
+    /// `inverse` for a comment's text, its archived state or a reaction on it.
+    fn comment_inverse(&self, op: &Op) -> Option<Op> {
+        match op {
+            Op::EditComment { id, .. } => Some(Op::EditComment {
+                id: *id,
+                body_md: self.comment(*id)?.body_md.clone(),
+            }),
+            Op::ArchiveComment { id, .. } => Some(Op::ArchiveComment {
+                id: *id,
+                archived: self.comment(*id)?.archived,
+            }),
+            Op::React {
+                comment, reaction, ..
+            } => Some(Op::React {
+                comment: *comment,
+                reaction: *reaction,
+                on: self
+                    .shown
+                    .reactions
+                    .contains(&(*comment, self.me, *reaction)),
+            }),
+            _ => None,
         }
     }
 
+    /// `inverse` for an issue edit: the patched fields as they are now.
     fn issue_inverse(&self, id: IssueId, patch: &IssuePatch) -> Option<Op> {
         let was = self.issue(id)?;
         let patch = IssuePatch {
@@ -579,6 +635,10 @@ impl Model {
             start: patch.start.map(|_| Set::from_option(was.start)),
             estimate: patch.estimate.map(|_| Set::from_option(was.estimate)),
             cycle: patch.cycle.map(|_| Set::from_option(was.cycle)),
+            color: patch
+                .color
+                .as_ref()
+                .map(|_| Set::from_option(was.color.clone())),
         };
         Some(Op::UpdateIssue { id, patch })
     }
@@ -609,6 +669,7 @@ impl Model {
                         .lead
                         .map(|_| was.lead.map_or(Assignee::Nobody, Assignee::User)),
                     health: patch.health.map(|_| Set::from_option(was.health)),
+                    linked_moves: patch.linked_moves.map(|_| was.linked_moves),
                 };
                 Some(Op::UpdateProject { id: *id, patch })
             }
@@ -931,6 +992,9 @@ impl Model {
                 let confirmed = self.confirmed.dependencies.get(&key).cloned();
                 restore(&mut self.shown.dependencies, key, confirmed);
             }
+            // Only writes that move many touch it, and those show every row again.
+            Entity::Plan => {}
+            Entity::Calendar => self.shown.calendar.clone_from(&self.confirmed.calendar),
             Entity::Webhook(id) => {
                 restore_map(&mut self.shown.webhooks, &self.confirmed.webhooks, id);
             }
@@ -1049,6 +1113,7 @@ fn apply_create_project(me: UserId, rows: &mut Rows, op: &Op) {
         start: None,
         target: None,
         health: None,
+        linked_moves: LinkedMoves::default(),
     });
     let role = rows.project_roles.entry((*id, me));
     role.or_insert(ProjectRole::Lead);
@@ -1133,6 +1198,13 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::ConnectWebhook { .. }
         | Op::ArchiveWebhook { .. }
         | Op::SetCurrency { .. } => money::apply_op(rows, op),
+        Op::Reschedule { .. }
+        | Op::LinkTasks { .. }
+        | Op::UnlinkTasks { .. }
+        | Op::RestorePlan { .. }
+        | Op::LockDates { .. }
+        | Op::SetWorkWeek { .. }
+        | Op::SetDayOff { .. } => schedule::apply_op(rows, op),
         Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => github::apply_op(rows, op),
         Op::SetTimeZone { name } => rows.time_zone = Some(name.clone()),
         Op::Unknown => {}
@@ -1176,6 +1248,10 @@ fn apply_create_issue(rows: &mut Rows, op: &Op) {
         estimate: None,
         logged_minutes: 0,
         triage: false,
+        dates_locked: false,
+        first_start: None,
+        first_due: None,
+        color: None,
     });
 }
 
@@ -1265,6 +1341,13 @@ fn apply_people_op(rows: &mut Rows, op: &Op) {
         | Op::PurgeIssue { .. }
         | Op::AddDependency { .. }
         | Op::RemoveDependency { .. }
+        | Op::Reschedule { .. }
+        | Op::LinkTasks { .. }
+        | Op::UnlinkTasks { .. }
+        | Op::RestorePlan { .. }
+        | Op::LockDates { .. }
+        | Op::SetWorkWeek { .. }
+        | Op::SetDayOff { .. }
         | Op::CreateTemplate { .. }
         | Op::ArchiveTemplate { .. }
         | Op::CreateIssueFromTemplate { .. }
@@ -1355,6 +1438,13 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::PurgeIssue { .. }
         | Op::AddDependency { .. }
         | Op::RemoveDependency { .. }
+        | Op::Reschedule { .. }
+        | Op::LinkTasks { .. }
+        | Op::UnlinkTasks { .. }
+        | Op::RestorePlan { .. }
+        | Op::LockDates { .. }
+        | Op::SetWorkWeek { .. }
+        | Op::SetDayOff { .. }
         | Op::CreateTemplate { .. }
         | Op::ArchiveTemplate { .. }
         | Op::CreateIssueFromTemplate { .. }

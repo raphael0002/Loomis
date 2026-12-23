@@ -46,7 +46,8 @@ use std::{
 use crate::scale::px;
 use client::{Connection, Engine, EngineError, Prefs, Status, Trouble};
 use domain::{
-    Action, Day, IssueId, Layout, ProjectId, Target, TemplateId, WorkspaceRole, can, loggable,
+    Action, Day, IssueId, Layout, PlanItem, ProjectId, Target, TemplateId, WorkspaceRole, can,
+    loggable,
 };
 use gpui_kit::component::{
     Sizable as _,
@@ -1350,6 +1351,14 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::ArchiveRecurring { .. }
         | Op::AddDependency { .. }
         | Op::RemoveDependency { .. }
+        // The timeline asks for `PlanTimeline` before it offers any of these.
+        | Op::Reschedule { .. }
+        | Op::LinkTasks { .. }
+        | Op::UnlinkTasks { .. }
+        | Op::RestorePlan { .. }
+        | Op::LockDates { .. }
+        | Op::SetWorkWeek { .. }
+        | Op::SetDayOff { .. }
         | Op::ConnectWebhook { .. }
         | Op::ArchiveWebhook { .. }
         | Op::Unknown => return None,
@@ -1420,6 +1429,14 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
             model.cycle(*id).is_some_and(|cycle| !cycle.archived)
         }
         Op::SetMilestoneTarget { id, .. } => model.milestone(*id).is_some_and(|m| !m.archived),
+        Op::RestorePlan { dates, link } => dates
+            .iter()
+            .map(|dates| dates.item)
+            .chain(link.iter().flat_map(|s| [s.link.before, s.link.after]))
+            .all(|item| plannable(model, item)),
+        Op::Reschedule { item, .. } | Op::LockDates { item, .. } => plannable(model, *item),
+        Op::LinkTasks { link, .. } => plannable(model, link.before) && plannable(model, link.after),
+        Op::UnlinkTasks { before, after } => plannable(model, *before) && plannable(model, *after),
         Op::ArchiveRepo { id, .. } => model
             .repo(*id)
             .and_then(|repo| model.project(repo.project))
@@ -1441,6 +1458,8 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::ArchiveRecurring { .. }
         | Op::AddDependency { .. }
         | Op::RemoveDependency { .. }
+        | Op::SetWorkWeek { .. }
+        | Op::SetDayOff { .. }
         | Op::ConnectWebhook { .. }
         | Op::ArchiveWebhook { .. }
         | Op::InviteMember { .. }
@@ -1457,6 +1476,14 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::ConnectRepo { .. }
         | Op::CreateCycle { .. }
         | Op::Unknown => true,
+    }
+}
+
+/// Whether `item` is still on its project's timeline.
+fn plannable(model: &client::Model, item: PlanItem) -> bool {
+    match item {
+        PlanItem::Issue(id) => model.issue(id).is_some_and(|issue| !issue.archived),
+        PlanItem::Milestone(id) => model.milestone(id).is_some_and(|m| !m.archived),
     }
 }
 
