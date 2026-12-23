@@ -24,6 +24,14 @@ pub(crate) fn words(text: impl Into<SharedString>) -> Div {
     div().text_size(px(13.)).child(text.into())
 }
 
+/// A button named by its text, which is drawn at 13 px.
+pub(crate) fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    let label = label.into();
+    Button::new(id)
+        .accessibility_label(label.clone())
+        .child(words(label).min_w_0().truncate())
+}
+
 /// An icon, tinted.
 pub(crate) fn icon(icon: Icon, size: f32, color: Rgba) -> Svg {
     svg()
@@ -604,9 +612,8 @@ pub(crate) fn popover(p: &Palette) -> Div {
 
 /// A small form button, kept out of Tab order: its key already works from the field.
 pub(crate) fn form_button(id: &'static str, label: &'static str, main: bool) -> Button {
-    let button = Button::new(id)
+    let button = text_button(id, label)
         .debug_selector(move || id.to_owned())
-        .label(label)
         .small()
         .tab_stop(false);
     if main {
@@ -704,9 +711,8 @@ pub(crate) fn dialog_footer(extra: Option<AnyElement>, cancel: Button, main: But
 
 /// A dialog's Cancel: Esc does the same.
 pub(crate) fn cancel_button(id: &'static str, focus: &FocusHandle) -> Button {
-    Button::new(id)
+    text_button(id, "Cancel")
         .debug_selector(move || id.to_owned())
-        .label("Cancel")
         .outline()
         .track_focus(focus)
         .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::views::Dismiss), cx))
@@ -714,9 +720,8 @@ pub(crate) fn cancel_button(id: &'static str, focus: &FocusHandle) -> Button {
 
 /// A dialog's main action: Ctrl+Enter, and Enter in a one-line field, do the same.
 pub(crate) fn main_button(id: &'static str, label: &'static str, focus: &FocusHandle) -> Button {
-    Button::new(id)
+    text_button(id, label)
         .debug_selector(move || id.to_owned())
-        .label(label)
         .primary()
         .track_focus(focus)
 }
@@ -728,9 +733,8 @@ pub(crate) fn action_button(
     key: &'static str,
     action: impl gpui_kit::Action,
 ) -> Button {
-    Button::new(id)
+    text_button(id, label)
         .debug_selector(move || id.to_owned())
-        .label(label)
         .outline()
         .small()
         .tooltip(format!("{label}, {key}"))
@@ -747,9 +751,8 @@ pub(crate) fn row_action_button(
     action: impl gpui_kit::Action,
 ) -> Button {
     let row = row.clone();
-    Button::new(id)
+    text_button(id, label)
         .debug_selector(move || selector.to_owned())
-        .label(label)
         .ghost()
         .small()
         .tab_stop(false)

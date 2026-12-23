@@ -518,17 +518,15 @@ fn account_head(signed_in: bool, cx: &mut Context<Workspace>) -> Div {
         .child(div().flex_1())
         .when(signed_in, |head| {
             head.child(
-                ui::Button::new("github-refresh")
+                ui::text_button("github-refresh", "Refresh")
                     .debug_selector(|| "github-refresh".to_owned())
-                    .label("Refresh")
                     .ghost()
                     .small()
                     .on_click(cx.listener(|this, _, _, cx| this.load_github_repos(cx))),
             )
             .child(
-                ui::Button::new("github-sign-out")
+                ui::text_button("github-sign-out", "Disconnect GitHub")
                     .debug_selector(|| "github-sign-out".to_owned())
-                    .label("Disconnect GitHub")
                     .ghost()
                     .small()
                     .on_click(cx.listener(|this, _, _, cx| this.sign_out_of_github(cx))),
@@ -583,9 +581,8 @@ fn sign_in_card(p: &theme::Palette, cx: &mut Context<Workspace>) -> AnyElement {
                 )),
         )
         .child(
-            ui::Button::new("github-connect")
+            ui::text_button("github-connect", "Connect with GitHub")
                 .debug_selector(|| "github-connect".to_owned())
-                .label("Connect with GitHub")
                 .primary()
                 .flex_none()
                 .on_click(cx.listener(|this, _, _, cx| this.start_github_sign_in(cx))),
@@ -627,23 +624,20 @@ fn code_card(device: &Device, p: &theme::Palette, cx: &mut Context<Workspace>) -
                 ),
         )
         .child(
-            ui::Button::new("github-cancel")
+            ui::text_button("github-cancel", "Cancel")
                 .debug_selector(|| "github-cancel".to_owned())
-                .label("Cancel")
                 .ghost()
                 .on_click(cx.listener(|this, _, _, cx| this.cancel_github_sign_in(cx))),
         )
         .child(
-            ui::Button::new("github-copy-code")
-                .label("Copy code")
+            ui::text_button("github-copy-code", "Copy code")
                 .ghost()
                 .on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
                 }),
         )
         .child(
-            ui::Button::new("github-open")
-                .label("Open GitHub")
+            ui::text_button("github-open", "Open GitHub")
                 .primary()
                 .on_click(move |_, _, cx| {
                     if crate::shell::browsable(&uri) {
@@ -666,9 +660,8 @@ fn failed_card(said: &str, p: &theme::Palette, cx: &mut Context<Workspace>) -> A
                 .child(said.to_owned()),
         )
         .child(
-            ui::Button::new("github-retry")
+            ui::text_button("github-retry", "Try again")
                 .debug_selector(|| "github-retry".to_owned())
-                .label("Try again")
                 .outline()
                 .on_click(cx.listener(|this, _, _, cx| {
                     let signed_in = this
@@ -827,9 +820,8 @@ fn repo_row(
             } else if list.may {
                 let selector = format!("github-connect-{name}");
                 row.child(
-                    ui::Button::new(("github-connect-repo", at))
+                    ui::text_button(("github-connect-repo", at), "Connect")
                         .debug_selector(move || selector.clone())
-                        .label("Connect")
                         .outline()
                         .small()
                         .on_click(cx.listener(move |this, _, _, cx| {

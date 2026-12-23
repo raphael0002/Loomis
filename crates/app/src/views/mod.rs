@@ -1784,9 +1784,8 @@ fn strip(
 }
 
 fn strip_button(id: &'static str, label: &'static str) -> ui::Button {
-    ui::Button::new(id)
+    ui::text_button(id, label)
         .debug_selector(move || id.to_owned())
-        .label(label)
         .outline()
         .small()
         .flex_none()
@@ -1833,8 +1832,7 @@ fn toast_view(
                 .active(ink.opacity(0.2));
             // Ctrl+Z does the same from the keyboard, so this is not a Tab stop.
             row.child(
-                ui::Button::new(("undo", id))
-                    .label("Undo")
+                ui::text_button(("undo", id), "Undo")
                     .custom(colours)
                     .small()
                     .tooltip("Undo, Ctrl+Z")

@@ -767,9 +767,8 @@ impl Shell {
                         .child(server),
                 )
                 .child(
-                    ui::Button::new("change-server")
+                    ui::text_button("change-server", "Change")
                         .debug_selector(|| "change-server".to_owned())
-                        .label("Change")
                         .accessibility_label("Change server")
                         .ghost()
                         .small()

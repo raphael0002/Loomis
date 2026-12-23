@@ -11,7 +11,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         Disableable, Sizable,
-        button::{Button, ButtonVariants},
+        button::ButtonVariants,
         input::{Input, InputEvent, InputState},
     },
     div,
@@ -378,14 +378,12 @@ impl Picker {
     /// Enter would do. Mouse users need no key; the keyboard order is unchanged.
     fn footer(&self, p: &theme::Palette, cx: &mut Context<Self>) -> Option<gpui_kit::Div> {
         let confirm = if self.checked.is_some() {
-            Button::new("picker-confirm")
-                .label("Done")
+            ui::text_button("picker-confirm", "Done")
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(super::Dismiss), cx))
         } else {
             self.typed.as_ref()?;
             let label = self.offer.clone().unwrap_or_else(|| "Confirm".into());
-            Button::new("picker-confirm")
-                .label(label)
+            ui::text_button("picker-confirm", label)
                 .disabled(self.offer.is_none())
                 .on_click(cx.listener(|this, _, _, cx| {
                     let text = this.query.read(cx).value().trim().to_owned();
@@ -401,9 +399,8 @@ impl Picker {
                 .justify_end()
                 .gap_2()
                 .child(
-                    Button::new("picker-cancel")
+                    ui::text_button("picker-cancel", "Cancel")
                         .debug_selector(|| "picker-cancel".to_owned())
-                        .label("Cancel")
                         .outline()
                         .small()
                         .tab_stop(false)
