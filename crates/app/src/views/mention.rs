@@ -268,7 +268,10 @@ impl Workspace {
         let Some(open) = self.open_mention(window, cx) else {
             return;
         };
-        self.mention = None;
+        // Closed rather than forgotten: with no space after it the handle may match others still.
+        if let Some(mention) = &mut self.mention {
+            mention.closed = true;
+        }
         if let Some(offer) = open.offers.get(at.unwrap_or(open.chosen)) {
             open.field.write(open.range, &offer.handle, window, cx);
         }
