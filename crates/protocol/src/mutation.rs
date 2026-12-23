@@ -1,9 +1,9 @@
 //! Client write requests. The server validates, applies and acknowledges each one.
 use domain::{
     AttachmentId, CommentId, CycleId, Day, ExpenseId, Filter, Grouping, Health, IssueId, IssueType,
-    LabelId, Layout, MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole, RateId,
-    Reaction, RecurringId, RepoId, SortKey, TemplateId, TimeEntryId, UserId, ViewId, Visibility,
-    WebhookId, WorkflowStateId, WorkspaceRole,
+    LabelId, Layout, Link, LinkedMoves, MilestoneId, NotificationId, Order, PlanItem, Priority,
+    ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, SortKey, Span, TemplateId,
+    TimeEntryId, UserId, ViewId, Visibility, WebhookId, WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -365,6 +365,46 @@ pub enum Op {
         blocker: IssueId,
         blocked: IssueId,
     },
+    /// Moves a task or milestone on the timeline, and the tasks linked after it as their project
+    /// says. `skip_days_off` plans around the company calendar.
+    Reschedule {
+        item: PlanItem,
+        to: Span,
+        skip_days_off: bool,
+    },
+    /// Links two of a project's tasks, or a task and a milestone, or changes the link they have;
+    /// the later one moves if the link needs it. One that would close a loop is refused.
+    LinkTasks {
+        link: Link<PlanItem>,
+        skip_days_off: bool,
+    },
+    UnlinkTasks {
+        before: PlanItem,
+        after: PlanItem,
+    },
+    /// Puts back dates and at most one link exactly as they were, moving nothing else: the Undo
+    /// of the three above.
+    RestorePlan {
+        dates: Vec<PlanDates>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<LinkState>,
+    },
+    /// Linked changes never move locked dates.
+    LockDates {
+        item: PlanItem,
+        locked: bool,
+    },
+    /// The days the company works, Monday first, and how long one is; owners and admins only.
+    SetWorkWeek {
+        week: [bool; 7],
+        day_minutes: u16,
+    },
+    /// Names a company day off, or with no name makes it a normal day again; owners and admins
+    /// only.
+    SetDayOff {
+        day: Day,
+        name: Option<String>,
+    },
     /// Posts a project's issue events to `url`; project managers only. `secret` signs the body
     /// and is never sent back.
     ConnectWebhook {
@@ -423,6 +463,20 @@ pub enum Op {
     Unknown,
 }
 
+/// A task's or milestone's own dates; a milestone has only `due`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanDates {
+    pub item: PlanItem,
+    pub start: Option<Day>,
+    pub due: Option<Day>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkState {
+    pub link: Link<PlanItem>,
+    pub removed: bool,
+}
+
 /// Changed fields of a cycle. Absent = unchanged; an empty name or goal clears it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CyclePatch {
@@ -466,6 +520,9 @@ pub struct IssuePatch {
     pub start: Option<Set<Day>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate: Option<Set<u16>>,
+    /// The timeline bar's own colour, `#RRGGBB`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Set<String>>,
 }
 
 /// A project's changed fields only, as `IssuePatch`.
@@ -480,6 +537,8 @@ pub struct ProjectPatch {
     /// Cleared, the project shows the health worked out from its dates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health: Option<Set<Health>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_moves: Option<LinkedMoves>,
 }
 
 /// A new value for an optional field in a patch: `Clear` empties it.

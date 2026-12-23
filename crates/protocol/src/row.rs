@@ -1,12 +1,14 @@
 //! Entity rows streamed to clients. Archive is a field: rows are never deleted.
 use domain::{
-    Approval, AttachmentId, CommentId, CycleId, Day, ExpenseId, Filter, GitLinkId, Grouping,
-    Health, IssueId, IssueType, LabelId, Layout, MembershipStatus, MilestoneId, NotificationId,
-    Order, Priority, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, SortKey,
-    StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId,
-    WorkflowStateId, WorkspaceRole,
+    Approval, AttachmentId, Calendar, CommentId, CycleId, Day, ExpenseId, Filter, GitLinkId,
+    Grouping, Health, IssueId, IssueType, LabelId, Layout, Link, LinkRule, LinkedMoves,
+    MembershipStatus, MilestoneId, NotificationId, Order, PlanItem, Priority, ProjectId,
+    ProjectRole, RateId, Reaction, RecurringId, RepoId, SortKey, StatusCategory, TemplateId,
+    TimeEntryId, UserId, ViewId, Visibility, WebhookId, WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::LinkState;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t")]
@@ -65,11 +67,39 @@ pub enum Row {
     Recurring(RecurringRow),
     /// One issue blocking another; streamed with the project.
     Dependency(DependencyRow),
+    /// A task and a milestone, one waiting on the other; streamed with the project.
+    MilestoneLink(MilestoneLinkRow),
+    /// The days the company works; every member.
+    Calendar(CalendarRow),
     /// An outgoing webhook; only project managers receive it, as it holds a secret URL.
     Webhook(WebhookRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
+}
+
+impl Row {
+    /// A stored link as it streams: between two tasks it is a dependency, which older clients
+    /// know too.
+    pub const fn plan_link(project: ProjectId, state: LinkState) -> Self {
+        let LinkState { link, removed } = state;
+        if let (PlanItem::Issue(first), PlanItem::Issue(second)) = (link.before, link.after) {
+            Self::Dependency(DependencyRow {
+                project,
+                blocker: first,
+                blocked: second,
+                removed,
+                rule: link.rule,
+                gap: link.gap,
+            })
+        } else {
+            Self::MilestoneLink(MilestoneLinkRow {
+                project,
+                link,
+                removed,
+            })
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +120,9 @@ pub struct ProjectRow {
     /// Set by a person; without it the app works the health out from the dates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health: Option<Health>,
+    /// What linked tasks do when one moves.
+    #[serde(default, skip_serializing_if = "unset")]
+    pub linked_moves: LinkedMoves,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,11 +167,22 @@ pub struct IssueRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate: Option<u16>,
     /// Minutes everyone logged on the issue (live entries).
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "unset")]
     pub logged_minutes: u32,
     /// Waiting on the Triage page: not accepted into the project's work yet.
     #[serde(default)]
     pub triage: bool,
+    /// Linked changes never move its dates.
+    #[serde(default, skip_serializing_if = "unset")]
+    pub dates_locked: bool,
+    /// The first dates it was given, once they changed: the original plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_start: Option<Day>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_due: Option<Day>,
+    /// The timeline bar's own colour, `#RRGGBB`; without it the bar takes one from the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,6 +327,8 @@ pub struct MilestoneRow {
     pub sort_key: SortKey,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default, skip_serializing_if = "unset")]
+    pub dates_locked: bool,
 }
 
 /// A time box in a project, from its first to its last day. `number` is 0 until the server numbers
@@ -361,12 +407,8 @@ pub struct TimeEntryRow {
     pub archived: bool,
 }
 
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde passes a reference"
-)]
-fn is_zero(n: &u32) -> bool {
-    *n == 0
+fn unset<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 impl TimeEntryRow {
@@ -600,6 +642,64 @@ pub struct DependencyRow {
     /// Removed dependencies stay as rows, like every archive; `false` restores one.
     #[serde(default)]
     pub removed: bool,
+    #[serde(default, skip_serializing_if = "unset")]
+    pub rule: LinkRule,
+    /// Working days between the two; below zero they overlap.
+    #[serde(default, skip_serializing_if = "unset")]
+    pub gap: i16,
+}
+
+impl DependencyRow {
+    pub const fn link(&self) -> Link<PlanItem> {
+        Link {
+            before: PlanItem::Issue(self.blocker),
+            after: PlanItem::Issue(self.blocked),
+            rule: self.rule,
+            gap: self.gap,
+        }
+    }
+}
+
+/// A task and a milestone, one waiting on the other, both in `project`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MilestoneLinkRow {
+    pub project: ProjectId,
+    pub link: Link<PlanItem>,
+    #[serde(default)]
+    pub removed: bool,
+}
+
+/// The days the company works, and how long one is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarRow {
+    /// Monday first.
+    pub week: [bool; 7],
+    pub day_minutes: u16,
+    /// By day, each once.
+    #[serde(default)]
+    pub days_off: Vec<DayOff>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DayOff {
+    pub day: Day,
+    pub name: String,
+}
+
+impl Default for CalendarRow {
+    fn default() -> Self {
+        Self {
+            week: [true, true, true, true, true, false, false],
+            day_minutes: 480,
+            days_off: Vec::new(),
+        }
+    }
+}
+
+impl CalendarRow {
+    pub fn calendar(&self) -> Calendar {
+        Calendar::new(self.week, self.days_off.iter().map(|off| off.day))
+    }
 }
 
 /// A saved shape for new issues in a project.
