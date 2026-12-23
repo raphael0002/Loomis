@@ -780,23 +780,25 @@ impl Model {
             .any(|p| self::entity(self.me, &p.mutation.op) == Some(entity))
     }
 
+    /// Shows a project as confirmed, with its statuses and this user's role in it: one still being
+    /// sent brings its own, and no other change touches them.
+    fn restore_project(&mut self, id: ProjectId) {
+        restore_map(&mut self.shown.projects, &self.confirmed.projects, id);
+        self.shown.states.retain(|_, state| state.project != id);
+        let states = self.confirmed.states.iter();
+        let own = states.filter(|(_, state)| state.project == id);
+        let own = own.map(|(id, state)| (*id, state.clone()));
+        self.shown.states.extend(own);
+        let lead = (id, self.me);
+        if !self.confirmed.project_roles.contains_key(&lead) {
+            self.shown.project_roles.remove(&lead);
+        }
+    }
+
     /// Shown row = confirmed row with the pending writes for it applied in order.
     fn recompute(&mut self, entity: Entity) {
         match entity {
-            Entity::Project(id) => {
-                let confirmed = self.confirmed.projects.get(&id).cloned();
-                restore(&mut self.shown.projects, id, confirmed);
-                // A project still being sent brings its own; no other change touches them.
-                self.shown.states.retain(|_, state| state.project != id);
-                let states = self.confirmed.states.iter();
-                let own = states.filter(|(_, state)| state.project == id);
-                let own = own.map(|(id, state)| (*id, state.clone()));
-                self.shown.states.extend(own);
-                let lead = (id, self.me);
-                if !self.confirmed.project_roles.contains_key(&lead) {
-                    self.shown.project_roles.remove(&lead);
-                }
-            }
+            Entity::Project(id) => self.restore_project(id),
             Entity::Issue(id) => {
                 let confirmed = self.confirmed.issues.get(&id).cloned();
                 restore(&mut self.shown.issues, id, confirmed);
