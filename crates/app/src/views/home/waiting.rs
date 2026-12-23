@@ -309,12 +309,16 @@ impl Workspace {
         }
         let field =
             cx.new(|cx| InputState::new(window, cx).placeholder(format!("Reply to {name}")));
-        let events = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
-            InputEvent::PressEnter { .. } => this.send_reply(window, cx),
-            // The field's border and glow follow focus.
-            InputEvent::Focus | InputEvent::Blur => cx.notify(),
-            InputEvent::Change => {}
-        });
+        let events = cx.subscribe_in(
+            &field,
+            window,
+            |this, field, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.send_reply(window, cx),
+                // The field's border and glow follow focus.
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                InputEvent::Change => this.mention_typed(field.entity_id(), cx),
+            },
+        );
         self.watch_thread(issue, cx);
         field.update(cx, |state, cx| state.focus(window, cx));
         if let Some(home) = self.home_mut() {
@@ -327,6 +331,12 @@ impl Workspace {
             });
         }
         cx.notify();
+    }
+
+    /// The reply field and the task it answers on.
+    pub(in crate::views) fn home_reply(&self) -> Option<(Entity<InputState>, IssueId)> {
+        let reply = self.home()?.reply.as_ref()?;
+        Some((reply.field.clone(), reply.issue))
     }
 
     /// Takes the reply field away and lets its thread go; true if one was open.

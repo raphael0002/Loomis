@@ -26,7 +26,7 @@ mod view;
 
 pub use comment::{
     COMMENT_MAX, MENTIONS_MAX, REACTIONS, Reaction, can_delete_comment, can_edit_comment,
-    comment_body, mention_handles,
+    comment_body, mention_at, mention_handle, mention_handles,
 };
 pub use cycles::{
     BacklogHealth, BacklogOrder, CYCLE_DAYS_MAX, CyclePhase, SprintPoints, backlog_rank,

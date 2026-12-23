@@ -225,6 +225,7 @@ impl Workspace {
                         secondary: false, ..
                     } => this.send_inbox_message(window, cx),
                     InputEvent::Change => {
+                        this.mention_typed(composer.entity_id(), cx);
                         let blank = composer.read(cx).value().trim().is_empty();
                         if let Some(inbox) = &mut this.inbox
                             && inbox.blank != blank
@@ -463,6 +464,7 @@ impl Workspace {
             state.set_value(value, window, cx);
             state.focus(window, cx);
         });
+        self.mention_typed(composer.entity_id(), cx);
     }
 
     /// Enter or Send: the message joins the chosen task's thread, and the composer empties.
@@ -1179,6 +1181,10 @@ fn lines(entry: &Entry, page: &tokens::PageColors) -> Div {
 }
 
 impl Inbox {
+    pub(super) fn composer(&self) -> Entity<InputState> {
+        self.composer.clone()
+    }
+
     /// The thread is gone (the panel let it go); the chosen one is asked for again.
     pub(super) const fn forget_thread(&mut self) {
         self.watching = None;

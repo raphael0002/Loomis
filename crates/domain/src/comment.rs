@@ -1,4 +1,6 @@
 //! Comments: what a body may be, who edits or deletes one, the reaction set, and @mentions.
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{Actor, DomainError, MembershipStatus, UserId, WorkspaceRole};
@@ -84,11 +86,10 @@ pub const MENTIONS_MAX: usize = 20;
 /// nobody; it is the email name members sign in with: ASCII letters, digits, `.`, `_` and `-`,
 /// without trailing dots. ASCII only, so it lowercases the same here and in `PostgreSQL`.
 pub fn mention_handles(body: &str) -> Vec<String> {
-    let handle_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
     let mut handles: Vec<String> = Vec::new();
     let mut previous = None;
     for (at, c) in body.char_indices() {
-        let starts = c == '@' && previous.is_none_or(|p: char| !p.is_alphanumeric() && p != '_');
+        let starts = c == '@' && !previous.is_some_and(word_char);
         previous = Some(c);
         if !starts {
             continue;
@@ -108,6 +109,34 @@ pub fn mention_handles(body: &str) -> Vec<String> {
         }
     }
     handles
+}
+
+/// The handle being written at `cursor`, a byte offset in `body`: where it stands, from its `@` to
+/// its end, and what is written before the cursor, lowercased.
+pub fn mention_at(body: &str, cursor: usize) -> Option<(Range<usize>, String)> {
+    let (written, rest) = body.split_at_checked(cursor)?;
+    let at = written.rfind('@')?;
+    let handle = &written[at + 1..];
+    if !handle.chars().all(handle_char) || written[..at].chars().next_back().is_some_and(word_char)
+    {
+        return None;
+    }
+    let left = rest.find(|c| !handle_char(c)).unwrap_or(rest.len());
+    Some((at..cursor + left, handle.to_ascii_lowercase()))
+}
+
+/// The handle that mentions the member with `email`; `None` when no `@handle` can.
+pub fn mention_handle(email: &str) -> Option<String> {
+    let handle = email.split_once('@')?.0.to_ascii_lowercase();
+    (mention_handles(&format!("@{handle}")) == [handle.as_str()]).then_some(handle)
+}
+
+fn handle_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')
+}
+
+fn word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
 }
 
 #[cfg(test)]

@@ -4,10 +4,10 @@
 use std::collections::{HashMap, HashSet};
 
 use domain::{
-    Actor, AttachmentId, CommentId, CycleId, Day, ExpenseId, GitLinkId, IssueId, LabelId,
+    Action, Actor, AttachmentId, CommentId, CycleId, Day, ExpenseId, GitLinkId, IssueId, LabelId,
     MembershipStatus, MilestoneId, NotificationId, ProjectId, ProjectRole, RateId, Reaction,
-    RecurringId, RepoId, TemplateId, TimeEntryId, UserId, VIEWS_MAX, ViewId, WebhookId,
-    WorkflowStateId, project_role_for,
+    RecurringId, RepoId, Target, TemplateId, TimeEntryId, UserId, VIEWS_MAX, ViewId, WebhookId,
+    WorkflowStateId, can, project_role_for,
 };
 use protocol::{
     Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, Change, CommentRow, CycleRow,
@@ -609,14 +609,29 @@ impl Model {
     /// This user as the permission rules see them, in `project` if given; `None` before their
     /// member row arrives.
     pub fn actor(&self, project: Option<ProjectId>) -> Option<Actor> {
-        let me = self.member(self.me)?;
-        Some(Actor {
-            user: self.me,
-            workspace_role: me.role,
-            project_role: project.and_then(|project| self.project_role(project, self.me)),
-            can_view_financials: me.finance,
-            status: me.status,
+        self.member(self.me).map(|me| self.acting(me, project))
+    }
+
+    /// The members who may open `project`.
+    pub fn readers(&self, project: &ProjectRow) -> impl Iterator<Item = &MemberRow> {
+        let target = Target {
+            visibility: project.visibility,
+            assignee: None,
+        };
+        self.members().filter(move |member| {
+            let actor = self.acting(member, Some(project.id));
+            can(&actor, Action::ViewProject, &target)
         })
+    }
+
+    fn acting(&self, member: &MemberRow, project: Option<ProjectId>) -> Actor {
+        Actor {
+            user: member.user,
+            workspace_role: member.role,
+            project_role: project.and_then(|project| self.project_role(project, member.user)),
+            can_view_financials: member.finance,
+            status: member.status,
+        }
     }
 
     /// This user's saved views, archived ones included (Undo restores them).

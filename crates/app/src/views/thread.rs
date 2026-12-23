@@ -99,6 +99,7 @@ impl Thread {
                     // The card's border follows focus and the Comment button's fade the text.
                     InputEvent::Focus | InputEvent::Blur => cx.notify(),
                     InputEvent::Change => {
+                        this.mention_typed(composer.entity_id(), cx);
                         let blank = composer.read(cx).value().trim().is_empty();
                         if let Some(panel) = &mut this.panel
                             && panel.thread.blank != blank
@@ -122,6 +123,10 @@ impl Thread {
             items: HashMap::new(),
             _events: events,
         }
+    }
+
+    pub(super) fn composer(&self) -> Entity<TextareaState> {
+        self.composer.clone()
     }
 }
 

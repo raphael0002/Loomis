@@ -12,6 +12,7 @@ mod home;
 mod inbox;
 mod insights;
 mod list;
+mod mention;
 mod menu;
 mod mine;
 mod new_issue;
@@ -201,6 +202,11 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", FocusPrevious, Some("NewIssue > Input")),
         KeyBinding::new("up", picker::Up, Some("Picker > Input")),
         KeyBinding::new("down", picker::Down, Some("Picker > Input")),
+        KeyBinding::new("up", mention::Up, Some("Mention > Input")),
+        KeyBinding::new("down", mention::Down, Some("Mention > Input")),
+        KeyBinding::new("enter", mention::Choose, Some("Mention > Input")),
+        KeyBinding::new("tab", mention::Choose, Some("Mention > Input")),
+        KeyBinding::new("escape", mention::Close, Some("Mention > Input")),
         KeyBinding::new("up", sidebar::Up, Some(sidebar::CONTEXT)),
         KeyBinding::new("down", sidebar::Down, Some(sidebar::CONTEXT)),
         // Before sign-in there is no workspace, so the sign-in screen takes these keys itself.
@@ -237,6 +243,8 @@ pub(crate) struct Workspace {
     layout_tabs: [FocusHandle; 3],
     panel: Option<panel::Panel>,
     picker: Option<panel::OpenPicker>,
+    /// The `@` being completed in a comment or message.
+    mention: Option<mention::Mention>,
     palette: Option<palette::Shown>,
     /// This device's sidebar width, hidden state, pins and recent issues.
     prefs: Prefs,
@@ -371,6 +379,7 @@ impl Workspace {
             layout_tabs: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
             panel: None,
             picker: None,
+            mention: None,
             palette: None,
             width: prefs.width().map_or(sidebar::WIDTH, sidebar::clamp),
             fold: None,
@@ -1441,10 +1450,11 @@ impl Render for Workspace {
         let lost = lost_banner(self, cx);
         let (sidebar, peeked) = sidebar::place(self, window, cx);
         let title_bar = title_bar::render(self, window, cx);
+        let mentions = self.mention_layer(window, cx);
         div()
             .id("workspace")
             .debug_selector(|| "workspace".to_owned())
-            .key_context(CONTEXT)
+            .key_context(mention::key_context(mentions.is_some()))
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::create_project))
             .on_action(cx.listener(Self::create_issue))
@@ -1485,6 +1495,7 @@ impl Render for Workspace {
             .map(|root| time_actions(root, cx))
             .map(|root| screen_actions(root, cx))
             .map(|root| thread::actions(root, cx))
+            .map(|root| mention::actions(root, cx))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .map(|root| history::actions(root, cx))
@@ -1519,6 +1530,7 @@ impl Render for Workspace {
             )
             .children(self.sheet_layer(window, cx))
             .children(peeked)
+            .children(mentions)
             .children(self.dialog_layer())
             .children(self.picker.as_ref().map(|picker| picker.layer(window)))
             .children(
