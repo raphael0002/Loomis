@@ -1,6 +1,6 @@
 //! Issue threads: comments and reactions as rows like any other, kept only for issues whose
 //! history was loaded (they are not in snapshots), plus each issue's activity.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use domain::{CommentId, IssueId, REACTIONS, Reaction, UserId};
 use protocol::{ActivityRow, CommentRow, Op, ReactionRow, Row};
@@ -12,8 +12,33 @@ use super::{Model, Rows};
 pub struct History {
     /// Oldest first.
     pub activity: Vec<ActivityRow>,
-    /// False when older history did not fit in one reply.
+    /// False when older activity, or a reaction, did not fit in the reply.
     pub complete: bool,
+    /// The oldest comment loaded, while the server has older ones.
+    older: Option<CommentId>,
+    /// When the oldest comment loaded was written.
+    since_ms: i64,
+    /// Older comments were asked for and are not here yet.
+    pub asked: bool,
+}
+
+impl History {
+    pub fn has_older(&self) -> bool {
+        self.older.is_some()
+    }
+}
+
+/// One reply with an issue's history: its newest part, or the comments older than `before`.
+#[derive(Default)]
+pub(crate) struct Page {
+    /// Oldest first.
+    pub(crate) comments: Vec<CommentRow>,
+    pub(crate) reactions: Vec<ReactionRow>,
+    pub(crate) activity: Vec<ActivityRow>,
+    pub(crate) complete: bool,
+    pub(crate) before: Option<CommentId>,
+    pub(crate) older: Option<CommentId>,
+    pub(crate) cut: bool,
 }
 
 impl Model {
@@ -72,23 +97,48 @@ impl Model {
             .collect()
     }
 
-    /// Replaces the issue's thread with the server's, keeping this user's pending writes on top.
-    pub(crate) fn load_history(
-        &mut self,
-        issue: IssueId,
-        comments: Vec<CommentRow>,
-        reactions: Vec<ReactionRow>,
-        activity: Vec<ActivityRow>,
-        complete: bool,
-    ) {
-        for rows in [&mut self.confirmed, &mut self.shown] {
-            forget(rows, issue);
+    /// Takes a page of the issue's thread, keeping this user's pending writes on top. The newest
+    /// page replaces what was loaded; an older one goes before it, unless the thread was loaded
+    /// anew after it was asked for: then there could be a gap between them.
+    pub(crate) fn load_history(&mut self, issue: IssueId, page: Page) {
+        // Older comments can be asked for; what was cut cannot.
+        let complete = page.complete || (page.older.is_some() && !page.cut);
+        let since_ms = page.comments.first().map_or(i64::MIN, |c| c.created_ms);
+        if page.before.is_some() {
+            let Some(history) = self.histories.get_mut(&issue) else {
+                return;
+            };
+            if history.older != page.before {
+                return;
+            }
+            history.complete &= complete;
+            history.older = page.older;
+            history.since_ms = since_ms;
+            history.asked = false;
+        } else {
+            for rows in [&mut self.confirmed, &mut self.shown] {
+                forget(rows, issue);
+            }
+            let history = History {
+                activity: page.activity,
+                complete,
+                older: page.older,
+                since_ms,
+                asked: false,
+            };
+            self.histories.insert(issue, history);
         }
-        self.histories.insert(issue, History { activity, complete });
-        let rows = comments
+        // One taken back while its comment was still on the server was never here to remove.
+        let ids: HashSet<CommentId> = page.comments.iter().map(|c| c.id).collect();
+        for rows in [&mut self.confirmed, &mut self.shown] {
+            rows.reactions
+                .retain(|(comment, _, _)| !ids.contains(comment));
+        }
+        let rows = page
+            .comments
             .into_iter()
             .map(Row::Comment)
-            .chain(reactions.into_iter().map(Row::Reaction));
+            .chain(page.reactions.into_iter().map(Row::Reaction));
         for row in rows {
             self.confirmed.put(row.clone());
             self.shown.put(row);
@@ -104,6 +154,14 @@ impl Model {
                 apply_comment_op(self.me, &mut self.shown, &pending.mutation.op);
             }
         }
+    }
+
+    /// Notes that `issue`'s older comments are being asked for: the `before` to ask with. `None`
+    /// when there are none, or they are on their way.
+    pub(crate) fn ask_older(&mut self, issue: IssueId) -> Option<CommentId> {
+        let history = self.histories.get_mut(&issue).filter(|h| !h.asked)?;
+        history.asked = history.older.is_some();
+        history.older
     }
 
     /// Keeps only `issue`'s thread loaded; the rest are dropped until opened again.
@@ -122,10 +180,14 @@ impl Model {
         }
     }
 
-    /// Whether a streamed row belongs here: thread rows only for loaded histories.
+    /// Whether a streamed row belongs here: thread rows only for loaded histories, and a changed
+    /// comment only if it is not among the older ones still on the server.
     pub(super) fn keeps(&self, row: &Row) -> bool {
         match row {
-            Row::Comment(comment) => self.histories.contains_key(&comment.issue),
+            Row::Comment(comment) => self
+                .histories
+                .get(&comment.issue)
+                .is_some_and(|h| !h.has_older() || comment.created_ms >= h.since_ms),
             Row::Reaction(reaction) => self.histories.contains_key(&reaction.issue),
             _ => true,
         }

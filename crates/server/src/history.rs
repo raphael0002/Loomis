@@ -9,12 +9,14 @@ use crate::{
     view::View,
 };
 
-/// Newest comments and activity rows kept per issue; the queries read one more to tell.
-// ponytail: no paging; history past these caps or the byte budget is left out.
+/// Newest comments and activity rows per reply; the queries read one more to tell.
+// ponytail: only comments page; activity past its cap or the byte budget is left out.
 const COMMENTS_MAX: usize = 500;
 const ACTIVITY_MAX: usize = 1_000;
 /// Estimated encoded bytes per reply, safely under the 1 MiB frame limit.
 const BUDGET: usize = 768 * 1024;
+/// The part of it that comments leave for their reactions and the activity.
+const REST: usize = 192 * 1024;
 /// Generous per-row overhead estimates: ids, field names and numbers.
 const COMMENT_BYTES: usize = 256;
 const REACTION_BYTES: usize = 192;
@@ -28,11 +30,13 @@ fn spend(budget: &mut usize, cost: usize) -> bool {
         .is_some()
 }
 
-/// `History` for `issue` as `view`'s member may read it: empty when they cannot see it.
+/// `History` for `issue` as `view`'s member may read it: empty when they cannot see it. With
+/// `before`, only the comments older than that one.
 pub(crate) async fn load(
     tx: &mut Tx,
     view: &View,
     issue: IssueId,
+    before: Option<CommentId>,
 ) -> Result<ServerMessage, DbError> {
     let project = sqlx::query_scalar!(
         "SELECT project_id FROM issues WHERE id = $1",
@@ -48,34 +52,50 @@ pub(crate) async fn load(
             reactions: Vec::new(),
             activity: Vec::new(),
             complete: true,
+            before,
+            older: None,
+            cut: false,
         });
     };
-    let mut budget = BUDGET;
-    let (comments, all_comments) = comments(tx, issue, &mut budget).await?;
+    let mut budget = BUDGET - REST;
+    let (comments, older) = comments(tx, issue, before, &mut budget).await?;
+    budget += REST;
     let (reactions, all_reactions) = reactions(tx, issue, project, &comments, &mut budget).await?;
-    let (activity, all_activity) = activity(tx, issue, &mut budget).await?;
+    let (activity, all_activity) = if before.is_some() {
+        (Vec::new(), true)
+    } else {
+        activity(tx, issue, &mut budget).await?
+    };
     Ok(ServerMessage::History {
         issue,
         comments,
         reactions,
         activity,
-        complete: all_comments && all_reactions && all_activity,
+        complete: older.is_none() && all_reactions && all_activity,
+        before,
+        older,
+        cut: !(all_reactions && all_activity),
     })
 }
 
-/// Newest comments that fit, oldest first; false when some were left out.
+/// Newest comments that fit, oldest first, and the oldest of them when some were left out.
 async fn comments(
     tx: &mut Tx,
     issue: IssueId,
+    before: Option<CommentId>,
     budget: &mut usize,
-) -> Result<(Vec<CommentRow>, bool), DbError> {
+) -> Result<(Vec<CommentRow>, Option<CommentId>), DbError> {
     let records = sqlx::query_as!(
         CommentRecord,
         r#"SELECT id, issue_id, project_id, author_id, parent_id, body_md,
                (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
                edited_at IS NOT NULL AS "edited!", archived_at IS NOT NULL AS "archived!"
-           FROM comments WHERE issue_id = $1 ORDER BY created_at DESC, id DESC LIMIT 501"#,
-        issue.as_uuid()
+           FROM comments
+           WHERE issue_id = $1 AND ($2::uuid IS NULL OR (created_at, id) <
+               (SELECT created_at, id FROM comments WHERE id = $2 AND issue_id = $1))
+           ORDER BY created_at DESC, id DESC LIMIT 501"#,
+        issue.as_uuid(),
+        before.map(CommentId::as_uuid)
     )
     .fetch_all(&mut **tx)
     .await?;
@@ -89,7 +109,8 @@ async fn comments(
         rows.push(row);
     }
     rows.reverse();
-    Ok((rows, complete))
+    let older = rows.first().filter(|_| !complete).map(|row| row.id);
+    Ok((rows, older))
 }
 
 async fn reactions(

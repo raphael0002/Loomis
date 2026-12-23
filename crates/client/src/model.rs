@@ -31,6 +31,7 @@ pub(crate) use insights::touches;
 pub use insights::{Insights, InsightsOf};
 pub use search::Hit;
 pub use thread::History;
+pub(crate) use thread::Page;
 
 #[derive(Debug, Clone, Default)]
 struct Rows {

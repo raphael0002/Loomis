@@ -463,9 +463,9 @@ impl Connection {
                 send(socket, reply).await?;
                 Ok(None)
             }
-            ClientMessage::LoadHistory { issue } => {
+            ClientMessage::LoadHistory { issue, before } => {
                 let mut tx = db::begin_read(&self.pool, self.workspace).await?;
-                let reply = history::load(&mut tx, &self.view, issue).await?;
+                let reply = history::load(&mut tx, &self.view, issue, before).await?;
                 tx.commit().await?;
                 send(socket, reply).await?;
                 Ok(None)

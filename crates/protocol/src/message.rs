@@ -1,5 +1,5 @@
 //! Messages per direction, so neither side can send the other's.
-use domain::{IssueId, ProjectId, UserId};
+use domain::{CommentId, IssueId, ProjectId, UserId};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -17,9 +17,12 @@ pub enum ClientMessage {
     Presence {
         viewing: Option<IssueId>,
     },
-    /// Comments, reactions and activity of an issue: loaded when it is opened.
+    /// Comments, reactions and activity of an issue: loaded when it is opened. With `before`, only
+    /// the comments older than that one and their reactions.
     LoadHistory {
         issue: IssueId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<CommentId>,
     },
     /// A project's Insights, or with `None` those of every project this viewer reads.
     LoadInsights {
@@ -56,13 +59,23 @@ pub enum ServerMessage {
         viewing: Option<IssueId>,
     },
     /// The answer to `LoadHistory`; empty when the issue is not readable. `complete` is false
-    /// when older comments did not fit in one frame.
+    /// when something did not fit in one frame.
     History {
         issue: IssueId,
+        /// Oldest first.
         comments: Vec<CommentRow>,
         reactions: Vec<ReactionRow>,
         activity: Vec<ActivityRow>,
         complete: bool,
+        /// The `before` asked for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<CommentId>,
+        /// Ask again with this as `before` for older comments; `None` when these are the first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        older: Option<CommentId>,
+        /// Activity or reactions did not fit.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cut: bool,
     },
     /// The answer to `LoadInsights`; no report when nothing asked for is readable.
     Insights {

@@ -7,6 +7,7 @@ use std::{
 };
 
 use crate::scale::px;
+use client::Connection;
 use domain::{
     Action, CommentId, IssueId, IssueType, Priority, REACTIONS, Reaction, Target, UserId, can,
     can_delete_comment, can_edit_comment, comment_body,
@@ -17,6 +18,7 @@ use gpui_kit::{
     Window,
     component::{
         Sizable as _,
+        button::ButtonVariants as _,
         input::{InputEvent, Textarea, TextareaState},
         text::TextView,
     },
@@ -213,6 +215,18 @@ impl Workspace {
         if let Some(panel) = &mut self.panel {
             panel.thread.tab = tab;
         }
+        cx.notify();
+    }
+
+    /// Loads the comments before the oldest one shown.
+    fn show_older_comments(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &self.panel else {
+            return;
+        };
+        if self.engine.watch().borrow().connection != Connection::Online {
+            return self.show_toast("Older comments load once Loomis is back online.", cx);
+        }
+        self.engine.load_older(panel.issue);
         cx.notify();
     }
 
@@ -466,6 +480,7 @@ pub(super) struct View {
     comments: Vec<Shown>,
     activity: Vec<Activity>,
     load: Load,
+    older: Older,
     may_comment: bool,
     /// The composer's label, and what it is doing if not writing a new comment.
     composing: (SharedString, Option<String>),
@@ -475,9 +490,17 @@ pub(super) struct View {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Load {
     Loading,
-    /// Older history did not fit in one reply.
+    /// Older activity did not fit in one reply.
     Partial,
     Complete,
+}
+
+/// The comments before the oldest one shown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Older {
+    None,
+    OnServer,
+    Loading,
 }
 
 /// "Ada" "moved it from Todo to In progress" "2m ago".
@@ -634,6 +657,11 @@ pub(super) fn view(
             Some(history) if !history.complete => Load::Partial,
             Some(_) => Load::Complete,
         },
+        older: match history {
+            Some(history) if history.asked => Older::Loading,
+            Some(history) if history.has_older() => Older::OnServer,
+            _ => Older::None,
+        },
         may_comment: may_comment(model, issue),
         composing,
     }
@@ -788,17 +816,17 @@ pub(super) fn render(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let loading = view.load == Load::Loading;
-    let counts = [view.comments.len(), view.activity.len()];
+    let more = if view.older == Older::None { "" } else { "+" };
+    let counts = [
+        format!("{}{more}", view.comments.len()),
+        view.activity.len().to_string(),
+    ];
     let tabs: Vec<_> = [Tab::Comments, Tab::Activity]
         .into_iter()
         .zip(counts)
         .map(|(tab, count)| {
             let name = tab.name();
-            let count = if loading {
-                "…".to_owned()
-            } else {
-                count.to_string()
-            };
+            let count = if loading { "…".to_owned() } else { count };
             let label = if loading {
                 format!("{name}, loading")
             } else {
@@ -863,8 +891,21 @@ fn comments_tab(
         .gap(px(14.));
     if view.load == Load::Loading {
         list = list.child(note("thread-loading", "Loading comments…", p));
-    } else if view.load == Load::Partial {
-        list = list.child(note("thread-partial", "Older comments are not shown.", p));
+    }
+    if view.older != Older::None {
+        let loading = view.older == Older::Loading;
+        let label = if loading {
+            "Loading older comments…"
+        } else {
+            "Show older comments"
+        };
+        list = list.child(
+            ui::text_button("older-comments", label)
+                .debug_selector(|| "older-comments".to_owned())
+                .ghost()
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| this.show_older_comments(cx))),
+        );
     }
     if view.load != Load::Loading && view.comments.is_empty() {
         list = list.child(note("thread-empty", "No comments yet.", p));

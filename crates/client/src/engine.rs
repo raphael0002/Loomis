@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use domain::{AttachmentId, IssueId, ProjectId, RepoId, UserId, WorkspaceId};
+use domain::{AttachmentId, CommentId, IssueId, ProjectId, RepoId, UserId, WorkspaceId};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
     ActivityRow, Change, ClientMessage, CommentRow, Envelope, MAX_FRAME, Mutation, NotificationRow,
@@ -37,7 +37,7 @@ use uuid::Uuid;
 use crate::{
     auth::{Auth, AuthError},
     cache::{Cache, CacheError},
-    model::{InsightsOf, Model, touches},
+    model::{InsightsOf, Model, Page, touches},
 };
 
 const FIRST_RETRY: Duration = Duration::from_millis(250);
@@ -173,6 +173,9 @@ enum Command {
     Retry,
     /// Load this issue's history now and again after each reconnect or snapshot; `None` stops.
     Watch(Option<IssueId>),
+    /// Load the watched issue's comments older than this one. Dropped while offline: connecting
+    /// loads the thread anew.
+    Older(IssueId, CommentId),
     /// Keep this project's Insights loaded and current; `None` stops.
     Insights(Option<InsightsOf>),
 }
@@ -346,6 +349,20 @@ impl Engine {
         }
     }
 
+    /// Loads the next older comments of the open thread, once at a time. Does nothing offline:
+    /// reconnecting loads the thread anew.
+    pub fn load_older(&self, issue: IssueId) {
+        if self.watch().borrow().connection != Connection::Online {
+            return;
+        }
+        let before = self.shared.model().ask_older(issue);
+        if let (Some(before), Some(commands)) = (before, &self.commands) {
+            // As in `open_thread`: a closed channel has nothing left to load.
+            let _ = commands.send(Command::Older(issue, before));
+        }
+        self.shared.changed();
+    }
+
     /// Demo mode, which has no server: opens `issue`'s thread from `seed`, a JSON list of
     /// `{ "issue", "comments", "activity" }`, as if it had loaded. Issues not in it get an empty one.
     pub fn open_seeded_thread(&self, issue: IssueId, seed: &str) -> Result<(), CacheError> {
@@ -364,7 +381,13 @@ impl Engine {
             });
         let mut model = self.shared.model();
         model.watch(Some(issue));
-        model.load_history(issue, comments, Vec::new(), activity, true);
+        let page = Page {
+            comments,
+            activity,
+            complete: true,
+            ..Page::default()
+        };
+        model.load_history(issue, page);
         drop(model);
         self.shared.changed();
         Ok(())
@@ -709,6 +732,7 @@ impl SyncTask {
                         self.shared.connection(Connection::Connecting, None);
                         return true;
                     }
+                    Some(Command::Older(..)) => {}
                     Some(Command::Watch(issue)) => self.watching = issue,
                     Some(Command::Insights(scope)) => self.insights.scope = scope,
                     // Pending in the model; sent with the others once connected.
@@ -742,7 +766,10 @@ impl SyncTask {
         let mut greeting = vec![hello];
         greeting.extend(unacked.into_iter().map(ClientMessage::Mutate));
         if let Some(issue) = self.watching {
-            greeting.push(ClientMessage::LoadHistory { issue });
+            greeting.push(ClientMessage::LoadHistory {
+                issue,
+                before: None,
+            });
             greeting.push(ClientMessage::Presence {
                 viewing: Some(issue),
             });
@@ -805,7 +832,7 @@ impl SyncTask {
             match self.inbox.recv().await {
                 None => return Ended::Stop,
                 Some(Command::Token(token)) => self.token = token,
-                Some(Command::Retry) => {}
+                Some(Command::Retry | Command::Older(..)) => {}
                 Some(Command::Send(mutation)) => self.keep(&mutation),
                 Some(Command::Watch(issue)) => self.watching = issue,
                 Some(Command::Insights(scope)) => self.insights.scope = scope,
@@ -890,6 +917,13 @@ impl SyncTask {
                             return why_closed(socket).await;
                         }
                     }
+                    Some(Command::Older(issue, before)) => {
+                        let before = Some(before);
+                        let asked = send(socket, ClientMessage::LoadHistory { issue, before });
+                        if asked.await.is_err() {
+                            return why_closed(socket).await;
+                        }
+                    }
                     Some(Command::Insights(scope)) => {
                         self.insights.scope = scope;
                         if self.ask_insights(socket).await.is_err() {
@@ -919,7 +953,10 @@ impl SyncTask {
     /// Asks again for the watched issue's history, if any.
     async fn reload_history(&self, socket: &mut Socket) -> Result<(), Unsent> {
         match self.watching {
-            Some(issue) => send(socket, ClientMessage::LoadHistory { issue }).await,
+            Some(issue) => {
+                let before = None;
+                send(socket, ClientMessage::LoadHistory { issue, before }).await
+            }
             None => Ok(()),
         }
     }
@@ -987,10 +1024,21 @@ impl SyncTask {
                 reactions,
                 activity,
                 complete,
-            } => self
-                .shared
-                .model()
-                .load_history(issue, comments, reactions, activity, complete),
+                before,
+                older,
+                cut,
+            } => self.shared.model().load_history(
+                issue,
+                Page {
+                    comments,
+                    reactions,
+                    activity,
+                    complete,
+                    before,
+                    older,
+                    cut,
+                },
+            ),
             ServerMessage::Insights { project, report } => {
                 self.insights.asked = false;
                 self.shared
