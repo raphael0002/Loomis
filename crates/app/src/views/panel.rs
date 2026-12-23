@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::scale::px;
 use domain::{
-    DomainError, IssueId, IssueType, LabelId, Priority, ProjectId, SortKey, StatusCategory,
+    DomainError, IssueId, IssueType, LabelId, Priority, ProjectId, RateId, SortKey, StatusCategory,
     TITLE_MAX, TimeEntryId, UserId, WorkflowStateId, issue_title,
 };
 use gpui_kit::{
@@ -84,6 +84,8 @@ pub(super) enum Aim {
     RateFor(ProjectId),
     /// The amount of a new rate for someone.
     Rate(ProjectId, UserId),
+    /// A new amount for a rate.
+    ChangeRate(RateId),
     /// The workspace currency.
     Currency,
     /// A project's start and target dates.
@@ -413,6 +415,7 @@ impl Workspace {
                 | Aim::Budget(..)
                 | Aim::RateFor(_)
                 | Aim::Rate(..)
+                | Aim::ChangeRate(_)
                 | Aim::Dates(_)
                 | Aim::MilestoneFor
                 | Aim::MilestoneTarget(_)
@@ -787,6 +790,7 @@ impl Workspace {
                 }
             }
             Aim::Rate(..)
+            | Aim::ChangeRate(_)
             | Aim::Currency
             | Aim::Dates(_)
             | Aim::Repo(_)
@@ -894,6 +898,12 @@ impl Workspace {
                 self.close_picker(window, cx);
                 return;
             }
+            Some(Aim::ChangeRate(id)) => {
+                let id = *id;
+                self.typed_rate_change(id, text, cx);
+                self.close_picker(window, cx);
+                return;
+            }
             Some(Aim::Currency) => {
                 self.typed_currency(text, cx);
                 self.close_picker(window, cx);
@@ -944,18 +954,30 @@ impl Workspace {
             }
             _ => return,
         };
+        self.typed_property(property, &ids, text, cx);
+        self.close_picker(window, cx);
+    }
+
+    /// `text` as the new `property` of issues `ids`.
+    fn typed_property(
+        &mut self,
+        property: Property,
+        ids: &[IssueId],
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
         match property {
-            Property::Labels => self.create_label(&ids, text, cx),
-            Property::Milestone => self.create_milestone(&ids, text, cx),
-            Property::Cycle => self.create_cycle(&ids, text, cx),
+            Property::Labels => self.create_label(ids, text, cx),
+            Property::Milestone => self.create_milestone(ids, text, cx),
+            Property::Cycle => self.create_cycle(ids, text, cx),
             Property::Due => {
                 if let Ok(day) = text.parse() {
-                    self.pick_all(&ids, Value::Due(Some(day)), cx);
+                    self.pick_all(ids, Value::Due(Some(day)), cx);
                 }
             }
             Property::Estimate => {
                 if let Ok(points) = text.parse() {
-                    self.pick_all(&ids, Value::Estimate(Some(points)), cx);
+                    self.pick_all(ids, Value::Estimate(Some(points)), cx);
                 }
             }
             Property::Status
@@ -964,7 +986,6 @@ impl Workspace {
             | Property::Type
             | Property::Parent => {}
         }
-        self.close_picker(window, cx);
     }
 
     /// The picker's title, options and current value for `property` of issue `id`.

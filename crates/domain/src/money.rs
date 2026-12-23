@@ -429,6 +429,17 @@ pub struct RateInput {
 /// `75`, `75.50/h`, then optionally `from` and `today`, `yesterday` or `YYYY-MM-DD`, then
 /// optionally `here` (this project only). Starts `today` unless a day is given.
 pub fn parse_rate(text: &str, currency: Currency, today: Day) -> Result<RateInput, DomainError> {
+    parse_rate_on(text, currency, today, today)
+}
+
+/// As [`parse_rate`], but a rate naming no day starts `on`; `today` and `yesterday` still mean
+/// the real ones.
+pub fn parse_rate_on(
+    text: &str,
+    currency: Currency,
+    today: Day,
+    on: Day,
+) -> Result<RateInput, DomainError> {
     let mut words = text.split_whitespace();
     let amount = words.next().ok_or(DomainError::InvalidAmount)?;
     let amount = amount
@@ -441,7 +452,7 @@ pub fn parse_rate(text: &str, currency: Currency, today: Day) -> Result<RateInpu
     }
     let mut input = RateInput {
         per_hour,
-        from: today,
+        from: on,
         here: false,
     };
     while let Some(word) = words.next() {

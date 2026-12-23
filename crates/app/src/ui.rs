@@ -768,6 +768,8 @@ pub(crate) fn row_action_button(
         .small()
         .tab_stop(false)
         .on_click(move |_, window, cx| {
+            // Not a click on the row as well.
+            cx.stop_propagation();
             row.focus(window, cx);
             window.dispatch_action(action.boxed_clone(), cx);
         })

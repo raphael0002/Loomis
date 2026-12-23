@@ -1,15 +1,15 @@
 //! Time & budget (Ctrl+Shift+B) for the open project: hours logged against an hours budget for
 //! everyone in it; cost, a money budget and rates for finance members only. H and M set the
-//! budgets, R adds a rate, Shift+Delete removes the focused one, Shift+C changes the currency.
+//! budgets, R adds a rate, Enter changes the focused one, Shift+Delete removes it, Shift+C changes the currency.
 //! Who may do what comes from `domain`; costs are worked out by the server.
 use std::collections::HashMap;
 
 use crate::scale::px;
 use domain::{
     Action, Billing as DomainBilling, Currency, Expense, ExpenseId, IssueWork, MembershipStatus,
-    Money, ProfitInput, ProjectId, RateId, StatusCategory, Target, UserId, Visibility, burn, can,
-    duration_text, forecast, parse_expense, parse_hours, parse_money, parse_rate, profitability,
-    progress_percent, progress_step,
+    Money, ProfitInput, ProjectId, RateId, RateInput, StatusCategory, Target, UserId, Visibility,
+    burn, can, duration_text, forecast, parse_expense, parse_hours, parse_money, parse_rate,
+    parse_rate_on, profitability, progress_percent, progress_step,
 };
 use gpui_kit::{
     AnyElement, FocusHandle, FontWeight, Role, SharedString, Window, div, prelude::*, relative,
@@ -142,6 +142,10 @@ fn offer_fee<const E: u32>(query: &str) -> Option<String> {
 
 fn offer_rate<const E: u32>(query: &str) -> Option<String> {
     let rate = parse_rate(query, sample::<E>()?, today()).ok()?;
+    Some(rate_offer(&rate))
+}
+
+fn rate_offer(rate: &RateInput) -> String {
     let scope = if rate.here {
         "this project only"
     } else {
@@ -149,7 +153,15 @@ fn offer_rate<const E: u32>(query: &str) -> Option<String> {
     };
     let from = date_text(rate.from, today());
     let amount = amount_text(rate.per_hour);
-    Some(format!("{amount} an hour from {from}, {scope}"))
+    format!("{amount} an hour from {from}, {scope}")
+}
+
+/// `text` as `rate`'s new amount: it keeps its start day and scope unless the text names others.
+fn changed_rate(rate: &RateRow, text: &str) -> Option<RateInput> {
+    let currency = rate.currency.parse().ok()?;
+    let mut input = parse_rate_on(text, currency, today(), rate.from).ok()?;
+    input.here |= rate.project.is_some();
+    Some(input)
 }
 
 /// A picker offer for typed text.
@@ -469,6 +481,84 @@ impl Workspace {
         }
     }
 
+    /// The rate `id` and whose it is.
+    fn rate(&self, id: RateId) -> Option<(RateRow, String)> {
+        let model = self.engine.model();
+        let rate = model.rates().into_iter().find(|r| r.id == id)?.clone();
+        let name = model.member(rate.user)?.name.clone();
+        Some((rate, name))
+    }
+
+    /// Enter or a click on a rate: a new amount for it.
+    fn change_rate(&mut self, id: RateId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.may_rates() {
+            return self.show_toast("Only admins with finance access set rates.", cx);
+        }
+        let Some((rate, name)) = self.rate(id) else {
+            return;
+        };
+        let title = format!("Change the rate for {name} ({} an hour)", rate.currency);
+        self.show_picker(Aim::ChangeRate(id), window, cx, |window, cx| {
+            Picker::new(title, Vec::new(), None, window, cx).typed(Typed {
+                offer: std::rc::Rc::new(move |query: &str| {
+                    changed_rate(&rate, query).map(|input| rate_offer(&input))
+                }),
+                hint: "Type the new cost an hour such as 80, then from and a date to move its start.",
+            })
+        });
+    }
+
+    /// The new amount typed for rate `id`: it takes the old one's place, or for "here" on a rate
+    /// for every project stands beside it.
+    pub(super) fn typed_rate_change(&mut self, id: RateId, text: &str, cx: &mut Context<Self>) {
+        let Some((rate, name)) = self.rate(id) else {
+            return self.show_toast("That rate was removed.", cx);
+        };
+        let Some(input) = changed_rate(&rate, text) else {
+            return self.show_toast(
+                "That is not a rate. Type one such as 80 or 80 from 2026-01-01.",
+                cx,
+            );
+        };
+        let project = rate.project.or(self.selected.filter(|_| input.here));
+        let cost = input.per_hour.minor();
+        if (cost, input.from, project) == (rate.cost_minor, rate.from, rate.project) {
+            return;
+        }
+        let from = date_text(input.from, today());
+        let taken =
+            self.engine.model().rates().into_iter().any(|r| {
+                r.id != id && (r.user, r.project, r.from) == (rate.user, project, input.from)
+            });
+        if taken {
+            let text = format!("{name} already has a rate from {from}. Change that one.");
+            return self.show_toast(text, cx);
+        }
+        let new = RateId::from_uuid(Uuid::now_v7());
+        let mut ops = vec![Op::SetRate {
+            id: new,
+            user: rate.user,
+            project,
+            cost_minor: cost,
+            bill_minor: rate.bill_minor,
+            from: input.from,
+        }];
+        // A cost for this project only leaves the one for every project in place.
+        if project == rate.project {
+            ops.insert(0, Op::ArchiveRate { id, archived: true });
+            // The new row takes the old one's place, focus included.
+            if let Some(budget) = &mut self.budget
+                && let Some(focus) = budget.rows.remove(&id)
+            {
+                budget.rows.insert(new, focus);
+            }
+        }
+        let text = format!("{name} now costs {} an hour from {from}.", input.per_hour);
+        if let Some(step) = self.edit(ops, cx) {
+            self.show_undo(text, step, cx);
+        }
+    }
+
     fn focused_rate(&self, window: &Window) -> Option<RateId> {
         self.budget
             .as_ref()?
@@ -508,15 +598,7 @@ impl Workspace {
         if !self.may_rates() {
             return self.show_toast("Only admins with finance access remove rates.", cx);
         }
-        let name = {
-            let model = self.engine.model();
-            model
-                .rates()
-                .into_iter()
-                .find(|r| r.id == id)
-                .and_then(|r| model.member(r.user).map(|m| m.name.clone()))
-                .unwrap_or_default()
-        };
+        let name = self.rate(id).map_or_else(String::new, |(_, name)| name);
         let op = Op::ArchiveRate { id, archived: true };
         if let Some(step) = self.edit(vec![op], cx) {
             self.show_undo(format!("Removed a rate for {name}."), step, cx);
@@ -1253,7 +1335,11 @@ fn rate_rows(
             .child(div().truncate().child(label.clone()))
             .child(div().flex_1())
             .when(may_rates, |row| {
-                row.child(ui::row_action_button(
+                let id = *id;
+                row.on_click(cx.listener(move |this, _, window, cx| {
+                    this.change_rate(id, window, cx);
+                }))
+                .child(ui::row_action_button(
                     SharedString::from(format!("rate-remove-{id}")),
                     "rate-remove",
                     "Remove",
