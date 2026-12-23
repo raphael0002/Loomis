@@ -5,8 +5,8 @@ use domain::{
     overlaps, unfinished,
 };
 use protocol::{
-    AttachmentRow, CyclePatch, CycleRow, DependencyRow, IssuePatch, IssueRow, LabelRow,
-    MilestoneRow, Op, RecurringRow, TemplateRow, TriageAction,
+    Assignee, AttachmentRow, CyclePatch, CycleRow, DependencyRow, IssuePatch, IssueRow, LabelRow,
+    MilestoneRow, Op, ProjectPatch, ProjectRow, RecurringRow, TemplateRow, TriageAction,
 };
 use uuid::Uuid;
 
@@ -303,24 +303,61 @@ fn purge(rows: &mut Rows, id: IssueId) {
     rows.issues.remove(&id);
 }
 
-fn set_project_dates(rows: &mut Rows, op: &Op) {
-    let Op::SetProjectDates {
-        project,
-        start,
-        target,
-    } = op
-    else {
-        return;
-    };
-    if let Some(row) = rows.projects.get_mut(project) {
-        row.start = *start;
-        row.target = *target;
+/// The optimistic effect of a project's dates, patch or archiving.
+fn apply_project_op(rows: &mut Rows, op: &Op) {
+    match op {
+        Op::SetProjectDates {
+            project,
+            start,
+            target,
+        } => {
+            if let Some(row) = rows.projects.get_mut(project) {
+                row.start = *start;
+                row.target = *target;
+            }
+        }
+        Op::UpdateProject { id, patch } => {
+            if let Some(row) = rows.projects.get_mut(id) {
+                patch_project(row, patch);
+            }
+        }
+        Op::ArchiveProject { id, archived } => {
+            if let Some(row) = rows.projects.get_mut(id) {
+                row.archived = *archived;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Writes the patched fields only. A new lead's role in the project comes with the server's row.
+fn patch_project(row: &mut ProjectRow, patch: &ProjectPatch) {
+    if let Some(name) = &patch.name {
+        name.trim().clone_into(&mut row.name);
+    }
+    if let Some(color) = &patch.color {
+        row.color.clone_from(color);
+    }
+    if let Some(lead) = patch.lead {
+        row.lead = match lead {
+            Assignee::Nobody => None,
+            Assignee::User(user) => Some(user),
+        };
+    }
+    if let Some(health) = patch.health {
+        row.health = health.into_option();
     }
 }
 
 fn set_milestone_target(rows: &mut Rows, id: MilestoneId, target: Option<Day>) {
     if let Some(row) = rows.milestones.get_mut(&id) {
         row.target = target;
+    }
+}
+
+fn archive_cycle(rows: &mut Rows, id: CycleId, archived: bool) {
+    if let Some(cycle) = rows.cycles.get_mut(&id) {
+        cycle.archived = archived;
     }
 }
 
@@ -375,7 +412,9 @@ fn change_cycle(rows: &mut Rows, op: &Op) {
 /// A create never overwrites a row the server already confirmed.
 pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
     match op {
-        Op::SetProjectDates { .. } => set_project_dates(rows, op),
+        Op::SetProjectDates { .. } | Op::UpdateProject { .. } | Op::ArchiveProject { .. } => {
+            apply_project_op(rows, op);
+        }
         Op::SetMilestoneTarget { id, target } => set_milestone_target(rows, *id, *target),
         Op::CreateTemplate { .. }
         | Op::ArchiveTemplate { .. }

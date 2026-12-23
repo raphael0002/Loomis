@@ -1,7 +1,7 @@
 //! Client mutations (ADR 0002): the domain decides who may do what; rows and `change_log` are
 //! written in one transaction; a mutation id is applied at most once.
 use domain::{
-    Action, Actor, DEFAULT_STATES, Day, IssueId, IssueType, MembershipStatus, Priority, ProjectId,
+    Action, Actor, DEFAULT_STATES, IssueId, IssueType, MembershipStatus, Priority, ProjectId,
     ProjectRole, SortKey, Stamp, StatusCategory, Target, UserId, VIEWS_MAX, ViewId, Visibility,
     WorkflowStateId, WorkspaceId, can, can_create_project, view_name,
 };
@@ -24,6 +24,7 @@ mod money;
 mod notifications;
 mod people;
 mod planning;
+mod project;
 mod template;
 mod time;
 mod webhook;
@@ -298,11 +299,9 @@ impl Write {
             | Op::AddExpense { .. }
             | Op::UpdateExpense { .. }
             | Op::SetBilling { .. } => self.money_op(op).await,
-            Op::SetProjectDates {
-                project,
-                start,
-                target,
-            } => self.set_project_dates(project, start, target).await,
+            Op::SetProjectDates { .. } | Op::UpdateProject { .. } | Op::ArchiveProject { .. } => {
+                self.project_op(op).await
+            }
             Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => self.github_op(op).await,
             Op::CreateCycle { .. }
             | Op::ArchiveCycle { .. }
@@ -346,6 +345,7 @@ impl Write {
             archived: false,
             start: None,
             target: None,
+            health: None,
         };
         self.create_project(project, &states).await
     }
@@ -410,12 +410,22 @@ impl Write {
         &mut self,
         project: ProjectId,
     ) -> Result<(Actor, Visibility), MutationError> {
+        self.in_any_project(project, false).await
+    }
+
+    /// As `in_project`; with `archived_too` the project may be archived.
+    async fn in_any_project(
+        &mut self,
+        project: ProjectId,
+        archived_too: bool,
+    ) -> Result<(Actor, Visibility), MutationError> {
         let found = sqlx::query!(
             r#"SELECT p.visibility, pm.role AS "role?" FROM projects p
                LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $2
-               WHERE p.id = $1 AND p.archived_at IS NULL"#,
+               WHERE p.id = $1 AND (p.archived_at IS NULL OR $3)"#,
             project.as_uuid(),
-            self.actor.user.as_uuid()
+            self.actor.user.as_uuid(),
+            archived_too
         )
         .fetch_optional(&mut *self.tx)
         .await?
@@ -484,52 +494,6 @@ impl Write {
         .await?
         .ok_or(reject(RejectCode::NotFound))?;
         Ok(db::category(&category)?)
-    }
-
-    /// A project's start and target dates; project managers only, the target never first.
-    async fn set_project_dates(
-        &mut self,
-        project: ProjectId,
-        start: Option<Day>,
-        target: Option<Day>,
-    ) -> Result<(), MutationError> {
-        let (actor, visibility) = self.in_project(project).await?;
-        if !can(&actor, Action::ManageProject, &visibility_only(visibility)) {
-            return Err(reject(RejectCode::Forbidden));
-        }
-        let checked = |day: Option<Day>| day.map(Day::checked).transpose();
-        let (start, target) = (
-            checked(start).map_err(|_| reject(RejectCode::Invalid))?,
-            checked(target).map_err(|_| reject(RejectCode::Invalid))?,
-        );
-        if matches!((start, target), (Some(s), Some(t)) if t < s) {
-            return Err(reject(RejectCode::Invalid));
-        }
-        let row = sqlx::query!(
-            r#"UPDATE projects SET start_date = DATE '1970-01-01' + $2::int,
-                   target_date = DATE '1970-01-01' + $3::int
-               WHERE id = $1
-               RETURNING key, name, color, lead_id, visibility,
-                   archived_at IS NOT NULL AS "archived!""#,
-            project.as_uuid(),
-            start.map(Day::days),
-            target.map(Day::days)
-        )
-        .fetch_one(&mut *self.tx)
-        .await?;
-        let row = ProjectRow {
-            id: project,
-            key: row.key,
-            name: row.name,
-            color: row.color,
-            lead: row.lead_id.map(UserId::from_uuid),
-            visibility: db::visibility(&row.visibility)?,
-            archived: row.archived,
-            start,
-            target,
-        };
-        self.log(project, Row::Project(row), project.as_uuid(), "update")
-            .await
     }
 
     /// The creator leads the new project, which starts with the default workflow.

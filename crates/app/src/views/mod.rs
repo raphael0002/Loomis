@@ -24,6 +24,7 @@ mod picker;
 mod pins;
 mod planning;
 mod project_header;
+mod project_menu;
 mod reports;
 mod scroll;
 mod sidebar;
@@ -185,7 +186,13 @@ actions!(
         ZoomReset,
         GoBack,
         GoForward,
-        ToggleTheme
+        ToggleTheme,
+        RenameProject,
+        ChangeProjectColor,
+        SetProjectLead,
+        SetProjectHealth,
+        ArchiveProject,
+        RestoreProject
     ]
 );
 
@@ -364,7 +371,9 @@ impl Workspace {
         })
         .detach();
         // The cache is loaded already: show it now, not on the first network event.
-        let selected = engine.model().projects().map(|p| p.id).min();
+        let selected = (engine.model().projects().filter(|p| !p.archived))
+            .map(|p| p.id)
+            .min();
         let connection = engine.watch().borrow().connection;
         planning::follow_zone(engine.model().time_zone());
         Self {
@@ -496,15 +505,9 @@ impl Workspace {
         }
         self.run_hook_jobs(cx);
         self.announce_arrivals(window, cx);
+        self.leave_archived(window, cx);
         self.drop_vanished_issue(cx);
         self.refresh_palette(cx);
-        if self
-            .selected
-            .is_none_or(|id| self.engine.model().project(id).is_none())
-        {
-            self.selected = self.engine.model().projects().map(|p| p.id).min();
-            cx.notify();
-        }
         let status = *self.engine.watch().borrow();
         let connection = status.connection;
         if connection == Connection::NeedsAuth && self.connection != Connection::NeedsAuth {
@@ -1281,6 +1284,9 @@ fn refused_time(model: &client::Model, op: &Op, day: Option<Day>) -> Option<&'st
 /// Why this user may not make `op`, for issue edits the rules forbid and days that are full;
 /// `None` when allowed or not yet known (the server still checks).
 fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
+    if in_archived(model, op) {
+        return Some("This project is archived. Restore it to change its tasks.");
+    }
     let id = match op {
         Op::UpdateIssue { id, .. } | Op::MoveIssue { id, .. } => *id,
         Op::LogTime { day, .. } => return refused_time(model, op, Some(*day)),
@@ -1319,6 +1325,8 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::UpdateExpense { .. }
         | Op::SetBilling { .. }
         | Op::SetProjectDates { .. }
+        | Op::UpdateProject { .. }
+        | Op::ArchiveProject { .. }
         | Op::SetCurrency { .. }
         // GitHub: the GitHub screen offers these to project managers only.
         | Op::ConnectRepo { .. }
@@ -1363,6 +1371,20 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
     })
 }
 
+/// Whether `op` edits a task, or time on one, whose project is archived.
+fn in_archived(model: &client::Model, op: &Op) -> bool {
+    let issue = match op {
+        Op::UpdateIssue { id, .. } | Op::MoveIssue { id, .. } | Op::LogTime { issue: id, .. } => {
+            Some(*id)
+        }
+        Op::UpdateTimeEntry { id, .. } => model.time_entry(*id).map(|entry| entry.issue),
+        _ => None,
+    };
+    issue
+        .and_then(|id| model.project(model.issue(id)?.project))
+        .is_some_and(|project| project.archived)
+}
+
 /// False when the row an undo op targets is gone: an archived issue (unless the op restores
 /// it), or a row this device no longer has. A deleted view stays: undoing its delete is the point.
 fn still_there(model: &client::Model, op: &Op) -> bool {
@@ -1372,7 +1394,9 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
             .is_some_and(|issue| !issue.archived || patch.archived == Some(false)),
         Op::MoveIssue { id, .. } => model.issue(*id).is_some_and(|issue| !issue.archived),
         Op::PurgeIssue { id } => model.issue(*id).is_some(),
-        Op::SaveView { id, .. } | Op::ArchiveView { id, .. } => model.view(*id).is_some(),
+        Op::SaveView { id, .. } | Op::ArchiveView { id, .. } => model
+            .view(*id)
+            .is_some_and(|view| model.is_open(view.project)),
         Op::SetMemberRole { user, .. } | Op::ArchiveMember { user, .. } => {
             model.member(*user).is_some()
         }
@@ -1386,9 +1410,10 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         Op::SubmitWeek { week_start, .. } => model
             .week_approval(model.me(), *week_start)
             .is_some_and(|week| week.status == domain::Approval::Withdrawn),
-        Op::SetBudget { project, .. } | Op::SetProjectDates { project, .. } => {
-            model.project(*project).is_some_and(|p| !p.archived)
-        }
+        Op::SetBudget { project, .. }
+        | Op::SetProjectDates { project, .. }
+        | Op::UpdateProject { id: project, .. } => model.is_open(*project),
+        Op::ArchiveProject { id, .. } => model.project(*id).is_some(),
         Op::SetFinanceAccess { user, .. } => model.member(*user).is_some(),
         Op::ArchiveCycle { id, .. } => model.cycle(*id).is_some(),
         Op::UpdateCycle { id, .. } | Op::CompleteCycle { id, .. } => {
@@ -1446,6 +1471,9 @@ fn subject(op: &Op, model: &client::Model) -> Option<String> {
         | Op::CreateComment { issue: id, .. }
         | Op::StartTimer { issue: id, .. }
         | Op::LogTime { issue: id, .. } => model.issue(*id).map(|issue| issue.title.clone()),
+        Op::UpdateProject { id, .. } | Op::ArchiveProject { id, .. } => {
+            model.project(*id).map(|project| project.name.clone())
+        }
         _ => None,
     }
 }
@@ -1723,6 +1751,7 @@ fn screen_actions(
         sprints::actions,
         triage::actions,
         timeline::actions,
+        project_menu::actions,
     ]
     .into_iter()
     .fold(root, |root, actions| actions(root, cx))

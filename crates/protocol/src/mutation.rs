@@ -1,6 +1,6 @@
 //! Client write requests. The server validates, applies and acknowledges each one.
 use domain::{
-    AttachmentId, CommentId, CycleId, Day, ExpenseId, Filter, Grouping, IssueId, IssueType,
+    AttachmentId, CommentId, CycleId, Day, ExpenseId, Filter, Grouping, Health, IssueId, IssueType,
     LabelId, Layout, MilestoneId, NotificationId, Order, Priority, ProjectId, ProjectRole, RateId,
     Reaction, RecurringId, RepoId, SortKey, TemplateId, TimeEntryId, UserId, ViewId, Visibility,
     WebhookId, WorkflowStateId, WorkspaceRole,
@@ -385,6 +385,18 @@ pub enum Op {
         start: Option<Day>,
         target: Option<Day>,
     },
+    /// Renames or recolours a project, or sets its lead or health; project managers only. A new
+    /// lead gets the Lead role in it, and the one before keeps theirs.
+    UpdateProject {
+        id: ProjectId,
+        patch: ProjectPatch,
+    },
+    /// Hides a project and refuses writes to its tasks, or with `archived: false` brings all of
+    /// it back; project managers only.
+    ArchiveProject {
+        id: ProjectId,
+        archived: bool,
+    },
     /// The workspace currency, while no rate or money budget uses the old one.
     SetCurrency {
         code: String,
@@ -454,6 +466,20 @@ pub struct IssuePatch {
     pub start: Option<Set<Day>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate: Option<Set<u16>>,
+}
+
+/// A project's changed fields only, as `IssuePatch`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<Assignee>,
+    /// Cleared, the project shows the health worked out from its dates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<Set<Health>>,
 }
 
 /// A new value for an optional field in a patch: `Clear` empties it.

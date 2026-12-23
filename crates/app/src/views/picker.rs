@@ -2,8 +2,8 @@
 //! Some also take what was typed, such as a new label's name or a date.
 use crate::scale::px;
 use domain::{
-    CycleId, Day, Grouping, IssueId, IssueType, LabelId, MilestoneId, Order, Priority, ProjectRole,
-    Reaction, TemplateId, UserId, WorkflowStateId, WorkspaceRole,
+    CycleId, Day, Grouping, Health, IssueId, IssueType, LabelId, MilestoneId, Order, Priority,
+    ProjectId, ProjectRole, Reaction, TemplateId, UserId, WorkflowStateId, WorkspaceRole,
 };
 use gpui_kit::{
     ElementId, Entity, EventEmitter, Role, ScrollHandle, SharedString, Subscription, Toggled,
@@ -61,6 +61,11 @@ pub(super) enum Value {
     Template(TemplateId),
     /// Start a new issue with no template.
     NewIssue,
+    /// A project's colour, `#RRGGBB`, drawn beside its name.
+    Color(&'static str),
+    /// A project's health, or `None` for the one its dates give.
+    Health(Option<Health>),
+    Project(ProjectId),
 }
 
 pub(super) struct Choice {
@@ -267,6 +272,15 @@ pub(crate) fn matches(options: &[&str], query: &str) -> Vec<usize> {
     prefix
 }
 
+/// The colour a colour option stands for.
+fn swatch(value: Value, p: &theme::Palette) -> Option<gpui_kit::Div> {
+    let Value::Color(color) = value else {
+        return None;
+    };
+    let dot = div().flex_none().size(px(12.)).rounded(px(4.));
+    Some(dot.bg(theme::hex(color, p.accent)))
+}
+
 impl Render for Picker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(cx);
@@ -324,6 +338,7 @@ impl Render for Picker {
                     .when_some(choice.icon, |option, look| {
                         option.child(theme::status_icon(("icon", index), look, cx))
                     })
+                    .children(swatch(choice.value, &p))
                     .child(div().flex_1().truncate().child(choice.label.clone()))
                     .when_some(choice.detail, |option, detail| {
                         option.child(div().text_color(p.text_muted).child(detail))

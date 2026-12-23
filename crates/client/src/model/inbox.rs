@@ -14,8 +14,8 @@ pub(super) fn mark(rows: &mut Rows, ids: &[NotificationId], read: bool) {
 }
 
 impl Model {
-    /// This user's notifications newest first, for issues this device has; kinds from a newer
-    /// server are left out.
+    /// This user's notifications newest first, for issues of open projects this device has; kinds
+    /// from a newer server are left out.
     pub fn inbox(&self) -> Vec<&NotificationRow> {
         let mut shown: Vec<&NotificationRow> = self.listed().collect();
         shown.sort_by_key(|n| std::cmp::Reverse((n.created_ms, n.id)));
@@ -28,10 +28,10 @@ impl Model {
     }
 
     fn listed(&self) -> impl Iterator<Item = &NotificationRow> {
-        self.shown
-            .notifications
-            .values()
-            .filter(|n| n.kind != NotificationKind::Unknown && self.issue(n.issue).is_some())
+        self.shown.notifications.values().filter(|n| {
+            let issue = self.issue(n.issue);
+            n.kind != NotificationKind::Unknown && issue.is_some_and(|i| self.is_open(i.project))
+        })
     }
 
     pub fn notification(&self, id: NotificationId) -> Option<&NotificationRow> {

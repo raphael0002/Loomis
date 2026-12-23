@@ -3,15 +3,15 @@
 use std::time::Duration;
 
 use domain::{
-    AttachmentId, CommentId, CycleId, Day, Filter, GitLinkId, Grouping, IssueId, IssueType,
+    AttachmentId, CommentId, CycleId, Day, Filter, GitLinkId, Grouping, Health, IssueId, IssueType,
     LabelId, Layout, MembershipStatus, MilestoneId, NotificationId, Order, Priority, ProjectId,
     ProjectRole, Reaction, RecurringId, RepoId, SortKey, StatusCategory, TemplateId, TimeEntryId,
     UserId, ViewId, Visibility, WorkflowStateId, WorkspaceId, WorkspaceRole,
 };
 use protocol::{
     ActivityField, AttachmentRow, CommentRow, CycleRow, GitKind, GitLinkRow, GitState, IssueRow,
-    MemberRow, MilestoneRow, NotificationKind, NotificationRow, RecurringRow, RepoRow, Row,
-    TemplateRow, TimeEntryRow, TimeSource, ViewRow, WebhookKind, encode_row,
+    MemberRow, MilestoneRow, NotificationKind, NotificationRow, ProjectRow, RecurringRow, RepoRow,
+    Row, TemplateRow, TimeEntryRow, TimeSource, ViewRow, WebhookKind, encode_row,
 };
 use sqlx::{PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
 use uuid::Uuid;
@@ -372,6 +372,39 @@ impl TryFrom<MilestoneRecord> for MilestoneRow {
     }
 }
 
+/// A `projects` row; days since 1970-01-01.
+pub(crate) struct ProjectRecord {
+    pub(crate) id: Uuid,
+    pub(crate) key: String,
+    pub(crate) name: String,
+    pub(crate) color: String,
+    pub(crate) lead_id: Option<Uuid>,
+    pub(crate) visibility: String,
+    pub(crate) health: Option<String>,
+    pub(crate) archived: bool,
+    pub(crate) start: Option<i32>,
+    pub(crate) target: Option<i32>,
+}
+
+impl TryFrom<ProjectRecord> for ProjectRow {
+    type Error = DbError;
+
+    fn try_from(record: ProjectRecord) -> Result<Self, DbError> {
+        Ok(Self {
+            id: ProjectId::from_uuid(record.id),
+            key: record.key,
+            name: record.name,
+            color: record.color,
+            lead: record.lead_id.map(UserId::from_uuid),
+            visibility: visibility(&record.visibility)?,
+            archived: record.archived,
+            start: record.start.map(Day::from_days),
+            target: record.target.map(Day::from_days),
+            health: record.health.as_deref().map(health).transpose()?,
+        })
+    }
+}
+
 /// A `cycles` row; days since 1970-01-01.
 pub(crate) struct CycleRecord {
     pub(crate) id: Uuid,
@@ -698,6 +731,23 @@ pub(crate) const fn visibility_sql(visibility: Visibility) -> &'static str {
     match visibility {
         Visibility::Public => "public",
         Visibility::Private => "private",
+    }
+}
+
+fn health(stored: &str) -> Result<Health, DbError> {
+    match stored {
+        "on_track" => Ok(Health::OnTrack),
+        "at_risk" => Ok(Health::AtRisk),
+        "off_track" => Ok(Health::OffTrack),
+        _ => Err(DbError::Stored("project health")),
+    }
+}
+
+pub(crate) const fn health_sql(health: Health) -> &'static str {
+    match health {
+        Health::OnTrack => "on_track",
+        Health::AtRisk => "at_risk",
+        Health::OffTrack => "off_track",
     }
 }
 

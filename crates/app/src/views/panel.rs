@@ -111,6 +111,10 @@ pub(super) enum Aim {
     RepeatDays(domain::TemplateId),
     /// A sprint's name, goal or days.
     Sprint(super::sprints::change::Detail, domain::CycleId),
+    /// A project's name, colour, lead or health.
+    Project(ProjectId),
+    /// Which archived project to bring back.
+    Restore,
 }
 
 pub(super) struct OpenPicker {
@@ -428,8 +432,9 @@ impl Workspace {
                 | Aim::NewIssue(_)
                 | Aim::RepeatTemplate(_)
                 | Aim::RepeatDays(_)
-                | Aim::Sprint(..) => true,
-                Aim::Member(_) | Aim::Currency | Aim::TimeZone => false,
+                | Aim::Sprint(..)
+                | Aim::Project(_) => true,
+                Aim::Member(_) | Aim::Currency | Aim::TimeZone | Aim::Restore => false,
             };
             drop(model);
             if stale {
@@ -691,6 +696,7 @@ impl Workspace {
             }
             Aim::Filter | Aim::Grouping | Aim::Order => spots::named("filter"),
             Aim::Dates(_) => spots::held(&self.reports.as_ref()?.foot[0]),
+            Aim::Project(id) if self.selected == Some(*id) => spots::named("project-name"),
             _ => None,
         };
         spots::pressed(window)
@@ -794,6 +800,8 @@ impl Workspace {
                     return self.open_repeat_days(project, template, window, cx);
                 }
             }
+            Aim::Project(id) => return self.project_picked(Some(*id), value, window, cx),
+            Aim::Restore => return self.project_picked(None, value, window, cx),
             Aim::Rate(..)
             | Aim::ChangeRate(_)
             | Aim::Currency
@@ -956,6 +964,12 @@ impl Workspace {
             Some(Aim::Sprint(detail, id)) => {
                 let (detail, id) = (*detail, *id);
                 self.typed_sprint(detail, id, text, cx);
+                self.close_picker(window, cx);
+                return;
+            }
+            Some(Aim::Project(project)) => {
+                let project = *project;
+                self.typed_project_name(project, text, cx);
                 self.close_picker(window, cx);
                 return;
             }
@@ -1154,7 +1168,10 @@ impl Workspace {
             | Value::Zone(_)
             | Value::Billing(_)
             | Value::Template(_)
-            | Value::NewIssue => return None,
+            | Value::NewIssue
+            | Value::Color(_)
+            | Value::Health(_)
+            | Value::Project(_) => return None,
         };
         Some(op)
     }

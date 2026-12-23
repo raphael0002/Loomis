@@ -12,9 +12,9 @@ use domain::{
 use protocol::{
     Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, Change, CommentRow, CycleRow,
     DependencyRow, ExpenseRow, GitLinkRow, IssuePatch, IssueRow, LabelRow, MemberRow, MilestoneRow,
-    Mutation, NotificationRow, Op, ProjectCostRow, ProjectMemberRow, ProjectProfitRow, ProjectRow,
-    RateRow, RecurringRow, RepoRow, Row, Set, StateRow, TemplateRow, TimeEntryRow, ViewRow,
-    WebhookRow, WeekApprovalRow,
+    Mutation, NotificationRow, Op, ProjectCostRow, ProjectMemberRow, ProjectPatch,
+    ProjectProfitRow, ProjectRow, RateRow, RecurringRow, RepoRow, Row, Set, StateRow, TemplateRow,
+    TimeEntryRow, ViewRow, WebhookRow, WeekApprovalRow,
 };
 use uuid::Uuid;
 
@@ -241,7 +241,9 @@ enum Entity {
 
 fn entity(me: UserId, op: &Op) -> Option<Entity> {
     match op {
-        Op::CreateProject { id, .. } => Some(Entity::Project(*id)),
+        Op::CreateProject { id, .. }
+        | Op::UpdateProject { id, .. }
+        | Op::ArchiveProject { id, .. } => Some(Entity::Project(*id)),
         Op::SetProjectDates { project, .. } => Some(Entity::Project(*project)),
         Op::CreateIssue { id, .. }
         | Op::UpdateIssue { id, .. }
@@ -363,10 +365,11 @@ impl Model {
         self.shown.issues.values()
     }
 
-    /// Live issues assigned to this user, in every project they see.
+    /// Live issues assigned to this user, in every open project they see.
     pub fn mine(&self) -> impl Iterator<Item = &IssueRow> {
-        self.issues()
-            .filter(|issue| issue.assignee == Some(self.me) && !issue.archived)
+        self.issues().filter(|issue| {
+            issue.assignee == Some(self.me) && !issue.archived && self.is_open(issue.project)
+        })
     }
 
     pub fn members(&self) -> impl Iterator<Item = &MemberRow> {
@@ -375,6 +378,12 @@ impl Model {
 
     pub fn project(&self, id: ProjectId) -> Option<&ProjectRow> {
         self.shown.projects.get(&id)
+    }
+
+    /// Whether `id` is a project here that is not archived. An archived one refuses writes to
+    /// its tasks.
+    pub fn is_open(&self, id: ProjectId) -> bool {
+        self.project(id).is_some_and(|project| !project.archived)
     }
 
     pub fn issue(&self, id: IssueId) -> Option<&IssueRow> {
@@ -426,7 +435,9 @@ impl Model {
                 // The stored role, not the one the rules show: undo puts the row back as it was.
                 role: self.shown.project_roles.get(&(*project, *user)).copied(),
             }),
-            Op::SetProjectDates { project, .. } => self.dates_inverse(*project),
+            Op::SetProjectDates { .. } | Op::UpdateProject { .. } | Op::ArchiveProject { .. } => {
+                self.project_inverse(op)
+            }
             Op::SetMilestoneTarget { id, .. } => self.target_inverse(*id),
             Op::EditComment { id, .. } => Some(Op::EditComment {
                 id: *id,
@@ -582,14 +593,35 @@ impl Model {
         Some(Op::SetMilestoneTarget { id, target })
     }
 
-    /// `inverse` for a project's dates.
-    fn dates_inverse(&self, project: ProjectId) -> Option<Op> {
-        let was = self.project(project)?;
-        Some(Op::SetProjectDates {
-            project,
-            start: was.start,
-            target: was.target,
-        })
+    /// `inverse` for a project's dates, its patched fields or its archived state.
+    fn project_inverse(&self, op: &Op) -> Option<Op> {
+        match op {
+            Op::SetProjectDates { project, .. } => {
+                let was = self.project(*project)?;
+                Some(Op::SetProjectDates {
+                    project: *project,
+                    start: was.start,
+                    target: was.target,
+                })
+            }
+            Op::UpdateProject { id, patch } => {
+                let was = self.project(*id)?;
+                let patch = ProjectPatch {
+                    name: patch.name.as_ref().map(|_| was.name.clone()),
+                    color: patch.color.as_ref().map(|_| was.color.clone()),
+                    lead: patch
+                        .lead
+                        .map(|_| was.lead.map_or(Assignee::Nobody, Assignee::User)),
+                    health: patch.health.map(|_| Set::from_option(was.health)),
+                };
+                Some(Op::UpdateProject { id: *id, patch })
+            }
+            Op::ArchiveProject { id, .. } => Some(Op::ArchiveProject {
+                id: *id,
+                archived: self.project(*id)?.archived,
+            }),
+            _ => None,
+        }
     }
 
     /// `inverse` for a member's role or archived state.
@@ -1018,6 +1050,7 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
                 archived: false,
                 start: None,
                 target: None,
+                health: None,
             });
             let role = rows.project_roles.entry((*id, me));
             role.or_insert(ProjectRole::Lead);
@@ -1077,7 +1110,9 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::ArchiveRecurring { .. }
         | Op::CreateIssueFromTemplate { .. }
         | Op::TriageIssue { .. }
-        | Op::SetProjectDates { .. } => planning::apply_op(rows, op),
+        | Op::SetProjectDates { .. }
+        | Op::UpdateProject { .. }
+        | Op::ArchiveProject { .. } => planning::apply_op(rows, op),
         Op::StartTimer { .. }
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
@@ -1245,6 +1280,8 @@ fn apply_people_op(rows: &mut Rows, op: &Op) {
         | Op::UpdateExpense { .. }
         | Op::SetBilling { .. }
         | Op::SetProjectDates { .. }
+        | Op::UpdateProject { .. }
+        | Op::ArchiveProject { .. }
         | Op::SetCurrency { .. }
         | Op::SetTimeZone { .. }
         | Op::SubmitWeek { .. }
@@ -1333,6 +1370,8 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::UpdateExpense { .. }
         | Op::SetBilling { .. }
         | Op::SetProjectDates { .. }
+        | Op::UpdateProject { .. }
+        | Op::ArchiveProject { .. }
         | Op::SetCurrency { .. }
         | Op::SetTimeZone { .. }
         | Op::SubmitWeek { .. }

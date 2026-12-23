@@ -86,6 +86,12 @@ pub fn project_role_for(member: WorkspaceRole, role: ProjectRole) -> ProjectRole
     }
 }
 
+/// Whether a member may be a project's lead: active, and with rights to lead.
+pub fn can_lead(member: WorkspaceRole, status: MembershipStatus) -> bool {
+    status == MembershipStatus::Active
+        && project_role_for(member, ProjectRole::Lead) == ProjectRole::Lead
+}
+
 /// Inviting (`current` = `None`), re-roling or archiving a member as `new`: admins do it, only
 /// owners touch owners, and nobody acts on themself, so a workspace always keeps an owner.
 pub fn can_manage_member(

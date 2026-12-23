@@ -10,7 +10,7 @@ use std::{
 };
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use domain::{Day, IssueId, ProjectId, UserId, WorkspaceId};
+use domain::{IssueId, ProjectId, UserId, WorkspaceId};
 use protocol::{
     Change, ClientMessage, Envelope, Mutation, PROTOCOL_VERSION, ProtocolError, RejectCode, Row,
     ServerMessage, TimeZoneRow, decode, decode_row, encode, encode_row,
@@ -804,25 +804,17 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
             finance: member.can_view_financials,
         }));
     }
-    let projects = sqlx::query!(
-        r#"SELECT id, key, name, color, lead_id, visibility, archived_at IS NOT NULL AS "archived!",
+    let projects = sqlx::query_as!(
+        db::ProjectRecord,
+        r#"SELECT id, key, name, color, lead_id, visibility, health,
+               archived_at IS NOT NULL AS "archived!",
                start_date - DATE '1970-01-01' AS start, target_date - DATE '1970-01-01' AS target
            FROM projects ORDER BY created_at"#
     )
     .fetch_all(&mut **tx)
     .await?;
     for project in projects {
-        rows.push(Row::Project(protocol::ProjectRow {
-            id: domain::ProjectId::from_uuid(project.id),
-            key: project.key,
-            name: project.name,
-            color: project.color,
-            lead: project.lead_id.map(UserId::from_uuid),
-            visibility: db::visibility(&project.visibility)?,
-            archived: project.archived,
-            start: project.start.map(Day::from_days),
-            target: project.target.map(Day::from_days),
-        }));
+        rows.push(Row::Project(project.try_into()?));
     }
     let roles = sqlx::query!("SELECT project_id, user_id, role FROM project_members")
         .fetch_all(&mut **tx)

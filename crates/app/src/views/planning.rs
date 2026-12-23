@@ -350,14 +350,15 @@ fn file_error(error: &AuthError) -> String {
 }
 
 impl Workspace {
-    /// True when the user may take `action` on `issue`, as far as this device knows.
+    /// True when the user may take `action` on `issue`, as far as this device knows. Nobody may
+    /// in an archived project.
     pub(super) fn may(&self, issue: IssueId, action: Action) -> bool {
         let model = self.engine.model();
         let Some(issue) = model.issue(issue) else {
             return false;
         };
         let (Some(project), Some(actor)) = (
-            model.project(issue.project),
+            model.project(issue.project).filter(|p| !p.archived),
             model.actor(Some(issue.project)),
         ) else {
             return false;

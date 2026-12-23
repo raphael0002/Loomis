@@ -3,23 +3,25 @@
 use gpui_kit::{Action, KeyBinding};
 
 use super::{
-    AddExpense, AddRate, ArchiveIssue, ArchivePerson, ArchiveSprint, AttachFile, ChangeCurrency,
-    ChangeProjectRole, ChangeRole, ChangeTimeZone, ChooseAll, ClearFilters, ColumnLeft,
-    ColumnRight, CommentOnIssue, CompleteSprint, ConnectRepository, CopyBranch, CopyInvite,
-    CreateIssue, CreateProject, DeleteComment, DeleteView, DisconnectRepository, Dismiss,
-    EditComment, EditDescription, EditSprint, ExportProfit, FocusNext, FocusPrevious, FoldAll,
-    GoBack, GoForward, GroupBy, InvitePeople, LogTime, MoveDown, MoveLeft, MoveRight, MoveUp,
-    NextIssue, NextProject, OpenBacklog, OpenBudget, OpenDocs, OpenFilter, OpenGithub, OpenHome,
-    OpenInbox, OpenInsights, OpenMyIssues, OpenPalette, OpenPeople, OpenRepeat, OpenReports,
-    OpenSprints, OpenTimeline, OpenTimesheet, OpenTriage, OrderBy, PageDown, PageEnd, PageStart,
-    PageUp, PickAssignee, PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone, PickParent,
-    PickPriority, PickStatus, PreviousIssue, PreviousProject, Project1, Project2, Project3,
-    Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue, ReactToComment,
-    ReadAll, RemoveExpense, RemoveRate, ReplyToComment, SaveAsTemplate, SaveView, SendToTriage,
+    AddExpense, AddRate, ArchiveIssue, ArchivePerson, ArchiveProject, ArchiveSprint, AttachFile,
+    ChangeCurrency, ChangeProjectColor, ChangeProjectRole, ChangeRole, ChangeTimeZone, ChooseAll,
+    ClearFilters, ColumnLeft, ColumnRight, CommentOnIssue, CompleteSprint, ConnectRepository,
+    CopyBranch, CopyInvite, CreateIssue, CreateProject, DeleteComment, DeleteView,
+    DisconnectRepository, Dismiss, EditComment, EditDescription, EditSprint, ExportProfit,
+    FocusNext, FocusPrevious, FoldAll, GoBack, GoForward, GroupBy, InvitePeople, LogTime, MoveDown,
+    MoveLeft, MoveRight, MoveUp, NextIssue, NextProject, OpenBacklog, OpenBudget, OpenDocs,
+    OpenFilter, OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMyIssues, OpenPalette,
+    OpenPeople, OpenRepeat, OpenReports, OpenSprints, OpenTimeline, OpenTimesheet, OpenTriage,
+    OrderBy, PageDown, PageEnd, PageStart, PageUp, PickAssignee, PickCycle, PickDue, PickEstimate,
+    PickLabels, PickMilestone, PickParent, PickPriority, PickStatus, PreviousIssue,
+    PreviousProject, Project1, Project2, Project3, Project4, Project5, Project6, Project7,
+    Project8, Project9, PurgeIssue, ReactToComment, ReadAll, RemoveExpense, RemoveRate,
+    RenameProject, ReplyToComment, RestoreProject, SaveAsTemplate, SaveView, SendToTriage,
     SetBilling, SetHoursBudget, SetMilestoneTarget, SetMoneyBudget, SetProjectDates,
-    ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleDone, ToggleExpenseBillable,
-    ToggleFinance, ToggleLayout, TogglePin, ToggleRead, ToggleSidebar, ToggleTheme, ToggleTimer,
-    TriageAccept, TriageDecline, Undo, WithdrawWeek, ZoomIn, ZoomOut, ZoomReset,
+    SetProjectHealth, SetProjectLead, ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleDone,
+    ToggleExpenseBillable, ToggleFinance, ToggleLayout, TogglePin, ToggleRead, ToggleSidebar,
+    ToggleTheme, ToggleTimer, TriageAccept, TriageDecline, Undo, WithdrawWeek, ZoomIn, ZoomOut,
+    ZoomReset,
 };
 
 /// Where a command's keys work.
@@ -69,7 +71,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 118] = [
+pub(super) static COMMANDS: [Command; 124] = [
     command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
@@ -169,6 +171,12 @@ pub(super) static COMMANDS: [Command; 118] = [
     command!("Set the project billing", SetBilling, ["b"], scope: Budget, listed: true),
     command!("Export profitability", ExportProfit, ["shift-x"], scope: Budget, listed: true),
     command!("Insights", OpenInsights, ["ctrl-shift-i"], scope: Anywhere, listed: true),
+    command!("Rename project", RenameProject, ["alt-r"], scope: Free, listed: true),
+    command!("Change project colour", ChangeProjectColor, ["alt-c"], scope: Free, listed: true),
+    command!("Set project lead", SetProjectLead, ["alt-l"], scope: Free, listed: true),
+    command!("Set project health", SetProjectHealth, ["alt-h"], scope: Free, listed: true),
+    command!("Archive project", ArchiveProject, ["alt-shift-delete"], scope: Free, listed: true),
+    command!("Restore a project", RestoreProject, ["alt-shift-r"], scope: Free, listed: true),
     command!("Set the project dates", SetProjectDates, ["d"], scope: Insights, listed: true),
     command!("Set a milestone's target date", SetMilestoneTarget, ["alt-m"], scope: Free, listed: true),
     command!("GitHub", OpenGithub, ["ctrl-shift-g"], scope: Anywhere, listed: true),

@@ -86,9 +86,11 @@ fn running_seconds(started_ms: Option<i64>, now: i64) -> u64 {
     })
 }
 
-/// Whether `issue` is still there to time: known and not archived.
+/// Whether `issue` is still there to time: known, and neither it nor its project archived.
 fn live_issue(model: &client::Model, issue: IssueId) -> bool {
-    model.issue(issue).is_some_and(|row| !row.archived)
+    model
+        .issue(issue)
+        .is_some_and(|row| !row.archived && model.is_open(row.project))
 }
 
 /// The sidebar timer card's state (`run` in `Sidebar.dc.html`).

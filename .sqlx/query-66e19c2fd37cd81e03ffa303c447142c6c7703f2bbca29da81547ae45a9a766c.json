@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.id, r.project_id, r.every_days, r.next_on - DATE '1970-01-01' AS \"next_on!\",\n               t.title, t.name, t.description_md, t.issue_type, t.priority, t.labels, t.estimate,\n               t.created_by\n           FROM recurring_issues r JOIN issue_templates t ON t.id = r.template_id\n           WHERE r.archived_at IS NULL AND t.archived_at IS NULL\n             AND r.next_on <= DATE '1970-01-01' + $1::integer\n           ORDER BY r.next_on, r.id\n           FOR UPDATE OF r",
+  "query": "SELECT r.id, r.project_id, r.every_days, r.next_on - DATE '1970-01-01' AS \"next_on!\",\n               t.title, t.name, t.description_md, t.issue_type, t.priority, t.labels, t.estimate,\n               t.created_by, p.archived_at IS NOT NULL AS \"archived!\"\n           FROM recurring_issues r JOIN issue_templates t ON t.id = r.template_id\n               JOIN projects p ON p.id = r.project_id\n           WHERE r.archived_at IS NULL AND t.archived_at IS NULL\n             AND r.next_on <= DATE '1970-01-01' + $1::integer\n           ORDER BY r.next_on, r.id\n           FOR UPDATE OF r",
   "describe": {
     "columns": [
       {
@@ -129,6 +129,12 @@
             "name": "created_by"
           }
         }
+      },
+      {
+        "ordinal": 12,
+        "name": "archived!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -148,8 +154,9 @@
       false,
       false,
       true,
-      false
+      false,
+      null
     ]
   },
-  "hash": "c726ed83f50404e6a87bf15c610adc7ebd1bfad3aa18b0c46c2c22e2d63a7022"
+  "hash": "66e19c2fd37cd81e03ffa303c447142c6c7703f2bbca29da81547ae45a9a766c"
 }

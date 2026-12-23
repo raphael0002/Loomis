@@ -51,7 +51,7 @@ pub fn recurrence_due(next: Day, today: Day, every: u32) -> (u32, Day) {
     (made, next.plus(step))
 }
 
-fn name(raw: &str, max: usize) -> Result<&str, DomainError> {
+pub(crate) fn name(raw: &str, max: usize) -> Result<&str, DomainError> {
     let name = raw.trim();
     if name.is_empty() {
         return Err(DomainError::EmptyName);

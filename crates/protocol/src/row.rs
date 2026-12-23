@@ -1,8 +1,8 @@
 //! Entity rows streamed to clients. Archive is a field: rows are never deleted.
 use domain::{
     Approval, AttachmentId, CommentId, CycleId, Day, ExpenseId, Filter, GitLinkId, Grouping,
-    IssueId, IssueType, LabelId, Layout, MembershipStatus, MilestoneId, NotificationId, Order,
-    Priority, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, SortKey,
+    Health, IssueId, IssueType, LabelId, Layout, MembershipStatus, MilestoneId, NotificationId,
+    Order, Priority, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, SortKey,
     StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId,
     WorkflowStateId, WorkspaceRole,
 };
@@ -87,6 +87,9 @@ pub struct ProjectRow {
     pub start: Option<Day>,
     #[serde(default)]
     pub target: Option<Day>,
+    /// Set by a person; without it the app works the health out from the dates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<Health>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
