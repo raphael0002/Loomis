@@ -8,7 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Day, IssueId, MilestoneId, Span, would_cycle};
+use crate::{Day, DomainError, IssueId, MilestoneId, Span, would_cycle};
 
 /// Longest wait, and longest overlap, a link may have, in working days.
 pub const LINK_GAP_MAX: i16 = 30;
@@ -60,7 +60,7 @@ pub enum PlanItem {
 }
 
 /// `after` waits for `before`; `gap` is in working days, and below zero they overlap.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link<K> {
     pub before: K,
     pub after: K,
@@ -78,6 +78,17 @@ pub struct Planned<K> {
     pub locked: bool,
     /// Finished work never moves and never conflicts.
     pub done: bool,
+}
+
+impl<K: Eq> Link<K> {
+    /// The link itself when it joins two different things and its gap is one Loomis accepts.
+    pub fn checked(self) -> Result<Self, DomainError> {
+        if self.before != self.after && (-LINK_OVERLAP_MAX..=LINK_GAP_MAX).contains(&self.gap) {
+            Ok(self)
+        } else {
+            Err(DomainError::InvalidLink)
+        }
+    }
 }
 
 /// The days a company works.
@@ -411,6 +422,34 @@ impl<K: Copy + Eq + Hash> Schedule<K> {
             }
         }
         order
+    }
+}
+
+impl Schedule<PlanItem> {
+    /// `shift`, also for an item without dates until now: nothing follows from where it was.
+    pub fn reschedule(mut self, item: PlanItem, to: Span) -> Vec<(PlanItem, Span)> {
+        if self.task(item).is_none() {
+            self.tasks.push(Planned {
+                id: item,
+                span: to,
+                milestone: matches!(item, PlanItem::Milestone(_)),
+                locked: false,
+                done: false,
+            });
+        }
+        self.shift(item, to)
+    }
+
+    /// Every task whose dates change once `link` is added, or replaces the one between the same
+    /// two; `None` when it would close a loop.
+    pub fn with_link(mut self, link: Link<PlanItem>) -> Option<Vec<(PlanItem, Span)>> {
+        if self.loops(link.before, link.after) {
+            return None;
+        }
+        self.links
+            .retain(|old| (old.before, old.after) != (link.before, link.after));
+        self.links.push(link);
+        Some(self.settle(&link))
     }
 }
 
