@@ -717,7 +717,7 @@ fn menu_row(
     .role(Role::MenuItemCheckBox)
     .aria_toggled(ticked)
     .h(px(34.))
-    .px(px(8.))
+    .px(px(7.))
     .py_0()
     .child(
         ui::avatar(&row.name, 22., false, p)

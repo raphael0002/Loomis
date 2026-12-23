@@ -83,23 +83,28 @@ impl Field {
         }
     }
 
-    /// Writes `handle` over `range`, with one space after it.
+    /// Writes `handle` over `range`, and one space after it unless a mark follows.
     fn write(
         &self,
-        mut range: Range<usize>,
+        range: Range<usize>,
         handle: &str,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
-        let text = format!("@{handle} ");
+        let written = |after: &str| {
+            let marked = after.starts_with(|c: char| c.is_ascii_punctuation());
+            let text = format!("@{handle}{}", if marked { "" } else { " " });
+            let end = range.end + usize::from(after.starts_with(' '));
+            (range.start..end, text)
+        };
         match self {
             Self::Line(state) => state.update(cx, |state, cx| {
-                range.end += usize::from(state.value()[range.end..].starts_with(' '));
+                let (range, text) = written(&state.value()[range.end..]);
                 state.set_selected_range(range, cx);
                 state.replace(text, window, cx);
             }),
             Self::Area(state) => state.update(cx, |state, cx| {
-                range.end += usize::from(state.value()[range.end..].starts_with(' '));
+                let (range, text) = written(&state.value()[range.end..]);
                 state.set_selected_range(range, cx);
                 state.replace(text, window, cx);
             }),

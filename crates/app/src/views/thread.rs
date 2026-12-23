@@ -13,7 +13,8 @@ use domain::{
 };
 use gpui_kit::{
     AnyElement, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle,
-    ImageSource, Resource, Role, SharedString, Stateful, StyledText, Subscription, Window,
+    ImageSource, Pixels, Point, Resource, Role, SharedString, Stateful, StyledText, Subscription,
+    Window,
     component::{
         Sizable as _,
         input::{InputEvent, Textarea, TextareaState},
@@ -49,8 +50,10 @@ pub(super) struct Thread {
     /// Whether the composer held only spaces when it last changed.
     blank: bool,
     tab: Tab,
-    /// Whether the comments were still loading when last drawn.
-    loading: bool,
+    /// The comments have been drawn; opening the task shows them loading first.
+    loaded: bool,
+    /// Where the sheet was scrolled when R or E left a comment for the composer.
+    left: Option<Point<Pixels>>,
     /// The Comments and Activity tabs.
     tabs: [FocusHandle; 2],
     /// Each comment's list item, kept so focus survives redraws.
@@ -117,7 +120,8 @@ impl Thread {
             composer,
             mode: Mode::New,
             tab: Tab::Comments,
-            loading: false,
+            loaded: false,
+            left: None,
             blank: true,
             tabs: [
                 cx.focus_handle().tab_stop(true),
@@ -128,11 +132,10 @@ impl Thread {
         }
     }
 
-    /// True once the comments have loaded over a composer in use, which they push down.
+    /// True once, when the comments have loaded over a composer in use, which they push down.
     pub(super) fn pushed(&mut self, view: &View, window: &Window, cx: &gpui_kit::App) -> bool {
-        let loading = view.load == Load::Loading;
-        let loaded = std::mem::replace(&mut self.loading, loading) && !loading;
-        loaded && self.composer.focus_handle(cx).is_focused(window)
+        let first = view.load != Load::Loading && !std::mem::replace(&mut self.loaded, true);
+        first && self.composer.focus_handle(cx).is_focused(window)
     }
 
     pub(super) fn composer(&self) -> Entity<TextareaState> {
@@ -263,8 +266,10 @@ impl Workspace {
         };
         if self.mutate(op, cx) {
             self.reset_composer(window, cx);
-            // The comment joins the list over the composer, which stays in view.
-            if let Some(panel) = &self.panel {
+            // A new comment joins the list over the composer, which stays in view.
+            if mode == Mode::New
+                && let Some(panel) = &self.panel
+            {
                 panel.scroll.scroll_to_bottom();
             }
         }
@@ -293,6 +298,11 @@ impl Workspace {
             self.reset_composer(window, cx);
             if let Some(back) = back {
                 back.focus(window, cx);
+            }
+            if let Some(panel) = &mut self.panel
+                && let Some(left) = panel.thread.left.take()
+            {
+                panel.scroll.set_offset(left);
             }
             return true;
         }
@@ -329,6 +339,7 @@ impl Workspace {
         self.reset_composer(window, cx);
         if let Some(panel) = &mut self.panel {
             panel.thread.mode = Mode::Reply(parent);
+            panel.thread.left = Some(panel.scroll.offset());
         }
         self.focus_composer(window, cx);
     }
@@ -351,6 +362,7 @@ impl Workspace {
         if let Some(panel) = &mut self.panel {
             self.mention = None;
             panel.thread.mode = Mode::Edit(id);
+            panel.thread.left = Some(panel.scroll.offset());
             panel
                 .thread
                 .composer
