@@ -60,6 +60,10 @@ pub(super) fn tab_line(
     is_row: impl Fn(usize) -> bool,
 ) -> Option<usize> {
     let (view, top) = (list.viewport_bounds(), list.logical_scroll_top().item_ix);
+    // Sent to its end and not laid out since: the last row is the one sure to be in view.
+    if top >= list.item_count() {
+        return (0..list.item_count()).rev().find(|line| is_row(*line));
+    }
     let in_view = |line: &usize| match list.bounds_for_item(*line) {
         Some(row) => row.intersects(&view),
         // Not measured since the lines last changed.

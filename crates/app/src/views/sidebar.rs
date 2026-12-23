@@ -153,6 +153,13 @@ impl Focus {
     }
 }
 
+/// From one row's top to the next: the row and the gap, each on whole device pixels as layout
+/// puts them, a half rounded down.
+fn pitch(scale: f32) -> Pixels {
+    let whole = |length: f32| (px(length) * scale - gpui_kit::px(0.5)).ceil() / scale;
+    whole(ROW) + whole(1.)
+}
+
 /// Up and Down move inside the pages or the tree, each of which is one Tab stop; J and K still
 /// walk the tasks.
 fn walked(
@@ -168,15 +175,16 @@ fn walked(
             return;
         };
         row.focus(window, cx);
+        let pitch = pitch(window.scale_factor());
         // The pages start the scrolled part of the sidebar and the tree ends it.
         let (view, most) = (scroll.bounds().size.height, scroll.max_offset().y);
         let top = if this.sidebar.pages.contains(row) {
-            px(ROW + 1.) * next
+            pitch * next
         } else {
-            view + most - px(BODY_END) - px(ROW + 1.) * (rows.len() - next)
+            view + most - px(BODY_END) - pitch * (rows.len() - next)
         };
         let now = scroll.offset();
-        let y = now.y.min(view - top - px(ROW + 1.)).max(-top);
+        let y = now.y.min(view - top - pitch).max(-top);
         scroll.set_offset(point(now.x, y.clamp(-most, Pixels::ZERO)));
     };
     group
@@ -1162,3 +1170,6 @@ fn resize_edge(focus: &FocusHandle, cx: &mut Context<Workspace>) -> impl IntoEle
             }),
         )
 }
+
+#[cfg(test)]
+mod tests;
