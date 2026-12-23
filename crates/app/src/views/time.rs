@@ -49,10 +49,16 @@ fn offer_worklog(query: &str, on: Day) -> Option<String> {
     Some(text)
 }
 
-/// "Change to 2h".
+/// "Change to 2h". An entry's day and note cannot change, so typing them says so.
 fn offer_change(query: &str) -> Option<String> {
-    let log = parse_worklog(query, today()).ok()?;
-    Some(format!("Change to {}", duration_text(log.minutes.into())))
+    let today = today();
+    let log = parse_worklog(query, today).ok()?;
+    let text = format!("Change to {}", duration_text(log.minutes.into()));
+    Some(if log.note.is_empty() && log.day == today {
+        text
+    } else {
+        format!("{text}. The day and note stay as they are")
+    })
 }
 
 /// "today", "yesterday" or "on Jan 15".
