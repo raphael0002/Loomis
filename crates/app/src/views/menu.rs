@@ -4,14 +4,17 @@
 use gpui_kit::{
     Anchor, App, BoxShadow, ClickEvent, Div, ElementId, FocusHandle, MouseButton, MouseDownEvent,
     Pixels, Point, Rgba, Role, SharedString, Stateful, Window, anchored, deferred, div, point,
-    prelude::*,
+    prelude::*, transparent_black,
 };
 
 use super::{NextIssue, PageDown, PageEnd, PageStart, PageUp, PreviousIssue, Workspace};
 use crate::{
     icons::Icon,
     scale::px,
-    ui::{self, tokens::PageColors},
+    ui::{
+        self,
+        tokens::{FOCUS_RING, PageColors},
+    },
 };
 
 /// Which of a page's menus is open, and the focus of its rows.
@@ -146,14 +149,18 @@ pub(super) fn row(
         .flex()
         .items_center()
         .gap(px(9.))
-        .px(px(9.))
-        .py(px(4.))
+        .px(px(8.))
+        .py(px(3.))
         .rounded(px(8.))
+        .border_1()
+        .border_color(transparent_black())
         .text_size(px(13.))
         .text_color(page.tx)
         .cursor_pointer()
         .hover(|row| row.bg(page.hov))
         .focus(|row| row.bg(page.hov))
+        // In dark, `hov` alone hardly shows on a menu.
+        .focus_visible(|row| row.border_color(FOCUS_RING))
 }
 
 /// The tick at a row's end; it keeps its place when the row is not chosen.

@@ -1296,6 +1296,9 @@ pub(super) fn render(
     let sections = planning::render_sections(sections, &mut panel.sections, &p, cx);
     let time = time::render_section(time, &panel.log, &mut panel.sections, &p, cx);
     let git = github::render_section(git, &mut panel.sections, &p, cx);
+    if panel.thread.pushed(&thread_view, window, cx) {
+        panel.scroll.scroll_to_bottom();
+    }
     let thread = thread::render(&mut panel.thread, thread_view, window, &p, cx);
     Some(
         sheet(region, &page)

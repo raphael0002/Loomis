@@ -49,6 +49,8 @@ pub(super) struct Thread {
     /// Whether the composer held only spaces when it last changed.
     blank: bool,
     tab: Tab,
+    /// Whether the comments were still loading when last drawn.
+    loading: bool,
     /// The Comments and Activity tabs.
     tabs: [FocusHandle; 2],
     /// Each comment's list item, kept so focus survives redraws.
@@ -115,6 +117,7 @@ impl Thread {
             composer,
             mode: Mode::New,
             tab: Tab::Comments,
+            loading: false,
             blank: true,
             tabs: [
                 cx.focus_handle().tab_stop(true),
@@ -123,6 +126,13 @@ impl Thread {
             items: HashMap::new(),
             _events: events,
         }
+    }
+
+    /// True once the comments have loaded over a composer in use, which they push down.
+    pub(super) fn pushed(&mut self, view: &View, window: &Window, cx: &gpui_kit::App) -> bool {
+        let loading = view.load == Load::Loading;
+        let loaded = std::mem::replace(&mut self.loading, loading) && !loading;
+        loaded && self.composer.focus_handle(cx).is_focused(window)
     }
 
     pub(super) fn composer(&self) -> Entity<TextareaState> {
@@ -186,6 +196,7 @@ impl Workspace {
     fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(panel) = &mut self.panel {
             panel.thread.tab = Tab::Comments;
+            panel.scroll.scroll_to_bottom();
             panel
                 .thread
                 .composer
@@ -252,6 +263,10 @@ impl Workspace {
         };
         if self.mutate(op, cx) {
             self.reset_composer(window, cx);
+            // The comment joins the list over the composer, which stays in view.
+            if let Some(panel) = &self.panel {
+                panel.scroll.scroll_to_bottom();
+            }
         }
     }
 

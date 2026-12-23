@@ -4,10 +4,10 @@ use std::ops::Range;
 
 use domain::{IssueId, mention_at, mention_handle};
 use gpui_kit::{
-    AnyElement, Bounds, Entity, EntityId, Focusable, KeyContext, MouseButton, Pixels, Stateful,
-    StatefulInteractiveElement as _, Window, actions, anchored,
+    AnyElement, Bounds, Entity, EntityId, Focusable, KeyContext, MouseButton, Pixels, SharedString,
+    Stateful, StatefulInteractiveElement as _, Window, actions, anchored,
     component::input::{InputState, TextareaState},
-    deferred, point,
+    deferred, div, point,
     prelude::*,
 };
 
@@ -292,14 +292,20 @@ impl Workspace {
         // The field keeps the focus.
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .children(open.offers.into_iter().enumerate().map(|(at, offer)| {
-            let text = menu::Text {
-                hint: format!("@{}", offer.handle),
-                name: offer.names,
-                ..menu::Text::default()
-            };
-            menu::item(format!("mention-{at}"), None, text, false, &page)
+            let selector = format!("mention-{at}");
+            let id = SharedString::from(selector.clone());
+            menu::row(id, move || selector, offer.names.clone(), None, &page)
                 .aria_selected(at == chosen)
-                .when(at == chosen, |row| row.bg(page.hov))
+                .when(at == chosen, |row| {
+                    row.bg(page.hov).border_color(tokens::FOCUS_RING)
+                })
+                .child(div().flex_1().min_w_0().truncate().child(offer.names))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(page.mu)
+                        .child(format!("@{}", offer.handle)),
+                )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.write_mention(Some(at), window, cx);
                 }))
