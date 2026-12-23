@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE git_links SET github_updated_at = GREATEST(github_updated_at, $2::text::timestamptz) WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "232efd2261e6126825fc520d6588451e35817a70212a738fa8caddd036b20282"
+}

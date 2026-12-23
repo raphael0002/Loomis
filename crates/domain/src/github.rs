@@ -238,6 +238,35 @@ pub fn repo_name(text: &str) -> Option<&str> {
     (owner_ok && repo_ok).then_some(name)
 }
 
+/// When a connected repo's webhook last delivered and last failed, in milliseconds since 1970.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HookHealth {
+    pub delivered_ms: Option<i64>,
+    pub failed_ms: Option<i64>,
+}
+
+impl HookHealth {
+    /// Whether the last thing heard is a failure.
+    pub fn failing(self) -> bool {
+        self.failed_ms > self.delivered_ms
+    }
+
+    /// Whether to write down that a delivery arrived (`good`) or failed at `now_ms`: once a
+    /// minute each, as anyone may post junk to a hook and every write reaches the whole project;
+    /// and at once when deliveries work again after a failure.
+    pub fn worth_noting(self, good: bool, now_ms: i64) -> bool {
+        const EVERY_MS: i64 = 60_000;
+        let last = if good {
+            self.delivered_ms
+        } else {
+            self.failed_ms
+        };
+        // A time still to come is a clock since set back.
+        last.is_none_or(|last| !(0..EVERY_MS).contains(&now_ms.saturating_sub(last)))
+            || (good && self.failing())
+    }
+}
+
 /// A webhook secret: 32 to 128 visible ASCII characters.
 pub fn valid_secret(secret: &str) -> bool {
     (32..=128).contains(&secret.len()) && secret.bytes().all(|b| b.is_ascii_graphic())

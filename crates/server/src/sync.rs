@@ -10,10 +10,10 @@ use std::{
 };
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use domain::{Day, IssueId, ProjectId, RepoId, UserId, WorkspaceId};
+use domain::{Day, IssueId, ProjectId, UserId, WorkspaceId};
 use protocol::{
-    Change, ClientMessage, Envelope, Mutation, PROTOCOL_VERSION, ProtocolError, RejectCode,
-    RepoRow, Row, ServerMessage, TimeZoneRow, decode, decode_row, encode, encode_row,
+    Change, ClientMessage, Envelope, Mutation, PROTOCOL_VERSION, ProtocolError, RejectCode, Row,
+    ServerMessage, TimeZoneRow, decode, decode_row, encode, encode_row,
 };
 use sqlx::PgPool;
 use tokio::{
@@ -948,21 +948,20 @@ async fn planning(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
         }));
     }
     // github_repos has no row-level security: the transaction's workspace is named.
-    let repos = sqlx::query!(
-        "SELECT id, project_id, full_name FROM github_repos \
-         WHERE workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid \
-           AND archived_at IS NULL \
-         ORDER BY project_id, full_name"
+    let repos = sqlx::query_as!(
+        db::RepoRecord,
+        r#"SELECT id, project_id, full_name, false AS "archived!",
+               (extract(epoch FROM last_delivery_at) * 1000)::bigint AS last_delivery_ms,
+               last_error, (extract(epoch FROM last_error_at) * 1000)::bigint AS last_error_ms
+           FROM github_repos
+           WHERE workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid
+             AND archived_at IS NULL
+           ORDER BY project_id, full_name"#
     )
     .fetch_all(&mut **tx)
     .await?;
     for repo in repos {
-        rows.push(Row::Repo(RepoRow {
-            id: RepoId::from_uuid(repo.id),
-            project: ProjectId::from_uuid(repo.project_id),
-            full_name: repo.full_name,
-            archived: false,
-        }));
+        rows.push(Row::Repo(repo.into()));
     }
     let links = sqlx::query_as!(
         db::GitLinkRecord,

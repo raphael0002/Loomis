@@ -2,12 +2,12 @@
 //! that stand, and all that happened, for every link that names one of the project's tasks.
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use domain::{Day, GitLinkId, IssueId, ProjectId, RepoId, weekly_throughput};
+use domain::{Day, GitLinkId, HookHealth, IssueId, ProjectId, RepoId, weekly_throughput};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ClipboardItem, Div, FontWeight, Role, SharedString, Stateful,
     Window, div, prelude::*, relative, transparent_black,
 };
-use protocol::{GitKind, GitState};
+use protocol::{GitKind, GitState, RepoRow};
 
 use super::{
     super::{
@@ -119,6 +119,44 @@ fn ago(ms: i64, now_ms: i64) -> String {
         1440..2880 => "Yesterday".to_owned(),
         _ => date_text(Day::from_ms(ms), today()),
     }
+}
+
+/// `ago` inside a sentence.
+fn since(ms: i64, now_ms: i64) -> String {
+    match ago(ms, now_ms).as_str() {
+        "Just now" => "just now".to_owned(),
+        "Yesterday" => "yesterday".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// What a connected repo's webhook last did, a line each and whether it is wrong now: its last
+/// delivery, then its last error. A repo that has links but no times was heard from before Loomis
+/// kept them, so it says nothing.
+pub(super) fn health(repo: &RepoRow, links: usize) -> Vec<(String, bool)> {
+    let now = now_ms();
+    let failing = HookHealth {
+        delivered_ms: repo.last_delivery_ms,
+        failed_ms: repo.last_error_ms,
+    }
+    .failing();
+    let delivered = repo
+        .last_delivery_ms
+        .map(|ms| (format!("Last delivery {}", since(ms, now)), false));
+    let failed = repo
+        .last_error
+        .as_ref()
+        .zip(repo.last_error_ms)
+        .map(|(error, ms)| {
+            let line = format!("Last error: {error}, {}", since(ms, now));
+            (line, failing)
+        });
+    let silent = delivered.is_none() && failed.is_none() && links == 0;
+    delivered
+        .into_iter()
+        .chain(failed)
+        .chain(silent.then(|| ("Nothing received yet".to_owned(), false)))
+        .collect()
 }
 
 fn now_ms() -> i64 {

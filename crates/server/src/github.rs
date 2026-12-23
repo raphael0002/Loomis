@@ -17,14 +17,15 @@ use axum::{
     },
 };
 use domain::{
-    GitEvent, IssueId, IssueRef, Move, ProjectId, PullDelivery, PullState, RepoId, SortKey,
-    StatusCategory, WorkflowStateId, WorkspaceId, automation, forward, issue_refs, pull_event,
-    pull_refs,
+    GitEvent, HookHealth, IssueId, IssueRef, Move, ProjectId, PullDelivery, PullState, RepoId,
+    SortKey, StatusCategory, WorkflowStateId, WorkspaceId, automation, forward, issue_refs,
+    pull_event, pull_refs,
 };
 use hmac::{Hmac, KeyInit, Mac};
 use protocol::{Change, GitLinkRow, Row};
 use serde::Deserialize;
 use sha2::Sha256;
+use sqlx::PgExecutor;
 use tokio::{
     sync::{Semaphore, SemaphorePermit},
     time::timeout,
@@ -32,7 +33,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    db::{self, DbError, GitLinkRecord, Tx},
+    db::{self, DbError, GitLinkRecord, RepoRecord, Tx},
     http::AppState,
     mutate::stamp_sql,
 };
@@ -70,6 +71,21 @@ enum HookError {
     Db(#[from] DbError),
 }
 
+impl HookError {
+    /// What people read as the repo's last error: never anything the sender wrote. `None` when
+    /// there is no repo to tell of.
+    const fn reason(&self) -> Option<&'static str> {
+        match self {
+            Self::Unknown => None,
+            Self::Unsigned => Some("the secret does not match"),
+            Self::Malformed => Some("Loomis could not read the delivery"),
+            Self::TooLarge => Some("the delivery was too large"),
+            Self::Busy => Some("the server could not take the delivery in time"),
+            Self::Db(_) => Some("the server could not save the delivery"),
+        }
+    }
+}
+
 impl From<sqlx::Error> for HookError {
     fn from(error: sqlx::Error) -> Self {
         Self::Db(error.into())
@@ -82,7 +98,15 @@ pub(crate) async fn hook(
     headers: HeaderMap,
     body: Body,
 ) -> StatusCode {
-    match receive(&state, RepoId::from_uuid(repo), &headers, body).await {
+    let repo = RepoId::from_uuid(repo);
+    let result = receive(&state, repo, &headers, body).await;
+    if let Err(error) = &result
+        && let Some(reason) = error.reason()
+        && let Err(error) = failed(&state, repo, reason).await
+    {
+        tracing::error!(%error, "a failed GitHub delivery was not noted");
+    }
+    match result {
         Ok(()) => StatusCode::NO_CONTENT,
         Err(HookError::Unknown) => StatusCode::NOT_FOUND,
         Err(HookError::Unsigned) => StatusCode::UNAUTHORIZED,
@@ -129,7 +153,7 @@ async fn receive(
     // Only what counts is left in `event`; others may have the memory while this waits its turn
     // to write.
     drop((body, turn));
-    if matches!(event, Event::Ignored) {
+    if matches!(event, Event::Ignored) && noting(&state.pool, repo, true).await?.is_none() {
         return Ok(());
     }
     let workspace = WorkspaceId::from_uuid(found.workspace_id);
@@ -166,10 +190,87 @@ async fn receive(
         changes: Vec::new(),
     };
     apply.event(event).await?;
-    let Apply { tx, changes, .. } = apply;
+    let Apply {
+        mut tx,
+        mut changes,
+        ..
+    } = apply;
+    changes.extend(note(&mut tx, repo, None).await?);
     tx.commit().await?;
     writer.publish(changes);
     Ok(())
+}
+
+/// Tells the project that a delivery failed. Most junk stops at one lookup, without a turn to
+/// write.
+async fn failed(state: &AppState, repo: RepoId, reason: &str) -> Result<(), HookError> {
+    let Some(workspace) = noting(&state.pool, repo, false).await? else {
+        return Ok(());
+    };
+    let writer = state.hub.writer(workspace).await;
+    let mut tx = db::begin_write(&state.pool, workspace).await?;
+    let noted = note(&mut tx, repo, Some(reason)).await?;
+    tx.commit().await?;
+    writer.publish(noted.into_iter().collect());
+    Ok(())
+}
+
+/// The workspace of a connected repo whose row is due to say that a delivery arrived (`good`) or
+/// failed.
+async fn noting(
+    db: impl PgExecutor<'_>,
+    repo: RepoId,
+    good: bool,
+) -> Result<Option<WorkspaceId>, HookError> {
+    let found = sqlx::query!(
+        r#"SELECT workspace_id,
+               (extract(epoch FROM last_delivery_at) * 1000)::bigint AS delivered_ms,
+               (extract(epoch FROM last_error_at) * 1000)::bigint AS failed_ms,
+               (extract(epoch FROM clock_timestamp()) * 1000)::bigint AS "now_ms!"
+           FROM github_repos WHERE id = $1 AND archived_at IS NULL"#,
+        repo.as_uuid()
+    )
+    .fetch_optional(db)
+    .await?;
+    Ok(found
+        .filter(|found| {
+            let health = HookHealth {
+                delivered_ms: found.delivered_ms,
+                failed_ms: found.failed_ms,
+            };
+            health.worth_noting(good, found.now_ms)
+        })
+        .map(|found| WorkspaceId::from_uuid(found.workspace_id)))
+}
+
+/// Writes on the repo's row that a delivery arrived, or failed for `error`, when that is due. The
+/// other of the two stays as it was.
+async fn note(tx: &mut Tx, repo: RepoId, error: Option<&str>) -> Result<Option<Change>, HookError> {
+    let Some(workspace) = noting(&mut **tx, repo, error.is_none()).await? else {
+        return Ok(None);
+    };
+    let record = sqlx::query_as!(
+        RepoRecord,
+        r#"UPDATE github_repos SET
+               last_delivery_at = CASE WHEN $2::text IS NULL THEN clock_timestamp()
+                                       ELSE last_delivery_at END,
+               last_error_at = CASE WHEN $2::text IS NULL THEN last_error_at
+                                    ELSE clock_timestamp() END,
+               last_error = COALESCE($2, last_error)
+           WHERE id = $1
+           RETURNING id, project_id, full_name, false AS "archived!",
+               (extract(epoch FROM last_delivery_at) * 1000)::bigint AS last_delivery_ms,
+               last_error, (extract(epoch FROM last_error_at) * 1000)::bigint AS last_error_ms"#,
+        repo.as_uuid(),
+        error
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    let project = ProjectId::from_uuid(record.project_id);
+    let row = Row::Repo(record.into());
+    let id = repo.as_uuid();
+    let sync_id = db::log_change(tx, workspace, Some(project), None, &row, id, "update").await?;
+    Ok(Some(Change { sync_id, row }))
 }
 
 /// Marks a repo as having a large delivery under way until dropped, also when the sender hangs up.
@@ -313,6 +414,8 @@ struct Pull {
     #[serde(default)]
     merged_at: Option<String>,
     #[serde(default)]
+    updated_at: Option<String>,
+    #[serde(default)]
     state: String,
     head: Branch,
     base: Branch,
@@ -429,6 +532,8 @@ struct Open {
 struct Moved {
     from: Option<Uuid>,
     to: Option<Uuid>,
+    /// The link stands otherwise, as a delivery sent later but received first said.
+    outdated: bool,
 }
 
 impl Apply {
@@ -465,6 +570,7 @@ impl Apply {
                 url: &url,
                 state: if created { "open" } else { "closed" },
                 merged_at: None,
+                updated_at: None,
             };
             // A deleted branch only closes a link it made; it never makes one.
             if !created && !self.linked(&issue, &link).await? {
@@ -495,6 +601,7 @@ impl Apply {
                     url: &url,
                     state: "open",
                     merged_at: None,
+                    updated_at: None,
                 };
                 self.link(&issue, &link).await?;
             }
@@ -538,11 +645,23 @@ impl Apply {
                 url: &url,
                 state,
                 merged_at: pull.merged_at.as_deref(),
+                updated_at: pull.updated_at.as_deref(),
             };
             let new = !self.linked(&issue, &link).await?;
             let Some((id, moved)) = self.link(&issue, &link).await? else {
                 continue;
             };
+            sqlx::query!(
+                "UPDATE git_links SET github_updated_at = \
+                     GREATEST(github_updated_at, $2::text::timestamptz) WHERE id = $1",
+                id,
+                link.updated_at
+            )
+            .execute(&mut *self.tx)
+            .await?;
+            if moved.outdated {
+                continue;
+            }
             let step = pull_event(&delivery, found.closes, new)
                 .and_then(|git_event| automation(git_event, issue.category));
             let Some(step) = step else {
@@ -679,7 +798,8 @@ impl Apply {
     }
 
     /// Creates the link or refreshes what changed; returns its id and the move its pull request
-    /// made. `None`, and nothing written, for a name or address too long to keep.
+    /// made. `None`, and nothing written, for a name or address too long to keep. A delivery older
+    /// than what the link already says changes nothing.
     async fn link(
         &mut self,
         issue: &Open,
@@ -703,6 +823,7 @@ impl Apply {
                        updated_at = EXCLUDED.updated_at
                    WHERE (git_links.title, git_links.url, git_links.state)
                        IS DISTINCT FROM (EXCLUDED.title, EXCLUDED.url, EXCLUDED.state)
+                     AND (git_links.github_updated_at > $12::text::timestamptz) IS NOT TRUE
                RETURNING id, (xmax = 0) AS "inserted!", moved_from, moved_to,
                    (extract(epoch FROM updated_at) * 1000)::bigint AS "updated_ms!""#,
             Uuid::now_v7(),
@@ -715,13 +836,14 @@ impl Apply {
             title,
             link.url,
             link.state,
-            link.merged_at
+            link.merged_at,
+            link.updated_at
         )
         .fetch_optional(&mut *self.tx)
         .await?;
         let Some(found) = changed else {
             let same = sqlx::query!(
-                "SELECT id, moved_from, moved_to FROM git_links \
+                "SELECT id, state, moved_from, moved_to FROM git_links \
                  WHERE issue_id = $1 AND repo_id = $2 AND kind = $3 AND external = $4",
                 issue.id.as_uuid(),
                 self.repo.as_uuid(),
@@ -733,6 +855,7 @@ impl Apply {
             let moved = Moved {
                 from: same.moved_from,
                 to: same.moved_to,
+                outdated: same.state != link.state,
             };
             return Ok(Some((same.id, moved)));
         };
@@ -753,6 +876,7 @@ impl Apply {
         let moved = Moved {
             from: found.moved_from,
             to: found.moved_to,
+            outdated: false,
         };
         Ok(Some((found.id, moved)))
     }
@@ -856,6 +980,8 @@ struct Link<'a> {
     /// When a merged pull request was merged; it stands for the link's last change, so an edit
     /// long after the merge does not look like new work.
     merged_at: Option<&'a str>,
+    /// When GitHub last changed the pull request, which orders its deliveries.
+    updated_at: Option<&'a str>,
 }
 
 #[cfg(test)]

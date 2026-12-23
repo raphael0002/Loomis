@@ -559,6 +559,9 @@ struct Repo {
     name: String,
     /// "3 links".
     links: String,
+    /// "Last delivery 5 min ago", "Last error: the secret does not match, 2 min ago".
+    /// Each with whether it is wrong now.
+    health: Vec<(String, bool)>,
 }
 
 /// The GitHub screen in place of the issues, when open (`GitHub.dc.html:94-119`).
@@ -589,6 +592,7 @@ pub(super) fn render(
                     } else {
                         format!("{count} links")
                     },
+                    health: activity::health(repo, count),
                 }
             })
             .collect();
@@ -855,7 +859,8 @@ fn repo_list(
         )
 }
 
-/// One connected repo: its name and how many links it holds, and Disconnect for those who may.
+/// One connected repo: its name, how many links it holds and what its webhook last did, and
+/// Disconnect for those who may.
 fn repo_row(
     at: usize,
     repo: Repo,
@@ -864,7 +869,15 @@ fn repo_row(
     p: &theme::Palette,
 ) -> AnyElement {
     let page = tokens::page(p.mode);
-    let label = format!("{}, {}", repo.name, repo.links);
+    let mut label = format!("{}, {}", repo.name, repo.links);
+    for (line, _) in &repo.health {
+        label.push_str(", ");
+        label.push_str(line);
+    }
+    let health = repo.health.into_iter().map(|(line, wrong)| {
+        let ink = if wrong { page.bad_fg } else { page.mu };
+        div().text_size(px(12.5)).text_color(ink).child(line)
+    });
     let row = control(
         SharedString::from(format!("repo-{}", repo.id)),
         Role::ListItem,
@@ -873,6 +886,7 @@ fn repo_row(
         p,
     )
     .min_h(px(52.))
+    .py(px(6.))
     .flex()
     .items_center()
     .gap(px(11.))
@@ -896,7 +910,8 @@ fn repo_row(
                     .text_size(px(12.5))
                     .text_color(page.mu)
                     .child(repo.links),
-            ),
+            )
+            .children(health),
     )
     .when(may, |row| {
         let focus = focus.clone();
