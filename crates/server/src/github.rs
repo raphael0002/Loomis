@@ -243,8 +243,9 @@ async fn noting(
         .map(|found| WorkspaceId::from_uuid(found.workspace_id)))
 }
 
-/// Writes on the repo's row that a delivery arrived, or failed for `error`, when that is due. The
-/// other of the two stays as it was.
+/// Writes on the repo's row that a delivery arrived, or failed for `error`, when that is due and its
+/// project is open. The other of the two stays as it was, but never later than now: a clock set
+/// back would leave a failure newer than every delivery.
 async fn note(tx: &mut Tx, repo: RepoId, error: Option<&str>) -> Result<Option<Change>, HookError> {
     let Some(workspace) = noting(&mut **tx, repo, error.is_none()).await? else {
         return Ok(None);
@@ -254,18 +255,23 @@ async fn note(tx: &mut Tx, repo: RepoId, error: Option<&str>) -> Result<Option<C
         r#"UPDATE github_repos SET
                last_delivery_at = CASE WHEN $2::text IS NULL THEN clock_timestamp()
                                        ELSE last_delivery_at END,
-               last_error_at = CASE WHEN $2::text IS NULL THEN last_error_at
+               last_error_at = CASE WHEN $2::text IS NULL
+                                    THEN LEAST(last_error_at, clock_timestamp())
                                     ELSE clock_timestamp() END,
                last_error = COALESCE($2, last_error)
-           WHERE id = $1
+           WHERE id = $1 AND EXISTS (SELECT 1 FROM projects p
+                                     WHERE p.id = project_id AND p.archived_at IS NULL)
            RETURNING id, project_id, full_name, false AS "archived!",
                (extract(epoch FROM last_delivery_at) * 1000)::bigint AS last_delivery_ms,
                last_error, (extract(epoch FROM last_error_at) * 1000)::bigint AS last_error_ms"#,
         repo.as_uuid(),
         error
     )
-    .fetch_one(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await?;
+    let Some(record) = record else {
+        return Ok(None);
+    };
     let project = ProjectId::from_uuid(record.project_id);
     let row = Row::Repo(record.into());
     let id = repo.as_uuid();
