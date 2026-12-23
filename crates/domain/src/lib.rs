@@ -19,6 +19,7 @@ mod permission;
 mod planning;
 mod project;
 mod role;
+mod schedule;
 mod sort_key;
 mod time;
 mod timeline;
@@ -91,6 +92,10 @@ pub use project::{
     suggest_key, valid_key,
 };
 pub use role::{MembershipStatus, ProjectRole, WorkspaceRole};
+pub use schedule::{
+    Calendar, LINK_GAP_MAX, LINK_OVERLAP_MAX, Link, LinkRule, LinkedMoves, Planned, settle, shift,
+    spare_days,
+};
 pub use sort_key::SortKey;
 pub use time::{
     APPROVAL_NOTE_MAX, Approval, AutoTimer, ENTRY_MAX_MINUTES, ENTRY_SNAPSHOT_DAYS, NOTE_MAX,

@@ -1,0 +1,383 @@
+//! Linked tasks on the timeline: which dates a link allows, what moves when a task moves, and how
+//! far a task can slip. The app previews with these rules and the server saves with them.
+//! Every day passed in must be a checked one (`Day::checked`).
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    hash::Hash,
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Day, Span};
+
+/// Longest wait, and longest overlap, a link may have, in working days.
+pub const LINK_GAP_MAX: i16 = 30;
+pub const LINK_OVERLAP_MAX: i16 = 10;
+
+/// What the later task of a link waits for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LinkRule {
+    /// Starts after the other finishes.
+    #[default]
+    FinishStart,
+    /// Starts after the other starts.
+    StartStart,
+    /// Finishes after the other finishes.
+    FinishFinish,
+    /// Finishes after the other starts.
+    StartFinish,
+}
+
+impl LinkRule {
+    /// Whether the rule counts from the earlier task's finish, not its start.
+    pub const fn from_finish(self) -> bool {
+        matches!(self, Self::FinishStart | Self::FinishFinish)
+    }
+
+    /// Whether the rule holds back the later task's start, not its finish.
+    pub const fn to_start(self) -> bool {
+        matches!(self, Self::FinishStart | Self::StartStart)
+    }
+}
+
+/// What happens to linked tasks when one moves: each project picks one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LinkedMoves {
+    /// They move only when they would break a link.
+    #[default]
+    IfNeeded,
+    /// They move by as many working days.
+    Together,
+    /// They stay, and the broken link shows as a conflict.
+    Leave,
+}
+
+/// `after` waits for `before`; `gap` is in working days, and below zero they overlap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Link<K> {
+    pub before: K,
+    pub after: K,
+    pub rule: LinkRule,
+    pub gap: i16,
+}
+
+/// A task or milestone as the schedule sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Planned<K> {
+    pub id: K,
+    pub span: Span,
+    pub milestone: bool,
+    /// Linked changes never move it.
+    pub locked: bool,
+    /// Finished work never moves and never conflicts.
+    pub done: bool,
+}
+
+/// The days a company works.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Calendar {
+    /// Monday first.
+    week: [bool; 7],
+    off: HashSet<Day>,
+}
+
+impl Calendar {
+    /// `week` is Monday first; a week with no working day counts as all working.
+    pub fn new(week: [bool; 7], off: impl IntoIterator<Item = Day>) -> Self {
+        if week.contains(&true) {
+            Self {
+                week,
+                off: off.into_iter().collect(),
+            }
+        } else {
+            Self::every_day()
+        }
+    }
+
+    /// No day is off: the timeline with "Skip days off" turned off.
+    pub fn every_day() -> Self {
+        Self {
+            week: [true; 7],
+            off: HashSet::new(),
+        }
+    }
+
+    pub fn works(&self, day: Day) -> bool {
+        // 1970-01-01 was a Thursday.
+        let weekday = (i64::from(day.days()) + 3).rem_euclid(7);
+        usize::try_from(weekday)
+            .ok()
+            .and_then(|weekday| self.week.get(weekday))
+            .is_some_and(|works| *works)
+            && !self.off.contains(&day)
+    }
+
+    /// `count` working days after `from`, or before it when negative. A day off counts as the
+    /// next working day in that direction.
+    #[must_use]
+    pub fn step(&self, from: Day, count: i32) -> Day {
+        let one = if count < 0 { -1 } else { 1 };
+        let working = |mut day: Day| {
+            while !self.works(day) {
+                day = day.plus(one);
+            }
+            day
+        };
+        (0..count.unsigned_abs()).fold(working(from), |day, _| working(day.plus(one)))
+    }
+
+    /// Working days in `span`, both ends counted.
+    pub fn length(&self, span: Span) -> i32 {
+        self.between(span.start.plus(-1), span.end)
+    }
+
+    /// Working days passed going from `from` to `to`; negative going back.
+    pub fn between(&self, from: Day, to: Day) -> i32 {
+        let count = |days: std::ops::Range<i32>| {
+            let worked = days.filter(|day| self.works(Day::from_days(*day))).count();
+            i32::try_from(worked).unwrap_or(i32::MAX)
+        };
+        if from <= to {
+            count(from.days() + 1..to.days() + 1)
+        } else {
+            -count(to.days()..from.days())
+        }
+    }
+
+    /// `task` starting on `start`, or the next working day, with as many working days as now.
+    pub fn place<K>(&self, task: &Planned<K>, start: Day) -> Span {
+        if task.milestone {
+            return Span { start, end: start };
+        }
+        let start = self.step(start, 0);
+        let end = match self.length(task.span) {
+            // Planned wholly on days off: keep its calendar length.
+            0 => start.plus(task.span.end.days() - task.span.start.days()),
+            days => self.step(start, days - 1),
+        };
+        Span { start, end }
+    }
+
+    /// The first day `link` allows for the end of `after` it holds back.
+    fn limit<K>(&self, link: &Link<K>, before: &Planned<K>, after: &Planned<K>) -> Day {
+        let from = if link.rule.from_finish() {
+            before.span.end
+        } else {
+            before.span.start
+        };
+        // A milestone is a moment: it may fall on the day the work before it ends.
+        let next_day = link.rule == LinkRule::FinishStart && !after.milestone;
+        match i32::from(link.gap) {
+            0 => from.plus(i32::from(next_day)),
+            gap => self.step(from, gap + i32::from(next_day)),
+        }
+    }
+
+    /// Whether the dates of the two tasks break `link`.
+    pub fn broken<K>(&self, link: &Link<K>, before: &Planned<K>, after: &Planned<K>) -> bool {
+        let held = if link.rule.to_start() {
+            after.span.start
+        } else {
+            after.span.end
+        };
+        !after.done && held < self.limit(link, before, after)
+    }
+
+    /// The earliest start for `after` that keeps `link`; for a finish rule, never before the
+    /// start it has.
+    pub fn earliest<K>(&self, link: &Link<K>, before: &Planned<K>, after: &Planned<K>) -> Day {
+        let limit = self.limit(link, before, after);
+        match (link.rule.to_start(), after.milestone) {
+            (true, true) => limit,
+            (true, false) => self.step(limit, 0),
+            (false, true) => limit.max(after.span.start),
+            (false, false) => {
+                let start = match self.length(after.span) {
+                    0 => limit.plus(after.span.start.days() - after.span.end.days()),
+                    days => self.step(self.step(limit, 0), 1 - days),
+                };
+                start.max(after.span.start)
+            }
+        }
+    }
+}
+
+/// Every task whose dates change when `id` moves to `to`, itself first. Tasks after it follow
+/// `moves`; finished and locked ones stay where they are.
+pub fn shift<K: Copy + Eq + Hash>(
+    tasks: &[Planned<K>],
+    links: &[Link<K>],
+    calendar: &Calendar,
+    moves: LinkedMoves,
+    (id, to): (K, Span),
+) -> Vec<(K, Span)> {
+    let was: HashMap<K, Planned<K>> = tasks.iter().map(|task| (task.id, *task)).collect();
+    let mut now = was.clone();
+    let Some(first) = now.get_mut(&id).filter(|task| task.span != to) else {
+        return Vec::new();
+    };
+    first.span = to;
+    let mut changed = vec![(id, to)];
+    if moves == LinkedMoves::Leave {
+        return changed;
+    }
+    let mut followed = HashSet::from([id]);
+    for key in in_order(tasks, links) {
+        let Some(task) = now.get(&key).copied() else {
+            continue;
+        };
+        if key == id || task.locked || task.done {
+            continue;
+        }
+        let incoming: Vec<(&Link<K>, Planned<K>)> = links
+            .iter()
+            .filter(|link| link.after == key)
+            .filter_map(|link| Some((link, *now.get(&link.before)?)))
+            .collect();
+        if !incoming
+            .iter()
+            .any(|(link, _)| followed.contains(&link.before))
+        {
+            continue;
+        }
+        let mut start = task.span.start;
+        if moves == LinkedMoves::Together {
+            let most = incoming
+                .iter()
+                .filter(|(link, _)| followed.contains(&link.before))
+                .filter_map(|(link, before)| {
+                    let old = was.get(&link.before)?.span;
+                    Some(if link.rule.from_finish() {
+                        calendar.between(old.end, before.span.end)
+                    } else {
+                        calendar.between(old.start, before.span.start)
+                    })
+                })
+                .max();
+            if let Some(days) = most.filter(|days| *days != 0) {
+                start = calendar.step(start, days);
+            }
+        }
+        let probe = if start == task.span.start {
+            task
+        } else {
+            Planned {
+                span: calendar.place(&task, start),
+                ..task
+            }
+        };
+        for (link, before) in &incoming {
+            if calendar.broken(link, before, &probe) {
+                start = start.max(calendar.earliest(link, before, &probe));
+            }
+        }
+        if start != task.span.start {
+            let span = calendar.place(&task, start);
+            now.insert(key, Planned { span, ..task });
+            followed.insert(key);
+            changed.push((key, span));
+        }
+    }
+    changed
+}
+
+/// Every task whose dates change to keep `link`, one of `links`: none when it already holds, its
+/// later task is locked, or `moves` leaves linked tasks alone.
+pub fn settle<K: Copy + Eq + Hash>(
+    tasks: &[Planned<K>],
+    links: &[Link<K>],
+    calendar: &Calendar,
+    moves: LinkedMoves,
+    link: &Link<K>,
+) -> Vec<(K, Span)> {
+    let find = |id: K| tasks.iter().find(|task| task.id == id);
+    match (find(link.before), find(link.after)) {
+        (Some(before), Some(after))
+            if moves != LinkedMoves::Leave
+                && !after.locked
+                && calendar.broken(link, before, after) =>
+        {
+            let to = calendar.place(after, calendar.earliest(link, before, after));
+            shift(tasks, links, calendar, moves, (after.id, to))
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// How many working days each task can slip before it pushes another task out or ends the project
+/// later. A milestone has none of its own to give, so it is left out.
+pub fn spare_days<K: Copy + Eq + Hash>(
+    tasks: &[Planned<K>],
+    links: &[Link<K>],
+    calendar: &Calendar,
+) -> HashMap<K, i32> {
+    let by_id: HashMap<K, &Planned<K>> = tasks.iter().map(|task| (task.id, task)).collect();
+    let Some(end) = tasks.iter().map(|task| task.span.end).max() else {
+        return HashMap::new();
+    };
+    let mut spare: HashMap<K, i32> = HashMap::with_capacity(tasks.len());
+    for id in in_order(tasks, links).into_iter().rev() {
+        let Some(task) = by_id.get(&id) else {
+            continue;
+        };
+        let own = if task.milestone {
+            i32::MAX
+        } else {
+            calendar.between(task.span.end, end)
+        };
+        let least = links
+            .iter()
+            .filter(|link| link.before == id)
+            .filter_map(|link| {
+                let after = by_id.get(&link.after).filter(|after| !after.locked)?;
+                let limit = calendar.limit(link, task, after);
+                let held = if link.rule.to_start() {
+                    after.span.start
+                } else {
+                    after.span.end
+                };
+                let room = calendar.between(limit, held).max(0);
+                Some(room.saturating_add(spare.get(&link.after).copied().unwrap_or(0)))
+            })
+            .fold(own, i32::min);
+        spare.insert(id, least);
+    }
+    spare.retain(|id, _| by_id.get(id).is_some_and(|task| !task.milestone));
+    spare
+}
+
+/// Tasks ordered so each comes after everything it waits for. Tasks in a loop are left out; the
+/// server never saves one.
+fn in_order<K: Copy + Eq + Hash>(tasks: &[Planned<K>], links: &[Link<K>]) -> Vec<K> {
+    let mut waits: HashMap<K, usize> = tasks.iter().map(|task| (task.id, 0)).collect();
+    let mut next: HashMap<K, Vec<K>> = HashMap::new();
+    for link in links {
+        if waits.contains_key(&link.before)
+            && let Some(count) = waits.get_mut(&link.after)
+        {
+            *count += 1;
+            next.entry(link.before).or_default().push(link.after);
+        }
+    }
+    let mut ready: VecDeque<K> = tasks
+        .iter()
+        .map(|task| task.id)
+        .filter(|id| waits.get(id) == Some(&0))
+        .collect();
+    let mut order = Vec::with_capacity(tasks.len());
+    while let Some(id) = ready.pop_front() {
+        order.push(id);
+        for after in next.get(&id).into_iter().flatten() {
+            if let Some(count) = waits.get_mut(after) {
+                *count -= 1;
+                if *count == 0 {
+                    ready.push_back(*after);
+                }
+            }
+        }
+    }
+    order
+}
+
+#[cfg(test)]
+mod tests;

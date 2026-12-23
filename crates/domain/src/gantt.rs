@@ -1,8 +1,8 @@
 //! Timeline maths: a bar's span from an issue's dates, zoom columns, moving and resizing a bar,
 //! and the advisory check between a blocker and the issue it blocks.
-use std::collections::HashSet;
+use std::{collections::HashSet, hash::Hash};
 
-use crate::{Day, IssueId};
+use crate::Day;
 
 /// A bar's first and last day, both included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,7 +127,7 @@ pub fn violated(blocker: Span, successor: Span) -> bool {
 
 /// Whether adding `blocker` before `blocked` would close a loop, given the edges `(blocker,
 /// blocked)` already there: true when `blocker` is reachable from `blocked`.
-pub fn would_cycle(edges: &[(IssueId, IssueId)], blocker: IssueId, from: IssueId) -> bool {
+pub fn would_cycle<K: Copy + Eq + Hash>(edges: &[(K, K)], blocker: K, from: K) -> bool {
     let mut seen = HashSet::new();
     let mut stack = vec![from];
     while let Some(at) = stack.pop() {
