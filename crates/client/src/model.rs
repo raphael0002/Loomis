@@ -206,7 +206,7 @@ impl Rows {
 }
 
 /// The only entities a pending write can touch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Entity {
     Project(ProjectId),
     Issue(IssueId),
@@ -706,6 +706,8 @@ impl Model {
     /// Applies server changes after the cursor and moves it to `up_to`.
     pub(crate) fn apply(&mut self, changes: &[Change], up_to: i64) {
         let cursor = self.cursor;
+        // Each once at the end: time entries are recomputed all together.
+        let mut touched = HashSet::new();
         for change in changes.iter().filter(|change| change.sync_id > cursor) {
             if !self.keeps(&change.row) {
                 continue;
@@ -716,11 +718,16 @@ impl Model {
             }
             let entity = self.confirmed.put(change.row.clone());
             match entity {
-                Some(entity) if self.touches(entity) => self.recompute(entity),
+                Some(entity) if self.touches(entity) => {
+                    touched.insert(entity);
+                }
                 _ => {
                     self.shown.put(change.row.clone());
                 }
             }
+        }
+        for entity in touched {
+            self.recompute(entity);
         }
         self.cursor = self.cursor.max(up_to);
         self.settle();
@@ -744,7 +751,7 @@ impl Model {
     fn settle(&mut self) {
         let cursor = self.cursor;
         let me = self.me;
-        let mut settled = Vec::new();
+        let mut settled = HashSet::new();
         self.pending.retain(|p| match p.acked {
             Some(sync_id) if sync_id <= cursor => {
                 settled.extend(entity(me, &p.mutation.op));
