@@ -238,6 +238,10 @@ pub(crate) enum WorkspaceEvent {
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is one independent state of the window"
+)]
 pub(crate) struct Workspace {
     engine: Engine,
     title: SharedString,
