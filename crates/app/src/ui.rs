@@ -546,6 +546,17 @@ pub(crate) fn lifted(p: &Palette) -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), px(16.), hsla(0., 0., 0., alpha)).blur_radius(px(40.))]
 }
 
+/// `lifted` on its way up: none at `t` = 0, all of it at 1.
+pub(crate) fn lifting(p: &Palette, t: f32) -> Vec<BoxShadow> {
+    let mut shadows = lifted(p);
+    for shadow in &mut shadows {
+        shadow.color = shadow.color.opacity(t);
+        shadow.offset.y *= t;
+        shadow.blur_radius *= t;
+    }
+    shadows
+}
+
 /// The bar of picked tasks: how many, the actions and the button that clears the pick. `ids` name
 /// the bar and its count. The caller adds its shadow.
 pub(crate) fn bulk_bar(

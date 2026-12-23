@@ -198,7 +198,6 @@ impl Render for DraggedCard {
             .bg(p.card)
             .border_1()
             .border_color(p.accent_text)
-            .shadow(ui::lifted(&p))
             .text_color(p.text)
             .text_size(px(13.))
             .font_family(theme::FONT)
@@ -215,6 +214,11 @@ impl Render for DraggedCard {
                     .when(!row, |title| title.line_clamp(2))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.title.clone()),
+            )
+            .with_animation(
+                "lift",
+                gpui_kit::Animation::new(motion::QUICK).with_easing(motion::ease_standard),
+                move |card, t| card.shadow(ui::lifting(&p, t)),
             )
     }
 }
