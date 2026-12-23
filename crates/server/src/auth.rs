@@ -18,6 +18,8 @@ use crate::{
 
 const ACCESS_SECONDS: i32 = 15 * 60;
 const REFRESH_SECONDS: i32 = 30 * 24 * 60 * 60;
+/// How long a refresh token still works once swapped: the app may never have seen the reply.
+const LOST_REPLY_SECONDS: i32 = 30;
 /// Refreshing slides the 30 days, but a session never outlives this, counted from sign-in.
 const SESSION_DAYS: i32 = 90;
 /// Dead sessions stay this long, so a late reuse of a stolen token is still logged as one.
@@ -651,8 +653,10 @@ async fn create_session(pool: &PgPool, user: UserId, device: &str) -> Result<Tok
     Ok(tokens(user, access, refresh))
 }
 
-/// Swaps a refresh token for a new pair. A retired refresh token coming back means two parties
-/// hold the session, so the session ends (ADR 0004).
+/// Swaps a refresh token for a new pair, twice if the first reply was lost
+/// (`LOST_REPLY_SECONDS`). The pair being replaced is the retired one from then on. A retired
+/// refresh token coming back later means two parties hold the session, so the session ends
+/// (ADR 0004).
 pub(crate) async fn refresh(
     pool: &PgPool,
     hub: &Hub,
@@ -667,7 +671,9 @@ pub(crate) async fn refresh(
          refresh_expires_at = least(now() + make_interval(secs => $5::int), \
                                     created_at + make_interval(days => $6::int)), \
          last_used_at = now() \
-         WHERE refresh_hash = $1 AND revoked_at IS NULL AND refresh_expires_at > now() \
+         WHERE (refresh_hash = $1 OR (previous_refresh_hash = $1 \
+                AND last_used_at > now() - make_interval(secs => $7::int))) \
+         AND revoked_at IS NULL AND refresh_expires_at > now() \
          AND created_at > now() - make_interval(days => $6::int) \
          RETURNING user_id",
         presented,
@@ -675,7 +681,8 @@ pub(crate) async fn refresh(
         hash_token(&refresh),
         ACCESS_SECONDS,
         REFRESH_SECONDS,
-        SESSION_DAYS
+        SESSION_DAYS,
+        LOST_REPLY_SECONDS
     )
     .fetch_optional(pool)
     .await?;

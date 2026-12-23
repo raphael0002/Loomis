@@ -62,11 +62,22 @@ pub(crate) async fn keep_fresh(
 }
 
 /// Sign-out: the refresh token, the local cache and the sidebar settings go, so the next person
-/// on this machine sees nothing. The engine must be dropped first. Each is tried even when
+/// on this machine sees nothing. `keep_unsent` leaves the changes the server never got in the
+/// cache, for a session it ended. The engine must be dropped first. Each is tried even when
 /// another fails.
-pub(crate) fn forget(tokens: &TokenStore, cache: Option<&Path>) -> Result<(), Error> {
+pub(crate) fn forget(
+    tokens: &TokenStore,
+    cache: Option<&Path>,
+    keep_unsent: bool,
+) -> Result<(), Error> {
     let cleared = tokens.clear();
-    let removed = cache.map_or(Ok(()), Cache::remove);
+    let removed = cache.map_or(Ok(()), |cache| {
+        if keep_unsent {
+            Cache::keep_unsent(cache).map_err(Error::from)
+        } else {
+            Cache::remove(cache).map_err(Error::from)
+        }
+    });
     let prefs = cache.map_or(Ok(()), |cache| Cache::remove(&prefs_path(cache)));
     cleared?;
     removed?;

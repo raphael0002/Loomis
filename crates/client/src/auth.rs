@@ -18,6 +18,8 @@ use uuid::Uuid;
 
 const CALLBACK_TIMEOUT: Duration = Duration::from_mins(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Leaves time to ask again within the server's 30 seconds for a lost reply.
+const REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
 /// Room for the largest attachment on a slow line.
 const UPLOAD_TIMEOUT: Duration = Duration::from_mins(5);
 /// Sends of one upload when the network fails: the same id each time, so the server keeps one copy.
@@ -163,15 +165,19 @@ impl Auth {
         self.post("auth/sign-in", &request).await
     }
 
-    /// Trades the refresh token for a new pair; the old refresh token stops working.
+    /// Trades the refresh token for a new pair; the old refresh token stops working, after a
+    /// short grace in case the reply was lost.
     pub async fn refresh(&self, refresh_token: &str) -> Result<Tokens, AuthError> {
-        self.post(
-            "auth/refresh",
-            &RefreshRequest {
+        let response = self
+            .http
+            .post(self.url("auth/refresh")?)
+            .timeout(REFRESH_TIMEOUT)
+            .json(&RefreshRequest {
                 refresh_token: refresh_token.into(),
-            },
-        )
-        .await
+            })
+            .send()
+            .await?;
+        Ok(check(response)?.json().await?)
     }
 
     pub async fn sign_out(&self, access_token: &str) -> Result<(), AuthError> {

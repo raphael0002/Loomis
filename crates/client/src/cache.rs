@@ -9,7 +9,7 @@ use protocol::{
     BudgetKind, Change, Mutation, ProtocolError, Row, decode_mutation, decode_row, encode_mutation,
     encode_row,
 };
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
 /// Bump when the tables change or `Row` gains a kind this build stores. Older caches are dropped
@@ -25,6 +25,8 @@ pub enum CacheError {
     Sqlite(#[from] rusqlite::Error),
     #[error("local cache row: {0}")]
     Row(#[from] ProtocolError),
+    #[error("local cache file: {0}")]
+    File(#[from] std::io::Error),
     #[error("demo seed: {0}")]
     Seed(#[from] serde_json::Error),
 }
@@ -87,6 +89,47 @@ impl Cache {
             }
         }
         Ok(())
+    }
+
+    /// A session the server ended: only the writes it never got stay at `path`, for the same
+    /// person's next sign-in; with none waiting, or none readable, the cache goes. Fails while the
+    /// cache is open.
+    pub fn keep_unsent(path: &Path) -> Result<(), CacheError> {
+        if !path.exists() {
+            return Ok(());
+        }
+        match Self::trim(path) {
+            Ok(true) => Ok(()),
+            Ok(false) => Ok(Self::remove(path)?),
+            Err(CacheError::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
+                if matches!(
+                    error.code,
+                    ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase
+                ) =>
+            {
+                Ok(Self::remove(path)?)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Leaves only the outbox and its owner; false when nothing waits in it.
+    fn trim(path: &Path) -> Result<bool, CacheError> {
+        let cache = Self::open(path)?;
+        cache.conn.busy_timeout(Duration::ZERO)?;
+        // Only the last connection may leave WAL mode, which also deletes the WAL files.
+        cache.conn.pragma_update(None, "journal_mode", "DELETE")?;
+        let unsent: bool =
+            cache
+                .conn
+                .query_row("SELECT EXISTS (SELECT 1 FROM outbox)", [], |row| row.get(0))?;
+        if unsent {
+            // Overwritten with zeros, so nothing deleted is left in the file.
+            cache.conn.execute_batch(
+                "PRAGMA secure_delete = ON; DELETE FROM rows; DELETE FROM meta WHERE key <> 'user';",
+            )?;
+        }
+        Ok(unsent)
     }
 
     /// Rows belong to one user: a cache last used by someone else is emptied first.

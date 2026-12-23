@@ -367,12 +367,12 @@ impl Shell {
                     };
                     let reason = match waiting {
                         0 => "Your session ended. Sign in again.".to_owned(),
-                        1 => "Your session ended. Sign in again. 1 change had not reached the \
-                              server and was discarded."
+                        1 => "Your session ended. 1 change is kept on this computer and goes out \
+                              when you sign in again."
                             .to_owned(),
                         n => format!(
-                            "Your session ended. Sign in again. {n} changes had not reached the \
-                             server and were discarded."
+                            "Your session ended. {n} changes are kept on this computer and go out \
+                             when you sign in again."
                         ),
                     };
                     this.sign_out(Some(reason.into()), window, cx);
@@ -573,7 +573,8 @@ impl Shell {
         cx.notify();
     }
 
-    /// Sign-out, or a session the server ended: nothing of it stays on this computer.
+    /// Sign-out: nothing of it stays on this computer. A session the server ended, which gives a
+    /// `reason`, leaves the changes the server never got, for the same person's next sign-in.
     fn sign_out(
         &mut self,
         reason: Option<SharedString>,
@@ -581,6 +582,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.session = None;
+        let ended = reason.is_some();
         if let Some(access) = self.access.take() {
             self.revoke(access);
         }
@@ -600,7 +602,7 @@ impl Shell {
         // The engine closes the cache when the workspace view is released; retry until then.
         cx.spawn(async move |_, cx| {
             for _ in 0..40 {
-                if forget(&profile.tokens, cache.as_deref()).is_ok() {
+                if forget(&profile.tokens, cache.as_deref(), ended).is_ok() {
                     return;
                 }
                 cx.background_executor()
