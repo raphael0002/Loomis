@@ -1079,6 +1079,7 @@ pub(super) fn render(
     let waiting = this.waiting(waiting::LISTED, replying);
     let slots = avatar_slots(&this.engine.model());
     let subs = subs_of(&this.engine.model());
+    let said = this.mention_said(window, cx);
 
     let screen = this.mine.as_mut()?;
     screen.settle(&order(&tasks.rows, &projects), window, cx);
@@ -1102,7 +1103,8 @@ pub(super) fn render(
         p,
     );
     let next = up_next((tasks.rows, tasks.tabs, subs), home, fit, p, window, cx);
-    let waiting = waiting::render(waiting, &slots, home.reply.as_ref(), p, window, cx);
+    let reply = home.reply.as_ref().map(|reply| (reply, said.as_ref()));
+    let waiting = waiting::render(waiting, &slots, reply, p, window, cx);
     let chart = hours::render(&hours, home.hover_day, &home.days, p, window, cx);
     let stack = || div().min_w_0().flex().flex_col().gap(px(16.));
     let left = stack()

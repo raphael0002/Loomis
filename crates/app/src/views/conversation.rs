@@ -805,6 +805,7 @@ pub(super) fn appended(draft: &str, text: &str) -> String {
 /// (`Inbox.dc.html:122-137`).
 pub(super) fn composer(
     state: &Entity<InputState>,
+    label: SharedString,
     blank: bool,
     send: &FocusHandle,
     window: &Window,
@@ -831,7 +832,7 @@ pub(super) fn composer(
                     .debug_selector(|| "inbox-composer".to_owned())
                     .child(
                         Input::new(state)
-                            .aria_label("Message")
+                            .aria_label(label)
                             .appearance(false)
                             .p_0()
                             .text_size(px(13.5))

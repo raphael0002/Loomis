@@ -28,7 +28,7 @@ use protocol::{ActivityField, ActivityRow, CommentRow, IssueRow, Op};
 use uuid::Uuid;
 
 use super::{
-    CommentOnIssue, DeleteComment, EditComment, ReactToComment, ReplyToComment, Workspace,
+    CommentOnIssue, DeleteComment, EditComment, ReactToComment, ReplyToComment, Workspace, mention,
     panel::{Aim, priority_label, type_label},
     picker::{Choice, Picker, Value},
     planning,
@@ -554,7 +554,12 @@ fn shown(
 /// Reads what the conversation shows from `model`: top-level comments by time, each followed by
 /// its replies, and the activity by time. A reply whose comment is older than the loaded history
 /// stands on its own.
-pub(super) fn view(model: &client::Model, issue: &IssueRow, thread: &Thread) -> View {
+pub(super) fn view(
+    model: &client::Model,
+    issue: &IssueRow,
+    thread: &Thread,
+    said: Option<&mention::Said>,
+) -> View {
     let comments = model.comments(issue.id);
     let mut reactions = model.reactions_on(issue.id);
     let slots = super::project_header::avatar_slots(model);
@@ -601,7 +606,7 @@ pub(super) fn view(model: &client::Model, issue: &IssueRow, thread: &Thread) -> 
             })
         })
         .collect();
-    let composing = match thread.mode {
+    let (name, hint): (SharedString, _) = match thread.mode {
         Mode::New => ("Comment".into(), None),
         Mode::Reply(parent) => {
             let to = model
@@ -617,6 +622,10 @@ pub(super) fn view(model: &client::Model, issue: &IssueRow, thread: &Thread) -> 
             Some("Editing your comment · Esc to cancel".to_owned()),
         ),
     };
+    let composing = (
+        mention::label(name, thread.composer.entity_id(), said),
+        hint,
+    );
     View {
         comments: listed,
         activity,

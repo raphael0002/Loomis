@@ -18,7 +18,13 @@ use protocol::Op;
 use uuid::Uuid;
 
 use super::{
-    super::{Workspace, conversation::initials, inbox::Waiting, thread::NOT_IN_PROJECT},
+    super::{
+        Workspace,
+        conversation::initials,
+        inbox::Waiting,
+        mention::{self, Said},
+        thread::NOT_IN_PROJECT,
+    },
     button, card, empty, glow, head, quiet, title,
 };
 use crate::{icons::Icon, scale::px, theme, ui::tokens};
@@ -40,7 +46,7 @@ pub(in crate::views) struct Reply {
 pub(super) fn render(
     (waiting, total): (Vec<Waiting>, usize),
     slots: &HashMap<UserId, usize>,
-    reply: Option<&Reply>,
+    reply: Option<(&Reply, Option<&Said>)>,
     p: &theme::Palette,
     window: &Window,
     cx: &mut Context<Workspace>,
@@ -68,7 +74,7 @@ pub(super) fn render(
         .enumerate()
         .map(|(at, waiting)| {
             let slot = waiting.actor.and_then(|user| slots.get(&user).copied());
-            let reply = reply.filter(|reply| reply.to == waiting.id);
+            let reply = reply.filter(|(reply, _)| reply.to == waiting.id);
             let face = initials(&waiting.name, slot, 28., 10.5, p);
             row((at, at == last), waiting, face, reply, p, window, cx)
         })
@@ -98,7 +104,7 @@ fn row(
     (at, last): (usize, bool),
     waiting: Waiting,
     face: Div,
-    reply: Option<&Reply>,
+    reply: Option<(&Reply, Option<&Said>)>,
     p: &theme::Palette,
     window: &Window,
     cx: &mut Context<Workspace>,
@@ -215,7 +221,7 @@ fn buttons(
 
 /// The field in place of the buttons, with Send.
 fn reply_field(
-    reply: &Reply,
+    (reply, said): (&Reply, Option<&Said>),
     p: &theme::Palette,
     window: &Window,
     cx: &mut Context<Workspace>,
@@ -236,7 +242,11 @@ fn reply_field(
         .child(
             div().flex_1().min_w_0().child(
                 Input::new(&reply.field)
-                    .aria_label(format!("Reply to {}", reply.name))
+                    .aria_label(mention::label(
+                        format!("Reply to {}", reply.name),
+                        reply.field.entity_id(),
+                        said,
+                    ))
                     .appearance(false)
                     .p_0()
                     .text_size(px(13.)),

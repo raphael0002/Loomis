@@ -24,7 +24,7 @@ use uuid::Uuid;
 use super::{
     OpenInbox, ReadAll, ToggleRead, Workspace,
     board::summary,
-    conversation,
+    conversation, mention,
     planning::{date_text, day_at, today},
     project_header, scroll,
     thread::{NOT_IN_PROJECT, ago, now_ms},
@@ -658,6 +658,7 @@ pub(super) fn render(
         inbox.watching = Some(issue);
         this.watch_thread(issue, cx);
     }
+    let said = this.mention_said(window, cx);
     let right = chosen.and_then(|(id, issue)| {
         let (conversation, me) = {
             let model = this.engine.model();
@@ -692,7 +693,8 @@ pub(super) fn render(
             inbox.composer.clone(),
             inbox.blank,
         );
-        let footer = conversation::composer(&state, blank, &send, window, &p, cx);
+        let label = mention::label("Message", state.entity_id(), said.as_ref());
+        let footer = conversation::composer(&state, label, blank, &send, window, &p, cx);
         let talk = conversation::pane(&conversation, id, (details, &toggle), &open, footer, &p, cx);
         Some((
             talk,

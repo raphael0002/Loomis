@@ -1231,6 +1231,7 @@ pub(super) fn render(
     let selected = this.selected;
     let steps = !this.screen_open();
     let page = tokens::page(p.mode);
+    let said = this.mention_said(window, cx);
     let panel = this.panel.as_mut()?;
     let model = this.engine.model();
     let issue = model.issue(panel.issue)?;
@@ -1258,7 +1259,7 @@ pub(super) fn render(
     let git = github::section(&model, issue);
     let time = time::section(&model, issue);
     let description = issue.description_md.clone();
-    let thread_view = thread::view(&model, issue, &panel.thread);
+    let thread_view = thread::view(&model, issue, &panel.thread, said.as_ref());
     let region = format!("{number} {} details", issue.title);
     let project = model.project(issue.project).map_or_else(
         || (String::new(), p.accent),

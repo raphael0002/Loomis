@@ -127,7 +127,32 @@ struct Open {
     chosen: usize,
 }
 
+/// The chosen person in words, and the field they are offered in.
+pub(super) struct Said(EntityId, String);
+
+/// What a screen reader calls `field`: its `name`, then the chosen person while the list is open.
+/// The field keeps the focus, and only the focused control is read out.
+pub(super) fn label(
+    name: impl Into<SharedString>,
+    field: EntityId,
+    said: Option<&Said>,
+) -> SharedString {
+    let name = name.into();
+    match said {
+        Some(Said(open, person)) if *open == field => format!("{name}, {person}").into(),
+        _ => name,
+    }
+}
+
 impl Workspace {
+    pub(super) fn mention_said(&self, window: &Window, cx: &gpui_kit::App) -> Option<Said> {
+        let open = self.open_mention(window, cx)?;
+        let offer = open.offers.get(open.chosen)?;
+        let (at, count) = (open.chosen + 1, open.offers.len());
+        let person = format!("{}, @{}, {at} of {count}", offer.names, offer.handle);
+        Some(Said(open.field.id(), person))
+    }
+
     /// The text of `field` changed: a new `@` opens the list, and leaving it closes it.
     pub(super) fn mention_typed(&mut self, field: EntityId, cx: &mut Context<Self>) {
         let written = self
