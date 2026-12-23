@@ -148,6 +148,26 @@ impl Write {
             .await
     }
 
+    /// Ends `user`'s lead of the project, if they lead it: they no longer have the role, and an
+    /// Undo that named them again would hand it back.
+    pub(super) async fn end_lead(
+        &mut self,
+        project: ProjectId,
+        user: UserId,
+    ) -> Result<(), MutationError> {
+        let ended = sqlx::query!(
+            "UPDATE projects SET lead_id = NULL WHERE id = $1 AND lead_id = $2",
+            project.as_uuid(),
+            user.as_uuid()
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        if ended.rows_affected() > 0 {
+            self.log_project(project).await?;
+        }
+        Ok(())
+    }
+
     async fn log_project(&mut self, project: ProjectId) -> Result<(), MutationError> {
         let record = sqlx::query_as!(
             ProjectRecord,

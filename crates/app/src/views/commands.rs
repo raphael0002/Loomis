@@ -172,7 +172,7 @@ pub(super) static COMMANDS: [Command; 124] = [
     command!("Export profitability", ExportProfit, ["shift-x"], scope: Budget, listed: true),
     command!("Insights", OpenInsights, ["ctrl-shift-i"], scope: Anywhere, listed: true),
     command!("Rename project", RenameProject, ["alt-r"], scope: Free, listed: true),
-    command!("Change project colour", ChangeProjectColor, ["alt-c"], scope: Free, listed: true),
+    command!("Change project colour", ChangeProjectColor, ["alt-shift-c"], scope: Free, listed: true),
     command!("Set project lead", SetProjectLead, ["alt-l"], scope: Free, listed: true),
     command!("Set project health", SetProjectHealth, ["alt-h"], scope: Free, listed: true),
     command!("Archive project", ArchiveProject, ["alt-shift-delete"], scope: Free, listed: true),

@@ -138,6 +138,7 @@ impl Write {
             .await?;
             for project in demoted {
                 let project = ProjectId::from_uuid(project);
+                self.end_lead(project, user).await?;
                 self.log_project_role(project, user, Some(lead)).await?;
             }
         }
@@ -196,6 +197,9 @@ impl Write {
             )
             .execute(&mut *self.tx)
             .await?;
+        }
+        if role != Some(ProjectRole::Lead) {
+            self.end_lead(project, user).await?;
         }
         self.log_project_role(project, user, role).await
     }

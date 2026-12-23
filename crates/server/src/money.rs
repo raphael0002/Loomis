@@ -175,21 +175,20 @@ async fn work_entries(
     Ok(work)
 }
 
-/// The projects to price: the given ones, or every live project.
+/// The projects to price: the given ones, or every project. Archived ones too: restoring one
+/// brings back its row alone.
 async fn priced_projects(
     tx: &mut Tx,
     projects: Option<&[ProjectId]>,
 ) -> Result<Vec<ProjectId>, DbError> {
     match projects {
         Some(projects) => Ok(projects.to_vec()),
-        None => Ok(
-            sqlx::query_scalar!("SELECT id FROM projects WHERE archived_at IS NULL")
-                .fetch_all(&mut **tx)
-                .await?
-                .into_iter()
-                .map(ProjectId::from_uuid)
-                .collect(),
-        ),
+        None => Ok(sqlx::query_scalar!("SELECT id FROM projects")
+            .fetch_all(&mut **tx)
+            .await?
+            .into_iter()
+            .map(ProjectId::from_uuid)
+            .collect()),
     }
 }
 
