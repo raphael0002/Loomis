@@ -52,12 +52,14 @@ pub(crate) fn zoomed(now: f32, step: isize) -> f32 {
 /// Gives the kit the scale. Its sizes are rems, and its root view sets the window's rem to the
 /// theme's font size on every draw, so that is where the scale has to be.
 pub(crate) fn tell_kit(scale: f32, cx: &mut App) {
-    let theme = gpui_kit::component::Theme::global_mut(cx);
-    theme.font_size = gpui_kit::px(REM * scale);
-    theme.mono_font_size = gpui_kit::px(13. * scale);
-    // Fields and small buttons are 8 px round; menus and dialogs 12 px.
-    theme.radius = gpui_kit::px(8. * scale);
-    theme.radius_lg = gpui_kit::px(12. * scale);
+    // `update` also hands the theme, colours included, to the kit's base layer.
+    gpui_kit::component::Theme::update(cx, |theme| {
+        theme.font_size = gpui_kit::px(REM * scale);
+        theme.mono_font_size = gpui_kit::px(13. * scale);
+        // Fields and small buttons are 8 px round; menus and dialogs 12 px.
+        theme.radius = gpui_kit::px(8. * scale);
+        theme.radius_lg = gpui_kit::px(12. * scale);
+    });
 }
 
 /// Applies the scale for `window`'s display and the chosen zoom; true when it changed, and the

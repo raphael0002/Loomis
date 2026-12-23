@@ -209,7 +209,6 @@ pub(crate) fn sync(window: &mut Window, cx: &mut App) {
         Mode::Light => gpui_kit::component::ThemeMode::Light,
     };
     gpui_kit::component::Theme::change(component_mode, Some(window), cx);
-    crate::scale::tell_kit(crate::scale::get(), cx);
     let theme = gpui_kit::component::Theme::global_mut(cx);
     theme.font_family = FONT.into();
     theme.mono_font_family = MONO.into();
@@ -255,6 +254,7 @@ pub(crate) fn sync(window: &mut Window, cx: &mut App) {
     // Kit components draw from tokens, which follow `colors` only when a theme loads: copy
     // every colour set above into them.
     theme.tokens = gpui_kit::component::ThemeTokens::from(theme.colors);
+    crate::scale::tell_kit(crate::scale::get(), cx);
     cx.refresh_windows();
 }
 
