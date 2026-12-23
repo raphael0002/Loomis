@@ -702,14 +702,28 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Writes an export to Documents off the window's thread, then says where it is, or why not.
-    fn save_export(stem: String, files: Vec<(&'static str, Vec<u8>)>, cx: &mut Context<Self>) {
+    /// Asks where to save an export, starting in Documents, and writes it off the window's thread.
+    /// Then says where it is, or why not.
+    fn save_export(stem: &str, files: Vec<(&'static str, Vec<u8>)>, cx: &mut Context<Self>) {
+        let ending = files.first().map_or("", |(ending, _)| ending);
+        let name = format!("{stem}.{ending}");
+        let asked = cx.prompt_for_new_path(&crate::paths::documents(), Some(&name));
         cx.spawn(async move |this, cx| {
-            let folder = crate::paths::documents();
+            let chosen = match asked.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(error)) => {
+                    let text = format!("Could not ask where to save, so nothing was: {error}");
+                    // The window closing is one reason; then nobody is left to tell.
+                    let _ = this.update(cx, |this, cx| this.show_toast(text, cx));
+                    return;
+                }
+            };
+            let folder = chosen.parent().unwrap_or(&chosen);
             let shown = folder.display().to_string();
             let saved = cx
                 .background_executor()
-                .spawn(async move { crate::export::save(&folder, &stem, &files) })
+                .spawn(async move { crate::export::save_as(&chosen, &files) })
                 .await;
             let text = match saved {
                 Ok(name) => format!("Exported {name} to {shown}"),

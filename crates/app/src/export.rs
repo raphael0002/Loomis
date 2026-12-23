@@ -1,6 +1,6 @@
 //! Exports of a profitability report: CSV for spreadsheets, PDF for sending on. Pure functions
 //! over plain rows, so they are tested without a window; `save` writes the files.
-use std::{fmt::Write as _, fs, io, path::Path};
+use std::{ffi::OsStr, fmt::Write as _, fs, io, path::Path};
 
 use domain::{Currency, Day};
 
@@ -217,6 +217,34 @@ pub(super) fn save(folder: &Path, stem: &str, files: &[(&str, Vec<u8>)]) -> io::
         }
     }
     Ok(names.join(" and "))
+}
+
+/// Writes `files` where the person chose. The one with `chosen`'s ending is `chosen` itself,
+/// replacing what is there, as the dialog has asked them. The others were not asked about, so they
+/// are never written over (`save`).
+pub(super) fn save_as(chosen: &Path, files: &[(&str, Vec<u8>)]) -> io::Result<String> {
+    let folder = chosen.parent().unwrap_or(Path::new(""));
+    let text = |part: Option<&OsStr>| {
+        part.map_or_else(String::new, |part| part.to_string_lossy().into_owned())
+    };
+    let name = text(chosen.file_name());
+    let ending = text(chosen.extension());
+    let (asked, others): (Vec<_>, Vec<_>) = files
+        .iter()
+        .cloned()
+        .partition(|file| file.0.eq_ignore_ascii_case(&ending));
+    let Some((_, bytes)) = asked.first() else {
+        return save(folder, &name, files);
+    };
+    fs::write(chosen, bytes)?;
+    if others.is_empty() {
+        return Ok(name);
+    }
+    let others = save(folder, &text(chosen.file_stem()), &others).map_err(|error| {
+        let text = format!("{name} was written, but not the rest: {error}");
+        io::Error::new(error.kind(), text)
+    })?;
+    Ok(format!("{name} and {others}"))
 }
 
 /// `text` cut to `width` characters, two dots when it was longer.

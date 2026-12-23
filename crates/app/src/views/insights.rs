@@ -552,7 +552,7 @@ impl Workspace {
         }
     }
 
-    /// Writes the shown weeks of every measure as CSV in Documents, or says why not.
+    /// Writes the shown weeks of every measure as CSV, or says why not.
     fn export_insights(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_insights_menu(window, cx);
         let Some(screen) = &self.insights else {
@@ -584,7 +584,7 @@ impl Workspace {
             (key, rows)
         };
         Self::save_export(
-            format!("insights-{key}-{weeks}-weeks"),
+            &format!("insights-{key}-{weeks}-weeks"),
             vec![("csv", crate::export::insights_csv(&rows).into_bytes())],
             cx,
         );

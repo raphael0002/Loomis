@@ -285,7 +285,7 @@ impl Workspace {
         }
     }
 
-    /// Writes hours per project as CSV in Documents, or says why not.
+    /// Writes hours per project as CSV, or says why not.
     fn export_report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_reports_menu(window, cx);
         let rows: Vec<(String, i64, Option<u32>)> = self
@@ -298,7 +298,7 @@ impl Workspace {
             return self.show_toast("Nothing to export: there is no project yet.", cx);
         }
         Self::save_export(
-            format!("loomis-time-{}", super::planning::today()),
+            &format!("loomis-time-{}", super::planning::today()),
             vec![("csv", crate::export::time_csv(&rows).into_bytes())],
             cx,
         );

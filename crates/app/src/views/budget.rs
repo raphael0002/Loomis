@@ -840,7 +840,7 @@ impl Workspace {
         }
     }
 
-    /// Writes the profitability report as CSV and PDF in Documents, or says why not.
+    /// Writes the profitability report as CSV and PDF, or says why not.
     fn export_profit(&mut self, cx: &mut Context<Self>) {
         let Some(lines) = self.report_lines() else {
             return self.show_toast("Nothing to export: no project is priced yet.", cx);
@@ -852,7 +852,7 @@ impl Workspace {
         let csv = export::csv(&lines, currency);
         let pdf = export::pdf("Loomis profitability", day, &lines, currency);
         Self::save_export(
-            format!("loomis-profitability-{day}"),
+            &format!("loomis-profitability-{day}"),
             vec![("csv", csv.into_bytes()), ("pdf", pdf)],
             cx,
         );
