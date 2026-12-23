@@ -31,6 +31,9 @@ use super::{
 };
 use crate::{icons::Icon, theme, ui, ui::tokens};
 
+/// A notification's height with the 2 px under it.
+pub(super) const ROW: f32 = 77.;
+
 /// Which notifications the list shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Filter {

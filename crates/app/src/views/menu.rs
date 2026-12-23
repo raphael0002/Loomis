@@ -7,7 +7,7 @@ use gpui_kit::{
     prelude::*,
 };
 
-use super::{NextIssue, PreviousIssue, Workspace};
+use super::{NextIssue, PageDown, PageEnd, PageStart, PageUp, PreviousIssue, Workspace};
 use crate::{
     icons::Icon,
     scale::px,
@@ -240,6 +240,11 @@ pub(super) fn surface(
         .on_action(cx.listener(move |this, _: &PreviousIssue, window, cx| {
             step(this, false, window, cx);
         }))
+        // The page behind an open menu stays still.
+        .on_action(|_: &PageUp, _, _| {})
+        .on_action(|_: &PageDown, _, _| {})
+        .on_action(|_: &PageStart, _, _| {})
+        .on_action(|_: &PageEnd, _, _| {})
 }
 
 /// The quiet title over a menu's rows.

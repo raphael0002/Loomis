@@ -3,7 +3,9 @@
 //! the repeating issues: R repeats a template, Shift+Delete stops a repeat.
 use crate::scale::px;
 use domain::{IssueId, ProjectId, RecurringId, SortKey, TemplateId};
-use gpui_kit::{AnyElement, FocusHandle, FontWeight, Role, SharedString, Window, div, prelude::*};
+use gpui_kit::{
+    AnyElement, FocusHandle, FontWeight, Role, ScrollHandle, SharedString, Window, div, prelude::*,
+};
 use protocol::{Op, TriageAction};
 use uuid::Uuid;
 
@@ -19,6 +21,7 @@ use crate::{theme, ui};
 pub(super) struct Triage {
     /// The screen itself, focused while no row can be, so its keys still work.
     pub(super) focus: FocusHandle,
+    pub(super) scroll: ScrollHandle,
     /// One per row, in order: waiting issues first, then repeats.
     rows: Vec<FocusHandle>,
 }
@@ -78,6 +81,7 @@ impl Workspace {
             self.close_picker(window, cx);
             let screen = Triage {
                 focus: cx.focus_handle(),
+                scroll: ScrollHandle::new(),
                 rows: Vec::new(),
             };
             screen.focus.focus(window, cx);
@@ -420,6 +424,7 @@ pub(super) fn render(
     }
     screen.rows.truncate(shown.rows.len());
     let screen_focus = screen.focus.clone();
+    let scroll = screen.scroll.clone();
     let rows = row_elements(screen, &shown.rows, &p);
     let empty = shown.rows.is_empty();
     let hint = "Nothing waits here. Issues sent to Triage and repeating templates show here.";
@@ -478,6 +483,7 @@ pub(super) fn render(
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&scroll)
                     .flex()
                     .flex_col()
                     .gap_0p5()

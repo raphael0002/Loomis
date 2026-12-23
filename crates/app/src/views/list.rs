@@ -33,7 +33,7 @@ use super::{
 use crate::{icons::Icon, spots, theme, ui, ui::tokens};
 
 /// A task row and a group row, as the design draws them (`Main.dc.html:162-164`).
-const ISSUE_ROW: f32 = 44.;
+pub(super) const ISSUE_ROW: f32 = 44.;
 const GROUP_ROW: f32 = 48.;
 
 #[derive(Clone)]
