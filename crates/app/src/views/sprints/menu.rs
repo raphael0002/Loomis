@@ -1,11 +1,11 @@
-//! The small menu a toolbar or group button opens under itself on the Sprints and Backlog pages
-//! (`pop`, `Sprints.dc.html`): one at a time, walked with the arrows, closed by Esc, a click
+//! The small menu a toolbar button, group button or bar opens on the Sprints, Backlog, GitHub and
+//! Timeline pages (`pop`, `Sprints.dc.html`): one at a time, walked with the arrows, closed by Esc, a click
 //! outside or its own button.
 use std::rc::Rc;
 
 use gpui_kit::{
-    ClickEvent, Div, FocusHandle, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString,
-    Stateful, Window, div, prelude::*,
+    AnyElement, ClickEvent, Div, FocusHandle, MouseDownEvent, Pixels, Point, Rgba, ScrollHandle,
+    SharedString, Window, anchored, deferred, div, prelude::*,
 };
 
 use super::{
@@ -25,15 +25,26 @@ pub(in crate::views) enum Mark {
     None,
     Icon(Icon),
     Face(Person),
+    Dot(Rgba),
 }
 
 type Pick = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is one independent trait of a row"
+)]
 pub(in crate::views) struct Row {
     name: SharedString,
     sub: Option<String>,
     mark: Mark,
+    hint: String,
     on: bool,
+    /// A line over it, starting a new set of rows.
+    ruled: bool,
+    danger: bool,
+    /// The menu stays open after a click, for switches.
+    keep: bool,
     pick: Pick,
 }
 
@@ -46,7 +57,11 @@ impl Row {
             name: name.into(),
             sub: None,
             mark: Mark::None,
+            hint: String::new(),
             on: false,
+            ruled: false,
+            danger: false,
+            keep: false,
             pick: Rc::new(pick),
         }
     }
@@ -61,8 +76,29 @@ impl Row {
         self
     }
 
+    /// Quiet text at its end.
+    pub(in crate::views) fn hint(mut self, hint: String) -> Self {
+        self.hint = hint;
+        self
+    }
+
     pub(in crate::views) const fn on(mut self, on: bool) -> Self {
         self.on = on;
+        self
+    }
+
+    pub(in crate::views) const fn ruled(mut self) -> Self {
+        self.ruled = true;
+        self
+    }
+
+    pub(in crate::views) const fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
+    pub(in crate::views) const fn keep(mut self) -> Self {
+        self.keep = true;
         self
     }
 
@@ -78,7 +114,7 @@ impl Row {
 /// How a menu shows: its title and width, whether its right edge or its left one lines up with
 /// its button, and that button's height.
 pub(in crate::views) struct Look {
-    pub(in crate::views) title: &'static str,
+    pub(in crate::views) title: SharedString,
     pub(in crate::views) width: f32,
     pub(in crate::views) right: bool,
     pub(in crate::views) under: f32,
@@ -106,7 +142,8 @@ impl Workspace {
         let sprints = self.sprints.as_mut().map(|screen| &mut screen.menus);
         let backlog = self.backlog.as_mut().map(|screen| &mut screen.menus);
         let github = self.github.as_mut().map(|screen| &mut screen.menus);
-        sprints.or(backlog).or(github)
+        let timeline = self.timeline.as_mut().map(|screen| &mut screen.menus);
+        sprints.or(backlog).or(github).or(timeline)
     }
 
     /// The button `id`: opens its menu, or closes it, unless this same press already closed it.
@@ -190,6 +227,43 @@ pub(in crate::views) fn under(
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Option<Div> {
+    let panel = panel(this, id, look, None, rows, p, cx)?;
+    let side = if look.right {
+        menu::Side::Right
+    } else {
+        menu::Side::Left
+    };
+    Some(menu::under(look.under, side, panel))
+}
+
+/// The menu `id` while it is open, at `at` in the window: a bar's own menu. `head` stands over its
+/// rows.
+pub(in crate::views) fn at(
+    this: &mut Workspace,
+    (id, at): (&str, Point<Pixels>),
+    look: &Look,
+    head: Option<AnyElement>,
+    rows: impl FnOnce(&Workspace) -> Vec<Row>,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Option<AnyElement> {
+    let panel = panel(this, id, look, head, rows, p, cx)?;
+    let menu = anchored()
+        .position(at)
+        .snap_to_window_with_margin(px(8.))
+        .child(panel);
+    Some(deferred(menu).into_any_element())
+}
+
+fn panel(
+    this: &mut Workspace,
+    id: &str,
+    look: &Look,
+    head: Option<AnyElement>,
+    rows: impl FnOnce(&Workspace) -> Vec<Row>,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Option<AnyElement> {
     let open = |this: &mut Workspace| {
         this.page_menus()
             .is_some_and(|menus| menus.open.as_ref().is_some_and(|open| open.id == id))
@@ -199,17 +273,17 @@ pub(in crate::views) fn under(
     }
     let rows = rows(this);
     let open = this.page_menus()?.open.as_mut()?;
-    let mut held = Vec::new();
+    let mut kept = Vec::new();
     if !rows.is_empty() {
-        std::mem::swap(&mut held, &mut open.rows);
+        std::mem::swap(&mut kept, &mut open.rows);
     }
     for row in &rows {
         let label = row.label();
         // The first row takes the handle the menu opened with, which has no label yet.
-        let known = held
+        let known = kept
             .iter()
             .position(|(known, _)| *known == label || known.is_empty());
-        let focus = known.map_or_else(|| cx.focus_handle(), |at| held.swap_remove(at).1);
+        let focus = known.map_or_else(|| cx.focus_handle(), |at| kept.swap_remove(at).1);
         open.rows.push((label, focus));
     }
     let page = tokens::page(p.mode);
@@ -220,7 +294,7 @@ pub(in crate::views) fn under(
         .map(|(at, (row, (_, focus)))| item(at, row, &focus, p, cx))
         .collect::<Vec<_>>();
     let walk = Workspace::step_page_menu;
-    let panel = menu::surface("page-menu", look.title, look.width, &page, walk, cx)
+    let panel = menu::surface("page-menu", look.title.clone(), look.width, &page, walk, cx)
         .overflow_y_scroll()
         .track_scroll(&open.scroll)
         .max_h(px(380.))
@@ -231,39 +305,50 @@ pub(in crate::views) fn under(
             }
             this.close_page_menu(window, cx);
         }))
-        .child(menu::title(look.title, &page))
+        // One child, so rows count from the second.
+        .child(
+            div()
+                .flex_none()
+                .child(menu::title(look.title.clone(), &page).truncate())
+                .children(head),
+        )
         .children(items);
-    let side = if look.right {
-        menu::Side::Right
-    } else {
-        menu::Side::Left
-    };
-    let panel = motion::pop_in("page-menu-in", panel);
-    Some(menu::under(look.under, side, panel))
+    Some(motion::pop_in("page-menu-in", panel).into_any_element())
 }
 
-fn item(
-    at: usize,
-    row: Row,
-    focus: &FocusHandle,
-    p: &Palette,
-    cx: &mut Context<Workspace>,
-) -> Stateful<Div> {
+fn item(at: usize, row: Row, focus: &FocusHandle, p: &Palette, cx: &mut Context<Workspace>) -> Div {
     let page = tokens::page(p.mode);
     let label = row.label();
     let Row {
         name,
         sub,
         mark,
+        hint,
         on,
+        ruled,
+        danger,
+        keep,
         pick,
     } = row;
+    let (ink, quiet) = if danger {
+        (page.bad_fg, page.bad_fg)
+    } else {
+        (page.tx, page.mu)
+    };
     let mark = match mark {
         Mark::None => None,
-        Mark::Icon(icon) => Some(ui::icon(icon, 15., page.mu).into_any_element()),
+        Mark::Icon(icon) => Some(ui::icon(icon, 15., quiet).into_any_element()),
+        Mark::Dot(colour) => Some(
+            div()
+                .flex_none()
+                .size(px(8.))
+                .rounded_full()
+                .bg(colour)
+                .into_any_element(),
+        ),
         Mark::Face(person) => Some(kit::face(Some(&person), 22., 9., p).into_any_element()),
     };
-    menu::row(
+    let line = menu::row(
         ("page-menu-item", at),
         move || format!("page-menu-{at}"),
         label,
@@ -271,6 +356,7 @@ fn item(
         &page,
     )
     .flex_none()
+    .text_color(ink)
     .children(mark)
     .child(
         div()
@@ -287,9 +373,26 @@ fn item(
                     .child(sub)
             })),
     )
+    .when(!hint.is_empty(), |row| {
+        row.child(
+            div()
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(page.mu)
+                .child(hint),
+        )
+    })
     .when(on, |row| row.child(ui::icon(Icon::Check, 14., page.tx)))
     .on_click(cx.listener(move |this, _, window, cx| {
-        this.close_page_menu(window, cx);
+        if !keep {
+            this.close_page_menu(window, cx);
+        }
         pick(this, window, cx);
-    }))
+    }));
+    div()
+        .flex_none()
+        .when(ruled, |set| {
+            set.mt(px(4.)).pt(px(4.)).border_t_1().border_color(page.b1)
+        })
+        .child(line)
 }

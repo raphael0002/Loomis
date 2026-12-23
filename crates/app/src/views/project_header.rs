@@ -244,7 +244,7 @@ pub(super) fn health_text(health: Health) -> &'static str {
 }
 
 /// "On track", "At risk" or "Off track" beside the project's name.
-fn health_pill(health: Health, p: &Palette) -> Stateful<Div> {
+pub(super) fn health_pill(health: Health, p: &Palette) -> Stateful<Div> {
     let page = tokens::page(p.mode);
     let text = health_text(health);
     let (bg, fg, dot) = match health {

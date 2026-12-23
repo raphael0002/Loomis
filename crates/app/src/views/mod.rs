@@ -1164,7 +1164,7 @@ impl Workspace {
             if columns == 0 {
                 return self.step_timeline(rows, window, cx);
             }
-            return self.shift_bar(i32::try_from(columns).unwrap_or(0), cx);
+            return self.shift_bar(i32::try_from(columns).unwrap_or(0), window, cx);
         }
         match self.layout {
             Layout::List if columns == 0 => self.list.step(rows, window, cx),
@@ -1245,6 +1245,7 @@ impl Workspace {
             || self.leave_composer(window, cx)
             || self.revert_title(window, cx)
             || !std::mem::take(&mut self.list.chosen).is_empty()
+            || self.leave_timeline_popup(window, cx)
             || self.clear_page_picks(window, cx)
             // The sheet lies over the page.
             || (self.sheet_fits() && self.panel_shown() && self.close_panel(window, cx))

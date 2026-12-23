@@ -824,11 +824,16 @@ impl Workspace {
 
     /// Moves `id` to its first done status, or back to work when it is done.
     fn toggle_done_of(&mut self, id: IssueId, cx: &mut Context<Self>) {
+        if let Some(op) = self.done_op(id, cx) {
+            self.edit(vec![op], cx);
+        }
+    }
+
+    /// The op that does so; `None`, saying why, when there is no status to go to.
+    pub(super) fn done_op(&mut self, id: IssueId, cx: &mut Context<Self>) -> Option<Op> {
         let state = {
             let model = self.engine.model();
-            let Some(issue) = model.issue(id) else {
-                return;
-            };
+            let issue = model.issue(id)?;
             let mut states: Vec<_> = model
                 .states()
                 .filter(|s| s.project == issue.project)
@@ -837,10 +842,10 @@ impl Workspace {
             let states: Vec<_> = states.iter().map(|s| (s.id, s.category)).collect();
             domain::done_toggle(&states, issue.state)
         };
-        match state {
-            Some(state) => self.pick_all(&[id], Value::State(state), cx),
-            None => self.show_toast("This project has no status to move it to.", cx),
+        if state.is_none() {
+            self.show_toast("This project has no status to move it to.", cx);
         }
+        self.pick_op(id, Value::State(state?))
     }
 
     /// Gives every issue in `ids` `value`, as one undo step.

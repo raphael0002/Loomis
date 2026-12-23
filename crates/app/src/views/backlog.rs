@@ -879,7 +879,7 @@ fn sort_button(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -
         .find(|(each, _)| *each == order)
         .map_or("Priority", |(_, name)| *name);
     let look = Look {
-        title: "Sort by",
+        title: "Sort by".into(),
         width: 180.,
         right: false,
         under: 36.,
@@ -1037,7 +1037,7 @@ fn add_row(this: &mut Workspace, window: &Window, p: &Palette, cx: &mut Context<
         .find(|(each, _, _)| *each == kind)
         .map_or("Feature", |(_, name, _)| *name);
     let look = Look {
-        title: "Type",
+        title: "Type".into(),
         width: 170.,
         right: true,
         under: 28.,

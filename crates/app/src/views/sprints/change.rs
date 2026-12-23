@@ -459,7 +459,7 @@ pub(super) fn edit_button(
     let focus = this.sprints.as_ref()?.edit.clone();
     let id = sprint.id;
     let look = Look {
-        title: "Edit sprint",
+        title: "Edit sprint".into(),
         width: 260.,
         right: true,
         under: 36.,

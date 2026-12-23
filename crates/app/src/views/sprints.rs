@@ -695,7 +695,7 @@ fn toolbar(
     let running = current.is_some();
     let everyone = current.map(|sprint| everyone(this, sprint, p, cx));
     let menu = Look {
-        title: "Add from the backlog",
+        title: "Add from the backlog".into(),
         width: 320.,
         right: true,
         under: 36.,
@@ -757,7 +757,7 @@ fn everyone(
         .find(|person| Some(person.user) == who)
         .map_or_else(|| "Everyone".to_owned(), Person::first_name);
     let look = Look {
-        title: "Show tasks for",
+        title: "Show tasks for".into(),
         width: 210.,
         right: false,
         under: 36.,

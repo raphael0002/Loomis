@@ -349,6 +349,50 @@ pub(crate) struct PageColors {
     pub(crate) menu: Rgba,
 }
 
+/// The Timeline's own colours in one mode (`Timeline.dc.html:102-103`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TimelineColors {
+    /// Days off behind the bars.
+    pub(crate) off: Rgba,
+    pub(crate) today: Rgba,
+    pub(crate) group: Rgba,
+    /// A group's bar and the original plan's.
+    pub(crate) sum: Rgba,
+    pub(crate) link: Rgba,
+    pub(crate) critical: Rgba,
+}
+
+pub(crate) const fn timeline(mode: Mode) -> TimelineColors {
+    match mode {
+        Mode::Light => TimelineColors {
+            off: argb(0xF8F8FAFF),
+            today: argb(0x6366F112),
+            group: argb(0xF5F5F7FF),
+            sum: argb(0xD4D4D8FF),
+            link: argb(0x9B9BA5FF),
+            critical: argb(0x0A0A0BFF),
+        },
+        Mode::Dark => TimelineColors {
+            off: argb(0x0D0D10FF),
+            today: argb(0x6366F112),
+            group: argb(0x111114FF),
+            sum: argb(0x3A3A42FF),
+            link: argb(0x6B6B76FF),
+            critical: argb(0xF4F4F5FF),
+        },
+    }
+}
+
+/// A task's progress bar by its percent (`progC`, `Timeline.dc.html:307`).
+pub(crate) const fn progress(percent: u32) -> Rgba {
+    match percent {
+        0..30 => MARK_LATE,
+        30..60 => MARK_DOING,
+        60..100 => argb(0x14B8A6FF),
+        _ => MARK_DONE,
+    }
+}
+
 pub(crate) const fn page(mode: Mode) -> PageColors {
     match mode {
         Mode::Light => LIGHT_PAGE,

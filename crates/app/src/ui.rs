@@ -174,19 +174,6 @@ pub(crate) fn avatar(name: &str, size: f32, online: bool, p: &Palette) -> Div {
         })
 }
 
-/// A round dot with a soft ring, as on "Synced".
-pub(crate) fn halo_dot(size: f32, color: Rgba, halo: Rgba) -> Div {
-    div()
-        .flex_none()
-        .size(px(size + 6.))
-        .rounded_full()
-        .bg(halo)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(div().size(px(size)).rounded_full().bg(color))
-}
-
 /// A 36 px outlined button. The caller adds the text and the click.
 pub(crate) fn outlined(
     id: &'static str,
@@ -780,7 +767,7 @@ pub(crate) fn row_action_button(
 pub(crate) fn breadcrumb(
     id: &'static str,
     parts: impl IntoIterator<Item = SharedString>,
-    current: &'static str,
+    current: impl Into<SharedString>,
     page: &tokens::PageColors,
 ) -> Stateful<Div> {
     let mu = page.mu;
@@ -799,7 +786,7 @@ pub(crate) fn breadcrumb(
                 .into_iter()
                 .flat_map(|part| [div().child(part), div().child(icon(Icon::Chevron, 12., mu))]),
         )
-        .child(div().text_color(page.tx2).child(current))
+        .child(div().text_color(page.tx2).child(current.into()))
 }
 
 /// One cell of a v3 stat strip (`Reports.dc.html:103-105`): the name with a detail in its ink at
