@@ -460,9 +460,6 @@ impl Workspace {
             self.show_toast("You can view this issue but not log time on it.", cx);
             return false;
         }
-        if !self.can_write(cx) {
-            return false;
-        }
         let key = {
             let model = self.engine.model();
             model.issue(issue).map(|row| issue_key(&model, row))
@@ -488,7 +485,7 @@ impl Workspace {
             note: log.note,
             billable: true,
         };
-        let sent = self.mutate(op, cx);
+        let sent = self.send(vec![op], cx);
         if sent {
             self.show_toast(text, cx);
         }

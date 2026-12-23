@@ -1232,11 +1232,15 @@ impl Workspace {
     }
 }
 
-/// Why this user may not make `op`, for issue edits the rules forbid; `None` when allowed or
-/// not yet known (the server still checks).
+/// Why this user may not make `op`, for issue edits the rules forbid and days that are full;
+/// `None` when allowed or not yet known (the server still checks).
 fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
     let id = match op {
         Op::UpdateIssue { id, .. } | Op::MoveIssue { id, .. } => *id,
+        Op::LogTime { .. } | Op::UpdateTimeEntry { .. } => {
+            return (!model.day_holds(op))
+                .then_some("A day holds at most 24 hours, so that time was not saved.");
+        }
         Op::CreateProject { .. }
         // The thread offers comment actions only to people who may use them.
         | Op::CreateComment { .. }
@@ -1257,11 +1261,9 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::SetMilestoneTarget { .. }
         | Op::ArchiveAttachment { .. }
         | Op::PurgeIssue { .. }
-        // Timers and worklogs check EditIssue where they start; entries are your own.
+        // Timers check EditIssue where they start.
         | Op::StartTimer { .. }
         | Op::StopTimer { .. }
-        | Op::LogTime { .. }
-        | Op::UpdateTimeEntry { .. }
         // Money: the Time & budget screen offers these to finance people only.
         | Op::SetRate { .. }
         | Op::ArchiveRate { .. }

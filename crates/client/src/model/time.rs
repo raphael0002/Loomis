@@ -59,6 +59,34 @@ impl Model {
             .filter(|e| e.user == self.me && !e.archived && !e.running())
     }
 
+    /// Whether your day can hold the time `op` leaves on it; the server checks the same.
+    pub fn day_holds(&self, op: &Op) -> bool {
+        let (id, day, minutes) = match op {
+            Op::LogTime {
+                id, day, minutes, ..
+            } => (*id, *day, *minutes),
+            Op::UpdateTimeEntry {
+                id,
+                minutes,
+                archived,
+            } => match self.time_entry(*id) {
+                Some(entry) if !archived.unwrap_or(entry.archived) => {
+                    (*id, entry.day, minutes.unwrap_or(entry.minutes))
+                }
+                _ => return true,
+            },
+            _ => return true,
+        };
+        let (mut was, mut now) = (0, u32::from(minutes));
+        for entry in self.my_entries().filter(|e| e.day == day) {
+            was += u32::from(entry.minutes);
+            if entry.id != id {
+                now += u32::from(entry.minutes);
+            }
+        }
+        domain::day_holds(was, now)
+    }
+
     /// Your entries on `issue` that hold time (not a running timer), newest day first.
     pub fn time_entries(&self, issue: IssueId) -> Vec<&TimeEntryRow> {
         let mut entries: Vec<&TimeEntryRow> = self

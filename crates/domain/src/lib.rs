@@ -90,9 +90,9 @@ pub use role::{MembershipStatus, ProjectRole, WorkspaceRole};
 pub use sort_key::SortKey;
 pub use time::{
     APPROVAL_NOTE_MAX, Approval, AutoTimer, ENTRY_MAX_MINUTES, ENTRY_SNAPSHOT_DAYS, NOTE_MAX,
-    Retimed, Worklog, auto_timer, can_approve_week, can_edit_entry, clock_text, duration_text,
-    elapsed_minutes, logged_text, parse_day_time, parse_hours, parse_worklog, parse_worklog_on,
-    paused_seconds, retime, seconds_clock_text, timer_totals, total_text,
+    Retimed, Worklog, auto_timer, can_approve_week, can_edit_entry, clock_text, day_holds,
+    duration_text, elapsed_minutes, logged_text, parse_day_time, parse_hours, parse_worklog,
+    parse_worklog_on, paused_seconds, retime, seconds_clock_text, timer_totals, total_text,
 };
 pub use timeline::{Facts, IssueNow, Rewind, Was, rewind, time_in_status};
 pub use view::{

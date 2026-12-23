@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(sum(minutes), 0) AS \"was!\",\n                   COALESCE(sum(minutes) FILTER (WHERE id <> $1), 0) + $4::integer AS \"now!\"\n               FROM time_entries\n               WHERE user_id = $2 AND work_date = DATE '1970-01-01' + $3::integer\n                 AND archived_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "was!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "now!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "03068e0df3b0e87507f151b2fe000882c76986213c991c589d04c61152da4a89"
+}

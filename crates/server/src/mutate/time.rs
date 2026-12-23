@@ -2,7 +2,7 @@
 //! rows and writes. Timer minutes come from the server clock only.
 use domain::{
     Action, Day, ENTRY_MAX_MINUTES, IssueId, NOTE_MAX, ProjectId, Target, TimeEntryId, UserId, can,
-    can_edit_entry, elapsed_minutes,
+    can_edit_entry, day_holds, elapsed_minutes,
 };
 use protocol::{Op, RejectCode, Row, TimeEntryRow};
 
@@ -15,6 +15,7 @@ struct Stored {
     project: ProjectId,
     minutes: i32,
     day: Day,
+    archived: bool,
 }
 
 impl Write {
@@ -135,6 +136,7 @@ impl Write {
         }
         self.week_must_be_open(day).await?;
         let project = self.may_log_on(issue).await?;
+        self.day_must_hold(id, day, minutes.into()).await?;
         let record = sqlx::query_as!(
             TimeEntryRecord,
             r#"INSERT INTO time_entries (id, workspace_id, project_id, issue_id, user_id, work_date,
@@ -179,6 +181,10 @@ impl Write {
         if refused {
             return Err(reject(RejectCode::Invalid));
         }
+        if !archived.unwrap_or(stored.archived) {
+            let minutes = minutes.map_or(stored.minutes, i32::from);
+            self.day_must_hold(id, stored.day, minutes).await?;
+        }
         let record = sqlx::query_as!(
             TimeEntryRecord,
             r#"UPDATE time_entries
@@ -219,7 +225,8 @@ impl Write {
         let found = sqlx::query!(
             r#"SELECT user_id, project_id, minutes,
                    work_date - DATE '1970-01-01' AS "day!",
-                   (source = 'timer' AND ended_at IS NULL AND archived_at IS NULL) AS "running!"
+                   (source = 'timer' AND ended_at IS NULL AND archived_at IS NULL) AS "running!",
+                   archived_at IS NOT NULL AS "archived!"
                FROM time_entries WHERE id = $1 FOR UPDATE"#,
             id.as_uuid()
         )
@@ -234,7 +241,36 @@ impl Write {
             project: ProjectId::from_uuid(found.project_id),
             minutes: found.minutes,
             day: Day::from_days(found.day),
+            archived: found.archived,
         })
+    }
+
+    /// Refuses `minutes` for the actor's entry `id` when their `day` cannot hold them.
+    async fn day_must_hold(
+        &mut self,
+        id: TimeEntryId,
+        day: Day,
+        minutes: i32,
+    ) -> Result<(), MutationError> {
+        let logged = sqlx::query!(
+            r#"SELECT COALESCE(sum(minutes), 0) AS "was!",
+                   COALESCE(sum(minutes) FILTER (WHERE id <> $1), 0) + $4::integer AS "now!"
+               FROM time_entries
+               WHERE user_id = $2 AND work_date = DATE '1970-01-01' + $3::integer
+                 AND archived_at IS NULL"#,
+            id.as_uuid(),
+            self.actor.user.as_uuid(),
+            day.days(),
+            minutes
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        let total = |sum: i64| u32::try_from(sum).unwrap_or(u32::MAX);
+        if day_holds(total(logged.was), total(logged.now)) {
+            Ok(())
+        } else {
+            Err(reject(RejectCode::Invalid))
+        }
     }
 
     /// Refuses a write in a week that was submitted or approved: its time is as submitted until

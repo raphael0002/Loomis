@@ -3,6 +3,12 @@ use crate::{Actor, Day, DomainError, MembershipStatus, StatusCategory, UserId, W
 
 /// One entry holds at most a day.
 pub const ENTRY_MAX_MINUTES: u16 = 1440;
+/// Whether a day's time may go from `was` to `now` minutes by hand. A timer may run past
+/// the 24 hours, so a day over them can still shrink.
+pub fn day_holds(was: u32, now: u32) -> bool {
+    now <= ENTRY_MAX_MINUTES.into() || now <= was
+}
+
 /// Characters in a worklog note.
 pub const NOTE_MAX: usize = 500;
 /// How far back the snapshot sends your own entries.
