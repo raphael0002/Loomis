@@ -98,7 +98,7 @@ struct Open {
 pub(in crate::views) struct Menus {
     open: Option<Open>,
     /// Where the press that closed the last one landed, so its own button does not reopen it.
-    closed_at: Option<Point<Pixels>>,
+    closed_at: Option<(SharedString, Point<Pixels>)>,
 }
 
 impl Workspace {
@@ -120,7 +120,8 @@ impl Workspace {
         let Some(menus) = self.page_menus() else {
             return;
         };
-        if menu::same_press(menus.closed_at.take(), event) {
+        let closed = menus.closed_at.take().filter(|(was, _)| was == id);
+        if menu::same_press(closed.map(|(_, at)| at), event) {
             return;
         }
         if menus.open.as_ref().is_some_and(|open| open.id == *id) {
@@ -212,7 +213,8 @@ pub(in crate::views) fn under(
         .max_h(px(380.))
         .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
             if let Some(menus) = this.page_menus() {
-                menus.closed_at = Some(event.position);
+                let open = menus.open.as_ref();
+                menus.closed_at = open.map(|open| (open.id.clone(), event.position));
             }
             this.close_page_menu(window, cx);
         }))

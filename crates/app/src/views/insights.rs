@@ -481,7 +481,7 @@ impl Workspace {
         let Some(screen) = &mut self.insights else {
             return;
         };
-        if screen.menu.just_closed(event).is_some() {
+        if screen.menu.just_closed(event) == Some(kind) {
             return;
         }
         if screen.menu.is_open(kind) {
