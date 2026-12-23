@@ -101,7 +101,8 @@ impl Write {
         self.notify(user, "assigned", about).await
     }
 
-    /// Marks the caller's own notifications; anyone else's ids match nothing.
+    /// Marks the caller's own notifications; anyone else's ids match nothing, nor do mentions in
+    /// deleted comments, which have left the Inbox.
     pub(super) async fn read_notifications(
         &mut self,
         ids: &[NotificationId],
@@ -117,6 +118,8 @@ impl Write {
                SET read_at = CASE WHEN $3 THEN coalesce(n.read_at, now()) END
                FROM issues i
                WHERE n.id = ANY($1) AND n.user_id = $2 AND i.id = n.issue_id
+                 AND NOT EXISTS (SELECT 1 FROM comments c
+                                 WHERE c.id = n.comment_id AND c.archived_at IS NOT NULL)
                    AND (n.read_at IS NOT NULL) <> $3
                RETURNING n.id, n.user_id, n.kind, n.issue_id, i.project_id, n.comment_id,
                    n.actor_id, (extract(epoch FROM n.created_at) * 1000)::bigint AS "created_ms!",
@@ -136,6 +139,8 @@ impl Write {
                        n.read_at IS NOT NULL AS "read!"
                    FROM notifications n JOIN issues i ON i.id = n.issue_id
                    WHERE n.id = ANY($1) AND n.user_id = $2
+                     AND NOT EXISTS (SELECT 1 FROM comments c
+                                 WHERE c.id = n.comment_id AND c.archived_at IS NOT NULL)
                    LIMIT 1"#,
                 &ids,
                 self.actor.user.as_uuid()
