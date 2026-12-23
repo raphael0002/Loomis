@@ -325,12 +325,13 @@ impl Write {
             name,
             color,
             visibility,
+            states,
         } = op
         else {
             return Err(reject(RejectCode::Invalid));
         };
         let lead = Some(self.actor.user);
-        self.create_project(ProjectRow {
+        let project = ProjectRow {
             id,
             key,
             name,
@@ -340,8 +341,8 @@ impl Write {
             archived: false,
             start: None,
             target: None,
-        })
-        .await
+        };
+        self.create_project(project, &states).await
     }
 
     async fn create_issue_op(&mut self, op: Op) -> Result<(), MutationError> {
@@ -527,7 +528,11 @@ impl Write {
     }
 
     /// The creator leads the new project, which starts with the default workflow.
-    async fn create_project(&mut self, project: ProjectRow) -> Result<(), MutationError> {
+    async fn create_project(
+        &mut self,
+        project: ProjectRow,
+        states: &[WorkflowStateId],
+    ) -> Result<(), MutationError> {
         let members_may_create = sqlx::query_scalar!(
             // Unset or not a JSON boolean = unset; the domain holds the default.
             r#"SELECT CASE jsonb_typeof(settings->'members_can_create_projects')
@@ -575,8 +580,13 @@ impl Write {
         self.log(project_id, lead, user, "insert").await?;
         let keys = SortKey::spread(DEFAULT_STATES.len())
             .map_err(|_| DbError::Stored("default state keys"))?;
-        for (state, sort_key) in DEFAULT_STATES.iter().zip(keys) {
-            let state_id = WorkflowStateId::from_uuid(Uuid::now_v7());
+        let ids = if states.len() == DEFAULT_STATES.len() {
+            states.to_vec()
+        } else {
+            let new = |_| WorkflowStateId::from_uuid(Uuid::now_v7());
+            DEFAULT_STATES.iter().map(new).collect()
+        };
+        for ((state, sort_key), state_id) in DEFAULT_STATES.iter().zip(keys).zip(ids) {
             sqlx::query!(
                 "INSERT INTO workflow_states (id, workspace_id, project_id, name, category, sort_key) \
                  VALUES ($1, $2, $3, $4, $5, $6)",

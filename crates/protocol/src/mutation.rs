@@ -48,6 +48,10 @@ pub enum Op {
         name: String,
         color: String,
         visibility: Visibility,
+        /// IDs for its `domain::DEFAULT_STATES`, in that order, so issues can go into it before
+        /// the server answers. Any other number of them and the server makes its own.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        states: Vec<WorkflowStateId>,
     },
     /// The server assigns the issue number.
     CreateIssue {

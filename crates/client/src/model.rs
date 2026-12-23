@@ -4,10 +4,10 @@
 use std::collections::{HashMap, HashSet};
 
 use domain::{
-    Action, Actor, AttachmentId, CommentId, CycleId, Day, ExpenseId, GitLinkId, IssueId, LabelId,
-    MembershipStatus, MilestoneId, NotificationId, ProjectId, ProjectRole, RateId, Reaction,
-    RecurringId, RepoId, Target, TemplateId, TimeEntryId, UserId, VIEWS_MAX, ViewId, WebhookId,
-    WorkflowStateId, can, project_role_for,
+    Action, Actor, AttachmentId, CommentId, CycleId, DEFAULT_STATES, Day, ExpenseId, GitLinkId,
+    IssueId, LabelId, MembershipStatus, MilestoneId, NotificationId, ProjectId, ProjectRole,
+    RateId, Reaction, RecurringId, RepoId, SortKey, Target, TemplateId, TimeEntryId, UserId,
+    VIEWS_MAX, ViewId, WebhookId, WorkflowStateId, can, project_role_for,
 };
 use protocol::{
     Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, Change, CommentRow, CycleRow,
@@ -786,6 +786,16 @@ impl Model {
             Entity::Project(id) => {
                 let confirmed = self.confirmed.projects.get(&id).cloned();
                 restore(&mut self.shown.projects, id, confirmed);
+                // A project still being sent brings its own; no other change touches them.
+                self.shown.states.retain(|_, state| state.project != id);
+                let states = self.confirmed.states.iter();
+                let own = states.filter(|(_, state)| state.project == id);
+                let own = own.map(|(id, state)| (*id, state.clone()));
+                self.shown.states.extend(own);
+                let lead = (id, self.me);
+                if !self.confirmed.project_roles.contains_key(&lead) {
+                    self.shown.project_roles.remove(&lead);
+                }
             }
             Entity::Issue(id) => {
                 let confirmed = self.confirmed.issues.get(&id).cloned();
@@ -968,6 +978,7 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
             name,
             color,
             visibility,
+            states,
         } => {
             rows.projects.entry(*id).or_insert_with(|| ProjectRow {
                 id: *id,
@@ -980,6 +991,20 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
                 start: None,
                 target: None,
             });
+            let role = rows.project_roles.entry((*id, me));
+            role.or_insert(ProjectRole::Lead);
+            // The same rows the server makes for these IDs; they may arrive after the project.
+            let keys = SortKey::spread(DEFAULT_STATES.len()).unwrap_or_default();
+            for ((state, sort_key), state_id) in DEFAULT_STATES.iter().zip(keys).zip(states) {
+                let row = StateRow {
+                    id: *state_id,
+                    project: *id,
+                    name: state.name.into(),
+                    category: state.category,
+                    sort_key,
+                };
+                rows.states.entry(*state_id).or_insert(row);
+            }
         }
         Op::CreateIssue { .. } => apply_create_issue(rows, op),
         Op::UpdateIssue { id, patch } => {

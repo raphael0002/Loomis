@@ -1,6 +1,6 @@
 //! New project dialog: name, then a key suggested from it (editable), and who can see it. Enter
 //! in a field or Ctrl+Enter anywhere creates, as the Create project button does; Esc cancels.
-use domain::{ProjectId, Visibility, suggest_key, valid_key};
+use domain::{DEFAULT_STATES, ProjectId, Visibility, WorkflowStateId, suggest_key, valid_key};
 use gpui_kit::{
     Entity, EventEmitter, FocusHandle, Focusable, Subscription, Window, actions,
     component::{
@@ -109,6 +109,10 @@ impl NewProject {
             } else {
                 Visibility::Public
             },
+            states: DEFAULT_STATES
+                .iter()
+                .map(|_| WorkflowStateId::from_uuid(Uuid::now_v7()))
+                .collect(),
         }));
     }
 
