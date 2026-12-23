@@ -7,10 +7,11 @@ use std::collections::HashMap;
 use crate::scale::px;
 use domain::{MilestoneId, ProjectId};
 use gpui_kit::{
-    AnimationExt, AnyElement, Div, FontWeight, Rgba, Role, SharedString, Window, div, prelude::*,
+    AnimationExt, AnyElement, Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Window, div,
+    prelude::*,
 };
 
-use super::{Project, Workspace, row, tip};
+use super::{Project, Workspace, row, tip, walked};
 use crate::{
     icons::Icon,
     motion,
@@ -106,15 +107,17 @@ pub(super) fn render(
     all: &[Project],
     counts: &HashMap<ProjectId, usize>,
     p: &Palette,
+    window: &Window,
     cx: &mut Context<Workspace>,
 ) -> Div {
     let total = all.len();
+    let stop = tab_stop(this, all, window, cx);
     let items: Vec<AnyElement> = all
         .iter()
         .enumerate()
         .map(|(at, project)| {
             let count = counts.get(&project.0).copied().unwrap_or(0);
-            item(this, (at, total), project, count, p, cx)
+            item(this, (at, total), project, (count, stop.as_ref()), p, cx)
         })
         .collect();
     let projects = match total {
@@ -178,7 +181,7 @@ pub(super) fn render(
         .flex_col()
         .gap(px(1.))
         .child(header)
-        .child(
+        .child(walked(
             div()
                 .id("tree")
                 .role(Role::Tree)
@@ -187,7 +190,9 @@ pub(super) fn render(
                 .flex_col()
                 .gap(px(1.))
                 .children(items),
-        )
+            |focus| &focus.tree,
+            cx,
+        ))
         .when(empty, |tree| {
             let text = "No projects yet.";
             tree.child(
@@ -204,20 +209,57 @@ pub(super) fn render(
         })
 }
 
+/// The tree's one Tab stop: the focused row, else the selected project, else the first. The rows
+/// then line up again as they are drawn.
+fn tab_stop(
+    this: &mut Workspace,
+    all: &[Project],
+    window: &Window,
+    cx: &mut Context<Workspace>,
+) -> Option<FocusHandle> {
+    let selected = this.selected;
+    let drawn = std::mem::take(&mut this.sidebar.tree);
+    drawn
+        .into_iter()
+        .find(|row| row.is_focused(window))
+        .or_else(|| {
+            let first = all.iter().find(|(id, ..)| selected == Some(*id));
+            let (id, ..) = first.or_else(|| all.first())?;
+            Some(this.sidebar.keyed(&project_key(*id), cx))
+        })
+}
+
+fn project_key(id: ProjectId) -> SharedString {
+    format!("project-{id}").into()
+}
+
+/// The handle of the tree's next row, `id`.
+fn tree_row(
+    this: &mut Workspace,
+    id: &SharedString,
+    stop: Option<&FocusHandle>,
+    cx: &mut Context<Workspace>,
+) -> FocusHandle {
+    let focus = this.sidebar.keyed(id, cx);
+    this.sidebar.tree.push(focus.clone());
+    let at = stop == Some(&focus);
+    focus.tab_stop(at)
+}
+
 /// A project's row and, while it is open, its pages under a guide line.
 fn item(
     this: &mut Workspace,
     (at, total): (usize, usize),
     (id, name, color): &Project,
-    count: usize,
+    (count, stop): (usize, Option<&FocusHandle>),
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let (id, name, color) = (*id, name.clone(), *color);
     let selected = this.selected == Some(id);
     let open = this.sidebar.is_open(id, this.selected);
-    let key = SharedString::from(format!("project-{id}"));
-    let focus = this.sidebar.keyed(&key, cx);
+    let key = project_key(id);
+    let focus = tree_row(this, &key, stop, cx);
     let toggle = {
         let selector = format!("toggle-{name}");
         div()
@@ -295,16 +337,16 @@ fn item(
         return item.into_any_element();
     }
     let current = if selected { current_page(this) } else { None };
-    item.child(pages(this, id, &name, current, p, cx))
+    item.child(pages(this, (id, &name), current, stop, p, cx))
         .into_any_element()
 }
 /// The pages of an open project, then its milestones, each with its target date in the
 /// design's `date` colour (Geist Mono 11/600).
 fn pages(
     this: &mut Workspace,
-    project: ProjectId,
-    name: &SharedString,
+    (project, name): (ProjectId, &SharedString),
     current: Option<Page>,
+    stop: Option<&FocusHandle>,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> gpui_kit::Stateful<Div> {
@@ -347,7 +389,7 @@ fn pages(
                 format!("tree-{name}-{key}"),
             ),
         };
-        let focus = this.sidebar.keyed(&element, cx);
+        let focus = tree_row(this, &element, stop, cx);
         let on = current == Some(page);
         let ink: Rgba = if on { t.tx } else { t.mu };
         let aria = match &date {

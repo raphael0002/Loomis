@@ -201,6 +201,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", FocusPrevious, Some("NewIssue > Input")),
         KeyBinding::new("up", picker::Up, Some("Picker > Input")),
         KeyBinding::new("down", picker::Down, Some("Picker > Input")),
+        KeyBinding::new("up", sidebar::Up, Some(sidebar::CONTEXT)),
+        KeyBinding::new("down", sidebar::Down, Some(sidebar::CONTEXT)),
         // Before sign-in there is no workspace, so the sign-in screen takes these keys itself.
         KeyBinding::new("ctrl-shift-l", ToggleTheme, Some("SignIn")),
         KeyBinding::new("escape", Dismiss, Some("SignIn")),

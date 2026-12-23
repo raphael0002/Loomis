@@ -89,6 +89,8 @@ pub(super) struct Inbox {
     _composer: Subscription,
     /// The chosen notification, the one the right side shows.
     chosen: Option<NotificationId>,
+    /// The rows' one Tab stop: the focused row, else the chosen one, else the first.
+    stop: Option<NotificationId>,
     /// What the list shows, day headings among the rows; kept so the list only re-measures
     /// when they change.
     items: Vec<Item>,
@@ -254,6 +256,7 @@ impl Workspace {
                 send: cx.focus_handle().tab_stop(true),
                 _composer: composing,
                 chosen: None,
+                stop: None,
                 items: Vec::new(),
                 scroll: ListState::new(0, ListAlignment::Top, px(200.)),
                 search,
@@ -307,8 +310,9 @@ impl Workspace {
                 let focus = inbox
                     .rows
                     .entry(entry.id)
-                    .or_insert_with(|| cx.focus_handle().tab_stop(true))
-                    .clone();
+                    .or_insert_with(|| cx.focus_handle())
+                    .clone()
+                    .tab_stop(inbox.stop == Some(entry.id));
                 // The design's 2 px under each row: the list measures an item without its margin.
                 div()
                     .pb(px(2.))
@@ -367,7 +371,7 @@ impl Workspace {
             inbox
                 .rows
                 .entry(id)
-                .or_insert_with(|| cx.focus_handle().tab_stop(true))
+                .or_insert_with(|| cx.focus_handle())
                 .focus(window, cx);
         }
     }
@@ -691,7 +695,7 @@ pub(super) fn render(
             details.then(|| conversation::aside(&conversation, &p)),
         ))
     });
-    let list = list_pane(this, all, &p, cx)?;
+    let list = list_pane(this, all, &p, window, cx)?;
     let screen_focus = this.inbox.as_ref()?.focus.clone();
     Some(
         div()
@@ -772,6 +776,7 @@ fn list_pane(
     this: &mut Workspace,
     all: Vec<Entry>,
     p: &theme::Palette,
+    window: &Window,
     cx: &mut Context<Workspace>,
 ) -> Option<Div> {
     let page = tokens::page(p.mode);
@@ -785,6 +790,10 @@ fn list_pane(
     inbox
         .rows
         .retain(|id, _| shown.iter().any(|entry| entry.id == *id));
+    let focused = inbox.rows.iter().find(|(_, row)| row.is_focused(window));
+    let at = focused.map(|(id, _)| *id).or(inbox.chosen);
+    let at = at.filter(|id| shown.iter().any(|entry| entry.id == *id));
+    inbox.stop = at.or_else(|| shown.first().map(|entry| entry.id));
     let items = grouped(shown, &slots, today());
     if inbox
         .items

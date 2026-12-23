@@ -12,8 +12,8 @@ use std::{
 use crate::{scale::px, spots};
 use domain::{ProjectId, progress_step};
 use gpui_kit::{
-    AnimationExt, AnyElement, BoxShadow, Div, ElementId, FocusHandle, FontWeight, MouseButton,
-    Rgba, Role, SharedString, Stateful, Toggled, Window, component::tooltip::Tooltip, div,
+    AnimationExt, AnyElement, App, BoxShadow, Div, ElementId, FocusHandle, FontWeight, MouseButton,
+    Rgba, Role, SharedString, Stateful, Toggled, Window, actions, component::tooltip::Tooltip, div,
     prelude::*, transparent_black,
 };
 
@@ -24,6 +24,10 @@ use super::{
     title_bar::{self, Menu},
 };
 use crate::{icons::Icon, motion, theme, ui};
+
+actions!(sidebar, [Up, Down]);
+
+pub(super) const CONTEXT: &str = "SidebarRows";
 
 mod rail;
 mod tree;
@@ -49,13 +53,8 @@ pub(super) struct Fold {
 pub(super) struct Focus {
     create: FocusHandle,
     collapse: FocusHandle,
-    home: FocusHandle,
-    inbox: FocusHandle,
-    my_issues: FocusHandle,
-    timesheet: FocusHandle,
-    reports: FocusHandle,
-    insights: FocusHandle,
-    settings: FocusHandle,
+    /// Home, Inbox, My tasks, Timesheet, Reports, Insights and Settings, from the top.
+    pages: [FocusHandle; 7],
     new_project: FocusHandle,
     /// The workspace switcher's radio and its Create a workspace link.
     workspace: FocusHandle,
@@ -73,6 +72,8 @@ pub(super) struct Focus {
     /// Tree rows, project shortcuts and rail buttons, by element id.
     // ponytail: never pruned; a few bytes per project or view ever shown this run.
     keyed: HashMap<SharedString, FocusHandle>,
+    /// The tree's rows as last drawn, from the top.
+    tree: Vec<FocusHandle>,
     /// Projects other than the selected one that are open in the tree.
     opened: HashSet<ProjectId>,
     /// Selected projects their person closed in the tree.
@@ -90,13 +91,7 @@ impl Focus {
         Self {
             create: stop(),
             collapse: stop(),
-            home: stop(),
-            inbox: stop(),
-            my_issues: stop(),
-            timesheet: stop(),
-            reports: stop(),
-            insights: stop(),
-            settings: stop(),
+            pages: std::array::from_fn(|_| cx.focus_handle()),
             new_project: stop(),
             workspace: stop(),
             create_workspace: stop(),
@@ -108,6 +103,7 @@ impl Focus {
             timer_timesheet: stop(),
             splitter: stop(),
             keyed: HashMap::new(),
+            tree: Vec::new(),
             opened: HashSet::new(),
             closed: HashSet::new(),
             counts: None,
@@ -149,6 +145,26 @@ impl Focus {
     pub(super) fn reveal(&mut self, project: ProjectId) {
         self.closed.remove(&project);
     }
+}
+
+/// Up and Down move inside the pages or the tree, each of which is one Tab stop; J and K still
+/// walk the tasks.
+fn walked(
+    group: Stateful<Div>,
+    rows: fn(&Focus) -> &[FocusHandle],
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let step = move |this: &Workspace, by: isize, window: &mut Window, cx: &mut App| {
+        let rows = rows(&this.sidebar);
+        let at = rows.iter().position(|row| row.is_focused(window));
+        if let Some(next) = at.and_then(|at| rows.get(at.checked_add_signed(by)?)) {
+            next.focus(window, cx);
+        }
+    };
+    group
+        .key_context(CONTEXT)
+        .on_action(cx.listener(move |this, _: &Down, window, cx| step(this, 1, window, cx)))
+        .on_action(cx.listener(move |this, _: &Up, window, cx| step(this, -1, window, cx)))
 }
 
 pub(super) fn clamp(width: f32) -> f32 {
@@ -525,8 +541,8 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .gap(px(14.))
         .px(px(10.))
         .pb(px(12.))
-        .child(nav(this, *mine, &p))
-        .child(tree::render(this, &all, counts, &p, cx));
+        .child(nav(this, *mine, &p, window, cx))
+        .child(tree::render(this, &all, counts, &p, window, cx));
     // The design's body ends with the timer card (gap 14 above, padding 12 below), then the
     // workspace switcher. Here the card stays put while the list above it scrolls.
     let bottom = div()
@@ -673,7 +689,13 @@ fn nav_page(
 
 /// The main pages, in the design's order: Home, Inbox, My tasks, Timesheet, Reports, Insights
 /// and Settings.
-fn nav(this: &Workspace, mine: usize, p: &theme::Palette) -> Div {
+fn nav(
+    this: &Workspace,
+    mine: usize,
+    p: &theme::Palette,
+    window: &Window,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
     let t = tokens::sidebar(p.mode);
     let unread = this.engine.model().unread();
     let page = |id, name, label, glyph, current, focus: &FocusHandle| {
@@ -687,8 +709,9 @@ fn nav(this: &Workspace, mine: usize, p: &theme::Palette) -> Div {
         0 => "My tasks, G then M".to_owned(),
         n => format!("My tasks, {n} open, G then M"),
     };
-    let s = &this.sidebar;
-    div()
+    let stops = page_stops(this, window);
+    let group = div()
+        .id("sidebar-pages")
         .flex()
         .flex_col()
         .gap(px(1.))
@@ -699,7 +722,7 @@ fn nav(this: &Workspace, mine: usize, p: &theme::Palette) -> Div {
                 "Home, G then H".to_owned(),
                 Icon::Home,
                 this.showing(Kind::Home),
-                &s.home,
+                &stops[0],
             )
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenHome), cx)),
         )
@@ -710,7 +733,7 @@ fn nav(this: &Workspace, mine: usize, p: &theme::Palette) -> Div {
                 inbox_label,
                 Icon::Inbox,
                 this.inbox.is_some(),
-                &s.inbox,
+                &stops[1],
             )
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInbox), cx))
             .when(unread > 0, |row| {
@@ -728,22 +751,46 @@ fn nav(this: &Workspace, mine: usize, p: &theme::Palette) -> Div {
                 mine_label,
                 Icon::Tasks,
                 this.showing(Kind::MyIssues),
-                &s.my_issues,
+                &stops[2],
             )
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenMyIssues), cx))
             .when(mine > 0, |row| {
                 row.child(ui::badge(count(mine), t.ctl_bd, t.tx2))
             }),
         )
-        .children(plain_pages(this, p))
+        .children(plain_pages(this, &stops, p));
+    walked(group, |focus| &focus.pages, cx)
+}
+
+/// The pages' handles, one of them a Tab stop: the focused one, else the open page, else Home.
+fn page_stops(this: &Workspace, window: &Window) -> [FocusHandle; 7] {
+    let pages = &this.sidebar.pages;
+    let open = [
+        this.showing(Kind::Home),
+        this.inbox.is_some(),
+        this.showing(Kind::MyIssues),
+        this.timesheet.is_some(),
+        this.reports.is_some(),
+        this.insights.is_some(),
+        this.people.is_some(),
+    ];
+    let stop = pages
+        .iter()
+        .position(|page| page.is_focused(window))
+        .or_else(|| open.iter().position(|open| *open))
+        .unwrap_or(0);
+    std::array::from_fn(|at| pages[at].clone().tab_stop(at == stop))
 }
 
 /// The nav's pages with no count: Timesheet, Reports, Insights and Settings.
-fn plain_pages(this: &Workspace, p: &theme::Palette) -> [Stateful<Div>; 4] {
+fn plain_pages(
+    this: &Workspace,
+    stops: &[FocusHandle; 7],
+    p: &theme::Palette,
+) -> [Stateful<Div>; 4] {
     let page = |id, name, label, glyph, current, focus: &FocusHandle| {
         nav_page(id, name, label, (glyph, current), focus, p)
     };
-    let s = &this.sidebar;
     [
         page(
             "timesheet-entry",
@@ -751,7 +798,7 @@ fn plain_pages(this: &Workspace, p: &theme::Palette) -> [Stateful<Div>; 4] {
             "Timesheet, G then T".to_owned(),
             Icon::Clock,
             this.timesheet.is_some(),
-            &s.timesheet,
+            &stops[3],
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenTimesheet), cx)),
         page(
@@ -760,17 +807,16 @@ fn plain_pages(this: &Workspace, p: &theme::Palette) -> [Stateful<Div>; 4] {
             "Reports, G then R".to_owned(),
             Icon::Reports,
             this.reports.is_some(),
-            &s.reports,
+            &stops[4],
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenReports), cx)),
-        // The selected project's Insights until the workspace Insights page lands.
         page(
             "insights-entry",
             "Insights",
             "Insights, Ctrl+Shift+I".to_owned(),
             Icon::Insights,
             this.insights.is_some(),
-            &s.insights,
+            &stops[5],
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInsights), cx)),
         page(
@@ -779,7 +825,7 @@ fn plain_pages(this: &Workspace, p: &theme::Palette) -> [Stateful<Div>; 4] {
             "Settings, Ctrl+Shift+M".to_owned(),
             Icon::Settings,
             this.people.is_some(),
-            &s.settings,
+            &stops[6],
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx)),
     ]
