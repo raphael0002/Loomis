@@ -1375,6 +1375,10 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         Op::EditComment { id, .. } | Op::ArchiveComment { id, .. } => model.comment(*id).is_some(),
         Op::React { comment, .. } => model.comment(*comment).is_some_and(|c| !c.archived),
         Op::UpdateTimeEntry { id, .. } => model.time_entry(*id).is_some(),
+        // Undoing a withdrawal: not once the week was sent again, or decided.
+        Op::SubmitWeek { week_start, .. } => model
+            .week_approval(model.me(), *week_start)
+            .is_some_and(|week| week.status == domain::Approval::Withdrawn),
         Op::SetBudget { project, .. } | Op::SetProjectDates { project, .. } => {
             model.project(*project).is_some_and(|p| !p.archived)
         }
@@ -1392,7 +1396,6 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::SetBilling { .. }
         | Op::SetCurrency { .. }
         | Op::SetTimeZone { .. }
-        | Op::SubmitWeek { .. }
         | Op::WithdrawWeek { .. }
         | Op::DecideWeek { .. }
         | Op::CreateTemplate { .. }

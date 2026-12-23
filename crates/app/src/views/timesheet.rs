@@ -668,7 +668,12 @@ fn send_button(
     }
     (!sheet.locked()).then(|| {
         ui::primary("sheet-submit", "Submit week", focus, p)
-            .on_click(cx.listener(|this, _, _, cx| this.submit_week(cx)))
+            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                // It stands where Withdraw stood, too.
+                if event.click_count() < 2 {
+                    this.submit_week(cx);
+                }
+            }))
             .child(ui::icon(Icon::EventStatus, 14., page.onpri))
             .child(ui::words("Submit week"))
             .into_any_element()

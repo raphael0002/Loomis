@@ -1,7 +1,7 @@
 //! The Week tab: a row per task and a cell per day you type hours into (`Timesheet.dc.html:125-128`).
 use domain::{
     DAY_TARGET_MINUTES, Day, IssueId, Retimed, TimeEntryId, clock_text, parse_day_time, retime,
-    total_text,
+    total_text, week_start,
 };
 use gpui_kit::{
     AnimationExt, BoxShadow, Div, Entity, FocusHandle, Focusable, FontWeight, Rgba, Role,
@@ -222,7 +222,8 @@ impl Workspace {
         ops.is_empty() || self.send(ops, cx)
     }
 
-    /// Logs `minutes` of your time on `issue` on `day`; false, saying why, when it could not.
+    /// Logs `minutes` of your time on `issue` on `day`; false, saying why, when it could not. It is
+    /// billable unless all of that week's time on the task is marked as not.
     pub(super) fn add_time(
         &mut self,
         issue: IssueId,
@@ -235,13 +236,21 @@ impl Workspace {
             self.show_toast("You can view this task but not log time on it.", cx);
             return false;
         }
+        let billable = {
+            let model = self.engine.model();
+            let mut week = model
+                .my_entries()
+                .filter(|e| e.issue == issue && place_in(week_start(day), e.day).is_some())
+                .peekable();
+            week.peek().is_none() || week.any(|e| e.billable)
+        };
         let op = Op::LogTime {
             id: TimeEntryId::from_uuid(Uuid::now_v7()),
             issue,
             day,
             minutes,
             note,
-            billable: true,
+            billable,
         };
         self.send(vec![op], cx)
     }
