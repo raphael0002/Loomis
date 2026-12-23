@@ -669,15 +669,8 @@ pub(super) fn render(
         };
         let reply = conversation::reply_to(&conversation, &me);
         let inbox = this.inbox.as_mut()?;
-        if inbox.composer_for != Some(issue) {
-            let draft = inbox.composer.read(cx).value().to_string();
-            let left = inbox.composer_for.replace(issue);
-            let back = swap_draft(&mut inbox.drafts, left, draft, issue);
-            inbox.blank = back.trim().is_empty();
+        if inbox.swap_drafts(issue, window, cx) {
             this.mention = None;
-            inbox
-                .composer
-                .update(cx, |state, cx| state.set_value(back, window, cx));
         }
         if inbox.reply_to != reply {
             inbox.composer.update(cx, |state, cx| {
@@ -1187,6 +1180,26 @@ fn lines(entry: &Entry, page: &tokens::PageColors) -> Div {
 impl Inbox {
     pub(super) fn composer(&self) -> Entity<InputState> {
         self.composer.clone()
+    }
+
+    /// Puts away what was being written on another task and brings back `issue`'s; true if the
+    /// composer changed tasks.
+    fn swap_drafts(
+        &mut self,
+        issue: IssueId,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> bool {
+        if self.composer_for == Some(issue) {
+            return false;
+        }
+        let draft = self.composer.read(cx).value().to_string();
+        let left = self.composer_for.replace(issue);
+        let back = swap_draft(&mut self.drafts, left, draft, issue);
+        self.blank = back.trim().is_empty();
+        self.composer
+            .update(cx, |state, cx| state.set_value(back, window, cx));
+        true
     }
 
     /// The thread is gone (the panel let it go); the chosen one is asked for again.
