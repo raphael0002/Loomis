@@ -13,9 +13,9 @@ use gpui_kit::{
 use protocol::Op;
 
 use super::{
-    ColumnLeft, ColumnRight, NextIssue, OpenTimesheet, PreviousIssue, Workspace,
+    ColumnLeft, ColumnRight, OpenTimesheet, Workspace,
+    menu::{self, Menu},
     planning::{WEEKDAYS, date_text, today},
-    reports::menu::{self, Menu},
     sidebar::control,
 };
 use crate::{
@@ -206,10 +206,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let open = self
-            .timesheet
-            .as_mut()
-            .is_none_or(|screen| screen.menu.is_open(kind) || screen.menu.just_closed(kind, event));
+        let open = self.timesheet.as_mut().is_none_or(|screen| {
+            screen.menu.is_open(kind) || screen.menu.just_closed(event) == Some(kind)
+        });
         self.close_timesheet_menu(window, cx);
         if open {
             return;
@@ -232,7 +231,7 @@ impl Workspace {
         };
         if let Some(screen) = &mut self.timesheet {
             screen.choices = choices;
-            screen.menu.open(kind, rows, window, cx);
+            screen.menu.open(kind, rows, 0, window, cx);
             cx.notify();
         }
     }
@@ -393,23 +392,19 @@ fn drop_menu(
     page: &tokens::PageColors,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
-    menu::panel(title, width, page)
-        .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+    let walk: menu::Step = |this, forward, window, cx| {
+        if let Some(screen) = &this.timesheet {
+            screen.menu.step(forward, window, cx);
+        }
+    };
+    menu::panel(title, width, page, walk, cx).on_mouse_down_out(cx.listener(
+        |this, event: &MouseDownEvent, window, cx| {
             if let Some(screen) = &mut this.timesheet {
                 screen.menu.pressed_outside(event.position);
             }
             this.close_timesheet_menu(window, cx);
-        }))
-        .on_action(cx.listener(|this, _: &NextIssue, window, cx| {
-            if let Some(screen) = &this.timesheet {
-                screen.menu.step(true, window, cx);
-            }
-        }))
-        .on_action(cx.listener(|this, _: &PreviousIssue, window, cx| {
-            if let Some(screen) = &this.timesheet {
-                screen.menu.step(false, window, cx);
-            }
-        }))
+        },
+    ))
 }
 
 /// "Dec 7 – 13", or "Nov 30 – Dec 6" across months (`Timesheet.dc.html:271`).

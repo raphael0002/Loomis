@@ -2,13 +2,12 @@
 //! (`MyTasks.dc.html:175-181`).
 use domain::{Day, ProjectId, week_start};
 use gpui_kit::{
-    Anchor, App, BoxShadow, Div, FocusHandle, FontWeight, MouseButton, MouseDownEvent, Pixels,
-    Role, SharedString, Stateful, Svg, Window, anchored, deferred, div, point, prelude::*,
+    Div, FocusHandle, FontWeight, MouseDownEvent, Stateful, Svg, Window, div, prelude::*,
 };
 
 use super::{
     super::{
-        NextIssue, PreviousIssue, Workspace,
+        Workspace, menu,
         planning::{date_text, today},
     },
     work::{By, Key, STAGES},
@@ -33,12 +32,6 @@ impl Kind {
             Self::Stage => 3,
         }
     }
-}
-
-/// The open menu and its rows' focus.
-pub(super) struct Menu {
-    pub(super) kind: Kind,
-    rows: Vec<FocusHandle>,
 }
 
 /// What a row does.
@@ -139,23 +132,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .work()
-            .and_then(|work| work.menu.as_ref())
-            .is_some_and(|menu| menu.kind == kind)
-        {
+        if self.work().is_some_and(|work| work.menu.is_open(kind)) {
             self.close_work_menu(window, cx);
             return;
         }
         let items = self.work_menu_items(kind, &theme::palette(cx));
         // Two dates can be the same day; the first of them takes the focus.
         let at = items.iter().position(|item| item.chosen).unwrap_or(0);
-        let rows: Vec<FocusHandle> = items.iter().map(|_| cx.focus_handle()).collect();
-        if let Some(row) = rows.get(at) {
-            row.focus(window, cx);
-        }
         if let Some(work) = self.work_mut() {
-            work.menu = Some(Menu { kind, rows });
+            work.menu.open(kind, items.len(), at, window, cx);
         }
         cx.notify();
     }
@@ -165,28 +150,12 @@ impl Workspace {
         let Some(work) = self.work_mut() else {
             return false;
         };
-        let Some(menu) = work.menu.take() else {
+        let Some(kind) = work.menu.close() else {
             return false;
         };
-        work.buttons[menu.kind.at()].focus(window, cx);
+        work.buttons[kind.at()].focus(window, cx);
         cx.notify();
         true
-    }
-
-    /// J/K and the arrows in a menu, round its ends.
-    fn step_work_menu(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(menu) = self.work().and_then(|work| work.menu.as_ref()) else {
-            return;
-        };
-        let count = menu.rows.len();
-        let next = match menu.rows.iter().position(|row| row.is_focused(window)) {
-            None => 0,
-            Some(at) if forward => (at + 1) % count,
-            Some(at) => (at + count - 1) % count,
-        };
-        if let Some(row) = menu.rows.get(next) {
-            row.focus(window, cx);
-        }
     }
 
     fn pick_work(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
@@ -238,38 +207,27 @@ fn item_row(
     page: &tokens::PageColors,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
-    let (hov, pick) = (page.hov, item.pick);
-    div()
-        .id(("work-menu-item", at))
-        .debug_selector(move || format!("work-menu-{at}"))
-        .role(Role::MenuItem)
-        .aria_label(SharedString::from(item.name.clone()))
-        .track_focus(focus)
-        .min_h(px(34.))
-        .px(px(9.))
-        .py(px(4.))
-        .rounded(px(8.))
-        .flex()
-        .items_center()
-        .gap(px(9.))
-        .cursor_pointer()
-        .text_size(px(13.))
-        .text_color(page.tx)
-        .hover(move |row| row.bg(hov))
-        .focus(move |row| row.bg(hov))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            cx.stop_propagation();
-            this.pick_work(pick, window, cx);
-        }))
-        .children(item.mark)
-        .child(div().flex_1().min_w_0().truncate().child(item.name))
-        .children(
-            item.hint
-                .map(|hint| div().text_size(px(12.)).text_color(page.mu).child(hint)),
-        )
-        .when(item.chosen, |row| {
-            row.child(ui::icon(Icon::MarkDone, 14., page.tx))
-        })
+    let pick = item.pick;
+    menu::row(
+        ("work-menu-item", at),
+        move || format!("work-menu-{at}"),
+        item.name.clone(),
+        Some(focus),
+        page,
+    )
+    .on_click(cx.listener(move |this, _, window, cx| {
+        cx.stop_propagation();
+        this.pick_work(pick, window, cx);
+    }))
+    .children(item.mark)
+    .child(div().flex_1().min_w_0().truncate().child(item.name))
+    .children(
+        item.hint
+            .map(|hint| div().text_size(px(12.)).text_color(page.mu).child(hint)),
+    )
+    .when(item.chosen, |row| {
+        row.child(ui::icon(Icon::MarkDone, 14., page.tx))
+    })
 }
 
 /// The open menu, if it is `kind`, at its button: under it, or over it when `above`. A press
@@ -282,10 +240,7 @@ pub(super) fn render(
     window: &Window,
     cx: &mut Context<Workspace>,
 ) -> Option<Div> {
-    let menu = this
-        .work()
-        .and_then(|work| work.menu.as_ref())
-        .filter(|menu| menu.kind == kind)?;
+    let work = this.work().filter(|work| work.menu.is_open(kind))?;
     let page = tokens::page(p.mode);
     let (title, width) = match kind {
         Kind::Group => ("Group by", 180.),
@@ -296,87 +251,23 @@ pub(super) fn render(
     let rows: Vec<Stateful<Div>> = this
         .work_menu_items(kind, p)
         .into_iter()
-        .zip(&menu.rows)
+        .zip(work.menu.rows())
         .enumerate()
         .map(|(at, (item, focus))| item_row(at, item, focus, &page, cx))
         .collect();
-    let panel = div()
-        .id("work-menu")
-        .role(Role::Menu)
-        .aria_label(title)
-        .occlude()
-        .w(px(width))
+    let walk: menu::Step = |this, forward, window, cx| {
+        if let Some(work) = this.work() {
+            work.menu.step(forward, window, cx);
+        }
+    };
+    let panel = menu::surface("work-menu", title, width, &page, walk, cx)
         .max_h(px(380.))
         .overflow_y_scroll()
-        .p(px(5.))
-        .rounded(px(12.))
-        .bg(page.menu)
-        .border_1()
-        .border_color(page.b2)
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(16.), page.pop_sh.into()).blur_radius(px(40.)),
-        ])
         .font_weight(FontWeight::NORMAL)
-        .on_action(cx.listener(|this, _: &NextIssue, window, cx| {
-            this.step_work_menu(true, window, cx);
-        }))
-        .on_action(cx.listener(|this, _: &PreviousIssue, window, cx| {
-            this.step_work_menu(false, window, cx);
-        }))
-        .child(
-            div()
-                .px(px(9.))
-                .pt(px(6.))
-                .pb(px(5.))
-                .text_size(px(12.))
-                .text_color(page.mu)
-                .child(title),
-        )
+        .child(menu::title(title, &page))
         .children(rows);
     let close = cx.listener(|this, _: &MouseDownEvent, window, cx| {
         this.close_work_menu(window, cx);
     });
-    Some(place(panel, above, 6., window, close))
-}
-
-/// Puts `panel` at its button, `gap` px under it, or over it when `above`, with `close` run by a
-/// press anywhere else. The button's box must be `relative`.
-pub(in crate::views) fn place(
-    panel: Stateful<Div>,
-    above: bool,
-    gap: f32,
-    window: &Window,
-    close: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-) -> Div {
-    let view = window.viewport_size();
-    let backdrop = div()
-        .id("menu-backdrop")
-        .w(view.width)
-        .h(view.height)
-        .occlude()
-        .on_mouse_down(MouseButton::Left, close);
-    let (anchor, edge) = if above {
-        (Anchor::BottomLeft, div().absolute().left_0().top(px(-gap)))
-    } else {
-        (Anchor::TopLeft, div().absolute().left_0().bottom(px(-gap)))
-    };
-    div()
-        .absolute()
-        .inset_0()
-        .child(deferred(
-            anchored()
-                .position(point(Pixels::ZERO, Pixels::ZERO))
-                .child(backdrop),
-        ))
-        .child(
-            edge.child(
-                deferred(
-                    anchored()
-                        .anchor(anchor)
-                        .snap_to_window_with_margin(px(8.))
-                        .child(panel),
-                )
-                .with_priority(1),
-            ),
-        )
+    Some(menu::place(panel, above, 6., window, close))
 }

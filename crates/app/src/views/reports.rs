@@ -13,8 +13,13 @@ use gpui_kit::{
 use protocol::BudgetKind;
 
 use super::{
-    NextIssue, OpenReports, PreviousIssue, Workspace, budget::hours_text, conversation::initials,
-    home::BudgetUsed, planning::today, project_header::avatar_slots,
+    OpenReports, Workspace,
+    budget::hours_text,
+    conversation::initials,
+    home::BudgetUsed,
+    menu::{self, Menu},
+    planning::today,
+    project_header::avatar_slots,
 };
 use crate::{
     components::segmented::{self, Size},
@@ -24,10 +29,8 @@ use crate::{
 };
 
 mod burn;
-pub(super) mod menu;
 mod open;
 
-use menu::Menu;
 use open::Open;
 
 /// What the donut shares out (`Reports.dc.html:271`); Cost is for finance members.
@@ -273,9 +276,9 @@ impl Workspace {
             return;
         }
         if let Some(screen) = &mut self.reports
-            && !screen.menu.just_closed((), event)
+            && screen.menu.just_closed(event).is_none()
         {
-            screen.menu.open((), 1, window, cx);
+            screen.menu.open((), 1, 0, window, cx);
             cx.notify();
         }
     }
@@ -631,22 +634,17 @@ fn export_menu(screen: &Screen, page: &tokens::PageColors, cx: &mut Context<Work
         page,
     )
     .on_click(cx.listener(|this, _, window, cx| this.export_report(window, cx)));
-    let panel = menu::panel("Export", 230., page)
+    let walk: menu::Step = |this, forward, window, cx| {
+        if let Some(screen) = &this.reports {
+            screen.menu.step(forward, window, cx);
+        }
+    };
+    let panel = menu::panel("Export", 230., page, walk, cx)
         .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
             if let Some(screen) = &mut this.reports {
                 screen.menu.pressed_outside(event.position);
             }
             this.close_reports_menu(window, cx);
-        }))
-        .on_action(cx.listener(|this, _: &NextIssue, window, cx| {
-            if let Some(screen) = &this.reports {
-                screen.menu.step(true, window, cx);
-            }
-        }))
-        .on_action(cx.listener(|this, _: &PreviousIssue, window, cx| {
-            if let Some(screen) = &this.reports {
-                screen.menu.step(false, window, cx);
-            }
         }))
         .child(csv);
     menu::under(36., menu::Side::Right, panel)

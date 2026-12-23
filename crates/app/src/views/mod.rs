@@ -12,6 +12,7 @@ mod home;
 mod inbox;
 mod insights;
 mod list;
+mod menu;
 mod mine;
 mod new_issue;
 mod new_project;

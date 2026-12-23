@@ -7,14 +7,14 @@ use domain::{
     VIEWS_MAX, ViewId, priority_rank, view_name,
 };
 use gpui_kit::{
-    Anchor, BoxShadow, ClickEvent, Div, Entity, FocusHandle, FontWeight, MouseDownEvent, Pixels,
-    Point, Role, SharedString, Stateful, Subscription, Toggled, Window, anchored,
+    ClickEvent, Div, Entity, FocusHandle, FontWeight, MouseDownEvent, Pixels, Point, Role,
+    SharedString, Stateful, Subscription, Toggled, Window,
     assets::IconName,
     component::{
         button::Button,
         input::{Input, InputEvent, InputState},
     },
-    deferred, div,
+    div,
     prelude::*,
     svg,
 };
@@ -22,7 +22,7 @@ use protocol::{IssueRow, Op};
 use uuid::Uuid;
 
 use super::{
-    NextIssue, PreviousIssue, Workspace, list,
+    Workspace, list, menu,
     panel::{Aim, PRIORITIES, TYPES, priority_label, type_label},
     picker::{Choice, Picker, Value},
     project_header,
@@ -555,13 +555,9 @@ pub(super) fn render(
         .text_color(page.tx)
         .aria_expanded(this.bar.menu.is_some())
         .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-            let closed = this.bar.closed_at.take();
-            if let ClickEvent::Mouse(click) = event
-                && closed == Some(click.down.position)
-            {
-                return;
+            if !menu::same_press(this.bar.closed_at.take(), event) {
+                this.toggle_filter_menu(window, cx);
             }
-            this.toggle_filter_menu(window, cx);
         }))
         .child(
             svg()
@@ -683,23 +679,6 @@ impl Workspace {
             cx.notify();
         }
     }
-
-    /// Down and Up (or J and K) walk the menu's rows, round the ends.
-    fn step_filter_menu(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(rows) = &self.bar.menu else {
-            return;
-        };
-        let count = rows.len();
-        if count == 0 {
-            return;
-        }
-        let next = match rows.iter().position(|row| row.focus.is_focused(window)) {
-            None => 0,
-            Some(at) if forward => (at + 1) % count,
-            Some(at) => (at + count - 1) % count,
-        };
-        rows[next].focus.focus(window, cx);
-    }
 }
 
 /// One person in the Filter menu.
@@ -728,37 +707,30 @@ fn menu_row(
         .to_lowercase();
     let (fill, ink) = tokens::avatar(row.slot, p.mode);
     let ticked = if on { Toggled::True } else { Toggled::False };
-    div()
-        .id(("filter-person", at))
-        .debug_selector(move || format!("filter-{first}"))
-        .role(Role::MenuItemCheckBox)
-        .aria_label(row.name.clone())
-        .aria_toggled(ticked)
-        .track_focus(&row.focus)
-        .w_full()
-        .h(px(34.))
-        .flex()
-        .items_center()
-        .gap(px(9.))
-        .px(px(8.))
-        .rounded(px(8.))
-        .text_size(px(13.))
-        .text_color(page.tx)
-        .cursor_pointer()
-        .hover(|row| row.bg(page.hov))
-        .focus(|row| row.bg(page.hov))
-        .child(
-            ui::avatar(&row.name, 22., false, p)
-                .bg(fill)
-                .text_color(ink)
-                .text_size(px(9.5))
-                .font_weight(FontWeight::SEMIBOLD),
-        )
-        .child(div().flex_1().child(row.name))
-        .child(list::tick_box(ticked, &page))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.toggle_filter(Value::Assignee(Some(user)), cx);
-        }))
+    menu::row(
+        ("filter-person", at),
+        move || format!("filter-{first}"),
+        row.name.clone(),
+        Some(&row.focus),
+        &page,
+    )
+    .role(Role::MenuItemCheckBox)
+    .aria_toggled(ticked)
+    .h(px(34.))
+    .px(px(8.))
+    .py_0()
+    .child(
+        ui::avatar(&row.name, 22., false, p)
+            .bg(fill)
+            .text_color(ink)
+            .text_size(px(9.5))
+            .font_weight(FontWeight::SEMIBOLD),
+    )
+    .child(div().flex_1().child(row.name))
+    .child(list::tick_box(ticked, &page))
+    .on_click(cx.listener(move |this, _, _, cx| {
+        this.toggle_filter(Value::Assignee(Some(user)), cx);
+    }))
 }
 
 /// The Filter button's menu: who the list may narrow to, each a check row (`Main.dc.html:98-101`).
@@ -774,44 +746,19 @@ fn filter_menu(
         .enumerate()
         .map(|(at, row)| menu_row(at, row, p, cx))
         .collect::<Vec<_>>();
-    let menu = div()
-        .id("filter-menu")
-        .role(Role::Menu)
-        .aria_label("Filter by assignee")
-        .occlude()
-        .w(px(220.))
+    let walk: menu::Step = |this, forward, window, cx| {
+        if let Some(rows) = &this.bar.menu {
+            menu::step(rows.iter().map(|row| &row.focus), forward, window, cx);
+        }
+    };
+    let panel = menu::surface("filter-menu", "Filter by assignee", 220., &page, walk, cx)
         .p(px(6.))
-        .rounded(px(12.))
         .bg(page.card)
-        .border_1()
-        .border_color(page.b2)
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(16.), page.pop_sh.into()).blur_radius(px(40.)),
-        ])
         .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
             this.bar.closed_at = Some(event.position);
             this.close_filter_menu(window, cx);
         }))
-        .on_action(cx.listener(|this, _: &NextIssue, window, cx| {
-            this.step_filter_menu(true, window, cx);
-        }))
-        .on_action(cx.listener(|this, _: &PreviousIssue, window, cx| {
-            this.step_filter_menu(false, window, cx);
-        }))
-        .child(
-            div()
-                .px(px(8.))
-                .py(px(6.))
-                .text_size(px(12.))
-                .text_color(page.mu)
-                .child("Assignee"),
-        )
+        .child(menu::title("Assignee", &page).px(px(8.)).py(px(6.)))
         .children(rows);
-    // The button is 36 px; the menu sits 6 px under it (`top: calc(100% + 6px)`).
-    div().absolute().right_0().top(px(42.)).child(deferred(
-        anchored()
-            .anchor(Anchor::TopRight)
-            .snap_to_window_with_margin(px(8.))
-            .child(menu),
-    ))
+    menu::under(36., menu::Side::Right, panel)
 }

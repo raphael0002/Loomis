@@ -12,14 +12,14 @@ use domain::{
     percentile, weekly_flow, weekly_medians, weekly_samples,
 };
 use gpui_kit::{
-    Anchor, AnyElement, BoxShadow, ClickEvent, Div, FocusHandle, FontWeight, MouseDownEvent,
-    PathBuilder, Pixels, Point, Rgba, Role, SharedString, Stateful, Window, anchored, canvas,
-    deferred, div, point, prelude::*, relative,
+    AnyElement, ClickEvent, Div, FocusHandle, FontWeight, MouseDownEvent, PathBuilder, Rgba, Role,
+    SharedString, Stateful, Window, canvas, div, point, prelude::*, relative,
 };
 use protocol::{Op, Report};
 
 use super::{
-    NextIssue, OpenInsights, PreviousIssue, SetProjectDates, Workspace,
+    OpenInsights, SetProjectDates, Workspace,
+    menu::{self, Menu},
     panel::Aim,
     picker::{Picker, Typed},
     planning::{date_text, day_text, today},
@@ -169,13 +169,13 @@ impl Part {
 
 /// A toolbar menu, by the place of its button.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Menu {
+enum Kind {
     Project,
     Period,
     Export,
 }
 
-impl Menu {
+impl Kind {
     fn at(self) -> usize {
         match self {
             Self::Project => 0,
@@ -195,11 +195,7 @@ pub(super) struct Screen {
     metric: Metric,
     /// What is under the pointer in a chart.
     hov: Option<(Part, usize)>,
-    menu: Option<Menu>,
-    /// The open menu's rows.
-    rows: Vec<FocusHandle>,
-    /// Where a press outside closed the menu, so the same press on its button doesn't reopen it.
-    closed_at: Option<Point<Pixels>>,
+    menu: Menu<Kind>,
     /// Project, period and Export.
     buttons: [FocusHandle; 3],
     tiles: [FocusHandle; 3],
@@ -427,9 +423,7 @@ impl Workspace {
                 weeks: WEEKS,
                 metric: Metric::Finished,
                 hov: None,
-                menu: None,
-                rows: Vec::new(),
-                closed_at: None,
+                menu: Menu::new(),
                 buttons: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
                 tiles: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
             });
@@ -460,70 +454,40 @@ impl Workspace {
         let Some(screen) = &mut self.insights else {
             return false;
         };
-        let Some(menu) = screen.menu.take() else {
+        let Some(kind) = screen.menu.close() else {
             return false;
         };
-        screen.rows.clear();
-        screen.buttons[menu.at()].focus(window, cx);
+        screen.buttons[kind.at()].focus(window, cx);
         cx.notify();
         true
     }
 
-    fn toggle_insights_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
-        if self.insights.as_ref().is_some_and(|s| s.menu == Some(menu)) {
-            self.close_insights_menu(window, cx);
-            return;
-        }
-        let count = match menu {
-            // "All projects" comes first.
-            Menu::Project => self.insights_projects().len() + 1,
-            Menu::Period => 2,
-            Menu::Export => 1,
-        };
-        let Some(screen) = &mut self.insights else {
-            return;
-        };
-        screen.menu = Some(menu);
-        screen.closed_at = None;
-        screen.rows = (0..count).map(|_| cx.focus_handle()).collect();
-        if let Some(first) = screen.rows.first() {
-            first.focus(window, cx);
-        }
-        cx.notify();
-    }
-
-    /// A toolbar button: opens its menu, or closes it, unless this same press already closed it.
+    /// A toolbar button: opens its menu, or closes it, unless this same press already closed one.
     fn press_insights_button(
         &mut self,
-        menu: Menu,
+        kind: Kind,
         event: &ClickEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let closed = self.insights.as_mut().and_then(|s| s.closed_at.take());
-        if let ClickEvent::Mouse(click) = event
-            && closed == Some(click.down.position)
-        {
-            return;
-        }
-        self.toggle_insights_menu(menu, window, cx);
-    }
-
-    /// Down and Up walk the open menu's rows, round the ends.
-    fn step_insights_menu(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(screen) = &self.insights else {
+        let count = match kind {
+            // "All projects" comes first.
+            Kind::Project => self.insights_projects().len() + 1,
+            Kind::Period => 2,
+            Kind::Export => 1,
+        };
+        let Some(screen) = &mut self.insights else {
             return;
         };
-        let count = screen.rows.len();
-        if count == 0 {
+        if screen.menu.just_closed(event).is_some() {
             return;
         }
-        let next = match screen.rows.iter().position(|row| row.is_focused(window)) {
-            None => 0,
-            Some(at) if forward => (at + 1) % count,
-            Some(at) => (at + count - 1) % count,
-        };
-        screen.rows[next].focus(window, cx);
+        if screen.menu.is_open(kind) {
+            self.close_insights_menu(window, cx);
+            return;
+        }
+        screen.menu.open(kind, count, 0, window, cx);
+        cx.notify();
     }
 
     /// The projects the picker offers: every open one this person reads, by name.
@@ -741,25 +705,9 @@ pub(super) fn render(
     let workspace = this.title.clone();
     let screen = this.insights.as_ref()?;
     let focus = screen.focus.clone();
-    let (weeks, metric, hov, menu, project) = (
-        screen.weeks,
-        screen.metric,
-        screen.hov,
-        screen.menu,
-        screen.project,
-    );
-    let (buttons, tiles, rows) = (
-        screen.buttons.clone(),
-        screen.tiles.clone(),
-        screen.rows.clone(),
-    );
-    let head = header(
-        (workspace, board.name.as_deref()),
-        (project, weeks, menu),
-        (&buttons, &rows, &board.projects),
-        &p,
-        cx,
-    );
+    let (weeks, metric, hov, project) = (screen.weeks, screen.metric, screen.hov, screen.project);
+    let names = (workspace, board.name.as_deref());
+    let head = header(screen, names, &board.projects, &p, cx);
     let mut column = div()
         .pt(px(22.))
         .px(px(28.))
@@ -775,7 +723,7 @@ pub(super) fn render(
         column = column
             .child(motion::rise_in(
                 "insights-strip-in",
-                strip(&ready.measures, metric, &tiles, &p, cx),
+                strip(&ready.measures, metric, &screen.tiles, &p, cx),
                 0,
             ))
             .children(shown.map(|m| {
@@ -866,19 +814,19 @@ fn title_block(workspace: SharedString, name: Option<&str>, page: &tokens::PageC
 /// Workspace › Insights, the title with what it covers, and the project, period and Export
 /// buttons (`Insights.dc.html:100-106`).
 fn header(
+    screen: &Screen,
     (workspace, name): (SharedString, Option<&str>),
-    (project, weeks, menu): (Option<ProjectId>, u16, Option<Menu>),
-    (buttons, rows, projects): (&[FocusHandle; 3], &[FocusHandle], &[Pick]),
+    projects: &[Pick],
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
     let page = tokens::page(p.mode);
-    let mut button = |kind: Menu, id: &'static str, icon: Icon, label: String| {
-        let open = menu == Some(kind);
+    let mut button = |kind: Kind, id: &'static str, icon: Icon, label: String| {
+        let open = screen.menu.is_open(kind);
         div()
             .relative()
             .child(
-                ui::outlined(id, "", &buttons[kind.at()], p)
+                ui::outlined(id, "", &screen.buttons[kind.at()], p)
                     .accessibility_label(label.clone())
                     .px(px(12.))
                     .rounded(px(10.))
@@ -897,23 +845,23 @@ fn header(
                     ),
             )
             .when(open, |wrap| {
-                wrap.child(menu_panel(kind, (project, weeks), rows, projects, p, cx))
+                wrap.child(menu_panel(kind, screen, projects, p, cx))
             })
     };
     let picker = button(
-        Menu::Project,
+        Kind::Project,
         "insights-project",
         Icon::Lines,
         name.unwrap_or(ALL).to_owned(),
     );
     let period = button(
-        Menu::Period,
+        Kind::Period,
         "insights-period",
         Icon::Calendar,
-        format!("Last {weeks} weeks"),
+        format!("Last {} weeks", screen.weeks),
     );
     let export = button(
-        Menu::Export,
+        Kind::Export,
         "insights-export",
         Icon::Export,
         "Export".to_owned(),
@@ -944,72 +892,60 @@ fn menu_item(
     (dot, chosen): (Option<Rgba>, bool),
     page: &tokens::PageColors,
 ) -> Stateful<Div> {
-    div()
-        .id(("insights-menu-item", at))
-        .debug_selector(move || format!("insights-menu-{at}"))
-        .role(Role::MenuItem)
-        .aria_label(SharedString::from(label.clone()))
-        .when_some(focus, InteractiveElement::track_focus)
-        .w_full()
-        .min_h(px(34.))
-        .flex()
-        .items_center()
-        .gap(px(9.))
-        .px(px(9.))
-        .py(px(4.))
-        .rounded(px(8.))
-        .text_size(px(13.))
-        .text_color(page.tx)
-        .cursor_pointer()
-        .hover(|row| row.bg(page.hov))
-        .focus(|row| row.bg(page.hov))
-        .children(dot.map(|dot| div().size(px(8.)).rounded_full().bg(dot)))
-        .child(div().flex_1().child(label))
-        .child(div().opacity(if chosen { 1. } else { 0. }).child(ui::icon(
-            Icon::Check,
-            14.,
-            page.tx,
-        )))
+    menu::row(
+        ("insights-menu-item", at),
+        move || format!("insights-menu-{at}"),
+        label.clone(),
+        focus,
+        page,
+    )
+    .children(dot.map(|dot| div().size(px(8.)).rounded_full().bg(dot)))
+    .child(div().flex_1().child(label))
+    .child(menu::tick(chosen, page))
 }
 
 /// A toolbar menu under its button (`Insights.dc.html:155-161`).
 fn menu_panel(
-    kind: Menu,
-    (project, weeks): (Option<ProjectId>, u16),
-    rows: &[FocusHandle],
+    kind: Kind,
+    screen: &Screen,
     projects: &[Pick],
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
-) -> impl IntoElement {
+) -> Div {
     let page = tokens::page(p.mode);
+    let rows = screen.menu.rows();
     let (title, width) = match kind {
-        Menu::Project => ("Show", 210.),
-        Menu::Period => ("Period", 170.),
-        Menu::Export => ("Export", 220.),
+        Kind::Project => ("Show", 210.),
+        Kind::Period => ("Period", 170.),
+        Kind::Export => ("Export", 220.),
     };
     let items: Vec<Stateful<Div>> =
         match kind {
-            Menu::Project => std::iter::once((None, ALL.to_owned(), page.tx))
+            Kind::Project => std::iter::once((None, ALL.to_owned(), page.tx))
                 .chain(projects.iter().map(|(id, name, colour)| {
                     (Some(*id), name.clone(), theme::hex(colour, page.acc))
                 }))
                 .enumerate()
                 .map(|(at, (id, name, dot))| {
-                    menu_item((at, rows.get(at)), name, (Some(dot), id == project), &page).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.pick_insights_project(id, window, cx);
-                        }),
+                    menu_item(
+                        (at, rows.get(at)),
+                        name,
+                        (Some(dot), id == screen.project),
+                        &page,
                     )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.pick_insights_project(id, window, cx);
+                    }))
                 })
                 .collect(),
-            Menu::Period => [4_u16, 8]
+            Kind::Period => [4_u16, 8]
                 .into_iter()
                 .enumerate()
                 .map(|(at, n)| {
                     menu_item(
                         (at, rows.get(at)),
                         format!("Last {n} weeks"),
-                        (None, n == weeks),
+                        (None, n == screen.weeks),
                         &page,
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1017,54 +953,27 @@ fn menu_panel(
                     }))
                 })
                 .collect(),
-            Menu::Export => vec![
+            Kind::Export => vec![
                 menu_item((0, rows.first()), "CSV".to_owned(), (None, false), &page)
                     .on_click(cx.listener(|this, _, window, cx| this.export_insights(window, cx))),
             ],
         };
-    let panel = div()
-        .id("insights-menu")
-        .role(Role::Menu)
-        .aria_label(title)
-        .occlude()
-        .w(px(width))
-        .p(px(5.))
-        .rounded(px(12.))
+    let walk: menu::Step = |this, forward, window, cx| {
+        if let Some(screen) = &this.insights {
+            screen.menu.step(forward, window, cx);
+        }
+    };
+    let panel = menu::surface("insights-menu", title, width, &page, walk, cx)
         .bg(page.card)
-        .border_1()
-        .border_color(page.b2)
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(16.), page.pop_sh.into()).blur_radius(px(40.)),
-        ])
         .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
             if let Some(screen) = &mut this.insights {
-                screen.closed_at = Some(event.position);
+                screen.menu.pressed_outside(event.position);
             }
             this.close_insights_menu(window, cx);
         }))
-        .on_action(cx.listener(|this, _: &NextIssue, window, cx| {
-            this.step_insights_menu(true, window, cx);
-        }))
-        .on_action(cx.listener(|this, _: &PreviousIssue, window, cx| {
-            this.step_insights_menu(false, window, cx);
-        }))
-        .child(
-            div()
-                .px(px(9.))
-                .pt(px(6.))
-                .pb(px(5.))
-                .text_size(px(12.))
-                .text_color(page.mu)
-                .child(title),
-        )
+        .child(menu::title(title, &page))
         .children(items);
-    // The button is 36 px; the menu sits 6 px under it.
-    div().absolute().right_0().top(px(42.)).child(deferred(
-        anchored()
-            .anchor(Anchor::TopRight)
-            .snap_to_window_with_margin(px(8.))
-            .child(panel),
-    ))
+    menu::under(36., menu::Side::Right, panel)
 }
 
 /// The measures as tabs, the picked one raised with an accent edge (`Insights.dc.html:107-111`).

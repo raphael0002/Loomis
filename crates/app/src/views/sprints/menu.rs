@@ -4,12 +4,12 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    Anchor, AnyElement, BoxShadow, ClickEvent, FocusHandle, MouseDownEvent, Pixels, Point, Role,
-    ScrollHandle, SharedString, Stateful, Window, anchored, deferred, div, prelude::*,
+    ClickEvent, Div, FocusHandle, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString,
+    Stateful, Window, div, prelude::*,
 };
 
 use super::{
-    super::{NextIssue, PreviousIssue, Workspace},
+    super::{Workspace, menu},
     kit::{self, Person},
 };
 use crate::{
@@ -120,10 +120,7 @@ impl Workspace {
         let Some(menus) = self.page_menus() else {
             return;
         };
-        let closed = menus.closed_at.take();
-        if let ClickEvent::Mouse(click) = event
-            && closed == Some(click.down.position)
-        {
+        if menu::same_press(menus.closed_at.take(), event) {
             return;
         }
         if menus.open.as_ref().is_some_and(|open| open.id == *id) {
@@ -162,15 +159,9 @@ impl Workspace {
         let Some(open) = self.page_menus().and_then(|menus| menus.open.as_ref()) else {
             return;
         };
-        let count = open.rows.len();
-        let next = match open.rows.iter().position(|(_, row)| row.is_focused(window)) {
-            None => 0,
-            Some(at) if forward => (at + 1) % count,
-            Some(at) => (at + count - 1) % count,
-        };
+        let next = menu::step(open.rows.iter().map(|(_, row)| row), forward, window, cx);
         // The title is the panel's first child.
         open.scroll.scroll_to_item(next + 1);
-        open.rows[next].1.clone().focus(window, cx);
         cx.notify();
     }
 }
@@ -184,7 +175,7 @@ pub(in crate::views) fn under(
     rows: impl FnOnce(&Workspace) -> Vec<Row>,
     p: &Palette,
     cx: &mut Context<Workspace>,
-) -> Option<AnyElement> {
+) -> Option<Div> {
     let open = |this: &mut Workspace| {
         this.page_menus()
             .is_some_and(|menus| menus.open.as_ref().is_some_and(|open| open.id == id))
@@ -214,62 +205,26 @@ pub(in crate::views) fn under(
         .enumerate()
         .map(|(at, (row, (_, focus)))| item(at, row, &focus, p, cx))
         .collect::<Vec<_>>();
-    let panel = div()
-        .id("page-menu")
-        .role(Role::Menu)
-        .aria_label(look.title)
-        .occlude()
+    let walk = Workspace::step_page_menu;
+    let panel = menu::surface("page-menu", look.title, look.width, &page, walk, cx)
         .overflow_y_scroll()
         .track_scroll(&open.scroll)
-        .w(px(look.width))
         .max_h(px(380.))
-        .p(px(5.))
-        .rounded(px(12.))
-        .bg(page.menu)
-        .border_1()
-        .border_color(page.b2)
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(16.), page.pop_sh.into()).blur_radius(px(40.)),
-        ])
         .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
             if let Some(menus) = this.page_menus() {
                 menus.closed_at = Some(event.position);
             }
             this.close_page_menu(window, cx);
         }))
-        .on_action(cx.listener(|this, _: &NextIssue, window, cx| {
-            this.step_page_menu(true, window, cx);
-        }))
-        .on_action(cx.listener(|this, _: &PreviousIssue, window, cx| {
-            this.step_page_menu(false, window, cx);
-        }))
-        .child(
-            div()
-                .px(px(9.))
-                .pt(px(6.))
-                .pb(px(5.))
-                .text_size(px(12.))
-                .text_color(page.mu)
-                .child(look.title),
-        )
+        .child(menu::title(look.title, &page))
         .children(items);
-    let (place, anchor) = if look.right {
-        (div().right_0(), Anchor::TopRight)
+    let side = if look.right {
+        menu::Side::Right
     } else {
-        (div().left_0(), Anchor::TopLeft)
+        menu::Side::Left
     };
-    Some(
-        place
-            .absolute()
-            .top(px(look.under + 6.))
-            .child(deferred(
-                anchored()
-                    .anchor(anchor)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(motion::pop_in("page-menu-in", panel)),
-            ))
-            .into_any_element(),
-    )
+    let panel = motion::pop_in("page-menu-in", panel);
+    Some(menu::under(look.under, side, panel))
 }
 
 fn item(
@@ -278,7 +233,7 @@ fn item(
     focus: &FocusHandle,
     p: &Palette,
     cx: &mut Context<Workspace>,
-) -> Stateful<gpui_kit::Div> {
+) -> Stateful<Div> {
     let page = tokens::page(p.mode);
     let label = row.label();
     let Row {
@@ -293,45 +248,33 @@ fn item(
         Mark::Icon(icon) => Some(ui::icon(icon, 15., page.mu).into_any_element()),
         Mark::Face(person) => Some(kit::face(Some(&person), 22., 9., p).into_any_element()),
     };
-    div()
-        .id(("page-menu-item", at))
-        .debug_selector(move || format!("page-menu-{at}"))
-        .role(Role::MenuItem)
-        .aria_label(label)
-        .track_focus(focus)
-        .flex_none()
-        .w_full()
-        .min_h(px(34.))
-        .px(px(9.))
-        .py(px(4.))
-        .flex()
-        .items_center()
-        .gap(px(9.))
-        .rounded(px(8.))
-        .text_size(px(13.))
-        .text_color(page.tx)
-        .cursor_pointer()
-        .hover(move |row| row.bg(page.hov))
-        .focus(move |row| row.bg(page.hov))
-        .children(mark)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(div().truncate().child(name))
-                .children(sub.map(|sub| {
-                    div()
-                        .text_size(px(12.))
-                        .text_color(page.mu)
-                        .truncate()
-                        .child(sub)
-                })),
-        )
-        .when(on, |row| row.child(ui::icon(Icon::Check, 14., page.tx)))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.close_page_menu(window, cx);
-            pick(this, window, cx);
-        }))
+    menu::row(
+        ("page-menu-item", at),
+        move || format!("page-menu-{at}"),
+        label,
+        Some(focus),
+        &page,
+    )
+    .flex_none()
+    .children(mark)
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(div().truncate().child(name))
+            .children(sub.map(|sub| {
+                div()
+                    .text_size(px(12.))
+                    .text_color(page.mu)
+                    .truncate()
+                    .child(sub)
+            })),
+    )
+    .when(on, |row| row.child(ui::icon(Icon::Check, 14., page.tx)))
+    .on_click(cx.listener(move |this, _, window, cx| {
+        this.close_page_menu(window, cx);
+        pick(this, window, cx);
+    }))
 }

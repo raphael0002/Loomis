@@ -17,13 +17,14 @@ use super::{
     super::{
         Workspace,
         list::move_target,
+        menu::Menu,
         panel::{Property, priority_label},
         picker::Value,
         planning::{date_text, issue_key, today},
         refused,
     },
     Target,
-    menu::{Kind, Menu},
+    menu::Kind,
     task::{Mine, mine, statuses},
 };
 use crate::theme::StatusLook;
@@ -135,7 +136,7 @@ pub(in crate::views) struct Work {
     /// The task being dragged, drawn faint where it was.
     pub(super) dragged: Option<IssueId>,
     pub(super) compose: Option<Compose>,
-    pub(super) menu: Option<Menu>,
+    pub(super) menu: Menu<Kind>,
     /// The buttons that open the menus, by [`Kind::at`].
     pub(super) buttons: [FocusHandle; 4],
     _events: Subscription,
@@ -173,7 +174,7 @@ impl Work {
             longer: HashMap::new(),
             dragged: None,
             compose: None,
-            menu: None,
+            menu: Menu::new(),
             buttons: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             _events: events,
         }

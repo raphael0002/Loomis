@@ -4,15 +4,12 @@ use domain::{UserId, WorkspaceRole, can_manage_member, finance_denied};
 use uuid::Uuid;
 
 use gpui_kit::{
-    BoxShadow, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Toggled, Window,
+    Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Toggled, Window,
     component::input::Input, div, prelude::*, relative, transparent_black,
 };
 
 use super::{
-    super::{
-        NextIssue, PreviousIssue, Workspace, conversation::initials, mine::menu::place,
-        project_header::avatar_slots,
-    },
+    super::{Workspace, conversation::initials, menu, project_header::avatar_slots},
     Person, primary, role_label,
     sections::{head, heading_cell, table, table_head},
 };
@@ -113,22 +110,6 @@ impl Workspace {
         self.focus_person(menu.user, window, cx);
         cx.notify();
         true
-    }
-
-    fn step_role_menu(&self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(menu) = self.people.as_ref().and_then(|people| people.menu.as_ref()) else {
-            return;
-        };
-        let count = menu.rows.len();
-        let focused = |(_, row): &(WorkspaceRole, FocusHandle)| row.is_focused(window);
-        let next = match menu.rows.iter().position(focused) {
-            None => 0,
-            Some(at) if forward => (at + 1) % count,
-            Some(at) => (at + count - 1) % count,
-        };
-        if let Some((_, row)) = menu.rows.get(next) {
-            row.focus(window, cx);
-        }
     }
 }
 
@@ -490,34 +471,22 @@ fn role_menu(
             .child(div().text_size(px(11.5)).text_color(page.mu).child(detail));
         Some(row)
     });
-    let panel = div()
-        .id("role-menu")
-        .role(Role::Menu)
-        .aria_label(format!("Role of {}", person.name))
-        .occlude()
-        .w(px(220.))
-        .p(px(5.))
+    let walk: menu::Step = |this, forward, window, cx| {
+        if let Some(menu) = this.people.as_ref().and_then(|people| people.menu.as_ref()) {
+            menu::step(menu.rows.iter().map(|(_, row)| row), forward, window, cx);
+        }
+    };
+    let label = format!("Role of {}", person.name);
+    let panel = menu::surface("role-menu", label, 220., page, walk, cx)
         .rounded(px(10.))
-        .bg(page.menu)
-        .border_1()
-        .border_color(page.b2)
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(16.), page.pop_sh.into()).blur_radius(px(40.)),
-        ])
         .text_color(page.tx)
         .flex()
         .flex_col()
-        .on_action(cx.listener(|this, _: &NextIssue, window, cx| {
-            this.step_role_menu(true, window, cx);
-        }))
-        .on_action(cx.listener(|this, _: &PreviousIssue, window, cx| {
-            this.step_role_menu(false, window, cx);
-        }))
         .children(rows);
     let close = cx.listener(|this, _: &gpui_kit::MouseDownEvent, window, cx| {
         this.close_role_menu(window, cx);
     });
-    place(panel, false, 4., window, close)
+    menu::place(panel, false, 4., window, close)
 }
 
 /// The 34 × 20 switch: `acc_fill` when on, else `b4`.

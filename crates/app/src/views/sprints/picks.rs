@@ -231,7 +231,6 @@ pub(in crate::views) fn bulk_bar(
         return None;
     }
     let page = tokens::page(p.mode);
-    let text = format!("{count} selected");
     let action = |id: &'static str, name: &'static str, icon: Icon, property: Property| {
         let button = ui::Button::new(id)
             .debug_selector(move || id.to_owned())
@@ -252,63 +251,23 @@ pub(in crate::views) fn bulk_bar(
             }));
         div().flex_none().child(button).child(spots::spot(None))
     };
-    let actions = vec![
+    let actions = [
         action("bulk-status", "Status", Icon::Ring, Property::Status),
         action("bulk-priority", "Priority", Icon::Bars, Property::Priority),
         action("bulk-assign", "Assign", Icon::User, Property::Assignee),
         action("bulk-due", "Due date", Icon::Calendar, Property::Due),
         action("bulk-sprint", "Sprint", Icon::Bolt, Property::Cycle),
     ];
-    let bar = div()
-        .id("bulk")
-        .role(Role::Toolbar)
-        .aria_label("Selected tasks")
-        .occlude()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(4.))
-        .py(px(6.))
-        .pr(px(6.))
-        .pl(px(14.))
-        .rounded(px(14.))
-        .bg(page.card)
-        .border_1()
-        .border_color(page.b2)
-        .shadow(ui::lifted(p))
-        .child(
-            div()
-                .id("picked")
-                .role(Role::Status)
-                .aria_label(text.clone())
-                .pr(px(8.))
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(page.tx)
-                .whitespace_nowrap()
-                .child(text),
-        )
-        .children(actions)
-        .child(
-            glyph(
-                "bulk-clear".into(),
-                "Clear selection, Esc".to_owned(),
-                Icon::X,
-                &page,
-            )
-            .size(px(32.))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.clear_page_picks(window, cx);
-            })),
-        );
-    Some(
-        div()
-            .absolute()
-            .bottom(px(24.))
-            .left(px(16.))
-            .right(px(16.))
-            .flex()
-            .justify_center()
-            .child(motion::pop_in("bulk-in", bar)),
+    let clear = glyph(
+        "bulk-clear".into(),
+        "Clear selection, Esc".to_owned(),
+        Icon::X,
+        &page,
     )
+    .size(px(32.))
+    .on_click(cx.listener(|this, _, window, cx| {
+        this.clear_page_picks(window, cx);
+    }));
+    let bar = ui::bulk_bar(("bulk", "picked"), count, actions, clear, &page).shadow(ui::lifted(p));
+    Some(ui::over_foot(motion::pop_in("bulk-in", bar)))
 }

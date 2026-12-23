@@ -19,7 +19,7 @@ use crate::{
     scale::px,
     theme,
     ui::tokens,
-    views::{Workspace, planning::date_text, reports::menu, thread::now_ms},
+    views::{Workspace, menu, planning::date_text, thread::now_ms},
 };
 
 /// Pixels a minute takes.

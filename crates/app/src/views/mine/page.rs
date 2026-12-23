@@ -712,58 +712,23 @@ fn bulk_bar(
 ) -> Option<Div> {
     let page = tokens::page(p.mode);
     let work = this.work().filter(|work| !work.chosen.is_empty())?;
-    let text = format!("{} selected", work.chosen.len());
-    let shadow = BoxShadow::new(px(0.), px(16.), page.pop_sh.into()).blur_radius(px(40.));
-    let bar = div()
-        .id("work-bulk")
-        .role(Role::Toolbar)
-        .aria_label("Selected tasks")
-        .occlude()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(4.))
-        .py(px(6.))
-        .pr(px(6.))
-        .pl(px(14.))
-        .rounded(px(14.))
-        .border_1()
-        .border_color(page.b2)
-        .bg(page.card)
-        .shadow(vec![shadow])
-        .text_size(px(13.))
-        .text_color(page.tx)
-        .child(
-            div()
-                .id("work-chosen")
-                .role(Role::Status)
-                .aria_label(text.clone())
-                .pr(px(8.))
-                .font_weight(FontWeight::MEDIUM)
-                .whitespace_nowrap()
-                .child(text),
-        )
-        .children(bulk_actions(this, work, p, window, cx))
-        .child(
-            square(
-                "work-bulk-clear",
-                "Clear selection",
-                32.,
-                Icon::Cancel,
-                &page,
-            )
-            .on_click(cx.listener(|this, _, window, cx| this.clear_work(window, cx))),
-        );
-    Some(
-        div()
-            .absolute()
-            .left(px(16.))
-            .right(px(16.))
-            .bottom(px(24.))
-            .flex()
-            .justify_center()
-            .child(bar),
+    let clear = square(
+        "work-bulk-clear",
+        "Clear selection",
+        32.,
+        Icon::Cancel,
+        &page,
     )
+    .on_click(cx.listener(|this, _, window, cx| this.clear_work(window, cx)));
+    let actions = bulk_actions(this, work, p, window, cx);
+    let ids = ("work-bulk", "work-chosen");
+    let bar = ui::bulk_bar(ids, work.chosen.len(), actions, clear, &page)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(16.), page.pop_sh.into()).blur_radius(px(40.)),
+        ])
+        .text_size(px(13.))
+        .text_color(page.tx);
+    Some(ui::over_foot(bar))
 }
 
 /// My tasks inside the screen's region.
@@ -789,8 +754,8 @@ pub(super) fn render(
         let there: HashSet<Target> = order.iter().copied().collect();
         work.chosen.retain(|id| there.contains(&Target::Issue(*id)));
         // The bar's menu goes with the bar.
-        if work.chosen.is_empty() {
-            work.menu.take_if(|menu| menu.kind == Kind::Stage);
+        if work.chosen.is_empty() && work.menu.is_open(Kind::Stage) {
+            work.menu.close();
         }
     }
     let on_board = work.board;

@@ -27,9 +27,8 @@ use crate::{
     theme,
     ui::{self, tokens},
     views::{
-        Workspace,
+        Workspace, menu,
         planning::{date_text, issue_key},
-        reports::menu,
     },
 };
 

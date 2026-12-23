@@ -538,6 +538,60 @@ pub(crate) fn lifted(p: &Palette) -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), px(16.), hsla(0., 0., 0., alpha)).blur_radius(px(40.))]
 }
 
+/// The bar of picked tasks: how many, the actions and the button that clears the pick. `ids` name
+/// the bar and its count. The caller adds its shadow.
+pub(crate) fn bulk_bar(
+    ids: (&'static str, &'static str),
+    count: usize,
+    actions: impl IntoIterator<Item = Div>,
+    clear: impl IntoElement,
+    page: &tokens::PageColors,
+) -> Stateful<Div> {
+    let text = SharedString::from(format!("{count} selected"));
+    div()
+        .id(ids.0)
+        .role(Role::Toolbar)
+        .aria_label("Selected tasks")
+        .occlude()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(4.))
+        .py(px(6.))
+        .pr(px(6.))
+        .pl(px(14.))
+        .rounded(px(14.))
+        .bg(page.card)
+        .border_1()
+        .border_color(page.b2)
+        .child(
+            div()
+                .id(ids.1)
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .pr(px(8.))
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(page.tx)
+                .whitespace_nowrap()
+                .child(text),
+        )
+        .children(actions)
+        .child(clear)
+}
+
+/// Floats a bulk bar over the page's foot.
+pub(crate) fn over_foot(bar: impl IntoElement) -> Div {
+    div()
+        .absolute()
+        .bottom(px(24.))
+        .left(px(16.))
+        .right(px(16.))
+        .flex()
+        .justify_center()
+        .child(bar)
+}
+
 /// A floating box: palette, pickers, toasts and dialogs.
 pub(crate) fn popover(p: &Palette) -> Div {
     div()
