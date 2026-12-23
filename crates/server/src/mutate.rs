@@ -304,7 +304,10 @@ impl Write {
                 target,
             } => self.set_project_dates(project, start, target).await,
             Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => self.github_op(op).await,
-            Op::CreateCycle { .. } | Op::ArchiveCycle { .. } => self.cycle_op(op).await,
+            Op::CreateCycle { .. }
+            | Op::ArchiveCycle { .. }
+            | Op::UpdateCycle { .. }
+            | Op::CompleteCycle { .. } => self.cycle_op(op).await,
             Op::SetTimeZone { name } => self.set_time_zone(&name).await,
             Op::SubmitWeek { .. } | Op::WithdrawWeek { .. } | Op::DecideWeek { .. } => {
                 self.approval_op(op).await

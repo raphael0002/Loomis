@@ -910,7 +910,10 @@ async fn planning(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     let cycles = sqlx::query_as!(
         db::CycleRecord,
         r#"SELECT id, project_id, number, starts_on - DATE '1970-01-01' AS "starts!",
-               ends_on - DATE '1970-01-01' AS "ends!", false AS "archived!"
+               ends_on - DATE '1970-01-01' AS "ends!", false AS "archived!",
+               coalesce(name, '') AS "name!", coalesce(goal, '') AS "goal!",
+               (completed_at AT TIME ZONE (SELECT time_zone FROM workspaces))::date
+                   - DATE '1970-01-01' AS completed
            FROM cycles WHERE archived_at IS NULL ORDER BY project_id, number"#
     )
     .fetch_all(&mut **tx)

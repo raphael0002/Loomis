@@ -158,6 +158,13 @@ impl Picker {
         self
     }
 
+    /// Starts with `text` in its field, to change rather than type again.
+    pub(super) fn holding(self, text: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        self.query
+            .update(cx, |query, cx| query.set_value(text, window, cx));
+        self
+    }
+
     /// Rows a keyboard can reach: the matches, then the typed option.
     fn rows(&self) -> usize {
         self.shown.len() + usize::from(self.offer.is_some())

@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM issues WHERE id = ANY($1) AND project_id = $2\n                 AND cycle_id IS NOT DISTINCT FROM $3 AND archived_at IS NULL\n             ORDER BY sort_key, id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f7464b7979093973bb4f98cd5b3eb0a489a481aa56519fdabfeb90921c52226d"
+}

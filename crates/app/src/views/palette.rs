@@ -236,7 +236,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.bar.drop_menu();
-        if self.dialog.is_some() {
+        if self.dialog.is_some() || self.completing() {
             return;
         }
         self.title_menu = None;

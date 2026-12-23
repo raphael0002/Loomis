@@ -380,6 +380,9 @@ pub(crate) struct CycleRecord {
     pub(crate) starts: i32,
     pub(crate) ends: i32,
     pub(crate) archived: bool,
+    pub(crate) name: String,
+    pub(crate) goal: String,
+    pub(crate) completed: Option<i32>,
 }
 
 impl TryFrom<CycleRecord> for CycleRow {
@@ -393,6 +396,9 @@ impl TryFrom<CycleRecord> for CycleRow {
             starts: Day::from_days(record.starts),
             ends: Day::from_days(record.ends),
             archived: record.archived,
+            name: record.name,
+            goal: record.goal,
+            completed: record.completed.map(Day::from_days),
         })
     }
 }

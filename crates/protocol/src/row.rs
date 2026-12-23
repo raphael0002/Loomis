@@ -293,6 +293,14 @@ pub struct CycleRow {
     pub ends: Day,
     #[serde(default)]
     pub archived: bool,
+    /// Empty when it goes by its number.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub goal: String,
+    /// The workspace day someone completed it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed: Option<Day>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

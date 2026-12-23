@@ -775,6 +775,7 @@ fn activity_text(model: &client::Model, row: &ActivityRow) -> Option<(String, St
             .and_then(|id| id.parse().ok())
             .and_then(|id| model.cycle(id))
         {
+            Some(cycle) if !cycle.name.is_empty() => format!("moved it to {}", cycle.name),
             Some(cycle) if cycle.number > 0 => format!("moved it to Cycle {}", cycle.number),
             Some(_) => "moved it to a new cycle".to_owned(),
             None => "took it out of the cycle".to_owned(),

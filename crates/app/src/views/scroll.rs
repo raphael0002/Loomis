@@ -115,7 +115,11 @@ impl Workspace {
     }
 
     fn scroll_page(&self, to: To, cx: &mut Context<Self>) {
-        if self.dialog.is_some() || self.issue_dialog.is_some() || self.title_menu.is_some() {
+        if self.dialog.is_some()
+            || self.issue_dialog.is_some()
+            || self.completing()
+            || self.title_menu.is_some()
+        {
             return;
         }
         if let Some(page) = self.page_scroll() {
