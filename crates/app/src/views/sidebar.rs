@@ -410,6 +410,12 @@ impl Workspace {
         self.go_to_project(next + 1, window, cx);
     }
 
+    /// Before each draw: a window too narrow for the sidebar gets its rail.
+    pub(super) fn fit_sidebar(&mut self, window: &Window) {
+        self.narrow = crate::scale::design(window.viewport_size().width) < WHOLE;
+        self.peek &= self.folded();
+    }
+
     /// Whether the rail stands in for the sidebar: by choice, or for want of room.
     pub(super) fn folded(&self) -> bool {
         self.prefs.hidden() || self.narrow

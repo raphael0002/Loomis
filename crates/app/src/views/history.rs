@@ -10,7 +10,7 @@ use crate::theme;
 pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
     root.on_action(cx.listener(|this, _: &GoBack, window, cx| this.go_back(window, cx)))
         .on_action(cx.listener(|this, _: &GoForward, window, cx| this.go_forward(window, cx)))
-        .on_action(|_: &ToggleTheme, window, cx| theme::toggle(window, cx))
+        .on_action(|_: &ToggleTheme, window, cx| theme::wave::toggle(window, cx))
         .on_action(cx.listener(|this, _: &ZoomIn, window, cx| this.zoom(Some(1), window, cx)))
         .on_action(cx.listener(|this, _: &ZoomOut, window, cx| this.zoom(Some(-1), window, cx)))
         .on_action(cx.listener(|this, _: &ZoomReset, window, cx| this.zoom(None, window, cx)))

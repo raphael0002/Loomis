@@ -1575,8 +1575,7 @@ impl Render for Workspace {
         self.drawn = Some(*self.engine.watch().borrow());
         planning::follow_zone(self.engine.model().time_zone());
         spots::redraw();
-        self.narrow = crate::scale::design(window.viewport_size().width) < sidebar::WHOLE;
-        self.peek &= self.folded();
+        self.fit_sidebar(window);
         let p = theme::palette(cx);
         // Every way of moving (clicks, keys, the palette) ends in a render: note the place here.
         self.history.visit(self.place());
@@ -1674,6 +1673,7 @@ impl Render for Workspace {
                     .map(|palette| palette_layer(palette.view())),
             )
             .children(self.toast_layer(&p, cx))
+            .children(theme::wave::layer(cx))
     }
 }
 

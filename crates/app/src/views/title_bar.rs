@@ -17,6 +17,7 @@ use super::{
 };
 use crate::{
     icons::Icon,
+    spots,
     theme::{self, Mode},
     ui::{
         self,
@@ -723,6 +724,8 @@ fn theme_switch(focus: &FocusHandle, mode: Mode, t: &Tokens) -> impl IntoElement
         .cursor_pointer()
         .hover(move |style| style.bg(hov))
         .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleTheme), cx))
+        .relative()
+        .child(spots::name(theme::wave::BUTTON))
         .child(ui::icon(icon, 16., tx2))
 }
 

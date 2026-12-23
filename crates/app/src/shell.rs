@@ -1008,6 +1008,7 @@ impl Render for Shell {
                     .child(self.form(cx)),
             )
             .child(showcase::panel(&p));
+        crate::spots::redraw();
         div()
             .size_full()
             .flex()
@@ -1019,7 +1020,7 @@ impl Render for Shell {
             .line_height(relative(1.3))
             .font_family(theme::FONT)
             .key_context("SignIn")
-            .on_action(|_: &ToggleTheme, window, cx| theme::toggle(window, cx))
+            .on_action(|_: &ToggleTheme, window, cx| theme::wave::toggle(window, cx))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 if this.server.take().is_some() {
                     this.sign_in.focus(window, cx);
@@ -1037,6 +1038,7 @@ impl Render for Shell {
                     .overflow_y_scroll()
                     .child(body),
             )
+            .children(theme::wave::layer(cx))
             .into_any_element()
     }
 }
