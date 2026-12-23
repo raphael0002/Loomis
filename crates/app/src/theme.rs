@@ -209,6 +209,7 @@ pub(crate) fn sync(window: &mut Window, cx: &mut App) {
         Mode::Light => gpui_kit::component::ThemeMode::Light,
     };
     gpui_kit::component::Theme::change(component_mode, Some(window), cx);
+    crate::scale::tell_kit(crate::scale::get(), cx);
     let theme = gpui_kit::component::Theme::global_mut(cx);
     theme.font_family = FONT.into();
     theme.mono_font_family = MONO.into();
@@ -231,9 +232,6 @@ pub(crate) fn sync(window: &mut Window, cx: &mut App) {
     // The design gives the main button no hover or press shade.
     theme.primary_hover = theme.primary;
     theme.primary_active = theme.primary;
-    // Fields and small buttons are 8 px round; menus and dialogs 12 px.
-    theme.radius = px(8.);
-    theme.radius_lg = px(12.);
     // Kit buttons read their own tokens, not `primary`.
     theme.button_primary = theme.primary;
     theme.button_primary_foreground = theme.primary_foreground;
