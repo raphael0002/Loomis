@@ -774,6 +774,14 @@ async fn missed(tx: &mut Tx, cursor: i64, view: &View) -> Result<Vec<(Change, us
     Ok(changes)
 }
 
+/// The projects a snapshot reads from, for `= ANY`.
+fn reach_of(view: &View) -> Vec<uuid::Uuid> {
+    view.reach()
+        .iter()
+        .map(|project| project.as_uuid())
+        .collect()
+}
+
 /// Current rows the member may read, parents before children.
 // ponytail: whole workspace in memory; stream with a cursor if one outgrows a few hundred MB.
 async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
@@ -860,7 +868,7 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     for issue in issues {
         rows.push(Row::Issue(issue.try_into()?));
     }
-    rows.extend(planning(tx).await?);
+    rows.extend(planning(tx, view).await?);
     rows.extend(own(tx, view).await?);
     rows.extend(money::rows(tx, view.finance()).await?);
     rows.push(Row::TimeZone(TimeZoneRow {
@@ -870,7 +878,8 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
 }
 
 /// Live labels, milestones and cycles, and attachment metadata (never bytes).
-async fn planning(tx: &mut Tx) -> Result<Vec<Row>, SyncError> {
+async fn planning(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
+    let reach = reach_of(view);
     let mut rows = Vec::new();
     let labels = sqlx::query!(
         "SELECT id, project_id, name, color FROM labels WHERE archived_at IS NULL \
@@ -914,7 +923,9 @@ async fn planning(tx: &mut Tx) -> Result<Vec<Row>, SyncError> {
         r#"SELECT id, issue_id, project_id, filename, size, mime, uploader_id,
                (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
                false AS "archived!"
-           FROM attachments WHERE archived_at IS NULL ORDER BY issue_id, created_at"#
+           FROM attachments WHERE archived_at IS NULL AND project_id = ANY($1)
+           ORDER BY issue_id, created_at"#,
+        &reach
     )
     .fetch_all(&mut **tx)
     .await?;
@@ -1012,6 +1023,7 @@ async fn templates_and_repeats(tx: &mut Tx) -> Result<Vec<Row>, SyncError> {
 
 /// The member's own rows: saved views and the newest of their notifications.
 async fn own(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
+    let reach = reach_of(view);
     let mut rows = Vec::new();
     let views = sqlx::query_as!(
         ViewRecord,
@@ -1025,17 +1037,18 @@ async fn own(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     for saved in views {
         rows.push(Row::View(saved.try_into()?));
     }
-    // The newest only; older ones stay on the server. Rows the view hides are counted, so a
-    // person who lost a project may get fewer.
+    // The newest only, of the projects they still see; older ones stay on the server.
     let notifications = sqlx::query_as!(
         NotificationRecord,
         r#"SELECT n.id, n.user_id, n.kind, n.issue_id, i.project_id, n.comment_id, n.actor_id,
                (extract(epoch FROM n.created_at) * 1000)::bigint AS "created_ms!",
                n.read_at IS NOT NULL AS "read!"
            FROM notifications n JOIN issues i ON i.id = n.issue_id
-           WHERE n.user_id = $1 ORDER BY n.created_at DESC LIMIT $2"#,
+           WHERE n.user_id = $1 AND i.project_id = ANY($3)
+           ORDER BY n.created_at DESC LIMIT $2"#,
         view.user().as_uuid(),
-        i64::try_from(domain::INBOX_MAX).unwrap_or(i64::MAX)
+        i64::try_from(domain::INBOX_MAX).unwrap_or(i64::MAX),
+        &reach
     )
     .fetch_all(&mut **tx)
     .await?;
