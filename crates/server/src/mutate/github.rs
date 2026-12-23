@@ -3,6 +3,7 @@ use domain::{Action, ProjectId, RepoId, can, repo_name, valid_secret};
 use protocol::{Op, RejectCode, RepoRow, Row};
 
 use super::{MutationError, Write, reject, visibility_only};
+use crate::db::RepoRecord;
 
 impl Write {
     pub(super) async fn github_op(&mut self, op: Op) -> Result<(), MutationError> {
@@ -54,6 +55,9 @@ impl Write {
             project,
             full_name: full_name.to_owned(),
             archived: false,
+            last_delivery_ms: None,
+            last_error: None,
+            last_error_ms: None,
         });
         self.log(project, row, id.as_uuid(), "insert").await
     }
@@ -62,7 +66,7 @@ impl Write {
     async fn archive_repo(&mut self, id: RepoId, archived: bool) -> Result<(), MutationError> {
         // github_repos has no row-level security, so the workspace is named here.
         let found = sqlx::query!(
-            "SELECT project_id, full_name FROM github_repos \
+            "SELECT project_id FROM github_repos \
              WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
             id.as_uuid(),
             self.workspace.as_uuid()
@@ -75,20 +79,20 @@ impl Write {
         if !can(&actor, Action::ManageProject, &visibility_only(visibility)) {
             return Err(reject(RejectCode::Forbidden));
         }
-        sqlx::query!(
-            "UPDATE github_repos SET archived_at = CASE WHEN $2 THEN COALESCE(archived_at, now()) \
-             END WHERE id = $1",
+        let repo = sqlx::query_as!(
+            RepoRecord,
+            r#"UPDATE github_repos
+               SET archived_at = CASE WHEN $2 THEN COALESCE(archived_at, now()) END
+               WHERE id = $1
+               RETURNING id, project_id, full_name, archived_at IS NOT NULL AS "archived!",
+                   (extract(epoch FROM last_delivery_at) * 1000)::bigint AS last_delivery_ms,
+                   last_error, (extract(epoch FROM last_error_at) * 1000)::bigint AS last_error_ms"#,
             id.as_uuid(),
             archived
         )
-        .execute(&mut *self.tx)
+        .fetch_one(&mut *self.tx)
         .await?;
-        let row = Row::Repo(RepoRow {
-            id,
-            project,
-            full_name: found.full_name,
-            archived,
-        });
-        self.log(project, row, id.as_uuid(), "update").await
+        self.log(project, Row::Repo(repo.into()), id.as_uuid(), "update")
+            .await
     }
 }

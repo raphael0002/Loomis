@@ -105,6 +105,9 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
                 project: *project,
                 full_name: domain::repo_name(full_name).unwrap_or(full_name).to_owned(),
                 archived: false,
+                last_delivery_ms: None,
+                last_error: None,
+                last_error_ms: None,
             });
         }
         Op::ArchiveRepo { id, archived } => {

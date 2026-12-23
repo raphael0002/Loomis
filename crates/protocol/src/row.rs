@@ -403,6 +403,14 @@ pub struct RepoRow {
     pub full_name: String,
     #[serde(default)]
     pub archived: bool,
+    /// When GitHub last delivered something, to the minute, in milliseconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_delivery_ms: Option<i64>,
+    /// Why a delivery last failed, in the server's words: "the secret does not match".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error_ms: Option<i64>,
 }
 
 /// A branch, pull request or commit on GitHub that names an issue.

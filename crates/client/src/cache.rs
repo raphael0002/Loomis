@@ -12,9 +12,9 @@ use protocol::{
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
-/// Bump when the tables change or `Row` gains a kind this build stores. Older caches are dropped
-/// and refilled, so rows an older build skipped as unknown are fetched again.
-const SCHEMA_VERSION: i64 = 6;
+/// Bump when the tables change or `Row` gains a kind or field this build stores. Older caches are
+/// dropped and refilled, so what an older build skipped as unknown is fetched again.
+const SCHEMA_VERSION: i64 = 7;
 /// Another app instance may hold the write lock briefly.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 

@@ -10,8 +10,8 @@ use domain::{
 };
 use protocol::{
     ActivityField, AttachmentRow, CommentRow, CycleRow, GitKind, GitLinkRow, GitState, IssueRow,
-    MemberRow, MilestoneRow, NotificationKind, NotificationRow, RecurringRow, Row, TemplateRow,
-    TimeEntryRow, TimeSource, ViewRow, WebhookKind, encode_row,
+    MemberRow, MilestoneRow, NotificationKind, NotificationRow, RecurringRow, RepoRow, Row,
+    TemplateRow, TimeEntryRow, TimeSource, ViewRow, WebhookKind, encode_row,
 };
 use sqlx::{PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
 use uuid::Uuid;
@@ -491,6 +491,31 @@ impl TryFrom<AttachmentRecord> for AttachmentRow {
             created_ms: record.created_ms,
             archived: record.archived,
         })
+    }
+}
+
+/// A `github_repos` row without its secret, times in ms since 1970.
+pub(crate) struct RepoRecord {
+    pub(crate) id: Uuid,
+    pub(crate) project_id: Uuid,
+    pub(crate) full_name: String,
+    pub(crate) archived: bool,
+    pub(crate) last_delivery_ms: Option<i64>,
+    pub(crate) last_error: Option<String>,
+    pub(crate) last_error_ms: Option<i64>,
+}
+
+impl From<RepoRecord> for RepoRow {
+    fn from(record: RepoRecord) -> Self {
+        Self {
+            id: RepoId::from_uuid(record.id),
+            project: ProjectId::from_uuid(record.project_id),
+            full_name: record.full_name,
+            archived: record.archived,
+            last_delivery_ms: record.last_delivery_ms,
+            last_error: record.last_error,
+            last_error_ms: record.last_error_ms,
+        }
     }
 }
 
