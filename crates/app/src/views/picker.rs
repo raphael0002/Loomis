@@ -372,10 +372,12 @@ impl Render for Picker {
                     .track_scroll(&self.scroll)
                     .max_h(px(320.))
                     .overflow_y_scroll()
-                    .py_1()
+                    .when(!self.only_hint(), gpui_kit::Styled::py_1)
                     .children(options)
                     .children(offer)
-                    .when(self.rows() == 0, |list| list.child(no_match(&p))),
+                    .when(self.rows() == 0 && !self.only_hint(), |list| {
+                        list.child(no_match(&p))
+                    }),
             )
             .children(self.hint_row(&p))
             .children(self.footer(&p, cx))
@@ -383,6 +385,12 @@ impl Render for Picker {
 }
 
 impl Picker {
+    /// Whether typing is the only way to answer and nothing usable is typed yet: the hint says
+    /// what to do, and there is nothing to match.
+    fn only_hint(&self) -> bool {
+        self.typed.is_some() && self.choices.is_empty() && self.offer.is_none()
+    }
+
     /// What may be typed, while the query offers nothing.
     fn hint_row(&self, p: &theme::Palette) -> Option<gpui_kit::Div> {
         let typed = self.typed.as_ref().filter(|_| self.offer.is_none())?;
@@ -390,8 +398,9 @@ impl Picker {
             div()
                 .px_3()
                 .py_2()
-                .border_t_1()
-                .border_color(p.border)
+                .when(!self.only_hint(), |hint| {
+                    hint.border_t_1().border_color(p.border)
+                })
                 .text_size(px(12.))
                 .text_color(p.text_muted)
                 .child(typed.hint),
