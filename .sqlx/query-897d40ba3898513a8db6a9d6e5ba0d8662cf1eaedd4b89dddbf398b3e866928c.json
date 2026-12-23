@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, issue_id, project_id, author_id, parent_id, body_md,\n               (extract(epoch FROM created_at) * 1000)::bigint AS \"created_ms!\",\n               edited_at IS NOT NULL AS \"edited!\", archived_at IS NOT NULL AS \"archived!\"\n           FROM comments WHERE issue_id = $1 ORDER BY created_at DESC, id DESC LIMIT 501",
+  "query": "SELECT id, issue_id, project_id, author_id, parent_id, body_md,\n               (extract(epoch FROM created_at) * 1000)::bigint AS \"created_ms!\",\n               edited_at IS NOT NULL AS \"edited!\", archived_at IS NOT NULL AS \"archived!\"\n           FROM comments\n           WHERE issue_id = $1 AND ($2::uuid IS NULL OR (created_at, id) <\n               (SELECT created_at, id FROM comments WHERE id = $2 AND issue_id = $1))\n           ORDER BY created_at DESC, id DESC LIMIT 501",
   "describe": {
     "columns": [
       {
@@ -90,6 +90,7 @@
     ],
     "parameters": {
       "Left": [
+        "Uuid",
         "Uuid"
       ]
     },
@@ -105,5 +106,5 @@
       null
     ]
   },
-  "hash": "404febe02574ad46c571b14d155f19aa410ee0a925e031ae2a1e9e7c5cae33b8"
+  "hash": "897d40ba3898513a8db6a9d6e5ba0d8662cf1eaedd4b89dddbf398b3e866928c"
 }
