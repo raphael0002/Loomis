@@ -9,7 +9,7 @@ use domain::{
 };
 use gpui_kit::{
     AnyElement, Bounds, BoxShadow, ClipboardItem, Div, Entity, FocusHandle, Focusable, FontWeight,
-    ImageSource, Pixels, Resource, Rgba, Role, SharedString, Toggled, Window,
+    ImageSource, Pixels, Resource, Rgba, Role, ScrollHandle, SharedString, Toggled, Window,
     component::{
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
         text::TextView,
@@ -33,6 +33,7 @@ use crate::{icons::Icon, shell, spots, theme, ui, ui::tokens};
 
 pub(super) struct Panel {
     pub(super) issue: IssueId,
+    pub(super) scroll: ScrollHandle,
     title: Entity<InputState>,
     /// The title Loomis last put in the field; the field is edited while it differs.
     shown: String,
@@ -253,6 +254,7 @@ impl Workspace {
         .detach();
         self.panel = Some(Panel {
             issue,
+            scroll: ScrollHandle::new(),
             title,
             shown: text,
             description: None,
@@ -1300,6 +1302,7 @@ pub(super) fn render(
             .child(header(&number, project, steps, &viewers, &p, cx))
             .child(
                 body()
+                    .track_scroll(&panel.scroll)
                     .child(
                         div()
                             .flex()

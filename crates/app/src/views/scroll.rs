@@ -1,0 +1,97 @@
+//! Page up, page down, Home and End scroll the open page, or the details sheet while it is open.
+use gpui_kit::{Div, ListOffset, ListState, Pixels, ScrollHandle, Stateful, point, prelude::*};
+
+use super::{Layout, PageDown, PageEnd, PageStart, PageUp, Workspace};
+
+/// How much of the view a page key moves, so a line or two stays to read on from.
+const STEP: f32 = 0.9;
+
+#[derive(Clone, Copy)]
+enum To {
+    Up,
+    Down,
+    Start,
+    End,
+}
+
+/// What scrolls: a plain page, or a list that draws only the rows in view.
+enum Page {
+    Whole(ScrollHandle),
+    Rows(ListState),
+}
+
+impl Page {
+    fn go(&self, to: To) {
+        match self {
+            Self::Whole(scroll) => {
+                let (now, most) = (scroll.offset(), scroll.max_offset().y);
+                let step = scroll.bounds().size.height * STEP;
+                let y = match to {
+                    To::Up => now.y + step,
+                    To::Down => now.y - step,
+                    To::Start => Pixels::ZERO,
+                    To::End => -most,
+                };
+                scroll.set_offset(point(now.x, y.clamp(-most, Pixels::ZERO)));
+            }
+            Self::Rows(rows) => {
+                let step = rows.viewport_bounds().size.height * STEP;
+                match to {
+                    To::Up => rows.scroll_by(-step),
+                    To::Down => rows.scroll_by(step),
+                    To::Start => rows.scroll_to(ListOffset::default()),
+                    To::End => rows.scroll_to_end(),
+                }
+            }
+        }
+    }
+}
+
+impl Workspace {
+    /// The open page's scroll, or the open sheet's, when all of it is drawn.
+    pub(super) fn whole_page(&self) -> Option<&ScrollHandle> {
+        let pages = [
+            self.panel.as_ref().map(|panel| &panel.scroll),
+            self.people.as_ref().map(|page| &page.scroll),
+            self.insights.as_ref().map(|page| &page.scroll),
+            self.mine.as_ref().map(|page| &page.scroll),
+            self.reports.as_ref().map(|page| &page.scroll),
+            self.timesheet.as_ref().map(|page| &page.scroll),
+            self.github.as_ref().map(|page| &page.walk.scroll),
+            self.docs.as_ref().map(|page| &page.walk.scroll),
+            self.backlog.as_ref().map(|page| &page.walk.scroll),
+            self.sprints.as_ref().map(|page| &page.walk.scroll),
+        ];
+        pages.into_iter().flatten().next()
+    }
+
+    /// `None` on the board, whose columns scroll one by one, and on pages without a scroll.
+    fn page_scroll(&self) -> Option<Page> {
+        if let Some(scroll) = self.whole_page() {
+            return Some(Page::Whole(scroll.clone()));
+        }
+        if let Some(inbox) = &self.inbox {
+            return Some(Page::Rows(inbox.scroll.clone()));
+        }
+        if let Some(timeline) = &self.timeline {
+            let rows = timeline.scroll.0.borrow().base_handle.clone();
+            return Some(Page::Whole(rows));
+        }
+        let list = self.budget.is_none() && self.triage.is_none() && self.layout == Layout::List;
+        list.then(|| Page::Rows(self.list.scroll.clone()))
+    }
+
+    fn scroll_page(&self, to: To, cx: &mut Context<Self>) {
+        if let Some(page) = self.page_scroll() {
+            page.go(to);
+            cx.notify();
+        }
+    }
+}
+
+pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    root.on_action(cx.listener(|this, _: &PageUp, _, cx| this.scroll_page(To::Up, cx)))
+        .on_action(cx.listener(|this, _: &PageDown, _, cx| this.scroll_page(To::Down, cx)))
+        .on_action(cx.listener(|this, _: &PageStart, _, cx| this.scroll_page(To::Start, cx)))
+        .on_action(cx.listener(|this, _: &PageEnd, _, cx| this.scroll_page(To::End, cx)))
+}

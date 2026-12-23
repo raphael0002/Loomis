@@ -90,7 +90,7 @@ pub(super) struct Inbox {
     /// when they change.
     items: Vec<Item>,
     /// Keeps the focused row in view in the virtualized list.
-    scroll: ListState,
+    pub(super) scroll: ListState,
     /// The search field, and what it holds: only notifications that mention it are shown.
     search: Entity<InputState>,
     query: String,

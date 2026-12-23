@@ -7,8 +7,8 @@ use crate::scale::px;
 use domain::{Currency, Money, Portfolio, ProjectId, Spend, grouped, nearest_percent, portfolio};
 use gpui_kit::{
     AnyElement, BoxShadow, ClickEvent, Div, FocusHandle, FontWeight, MouseDownEvent, Rgba, Role,
-    SharedString, Stateful, Transformation, Window, canvas, div, prelude::*, radians, relative,
-    transparent_black,
+    ScrollHandle, SharedString, Stateful, Transformation, Window, canvas, div, prelude::*, radians,
+    relative, transparent_black,
 };
 use protocol::BudgetKind;
 
@@ -64,6 +64,7 @@ const HEADS: [(Sort, &str, &str); 4] = [
 pub(super) struct Screen {
     /// The screen itself, focused so its keys work.
     pub(super) focus: FocusHandle,
+    pub(super) scroll: ScrollHandle,
     /// The project whose row is open.
     pub(super) open: Option<ProjectId>,
     /// The open row's Project dates and Time & budget.
@@ -160,6 +161,7 @@ impl Workspace {
             self.close_picker(window, cx);
             let screen = Screen {
                 focus: cx.focus_handle(),
+                scroll: ScrollHandle::new(),
                 open: None,
                 foot: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
                 opens: Vec::new(),
@@ -440,6 +442,7 @@ pub(super) fn render(
             .min_w_0()
             .h_full()
             .overflow_y_scroll()
+            .track_scroll(&screen.scroll)
             .bg(page.bg)
             .child(
                 div()

@@ -7,8 +7,8 @@ use domain::{
     nearest_percent, total_text, week_start,
 };
 use gpui_kit::{
-    AnyElement, ClickEvent, Div, FocusHandle, FontWeight, MouseDownEvent, Rgba, Role, SharedString,
-    Stateful, Window, div, prelude::*, relative,
+    AnyElement, ClickEvent, Div, FocusHandle, FontWeight, MouseDownEvent, Rgba, Role, ScrollHandle,
+    SharedString, Stateful, Window, div, prelude::*, relative,
 };
 use protocol::Op;
 
@@ -64,6 +64,7 @@ enum Open {
 pub(super) struct Screen {
     /// The screen itself, focused so its keys work.
     pub(super) focus: FocusHandle,
+    pub(super) scroll: ScrollHandle,
     /// The week shown, by its Monday.
     monday: Day,
     /// The day the log bar logs on, 0 for Monday.
@@ -103,6 +104,7 @@ impl Workspace {
             let stop = || cx.focus_handle().tab_stop(true);
             let screen = Screen {
                 focus: stop().tab_stop(false),
+                scroll: ScrollHandle::new(),
                 monday,
                 day: usize::try_from(today.days() - monday.days()).unwrap_or(0),
                 tab: Tab::Week,
@@ -356,6 +358,7 @@ pub(super) fn render(
             .min_w_0()
             .h_full()
             .overflow_y_scroll()
+            .track_scroll(&screen.scroll)
             .bg(page.bg)
             .child(content)
             .into_any_element(),

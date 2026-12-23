@@ -140,7 +140,7 @@ pub(super) struct Timeline {
     left: f32,
     /// The chart's window x and width, as last laid out.
     chart: Rc<Cell<(f32, f32)>>,
-    scroll: UniformListScrollHandle,
+    pub(super) scroll: UniformListScrollHandle,
 }
 
 /// One issue's row as the timeline draws it.

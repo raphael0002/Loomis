@@ -69,7 +69,7 @@ pub(super) struct Screen {
     tab: Tab,
     tabs: [FocusHandle; 3],
     menus: Menus,
-    walk: Walk,
+    pub(super) walk: Walk,
     burn: burndown::View,
     /// Narrows the tasks to those whose key or title holds it.
     search: Entity<InputState>,

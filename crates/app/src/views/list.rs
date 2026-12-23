@@ -366,7 +366,7 @@ pub(super) struct IssueList {
     /// The row being dragged and the row under it, while a drag is on (`ldrag`, `lover`).
     drag: Option<IssueId>,
     over: Option<IssueId>,
-    scroll: ListState,
+    pub(super) scroll: ListState,
     /// Groups folded away; view state only.
     folded: HashSet<GroupKey>,
     /// Every issue the view shows, folded groups included, in order.

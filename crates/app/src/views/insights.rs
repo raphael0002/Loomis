@@ -13,7 +13,7 @@ use domain::{
 };
 use gpui_kit::{
     AnyElement, ClickEvent, Div, FocusHandle, FontWeight, MouseDownEvent, PathBuilder, Rgba, Role,
-    SharedString, Stateful, Window, canvas, div, point, prelude::*, relative,
+    ScrollHandle, SharedString, Stateful, Window, canvas, div, point, prelude::*, relative,
 };
 use protocol::{Op, Report};
 
@@ -188,6 +188,7 @@ impl Kind {
 pub(super) struct Screen {
     /// The screen itself, focused so its keys work.
     pub(super) focus: FocusHandle,
+    pub(super) scroll: ScrollHandle,
     /// `None` for every project.
     project: Option<ProjectId>,
     /// 4 or 8.
@@ -419,6 +420,7 @@ impl Workspace {
             self.close_picker(window, cx);
             self.insights = Some(Screen {
                 focus: cx.focus_handle(),
+                scroll: ScrollHandle::new(),
                 project: None,
                 weeks: WEEKS,
                 metric: Metric::Finished,
@@ -705,6 +707,7 @@ pub(super) fn render(
     let workspace = this.title.clone();
     let screen = this.insights.as_ref()?;
     let focus = screen.focus.clone();
+    let scroll = screen.scroll.clone();
     let (weeks, metric, hov, project) = (screen.weeks, screen.metric, screen.hov, screen.project);
     let names = (workspace, board.name.as_deref());
     let head = header(screen, names, &board.projects, &p, cx);
@@ -765,6 +768,7 @@ pub(super) fn render(
             .min_h_0()
             .h_full()
             .overflow_y_scroll()
+            .track_scroll(&scroll)
             .bg(page.bg)
             .child(column)
             .into_any_element(),

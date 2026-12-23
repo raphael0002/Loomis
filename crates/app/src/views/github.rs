@@ -41,7 +41,7 @@ pub(super) struct Screen {
     tab: activity::Tab,
     tabs: [FocusHandle; 4],
     /// The rows of the other tabs, and the page's scroll.
-    walk: Walk<GitLinkId>,
+    pub(super) walk: Walk<GitLinkId>,
     pub(super) menus: Menus,
     /// Narrows the pull requests to those whose title, number or task holds it.
     search: Entity<InputState>,

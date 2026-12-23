@@ -14,7 +14,7 @@ use domain::{
 };
 use gpui_kit::{
     AnyElement, ClipboardItem, Div, Entity, FocusHandle, Focusable as _, FontWeight, Role,
-    Stateful, Subscription, Window,
+    ScrollHandle, Stateful, Subscription, Window,
     component::input::{InputEvent, InputState},
     div,
     prelude::*,
@@ -34,6 +34,7 @@ use members::RoleMenu;
 pub(super) struct People {
     /// The screen itself, focused while no row can be, so its keys still work.
     pub(super) focus: FocusHandle,
+    pub(super) scroll: ScrollHandle,
     rows: HashMap<UserId, FocusHandle>,
     invite: Option<Invite>,
     /// The settings section shown.
@@ -245,6 +246,7 @@ impl Workspace {
             self.close_picker(window, cx);
             self.people = Some(People {
                 focus: cx.focus_handle(),
+                scroll: ScrollHandle::new(),
                 rows: HashMap::new(),
                 invite: None,
                 section: Section::Members,
@@ -757,6 +759,7 @@ pub(super) fn render(
     }
     let section = people.section;
     let focus = people.focus.clone();
+    let scroll = people.scroll.clone();
     let body = match section {
         Section::General => sections::general(this, p.mode),
         Section::Members => members::render(this, &shown, &p, window, cx)?,
@@ -793,6 +796,7 @@ pub(super) fn render(
                     .min_w_0()
                     .h_full()
                     .overflow_y_scroll()
+                    .track_scroll(&scroll)
                     .child(
                         div()
                             .max_w(px(1040.))

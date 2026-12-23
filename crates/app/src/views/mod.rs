@@ -24,6 +24,7 @@ mod pins;
 mod planning;
 mod project_header;
 mod reports;
+mod scroll;
 mod sidebar;
 mod sprints;
 mod thread;
@@ -65,6 +66,10 @@ actions!(
         Dismiss,
         NextIssue,
         PreviousIssue,
+        PageUp,
+        PageDown,
+        PageStart,
+        PageEnd,
         FocusNext,
         FocusPrevious,
         PickStatus,
@@ -1461,6 +1466,7 @@ impl Render for Workspace {
             .map(|root| navigation(root, cx))
             .map(|root| sidebar_actions(root, cx))
             .map(|root| view_actions(root, cx))
+            .map(|root| scroll::actions(root, cx))
             .on_action(cx.listener(|this, _: &PickStatus, window, cx| {
                 this.open_picker(panel::Property::Status, window, cx);
             }))
