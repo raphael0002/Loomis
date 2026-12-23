@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT n.id, n.user_id, n.kind, n.issue_id, i.project_id, n.comment_id, n.actor_id,\n               (extract(epoch FROM n.created_at) * 1000)::bigint AS \"created_ms!\",\n               n.read_at IS NOT NULL AS \"read!\"\n           FROM notifications n JOIN issues i ON i.id = n.issue_id\n           WHERE n.user_id = $1 AND i.project_id = ANY($3)\n           ORDER BY n.created_at DESC LIMIT $2",
+  "query": "SELECT n.id, n.user_id, n.kind, n.issue_id, i.project_id, n.comment_id, n.actor_id,\n               (extract(epoch FROM n.created_at) * 1000)::bigint AS \"created_ms!\",\n               n.read_at IS NOT NULL AS \"read!\"\n           FROM notifications n JOIN issues i ON i.id = n.issue_id\n           LEFT JOIN comments c ON c.id = n.comment_id\n           WHERE n.user_id = $1 AND i.project_id = ANY($3) AND c.archived_at IS NULL\n           ORDER BY n.created_at DESC LIMIT $2",
   "describe": {
     "columns": [
       {
@@ -112,5 +112,5 @@
       null
     ]
   },
-  "hash": "e8455615613fee6ba503d3b5edcb3a2e4f42306404d483f2cee954773fe0c84b"
+  "hash": "df214a397e58ca2b1d104642cb085eb97edc914ec8aa1f2164b131d7101de7d3"
 }

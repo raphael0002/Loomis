@@ -176,7 +176,11 @@ impl Write {
         .await?;
         let row = CommentRow::from(record);
         self.log(found.project, Row::Comment(row), id.as_uuid(), "update")
-            .await
+            .await?;
+        if archived {
+            return Ok(());
+        }
+        self.mentions_again(id, found.project).await
     }
 
     /// Adding a reaction twice keeps one and removing an absent one changes nothing; both still

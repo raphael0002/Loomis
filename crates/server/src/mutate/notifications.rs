@@ -53,6 +53,32 @@ impl Write {
             .await
     }
 
+    /// Sends a restored comment's mentions again: they left the Inbox when it was deleted.
+    pub(super) async fn mentions_again(
+        &mut self,
+        comment: CommentId,
+        project: ProjectId,
+    ) -> Result<(), MutationError> {
+        let records = sqlx::query_as!(
+            NotificationRecord,
+            r#"SELECT id, user_id, kind, issue_id, $2::uuid AS "project_id!", comment_id, actor_id,
+                   (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
+                   read_at IS NOT NULL AS "read!"
+               FROM notifications WHERE comment_id = $1 ORDER BY id"#,
+            comment.as_uuid(),
+            project.as_uuid()
+        )
+        .fetch_all(&mut *self.tx)
+        .await?;
+        for record in records {
+            let row = NotificationRow::from(record);
+            let id = row.id.as_uuid();
+            self.log(project, Row::Notification(row), id, "update")
+                .await?;
+        }
+        Ok(())
+    }
+
     /// Tells a newly assigned person, unless they assigned themselves. The assignee was already
     /// checked to see the project.
     pub(super) async fn notify_assignee(

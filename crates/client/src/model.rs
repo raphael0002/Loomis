@@ -709,6 +709,15 @@ impl Model {
         // Each once at the end: time entries are recomputed all together.
         let mut touched = HashSet::new();
         for change in changes.iter().filter(|change| change.sync_id > cursor) {
+            // Before `keeps`: a comment on a task that is not open is not kept, but its mention is.
+            if let Row::Comment(comment) = &change.row
+                && comment.archived
+            {
+                for rows in [&mut self.confirmed, &mut self.shown] {
+                    let gone = Some(comment.id);
+                    rows.notifications.retain(|_, n| n.comment != gone);
+                }
+            }
             if !self.keeps(&change.row) {
                 continue;
             }

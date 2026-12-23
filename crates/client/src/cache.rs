@@ -214,6 +214,16 @@ fn upsert(tx: &Transaction<'_>, row: &Row) -> Result<(), CacheError> {
     if let Row::Purged(purged) = row {
         return forget(tx, purged.issue);
     }
+    if let Row::Comment(comment) = row
+        && comment.archived
+    {
+        // Its mention goes with it.
+        return drop_rows(
+            tx,
+            "'notification'",
+            |row| matches!(row, Row::Notification(n) if n.comment == Some(comment.id)),
+        );
+    }
     let Some((kind, id)) = key(row) else {
         return Ok(());
     };
@@ -228,21 +238,30 @@ fn forget(tx: &Transaction<'_>, issue: IssueId) -> Result<(), CacheError> {
         "DELETE FROM rows WHERE kind = 'issue' AND id = ?1",
         [issue.as_uuid().as_bytes().as_slice()],
     )?;
+    let kinds = "'notification', 'attachment', 'time_entry', 'git_link'";
+    drop_rows(tx, kinds, |row| match row {
+        Row::Notification(notification) => notification.issue == issue,
+        Row::Attachment(attachment) => attachment.issue == Some(issue),
+        Row::TimeEntry(entry) => entry.issue == issue,
+        Row::GitLink(link) => link.issue == issue,
+        _ => false,
+    })
+}
+
+/// Drops the stored rows of `kinds`, an SQL list, that `gone` picks.
+fn drop_rows(
+    tx: &Transaction<'_>,
+    kinds: &'static str,
+    gone: impl Fn(&Row) -> bool,
+) -> Result<(), CacheError> {
     let mut about = Vec::new();
-    let mut stored = tx.prepare(
-        "SELECT kind, id, payload FROM rows WHERE kind IN ('notification', 'attachment', 'time_entry', 'git_link')",
-    )?;
+    let mut stored = tx.prepare_cached(&format!(
+        "SELECT kind, id, payload FROM rows WHERE kind IN ({kinds})"
+    ))?;
     let mut rows = stored.query([])?;
     while let Some(row) = rows.next()? {
         let payload: Vec<u8> = row.get(2)?;
-        let on_issue = match decode_row(&payload)? {
-            Row::Notification(notification) => notification.issue == issue,
-            Row::Attachment(attachment) => attachment.issue == Some(issue),
-            Row::TimeEntry(entry) => entry.issue == issue,
-            Row::GitLink(link) => link.issue == issue,
-            _ => false,
-        };
-        if on_issue {
+        if gone(&decode_row(&payload)?) {
             about.push((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?));
         }
     }

@@ -1044,7 +1044,8 @@ async fn own(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
                (extract(epoch FROM n.created_at) * 1000)::bigint AS "created_ms!",
                n.read_at IS NOT NULL AS "read!"
            FROM notifications n JOIN issues i ON i.id = n.issue_id
-           WHERE n.user_id = $1 AND i.project_id = ANY($3)
+           LEFT JOIN comments c ON c.id = n.comment_id
+           WHERE n.user_id = $1 AND i.project_id = ANY($3) AND c.archived_at IS NULL
            ORDER BY n.created_at DESC LIMIT $2"#,
         view.user().as_uuid(),
         i64::try_from(domain::INBOX_MAX).unwrap_or(i64::MAX),
