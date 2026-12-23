@@ -93,8 +93,8 @@ pub use project::{
 };
 pub use role::{MembershipStatus, ProjectRole, WorkspaceRole};
 pub use schedule::{
-    Calendar, LINK_GAP_MAX, LINK_OVERLAP_MAX, Link, LinkRule, LinkedMoves, Planned, settle, shift,
-    spare_days,
+    Calendar, LINK_GAP_MAX, LINK_OVERLAP_MAX, Link, LinkRule, LinkedMoves, PlanItem, Planned,
+    Schedule,
 };
 pub use sort_key::SortKey;
 pub use time::{

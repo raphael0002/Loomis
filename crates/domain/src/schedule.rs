@@ -8,7 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Day, Span};
+use crate::{Day, IssueId, MilestoneId, Span, would_cycle};
 
 /// Longest wait, and longest overlap, a link may have, in working days.
 pub const LINK_GAP_MAX: i16 = 30;
@@ -50,6 +50,13 @@ pub enum LinkedMoves {
     Together,
     /// They stay, and the broken link shows as a conflict.
     Leave,
+}
+
+/// What the timeline plans and links.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum PlanItem {
+    Issue(IssueId),
+    Milestone(MilestoneId),
 }
 
 /// `after` waits for `before`; `gap` is in working days, and below zero they overlap.
@@ -202,181 +209,209 @@ impl Calendar {
     }
 }
 
-/// Every task whose dates change when `id` moves to `to`, itself first. Tasks after it follow
-/// `moves`; finished and locked ones stay where they are.
-pub fn shift<K: Copy + Eq + Hash>(
-    tasks: &[Planned<K>],
-    links: &[Link<K>],
-    calendar: &Calendar,
-    moves: LinkedMoves,
-    (id, to): (K, Span),
-) -> Vec<(K, Span)> {
-    let was: HashMap<K, Planned<K>> = tasks.iter().map(|task| (task.id, *task)).collect();
-    let mut now = was.clone();
-    let Some(first) = now.get_mut(&id).filter(|task| task.span != to) else {
-        return Vec::new();
-    };
-    first.span = to;
-    let mut changed = vec![(id, to)];
-    if moves == LinkedMoves::Leave {
-        return changed;
+/// One project's plan: what is dated, how it is linked and the rules it moves by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Schedule<K> {
+    pub tasks: Vec<Planned<K>>,
+    pub links: Vec<Link<K>>,
+    pub calendar: Calendar,
+    pub moves: LinkedMoves,
+}
+
+impl<K: Copy + Eq + Hash> Schedule<K> {
+    pub fn task(&self, id: K) -> Option<&Planned<K>> {
+        self.tasks.iter().find(|task| task.id == id)
     }
-    let mut followed = HashSet::from([id]);
-    for key in in_order(tasks, links) {
-        let Some(task) = now.get(&key).copied() else {
-            continue;
+
+    /// Every task whose dates change when `id` moves to `to`, itself first. Tasks after it follow
+    /// the project's setting; finished and locked ones stay where they are.
+    pub fn shift(&self, id: K, to: Span) -> Vec<(K, Span)> {
+        let Self {
+            tasks,
+            links,
+            calendar,
+            moves,
+        } = self;
+        let was: HashMap<K, Planned<K>> = tasks.iter().map(|task| (task.id, *task)).collect();
+        let mut now = was.clone();
+        let Some(first) = now.get_mut(&id) else {
+            return Vec::new();
         };
-        if key == id || task.locked || task.done {
-            continue;
+        first.span = to;
+        let mut changed = vec![(id, to)];
+        if *moves == LinkedMoves::Leave {
+            return changed;
         }
-        let incoming: Vec<(&Link<K>, Planned<K>)> = links
-            .iter()
-            .filter(|link| link.after == key)
-            .filter_map(|link| Some((link, *now.get(&link.before)?)))
-            .collect();
-        if !incoming
-            .iter()
-            .any(|(link, _)| followed.contains(&link.before))
-        {
-            continue;
-        }
-        let mut start = task.span.start;
-        if moves == LinkedMoves::Together {
-            let most = incoming
+        let mut followed = HashSet::from([id]);
+        for key in self.in_order() {
+            let Some(task) = now.get(&key).copied() else {
+                continue;
+            };
+            if key == id || task.locked || task.done {
+                continue;
+            }
+            let incoming: Vec<(&Link<K>, Planned<K>)> = links
                 .iter()
-                .filter(|(link, _)| followed.contains(&link.before))
-                .filter_map(|(link, before)| {
-                    let old = was.get(&link.before)?.span;
-                    Some(if link.rule.from_finish() {
-                        calendar.between(old.end, before.span.end)
-                    } else {
-                        calendar.between(old.start, before.span.start)
+                .filter(|link| link.after == key)
+                .filter_map(|link| Some((link, *now.get(&link.before)?)))
+                .collect();
+            if !incoming
+                .iter()
+                .any(|(link, _)| followed.contains(&link.before))
+            {
+                continue;
+            }
+            let mut start = task.span.start;
+            if *moves == LinkedMoves::Together {
+                let most = incoming
+                    .iter()
+                    .filter(|(link, _)| followed.contains(&link.before))
+                    .filter_map(|(link, before)| {
+                        let old = was.get(&link.before)?.span;
+                        Some(if link.rule.from_finish() {
+                            calendar.between(old.end, before.span.end)
+                        } else {
+                            calendar.between(old.start, before.span.start)
+                        })
                     })
-                })
-                .max();
-            if let Some(days) = most.filter(|days| *days != 0) {
-                start = calendar.step(start, days);
+                    .max();
+                if let Some(days) = most.filter(|days| *days != 0) {
+                    start = calendar.step(start, days);
+                }
+            }
+            let probe = if start == task.span.start {
+                task
+            } else {
+                Planned {
+                    span: calendar.place(&task, start),
+                    ..task
+                }
+            };
+            for (link, before) in &incoming {
+                if calendar.broken(link, before, &probe) {
+                    start = start.max(calendar.earliest(link, before, &probe));
+                }
+            }
+            if start != task.span.start {
+                let span = calendar.place(&task, start);
+                now.insert(key, Planned { span, ..task });
+                followed.insert(key);
+                changed.push((key, span));
             }
         }
-        let probe = if start == task.span.start {
-            task
-        } else {
-            Planned {
-                span: calendar.place(&task, start),
-                ..task
+        changed
+    }
+
+    /// Every task whose dates change to keep `link`, one of `links`: none when it already holds, its
+    /// later task is locked, or the project leaves linked tasks alone.
+    pub fn settle(&self, link: &Link<K>) -> Vec<(K, Span)> {
+        match self.fix(link) {
+            Some((id, to))
+                if self.moves != LinkedMoves::Leave
+                    && self.task(id).is_some_and(|after| !after.locked) =>
+            {
+                self.shift(id, to)
             }
-        };
-        for (link, before) in &incoming {
-            if calendar.broken(link, before, &probe) {
-                start = start.max(calendar.earliest(link, before, &probe));
-            }
-        }
-        if start != task.span.start {
-            let span = calendar.place(&task, start);
-            now.insert(key, Planned { span, ..task });
-            followed.insert(key);
-            changed.push((key, span));
+            _ => Vec::new(),
         }
     }
-    changed
-}
 
-/// Every task whose dates change to keep `link`, one of `links`: none when it already holds, its
-/// later task is locked, or `moves` leaves linked tasks alone.
-pub fn settle<K: Copy + Eq + Hash>(
-    tasks: &[Planned<K>],
-    links: &[Link<K>],
-    calendar: &Calendar,
-    moves: LinkedMoves,
-    link: &Link<K>,
-) -> Vec<(K, Span)> {
-    let find = |id: K| tasks.iter().find(|task| task.id == id);
-    match (find(link.before), find(link.after)) {
-        (Some(before), Some(after))
-            if moves != LinkedMoves::Leave
-                && !after.locked
-                && calendar.broken(link, before, after) =>
-        {
-            let to = calendar.place(after, calendar.earliest(link, before, after));
-            shift(tasks, links, calendar, moves, (after.id, to))
-        }
-        _ => Vec::new(),
+    /// Where the later task of a broken `link` must go to keep it; `None` while it holds.
+    pub fn fix(&self, link: &Link<K>) -> Option<(K, Span)> {
+        let (before, after) = (self.task(link.before)?, self.task(link.after)?);
+        self.calendar.broken(link, before, after).then(|| {
+            let start = self.calendar.earliest(link, before, after);
+            (after.id, self.calendar.place(after, start))
+        })
     }
-}
 
-/// How many working days each task can slip before it pushes another task out or ends the project
-/// later. A milestone has none of its own to give, so it is left out.
-pub fn spare_days<K: Copy + Eq + Hash>(
-    tasks: &[Planned<K>],
-    links: &[Link<K>],
-    calendar: &Calendar,
-) -> HashMap<K, i32> {
-    let by_id: HashMap<K, &Planned<K>> = tasks.iter().map(|task| (task.id, task)).collect();
-    let Some(end) = tasks.iter().map(|task| task.span.end).max() else {
-        return HashMap::new();
-    };
-    let mut spare: HashMap<K, i32> = HashMap::with_capacity(tasks.len());
-    for id in in_order(tasks, links).into_iter().rev() {
-        let Some(task) = by_id.get(&id) else {
-            continue;
-        };
-        let own = if task.milestone {
-            i32::MAX
-        } else {
-            calendar.between(task.span.end, end)
-        };
-        let least = links
+    /// Whether `after` waiting on `before` would close a loop.
+    pub fn loops(&self, before: K, after: K) -> bool {
+        let edges: Vec<(K, K)> = self
+            .links
             .iter()
-            .filter(|link| link.before == id)
-            .filter_map(|link| {
-                let after = by_id.get(&link.after).filter(|after| !after.locked)?;
-                let limit = calendar.limit(link, task, after);
-                let held = if link.rule.to_start() {
-                    after.span.start
-                } else {
-                    after.span.end
-                };
-                let room = calendar.between(limit, held).max(0);
-                Some(room.saturating_add(spare.get(&link.after).copied().unwrap_or(0)))
-            })
-            .fold(own, i32::min);
-        spare.insert(id, least);
+            .map(|link| (link.before, link.after))
+            .collect();
+        would_cycle(&edges, before, after)
     }
-    spare.retain(|id, _| by_id.get(id).is_some_and(|task| !task.milestone));
-    spare
-}
 
-/// Tasks ordered so each comes after everything it waits for. Tasks in a loop are left out; the
-/// server never saves one.
-fn in_order<K: Copy + Eq + Hash>(tasks: &[Planned<K>], links: &[Link<K>]) -> Vec<K> {
-    let mut waits: HashMap<K, usize> = tasks.iter().map(|task| (task.id, 0)).collect();
-    let mut next: HashMap<K, Vec<K>> = HashMap::new();
-    for link in links {
-        if waits.contains_key(&link.before)
-            && let Some(count) = waits.get_mut(&link.after)
-        {
-            *count += 1;
-            next.entry(link.before).or_default().push(link.after);
+    /// How many working days each task can slip before it pushes another task out or ends the project
+    /// later. A milestone has none of its own to give, so it is left out.
+    pub fn spare_days(&self) -> HashMap<K, i32> {
+        let Self {
+            tasks,
+            links,
+            calendar,
+            ..
+        } = self;
+        let by_id: HashMap<K, &Planned<K>> = tasks.iter().map(|task| (task.id, task)).collect();
+        let Some(end) = tasks.iter().map(|task| task.span.end).max() else {
+            return HashMap::new();
+        };
+        let mut spare: HashMap<K, i32> = HashMap::with_capacity(tasks.len());
+        for id in self.in_order().into_iter().rev() {
+            let Some(task) = by_id.get(&id) else {
+                continue;
+            };
+            let own = if task.milestone {
+                i32::MAX
+            } else {
+                calendar.between(task.span.end, end)
+            };
+            let least = links
+                .iter()
+                .filter(|link| link.before == id)
+                .filter_map(|link| {
+                    let after = by_id.get(&link.after).filter(|after| !after.locked)?;
+                    let limit = calendar.limit(link, task, after);
+                    let held = if link.rule.to_start() {
+                        after.span.start
+                    } else {
+                        after.span.end
+                    };
+                    let room = calendar.between(limit, held).max(0);
+                    Some(room.saturating_add(spare.get(&link.after).copied().unwrap_or(0)))
+                })
+                .fold(own, i32::min);
+            spare.insert(id, least);
         }
+        spare.retain(|id, _| by_id.get(id).is_some_and(|task| !task.milestone));
+        spare
     }
-    let mut ready: VecDeque<K> = tasks
-        .iter()
-        .map(|task| task.id)
-        .filter(|id| waits.get(id) == Some(&0))
-        .collect();
-    let mut order = Vec::with_capacity(tasks.len());
-    while let Some(id) = ready.pop_front() {
-        order.push(id);
-        for after in next.get(&id).into_iter().flatten() {
-            if let Some(count) = waits.get_mut(after) {
-                *count -= 1;
-                if *count == 0 {
-                    ready.push_back(*after);
+
+    /// Tasks ordered so each comes after everything it waits for. Tasks in a loop are left out; the
+    /// server never saves one.
+    fn in_order(&self) -> Vec<K> {
+        let Self { tasks, links, .. } = self;
+        let mut waits: HashMap<K, usize> = tasks.iter().map(|task| (task.id, 0)).collect();
+        let mut next: HashMap<K, Vec<K>> = HashMap::new();
+        for link in links {
+            if waits.contains_key(&link.before)
+                && let Some(count) = waits.get_mut(&link.after)
+            {
+                *count += 1;
+                next.entry(link.before).or_default().push(link.after);
+            }
+        }
+        let mut ready: VecDeque<K> = tasks
+            .iter()
+            .map(|task| task.id)
+            .filter(|id| waits.get(id) == Some(&0))
+            .collect();
+        let mut order = Vec::with_capacity(tasks.len());
+        while let Some(id) = ready.pop_front() {
+            order.push(id);
+            for after in next.get(&id).into_iter().flatten() {
+                if let Some(count) = waits.get_mut(after) {
+                    *count -= 1;
+                    if *count == 0 {
+                        ready.push_back(*after);
+                    }
                 }
             }
         }
+        order
     }
-    order
 }
 
 #[cfg(test)]
