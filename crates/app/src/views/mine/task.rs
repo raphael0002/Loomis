@@ -431,7 +431,7 @@ fn row(
         .child(status(task, &page, cx))
         .child(title(task, &page))
         .when(fit.wide, |row| row.child(project(task, &page, p.accent)))
-        .child(due(task, today, &page, cx))
+        .child(due(task, today, &page, cx).when(!fit.wide, Styled::w_auto))
         .child(timer(task, &group, focus.is_focused(window), &page, cx));
     div()
         .group(group)

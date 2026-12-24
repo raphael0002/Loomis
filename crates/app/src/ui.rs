@@ -803,18 +803,19 @@ pub(crate) fn breadcrumb(
         .id(id)
         .role(Role::Navigation)
         .aria_label("Breadcrumb")
+        .max_w_full()
+        .min_w_0()
         .flex()
         .items_center()
         .gap(px(6.))
         .text_size(px(13.))
         .line_height(px(17.))
         .text_color(mu)
-        .children(
-            parts
-                .into_iter()
-                .flat_map(|part| [div().child(part), div().child(icon(Icon::Chevron, 12., mu))]),
-        )
-        .child(div().text_color(page.tx2).child(current.into()))
+        .children(parts.into_iter().flat_map(|part| {
+            let next = div().flex_none().child(icon(Icon::Chevron, 12., mu));
+            [div().min_w_0().truncate().child(part), next]
+        }))
+        .child(div().flex_none().text_color(page.tx2).child(current.into()))
 }
 
 /// One cell of a v3 stat strip (`Reports.dc.html:103-105`): the name with a detail in its ink at
