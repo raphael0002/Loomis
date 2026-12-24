@@ -20,11 +20,15 @@ use super::{
         project_header::{self, Fit},
         view_bar,
     },
+    charts,
     menu::{self, Kind},
     work::{DAY_TARGET, Shown, Tab, stage_name},
 };
 use crate::{
-    components::segmented::{self, Size},
+    components::{
+        charts::card,
+        segmented::{self, Size},
+    },
     icons::Icon,
     scale::px,
     spots,
@@ -301,8 +305,17 @@ fn toolbar(
         .on_click(cx.listener(|this, _, window, cx| {
             this.toggle_work_menu(Kind::Group, window, cx);
         }));
+    let (charted, focus) = &work.charts;
+    let toggle =
+        card::toggle("work-charts", *charted, focus, p).on_click(cx.listener(|this, _, _, cx| {
+            if let Some(work) = this.work_mut() {
+                work.charts.0 = !work.charts.0;
+                cx.notify();
+            }
+        }));
     let bar = view_bar::frame("View")
         .child(view_bar::search_field(&work.search, &page))
+        .child(toggle)
         .child(
             div()
                 .relative()
@@ -481,6 +494,9 @@ pub(super) fn render(
     }
     let nothing = work.is_empty();
     let width = list::page_width(this, window);
+    let cards = this
+        .work()
+        .and_then(|work| charts::render(work, (today(), width), p, window, cx));
     let top = project_header::frame()
         .child(zone("work-title", p, |p| {
             div().children(header(this, width >= 560., p, cx))
@@ -491,6 +507,7 @@ pub(super) fn render(
                     .map(|work| strip("work-load", "Your workload", figures(work.shown(), p), p)),
             )
         }))
+        .children(cards)
         .child(zone("work-toolbar", p, |p| {
             div().children(toolbar(this, Fit::of(width, 900.), p, window, cx))
         }));

@@ -119,6 +119,7 @@ actions!(
         Project8,
         Project9,
         OpenPeople,
+        OpenWork,
         InvitePeople,
         ChangeRole,
         ChangeProjectRole,
@@ -259,6 +260,8 @@ impl EventEmitter<WorkspaceEvent> for Workspace {}
 )]
 pub(crate) struct Workspace {
     engine: Engine,
+    /// The server reports the open page draws from.
+    watched: Vec<client::InsightsOf>,
     title: SharedString,
     user_name: SharedString,
     focus: FocusHandle,
@@ -294,6 +297,8 @@ pub(crate) struct Workspace {
     narrow: bool,
     /// The People screen, shown instead of the issues while open.
     people: Option<people::People>,
+    /// People, what they logged and finished, shown instead of the issues while open.
+    work: Option<people::work::Screen>,
     /// Settings' Roles, with the changes not saved yet.
     roles: people::Roles,
     /// The Inbox, shown instead of the issues while open.
@@ -406,6 +411,7 @@ impl Workspace {
         Self::follow_prefs(&prefs, cx);
         Self {
             engine,
+            watched: Vec::new(),
             title,
             user_name,
             focus,
@@ -431,6 +437,7 @@ impl Workspace {
             peek: false,
             narrow: false,
             people: None,
+            work: None,
             roles: people::Roles::default(),
             inbox: None,
             budget: None,
@@ -519,6 +526,7 @@ impl Workspace {
         self.close_title_menu(window, cx);
         self.close_insights_menu(window, cx);
         self.close_reports_menu(window, cx);
+        self.close_work_popup(window, cx);
         self.close_timesheet_menu(window, cx);
         self.close_page_menu(window, cx);
         self.close_work_menu(window, cx);
@@ -1009,6 +1017,7 @@ impl Workspace {
         };
         self.close_menus(window, cx);
         self.close_people(window, cx);
+        self.close_work(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
         self.close_insights(window, cx);
@@ -1070,6 +1079,8 @@ impl Workspace {
     ) -> Option<gpui_kit::AnyElement> {
         let (id, shown) = if let Some(shown) = people::render(self, window, cx) {
             ("people", shown)
+        } else if let Some(shown) = people::work::render(self, window, cx) {
+            ("work", shown)
         } else if let Some(shown) = inbox::render(self, window, cx) {
             ("inbox", shown)
         } else if let Some(shown) = budget::render(self, window, cx) {
@@ -1169,6 +1180,7 @@ impl Workspace {
     /// People, the Inbox, Time & budget, Insights, Home or My tasks is shown instead of the issues.
     pub(super) fn screen_open(&self) -> bool {
         self.people.is_some()
+            || self.work.is_some()
             || self.inbox.is_some()
             || self.budget.is_some()
             || self.insights.is_some()
@@ -1187,6 +1199,7 @@ impl Workspace {
     fn page_focus(&self) -> &FocusHandle {
         let pages = [
             self.people.as_ref().map(|page| &page.focus),
+            self.work.as_ref().map(|page| &page.focus),
             self.inbox.as_ref().map(|page| &page.focus),
             self.budget.as_ref().map(|page| &page.focus),
             self.insights.as_ref().map(|page| &page.focus),
@@ -1215,6 +1228,9 @@ impl Workspace {
     fn step(&mut self, rows: isize, columns: isize, window: &mut Window, cx: &mut Context<Self>) {
         if self.people.is_some() {
             return self.step_person(rows, window, cx);
+        }
+        if self.work.is_some() {
+            return self.step_work(rows, window, cx);
         }
         if self.inbox.is_some() {
             return self.step_notification(rows, window, cx);
@@ -1316,7 +1332,7 @@ impl Workspace {
             self.focus.focus(window, cx);
             return;
         }
-        if self.close_people_popup(window, cx) {
+        if self.close_people_popup(window, cx) || self.close_work_popup(window, cx) {
             return;
         }
         if self.dialog.take().is_some()
@@ -1336,6 +1352,8 @@ impl Workspace {
             // The sheet lies over the page.
             || (self.sheet_fits() && self.panel_shown() && self.close_panel(window, cx))
             || self.close_people(window, cx)
+            || self.leave_worker(window, cx)
+            || self.close_work(window, cx)
             || self.leave_details(window, cx)
             || self.close_inbox(window, cx)
             || self.close_budget(window, cx)
@@ -1487,11 +1505,11 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::SaveMessage { .. }
         | Op::Unknown => return None,
     };
-    refused_edit(model, id)
+    refused_edit(model, op, id)
 }
 
-/// Why this user may not edit the task `id`.
-fn refused_edit(model: &client::Model, id: IssueId) -> Option<&'static str> {
+/// Why this user may not make the edit `op` to the task `id`.
+fn refused_edit(model: &client::Model, op: &Op, id: IssueId) -> Option<&'static str> {
     let issue = model.issue(id)?;
     let project = model.project(issue.project)?;
     let actor = model.actor(Some(issue.project))?;
@@ -1500,7 +1518,10 @@ fn refused_edit(model: &client::Model, id: IssueId) -> Option<&'static str> {
         assignee: issue.assignee,
     };
     if can(&actor, Action::EditIssue, &target) {
-        return None;
+        let dates = matches!(op, Op::UpdateIssue { patch, .. }
+            if patch.due.is_some() || patch.start.is_some());
+        return (dates && !can(&actor, Action::PlanTimeline, &target))
+            .then_some("You can't change dates in this project.");
     }
     Some(if actor.rights.level(Permission::EditTasks) == Level::Own {
         "You can edit only issues assigned to you."
@@ -1695,6 +1716,12 @@ fn refusals(refused: &[client::Rejection], name: impl Fn(&Op) -> Option<String>)
             (Op::SetSecurity { .. }, RejectCode::Invalid) => {
                 "You signed in that way yourself, so it stays on."
             }
+            (Op::SetSecurity { .. }, RejectCode::Conflict) => {
+                "An owner has no other way to sign in, so it stays on."
+            }
+            (Op::SetSecurity { .. }, RejectCode::NotFound) => {
+                "Sign out and in again first, so Loomis knows which way is yours."
+            }
             (_, code) => refusal(code),
         };
         return Some(match names.pop() {
@@ -1735,6 +1762,7 @@ impl Render for Workspace {
         // Read before the model: a change that lands in between is drawn again, never missed.
         self.drawn = Some(*self.engine.watch().borrow());
         planning::follow_zone(self.engine.model().time_zone());
+        self.follow_insights(cx);
         spots::redraw();
         theme::wave::begin(window, cx);
         self.fit_sidebar(window);
@@ -1939,6 +1967,7 @@ fn screen_actions(
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     [
         people::actions,
+        people::work::actions,
         time_zone::actions,
         inbox::actions,
         budget::actions,

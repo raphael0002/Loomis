@@ -4,7 +4,7 @@
 //! server applies each id once (ADR 0002). Writes made without a connection wait in the cache's
 //! outbox, so they survive a restart and go out in order once Loomis reconnects (P2-M08).
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError},
     thread::JoinHandle,
     time::Duration,
@@ -182,8 +182,8 @@ enum Command {
     /// Load the watched issue's comments older than this one. Dropped while offline: connecting
     /// loads the thread anew.
     Older(IssueId, CommentId),
-    /// Keep this project's Insights loaded and current; `None` stops.
-    Insights(Option<InsightsOf>),
+    /// Keep these Insights loaded and current, and no others.
+    Insights(Vec<InsightsOf>),
     /// Keep what the open conversation shows beside its messages loaded.
     Chat(OpenChat),
     /// Load these messages. Dropped while offline.
@@ -495,34 +495,44 @@ impl Engine {
         Ok(())
     }
 
-    /// Demo mode, which has no server: shows the Insights of `scope` from `seed`, a JSON list of
+    /// Demo mode, which has no server: shows the Insights of `scopes` from `seed`, a JSON list of
     /// `{ "project", "report" }` (`null` for the whole workspace), as if they had loaded.
     /// Projects not in it get no report.
-    pub fn open_seeded_insights(&self, scope: InsightsOf, seed: &str) -> Result<(), CacheError> {
+    pub fn open_seeded_insights(
+        &self,
+        scopes: impl IntoIterator<Item = InsightsOf>,
+        seed: &str,
+    ) -> Result<(), CacheError> {
         #[derive(serde::Deserialize)]
         struct Seeded {
             project: Option<ProjectId>,
             report: protocol::Report,
         }
-        let reports: Vec<Seeded> = serde_json::from_str(seed)?;
-        let report = reports
-            .into_iter()
-            .find(|seeded| seeded.project == scope.project())
-            .map(|seeded| seeded.report);
-        self.shared
-            .model()
-            .load_insights(Some(scope), scope.project(), report);
+        let mut reports: Vec<Seeded> = serde_json::from_str(seed)?;
+        let scopes: Vec<_> = scopes.into_iter().collect();
+        let mut model = self.shared.model();
+        model.watch_insights(&scopes);
+        for scope in &scopes {
+            let project = scope.project();
+            let seeded = reports.iter().position(|seeded| seeded.project == project);
+            let report = seeded.map(|at| reports.swap_remove(at).report);
+            model.load_insights(&scopes, project, report);
+        }
+        drop(model);
         self.shared.changed();
         Ok(())
     }
 
-    /// Keeps the Insights of `scope` loaded: now if online, and again after changes that touch it
-    /// or a reconnect. `None` drops them.
-    pub fn open_insights(&self, scope: Option<InsightsOf>) {
-        self.shared.model().watch_insights(scope);
+    /// Keeps the Insights of `scopes` loaded, the first ones first: now if online, and again
+    /// after changes that touch them or a reconnect. All others are dropped.
+    // ponytail: the server sends one report a second, so a workspace of 60 projects takes a
+    // minute to fill; one message for many reports if that is ever too slow.
+    pub fn open_insights(&self, scopes: impl IntoIterator<Item = InsightsOf>) {
+        let scopes: Vec<_> = scopes.into_iter().collect();
+        self.shared.model().watch_insights(&scopes);
         if let Some(commands) = &self.commands {
             // A closed channel means the thread is gone; there is nothing left to load.
-            let _ = commands.send(Command::Insights(scope));
+            let _ = commands.send(Command::Insights(scopes));
         }
     }
 
@@ -720,13 +730,56 @@ struct SyncTask {
     greeted: HashSet<Uuid>,
 }
 
-/// The watched Insights' requests: one in flight at a time, and one more after it when
-/// changes came in meanwhile.
+/// The watched Insights' requests: one in flight at a time, the ones out of date after it.
 #[derive(Default)]
 struct Watch {
-    scope: Option<InsightsOf>,
+    scopes: Vec<InsightsOf>,
     asked: bool,
-    stale: bool,
+    /// Still to ask for, the longest waiting first.
+    stale: VecDeque<InsightsOf>,
+}
+
+impl Watch {
+    /// Watches `scopes` and no others. Those watched before are current already.
+    fn watch(&mut self, scopes: Vec<InsightsOf>) {
+        self.stale.retain(|scope| scopes.contains(scope));
+        for scope in &scopes {
+            if !self.scopes.contains(scope) {
+                self.mark(*scope);
+            }
+        }
+        self.scopes = scopes;
+    }
+
+    fn mark(&mut self, scope: InsightsOf) {
+        if !self.stale.contains(&scope) {
+            self.stale.push_back(scope);
+        }
+    }
+
+    fn all_stale(&mut self) {
+        self.stale = self.scopes.iter().copied().collect();
+    }
+
+    /// Marks what `changes` reach; whether they reach any.
+    fn touch(&mut self, changes: &[Change]) -> bool {
+        let reached = |scope: &InsightsOf| changes.iter().any(|c| touches(&c.row, *scope));
+        let touched: Vec<_> = self.scopes.iter().copied().filter(reached).collect();
+        for scope in &touched {
+            self.mark(*scope);
+        }
+        !touched.is_empty()
+    }
+
+    /// The one to ask for now: none while an answer is due.
+    fn next(&mut self) -> Option<InsightsOf> {
+        if self.asked {
+            return None;
+        }
+        let scope = self.stale.pop_front();
+        self.asked = scope.is_some();
+        scope
+    }
 }
 
 /// Runs until the engine is dropped; dropping `stop` cancels whatever the task is awaiting.
@@ -872,7 +925,7 @@ impl SyncTask {
                     Some(Command::Chat(chat)) => self.chat = chat,
                     Some(Command::Away(away)) => self.away = away,
                     Some(Command::Watch(issue)) => self.watching = issue,
-                    Some(Command::Insights(scope)) => self.insights.scope = scope,
+                    Some(Command::Insights(scopes)) => self.insights.watch(scopes),
                     // Pending in the model; sent with the others once connected.
                     Some(Command::Send(mutation)) => self.keep(&mutation),
                 },
@@ -920,12 +973,11 @@ impl SyncTask {
         self.asked.clear();
         self.paged.clear();
         self.insights.asked = false;
-        self.insights.stale = false;
-        if let Some(scope) = self.insights.scope {
+        self.insights.all_stale();
+        if let Some(scope) = self.insights.next() {
             greeting.push(ClientMessage::LoadInsights {
                 project: scope.project(),
             });
-            self.insights.asked = true;
         }
         for message in greeting {
             let write = match &message {
@@ -987,7 +1039,7 @@ impl SyncTask {
                 Some(Command::Away(away)) => self.away = away,
                 Some(Command::Send(mutation)) => self.keep(&mutation),
                 Some(Command::Watch(issue)) => self.watching = issue,
-                Some(Command::Insights(scope)) => self.insights.scope = scope,
+                Some(Command::Insights(scopes)) => self.insights.watch(scopes),
             }
         }
     }
@@ -1024,6 +1076,7 @@ impl SyncTask {
                         Err(_) => return Ended::Closed(None),
                         // A snapshot forgets loaded threads.
                         Ok(Received::Snapshot) => {
+                            self.insights.all_stale();
                             if self.reload_history(socket).await.is_err()
                                 || self.reload_chat(socket).await.is_err()
                                 || self.ask_insights(socket).await.is_err()
@@ -1090,8 +1143,8 @@ impl SyncTask {
                             return why_closed(socket).await;
                         }
                     }
-                    Some(Command::Insights(scope)) => {
-                        self.insights.scope = scope;
+                    Some(Command::Insights(scopes)) => {
+                        self.insights.watch(scopes);
                         if self.ask_insights(socket).await.is_err() {
                             return why_closed(socket).await;
                         }
@@ -1195,17 +1248,11 @@ impl SyncTask {
         send(socket, ClientMessage::LoadMessages { scope, before }).await
     }
 
-    /// Asks for the watched Insights, or marks them stale while an answer is due.
+    /// Asks for the next stale Insights, unless an answer is still due.
     async fn ask_insights(&mut self, socket: &mut Socket) -> Result<(), Unsent> {
-        let Some(scope) = self.insights.scope else {
+        let Some(scope) = self.insights.next() else {
             return Ok(());
         };
-        if self.insights.asked {
-            self.insights.stale = true;
-            return Ok(());
-        }
-        self.insights.asked = true;
-        self.insights.stale = false;
         let project = scope.project();
         send(socket, ClientMessage::LoadInsights { project }).await
     }
@@ -1236,11 +1283,7 @@ impl SyncTask {
                 self.saved(applied)?;
                 self.shared.model().apply(&fresh, up_to);
                 self.look = true;
-                let touched = self
-                    .insights
-                    .scope
-                    .is_some_and(|scope| fresh.iter().any(|c| touches(&c.row, scope)));
-                if touched {
+                if self.insights.touch(&fresh) {
                     self.shared.changed();
                     return Ok(Received::Touched);
                 }
@@ -1283,15 +1326,17 @@ impl SyncTask {
             ),
             ServerMessage::Insights { project, report } => {
                 self.insights.asked = false;
-                self.shared
-                    .model()
-                    .load_insights(self.insights.scope, project, report.map(|r| *r));
+                self.shared.model().load_insights(
+                    &self.insights.scopes,
+                    project,
+                    report.map(|r| *r),
+                );
                 self.shared.changed();
-                // Changes came in while this was being worked out: ask once more.
-                return Ok(if self.insights.stale {
-                    Received::Touched
-                } else {
+                // More are waiting, or changes came in while this was being worked out.
+                return Ok(if self.insights.stale.is_empty() {
                     Received::Other
+                } else {
+                    Received::Touched
                 });
             }
             ServerMessage::Presence { user, viewing } => self.shared.model().see(user, viewing),
@@ -1349,7 +1394,7 @@ const fn paged(message: MessageRow) -> Change {
 enum Received {
     /// The last chunk of a snapshot replaced the model.
     Snapshot,
-    /// The watched project's Insights are out of date.
+    /// Some watched Insights are out of date.
     Touched,
     Other,
 }

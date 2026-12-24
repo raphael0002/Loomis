@@ -412,7 +412,6 @@ impl Render for ImportTasks {
             .map(|sheet| self.preview(sheet, &page, cx));
         ui::scrim(
             ui::dialog("import", "Import tasks", 480., &p)
-                .max_w_full()
                 .key_context(CONTEXT)
                 .on_action(
                     cx.listener(|this, _: &FocusNext, window, cx| this.cycle(true, window, cx)),

@@ -109,7 +109,7 @@ impl Workspace {
         log.older = None;
         let query = log.query(cx);
         self.fetch(
-            |people| &mut people.log.found,
+            |this| Some(&mut this.people.as_mut()?.log.found),
             after,
             async move |auth, token, workspace| auth.audit(&token, workspace, &query).await,
             cx,

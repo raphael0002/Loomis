@@ -2,7 +2,7 @@
 //! the app: a write becomes the same [`Op`] a client would send.
 use axum::{
     Json,
-    extract::{FromRequestParts, Path, Query, State},
+    extract::{FromRequestParts, Path, Query, RawPathParams, State},
     http::{StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
 };
@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use crate::{
     apply,
-    auth::{self, AuthError},
+    auth::{self, AuthError, Bearer},
     db::{self, DbError, Tx},
     http::{AppState, Authenticated},
     view::View,
@@ -130,7 +130,22 @@ impl FromRequestParts<AppState> for ApiUser {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.strip_prefix("Bearer "))
             .ok_or(ApiError::Unauthorized)?;
-        let (session, user) = auth::api_user(&state.pool, token).await?;
+        let (bearer, user) = auth::api_user(&state.pool, token).await?;
+        let session = match bearer {
+            Bearer::Session(id) => Some(id),
+            // It works in the workspace that lists it, where it can be seen and revoked.
+            Bearer::ApiToken(workspace) => {
+                let path = RawPathParams::from_request_parts(parts, state)
+                    .await
+                    .map_err(|_| ApiError::NotFound)?;
+                let asked =
+                    (path.iter()).find_map(|(name, id)| (name == "workspace").then_some(id));
+                if asked.and_then(|id| id.parse().ok()) != Some(workspace) {
+                    return Err(ApiError::NotMember);
+                }
+                None
+            }
+        };
         Ok(Self { user, session })
     }
 }

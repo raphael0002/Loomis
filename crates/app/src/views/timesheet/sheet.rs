@@ -36,6 +36,8 @@ pub(super) struct Share {
     pub(super) name: String,
     pub(super) colour: String,
     pub(super) minutes: u32,
+    /// Those minutes, Monday to Sunday.
+    pub(super) days: [u32; 7],
     pub(super) billable: u32,
     /// What its billable time is worth, for finance members; none when nothing is.
     pub(super) value: Option<String>,
@@ -183,7 +185,7 @@ impl Workspace {
             .copied()
             .filter(|e| place_in(monday, e.day).is_some())
             .collect();
-        let (projects, money) = shares(&model, &this_week);
+        let (projects, money) = shares(&model, &this_week, monday);
         let approval = model.week_approval(me, monday);
         let decided_by = approval
             .and_then(|week| week.decided_by)
@@ -268,7 +270,11 @@ fn tasks(
 }
 
 /// Each project's part of `entries`, and for finance members what their billable time is worth.
-fn shares(model: &client::Model, entries: &[&TimeEntryRow]) -> (Vec<Share>, Option<Value>) {
+fn shares(
+    model: &client::Model,
+    entries: &[&TimeEntryRow],
+    monday: Day,
+) -> (Vec<Share>, Option<Value>) {
     let me = model.me();
     let currency = model.currency().filter(|_| model.finance());
     let rates: Vec<Rate> = model
@@ -313,7 +319,14 @@ fn shares(model: &client::Model, entries: &[&TimeEntryRow]) -> (Vec<Share>, Opti
                 money.minor = money.minor.saturating_add(worth.value.minor());
                 money.unrated = money.unrated.saturating_add(worth.unrated_minutes);
             }
+            let mut days = [0; 7];
+            for work in &works {
+                if let Some(day) = place_in(monday, work.day).and_then(|at| days.get_mut(at)) {
+                    *day += work.minutes;
+                }
+            }
             Some(Share {
+                days,
                 name: project.name.clone(),
                 colour: project.color.clone(),
                 minutes: works.iter().map(|work| work.minutes).sum(),

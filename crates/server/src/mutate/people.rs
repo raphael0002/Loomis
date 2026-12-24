@@ -174,8 +174,10 @@ impl Write {
         // Whether someone sees money may come from the role.
         let members = db::member_rows(&mut self.tx, None).await?;
         for member in members.into_iter().filter(|m| m.role_id == Some(id)) {
-            let user = member.user.as_uuid();
-            self.log_in(None, Row::Member(member), user).await?;
+            let user = member.user;
+            self.log_in(None, Row::Member(member), user.as_uuid())
+                .await?;
+            self.recheck_invitations(user).await?;
         }
         Ok(())
     }
@@ -202,6 +204,7 @@ impl Write {
         if new.kind.guest() {
             self.end_leading(user).await?;
         }
+        self.recheck_invitations(user).await?;
         let what = format!(
             "Changed {} from {} to {}",
             member.name, current.name, new.name
@@ -367,11 +370,46 @@ impl Write {
         .await?;
         if suspended {
             self.end_sessions(user).await?;
+            self.recheck_invitations(user).await?;
         }
         let done = if suspended { "Suspended" } else { "Restored" };
         self.audit(Kind::Member, &format!("{done} {}", member.name))
             .await?;
         self.log_member(user, "update").await
+    }
+
+    /// Cancels the invitations `user` sent that they could not send any more.
+    async fn recheck_invitations(&mut self, user: UserId) -> Result<(), MutationError> {
+        let waiting = sqlx::query!(
+            "SELECT id, role_id, email FROM invitations WHERE invited_by = $1 \
+             AND used_at IS NULL AND cancelled_at IS NULL",
+            user.as_uuid()
+        )
+        .fetch_all(&mut *self.tx)
+        .await?;
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        let Some((sender, _)) = db::actor(&mut self.tx, user).await? else {
+            return Ok(());
+        };
+        for invitation in waiting {
+            let role = self.role(RoleId::from_uuid(invitation.role_id)).await?;
+            if can_invite_as(&sender, &held(&role)) {
+                continue;
+            }
+            let id = InvitationId::from_uuid(invitation.id);
+            sqlx::query!(
+                "UPDATE invitations SET cancelled_at = now() WHERE id = $1",
+                id.as_uuid()
+            )
+            .execute(&mut *self.tx)
+            .await?;
+            let what = format!("Cancelled the invitation for {}", invitation.email);
+            self.audit(Kind::Member, &what).await?;
+            self.log_invitation(id).await?;
+        }
+        Ok(())
     }
 
     async fn sign_out_member(&mut self, user: UserId) -> Result<(), MutationError> {
@@ -453,6 +491,14 @@ impl Write {
     }
 
     async fn end_sessions(&mut self, user: UserId) -> Result<(), MutationError> {
+        sqlx::query!(
+            "UPDATE api_tokens SET revoked_at = now() \
+             WHERE user_id = $1 AND workspace_id = $2 AND revoked_at IS NULL",
+            user.as_uuid(),
+            self.workspace.as_uuid()
+        )
+        .execute(&mut *self.tx)
+        .await?;
         let ended = sqlx::query_scalar!(
             "UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL \
              RETURNING id",

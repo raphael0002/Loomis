@@ -442,8 +442,8 @@ pub struct Model {
     /// Who else has which issue open; never stored.
     presence: HashMap<UserId, IssueId>,
     chat: chat::Chat,
-    /// The watched project's Insights; `None` inside while the server said there are none.
-    insights: Option<(InsightsOf, Option<protocol::Report>)>,
+    /// The watched Insights that came; `None` inside while the server said there are none.
+    insights: Vec<(InsightsOf, Option<protocol::Report>)>,
 }
 
 impl Model {
@@ -458,7 +458,7 @@ impl Model {
             pending: Vec::new(),
             histories: HashMap::new(),
             presence: HashMap::new(),
-            insights: None,
+            insights: Vec::new(),
         }
     }
 

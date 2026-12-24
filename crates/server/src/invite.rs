@@ -1,6 +1,6 @@
-//! Invitations: made by a member, or asked for through the workspace's invite link. Signing in with
-//! the invited address makes its person a member of each workspace that asked for them, once and
-//! while the invitation lasts.
+//! Invitations: made by a member, or asked for through the workspace's invite link. Someone who is in
+//! no workspace yet accepts by signing in with the invited address; anyone else on the page the mail
+//! links to. Each works once and while it lasts.
 use domain::{
     INVITE_DAYS, InvitationId, ProjectId, ProjectRole, RoleId, RoleKind, UserId, WorkspaceId,
     company_domain, invite_email, may_ask_to_join,
@@ -14,6 +14,9 @@ use crate::{
     db::{self, DbError, Tx},
     sync::Hub,
 };
+
+/// The most invitations of a workspace that wait at once because someone asked through its link.
+const ASKED_MAX: i64 = 50;
 
 /// An invitation to make.
 pub(crate) struct Invitation<'a> {
@@ -167,6 +170,16 @@ pub(crate) async fn ask(pool: &PgPool, hub: &Hub, code: &str, email: &str) -> Re
     if works != Some(true) || !owner.is_some_and(|owner| may_ask_to_join(&email, &owner)) {
         return Ok(());
     }
+    let asked = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "asked!" FROM invitations WHERE invited_by IS NULL
+           AND used_at IS NULL AND cancelled_at IS NULL AND expires_at > now()"#
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if asked >= ASKED_MAX {
+        tracing::warn!(%workspace, "too many people are asking to join");
+        return Ok(());
+    }
     let roles = db::role_rows(&mut tx, None).await?;
     let role = (roles.iter())
         .find(|role| role.kind == RoleKind::Member)
@@ -219,11 +232,15 @@ pub(crate) async fn waiting(pool: &PgPool, email: &str) -> Result<Vec<Uuid>, DbE
     Ok(found)
 }
 
-/// The workspace's name and the address of the invitation behind a link that still works.
-pub(crate) async fn by_link(
-    pool: &PgPool,
-    token: &str,
-) -> Result<Option<(String, String)>, DbError> {
+/// The invitation behind a mailed link that still works.
+pub(crate) struct Linked {
+    workspace: WorkspaceId,
+    /// The workspace's.
+    pub(crate) name: String,
+    pub(crate) email: String,
+}
+
+pub(crate) async fn by_link(pool: &PgPool, token: &str) -> Result<Option<Linked>, DbError> {
     let hash = crate::auth::hash_token(token);
     let mut tx = pool.begin().await?;
     // RLS `link` policy: the invitation with this link, whatever its workspace.
@@ -242,24 +259,65 @@ pub(crate) async fn by_link(
     let Some(found) = found else {
         return Ok(None);
     };
-    let mut tx = db::begin_read(pool, WorkspaceId::from_uuid(found.workspace_id)).await?;
+    let workspace = WorkspaceId::from_uuid(found.workspace_id);
+    let mut tx = db::begin_read(pool, workspace).await?;
     let name = sqlx::query_scalar!("SELECT name FROM workspaces")
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(Some((name, found.email)))
+    Ok(Some(Linked {
+        workspace,
+        name,
+        email: found.email,
+    }))
+}
+
+/// Whose invitation it is, if they are in a workspace already and so accept it on its page.
+pub(crate) async fn joins_here(pool: &PgPool, email: &str) -> Result<Option<UserId>, DbError> {
+    let user = sqlx::query_scalar!("SELECT id FROM users WHERE email = $1", email)
+        .fetch_optional(pool)
+        .await?
+        .map(UserId::from_uuid);
+    match user {
+        Some(user) if !crate::auth::workspaces_of(pool, user).await?.is_empty() => Ok(Some(user)),
+        _ => Ok(None),
+    }
+}
+
+/// Accepts `linked` for `user`, who proved the address by opening the link mailed to it.
+pub(crate) async fn accept_link(
+    pool: &PgPool,
+    hub: &Hub,
+    user: UserId,
+    linked: &Linked,
+) -> Result<(), DbError> {
+    let by = By {
+        user,
+        session: None,
+    };
+    accept_in(pool, hub, linked.workspace, by, &linked.email).await
 }
 
 /// Accepts every invitation waiting for `email`, whose owner just proved it by signing in.
 pub(crate) async fn accept(pool: &PgPool, hub: &Hub, by: By, email: &str) -> Result<(), DbError> {
     for workspace in waiting(pool, email).await? {
-        let workspace = WorkspaceId::from_uuid(workspace);
-        let writer = hub.writer(workspace).await;
-        let mut tx = db::begin_write(pool, workspace).await?;
-        let changes = join(&mut tx, workspace, by, email).await?;
-        tx.commit().await?;
-        writer.publish(changes);
+        accept_in(pool, hub, WorkspaceId::from_uuid(workspace), by, email).await?;
     }
+    Ok(())
+}
+
+async fn accept_in(
+    pool: &PgPool,
+    hub: &Hub,
+    workspace: WorkspaceId,
+    by: By,
+    email: &str,
+) -> Result<(), DbError> {
+    let writer = hub.writer(workspace).await;
+    let mut tx = db::begin_write(pool, workspace).await?;
+    let changes = join(&mut tx, workspace, by, email).await?;
+    tx.commit().await?;
+    writer.publish(changes);
     Ok(())
 }
 

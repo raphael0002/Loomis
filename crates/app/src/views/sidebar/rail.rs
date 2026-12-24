@@ -9,7 +9,7 @@ use gpui_kit::{
 use domain::{clock_text, seconds_clock_text};
 
 use super::{
-    Workspace, page_stops, projects, tip,
+    PEOPLE_PAGE, Workspace, page_stops, projects, tip,
     title_bar::{self, Menu},
     walked,
 };
@@ -19,8 +19,8 @@ use crate::{
     ui,
     views::{
         ColumnLeft, ColumnRight, CreateIssue, OpenHome, OpenInbox, OpenInsights, OpenMyIssues,
-        OpenPeople, OpenReports, OpenTimesheet, ToggleSidebar, mine::Kind, planning::issue_key,
-        time::Run,
+        OpenPeople, OpenReports, OpenTimesheet, OpenWork, ToggleSidebar, mine::Kind,
+        planning::issue_key, time::Run,
     },
 };
 
@@ -160,6 +160,17 @@ fn pages(
 ) -> Stateful<Div> {
     let stops = page_stops(this, &this.sidebar.rail_pages, window);
     let unread = this.engine.model().unread() > 0;
+    let people = this.has_work_page().then(|| {
+        button(
+            "rail-people",
+            "People, G then P",
+            Icon::NavMembers,
+            this.work.is_some(),
+            &stops[PEOPLE_PAGE],
+            p,
+        )
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenWork), cx))
+    });
     let nav = [
         button(
             "rail-home",
@@ -220,16 +231,18 @@ fn pages(
             p,
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInsights), cx)),
-        button(
-            "rail-settings",
-            "Settings, Ctrl+Shift+M",
-            Icon::Settings,
-            this.people.is_some(),
-            &stops[6],
-            p,
-        )
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx)),
-    ];
+    ]
+    .into_iter()
+    .chain(people)
+    .chain([button(
+        "rail-settings",
+        "Settings, Ctrl+Shift+M",
+        Icon::Settings,
+        this.people.is_some(),
+        &stops[7],
+        p,
+    )
+    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))]);
     let group = div()
         .id("rail-pages")
         .flex_none()
@@ -238,7 +251,12 @@ fn pages(
         .items_center()
         .gap(px(4.))
         .children(nav);
-    walked(group, |focus| &focus.rail_pages, |_, _, _| {}, cx)
+    walked(
+        group,
+        |this| this.shown_pages(&this.sidebar.rail_pages),
+        |_, _, _| {},
+        cx,
+    )
 }
 
 /// One button per project, all of them one Tab stop: the focused one, else the selected project,
@@ -435,7 +453,7 @@ pub(super) fn render(
                 .items_center()
                 .gap(px(4.))
                 .children(shortcuts),
-            |focus| &focus.rail_projects,
+            |this| this.sidebar.rail_projects.clone(),
             |focus, at, _| focus.rail_scroll.scroll_to_item(at),
             cx,
         ))

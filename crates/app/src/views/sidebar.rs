@@ -20,8 +20,8 @@ use gpui_kit::{
 
 use super::{
     ColumnLeft, ColumnRight, CreateIssue, CreateWorkspace, LogOut, OpenHome, OpenInbox,
-    OpenInsights, OpenMyIssues, OpenPeople, OpenReports, OpenTimesheet, ToggleSidebar, ToggleTheme,
-    Workspace, menu,
+    OpenInsights, OpenMyIssues, OpenPeople, OpenReports, OpenTimesheet, OpenWork, ToggleSidebar,
+    ToggleTheme, Workspace, menu,
     mine::Kind,
     title_bar::{self, Menu},
     workspaces::Space,
@@ -40,6 +40,8 @@ pub(super) const WIDTH: f32 = 264.;
 pub(super) const RAIL: f32 = 68.;
 /// The narrowest window that has room for the whole sidebar (`breakpoints_px`, `tokens.json`).
 pub(super) const WHOLE: f32 = 1100.;
+/// Where People stands among the pages.
+const PEOPLE_PAGE: usize = 6;
 const MIN_WIDTH: f32 = 210.;
 const MAX_WIDTH: f32 = 320.;
 /// How close to the left edge the pointer must come to peek a collapsed sidebar.
@@ -62,10 +64,10 @@ pub(super) struct Fold {
 pub(super) struct Focus {
     create: FocusHandle,
     collapse: FocusHandle,
-    /// Home, Inbox, My tasks, Timesheet, Reports, Insights and Settings, from the top.
-    pages: [FocusHandle; 7],
+    /// Home, Inbox, My tasks, Timesheet, Reports, Insights, People and Settings, from the top.
+    pages: [FocusHandle; 8],
     /// The same pages on the rail, which a peek shows beside the whole sidebar.
-    rail_pages: [FocusHandle; 7],
+    rail_pages: [FocusHandle; 8],
     /// The rail's projects as last drawn.
     rail_projects: Vec<FocusHandle>,
     rail_scroll: ScrollHandle,
@@ -193,12 +195,12 @@ fn pitch(scale: f32) -> Pixels {
 /// scrolls the row at a place into view.
 fn walked(
     group: Stateful<Div>,
-    rows: fn(&Focus) -> &[FocusHandle],
+    rows: fn(&Workspace) -> Vec<FocusHandle>,
     show: fn(&Focus, usize, &Window),
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let step = move |this: &Workspace, by: isize, window: &mut Window, cx: &mut App| {
-        let rows = rows(&this.sidebar);
+        let rows = rows(this);
         let at = rows.iter().position(|row| row.is_focused(window));
         let next = at.and_then(|at| at.checked_add_signed(by));
         if let Some((next, row)) = next.and_then(|next| Some((next, rows.get(next)?))) {
@@ -759,8 +761,8 @@ fn nav_page(
     })
 }
 
-/// The main pages, in the design's order: Home, Inbox, My tasks, Timesheet, Reports, Insights
-/// and Settings.
+/// The main pages, in the design's order: Home, Inbox, My tasks, Timesheet, Reports, Insights,
+/// People and Settings.
 fn nav(
     this: &Workspace,
     mine: usize,
@@ -831,11 +833,27 @@ fn nav(
             }),
         )
         .children(plain_pages(this, &stops, p));
-    walked(group, |focus| &focus.pages, Focus::show_page, cx)
+    walked(
+        group,
+        |this| this.shown_pages(&this.sidebar.pages),
+        Focus::show_page,
+        cx,
+    )
+}
+
+impl Workspace {
+    /// The handles of the pages this person has, from the top: a guest has none under People.
+    fn shown_pages(&self, pages: &[FocusHandle; 8]) -> Vec<FocusHandle> {
+        let mut shown = pages.to_vec();
+        if !self.has_work_page() {
+            shown.remove(PEOPLE_PAGE);
+        }
+        shown
+    }
 }
 
 /// The pages' handles, one of them a Tab stop: the focused one, else the open page, else Home.
-fn page_stops(this: &Workspace, pages: &[FocusHandle; 7], window: &Window) -> [FocusHandle; 7] {
+fn page_stops(this: &Workspace, pages: &[FocusHandle; 8], window: &Window) -> [FocusHandle; 8] {
     let open = [
         this.showing(Kind::Home),
         this.inbox.is_some(),
@@ -843,6 +861,7 @@ fn page_stops(this: &Workspace, pages: &[FocusHandle; 7], window: &Window) -> [F
         this.timesheet.is_some(),
         this.reports.is_some(),
         this.insights.is_some(),
+        this.work.is_some(),
         this.people.is_some(),
     ];
     let stop = pages
@@ -853,15 +872,27 @@ fn page_stops(this: &Workspace, pages: &[FocusHandle; 7], window: &Window) -> [F
     std::array::from_fn(|at| pages[at].clone().tab_stop(at == stop))
 }
 
-/// The nav's pages with no count: Timesheet, Reports, Insights and Settings.
+/// The nav's pages with no count: Timesheet, Reports, Insights, People for those with a page
+/// there, and Settings.
 fn plain_pages(
     this: &Workspace,
-    stops: &[FocusHandle; 7],
+    stops: &[FocusHandle; 8],
     p: &theme::Palette,
-) -> [Stateful<Div>; 4] {
+) -> impl Iterator<Item = Stateful<Div>> {
     let page = |id, name, label, glyph, current, focus: &FocusHandle| {
         nav_page(id, name, label, (glyph, current), focus, p)
     };
+    let people = this.has_work_page().then(|| {
+        page(
+            "people-entry",
+            "People",
+            "People, G then P".to_owned(),
+            Icon::NavMembers,
+            this.work.is_some(),
+            &stops[PEOPLE_PAGE],
+        )
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenWork), cx))
+    });
     [
         page(
             "timesheet-entry",
@@ -890,16 +921,18 @@ fn plain_pages(
             &stops[5],
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInsights), cx)),
-        page(
-            "settings-entry",
-            "Settings",
-            "Settings, Ctrl+Shift+M".to_owned(),
-            Icon::Settings,
-            this.people.is_some(),
-            &stops[6],
-        )
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx)),
     ]
+    .into_iter()
+    .chain(people)
+    .chain([page(
+        "settings-entry",
+        "Settings",
+        "Settings, Ctrl+Shift+M".to_owned(),
+        Icon::Settings,
+        this.people.is_some(),
+        &stops[7],
+    )
+    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))])
 }
 
 /// A workspace's radio. The chosen one is the accent pill with a white mark, the design's drop

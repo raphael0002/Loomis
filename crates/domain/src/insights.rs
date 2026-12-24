@@ -44,6 +44,24 @@ pub fn weekly_throughput(done: &[Day], today: Day, weeks: u16) -> Vec<u32> {
     counts
 }
 
+/// How many of `days` fall on each day from `first` to `last`.
+pub fn daily_counts(days: &[Day], first: Day, last: Day) -> Vec<u32> {
+    let length = usize::try_from(last.days() - first.days() + 1).unwrap_or(0);
+    let mut counts = vec![0_u32; length];
+    for day in days {
+        let at = usize::try_from(day.days() - first.days()).ok();
+        if let Some(count) = at.and_then(|at| counts.get_mut(at)) {
+            *count += 1;
+        }
+    }
+    counts
+}
+
+/// How dark a day with `n` on it is: 0 for none, then a step for every two, up to 4.
+pub fn heat_level(n: u32) -> usize {
+    usize::try_from(n.div_ceil(2).min(4)).unwrap_or(4)
+}
+
 /// The straight plan from 0 at `start` to `budget` at `target`, read at `day`; flat outside.
 pub fn plan_at(budget: i64, start: Day, target: Day, day: Day) -> i64 {
     let length = i128::from(target.days() - start.days()).max(0);
@@ -75,15 +93,92 @@ pub fn cumulative_cost(project: ProjectId, entries: &[Work], rates: &[Rate]) -> 
 
 /// Cost over the last 28 days to `today`, per week (half up), from running totals by day.
 pub fn burn_rate(cumulative: &[(Day, i64)], today: Day) -> i64 {
-    let at = |day: Day| {
-        cumulative
-            .iter()
-            .take_while(|(d, _)| *d <= day)
-            .last()
-            .map_or(0, |(_, cost)| *cost)
-    };
-    let spent = i128::from(at(today)) - i128::from(at(today.plus(-28)));
+    let spent =
+        i128::from(total_at(cumulative, today)) - i128::from(total_at(cumulative, today.plus(-28)));
     i64::try_from((spent + 2).div_euclid(4)).unwrap_or(0)
+}
+
+/// A running total as it stood at the end of `day`.
+fn total_at(cumulative: &[(Day, i64)], day: Day) -> i64 {
+    cumulative
+        .iter()
+        .take_while(|(d, _)| *d <= day)
+        .last()
+        .map_or(0, |(_, total)| *total)
+}
+
+/// A running total at the end of each of the `weeks` weeks ending `today`, oldest first.
+pub fn weekly_totals(cumulative: &[(Day, i64)], today: Day, weeks: u16) -> Vec<i64> {
+    (0..i32::from(weeks))
+        .rev()
+        .map(|ago| total_at(cumulative, today.plus(-7 * ago)))
+        .collect()
+}
+
+/// What each of the `weeks` weeks ending `today` added to a running total, oldest first.
+pub fn weekly_gains(cumulative: &[(Day, i64)], today: Day, weeks: u16) -> Vec<i64> {
+    weekly_totals(cumulative, today, weeks.saturating_add(1))
+        .windows(2)
+        .map(|pair| pair[1].saturating_sub(pair[0]))
+        .collect()
+}
+
+/// What the amounts of each of the `weeks` weeks ending `today` add up to, oldest first.
+pub fn weekly_sums(amounts: &[(Day, u32)], today: Day, weeks: u16) -> Vec<u32> {
+    let mut sums = vec![0_u32; usize::from(weeks)];
+    for (day, amount) in amounts {
+        if let Some(sum) = week_of(*day, today, weeks).and_then(|week| sums.get_mut(week)) {
+            *sum = sum.saturating_add(*amount);
+        }
+    }
+    sums
+}
+
+/// How long a budget lasts at the pace of late.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Lasts {
+    /// Nothing is left of it.
+    UsedUp,
+    /// The day its last unit goes.
+    Until(Day),
+    /// Nothing went lately, or so little that the budget outlasts ten years.
+    Open,
+}
+
+/// The day `spent` reaches `budget` when `weekly` more goes each week from `today` on.
+pub fn lasts_until(budget: i64, spent: i64, weekly: i64, today: Day) -> Lasts {
+    let left = i128::from(budget) - i128::from(spent);
+    if left <= 0 {
+        return Lasts::UsedUp;
+    }
+    if weekly <= 0 {
+        return Lasts::Open;
+    }
+    let weekly = i128::from(weekly);
+    let days = (left * 14 + weekly) / (weekly * 2);
+    match i32::try_from(days) {
+        Ok(days) if days <= 3650 => Lasts::Until(today.plus(days)),
+        _ => Lasts::Open,
+    }
+}
+
+/// The top of a chart's axis: four even, round steps that hold `most` with a little air over it.
+pub fn axis_top(most: u64) -> u64 {
+    /// The round steps from 1 to 10, in tenths.
+    const STEPS: [u128; 10] = [10, 15, 20, 25, 30, 40, 50, 60, 80, 100];
+    let room = (u128::from(most.max(1)) * 27).div_ceil(100);
+    let mut unit = 1;
+    loop {
+        let step = STEPS
+            .iter()
+            .map(|step| step * unit)
+            // Half a task is no step.
+            .find(|step| step % 10 == 0 && step / 10 >= room);
+        if let Some(step) = step {
+            return u64::try_from(step / 10 * 4).unwrap_or(u64::MAX);
+        }
+        unit *= 10;
+    }
 }
 
 /// A project's start and target dates as typed.
@@ -130,7 +225,7 @@ pub fn days_tenths(hours: u32) -> u32 {
 }
 
 /// Which of the `weeks` weeks ending `today` holds `day`, oldest first; `None` outside them.
-fn week_of(day: Day, today: Day, weeks: u16) -> Option<usize> {
+pub(crate) fn week_of(day: Day, today: Day, weeks: u16) -> Option<usize> {
     let first = today.plus(1 - 7 * i32::from(weeks));
     if day < first || day > today {
         return None;
@@ -195,6 +290,16 @@ pub fn change(before: u64, now: u64) -> Option<Change> {
         percent: u32::try_from(percent).unwrap_or(u32::MAX),
         up: now > before,
     })
+}
+
+/// Tasks not finished yet (backlog, to do or started) at the end of each of the `weeks` weeks
+/// ending `today`. `None` before the first count.
+pub fn weekly_open(flow: &[(Day, [u32; 5])], today: Day, weeks: u16) -> Vec<Option<u32>> {
+    let open: Vec<(Day, u32)> = flow
+        .iter()
+        .map(|(day, counts)| (*day, counts[..3].iter().sum()))
+        .collect();
+    weekly_samples(&open, today, weeks)
 }
 
 /// Tasks by status for each of the `weeks` weeks ending `today`, each read at its last day:

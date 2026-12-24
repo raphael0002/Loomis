@@ -395,7 +395,7 @@ pub(super) fn field_box(page: &PageColors) -> Div {
 
 /// A dialog's focus: itself, and the stops Tab wraps between.
 pub(super) struct Ends {
-    all: FocusHandle,
+    pub(super) all: FocusHandle,
     pub(super) first: FocusHandle,
     pub(super) last: FocusHandle,
 }
@@ -491,7 +491,7 @@ impl Dialog {
 }
 
 /// Tab that left the dialog goes to its other end.
-fn stay_inside(
+pub(super) fn stay_inside(
     (all, end): &(FocusHandle, FocusHandle),
     window: &mut Window,
     cx: &mut gpui_kit::App,

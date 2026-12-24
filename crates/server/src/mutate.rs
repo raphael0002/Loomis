@@ -680,6 +680,12 @@ impl Write {
         }
         let (before, visibility) = self.editable(id).await?;
         let project = before.project;
+        if patch.due.is_some() || patch.start.is_some() {
+            let (actor, _) = self.in_project(project).await?;
+            if !can(&actor, Action::PlanTimeline, &visibility_only(visibility)) {
+                return Err(reject(RejectCode::Forbidden));
+            }
+        }
         let assignee = match patch.assignee {
             Some(Assignee::User(user)) => {
                 self.require_assignable(user, project, visibility).await?;

@@ -37,12 +37,17 @@ use super::{
 };
 use crate::theme::wave::zone;
 use crate::{
-    components::segmented::{self, Size},
+    components::{
+        charts::{THIN, card},
+        segmented::{self, Size},
+    },
     icons::Icon,
     scale::px,
     theme::{self, Palette},
     ui::{self, tokens},
 };
+
+mod charts;
 
 /// A new sprint runs two weeks.
 const SPRINT_DAYS: i32 = 14;
@@ -104,6 +109,8 @@ pub(super) struct Screen {
     kinds: [FocusHandle; 4],
     order: BacklogOrder,
     sort: FocusHandle,
+    /// Whether the charts show, and the button that hides them.
+    charts: (bool, FocusHandle),
     view: FocusHandle,
     new_item: FocusHandle,
     /// The next item's title, added by Enter, and its type.
@@ -239,6 +246,7 @@ impl Workspace {
                 kinds: [(); 4].map(|()| cx.focus_handle().tab_stop(true)),
                 order: BacklogOrder::Priority,
                 sort: cx.focus_handle().tab_stop(true),
+                charts: (true, cx.focus_handle().tab_stop(true)),
                 view: cx.focus_handle().tab_stop(true),
                 new_item: cx.focus_handle().tab_stop(true),
                 draft,
@@ -561,7 +569,7 @@ pub(super) fn render(
     let (backlog, target) = this.plan_board(project);
     let capacity = this.velocity_points(project);
     let screen = this.backlog.as_ref()?;
-    let (query, kind) = (screen.query.clone(), screen.kind);
+    let (query, kind, charts) = (screen.query.clone(), screen.kind, screen.charts.0);
     let people = screen.people.clone();
     let planned = target.as_ref().map_or(&[][..], |target| &target.items[..]);
     let counts = type_counts(planned, &backlog);
@@ -569,11 +577,11 @@ pub(super) fn render(
         let figures = health(planned, &backlog, target.as_ref(), p);
         kit::figures("backlog-health", "Backlog health", figures, p)
     });
-    let summary = format!(
-        "{} \u{b7} {}",
-        count(counts[0]),
-        point_count(points(planned) + points(&backlog))
-    );
+    let all_points = points(planned) + points(&backlog);
+    let summary = format!("{} \u{b7} {}", count(counts[0]), point_count(all_points));
+    let lists = [planned, &backlog];
+    let charts =
+        charts.then(|| charts::render(this, project, lists, (capacity, width), &p, window, cx));
     // Which list the item under the pointer comes from: true for the sprint.
     let from_sprint = screen
         .drag
@@ -636,6 +644,7 @@ pub(super) fn render(
                 .gap(px(18.))
                 .child(header)
                 .child(sprints::rise("backlog-health-in", strip, 0))
+                .children(charts)
                 .child(toolbar)
                 .child(columns(width, left, right)),
         );
@@ -826,6 +835,7 @@ fn toolbar(
         return div();
     };
     let kind = screen.kind;
+    let narrow = this.page_width(window) <= THIN;
     let tabs: Vec<_> = KINDS
         .iter()
         .zip(&screen.kinds)
@@ -840,8 +850,8 @@ fn toolbar(
                 Size::Large,
                 p.mode,
             )
-            .px(px(13.))
-            .gap(px(7.))
+            .px(px(if narrow { 6. } else { 13. }))
+            .gap(px(if narrow { 4. } else { 7. }))
             .on_click(cx.listener(move |this, _, _, cx| this.show_kind(each, cx)))
             .child(*name)
             .child(
@@ -855,6 +865,15 @@ fn toolbar(
         })
         .collect();
     let (search, new_item) = (screen.search.clone(), screen.new_item.clone());
+    let (charts, focus) = screen.charts.clone();
+    let charts = card::toggle("backlog-charts", charts, &focus, p).on_click(cx.listener(
+        |this, _, _, cx| {
+            if let Some(screen) = &mut this.backlog {
+                screen.charts.0 = !screen.charts.0;
+                cx.notify();
+            }
+        },
+    ));
     let sort = sort_button(this, p, cx);
     let search = kit::search_field(
         ("backlog-search", "Search backlog"),
@@ -871,6 +890,7 @@ fn toolbar(
         .child(segmented::track("backlog-types", "Type", Size::Large, p.mode).children(tabs))
         .child(div().flex_1())
         .child(search)
+        .child(charts)
         .child(sort)
         .child(
             ui::primary("backlog-new-item", "New item", &new_item, p)

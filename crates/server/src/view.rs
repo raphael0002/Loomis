@@ -305,6 +305,15 @@ impl View {
         self.may(project, Action::ViewProject)
     }
 
+    /// The projects this member manages, whose webhooks they get.
+    pub(crate) fn managed(&self) -> HashSet<ProjectId> {
+        self.projects
+            .keys()
+            .copied()
+            .filter(|&project| self.may(project, Action::ManageProject))
+            .collect()
+    }
+
     /// What this member may do beyond their projects: a client whose copy was made with other
     /// access than this needs a new one.
     pub(crate) fn access(&self) -> (RoleKind, Rights, HashSet<UserId>) {
@@ -326,6 +335,16 @@ impl View {
         reaches(
             &self.actor,
             Permission::SeeTime,
+            user,
+            self.team.contains(&user),
+        )
+    }
+
+    /// Whether this member opens the page of what `user` worked on.
+    pub(crate) fn sees_work_of(&self, user: UserId) -> bool {
+        reaches(
+            &self.actor,
+            Permission::SeePeople,
             user,
             self.team.contains(&user),
         )

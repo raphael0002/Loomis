@@ -1,17 +1,21 @@
 //! A project's tasks by status over time, and how long each finished task took
 //! (`Insights.dc.html:125-136`).
+use std::{rc::Rc, time::Duration};
+
 use crate::scale::px;
 use domain::{Day, days_tenths, percentile};
 use gpui_kit::{
-    AnyElement, Div, FontWeight, PathBuilder, Rgba, Role, SharedString, Stateful, canvas, div,
-    prelude::*, relative,
+    Animation, AnimationExt, AnyElement, App, Bounds, Div, Entity, FontWeight, PathBuilder, Pixels,
+    Rgba, Role, SharedString, Stateful, Window, canvas, div, prelude::*, relative,
 };
 
-use super::{
-    super::{Workspace, planning::date_text},
-    Part, card, card_head, dashed, days_text, swatch, tasks_text,
-};
+use super::{super::planning::date_text, days_text, tasks_text};
 use crate::{
+    components::charts::{
+        DRAW, Spot, Walk,
+        card::{card, card_head},
+        dashes, reveal, stop, swatch, trace, walk_keys,
+    },
     theme,
     ui::{
         frac, plot_at,
@@ -25,9 +29,6 @@ const PLOT: f32 = 200.;
 const FILL: f32 = 0.96;
 /// The scatter's axis labels stand this far left of it.
 const GUTTER: f32 = 24.;
-/// Side by side from a 900 px page up: half of what its padding and the gap leave.
-pub(super) const HALF_PAGE: f32 = 414.;
-
 /// What stands at the right of a chart's head.
 fn note(text: String, page: &PageColors) -> Div {
     div().text_size(px(12.5)).text_color(page.mu).child(text)
@@ -55,13 +56,19 @@ fn legend<const N: usize>(items: [(Rgba, &'static str, String); N], page: &PageC
         .text_size(px(12.))
         .text_color(page.mu)
         .children(items.map(|(colour, name, value)| {
-            swatch(colour, name).child(
-                div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .font_features(theme::tabular())
-                    .text_color(page.tx2)
-                    .child(value),
-            )
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(swatch(9., colour))
+                .child(name)
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .font_features(theme::tabular())
+                        .text_color(page.tx2)
+                        .child(value),
+                )
         }))
 }
 
@@ -85,11 +92,13 @@ fn nothing(id: &'static str, text: &'static str, page: &PageColors) -> AnyElemen
 pub(super) fn flow_card(
     weeks: &[[u32; 3]],
     (starts, today): (&[Day], Day),
-    hov: Option<usize>,
     p: &theme::Palette,
-    cx: &mut Context<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
+    let spot = Spot::of("insights-flow-spot", weeks.len(), window, cx);
+    let hov = spot.read(cx).shown(window);
     let colours = tokens::flow_bands(p.mode);
     let week = |at: usize| {
         let day = starts.get(at).copied().unwrap_or(today);
@@ -113,24 +122,22 @@ pub(super) fn flow_card(
         let column = weeks.iter().enumerate().map(|(at, [done, doing, todo])| {
             // The first and last week stand at the edges, so their columns are half as wide.
             let edge = at == 0 || at + 1 == weeks.len();
-            div()
+            let said = format!(
+                "{}: {done} finished, {doing} in progress or review, {todo} to do",
+                week(at)
+            );
+            let column = div()
                 .id(("insights-flow-week", at))
                 .debug_selector(move || format!("insights-flow-{at}"))
-                .role(Role::Image)
-                .aria_label(SharedString::from(format!(
-                    "{}: {done} finished, {doing} in progress or review, {todo} to do",
-                    week(at)
-                )))
                 .h_full()
-                .w(relative(frac(1, steps) * if edge { 0.5 } else { 1. }))
-                .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
-                    this.hover_chart(Part::Flow, at, *inside, cx);
-                }))
+                .w(relative(frac(1, steps) * if edge { 0.5 } else { 1. }));
+            stop(column, at, said, &spot, cx)
         });
+        let play = format!("insights-flow-draw-{}", weeks.len());
         div()
             .relative()
             .h(px(PLOT))
-            .child(bands(weeks, top, colours).absolute().inset_0())
+            .child(bands(play, weeks, top, colours))
             .children(hov.map(|at| {
                 div()
                     .absolute()
@@ -165,34 +172,37 @@ pub(super) fn flow_card(
         ))
 }
 
-/// The three bands, each from the one below it up.
-fn bands(weeks: &[[u32; 3]], top: u32, colours: [Rgba; 3]) -> gpui_kit::Canvas<()> {
+/// The three bands: each edge a smooth line, drawn from the top one down so that the lower ones
+/// cover it.
+fn bands(play: String, weeks: &[[u32; 3]], top: u32, colours: [Rgba; 3]) -> impl IntoElement {
     let steps = i64::try_from(weeks.len()).unwrap_or(1) - 1;
     let edge = |upto: usize| -> Vec<(f32, f32)> {
         (0_i64..)
             .zip(weeks)
             .map(|(at, week)| {
-                let sum: u32 = week[..upto].iter().sum();
+                let sum: u32 = week[..=upto].iter().sum();
                 (frac(at, steps), frac(sum.into(), top.into()) * FILL)
             })
             .collect()
     };
-    let outlines = [0, 1, 2].map(|band| {
-        let mut outline = edge(band + 1);
-        outline.extend(edge(band).into_iter().rev());
-        outline
-    });
-    canvas(
-        |_, _, _| {},
-        move |bounds, (), window, _| {
-            for (outline, colour) in outlines.iter().zip(colours) {
-                let points: Vec<_> = outline.iter().map(|xy| plot_at(bounds, *xy)).collect();
-                let mut area = PathBuilder::fill();
-                area.add_polygon(&points, true);
-                if let Ok(path) = area.build() {
-                    window.paint_path(path, colour);
-                }
-            }
+    let edges = Rc::new([2, 1, 0].map(|band| (edge(band), colours[band])));
+    div().absolute().inset_0().with_animation(
+        SharedString::from(play),
+        Animation::new(Duration::from_millis(900)),
+        move |plot, t| {
+            let edges = edges.clone();
+            let paint = move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+                window.with_content_mask(Some(reveal(bounds, 0., t * DRAW)), |window| {
+                    for (edge, colour) in edges.iter() {
+                        let mut area = PathBuilder::fill();
+                        trace(&mut area, edge, Some(0.), |xy| plot_at(bounds, xy));
+                        if let Ok(path) = area.build() {
+                            window.paint_path(path, *colour);
+                        }
+                    }
+                });
+            };
+            plot.child(canvas(|_, _, _| {}, paint).size_full())
         },
     )
 }
@@ -201,11 +211,14 @@ fn bands(weeks: &[[u32; 3]], top: u32, colours: [Rgba; 3]) -> gpui_kit::Canvas<(
 pub(super) fn finish_card(
     done: &[(Day, u32)],
     (starts, today): (&[Day], Day),
-    hov: Option<usize>,
     p: &theme::Palette,
-    cx: &mut Context<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
+    let walk = Walk::of("insights-finish-walk", window, cx);
+    let last = done.len().saturating_sub(1);
+    let hov = walk.read(cx).shown(last, window);
     let said = |&(day, hours): &(Day, u32)| {
         format!(
             "Finished {} after {}",
@@ -245,15 +258,6 @@ pub(super) fn finish_card(
     let grid = (0..=days)
         .step_by(step)
         .map(|day| grid_line(day, up(day * 24), &page));
-    let level = |hours: u32, colour: Rgba| {
-        div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom(relative(up(hours)))
-            .h(px(1.5))
-            .child(dashed(colour))
-    };
     let first = starts.first().copied().unwrap_or(today);
     let span = i64::from(today.days() - first.days() + 1) * 2;
     let dots = done.iter().enumerate().map(|(at, task)| {
@@ -269,22 +273,28 @@ pub(super) fn finish_card(
             (x, up(hours)),
             colour,
             said(task),
-            cx,
+            &walk,
         )
     });
+    let dots: Vec<_> = dots.collect();
+    // One tab stop for every dot; the arrows walk them by day.
+    let plot = div()
+        .id("insights-dots")
+        .role(Role::Group)
+        .aria_label(format!(
+            "{title}, {}",
+            hov.and_then(|at| done.get(at))
+                .map_or_else(String::new, said)
+        ))
+        .relative()
+        .h(px(PLOT))
+        .ml(px(GUTTER))
+        .children(grid)
+        .child(level(up(median), page.acc))
+        .child(level(up(p85), tokens::MARK_DOING))
+        .children(dots);
     shell
-        .child(
-            div()
-                .relative()
-                .h(px(PLOT))
-                .ml(px(GUTTER))
-                .border_b_1()
-                .border_color(page.b2)
-                .children(grid)
-                .child(level(median, page.acc))
-                .child(level(p85, tokens::MARK_DOING))
-                .children(dots),
-        )
+        .child(walk_keys(plot, &walk, (last, 1), cx))
         .child(axis(starts, GUTTER, today, &page))
         .child(legend(
             [
@@ -303,14 +313,26 @@ pub(super) fn finish_card(
         ))
 }
 
+/// A dashed line across the plot, `at` of its height.
+fn level(at: f32, colour: Rgba) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom(relative(at))
+        .h(px(1.5))
+        .child(dashes(colour, 1.5))
+}
+
 /// The `at`th finished task, half as large again under the pointer, its centre at `x`, `y`.
 fn dot(
     (at, on): (usize, bool),
     (x, y): (f32, f32),
     colour: Rgba,
     label: String,
-    cx: &mut Context<Workspace>,
+    walk: &Entity<Walk>,
 ) -> Stateful<Div> {
+    let walk = walk.clone();
     let size = if on { 15. } else { 10. };
     div()
         .id(("insights-dot", at))
@@ -326,9 +348,7 @@ fn dot(
         .rounded_full()
         .bg(colour)
         .opacity(if on { 1. } else { 0.75 })
-        .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
-            this.hover_chart(Part::Dot, at, *inside, cx);
-        }))
+        .on_hover(move |over, _, cx| walk.update(cx, |walk, cx| walk.point(at, *over, cx)))
 }
 
 /// One level of the scatter with its days at the left.

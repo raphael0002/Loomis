@@ -214,6 +214,7 @@ fn entry(model: &client::Model, row: &NotificationRow) -> Option<Entry> {
 impl Workspace {
     pub(super) fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_people(window, cx);
+        self.close_work(window, cx);
         self.close_budget(window, cx);
         self.close_insights(window, cx);
         self.close_github(window, cx);

@@ -17,6 +17,7 @@ mod limit;
 mod mail;
 mod money;
 mod mutate;
+mod people;
 mod presence;
 mod recurring;
 mod settings;

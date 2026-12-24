@@ -91,8 +91,6 @@ pub(super) struct Screen {
     finish: FocusHandle,
     closing: Option<change::Closing>,
     plan: FocusHandle,
-    /// The project whose report was last asked for, for the work left.
-    watching: Option<ProjectId>,
 }
 
 pub(super) fn actions(
@@ -192,7 +190,6 @@ impl Workspace {
                 finish: cx.focus_handle().tab_stop(true),
                 closing: None,
                 plan: cx.focus_handle().tab_stop(true),
-                watching: None,
             };
             screen.focus.focus(window, cx);
             self.sprints = Some(screen);
@@ -206,7 +203,6 @@ impl Workspace {
         if self.sprints.take().is_none() {
             return backlog;
         }
-        self.engine.open_insights(None);
         self.focus.focus(window, cx);
         true
     }
@@ -226,20 +222,22 @@ impl Workspace {
     /// The running sprint's work left from the server's report, while it covers `current`.
     fn burn(&self, project: ProjectId, current: CycleId, day: Day) -> Burn {
         let model = self.engine.model();
-        match model.insights(client::InsightsOf::Project(project)) {
-            Loaded::Loading
-                if self.engine.watch().borrow().connection != client::Connection::Online =>
-            {
-                Burn::Offline
-            }
-            Loaded::Loading => Burn::Loading,
-            Loaded::Hidden => Burn::Missing,
+        let shown = match model.insights(client::InsightsOf::Project(project)) {
+            Loaded::Loading => None,
+            Loaded::Hidden => return Burn::Missing,
+            // One from before the sprint started does not know it; the next one does.
             Loaded::Ready(report) => report
                 .cycles
                 .as_ref()
                 .and_then(|cycles| cycles.shown.as_ref())
-                .filter(|shown| shown.id == current)
-                .map_or(Burn::Missing, |shown| Burn::Ready(Chart::of(shown, day))),
+                .filter(|shown| shown.id == current),
+        };
+        match shown {
+            Some(shown) => Burn::Ready(Chart::of(shown, day)),
+            None if self.engine.watch().borrow().connection == client::Connection::Online => {
+                Burn::Loading
+            }
+            None => Burn::Offline,
         }
     }
 
@@ -414,11 +412,6 @@ pub(super) fn render(
     let sprints = this.read_sprints(project);
     let day = today();
     let width = this.page_width(window);
-    if this.sprints.as_ref()?.watching != Some(project) {
-        this.engine
-            .open_insights(Some(client::InsightsOf::Project(project)));
-        this.sprints.as_mut()?.watching = Some(project);
-    }
     let burn = sprints
         .current
         .as_ref()

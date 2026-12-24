@@ -1,0 +1,63 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.project_id, t.work_date - DATE '1970-01-01' AS \"day!\", t.minutes,\n               (t.started_at AT TIME ZONE w.time_zone)::date - DATE '1970-01-01' AS start_day,\n               (extract(epoch FROM (t.started_at AT TIME ZONE w.time_zone)::time) / 60)::int\n                   AS start_minute\n           FROM time_entries t CROSS JOIN workspaces w\n           WHERE t.user_id = $1 AND t.archived_at IS NULL AND t.minutes > 0\n               AND t.work_date BETWEEN DATE '1970-01-01' + $2::int AND DATE '1970-01-01' + $3::int",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "project_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "time_entries",
+            "name": "project_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "day!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "minutes",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "time_entries",
+            "name": "minutes"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "start_day",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "start_minute",
+        "type_info": "Int4",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "5b6e51521bf9eb381c9558aeff6633850a1229dc896038d77ea5a3349cf955a3"
+}

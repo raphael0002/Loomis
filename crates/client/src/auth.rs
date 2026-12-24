@@ -4,11 +4,12 @@
 use std::{collections::HashMap, io, time::Duration};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use domain::{AttachmentId, ImportFormat, ProjectId, WorkspaceId};
+use domain::{AttachmentId, ImportFormat, ProjectId, UserId, WorkspaceId};
 use protocol::{
     ApiTokenRow, AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, ImportDone,
     ImportRequest, InviteLink, InviteLinkChange, MadeApiToken, Me, MyWorkspace, NewApiToken,
-    NewWorkspace, Provider, RefreshRequest, SessionRow, SignInRequest, Tokens,
+    NewWorkspace, PeopleReport, PersonReport, Provider, RefreshRequest, SessionRow, SignInRequest,
+    Tokens,
 };
 use reqwest::{StatusCode, Url, header::CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
@@ -302,6 +303,60 @@ impl Auth {
         let url = self.url(&format!("workspaces/{workspace}/audit/export"))?;
         let response = self.http.get(url).bearer_auth(access_token).send().await?;
         Ok(check(response)?.text().await?)
+    }
+
+    /// Everyone whose work the caller may see, over the `weeks` weeks ending today. The server
+    /// notes when that is anyone but the caller.
+    pub async fn people(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        weeks: u16,
+    ) -> Result<PeopleReport, AuthError> {
+        let response = self.read_people(access_token, workspace, "", weeks).await?;
+        Ok(response.json().await?)
+    }
+
+    /// The same as CSV, a row for each person.
+    pub async fn export_people(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        weeks: u16,
+    ) -> Result<String, AuthError> {
+        let path = "/export";
+        let response = self
+            .read_people(access_token, workspace, path, weeks)
+            .await?;
+        Ok(response.text().await?)
+    }
+
+    /// One person's page. The server notes who opened another person's.
+    pub async fn person(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        user: UserId,
+        weeks: u16,
+    ) -> Result<PersonReport, AuthError> {
+        let path = format!("/{user}");
+        let response = self
+            .read_people(access_token, workspace, &path, weeks)
+            .await?;
+        Ok(response.json().await?)
+    }
+
+    async fn read_people(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        path: &str,
+        weeks: u16,
+    ) -> Result<reqwest::Response, AuthError> {
+        let mut url = self.url(&format!("workspaces/{workspace}/people{path}"))?;
+        url.query_pairs_mut()
+            .append_pair("weeks", &weeks.to_string());
+        check(self.http.get(url).bearer_auth(access_token).send().await?)
     }
 
     /// Makes a workspace called `name`, owned by the caller. The server answers 403 when

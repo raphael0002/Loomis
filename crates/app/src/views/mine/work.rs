@@ -10,7 +10,7 @@ use std::{
 
 use domain::{
     Day, DueGroup, IssueId, Layout, Priority, ProjectId, StatusCategory, WEEK_TARGET_MINUTES,
-    WorkflowStateId, Workload, priority_rank,
+    WorkflowStateId, Workload, planned_on, priority_rank,
 };
 use gpui_kit::{
     App, Entity, FocusHandle, Focusable, SharedString, Subscription, Window,
@@ -31,6 +31,7 @@ use super::{
         refused,
     },
     Kind as Screen,
+    charts::Plan,
     menu::Kind,
     task::{Mine, mine},
 };
@@ -126,6 +127,10 @@ pub(in crate::views) struct Work {
     pub(super) layout: Layout,
     /// List and Board.
     pub(super) layouts: [FocusHandle; 2],
+    /// Whether the charts show, and the button that hides them.
+    pub(super) charts: (bool, FocusHandle),
+    /// The day of the plan the open tasks are narrowed to.
+    pub(super) day: Option<Day>,
     /// The project's board and list while this page is open.
     aside: (Board, IssueList),
     shown: Shown,
@@ -147,6 +152,7 @@ struct View {
     by: By,
     sort: Sort,
     query: String,
+    day: Option<Day>,
     today: Day,
 }
 
@@ -161,6 +167,7 @@ pub(super) struct Shown {
     pub(super) projects: usize,
     /// Minutes logged today.
     pub(super) logged: u32,
+    pub(super) plan: Plan,
 }
 
 impl Work {
@@ -178,6 +185,8 @@ impl Work {
             sort: Sort::Due,
             layout: Layout::List,
             layouts: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            charts: (true, cx.focus_handle().tab_stop(true)),
+            day: None,
             aside: (Board::new(), IssueList::new(cx)),
             shown: Shown::default(),
             read: None,
@@ -398,16 +407,20 @@ impl Workspace {
     pub(super) fn refresh_work(&mut self, cx: &App) {
         // Before the model, so a write in between is read next time.
         let version = self.engine.watch().borrow().version;
-        let Some(work) = self.work() else {
+        let today = today();
+        let Some(work) = self.work_mut() else {
             return;
         };
+        // A day chosen before midnight is no longer in the plan.
+        work.day = work.day.filter(|day| *day >= today);
         let layout = work.layout;
         let view = View {
             tab: work.tab,
             by: work.by,
             sort: work.sort,
             query: work.search.read(cx).value().trim().to_lowercase(),
-            today: today(),
+            day: work.day,
+            today,
         };
         let now = (version, layout, view);
         let read = (work.read.as_ref() != Some(&now)).then(|| self.read_work(&now.2, layout));
@@ -436,7 +449,10 @@ impl Workspace {
         let model = self.engine.model();
         let all = mine(&model);
         let (mut load, mut projects) = (Workload::default(), HashSet::new());
-        for task in all.iter().filter(|task| task.is_open()) {
+        let mut open: Vec<&Mine> = all.iter().filter(|task| task.is_open()).collect();
+        // The model keeps no order, and the plan's pieces must not trade places.
+        open.sort_unstable_by_key(|task| (task.issue.due, task.issue.number, task.issue.id));
+        for task in &open {
             let review = StatusLook::of(task.state).review;
             let (due, points) = (task.issue.due, task.issue.estimate);
             load.add(task.state.category, review, due, points, view.today);
@@ -452,6 +468,12 @@ impl Workspace {
             .iter()
             // The board has a column for finished work, so it needs no tabs.
             .filter(|task| layout == Layout::Board || under(view.tab, task))
+            .filter(|task| {
+                let day = view.day.filter(|_| layout == Layout::Board || view.tab == Tab::Assigned);
+                day.is_none_or(|day| {
+                    task.is_open() && planned_on(task.issue.due, day, view.today)
+                })
+            })
             .filter(|task| {
                 view.query.is_empty() || {
                     let key = issue_key(&model, task.issue);
@@ -470,11 +492,12 @@ impl Workspace {
                 .filter(|entry| entry.day == view.today)
                 .map(|entry| u32::from(entry.minutes))
                 .sum(),
+            plan: Plan::of(&model, &open, view.today),
         }
     }
 
     /// Esc on My tasks closes one thing: an open menu, the search's focus, the compose bar, the
-    /// selection. False when there was none, so the page may close.
+    /// selection, the chosen day. False when there was none, so the page may close.
     pub(super) fn leave_work(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.close_work_menu(window, cx) {
             return true;
@@ -484,7 +507,8 @@ impl Workspace {
         };
         let left = work.search.read(cx).focus_handle(cx).is_focused(window)
             || work.compose.take().is_some()
-            || !mem::take(&mut self.list.chosen).is_empty();
+            || !mem::take(&mut self.list.chosen).is_empty()
+            || work.day.take().is_some();
         if left {
             self.focus_mine(window, cx);
             cx.notify();
@@ -495,6 +519,16 @@ impl Workspace {
     pub(super) fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if let Some(work) = self.work_mut() {
             work.tab = tab;
+            self.list.chosen.clear();
+        }
+        cx.notify();
+    }
+
+    /// Narrows the open tasks to those due on `day`; the day already chosen, or none, shows all.
+    pub(super) fn plan_day(&mut self, day: Option<Day>, cx: &mut Context<Self>) {
+        if let Some(work) = self.work_mut() {
+            work.day = day.filter(|day| work.day != Some(*day));
+            work.tab = Tab::Assigned;
             self.list.chosen.clear();
         }
         cx.notify();

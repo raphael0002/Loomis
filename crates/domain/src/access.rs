@@ -83,11 +83,13 @@ impl Permission {
         }
     }
 
-    /// Money, other people's data and running the workspace: never a guest's, whatever the role.
+    /// Planning, money, other people's data and running the workspace: never a guest's, whatever
+    /// the role.
     pub const fn never_for_guests(self) -> bool {
         matches!(
             self,
-            Self::SeeTime
+            Self::PlanTimeline
+                | Self::SeeTime
                 | Self::ApproveTime
                 | Self::SeePeople
                 | Self::SeeBudgets
@@ -139,15 +141,6 @@ impl Rights {
             .iter()
             .zip(&other.0)
             .all(|(mine, theirs)| mine <= theirs)
-    }
-
-    /// Whether someone with `own` may turn these into `new`: each raised level is one they have.
-    pub fn may_become(&self, new: &Self, own: &Self) -> bool {
-        self.0
-            .iter()
-            .zip(&new.0)
-            .zip(&own.0)
-            .all(|((old, new), own)| new <= old || new <= own)
     }
 
     /// What a person in a role of `kind` with these levels really has: owners have everything,
@@ -287,12 +280,13 @@ pub const ROLE_NAME_MAX: usize = 40;
 pub const ROLE_TEXT_MAX: usize = 160;
 
 /// Whether a role may be saved with `rights` by someone with `own`: the owner role never changes,
-/// a guest role never gets what is not for guests, and nobody gives what they do not have.
+/// a guest role never gets what is not for guests, and nobody gives or takes what they do not have.
 pub fn can_save_role(own: &Rights, kind: RoleKind, old: &Rights, new: &Rights) -> bool {
     own.has(Permission::ManageRoles)
         && kind != RoleKind::Owner
         && (!kind.guest() || new.for_guests() == *new)
-        && old.may_become(new, own)
+        && old.within(own)
+        && new.within(own)
 }
 
 #[cfg(test)]

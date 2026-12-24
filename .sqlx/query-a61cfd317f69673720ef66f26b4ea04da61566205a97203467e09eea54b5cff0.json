@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, user_id FROM api_tokens WHERE token_hash = $1 AND revoked_at IS NULL",
+  "query": "SELECT id, workspace_id, user_id FROM api_tokens WHERE token_hash = $1 AND revoked_at IS NULL",
   "describe": {
     "columns": [
       {
@@ -16,6 +16,17 @@
       },
       {
         "ordinal": 1,
+        "name": "workspace_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "api_tokens",
+            "name": "workspace_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
         "name": "user_id",
         "type_info": "Uuid",
         "origin": {
@@ -33,8 +44,9 @@
     },
     "nullable": [
       false,
+      false,
       false
     ]
   },
-  "hash": "124fb5682b5c5c14bd2acb45bdacce2fe3e8b1a1c35ecdf2a655ea24729d21bc"
+  "hash": "a61cfd317f69673720ef66f26b4ea04da61566205a97203467e09eea54b5cff0"
 }

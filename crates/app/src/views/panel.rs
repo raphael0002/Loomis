@@ -720,7 +720,7 @@ impl Workspace {
                 spots::held(&self.panel.as_ref()?.properties[*property as usize])
             }
             Aim::Filter | Aim::Grouping | Aim::Order => spots::named("filter"),
-            Aim::Dates(_) => spots::held(&self.reports.as_ref()?.foot[0]),
+            Aim::Dates(_) => self.reports.as_ref()?.dates_spot(),
             Aim::Project(id) if self.selected == Some(*id) => spots::named("project-name"),
             _ => None,
         };

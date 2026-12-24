@@ -17,6 +17,7 @@ mod issue;
 mod member;
 mod money;
 mod notification;
+mod people;
 mod permission;
 mod planning;
 mod project;
@@ -49,7 +50,7 @@ pub use cycles::{
     BacklogHealth, BacklogOrder, CYCLE_DAYS_MAX, CYCLE_GOAL_MAX, CYCLE_NAME_MAX, CyclePhase,
     SprintPoints, backlog_rank, behind_tenths, can_complete, cycle_dates, cycle_goal, cycle_name,
     held_days, ideal_remaining, ideal_tenths, in_backlog, over_capacity, overlaps, phase,
-    plan_target, rounded_percent, sprint_day, unfinished, velocity_tenths,
+    plan_target, rounded_percent, sprint_day, sprints_left, unfinished, velocity_tenths,
 };
 pub use day::Day;
 pub use error::DomainError;
@@ -60,8 +61,8 @@ pub use github::{
 };
 pub use home::{
     DAY_TARGET_MINUTES, DueGroup, FocusRange, HomeCounts, SheetRow, Standing, WEEK_TARGET_MINUTES,
-    WeekHours, Workload, home_counts, next_milestone, progress_percent, progress_step, standing,
-    task_percent, timesheet, week_hours, week_start,
+    WeekHours, Workload, home_counts, next_milestone, plan_days, planned_on, progress_percent,
+    progress_step, standing, task_percent, timesheet, week_hours, week_start,
 };
 pub use id::{
     AttachmentId, ChannelId, CommentId, CycleId, ExpenseId, GitLinkId, InvitationId, IssueId,
@@ -73,9 +74,10 @@ pub use import::{
     landing_state, parse_records, read_export, status_category,
 };
 pub use insights::{
-    Change, Dates, StageTime, WIP_LIMIT, burn_rate, change, cumulative_cost, cycle_hours,
-    days_tenths, median_between, parse_dates, percentile, plan_at, stage_shares, weekly_flow,
-    weekly_mean_tenths, weekly_medians, weekly_samples, weekly_throughput,
+    Change, Dates, Lasts, StageTime, WIP_LIMIT, axis_top, burn_rate, change, cumulative_cost,
+    cycle_hours, daily_counts, days_tenths, heat_level, lasts_until, median_between, parse_dates,
+    percentile, plan_at, stage_shares, weekly_flow, weekly_gains, weekly_mean_tenths,
+    weekly_medians, weekly_open, weekly_samples, weekly_sums, weekly_throughput, weekly_totals,
 };
 pub use issue::{
     BulkMove, DEFAULT_STATES, DefaultState, IssueType, Lifecycle, Priority, REVIEW_STATE, Stamp,
@@ -94,6 +96,12 @@ pub use money::{
 };
 pub use notification::{
     INBOX_MAX, READ_BATCH_MAX, TOAST_WINDOW_MS, notified_assignee, toast_worthy,
+};
+pub use people::{
+    DayLoad, FinishedTask, FinishedWork, OpenTask, PEOPLE_WEEKS, PlannedDay, Stretch, Talk,
+    UsualDay, UsualRange, agreed_day, agreed_minutes, clock_grid, day_load, finished_work,
+    minutes_by_week, minutes_per_point, percent_of, period_start, planned_days, usual_day,
+    usual_range, weekend_minutes, worth_a_talk,
 };
 pub use permission::{
     Action, Actor, FinanceDenied, Held, Target, allowed, can, can_change_role, can_create_project,

@@ -10,6 +10,7 @@ mod envelope;
 mod insights;
 mod message;
 mod mutation;
+mod people;
 mod row;
 
 pub use auth::{
@@ -35,6 +36,10 @@ pub use message::{Change, ClientMessage, RejectCode, ServerMessage};
 pub use mutation::{
     Assignee, CyclePatch, IssuePatch, LinkState, Mutation, Op, PlanDates, ProjectPatch, Secret,
     Set, TriageAction,
+};
+pub use people::{
+    PeopleQuery, PeopleReport, PersonReport, PersonWork, UsualRanges, WorkEvent, WorkEventKind,
+    WorkedTask,
 };
 pub use row::{
     ActivityField, ActivityRow, AttachmentRow, Billing, BillingRow, BudgetKind, BudgetRow,
