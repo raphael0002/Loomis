@@ -2,6 +2,7 @@
 //! secrets do not implement `Debug`, so they cannot end up in logs.
 use domain::{IssueId, ProjectId, UserId, WorkspaceId, WorkspaceRole};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -100,4 +101,64 @@ impl AttachTo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentLink {
     pub path: String,
+}
+
+/// What an entry of the audit log is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditKind {
+    Role,
+    Member,
+    /// Asked for, it finds the sign-ins too.
+    Security,
+    /// Someone took private data out.
+    Private,
+    SignIn,
+    /// A kind from a newer server.
+    #[serde(other)]
+    Unknown,
+}
+
+impl AuditKind {
+    /// As it is stored and asked for.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Role => "role",
+            Self::Member => "member",
+            Self::Security => "security",
+            Self::Private => "private",
+            Self::SignIn => "sign_in",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// `GET /workspaces/{id}/audit`: which entries, newest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditQuery {
+    pub kind: Option<AuditKind>,
+    /// Text in the entry or the name of who did it.
+    pub q: Option<String>,
+    /// The last entry of the page before.
+    pub before: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditPage {
+    pub entries: Vec<AuditEntry>,
+    /// Whether older ones follow.
+    pub more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditEntry {
+    pub id: Uuid,
+    /// Milliseconds since 1970.
+    pub at_ms: i64,
+    /// `None` when nobody signed in did it.
+    pub actor: Option<UserId>,
+    pub kind: AuditKind,
+    pub what: String,
+    /// Empty when it was not done from a named device.
+    pub device: String,
 }

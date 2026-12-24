@@ -5,7 +5,10 @@ use std::{collections::HashMap, io, time::Duration};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{AttachmentId, WorkspaceId};
-use protocol::{AttachmentLink, AuthConfig, Me, Provider, RefreshRequest, SignInRequest, Tokens};
+use protocol::{
+    AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, Me, Provider, RefreshRequest,
+    SignInRequest, Tokens,
+};
 use reqwest::{StatusCode, Url, header::CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -261,6 +264,41 @@ impl Auth {
         let response = self.http.get(url).bearer_auth(access_token).send().await?;
         let link: AttachmentLink = check(response)?.json().await?;
         self.url(link.path.trim_start_matches('/'))
+    }
+
+    /// Fifty entries of the workspace's audit log, newest first; for the next fifty, ask with the
+    /// last one's id as `before`.
+    pub async fn audit(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        query: &AuditQuery,
+    ) -> Result<AuditPage, AuthError> {
+        let mut url = self.url(&format!("workspaces/{workspace}/audit"))?;
+        let before = query.before.map(|id| id.to_string());
+        let asked = [
+            ("kind", query.kind.map(AuditKind::name)),
+            ("q", query.q.as_deref()),
+            ("before", before.as_deref()),
+        ];
+        for (name, value) in asked {
+            if let Some(value) = value {
+                url.query_pairs_mut().append_pair(name, value);
+            }
+        }
+        let response = self.http.get(url).bearer_auth(access_token).send().await?;
+        Ok(check(response)?.json().await?)
+    }
+
+    /// The whole audit log as CSV. The server notes that it was taken out.
+    pub async fn export_audit(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+    ) -> Result<String, AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/audit/export"))?;
+        let response = self.http.get(url).bearer_auth(access_token).send().await?;
+        Ok(check(response)?.text().await?)
     }
 
     async fn post<T: DeserializeOwned>(

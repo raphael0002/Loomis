@@ -58,7 +58,8 @@ pub use id::{
     TimeEntryId, UserId, ViewId, WebhookId, WorkflowStateId, WorkspaceId,
 };
 pub use import::{
-    ImportFormat, ImportedIssue, Record, import, import_priority, parse_records, status_category,
+    ImportFormat, ImportedIssue, Record, csv_cell, import, import_priority, parse_records,
+    status_category,
 };
 pub use insights::{
     Change, Dates, StageTime, WIP_LIMIT, burn_rate, change, cumulative_cost, cycle_hours,

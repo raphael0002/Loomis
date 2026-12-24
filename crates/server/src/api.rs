@@ -51,6 +51,8 @@ pub(crate) enum ApiError {
     Unauthorized,
     /// Signed in, but not a member of that workspace.
     NotMember,
+    /// A member whose role does not allow it.
+    Forbidden,
     NotFound,
     Invalid(&'static str),
     Rejected(RejectCode),
@@ -88,6 +90,7 @@ impl IntoResponse for ApiError {
                 StatusCode::FORBIDDEN,
                 "not a member of that workspace".to_owned(),
             ),
+            Self::Forbidden => (StatusCode::FORBIDDEN, "not allowed".to_owned()),
             Self::NotFound => (StatusCode::NOT_FOUND, "not found".to_owned()),
             Self::Invalid(what) => (StatusCode::BAD_REQUEST, format!("invalid {what}")),
             Self::Rejected(code) => (StatusCode::BAD_REQUEST, format!("rejected: {code:?}")),

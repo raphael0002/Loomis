@@ -1,5 +1,6 @@
 //! Reading issue exports from Jira, Linear and spreadsheets: a small CSV reader and the
-//! column mapping each format needs. No I/O, so an export is tested as text.
+//! column mapping each format needs; and writing a cell of one. No I/O, so an export is tested
+//! as text.
 use crate::{DomainError, ESTIMATE_MAX, LABEL_NAME_MAX, Priority, StatusCategory, TITLE_MAX};
 
 /// Whose export is being read.
@@ -221,6 +222,17 @@ pub fn import_priority(text: &str) -> Priority {
         "low" | "4" | "p4" => Priority::Low,
         _ => Priority::None,
     }
+}
+
+/// `text` as one CSV cell. A spreadsheet runs a cell that starts like a formula, so such a cell
+/// gets a leading `'`, which makes it text.
+pub fn csv_cell(text: &str) -> String {
+    let guard = if text.starts_with(['=', '+', '-', '@', '\t', '\r', '\n']) {
+        "'"
+    } else {
+        ""
+    };
+    format!("\"{guard}{}\"", text.replace('"', "\"\""))
 }
 
 #[cfg(test)]
