@@ -2,7 +2,7 @@
 //! the app's writes, and a key table makes a re-import make nothing twice.
 use domain::{
     Action, ImportFormat, ImportedIssue, IssueId, IssueType, LabelId, ProjectId, SortKey, Target,
-    can, estimate, issue_labels, status_category,
+    can, estimate, issue_labels, landing_state,
 };
 use protocol::{IssuePatch, RejectCode, Set};
 use uuid::Uuid;
@@ -71,11 +71,8 @@ impl Write {
                 kept += 1;
                 continue;
             }
-            let category = status_category(&row.status);
-            let state = states
-                .iter()
-                .find(|state| crate::db::category(&state.category).ok() == Some(category))
-                .or_else(|| states.first())
+            let category = crate::db::category;
+            let state = landing_state(&row.status, &states, |to| category(&to.category).ok())
                 .map(|state| domain::WorkflowStateId::from_uuid(state.id))
                 .ok_or(reject(RejectCode::Invalid))?;
             let assignee = self.assignee_for(row.assignee.as_deref()).await?;

@@ -268,6 +268,18 @@ pub fn status_category(status: &str) -> StatusCategory {
     }
 }
 
+/// Which of a project's `columns`, in their order, a task with `status` lands in: the first of the
+/// same category, else the first of all.
+pub fn landing_state<'a, T>(
+    status: &str,
+    columns: &'a [T],
+    category: impl Fn(&T) -> Option<StatusCategory>,
+) -> Option<&'a T> {
+    let wanted = Some(status_category(status));
+    let found = columns.iter().find(|column| category(column) == wanted);
+    found.or_else(|| columns.first())
+}
+
 /// A source priority by its name, or number (Jira P0…P4, Linear 1…4); unknown is None.
 pub fn import_priority(text: &str) -> Priority {
     match text.trim().to_ascii_lowercase().as_str() {

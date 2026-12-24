@@ -10,8 +10,8 @@ use gpui_kit::{
 use protocol::{Assignee, Op, ProjectPatch, Set};
 
 use super::{
-    ArchiveProject, ChangeProjectColor, RenameProject, RestoreProject, SetProjectHealth,
-    SetProjectLead, Workspace,
+    ArchiveProject, ChangeProjectColor, ImportTasks, RenameProject, RestoreProject,
+    SetProjectHealth, SetProjectLead, Workspace,
     history::Place,
     mine::Kind,
     panel::Aim,
@@ -52,6 +52,9 @@ fn on_project(
         .on_action(cx.listener(move |this, _: &SetProjectHealth, window, cx| {
             this.pick_project_health(project, window, cx);
         }))
+        .on_action(cx.listener(move |this, _: &ImportTasks, window, cx| {
+            this.start_import(project, window, cx);
+        }))
         .on_action(cx.listener(move |this, _: &ArchiveProject, window, cx| {
             this.archive_project(project, window, cx);
         }))
@@ -64,6 +67,8 @@ pub(super) fn project_menu(menu: PopupMenu, focus: FocusHandle) -> PopupMenu {
         .menu("Colour…", Box::new(ChangeProjectColor))
         .menu("Lead…", Box::new(SetProjectLead))
         .menu("Health…", Box::new(SetProjectHealth))
+        .separator()
+        .menu("Import tasks…", Box::new(ImportTasks))
         .separator()
         .menu("Archive project", Box::new(ArchiveProject))
 }

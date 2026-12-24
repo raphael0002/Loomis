@@ -9,6 +9,7 @@ mod docs;
 mod github;
 mod history;
 mod home;
+mod import;
 mod inbox;
 mod insights;
 mod list;
@@ -194,7 +195,8 @@ actions!(
         SetProjectLead,
         SetProjectHealth,
         ArchiveProject,
-        RestoreProject
+        RestoreProject,
+        ImportTasks
     ]
 );
 
@@ -209,6 +211,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-enter", new_issue::SubmitIssue, Some("NewIssue")),
         KeyBinding::new("ctrl-enter", new_project::SubmitProject, Some("NewProject")),
+        KeyBinding::new("ctrl-enter", import::SubmitImport, Some("ImportTasks")),
         KeyBinding::new("tab", FocusNext, Some("NewProject > Input")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("NewProject > Input")),
         KeyBinding::new(

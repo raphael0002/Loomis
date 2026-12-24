@@ -8,12 +8,12 @@ use super::{
     ClearFilters, ColumnLeft, ColumnRight, CommentOnIssue, CompleteSprint, ConnectRepository,
     CopyBranch, CopyInvite, CreateIssue, CreateProject, DeleteComment, DeleteView,
     DisconnectRepository, Dismiss, EditComment, EditDescription, EditSprint, ExportProfit,
-    FocusNext, FocusPrevious, FoldAll, GoBack, GoForward, GroupBy, InvitePeople, LogTime, MoveDown,
-    MoveLeft, MoveRight, MoveUp, NextIssue, NextProject, OpenBacklog, OpenBudget, OpenDocs,
-    OpenFilter, OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMyIssues, OpenPalette,
-    OpenPeople, OpenRepeat, OpenReports, OpenSprints, OpenTimeline, OpenTimesheet, OpenTriage,
-    OrderBy, PageDown, PageEnd, PageStart, PageUp, PickAssignee, PickCycle, PickDue, PickEstimate,
-    PickLabels, PickMilestone, PickParent, PickPriority, PickStatus, PreviousIssue,
+    FocusNext, FocusPrevious, FoldAll, GoBack, GoForward, GroupBy, ImportTasks, InvitePeople,
+    LogTime, MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject, OpenBacklog,
+    OpenBudget, OpenDocs, OpenFilter, OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMyIssues,
+    OpenPalette, OpenPeople, OpenRepeat, OpenReports, OpenSprints, OpenTimeline, OpenTimesheet,
+    OpenTriage, OrderBy, PageDown, PageEnd, PageStart, PageUp, PickAssignee, PickCycle, PickDue,
+    PickEstimate, PickLabels, PickMilestone, PickParent, PickPriority, PickStatus, PreviousIssue,
     PreviousProject, Project1, Project2, Project3, Project4, Project5, Project6, Project7,
     Project8, Project9, PurgeIssue, ReactToComment, ReadAll, RemoveExpense, RemoveRate,
     RenameProject, ReplyToComment, RestoreProject, SaveAsTemplate, SaveView, SendToTriage,
@@ -71,8 +71,9 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 124] = [
+pub(super) static COMMANDS: [Command; 125] = [
     command!("Create task", CreateIssue, ["c"], scope: Free, listed: true),
+    command!("Import tasks", ImportTasks, ["alt-i"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
     command!("Change priority", PickPriority, ["p"], scope: Free, listed: true),

@@ -755,7 +755,11 @@ pub(crate) fn cancel_button(id: &'static str, focus: &FocusHandle) -> Button {
 }
 
 /// A dialog's main action: Ctrl+Enter, and Enter in a one-line field, do the same.
-pub(crate) fn main_button(id: &'static str, label: &'static str, focus: &FocusHandle) -> Button {
+pub(crate) fn main_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    focus: &FocusHandle,
+) -> Button {
     text_button(id, label)
         .debug_selector(move || id.to_owned())
         .primary()
