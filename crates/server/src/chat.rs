@@ -83,7 +83,7 @@ pub(crate) async fn message_rows(tx: &mut Tx, ids: &[Uuid]) -> Result<Vec<Messag
                m.pinned_by, (extract(epoch FROM m.pinned_at) * 1000)::bigint AS pinned_ms,
                m.decided_by, (extract(epoch FROM m.decided_at) * 1000)::bigint AS decided_ms,
                s.id AS "shared_id?", s.channel_id AS "shared_channel?",
-               s.author_id AS "shared_author?", s.body AS "shared_body?",
+               s.author_id AS "shared_author?", m.shared_body,
                ARRAY(SELECT user_id FROM message_mentions WHERE message_id = m.id
                      ORDER BY user_id) AS "mentions!",
                (SELECT count(*) FROM messages a
@@ -328,14 +328,15 @@ pub(crate) async fn load(
     let Some((ids, most)) = asked(tx, &scope, before.unwrap_or(i64::MAX)).await? else {
         return Ok(None);
     };
-    let mut found = message_rows(tx, &ids).await?;
     // Every row, whatever was asked for: a channel or a message they cannot read has no messages.
-    found.retain(|message| view.sees_channel(message.channel));
+    let found = message_rows(tx, &ids).await?.into_iter();
+    let found: Vec<Row> = found
+        .filter_map(|message| view.shown(Row::Message(message)))
+        .collect();
     let mut rows = Vec::with_capacity(found.len());
     let mut left = BUDGET;
     let mut cut = false;
-    for message in found.into_iter().rev() {
-        let row = Row::Message(message);
+    for row in found.into_iter().rev() {
         let size = encode_row(&row)?.len();
         if rows.len() == most || (size > left && !rows.is_empty()) {
             cut = true;
@@ -395,12 +396,16 @@ async fn asked(
         }
         MessageScope::Details { channel } => {
             let ids = sqlx::query_scalar!(
-                "SELECT m.id FROM messages m \
-                 WHERE m.channel_id = $1 AND m.deleted_at IS NULL \
-                   AND (m.pinned_at IS NOT NULL OR m.decided_at IS NOT NULL \
-                        OR m.card_id IS NOT NULL \
-                        OR EXISTS (SELECT 1 FROM attachments f WHERE f.message_id = m.id)) \
-                 ORDER BY m.number DESC LIMIT $2",
+                r#"SELECT id AS "id!" FROM (
+                       SELECT id, number FROM messages
+                       WHERE channel_id = $1 AND deleted_at IS NULL
+                         AND (pinned_at IS NOT NULL OR decided_at IS NOT NULL
+                              OR card_id IS NOT NULL)
+                       UNION
+                       SELECT m.id, m.number FROM attachments f
+                       JOIN messages m ON m.id = f.message_id
+                       WHERE f.channel_id = $1 AND m.deleted_at IS NULL) listed
+                   ORDER BY number DESC LIMIT $2"#,
                 channel.as_uuid(),
                 DETAILS_MAX
             )
@@ -492,6 +497,12 @@ pub(crate) async fn purge(tx: &mut Tx) -> Result<(), DbError> {
     .execute(&mut **tx)
     .await?;
     sqlx::query!(
+        "UPDATE messages SET shared_body = NULL WHERE shared_id = ANY($1)",
+        &gone
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query!(
         "DELETE FROM messages m WHERE m.id = ANY($1) AND NOT EXISTS \
          (SELECT 1 FROM messages a WHERE a.thread_id = m.id AND a.id <> ALL($1))",
         &gone
@@ -499,7 +510,8 @@ pub(crate) async fn purge(tx: &mut Tx) -> Result<(), DbError> {
     .execute(&mut **tx)
     .await?;
     sqlx::query!(
-        "UPDATE messages SET body = '', card_id = NULL, shared_id = NULL WHERE id = ANY($1)",
+        "UPDATE messages SET body = '', card_id = NULL, shared_id = NULL, shared_body = NULL \
+         WHERE id = ANY($1)",
         &gone
     )
     .execute(&mut **tx)

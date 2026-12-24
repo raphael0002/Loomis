@@ -148,8 +148,10 @@ pub struct MessageReaction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedMessage {
     pub id: MessageId,
+    /// The nil id for whoever does not read that channel: they learn who said it, not where.
     pub channel: ChannelId,
     pub author: UserId,
+    /// What it said when it was passed on.
     pub text: String,
 }
 

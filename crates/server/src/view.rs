@@ -97,7 +97,7 @@ impl View {
     }
 
     /// `row` as this member may read it, or `None`: guests get colleagues' rows without email and
-    /// hours.
+    /// hours, and a message from elsewhere does not say where to who does not read there.
     pub(crate) fn shown(&self, mut row: Row) -> Option<Row> {
         if !self.sees(&row) {
             return None;
@@ -109,6 +109,12 @@ impl View {
             member.email.clear();
             (member.starts, member.ends) = (None, None);
             member.week_minutes = usual_week();
+        }
+        if let Row::Message(message) = &mut row
+            && let Some(shared) = &mut message.shared
+            && !self.sees_channel(shared.channel)
+        {
+            shared.channel = ChannelId::from_uuid(Uuid::nil());
         }
         Some(row)
     }
@@ -227,7 +233,10 @@ impl View {
             }
             Row::Role(role) => role.id == self.role,
             Row::ProjectMember(member) => member.user == self.actor.user,
-            Row::Channel(channel) => !self.channels.contains_key(&channel.id),
+            // Any other channel comes with its member's own row.
+            Row::Channel(channel) => {
+                channel.kind == ChannelKind::Public && !self.channels.contains_key(&channel.id)
+            }
             Row::ChannelMember(member) => {
                 member.user == self.actor.user
                     || (self.actor.kind.guest() && self.sees_channel(member.channel))

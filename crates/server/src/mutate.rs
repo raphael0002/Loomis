@@ -113,11 +113,13 @@ pub async fn apply(
         changes,
         signed_out,
         renamed,
+        already,
         ..
     } = write;
     let sync_id = changes
         .last()
         .map(|change| change.sync_id)
+        .or(already)
         .ok_or(DbError::Stored("empty mutation"))?;
     sqlx::query!(
         "INSERT INTO mutations (id, workspace_id, user_id, sync_id) VALUES ($1, $2, $3, $4)",
@@ -197,6 +199,8 @@ struct Write {
     changes: Vec<Change>,
     signed_out: Vec<Uuid>,
     renamed: bool,
+    /// The change that already made it so, for a write with nothing to do.
+    already: Option<i64>,
     /// An import brings old work in: no webhook or notification for each of its tasks.
     quiet: bool,
 }
@@ -218,6 +222,7 @@ impl Write {
                 changes: Vec::new(),
                 signed_out: Vec::new(),
                 renamed: false,
+                already: None,
                 quiet: false,
             }),
             None => Err(reject(RejectCode::Forbidden)),

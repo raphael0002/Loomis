@@ -500,24 +500,11 @@ impl Connection {
                 send(socket, reply).await?;
                 Ok(None)
             }
-            ClientMessage::LoadHistory { issue, before } => {
-                let mut tx = db::begin_read(&self.pool, self.workspace).await?;
-                let reply = history::load(&mut tx, &self.view, issue, before).await?;
-                tx.commit().await?;
-                send(socket, reply).await?;
-                Ok(None)
+            ask @ (ClientMessage::LoadHistory { .. } | ClientMessage::LoadMessages { .. }) => {
+                self.load(socket, ask).await
             }
             ClientMessage::Presence { viewing } => {
                 self.look_at(channel, viewing).await?;
-                Ok(None)
-            }
-            ClientMessage::LoadMessages { scope, before } => {
-                let mut tx = db::begin_read(&self.pool, self.workspace).await?;
-                let reply = chat::load(&mut tx, &self.view, scope, before).await?;
-                tx.commit().await?;
-                if let Some(reply) = reply {
-                    send(socket, reply).await?;
-                }
                 Ok(None)
             }
             ClientMessage::Typing {
@@ -537,6 +524,34 @@ impl Connection {
             // From newer clients.
             ClientMessage::Unknown => Ok(None),
         }
+    }
+
+    /// Answers with a page of an issue's history or of messages, as the member may read them at
+    /// this moment: `self.view` may not know yet that they were removed. It stays as it is, as
+    /// only `refresh_view` can tell the client what changed.
+    async fn load(
+        &self,
+        socket: &mut WebSocket,
+        ask: ClientMessage,
+    ) -> Result<Option<End>, SyncError> {
+        let mut tx = db::begin_read(&self.pool, self.workspace).await?;
+        let Some(view) = View::load(&mut tx, self.user, Some(self.session)).await? else {
+            return Ok(Some(End::Close(CLOSE_POLICY, "membership ended")));
+        };
+        let reply = match ask {
+            ClientMessage::LoadHistory { issue, before } => {
+                Some(history::load(&mut tx, &view, issue, before).await?)
+            }
+            ClientMessage::LoadMessages { scope, before } => {
+                chat::load(&mut tx, &view, scope, before).await?
+            }
+            _ => None,
+        };
+        tx.commit().await?;
+        if let Some(reply) = reply {
+            send(socket, reply).await?;
+        }
+        Ok(None)
     }
 
     /// Where this socket's person looks now; an issue they cannot see counts as nothing.
@@ -752,21 +767,16 @@ impl Connection {
         let Some(cursor) = self.cursor.filter(|&cursor| cursor < last.sync_id) else {
             return Ok(None);
         };
-        let changes: Vec<Change> = batch
-            .iter()
-            .filter(|change| change.sync_id > cursor)
-            .filter_map(|change| {
-                let row = self.view.shown(change.row.clone())?;
-                Some(Change {
-                    sync_id: change.sync_id,
-                    row,
-                })
-            })
-            .collect();
+        let mut changes = Vec::new();
+        for change in batch.iter().filter(|change| change.sync_id > cursor) {
+            if let Some(row) = self.view.shown(change.row.clone()) {
+                let (sync_id, size) = (change.sync_id, encode_row(&row)?.len());
+                changes.push((Change { sync_id, row }, size));
+            }
+        }
         self.cursor = Some(last.sync_id);
         if !changes.is_empty() {
-            let up_to = last.sync_id;
-            send(socket, ServerMessage::Delta { changes, up_to }).await?;
+            send_delta(socket, changes, last.sync_id).await?;
         }
         Ok(None)
     }

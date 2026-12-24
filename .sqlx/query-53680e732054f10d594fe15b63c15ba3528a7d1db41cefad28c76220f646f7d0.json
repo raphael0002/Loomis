@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id!\" FROM (\n                       SELECT id, number FROM messages\n                       WHERE channel_id = $1 AND deleted_at IS NULL\n                         AND (pinned_at IS NOT NULL OR decided_at IS NOT NULL\n                              OR card_id IS NOT NULL)\n                       UNION\n                       SELECT m.id, m.number FROM attachments f\n                       JOIN messages m ON m.id = f.message_id\n                       WHERE f.channel_id = $1 AND m.deleted_at IS NULL) listed\n                   ORDER BY number DESC LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "53680e732054f10d594fe15b63c15ba3528a7d1db41cefad28c76220f646f7d0"
+}

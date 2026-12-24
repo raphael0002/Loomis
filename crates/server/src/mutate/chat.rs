@@ -254,6 +254,19 @@ impl Write {
         self.log_in(None, row, channel.as_uuid()).await
     }
 
+    /// Nothing to write about a channel or message: the answer names the change that made it so.
+    async fn already_so(&mut self, id: Uuid) -> Result<(), MutationError> {
+        let last = sqlx::query_scalar!(
+            r#"SELECT COALESCE(max(sync_id), 0) AS "last!" FROM change_log
+               WHERE entity IN ('channel', 'message') AND entity_id = $1"#,
+            id
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        self.already = Some(last);
+        Ok(())
+    }
+
     async fn update_channel(
         &mut self,
         id: ChannelId,
@@ -295,7 +308,7 @@ impl Write {
         .await?;
         if there {
             self.channel(id).await?;
-            return self.log_channel(id).await;
+            return self.already_so(id.as_uuid()).await;
         }
         let (other, _) = db::actor(&mut self.tx, user)
             .await?
@@ -354,10 +367,10 @@ impl Write {
         )
         .fetch_optional(&mut *self.tx)
         .await?;
-        self.log_channel_member(channel, user, false).await?;
         let Some(up_to) = read else {
-            return Ok(());
+            return self.already_so(channel.as_uuid()).await;
         };
+        self.log_channel_member(channel, user, false).await?;
         self.log_read(channel, user, up_to).await?;
         self.log_notify(channel, user, Notify::default()).await
     }
@@ -489,8 +502,9 @@ impl Write {
                  UPDATE channels SET message_counter = message_counter + 1 \
                  WHERE id = $2 RETURNING message_counter) \
              INSERT INTO messages (id, workspace_id, channel_id, author_id, number, thread_id, \
-                 body, card_id, shared_id) \
-             SELECT $1, $3, $2, $4, message_counter, $5, $6, $7, $8 FROM numbered",
+                 body, card_id, shared_id, shared_body) \
+             SELECT $1, $3, $2, $4, message_counter, $5, $6, $7, $8, \
+                 (SELECT body FROM messages WHERE id = $8) FROM numbered",
             id.as_uuid(),
             channel.as_uuid(),
             self.workspace.as_uuid(),
@@ -743,8 +757,8 @@ impl Write {
         Ok(())
     }
 
-    /// Logs a message whose words changed, came or went, with every message that shows them: those
-    /// that pass it on, and the one it answers, which counts it.
+    /// Logs a message that was deleted or came back, with every message that shows it: those that
+    /// pass it on, and the one it answers, which counts it.
     async fn log_said(&mut self, id: MessageId, said: &Said) -> Result<(), MutationError> {
         let mut ids =
             sqlx::query_scalar!("SELECT id FROM messages WHERE shared_id = $1", id.as_uuid())
@@ -774,7 +788,8 @@ impl Write {
         .execute(&mut *self.tx)
         .await?;
         let mentioned = self.set_mentions(id, said.channel, mentions).await?;
-        self.log_said(id, &said).await?;
+        // Those that pass it on keep what it said then.
+        self.log_messages(&[id.as_uuid()]).await?;
         self.notify_mentioned(id, &mentioned).await
     }
 
@@ -796,13 +811,14 @@ impl Write {
 
     async fn restore_message(&mut self, id: MessageId) -> Result<(), MutationError> {
         let said = self.message(id).await?;
-        if let Some(deleter) = said.deleter {
-            if !can_restore_message(&self.actor, said.place.room, deleter) {
-                return Err(reject(RejectCode::Forbidden));
-            }
-            if !said.returns {
-                return Err(reject(RejectCode::NotFound));
-            }
+        let Some(deleter) = said.deleter else {
+            return self.already_so(id.as_uuid()).await;
+        };
+        if !can_restore_message(&self.actor, said.place.room, deleter) {
+            return Err(reject(RejectCode::Forbidden));
+        }
+        if !said.returns {
+            return Err(reject(RejectCode::NotFound));
         }
         sqlx::query!(
             "UPDATE messages SET deleted_at = NULL, deleted_by = NULL WHERE id = $1",
@@ -962,6 +978,18 @@ impl Write {
             return Err(reject(RejectCode::Invalid));
         }
         let size = i64::try_from(file.bytes.len()).map_err(|_| reject(RejectCode::Invalid))?;
+        // ponytail: uploads at the same moment may pass it by a few; lock per person if that matters.
+        let waiting = sqlx::query!(
+            r#"SELECT count(*) AS "files!", COALESCE(sum(size), 0)::bigint AS "bytes!"
+               FROM attachments
+               WHERE uploader_id = $1 AND channel_id IS NOT NULL AND message_id IS NULL"#,
+            self.actor.user.as_uuid()
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        if !domain::may_wait(waiting.files, waiting.bytes, size) {
+            return Err(reject(RejectCode::Invalid));
+        }
         sqlx::query!(
             "INSERT INTO attachments (id, workspace_id, channel_id, filename, size, mime, \
                  uploader_id) \

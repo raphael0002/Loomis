@@ -24,6 +24,10 @@ pub const MESSAGE_PAGE: usize = 50;
 pub const DELETED_MESSAGE_DAYS: i32 = 30;
 /// How long an uploaded file waits for its message.
 pub const UNSENT_FILE_DAYS: i32 = 7;
+/// Most files of one person that wait for their messages.
+pub const UNSENT_FILES_MAX: i64 = 100;
+/// The bytes of those together: two messages full of the largest files.
+pub const UNSENT_BYTES_MAX: i64 = 1024 * 1024 * 1024;
 /// How long "is typing" stays after the last word of it.
 pub const TYPING_MS: i64 = 6_000;
 
@@ -195,6 +199,11 @@ pub fn direct_channel(a: UserId, b: UserId) -> ChannelId {
 /// Whether `id` is one [`direct_channel`] makes; no other channel may take it.
 pub const fn is_direct(id: ChannelId) -> bool {
     id.as_uuid().as_u128() & DIRECT != 0
+}
+
+/// Whether one more file of `size` bytes may wait for its message beside those that do.
+pub const fn may_wait(files: i64, bytes: i64, size: i64) -> bool {
+    files < UNSENT_FILES_MAX && bytes.saturating_add(size) <= UNSENT_BYTES_MAX
 }
 
 /// `raw` without surrounding space. A message needs text unless it `carries` a file, a task or

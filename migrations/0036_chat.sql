@@ -53,8 +53,9 @@ CREATE TABLE messages (
     thread_id uuid,
     body text NOT NULL CHECK (char_length(body) <= 10000),
     card_id uuid REFERENCES issues (id) ON DELETE SET NULL,
-    -- The message it passes on.
+    -- The message it passes on, and what that said then: a later edit is for its own channel only.
     shared_id uuid,
+    shared_body text CHECK (char_length(shared_body) <= 10000),
     created_at timestamptz NOT NULL DEFAULT now(),
     edited_at timestamptz,
     deleted_at timestamptz,
@@ -139,6 +140,9 @@ ALTER TABLE attachments
     ADD CONSTRAINT attachments_size_check CHECK (
         size BETWEEN 0 AND CASE WHEN channel_id IS NULL THEN 26214400 ELSE 52428800 END);
 CREATE INDEX attachments_message ON attachments (message_id) WHERE message_id IS NOT NULL;
+-- What a person uploaded and has not sent, which is limited.
+CREATE INDEX attachments_waiting ON attachments (workspace_id, uploader_id)
+    WHERE channel_id IS NOT NULL AND message_id IS NULL;
 CREATE INDEX attachments_channel ON attachments (workspace_id, channel_id)
     WHERE channel_id IS NOT NULL;
 
@@ -153,8 +157,8 @@ ALTER TABLE notifications
 CREATE UNIQUE INDEX notifications_message ON notifications (message_id, user_id)
     WHERE message_id IS NOT NULL;
 
--- Removing a message for good finds what was logged about it.
-CREATE INDEX change_log_message ON change_log (entity_id) WHERE entity = 'message';
+-- What was logged about a message goes with it; a repeated write is answered with the last of it.
+CREATE INDEX change_log_chat ON change_log (entity_id) WHERE entity IN ('channel', 'message');
 
 ALTER TABLE channels ENABLE ROW LEVEL SECURITY;
 ALTER TABLE channels FORCE ROW LEVEL SECURITY;

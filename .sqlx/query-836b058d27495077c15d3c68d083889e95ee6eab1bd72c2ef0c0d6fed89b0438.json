@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(max(sync_id), 0) AS \"last!\" FROM change_log\n               WHERE entity IN ('channel', 'message') AND entity_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "last!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "836b058d27495077c15d3c68d083889e95ee6eab1bd72c2ef0c0d6fed89b0438"
+}

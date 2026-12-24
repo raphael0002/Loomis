@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE messages SET body = '', card_id = NULL, shared_id = NULL, shared_body = NULL WHERE id = ANY($1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7784d183ba8a5b36fb783385756dd98c515058a7bd64497a496399386ae5d3b4"
+}
