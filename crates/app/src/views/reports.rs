@@ -42,7 +42,7 @@ use crate::{
 
 mod burn;
 mod open;
-mod weeks;
+pub(super) mod weeks;
 
 use open::Open;
 

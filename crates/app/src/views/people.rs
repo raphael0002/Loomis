@@ -6,12 +6,14 @@ mod ask;
 mod audit;
 mod calendar;
 mod connections;
+pub(super) mod forms;
 mod general;
 mod invite;
 mod kit;
 mod link;
 mod members;
 mod profile;
+mod rates;
 mod roles;
 #[cfg(feature = "demo")]
 mod sample;
@@ -38,7 +40,7 @@ use uuid::Uuid;
 
 use super::workspaces::NameField;
 use super::{
-    ArchivePerson, ChangeProjectRole, ChangeRole, CopyInvite, InvitePeople, OpenPeople,
+    ArchivePerson, ChangeProjectRole, ChangeRole, CopyInvite, InvitePeople, OpenPeople, OpenRates,
     ToggleFinance, Workspace,
     menu::{self, Menu, Side},
     panel::Aim,
@@ -170,7 +172,7 @@ impl Section {
             Self::Roles => ("settings-roles", "Roles", Icon::NavRoles),
             Self::Security => ("settings-security", "Security", Icon::DatesLocked),
             Self::AuditLog => ("settings-audit", "Audit log", Icon::List),
-            Self::Rates => ("settings-rates", "Rates", Icon::NavRates),
+            Self::Rates => ("settings-rates", "Rates and budgets", Icon::NavRates),
             Self::Integrations => (
                 "settings-integrations",
                 "Integrations",
@@ -202,6 +204,7 @@ const fn project_role_label(role: ProjectRole) -> &'static str {
 /// Opening Settings, inviting and changing people, wherever focus is in the workspace.
 pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
     root.on_action(cx.listener(|this, _: &OpenPeople, window, cx| this.open_people(window, cx)))
+        .on_action(cx.listener(|this, _: &OpenRates, window, cx| this.open_rates(window, cx)))
         .on_action(cx.listener(|this, _: &InvitePeople, window, cx| {
             this.start_invite(window, cx);
         }))
@@ -278,7 +281,7 @@ impl Workspace {
 
     /// Whether `section` is listed: everyone has their own, and the others show what they may
     /// change or read. Before the first sync nobody's rights are known, and Members waits.
-    fn may_open(&self, section: Section) -> bool {
+    pub(super) fn may_open(&self, section: Section) -> bool {
         let actor = self.engine.model().actor(None);
         let Some(actor) = actor else {
             return Section::GROUPS[0].1.contains(&section) || section == Section::Members;
@@ -298,7 +301,10 @@ impl Workspace {
             Section::Roles => roles,
             Section::Security => runs,
             Section::AuditLog => allowed(&actor, Permission::ReadAudit),
-            Section::Rates => self.engine.model().finance(),
+            Section::Rates => {
+                let model = self.engine.model();
+                model.finance() || model.budgets()
+            }
         }
     }
 
@@ -370,6 +376,15 @@ impl Workspace {
         open
     }
 
+    /// Settings at Rates and budgets, for those who may see either.
+    pub(super) fn open_rates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.may_open(Section::Rates) {
+            return self.show_toast("Only people with access to budgets can open these.", cx);
+        }
+        self.open_people(window, cx);
+        self.show_section(Section::Rates, window, cx);
+    }
+
     pub(super) fn show_section(
         &mut self,
         section: Section,
@@ -387,6 +402,9 @@ impl Workspace {
                 Section::Integrations => people.tokens = Asked::default(),
                 _ => {}
             }
+            // Members and Rates look for people with the same field.
+            let find = people.find.clone();
+            find.update(cx, |find, cx| find.set_value("", window, cx));
             people.revoking = None;
             people.menu.close();
             people.scroll.set_offset(gpui_kit::Point::default());
@@ -536,7 +554,7 @@ pub(super) fn render(
         Section::Roles => roles::render(this, &p, window, cx),
         Section::Security => security::render(this, &p, window, cx),
         Section::AuditLog => audit::render(this, &p, window, cx)?,
-        Section::Rates => sections::rates(this, &p),
+        Section::Rates => rates::render(this, &p, window, cx),
         Section::Integrations => sections::integrations(this, &p, cx),
     };
     // The design's page puts its sections in a row on top from here down.

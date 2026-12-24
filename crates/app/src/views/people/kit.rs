@@ -412,7 +412,9 @@ impl Ends {
 
 /// Closes the open menu or dialog.
 pub(super) fn close(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    this.close_people_popup(window, cx);
+    if !this.close_form(window, cx) {
+        this.close_people_popup(window, cx);
+    }
 }
 
 /// A dialog over the whole window. A press beside it closes it, as Esc does, unless it `stays`.

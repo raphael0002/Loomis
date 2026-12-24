@@ -11,17 +11,17 @@ use super::{
     FocusNext, FocusPrevious, FoldAll, GoBack, GoForward, GroupBy, ImportTasks, InvitePeople,
     LogTime, MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject, OpenBacklog,
     OpenBudget, OpenDocs, OpenFilter, OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMyIssues,
-    OpenPalette, OpenPeople, OpenRepeat, OpenReports, OpenSprints, OpenTimeline, OpenTimesheet,
-    OpenTriage, OpenWork, OrderBy, PageDown, PageEnd, PageStart, PageUp, PickAssignee, PickCycle,
-    PickDue, PickEstimate, PickLabels, PickMilestone, PickParent, PickPriority, PickStatus,
-    PreviousIssue, PreviousProject, Project1, Project2, Project3, Project4, Project5, Project6,
-    Project7, Project8, Project9, PurgeIssue, ReactToComment, ReadAll, RemoveExpense, RemoveRate,
-    RenameProject, ReplyToComment, RestoreProject, SaveAsTemplate, SaveView, SendToTriage,
-    SetBilling, SetHoursBudget, SetMilestoneTarget, SetMoneyBudget, SetProjectDates,
-    SetProjectHealth, SetProjectLead, ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleDone,
-    ToggleExpenseBillable, ToggleFinance, ToggleLayout, TogglePin, ToggleRead, ToggleSidebar,
-    ToggleTheme, ToggleTimer, TriageAccept, TriageDecline, Undo, WithdrawWeek, ZoomIn, ZoomOut,
-    ZoomReset,
+    OpenPalette, OpenPeople, OpenRates, OpenRepeat, OpenReports, OpenSprints, OpenTimeline,
+    OpenTimesheet, OpenTriage, OpenWork, OrderBy, PageDown, PageEnd, PageStart, PageUp,
+    PickAssignee, PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone, PickParent,
+    PickPriority, PickStatus, PreviousIssue, PreviousProject, Project1, Project2, Project3,
+    Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue, ReactToComment,
+    ReadAll, RemoveExpense, RemoveRate, RenameProject, ReplyToComment, RestoreProject,
+    SaveAsTemplate, SaveView, SendToTriage, SetBilling, SetHoursBudget, SetMilestoneTarget,
+    SetMoneyBudget, SetProjectDates, SetProjectHealth, SetProjectLead, ToggleArchived,
+    ToggleAutoTimer, ToggleChosen, ToggleDone, ToggleExpenseBillable, ToggleFinance, ToggleLayout,
+    TogglePin, ToggleRead, ToggleSidebar, ToggleTheme, ToggleTimer, TriageAccept, TriageDecline,
+    Undo, WithdrawWeek, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// Where a command's keys work.
@@ -71,7 +71,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 126] = [
+pub(super) static COMMANDS: [Command; 127] = [
     command!("Create task", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Import tasks", ImportTasks, ["alt-i"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
@@ -162,6 +162,7 @@ pub(super) static COMMANDS: [Command; 126] = [
     command!("Mark read or unread", ToggleRead, ["u"], scope: Inbox, listed: false),
     command!("Mark all notifications read", ReadAll, ["shift-u"], scope: Inbox, listed: true),
     command!("Time & budget", OpenBudget, ["ctrl-shift-b"], scope: Anywhere, listed: true),
+    command!("Rates and budgets", OpenRates, ["g c"], scope: Free, listed: true),
     command!("Set the hours budget", SetHoursBudget, ["h"], scope: Budget, listed: true),
     command!("Set the money budget", SetMoneyBudget, ["m"], scope: Budget, listed: true),
     command!("Add a rate", AddRate, ["r"], scope: Budget, listed: true),
@@ -220,6 +221,7 @@ const HEADINGS: [(&str, &[&str]); 4] = [
             "Triage",
             "GitHub",
             "Time & budget",
+            "Rates and budgets",
             "Go back",
             "Go forward",
             "Next project",

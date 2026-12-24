@@ -31,7 +31,7 @@ use crate::{
         THIN,
         area::{self, Area, Look, Step},
         card::{card, card_head, row},
-        legend, trend,
+        donut, legend, trend,
     },
     icons::Icon,
     motion, theme,
@@ -39,7 +39,7 @@ use crate::{
 };
 
 mod charts;
-mod split;
+pub(super) mod split;
 mod stages;
 
 /// The picker's first row: every project this person reads.
@@ -385,7 +385,7 @@ impl Workspace {
         }
         // The demo's reports know no sprints.
         let sprints = self.sprints.is_some() && cfg!(not(feature = "demo"));
-        if sprints || self.backlog.is_some() {
+        if sprints || self.backlog.is_some() || self.budget.is_some() {
             return self.selected.map(InsightsOf::Project).into_iter().collect();
         }
         if self.reports.is_none() && self.home().is_none() {
@@ -816,7 +816,7 @@ fn where_row(
         stages::people_card(&ready.people, project.is_some(), p)
     });
     let split = zone("insights-split", p, |p| {
-        split::split_card(&ready.split, project, p, window, cx)
+        split::split_card(&ready.split, (project, donut::Look::Beside), p, window, cx)
     });
     let cells = [
         motion::rise_over("insights-stages-in", stages, 70, 300).into_any_element(),

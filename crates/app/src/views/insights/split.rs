@@ -18,7 +18,7 @@ const PARTS: usize = 5;
 
 /// Logged minutes by project, or by person in one project; `None` for whoever may not see its
 /// people.
-pub(super) struct Split {
+pub(in crate::views) struct Split {
     total: i64,
     parts: Option<Vec<(String, Ink, i64)>>,
 }
@@ -40,7 +40,7 @@ impl Ink {
     }
 }
 
-pub(super) fn split(
+pub(in crate::views) fn split(
     project: Option<ProjectId>,
     people: bool,
     report: &Report,
@@ -91,9 +91,9 @@ pub(super) fn split(
 }
 
 /// Where the logged time went, as a ring and its parts by name.
-pub(super) fn split_card(
+pub(in crate::views) fn split_card(
     split: &Split,
-    project: Option<ProjectId>,
+    (project, look): (Option<ProjectId>, Look),
     p: &Palette,
     window: &mut Window,
     cx: &mut App,
@@ -135,7 +135,7 @@ pub(super) fn split_card(
             })
             .collect(),
         total: (total, "logged"),
-        look: Look::Beside,
+        look,
     };
     let largest = parts
         .first()

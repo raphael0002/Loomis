@@ -302,7 +302,7 @@ impl Act {
         match self {
             Self::Invite => this.start_invite(window, cx),
             Self::Members => settings(this, Section::Members, window, cx),
-            Self::Rates => settings(this, Section::Rates, window, cx),
+            Self::Rates => this.open_rates(window, cx),
             Self::Create => this.create_workspace(&CreateWorkspace, window, cx),
             Self::LogOut => window.dispatch_action(Box::new(LogOut), cx),
         }
@@ -311,16 +311,15 @@ impl Act {
 
 /// What this person may do of the workspace menu, from the top.
 fn workspace_acts(this: &Workspace) -> Vec<Act> {
-    let (invites, finance) = {
+    let invites = {
         let model = this.engine.model();
         let actor = model.actor(None);
-        let invites = actor.is_some_and(|actor| can_invite(&actor));
-        (invites, model.finance())
+        actor.is_some_and(|actor| can_invite(&actor))
     };
     [
         (Act::Invite, invites),
         (Act::Members, true),
-        (Act::Rates, finance),
+        (Act::Rates, this.may_open(Section::Rates)),
         (Act::Create, this.may_create_workspace()),
         (Act::LogOut, true),
     ]
@@ -329,7 +328,7 @@ fn workspace_acts(this: &Workspace) -> Vec<Act> {
     .collect()
 }
 
-fn settings(
+pub(super) fn settings(
     this: &mut Workspace,
     section: Section,
     window: &mut Window,
