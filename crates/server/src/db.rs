@@ -217,7 +217,7 @@ pub(crate) async fn begin_write(pool: &PgPool, workspace: WorkspaceId) -> Result
 
 /// A background job's transaction in `workspace`: scoped like a write, but without the writer
 /// lock, so a long job never holds up people's edits; every query sees one instant. Only for
-/// server-only tables.
+/// what no client is sent.
 pub(crate) async fn begin_job(pool: &PgPool, workspace: WorkspaceId) -> Result<Tx, DbError> {
     let begin = format!(
         "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT set_config('lock_timeout', '2s', true), \

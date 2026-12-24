@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"new!\" FROM change_log\n               WHERE sync_id > $1 AND entity = 'channel' AND op = 'insert'\n                 AND entity_id = ANY($2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "new!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "1c77ade317056091a11edadb745b061aa8f77e7da0c659f62b2e7d3fe138115a"
+}

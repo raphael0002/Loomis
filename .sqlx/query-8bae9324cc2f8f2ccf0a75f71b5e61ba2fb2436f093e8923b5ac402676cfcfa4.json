@@ -1,0 +1,235 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.id, m.channel_id, m.author_id, m.number, m.thread_id, m.body, m.card_id,\n               (extract(epoch FROM m.created_at) * 1000)::bigint AS \"created_ms!\",\n               (extract(epoch FROM m.edited_at) * 1000)::bigint AS edited_ms,\n               m.deleted_at IS NOT NULL AS \"deleted!\",\n               m.pinned_by, (extract(epoch FROM m.pinned_at) * 1000)::bigint AS pinned_ms,\n               m.decided_by, (extract(epoch FROM m.decided_at) * 1000)::bigint AS decided_ms,\n               s.id AS \"shared_id?\", s.channel_id AS \"shared_channel?\",\n               s.author_id AS \"shared_author?\", s.body AS \"shared_body?\",\n               ARRAY(SELECT user_id FROM message_mentions WHERE message_id = m.id\n                     ORDER BY user_id) AS \"mentions!\",\n               (SELECT count(*) FROM messages a\n                WHERE a.thread_id = m.id AND a.deleted_at IS NULL) AS \"replies!\",\n               (SELECT (extract(epoch FROM max(a.created_at)) * 1000)::bigint FROM messages a\n                WHERE a.thread_id = m.id AND a.deleted_at IS NULL) AS last_reply_ms,\n               ARRAY(SELECT a.author_id FROM messages a\n                     WHERE a.thread_id = m.id AND a.deleted_at IS NULL\n                     GROUP BY a.author_id ORDER BY min(a.number) LIMIT 5) AS \"repliers!\"\n           FROM messages m\n           LEFT JOIN messages s ON s.id = m.shared_id AND s.deleted_at IS NULL\n           WHERE m.id = ANY($1) ORDER BY m.number",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "channel_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "author_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "author_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "thread_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "thread_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "body",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "card_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "card_id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "created_ms!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "edited_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "deleted!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "pinned_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "pinned_by"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "pinned_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "decided_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "decided_by"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "decided_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 14,
+        "name": "shared_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "shared_channel?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "shared_author?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "author_id"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "shared_body?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "mentions!",
+        "type_info": "UuidArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 19,
+        "name": "replies!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 20,
+        "name": "last_reply_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 21,
+        "name": "repliers!",
+        "type_info": "UuidArray",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      null,
+      null,
+      null,
+      true,
+      null,
+      true,
+      null,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "8bae9324cc2f8f2ccf0a75f71b5e61ba2fb2436f093e8923b5ac402676cfcfa4"
+}

@@ -2,14 +2,17 @@
 use std::collections::{HashMap, HashSet};
 
 use domain::{
-    Action, Actor, Level, Permission, ProjectId, ProjectRole, Rights, RoleId, RoleKind, Target,
-    UserId, Visibility, allowed, can, can_approve_week, can_invite, can_view_emails,
-    can_view_members, reaches,
+    Action, Actor, ChannelId, ChannelKind, Level, Permission, ProjectId, ProjectRole, Rights,
+    RoleId, RoleKind, Room, Target, UserId, Visibility, allowed, can, can_approve_week, can_invite,
+    can_post, can_read_channel, can_see_online, can_view_emails, can_view_members, reaches,
 };
 use protocol::{Change, Row, usual_week};
 use uuid::Uuid;
 
-use crate::db::{self, DbError, Tx};
+use crate::{
+    chat,
+    db::{self, DbError, Tx},
+};
 
 /// Which parts of a project's Insights a member gets beyond the counts and hours.
 #[derive(Clone, Copy)]
@@ -28,6 +31,10 @@ pub(crate) struct View {
     /// The people in this member's team.
     team: HashSet<UserId>,
     projects: HashMap<ProjectId, (Visibility, Option<ProjectRole>)>,
+    /// The public channels and those they are in, a direct one with its other person.
+    channels: HashMap<ChannelId, (Room, Option<UserId>)>,
+    /// For a guest, the people in their channels: the only ones they may see online.
+    company: HashSet<UserId>,
 }
 
 impl View {
@@ -64,12 +71,25 @@ impl View {
                 (db::visibility(&row.visibility)?, role),
             );
         }
-        Ok(Some(Self {
+        let mut view = Self {
             actor,
             role,
             team,
             projects,
-        }))
+            channels: channels(tx, user).await?,
+            company: HashSet::new(),
+        };
+        if view.actor.kind.guest() {
+            let reach: Vec<Uuid> = view.channel_reach().iter().map(|c| c.as_uuid()).collect();
+            let people = sqlx::query_scalar!(
+                "SELECT DISTINCT user_id FROM channel_members WHERE channel_id = ANY($1)",
+                &reach
+            )
+            .fetch_all(&mut **tx)
+            .await?;
+            view.company = people.into_iter().map(UserId::from_uuid).collect();
+        }
+        Ok(Some(view))
     }
 
     pub(crate) const fn user(&self) -> UserId {
@@ -142,19 +162,61 @@ impl View {
             Row::Currency(_) => self.rates() || self.budgets(),
             Row::TimeZone(_) | Row::Calendar(_) | Row::Role(_) | Row::Workspace(_) => true,
             Row::Invitation(_) => can_invite(&self.actor),
-            Row::Channel(_)
-            | Row::ChannelMember(_)
-            | Row::ChannelRead(_)
-            | Row::ChannelNotify(_)
-            | Row::Message(_)
-            | Row::SavedMessage(_)
-            | Row::ChatNotice(_)
-            | Row::Unknown => false,
+            Row::Channel(channel) => self.sees_channel(channel.id),
+            Row::ChannelMember(member) => self.sees_channel(member.channel),
+            Row::Message(message) => self.sees_channel(message.channel),
+            // Private to its person; in a direct channel the other one sees what was read.
+            Row::ChannelRead(read) => {
+                let other = self
+                    .channels
+                    .get(&read.channel)
+                    .and_then(|&(_, other)| other);
+                (read.user == self.actor.user || other == Some(read.user))
+                    && self.sees_channel(read.channel)
+            }
+            Row::ChannelNotify(row) => self.owns_in(row.user, row.channel),
+            Row::SavedMessage(saved) => self.owns_in(saved.user, saved.channel),
+            Row::ChatNotice(notice) => self.owns_in(notice.user, notice.channel),
+            Row::Unknown => false,
         }
     }
 
-    /// Whether `changes` may alter what this member sees: a project, their own role, team or
-    /// project roles, or which sign-ins open the workspace.
+    fn owns_in(&self, user: UserId, channel: ChannelId) -> bool {
+        user == self.actor.user && self.sees_channel(channel)
+    }
+
+    /// Whether this member reads `channel`, its people, messages and files.
+    pub(crate) fn sees_channel(&self, channel: ChannelId) -> bool {
+        self.channels
+            .get(&channel)
+            .is_some_and(|&(room, _)| can_read_channel(&self.actor, room))
+    }
+
+    pub(crate) fn posts_in(&self, channel: ChannelId) -> bool {
+        self.channels
+            .get(&channel)
+            .is_some_and(|&(room, _)| can_post(&self.actor, room))
+    }
+
+    /// Whether `channel` is public: being in it or not changes nothing about reading it.
+    pub(crate) fn public(&self, channel: ChannelId) -> bool {
+        self.channels
+            .get(&channel)
+            .is_some_and(|&(room, _)| room.kind == ChannelKind::Public)
+    }
+
+    /// The channels this member reads.
+    pub(crate) fn channel_reach(&self) -> HashSet<ChannelId> {
+        let channels = self.channels.keys().copied();
+        channels.filter(|&id| self.sees_channel(id)).collect()
+    }
+
+    pub(crate) fn sees_online(&self, user: UserId) -> bool {
+        can_see_online(&self.actor, self.company.contains(&user))
+    }
+
+    /// Whether `changes` may alter what this member sees: a project, their own role, team,
+    /// project roles or channels, or which sign-ins open the workspace.
     pub(crate) fn outdated_by(&self, changes: &[Change]) -> bool {
         changes.iter().any(|change| match &change.row {
             Row::Project(_) | Row::Workspace(_) => true,
@@ -165,6 +227,11 @@ impl View {
             }
             Row::Role(role) => role.id == self.role,
             Row::ProjectMember(member) => member.user == self.actor.user,
+            Row::Channel(channel) => !self.channels.contains_key(&channel.id),
+            Row::ChannelMember(member) => {
+                member.user == self.actor.user
+                    || (self.actor.kind.guest() && self.sees_channel(member.channel))
+            }
             Row::State(_)
             | Row::Issue(_)
             | Row::View(_)
@@ -195,8 +262,6 @@ impl View {
             | Row::Calendar(_)
             | Row::Webhook(_)
             | Row::Invitation(_)
-            | Row::Channel(_)
-            | Row::ChannelMember(_)
             | Row::ChannelRead(_)
             | Row::ChannelNotify(_)
             | Row::Message(_)
@@ -287,4 +352,30 @@ impl View {
                 can(&actor, action, &target)
             })
     }
+}
+
+/// The public channels and those `user` is in.
+async fn channels(
+    tx: &mut Tx,
+    user: UserId,
+) -> Result<HashMap<ChannelId, (Room, Option<UserId>)>, DbError> {
+    let found = sqlx::query!(
+        r#"SELECT c.id, c.kind, cm.user_id IS NOT NULL AS "member!",
+               CASE c.first_id WHEN $1 THEN c.second_id ELSE c.first_id END AS other
+           FROM channels c
+           LEFT JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = $1
+           WHERE cm.user_id IS NOT NULL OR c.kind = 'public'"#,
+        user.as_uuid()
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let channels = found.into_iter().map(|channel| {
+        let room = Room {
+            kind: chat::channel_kind(&channel.kind)?,
+            member: channel.member,
+        };
+        let other = channel.other.map(UserId::from_uuid);
+        Ok((ChannelId::from_uuid(channel.id), (room, other)))
+    });
+    channels.collect()
 }

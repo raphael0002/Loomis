@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM attachments WHERE message_id = ANY($1) OR (channel_id IS NOT NULL AND message_id IS NULL AND created_at < now() - make_interval(days => $2))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "attachments",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "dbb774d926cdda15d15d58258fb1463d01d4e21eda77baea2570c8f3f2781bbb"
+}

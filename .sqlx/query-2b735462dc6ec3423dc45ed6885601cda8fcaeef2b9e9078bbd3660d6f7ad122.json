@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.id FROM messages m WHERE m.channel_id = $1 AND m.deleted_at IS NULL AND (m.pinned_at IS NOT NULL OR m.decided_at IS NOT NULL OR m.card_id IS NOT NULL OR EXISTS (SELECT 1 FROM attachments f WHERE f.message_id = m.id)) ORDER BY m.number DESC LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2b735462dc6ec3423dc45ed6885601cda8fcaeef2b9e9078bbd3660d6f7ad122"
+}

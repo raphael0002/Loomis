@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::db::{self, DbError, Tx, ViewRecord};
 
 mod approval;
+mod chat;
 mod comments;
 mod cycles;
 mod expense;
@@ -136,15 +137,19 @@ pub async fn apply(
     })
 }
 
-/// Stores an uploaded file on an issue as `user`. The client mints the id, so a retry of the
-/// same upload is refused as a conflict.
+/// Stores an uploaded file as `user`. The client mints the id, so a retry of the same upload is
+/// refused as a conflict. One for a channel reaches nobody until its message is sent, so it does
+/// not hold up other writers.
 pub(crate) async fn attach(
     pool: &PgPool,
     workspace: WorkspaceId,
     user: UserId,
     file: NewAttachment,
 ) -> Result<Vec<Change>, MutationError> {
-    let tx = db::begin_write(pool, workspace).await?;
+    let tx = match file.to {
+        protocol::AttachTo::Channel(_) => db::begin_job(pool, workspace).await?,
+        _ => db::begin_write(pool, workspace).await?,
+    };
     let mut write = Write::start(tx, workspace, user, None).await?;
     write.attach(file).await?;
     let Write { tx, changes, .. } = write;
@@ -311,8 +316,8 @@ impl Write {
             | Op::DecideMessage { .. }
             | Op::SetMessageCard { .. }
             | Op::ReactToMessage { .. }
-            | Op::SaveMessage { .. }
-            | Op::Unknown => Err(reject(RejectCode::Invalid)),
+            | Op::SaveMessage { .. } => self.chat_op(op).await,
+            Op::Unknown => Err(reject(RejectCode::Invalid)),
         }
     }
 

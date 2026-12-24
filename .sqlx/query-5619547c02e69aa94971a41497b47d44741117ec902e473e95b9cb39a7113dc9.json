@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT n.id, n.user_id, n.kind, n.issue_id, i.project_id, n.comment_id, n.actor_id,\n               (extract(epoch FROM n.created_at) * 1000)::bigint AS \"created_ms!\",\n               n.read_at IS NOT NULL AS \"read!\"\n           FROM notifications n JOIN issues i ON i.id = n.issue_id\n           LEFT JOIN comments c ON c.id = n.comment_id\n           WHERE n.user_id = $1 AND i.project_id = ANY($3) AND c.archived_at IS NULL\n           ORDER BY n.created_at DESC LIMIT $2",
+  "query": "SELECT n.id, n.kind, n.actor_id AS \"actor_id!\", m.id AS message_id, m.channel_id,\n               m.number, m.thread_id, n.read_at IS NOT NULL AS \"read!\",\n               (extract(epoch FROM n.created_at) * 1000)::bigint AS \"created_ms!\"\n           FROM notifications n JOIN messages m ON m.id = n.message_id\n           WHERE n.user_id = $1 AND m.deleted_at IS NULL\n             AND ($2::uuid[] IS NULL OR n.id = ANY($2))\n           ORDER BY n.created_at DESC LIMIT $3",
   "describe": {
     "columns": [
       {
@@ -16,17 +16,6 @@
       },
       {
         "ordinal": 1,
-        "name": "user_id",
-        "type_info": "Uuid",
-        "origin": {
-          "Table": {
-            "table": "notifications",
-            "name": "user_id"
-          }
-        }
-      },
-      {
-        "ordinal": 2,
         "name": "kind",
         "type_info": "Text",
         "origin": {
@@ -37,41 +26,8 @@
         }
       },
       {
-        "ordinal": 3,
-        "name": "issue_id",
-        "type_info": "Uuid",
-        "origin": {
-          "Table": {
-            "table": "notifications",
-            "name": "issue_id"
-          }
-        }
-      },
-      {
-        "ordinal": 4,
-        "name": "project_id",
-        "type_info": "Uuid",
-        "origin": {
-          "Table": {
-            "table": "issues",
-            "name": "project_id"
-          }
-        }
-      },
-      {
-        "ordinal": 5,
-        "name": "comment_id",
-        "type_info": "Uuid",
-        "origin": {
-          "Table": {
-            "table": "notifications",
-            "name": "comment_id"
-          }
-        }
-      },
-      {
-        "ordinal": 6,
-        "name": "actor_id",
+        "ordinal": 2,
+        "name": "actor_id!",
         "type_info": "Uuid",
         "origin": {
           "Table": {
@@ -81,36 +37,80 @@
         }
       },
       {
-        "ordinal": 7,
-        "name": "created_ms!",
+        "ordinal": 3,
+        "name": "message_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "channel_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "number",
         "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "thread_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "thread_id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "read!",
+        "type_info": "Bool",
         "origin": "Expression"
       },
       {
         "ordinal": 8,
-        "name": "read!",
-        "type_info": "Bool",
+        "name": "created_ms!",
+        "type_info": "Int8",
         "origin": "Expression"
       }
     ],
     "parameters": {
       "Left": [
         "Uuid",
-        "Int8",
-        "UuidArray"
+        "UuidArray",
+        "Int8"
       ]
     },
     "nullable": [
       false,
       false,
-      false,
-      false,
-      false,
       true,
+      false,
+      false,
+      false,
       true,
       null,
       null
     ]
   },
-  "hash": "df214a397e58ca2b1d104642cb085eb97edc914ec8aa1f2164b131d7101de7d3"
+  "hash": "5619547c02e69aa94971a41497b47d44741117ec902e473e95b9cb39a7113dc9"
 }

@@ -1,11 +1,11 @@
-//! Who has which issue open, per workspace. In memory only: never written to PostgreSQL, gone
+//! Who is online, who is typing and who has which issue open, per workspace. In memory only: never written to PostgreSQL, gone
 //! when the server restarts, rebuilt as clients reconnect.
 use std::{
     collections::HashMap,
     sync::{Mutex, PoisonError},
 };
 
-use domain::{IssueId, ProjectId, UserId};
+use domain::{ChannelId, IssueId, MessageId, Online, ProjectId, UserId};
 use tokio::sync::broadcast;
 
 /// Moves are small and frequent; a receiver that falls behind just misses some.
@@ -28,10 +28,24 @@ impl Seen {
     }
 }
 
+/// What a workspace's sockets are told as it happens; each passes on what its member may know.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Move {
+    Looks(Seen),
+    Online(UserId, Online),
+    Types {
+        user: UserId,
+        channel: ChannelId,
+        thread: Option<MessageId>,
+    },
+}
+
 pub(crate) struct Board {
-    moves: broadcast::Sender<Seen>,
+    moves: broadcast::Sender<Move>,
     /// By socket: one person may have the app open on two devices.
     now: Mutex<HashMap<u64, Seen>>,
+    /// Also by socket; a person is as present as on the device where they are most.
+    here: Mutex<HashMap<u64, (UserId, Online)>>,
 }
 
 impl Board {
@@ -39,10 +53,11 @@ impl Board {
         Self {
             moves: broadcast::channel(BUFFER).0,
             now: Mutex::new(HashMap::new()),
+            here: Mutex::new(HashMap::new()),
         }
     }
 
-    pub(crate) fn subscribe(&self) -> broadcast::Receiver<Seen> {
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<Move> {
         self.moves.subscribe()
     }
 
@@ -65,11 +80,46 @@ impl Board {
         };
         // Sent under the lock, so a newcomer's `current` and its subscription agree.
         // No receivers means no one to tell.
-        self.moves.send(told).ok();
+        self.moves.send(Move::Looks(told)).ok();
     }
 
-    /// A closed socket stops looking.
+    /// Records whether the person at `socket` is at their computer; everyone hears when that
+    /// changes how present they are over all their devices.
+    pub(crate) fn set_online(&self, socket: u64, user: UserId, online: Online) {
+        let mut here = self.here.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = most(&here, user);
+        if online == Online::Offline {
+            here.remove(&socket);
+        } else {
+            here.insert(socket, (user, online));
+        }
+        let after = most(&here, user);
+        if before != after {
+            // Under the lock, and maybe to no one, as in `set`.
+            self.moves.send(Move::Online(user, after)).ok();
+        }
+    }
+
+    /// How present each person is who is online at all.
+    pub(crate) fn online(&self) -> HashMap<UserId, Online> {
+        let here = self.here.lock().unwrap_or_else(PoisonError::into_inner);
+        let people = here.values();
+        people.map(|&(user, _)| (user, most(&here, user))).collect()
+    }
+
+    /// Tells the others that `user` is typing.
+    pub(crate) fn types(&self, user: UserId, channel: ChannelId, thread: Option<MessageId>) {
+        let typing = Move::Types {
+            user,
+            channel,
+            thread,
+        };
+        self.moves.send(typing).ok();
+    }
+
+    /// A closed socket stops looking, and its person is no longer there.
     pub(crate) fn leave(&self, socket: u64, user: UserId) {
+        self.set_online(socket, user, Online::Offline);
         let was = self
             .now
             .lock()
@@ -95,4 +145,9 @@ impl Board {
             .map(|seen| (seen.user, *seen))
             .collect()
     }
+}
+
+fn most(here: &HashMap<u64, (UserId, Online)>, user: UserId) -> Online {
+    let devices = here.values().filter(|&&(of, _)| of == user);
+    devices.map(|&(_, online)| online).max().unwrap_or_default()
 }
