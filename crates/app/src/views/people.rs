@@ -773,7 +773,14 @@ pub(super) fn render(
         Section::Shortcuts => sections::shortcuts(&p),
     };
     let count = shown.iter().filter(|person| !person.archived).count();
-    let nav = nav(this, section, (count, finance), &page, cx)?;
+    // The design's page (`Settings.dc.html:108`) puts its sections in a row on top from here down.
+    let narrow = this.page_width(window) <= 760.;
+    let nav = nav(this, section, (count, finance), narrow, &page, cx)?;
+    let (side, top, bottom) = if narrow {
+        (16., 20., 40.)
+    } else {
+        (36., 28., 40.)
+    };
     Some(
         div()
             .id("people")
@@ -785,6 +792,7 @@ pub(super) fn render(
             .min_w_0()
             .h_full()
             .flex()
+            .when(narrow, Styled::flex_col)
             .bg(page.bg)
             .text_color(page.tx)
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
@@ -798,15 +806,17 @@ pub(super) fn render(
                     .id("settings-page")
                     .flex_1()
                     .min_w_0()
-                    .h_full()
+                    .min_h_0()
+                    .when(!narrow, Styled::h_full)
+                    .debug_selector(|| "settings-page".to_owned())
                     .overflow_y_scroll()
                     .track_scroll(&scroll)
                     .child(
                         div()
                             .max_w(px(1040.))
-                            .px(px(36.))
-                            .pt(px(28.))
-                            .pb(px(40.))
+                            .px(px(side))
+                            .pt(px(top))
+                            .pb(px(bottom))
                             .child(motion::rise_over(
                                 ("settings-in", section.at()),
                                 body,
@@ -825,9 +835,10 @@ fn nav(
     this: &Workspace,
     section: Section,
     (count, finance): (usize, bool),
+    narrow: bool,
     page: &tokens::PageColors,
     cx: &mut Context<Workspace>,
-) -> Option<Div> {
+) -> Option<AnyElement> {
     let tabs = &this.people.as_ref()?.tabs;
     let items = Section::ALL
         .into_iter()
@@ -841,6 +852,26 @@ fn nav(
                     item.child(sections::section_count(count, page))
                 })
         });
+    let list = div()
+        .id("settings-sections")
+        .debug_selector(|| "settings-sections".to_owned())
+        .role(Role::TabList)
+        .aria_label("Settings")
+        .flex()
+        .gap(px(2.));
+    if narrow {
+        let row = list
+            .flex_none()
+            .w_full()
+            .px(px(12.))
+            .py(px(10.))
+            .border_b_1()
+            .border_color(page.b1)
+            .bg(page.thead)
+            .overflow_x_scroll()
+            .children(items.map(Styled::flex_none));
+        return Some(row.into_any_element());
+    }
     Some(
         div()
             .w(px(220.))
@@ -875,15 +906,7 @@ fn nav(
                     .text_color(page.mu2)
                     .child("Workspace"),
             )
-            .child(
-                div()
-                    .id("settings-sections")
-                    .role(Role::TabList)
-                    .aria_label("Settings")
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .children(items),
-            ),
+            .child(list.flex_col().children(items))
+            .into_any_element(),
     )
 }

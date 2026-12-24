@@ -665,7 +665,8 @@ pub(crate) async fn refresh(
     let presented = hash_token(refresh_token);
     let (access, refresh) = (new_token()?, new_token()?);
     let rotated = sqlx::query_scalar!(
-        "UPDATE sessions SET access_hash = $2, refresh_hash = $3, \
+        "WITH rotated AS ( \
+         UPDATE sessions SET access_hash = $2, refresh_hash = $3, \
          previous_refresh_hash = refresh_hash, \
          access_expires_at = now() + make_interval(secs => $4::int), \
          refresh_expires_at = least(now() + make_interval(secs => $5::int), \
@@ -675,7 +676,11 @@ pub(crate) async fn refresh(
                 AND last_used_at > now() - make_interval(secs => $7::int))) \
          AND revoked_at IS NULL AND refresh_expires_at > now() \
          AND created_at > now() - make_interval(days => $6::int) \
-         RETURNING user_id",
+         RETURNING id, user_id, previous_refresh_hash), \
+         retired AS ( \
+         INSERT INTO retired_refresh_tokens (refresh_hash, session_id) \
+         SELECT previous_refresh_hash, id FROM rotated) \
+         SELECT user_id FROM rotated",
         presented,
         hash_token(&access),
         hash_token(&refresh),
@@ -691,8 +696,11 @@ pub(crate) async fn refresh(
     }
     let reused = sqlx::query_scalar!(
         "UPDATE sessions SET revoked_at = now() \
-         WHERE previous_refresh_hash = $1 AND revoked_at IS NULL RETURNING id",
-        presented
+         WHERE revoked_at IS NULL AND (previous_refresh_hash = $1 OR id = ( \
+         SELECT session_id FROM retired_refresh_tokens WHERE refresh_hash = $1 \
+         AND retired_at <= now() - make_interval(secs => $2::int))) RETURNING id",
+        presented,
+        LOST_REPLY_SECONDS
     )
     .fetch_optional(pool)
     .await?;

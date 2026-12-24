@@ -173,18 +173,22 @@ pub(super) fn render(
                     .map(|card| motion::rise_over("settings-in-invite", card, 0, 350)),
             )
             .child(
-                table("people-table", &page)
-                    .child(
-                        table_head(&page)
-                            .children(COLUMNS.map(|(name, width)| heading_cell(name, width))),
-                    )
-                    .child(
-                        div()
-                            .id("people-rows")
-                            .role(Role::List)
-                            .aria_label("Members")
-                            .children(rows),
-                    ),
+                table("people-table", &page).child(
+                    div()
+                        .min_w(px(640.))
+                        .debug_selector(|| "people-columns".to_owned())
+                        .child(
+                            table_head(&page)
+                                .children(COLUMNS.map(|(name, width)| heading_cell(name, width))),
+                        )
+                        .child(
+                            div()
+                                .id("people-rows")
+                                .role(Role::List)
+                                .aria_label("Members")
+                                .children(rows),
+                        ),
+                ),
             )
             .when(alone, |section| {
                 let text = "Only you so far.";
