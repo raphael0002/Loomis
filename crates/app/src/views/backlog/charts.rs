@@ -12,11 +12,10 @@ use crate::{
     components::charts::{
         THIN,
         area::{self, Area, Line, Look, Step},
-        card::{card, card_head, none, row},
+        card::{self, card, card_head, none, row},
         donut::{self, Donut, Part},
     },
     motion,
-    scale::px,
     theme::{Palette, wave::zone},
     ui::{
         self,
@@ -130,16 +129,9 @@ fn split_card(
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
     let title = "What’s in it";
-    let shell = card("backlog-split", title, &page).h_full().child(
-        div()
-            .min_h(px(30.))
-            .flex()
-            .items_center()
-            .text_size(px(15.))
-            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-            .text_color(page.tx)
-            .child(title),
-    );
+    let shell = card("backlog-split", title, &page)
+        .h_full()
+        .child(card::title(title, &page));
     if items.is_empty() {
         return shell.child(none("backlog-split-empty", "Nothing here yet.", &page));
     }

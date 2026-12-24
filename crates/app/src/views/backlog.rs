@@ -38,7 +38,7 @@ use super::{
 use crate::theme::wave::zone;
 use crate::{
     components::{
-        charts::THIN,
+        charts::{THIN, card},
         segmented::{self, Size},
     },
     icons::Icon,
@@ -866,25 +866,14 @@ fn toolbar(
         .collect();
     let (search, new_item) = (screen.search.clone(), screen.new_item.clone());
     let (charts, focus) = screen.charts.clone();
-    let name = if charts { "Hide charts" } else { "Show charts" };
-    let charts = ui::outlined("backlog-charts", name, &focus, p)
-        .size(px(36.))
-        .p_0()
-        .justify_center()
-        .rounded(px(10.))
-        .border_color(page.b2)
-        .when(charts, |button| button.bg(page.hov))
-        .on_click(cx.listener(|this, _, _, cx| {
+    let charts = card::toggle("backlog-charts", charts, &focus, p).on_click(cx.listener(
+        |this, _, _, cx| {
             if let Some(screen) = &mut this.backlog {
                 screen.charts.0 = !screen.charts.0;
                 cx.notify();
             }
-        }))
-        .child(ui::icon(
-            Icon::Trend,
-            15.,
-            if charts { page.tx } else { page.mu },
-        ));
+        },
+    ));
     let sort = sort_button(this, p, cx);
     let search = kit::search_field(
         ("backlog-search", "Search backlog"),

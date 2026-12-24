@@ -2,6 +2,7 @@
 //! out what needs them now and shows how each project is coming along (`home.rs`); My tasks shows
 //! everything of theirs on the project page's own board and table (`mine/`). J/K move, Enter opens
 //! the task in its project, Esc closes.
+mod charts;
 pub(super) mod menu;
 mod page;
 pub(super) mod task;

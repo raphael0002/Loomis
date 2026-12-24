@@ -257,6 +257,8 @@ fn tip_row(
         .child(
             div()
                 .flex_1()
+                .max_w(px(240.))
+                .truncate()
                 .pr(px(14.))
                 .text_color(page.tx2)
                 .child(name.into()),

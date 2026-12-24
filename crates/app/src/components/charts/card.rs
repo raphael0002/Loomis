@@ -1,9 +1,18 @@
 //! The cards charts stand in, and how they share a row.
 use gpui_kit::{
-    AnyElement, Div, FontWeight, Role, SharedString, Stateful, div, prelude::*, relative,
+    AnyElement, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, div, prelude::*,
+    relative,
 };
 
-use crate::{scale::px, ui::tokens::PageColors};
+use crate::{
+    icons::Icon,
+    scale::px,
+    theme::Palette,
+    ui::{
+        self, Button,
+        tokens::{self, PageColors},
+    },
+};
 
 /// Cards side by side, each `grow` of the width and as tall as the tallest; one under the other
 /// on a page of 900 px or less.
@@ -82,6 +91,36 @@ pub(crate) fn card_head(
                 ),
         )
         .child(right)
+}
+
+/// The title of a card that needs no more said.
+pub(crate) fn title(text: &'static str, page: &PageColors) -> Div {
+    div()
+        .min_h(px(30.))
+        .flex()
+        .items_center()
+        .text_size(px(15.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(page.tx)
+        .child(text)
+}
+
+/// The button of a toolbar that hides a page's charts, or shows them again.
+pub(crate) fn toggle(id: &'static str, on: bool, focus: &FocusHandle, p: &Palette) -> Button {
+    let page = tokens::page(p.mode);
+    let name = if on { "Hide charts" } else { "Show charts" };
+    ui::outlined(id, name, focus, p)
+        .size(px(36.))
+        .p_0()
+        .justify_center()
+        .rounded(px(10.))
+        .border_color(page.b2)
+        .when(on, |button| button.bg(page.hov))
+        .child(ui::icon(
+            Icon::Trend,
+            15.,
+            if on { page.tx } else { page.mu },
+        ))
 }
 
 /// A line where a card has nothing to list.

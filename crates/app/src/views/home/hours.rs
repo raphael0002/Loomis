@@ -48,7 +48,11 @@ pub(in super::super) fn bars(
         id,
         label: format!("Each day by project, {} in all", logged_text(week.total)),
         play,
-        goal: (ui::share(DAY_TARGET_MINUTES.into(), full), "8 hours"),
+        plot: 176.,
+        goal: Some((ui::share(DAY_TARGET_MINUTES.into(), full), "8 hours")),
+        none: "nothing logged",
+        sparse: false,
+        pick: None,
         bars: bars
             .map(|(at, (name, minutes))| Bar {
                 short: SharedString::from(*name),

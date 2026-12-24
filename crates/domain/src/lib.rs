@@ -50,8 +50,8 @@ pub use github::{
 };
 pub use home::{
     DAY_TARGET_MINUTES, DueGroup, FocusRange, HomeCounts, SheetRow, Standing, WEEK_TARGET_MINUTES,
-    WeekHours, Workload, home_counts, next_milestone, progress_percent, progress_step, standing,
-    task_percent, timesheet, week_hours, week_start,
+    WeekHours, Workload, home_counts, next_milestone, plan_days, planned_on, progress_percent,
+    progress_step, standing, task_percent, timesheet, week_hours, week_start,
 };
 pub use id::{
     AttachmentId, CommentId, CycleId, ExpenseId, GitLinkId, InvitationId, IssueId, LabelId,
