@@ -1,6 +1,6 @@
 //! The collapsed sidebar: a 68 px rail of icons, each named in a tooltip.
 use crate::scale::px;
-use crate::theme::wave::{ground, zone};
+use crate::theme::wave::zone;
 use crate::ui::tokens;
 use gpui_kit::{
     Div, ElementId, FocusHandle, Role, SharedString, Stateful, Window, div, prelude::*,
@@ -427,7 +427,6 @@ pub(super) fn render(
         .pt(px(14.))
         .pb(px(10.))
         .bg(tokens::sidebar(p.mode).bg)
-        .children(ground(|mode| tokens::sidebar(mode).bg))
         .text_color(tokens::sidebar(p.mode).tx)
         .child(zone("rail-expand", &p, |p| expand_button(&expand, p)))
         .child(create_button(&create, &p))

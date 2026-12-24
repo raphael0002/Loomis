@@ -37,7 +37,6 @@ pub(crate) fn bar(
         .flex()
         .items_center()
         .bg(p.bar)
-        .children(theme::wave::ground(|mode| Palette::new(mode).bar))
         .border_b_1()
         .border_color(p.border)
         .text_size(px(13.))

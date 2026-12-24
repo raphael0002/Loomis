@@ -181,7 +181,7 @@ pub(crate) fn outlined(
     focus: &FocusHandle,
     p: &Palette,
 ) -> Button {
-    let button = Button::new(id)
+    Button::new(id)
         .debug_selector(move || id.to_owned())
         .outline()
         .accessibility_label(label)
@@ -190,17 +190,7 @@ pub(crate) fn outlined(
         .h(px(36.))
         .rounded(px(9.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(p.text);
-    in_step(button, p.surface)
-}
-
-/// The kit fills its buttons from one theme for the whole window: while that changes, this one
-/// takes the `fill` that goes with its own text.
-fn in_step(button: Button, fill: Rgba) -> Button {
-    match theme::wave::shade() {
-        Some(_) => button.bg(fill),
-        None => button,
-    }
+        .text_color(p.text)
 }
 
 /// A thin track with coloured parts and, optionally, a marker (today on the schedule). Each
@@ -359,11 +349,6 @@ pub(crate) fn plot_at(bounds: Bounds<Pixels>, (x, y): (f32, f32)) -> Point<Pixel
 /// tile at a corner would show past the curve: these cover it with `outside`, what is behind the
 /// frame, and draw the frame's `edge` round the curve again. The frame clips what is beyond it.
 pub(crate) fn corners(radius: f32, edge: Rgba, outside: Rgba) -> [Div; 2] {
-    // While the theme changes, the page behind has no one colour to match.
-    let outside = match theme::wave::shade() {
-        Some(_) => outside.opacity(0.),
-        None => outside,
-    };
     let ring = |out: f32, width: f32, round: f32, ink: Rgba| {
         div()
             .absolute()
@@ -425,7 +410,7 @@ pub(crate) fn primary(
     focus: &FocusHandle,
     p: &Palette,
 ) -> Button {
-    let button = Button::new(id)
+    Button::new(id)
         .debug_selector(move || id.to_owned())
         .primary()
         .accessibility_label(label)
@@ -435,8 +420,7 @@ pub(crate) fn primary(
         .px(px(14.))
         .rounded(px(10.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(p.on_primary);
-    in_step(button, p.primary)
+        .text_color(p.on_primary)
 }
 
 /// A 34 px button, 9 px round (`Main.dc.html:269, 296-297`): `pri` when `main`, else outlined.
@@ -456,7 +440,7 @@ pub(crate) fn sheet_button(
         .rounded(px(9.))
         .font_weight(FontWeight::MEDIUM);
     if main {
-        in_step(button.primary().text_color(p.on_primary), p.primary)
+        button.primary().text_color(p.on_primary)
     } else {
         button.outline()
     }

@@ -174,7 +174,6 @@ struct Failure(SharedString);
 
 impl Render for Failure {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        theme::wave::begin(window, cx);
         let p = theme::palette(cx);
         let body = div()
             .flex_1()

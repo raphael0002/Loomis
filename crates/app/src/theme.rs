@@ -84,10 +84,12 @@ pub(crate) fn choose(look: Look, window: &mut Window, cx: &mut App) {
         [mode] if palette(cx).mode == *mode => cx.set_global(Forced(*mode)),
         [_] => wave::toggle(window, cx),
         _ => {
+            if palette(cx).mode != system(window) {
+                wave::toggle(window, cx);
+            }
             if cx.has_global::<Forced>() {
                 cx.remove_global::<Forced>();
             }
-            sync(window, cx);
         }
     }
     window.refresh();
@@ -236,23 +238,24 @@ pub(crate) const fn rgba(color: u32, alpha: f32) -> Rgba {
 /// The current palette; dark until the first window has synced.
 pub(crate) fn palette(cx: &App) -> Palette {
     match cx.try_global::<Palette>() {
-        // While the theme changes, the mix for the place being drawn.
-        Some(p) if wave::shade().is_some() => Palette::new(p.mode),
         Some(p) => *p,
         None => Palette::new(Mode::Dark),
+    }
+}
+
+/// The mode Windows asks for.
+fn system(window: &Window) -> Mode {
+    match window.appearance() {
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => Mode::Dark,
+        WindowAppearance::Light | WindowAppearance::VibrantLight => Mode::Light,
     }
 }
 
 /// Picks the mode for `window` (forced, else its appearance), installs the palette and points the
 /// component library (text inputs) at the same colours.
 pub(crate) fn sync(window: &mut Window, cx: &mut App) {
-    let mode = cx.try_global::<Forced>().map_or_else(
-        || match window.appearance() {
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => Mode::Dark,
-            WindowAppearance::Light | WindowAppearance::VibrantLight => Mode::Light,
-        },
-        |forced| forced.0,
-    );
+    let forced = cx.try_global::<Forced>();
+    let mode = forced.map_or_else(|| system(window), |forced| forced.0);
     if cx.try_global::<Palette>().is_some_and(|p| p.mode == mode) {
         return;
     }

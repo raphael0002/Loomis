@@ -18,6 +18,8 @@ futures-util = { version = "=0.3.34", default-features = false, features = ["sin
 getrandom = "=0.4.4"
 gpui = { package = "gpui-pre", version = "=0.3.16" }
 gpui-kit = "=0.13.0"
+# Only for its switch: the picture of the window that the theme change needs (theme/wave.rs).
+gpui-platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["test-support"] }
 hmac = "=0.13.0"
 insta = "=1.49.0"
 jiff = "=1.1.1"

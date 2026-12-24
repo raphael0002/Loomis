@@ -7,7 +7,7 @@ pub(super) const HEIGHT: f32 = 40.;
 use super::people::Section;
 use super::workspaces::Space;
 use crate::scale::px;
-use crate::theme::wave::{ground, zone};
+use crate::theme::wave::zone;
 use client::Connection;
 use domain::{MembershipStatus, can_invite};
 use gpui_kit::{
@@ -170,7 +170,6 @@ pub(super) fn render(
         .flex()
         .items_center()
         .bg(t.bar)
-        .children(ground(|mode| tokens::title_bar(mode).bar))
         .border_b_1()
         .border_color(t.bd)
         .text_size(px(13.))

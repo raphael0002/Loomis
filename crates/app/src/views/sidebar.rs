@@ -2,7 +2,7 @@
 //! projects as a tree (each opens to its pages and milestones), the timer card, the workspace
 //! switcher and the account. Ctrl+\ collapses it to a 68 px rail; the left edge then peeks the
 //! whole sidebar over the content. Its right edge drags between `MIN_WIDTH` and `MAX_WIDTH`.
-use crate::theme::wave::{ground, zone};
+use crate::theme::wave::zone;
 use crate::ui::tokens;
 use std::{
     collections::{HashMap, HashSet},
@@ -649,7 +649,6 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .flex()
         .flex_col()
         .bg(tokens::sidebar(p.mode).bg)
-        .children(ground(|mode| tokens::sidebar(mode).bg))
         .text_size(px(13.5))
         .text_color(tokens::sidebar(p.mode).tx)
         .child(zone("sidebar-top", &p, |p| top(this, p)))

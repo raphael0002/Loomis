@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     scale::{ZOOMS, Zoom, px},
-    theme::{self, Forced, Look, Mode, Palette, wave},
+    theme::{self, Forced, Look, Mode, Palette},
     ui::tokens::{self, FOCUS_RING, PageColors},
 };
 
@@ -315,8 +315,7 @@ fn behavior(
 /// The app in small, in one mode.
 /// `first` and `last` round its own corners: the frame's mask is square.
 fn picture(mode: Mode, first: bool, last: bool) -> Div {
-    // The picture keeps its own mode while the app around it changes.
-    let page = wave::shaded(None, || tokens::page(mode));
+    let page = tokens::page(mode);
     let bar = |width: f32, colour| div().h(px(5.)).w(px(width)).rounded(px(3.)).bg(colour);
     let side = div()
         .w(px(34.))

@@ -1065,7 +1065,6 @@ impl Render for Shell {
             return workspace.clone().into_any_element();
         }
         crate::spots::redraw();
-        theme::wave::begin(window, cx);
         let p = theme::palette(cx);
         let film = self.film.frame(self.play(window, cx), window, cx);
         // The form and the panel share a wide window; in a narrow one the panel wraps under it.
@@ -1095,7 +1094,6 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .bg(p.surface)
-            .children(theme::wave::ground(|mode| tokens::page(mode).bg))
             .text_color(p.text)
             .text_size(px(13.5))
             // Geist's own line, which the design's `normal` is; GPUI's default is 1.618.
@@ -1120,6 +1118,7 @@ impl Render for Shell {
                     .overflow_y_scroll()
                     .child(body),
             )
+            .children(theme::wave::front(window, cx))
             .into_any_element()
     }
 }

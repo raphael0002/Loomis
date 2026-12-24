@@ -1767,8 +1767,7 @@ pub(super) fn table(
         .border_color(page.b1)
         .bg(page.card)
         .relative()
-        .overflow_hidden()
-        .children(theme::wave::ground(|mode| tokens::page(mode).card));
+        .overflow_hidden();
     let columns = div()
         .min_w(px(if several { SEVERAL_MIN } else { TABLE_MIN }))
         .flex_1()
