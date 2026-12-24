@@ -369,7 +369,7 @@ impl Workspace {
         };
         let send = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>, name: String| {
             let op = Op::PostMessage {
-                id: MessageId::from_uuid(Uuid::now_v7()),
+                id: super::message_id(),
                 channel,
                 thread: None,
                 text: String::new(),

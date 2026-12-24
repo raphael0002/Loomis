@@ -58,8 +58,15 @@ pub(super) struct Dialog {
     filter: Entity<InputState>,
     kind: ChannelKind,
     people: HashSet<UserId>,
-    wrong: Option<String>,
+    /// What was written when it was refused, and why.
+    wrong: Option<([SharedString; 2], String)>,
     _events: [Subscription; 3],
+}
+
+impl Dialog {
+    fn written(&self, cx: &gpui_kit::App) -> [SharedString; 2] {
+        [&self.name, &self.topic].map(|field| field.read(cx).value())
+    }
 }
 
 /// Everyone who may be brought into `room`, by name.
@@ -209,7 +216,9 @@ impl Workspace {
             InputEvent::PressEnter { .. } => this.save_channel(window, cx),
             InputEvent::Change => {
                 if let Some(dialog) = this.chat.as_mut().and_then(|chat| chat.dialog.as_mut()) {
-                    dialog.wrong = None;
+                    // Enter is also a change, of nothing.
+                    let now = dialog.written(cx);
+                    dialog.wrong.take_if(|(written, _)| *written != now);
                 }
                 cx.notify();
             }
@@ -305,7 +314,7 @@ impl Workspace {
             Ok(checked) => checked,
             Err(wrong) => {
                 if let Some(dialog) = self.chat.as_mut().and_then(|chat| chat.dialog.as_mut()) {
-                    dialog.wrong = Some(wrong);
+                    dialog.wrong = Some((dialog.written(cx), wrong));
                     let name = dialog.name.clone();
                     name.update(cx, |name, cx| name.focus(window, cx));
                 }
@@ -414,7 +423,7 @@ pub(super) fn layer(
             dialog
                 .wrong
                 .clone()
-                .map(|wrong| ui::field_error("channel-wrong", wrong, &p)),
+                .map(|(_, wrong)| ui::field_error("channel-wrong", wrong, &p)),
         )
         .child(labelled(
             "Topic",

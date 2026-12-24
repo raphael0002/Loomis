@@ -18,6 +18,7 @@ use gpui_kit::{
     prelude::*,
 };
 use protocol::{ChannelRow, MessageScope, Op};
+use uuid::Uuid;
 
 use super::{
     Workspace, conversation,
@@ -72,8 +73,8 @@ actions!(
     ]
 );
 
-/// A message with the keyboard on it.
-pub(super) const MESSAGE: &str = "Message";
+/// A message with the keyboard on it, not on the text being changed in it.
+pub(super) const MESSAGE: &str = "Message && !Input && !SettingsDialog";
 /// A composer with nothing in it: ↑ there edits the last message.
 const EMPTY: &str = "EmptyComposer";
 
@@ -299,6 +300,18 @@ fn tool(
             press(this, window, cx);
         }))
         .child(spots::spot(None))
+}
+
+/// A new message's id, which holds when it was written. The demo's clock stands on the day its
+/// data was written for.
+fn message_id() -> MessageId {
+    if !cfg!(feature = "demo") {
+        return MessageId::from_uuid(Uuid::now_v7());
+    }
+    let ms = u64::try_from(client::now_ms()).unwrap_or_default();
+    let nanos = u32::try_from(ms % 1000).unwrap_or_default() * 1_000_000;
+    let at = uuid::Timestamp::from_unix(uuid::NoContext, ms / 1000, nanos);
+    MessageId::from_uuid(Uuid::new_v7(at))
 }
 
 /// How much of the page there is room for.

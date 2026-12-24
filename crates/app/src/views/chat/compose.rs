@@ -273,7 +273,7 @@ impl Workspace {
         }
         let mentions = mentioned(&self.engine.model(), place.0, &text);
         let op = Op::PostMessage {
-            id: MessageId::from_uuid(Uuid::now_v7()),
+            id: super::message_id(),
             channel: place.0,
             thread: place.1,
             text,
