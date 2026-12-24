@@ -516,10 +516,7 @@ impl Workspace {
         let Some((message, read)) = self.noticed(id) else {
             return false;
         };
-        if !read {
-            self.mark(&[id], true, cx);
-        }
-        self.go_to_message(message, window, cx);
+        self.go_to(message, (!read).then_some(id), window, cx);
         true
     }
 

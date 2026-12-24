@@ -1,16 +1,19 @@
 //! The open conversation: its header, its messages as a list that draws only what is in view, and
 //! who is typing (`Inbox.dc.html:143-190`).
-use std::time::{Duration, Instant};
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 use domain::{ChannelId, ChannelKind, Day, MessageId, Notify, TYPING_MS, UserId};
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, Div, ExternalPaths, FollowMode, FontWeight,
-    ListAlignment, ListState, Role, SharedString, Task, Window, div, prelude::*,
+    ListAlignment, ListOffset, ListState, Role, SharedString, Window, div, prelude::*,
 };
 use protocol::{MessageScope, Op};
 
 use super::{
-    Chat, Room, Side, Who, Workspace, channel_title,
+    Chat, GONE, Room, Side, Who, Workspace, channel_title,
     menus::Kind,
     message, online, online_name,
     read::{self, Line},
@@ -29,8 +32,6 @@ use crate::{
 
 /// This close to the top, older messages are asked for.
 const NEAR_TOP: usize = 6;
-/// A channel whose messages are not here says so for this long before it says it is empty.
-const LOADS: Duration = Duration::from_millis(1_200);
 /// A message that has just come rises into place; later draws leave it still.
 const FRESH: Duration = Duration::from_millis(400);
 
@@ -41,7 +42,6 @@ pub(super) struct Log {
     /// The model, "New" and the day the lines were made from.
     made_of: Option<(u64, Option<i64>, Day)>,
     fresh: Option<(MessageId, Instant)>,
-    loading: Option<Task<()>>,
 }
 
 impl Log {
@@ -53,26 +53,7 @@ impl Log {
             scroll,
             made_of: None,
             fresh: None,
-            loading: None,
         }
-    }
-
-    /// Messages may still be on their way.
-    pub(super) fn wait(&mut self, cx: &mut Context<Workspace>) {
-        // The sample workspace has nothing to load from.
-        if cfg!(feature = "demo") {
-            return;
-        }
-        self.loading = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(LOADS).await;
-            // The window may be gone; nothing to say then.
-            let _ = this.update(cx, |this, cx| {
-                if let Some(chat) = &mut this.chat {
-                    chat.log.loading = None;
-                }
-                cx.notify();
-            });
-        }));
     }
 
     /// Whether the newest message is in view.
@@ -103,8 +84,38 @@ impl Log {
         self.fresh = last(&lines)
             .filter(|last| before.is_some_and(|before| before != *last))
             .map(|last| (last, now));
+        let hold = (!self.scroll.is_following_tail())
+            .then(|| self.held(&gone, &lines))
+            .flatten();
         self.scroll.splice(gone, count);
+        if let Some(hold) = hold {
+            self.scroll.scroll_to(hold);
+        }
         self.lines = lines;
+    }
+
+    /// Where the list stays when `lines` come in place of what it has at `gone`, unless it stays
+    /// by itself.
+    fn held(&self, gone: &Range<usize>, lines: &[Line]) -> Option<ListOffset> {
+        let now = |id| lines.iter().position(|line| line.message() == Some(id));
+        let top = self.scroll.logical_scroll_top();
+        // Older messages go in under what stands at the top: with that in view, the message that
+        // was first stays, or the next page would be near at once.
+        let first = first_message(&self.lines).filter(|(at, _)| top.item_ix <= *at);
+        if let Some((_, first)) = first
+            && first_message(lines).is_some_and(|(_, id)| id != first)
+            && let Some(at) = now(first)
+        {
+            let day = at.checked_sub(1).and_then(|above| lines.get(above));
+            return Some(ListOffset {
+                item_ix: at - usize::from(matches!(day, Some(Line::Day(_)))),
+                offset_in_item: px(0.),
+            });
+        }
+        let id = self.lines.get(top.item_ix)?.message();
+        let id = id.filter(|_| gone.contains(&top.item_ix))?;
+        let item_ix = now(id)?;
+        Some(ListOffset { item_ix, ..top })
     }
 
     /// Whether `id` came just now, and so moves into its place.
@@ -116,6 +127,14 @@ impl Log {
     pub(super) fn is_last(&self, at: usize) -> bool {
         at + 1 == self.lines.len()
     }
+}
+
+/// The first message under what stands over them all: the start, or a thread's own message.
+fn first_message(lines: &[Line]) -> Option<(usize, MessageId)> {
+    let over = |line: &Line| matches!(line, Line::Start | Line::Replies(_));
+    let under = lines.iter().position(over)?;
+    let mut lines = lines.iter().enumerate().skip(under);
+    lines.find_map(|(at, line)| Some((at, line.message()?)))
 }
 
 impl Workspace {
@@ -144,9 +163,6 @@ impl Workspace {
         let made_of = Some((version, new_after, today()));
         if chat.log.made_of != made_of {
             let messages = model.messages(open);
-            if !messages.is_empty() {
-                chat.log.loading = None;
-            }
             let lines = read::lines(&messages, new_after, model.me());
             chat.log.take(lines, now);
             chat.log.made_of = made_of;
@@ -166,7 +182,7 @@ impl Workspace {
         let lost = chat.seek_message(&model);
         drop(model);
         if lost {
-            self.show_toast("That message is not here. It may have been deleted.", cx);
+            self.show_toast(GONE, cx);
         }
         self.load_older_near_top(Side::Log);
         self.load_older_near_top(Side::Thread);
@@ -218,24 +234,27 @@ impl Workspace {
 impl Chat {
     /// Brings the message someone asked for into view once it is here; true when it never will be.
     fn seek_message(&mut self, model: &client::Model) -> bool {
-        let (Some(id), Some(open)) = (self.seek, self.open) else {
+        let (Some((side, id)), Some(channel)) = (self.seek, self.open) else {
             return false;
         };
-        for side in [Side::Thread, Side::Log] {
-            let log = self.log(side);
-            if let Some(at) = log.lines.iter().position(|l| l.message() == Some(id)) {
-                log.reveal(at);
-                self.seek = None;
-                return false;
-            }
+        let log = self.log(side);
+        if let Some(at) = log.lines.iter().position(|l| l.message() == Some(id)) {
+            log.reveal(at);
+            self.seek = None;
+            return false;
         }
-        // An answer comes with its thread, which was only just asked for.
-        let older = model.has_older_messages(&MessageScope::Channel { channel: open });
-        if older || self.thread.is_some() {
+        let scope = match (side, self.thread) {
+            (Side::Log, _) => Some(MessageScope::Channel { channel }),
+            (Side::Thread, root) => root.map(|root| MessageScope::Thread { root }),
+        };
+        let comes =
+            |scope: &MessageScope| !model.is_loaded(scope) || model.has_older_messages(scope);
+        if scope.as_ref().is_some_and(comes) {
             return false;
         }
         self.seek = None;
-        true
+        // With its thread closed nobody waits for it any more.
+        scope.is_some()
     }
 }
 
@@ -647,7 +666,8 @@ pub(super) fn start(this: &Workspace, p: &Palette) -> AnyElement {
             .into_any_element()
     };
     let model = this.engine.model();
-    let older = model.has_older_messages(&MessageScope::Channel { channel });
+    let scope = MessageScope::Channel { channel };
+    let older = model.has_older_messages(&scope);
     let connected = this.engine.watch().borrow().connection == client::Connection::Online;
     if older && connected {
         return quiet("Loading older messages…");
@@ -655,12 +675,17 @@ pub(super) fn start(this: &Workspace, p: &Palette) -> AnyElement {
     if older && !cfg!(feature = "demo") {
         return quiet("Older messages show when Loomis is back online.");
     }
+    // The sample workspace has nothing to load from.
+    if !model.is_loaded(&scope) && !cfg!(feature = "demo") {
+        return quiet(if connected {
+            "Loading messages…"
+        } else {
+            "You are offline. Messages show when Loomis is back online."
+        });
+    }
     // One line is this one.
     if chat.log.lines.len() > 1 {
         return div().into_any_element();
-    }
-    if chat.log.loading.is_some() {
-        return quiet("Loading messages…");
     }
     let Some(row) = model.channel(channel) else {
         return div().into_any_element();

@@ -586,6 +586,7 @@ impl Workspace {
             self.show_toast(text, cx);
         }
         self.put_back(&refused, window, cx);
+        self.follow_wanted(window, cx);
         self.follow_name(window, cx);
         self.run_hook_jobs(cx);
         self.announce_arrivals(window, cx);
@@ -1691,12 +1692,12 @@ fn subject(op: &Op, model: &client::Model) -> Option<String> {
     match op {
         Op::CreateIssue { title, .. } => Some(title.clone()),
         Op::CreateProject { name, .. } => Some(name.clone()),
-        Op::UpdateIssue { id, .. }
-        | Op::MoveIssue { id, .. }
         Op::PostMessage { channel, .. } => Some(format!(
             "Your message {}",
             chat::place_name(model, *channel)
         )),
+        Op::UpdateIssue { id, .. }
+        | Op::MoveIssue { id, .. }
         | Op::PurgeIssue { id }
         | Op::CreateComment { issue: id, .. }
         | Op::StartTimer { issue: id, .. }
@@ -1729,11 +1730,11 @@ fn refusals(refused: &[client::Rejection], name: impl Fn(&Op) -> Option<String>)
             ) => {
                 "The sprint changed meanwhile, or another one has those days. The change was undone."
             }
-            (Op::SetSecurity { .. }, RejectCode::Invalid) => {
-                "You signed in that way yourself, so it stays on."
             (Op::PostMessage { share: None, .. }, _) => {
                 "The server did not take it. What you wrote is back where you wrote it."
             }
+            (Op::SetSecurity { .. }, RejectCode::Invalid) => {
+                "You signed in that way yourself, so it stays on."
             }
             (Op::SetSecurity { .. }, RejectCode::Conflict) => {
                 "An owner has no other way to sign in, so it stays on."
