@@ -485,13 +485,13 @@ fn guide(service: Service, page: &PageColors, cx: &mut Context<Workspace>) -> Di
     let read = move |_: &mut Workspace, _: &mut Window, cx: &mut Context<_>| cx.open_url(url);
     div()
         .flex()
-        .flex_wrap()
-        .items_center()
+        .flex_col()
+        .items_start()
         .gap(px(4.))
         .text_size(px(12.5))
         .line_height(px(18.))
         .text_color(page.mu)
-        .child(div().child(help))
+        .child(div().w_full().child(help))
         .child(
             kit::cell_button(
                 "connect-guide",
