@@ -114,16 +114,7 @@ pub(crate) fn delayed(delay_ms: u16, run_ms: u16) -> impl Fn(f32) -> f32 + 'stat
 }
 
 /// The Dashboard's `.in` (`Dashboard.dc.html:24-26`): a card fades in while rising 6 px over
-/// .4 s, `delay_ms` after it appears.
-pub(crate) fn rise_in(
-    id: impl Into<ElementId>,
-    child: impl IntoElement + 'static,
-    delay_ms: u16,
-) -> gpui_kit::AnimationElement<gpui_kit::Div> {
-    rise_over(id, child, delay_ms, 400)
-}
-
-/// The same rise over `run_ms`: the Inbox's messages take .3 s (`Inbox.dc.html:28`).
+/// `run_ms` (.4 s there, .3 s on newer pages), `delay_ms` after it appears.
 pub(crate) fn rise_over(
     id: impl Into<ElementId>,
     child: impl IntoElement + 'static,

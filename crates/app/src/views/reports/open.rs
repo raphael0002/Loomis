@@ -2,7 +2,10 @@
 //! cost against the budget and the plan, its dates, and the way to its Time & budget.
 use client::{Connection, Insights as Loaded, InsightsOf};
 use domain::{Currency, Day, Money, ProjectId, UserId, nearest_percent};
-use gpui_kit::{Context, Div, FocusHandle, Rgba, Role, SharedString, Stateful, div, prelude::*};
+use gpui_kit::{
+    Bounds, Context, Div, FocusHandle, Pixels, Rgba, Role, SharedString, Stateful, div, point,
+    prelude::*,
+};
 use protocol::Report;
 
 use super::{
@@ -120,6 +123,22 @@ fn charts(
         charts.push(chart);
     }
     charts
+}
+
+impl super::Screen {
+    /// Where the open row's dates button is, with the page scrolled just enough to show it.
+    pub(in super::super) fn dates_spot(&self) -> Option<Bounds<Pixels>> {
+        let mut button = spots::held(&self.foot[0])?;
+        let (seen, was, room) = (self.scroll.bounds(), self.scroll.offset(), px(16.));
+        let by = if button.top() < seen.top() {
+            seen.top() - button.top() + room
+        } else {
+            (seen.bottom() - button.bottom() - room).min(Pixels::ZERO)
+        };
+        self.scroll.set_offset(point(was.x, was.y + by));
+        button.origin.y += by;
+        Some(button)
+    }
 }
 
 impl Workspace {

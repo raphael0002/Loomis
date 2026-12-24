@@ -3,21 +3,18 @@
 use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, Bounds, ContentMask, Div, ElementId, FontWeight,
-    PathBuilder, Pixels, Rgba, Role, SharedString, SpringAnimation, Stateful, Window, canvas, div,
-    linear_color_stop, linear_gradient, point, prelude::*, relative, size,
+    Animation, AnimationExt, AnyElement, App, Bounds, Div, ElementId, FontWeight, PathBuilder,
+    Pixels, Rgba, Role, SharedString, SpringAnimation, Stateful, Window, canvas, div,
+    linear_color_stop, linear_gradient, prelude::*, relative,
 };
 
-use super::{Spot, across, dashes, pen, step, stop, swatch, tip, tip_row, trace};
+use super::{DRAW, Spot, across, dashes, pen, reveal, step, stop, swatch, tip, tip_row, trace};
 use crate::{
     motion,
     scale::px,
     theme,
     ui::{self, tokens::PageColors},
 };
-
-/// Draws left to right for this long; its fill and its dots come in on the way.
-const DRAW: f32 = 900.;
 
 /// One line of a chart.
 pub(crate) struct Line {
@@ -267,16 +264,7 @@ impl Area {
         let drawn = Rc::new(self.drawn());
         let paint = move |t: f32, bounds: Bounds<Pixels>, window: &mut Window| {
             let ms = t * DRAW;
-            let reach = motion::cubic_bezier(0.4, 0.1, 0.2, 1., step(ms, 0., DRAW));
             let fill = motion::cubic_bezier(0., 0., 0.58, 1., step(ms, 250., 600.));
-            let room = px(6.);
-            let mask = Bounds {
-                origin: bounds.origin - point(room, room),
-                size: size(
-                    (bounds.size.width + room * 2.) * reach,
-                    bounds.size.height + room * 2.,
-                ),
-            };
             let at = |xy| ui::plot_at(bounds, xy);
             for line in drawn.iter().filter(|line| line.points.len() > 1) {
                 if line.fill > 0. {
@@ -293,7 +281,7 @@ impl Area {
                     }
                 }
             }
-            window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
+            window.with_content_mask(Some(reveal(bounds, 6., ms)), |window| {
                 // The quiet lines lie under the others.
                 for quiet in [true, false] {
                     let lines = drawn.iter().filter(|line| line.quiet == quiet);

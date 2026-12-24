@@ -2,22 +2,28 @@
 //! and a small trend line. Each draws itself in when it first appears or when its `play` changes,
 //! never when only its numbers do, and answers to the pointer and the keyboard alike.
 pub(crate) mod area;
+pub(crate) mod card;
 pub(crate) mod donut;
 pub(crate) mod heat;
 pub(crate) mod stacked;
 pub(crate) mod trend;
 
 use gpui_kit::{
-    App, BoxShadow, Context, Div, ElementId, Entity, FocusHandle, FontWeight, LineCap, LineJoin,
-    PathBuilder, PathStyle, Pixels, Point, Rgba, Role, SharedString, Stateful, StrokeOptions,
-    Window, canvas, div, point, prelude::*, transparent_black,
+    App, Bounds, BoxShadow, ContentMask, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
+    KeyDownEvent, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, Point, Rgba, Role,
+    SharedString, Stateful, StrokeOptions, Window, canvas, div, point, prelude::*, size,
+    transparent_black,
 };
 
 use crate::{
+    motion,
     scale::px,
     theme,
     ui::tokens::{FOCUS_RING, PageColors},
 };
+
+/// A line draws itself from left to right for this long; its fill and dots come in on the way.
+pub(crate) const DRAW: f32 = 900.;
 
 /// Under this page width a chart names every other step only.
 pub(crate) const THIN: f32 = 480.;
@@ -84,6 +90,82 @@ pub(crate) fn stop(
                 let left = spot.hover.filter(|was| *was != at);
                 spot.point(if *over { Some(at) } else { left }, cx);
             });
+        })
+}
+
+/// Which of many values is read when each would be too small for a tab stop of its own: one stop
+/// holds them all, and the arrows walk them.
+pub(crate) struct Walk {
+    hover: Option<usize>,
+    at: usize,
+    focus: FocusHandle,
+}
+
+/// The value an arrow leads to from `at`: one up or down, `column` of them left or right.
+fn walked(at: usize, key: &str, last: usize, column: usize) -> Option<usize> {
+    let to = match key {
+        "left" => at.checked_sub(column),
+        "right" => at.checked_add(column),
+        "up" => at.checked_sub(1),
+        "down" => at.checked_add(1),
+        "home" => Some(0),
+        "end" => Some(last),
+        _ => None,
+    };
+    to.filter(|to| *to <= last)
+}
+
+impl Walk {
+    /// What the chart `id` keeps between draws; the walk starts at its last value.
+    pub(crate) fn of(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        window.use_keyed_state(id, cx, |_, cx| Self {
+            hover: None,
+            at: usize::MAX,
+            focus: cx.focus_handle().tab_stop(true),
+        })
+    }
+
+    pub(crate) fn shown(&self, last: usize, window: &Window) -> Option<usize> {
+        let focused = self.focus.is_focused(window) && window.last_input_was_keyboard();
+        let hover = self.hover.filter(|at| *at <= last);
+        hover.or(focused.then_some(self.at.min(last)))
+    }
+
+    pub(crate) fn point(&mut self, at: usize, over: bool, cx: &mut Context<Self>) {
+        let now = if over {
+            Some(at)
+        } else {
+            self.hover.filter(|was| *was != at)
+        };
+        if now != self.hover {
+            self.hover = now;
+            cx.notify();
+        }
+    }
+}
+
+/// `el` as the tab stop of all of a chart's values.
+pub(crate) fn walk_keys(
+    el: Stateful<Div>,
+    walk: &Entity<Walk>,
+    (last, column): (usize, usize),
+    cx: &App,
+) -> Stateful<Div> {
+    let kept = walk.read(cx);
+    let (at, keys) = (kept.at.min(last), walk.clone());
+    el.track_focus(&kept.focus)
+        .rounded(px(6.))
+        .border_1()
+        .border_color(transparent_black())
+        .focus_visible(|el| el.border_color(FOCUS_RING))
+        .on_key_down(move |event: &KeyDownEvent, _, cx| {
+            if let Some(to) = walked(at, &event.keystroke.key, last, column) {
+                keys.update(cx, |walk, cx| {
+                    walk.at = to;
+                    cx.notify();
+                });
+                cx.stop_propagation();
+            }
         })
 }
 
@@ -223,6 +305,22 @@ fn curve(points: &[(f32, f32)]) -> Vec<[(f32, f32); 3]> {
             ]
         })
         .collect()
+}
+
+/// The part of a chart that shows `ms` after it first appeared, from the left; `room` keeps the
+/// ends of its lines whole.
+pub(crate) fn reveal(bounds: Bounds<Pixels>, room: f32, ms: f32) -> ContentMask<Pixels> {
+    let reach = motion::cubic_bezier(0.4, 0.1, 0.2, 1., step(ms, 0., DRAW));
+    let room = px(room);
+    ContentMask {
+        bounds: Bounds {
+            origin: bounds.origin - point(room, room),
+            size: size(
+                (bounds.size.width + room * 2.) * reach,
+                bounds.size.height + room * 2.,
+            ),
+        },
+    }
 }
 
 /// The curve through `points`, drawn where `at` puts them. `floor` closes it into an area.

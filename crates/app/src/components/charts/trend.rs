@@ -3,12 +3,12 @@
 use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, Bounds, ContentMask, Div, PathBuilder, Pixels, Rgba,
-    SharedString, Window, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, size,
+    Animation, AnimationExt, AnyElement, Bounds, Div, PathBuilder, Pixels, Rgba, SharedString,
+    Window, canvas, div, linear_color_stop, linear_gradient, prelude::*,
 };
 
-use super::{across, pen, step, trace};
-use crate::{motion, scale::px, ui};
+use super::{across, pen, reveal, step, trace};
+use crate::{motion, ui};
 
 /// Each value's height in a `tall` px box, 3 px clear of its edges, over a floor a little under
 /// the least of them.
@@ -37,7 +37,6 @@ pub(crate) fn trend(id: String, values: &[i64], tall: f32, ink: Rgba) -> Option<
         .collect();
     let paint = Rc::new(move |t: f32, bounds: Bounds<Pixels>, window: &mut Window| {
         let ms = t * 900.;
-        let reach = motion::cubic_bezier(0.4, 0.1, 0.2, 1., step(ms, 0., 900.));
         let fill = motion::cubic_bezier(0., 0., 0.58, 1., step(ms, 250., 600.));
         let at = |xy| ui::plot_at(bounds, xy);
         let mut area = PathBuilder::fill();
@@ -51,15 +50,7 @@ pub(crate) fn trend(id: String, values: &[i64], tall: f32, ink: Rgba) -> Option<
             );
             window.paint_path(area, fade);
         }
-        let room = px(3.);
-        let mask = Bounds {
-            origin: bounds.origin - point(room, room),
-            size: size(
-                (bounds.size.width + room * 2.) * reach,
-                bounds.size.height + room * 2.,
-            ),
-        };
-        window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
+        window.with_content_mask(Some(reveal(bounds, 3., ms)), |window| {
             let mut line = pen(2.);
             trace(&mut line, &points, None, at);
             if let Ok(line) = line.build() {
