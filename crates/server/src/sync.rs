@@ -383,10 +383,31 @@ impl Connection {
         if !self.session_live().await? {
             return Ok(Some(End::Close(CLOSE_POLICY, "signed out")));
         }
+        if let Some(end) = self.refresh_view(socket).await? {
+            return Ok(Some(end));
+        }
+        send_message(socket, Message::Ping(Vec::new().into())).await?;
+        Ok(None)
+    }
+
+    /// Re-reads what the member may see and, where that no longer fits the client's copy, sends a
+    /// snapshot. Whoever reloads the view must do both: the next one finds nothing changed.
+    async fn refresh_view(&mut self, socket: &mut WebSocket) -> Result<Option<End>, SyncError> {
+        let before = self.view.reach();
+        let finance = self.view.finance();
         if !self.reload_view().await? {
             return Ok(Some(End::Close(CLOSE_POLICY, "membership ended")));
         }
-        send_message(socket, Message::Ping(Vec::new().into())).await?;
+        let Some(cursor) = self.cursor else {
+            return Ok(None);
+        };
+        // What this client may learn about others changed with its access.
+        let channel = self.hub.channel(self.workspace);
+        self.retell(socket, &channel).await?;
+        // Money comes or goes whole with finance access: only a snapshot gets it right.
+        if finance != self.view.finance() || self.lost_or_found_history(&before, cursor).await? {
+            return self.catch_up(socket, None).await;
+        }
         Ok(None)
     }
 
@@ -611,27 +632,18 @@ impl Connection {
         let Some(last) = batch.last() else {
             return Ok(Some(End::Close(CLOSE_TRY_AGAIN, "resync")));
         };
-        let Some(cursor) = self.cursor else {
+        if self.cursor.is_none_or(|cursor| last.sync_id <= cursor) {
+            return Ok(None);
+        }
+        if self.view.outdated_by(batch)
+            && let Some(end) = self.refresh_view(socket).await?
+        {
+            return Ok(Some(end));
+        }
+        // A snapshot just sent may hold this batch already.
+        let Some(cursor) = self.cursor.filter(|&cursor| cursor < last.sync_id) else {
             return Ok(None);
         };
-        if last.sync_id <= cursor {
-            return Ok(None);
-        }
-        if self.view.outdated_by(batch) {
-            let before = self.view.reach();
-            let finance = self.view.finance();
-            if !self.reload_view().await? {
-                return Ok(Some(End::Close(CLOSE_POLICY, "membership ended")));
-            }
-            // What this client may learn about others changed with its access.
-            let channel = self.hub.channel(self.workspace);
-            self.retell(socket, &channel).await?;
-            // Money comes or goes whole with finance access: only a snapshot gets it right.
-            if finance != self.view.finance() || self.lost_or_found_history(&before, cursor).await?
-            {
-                return self.catch_up(socket, None).await;
-            }
-        }
         let changes: Vec<Change> = batch
             .iter()
             .filter(|change| change.sync_id > cursor)
