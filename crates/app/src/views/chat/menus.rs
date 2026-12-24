@@ -588,14 +588,7 @@ fn layer(
 type Panel = Stateful<gpui_kit::Div>;
 
 fn surface(label: &'static str, width: f32, page: &PageColors, cx: &Context<Workspace>) -> Panel {
-    menu::surface(
-        label,
-        label,
-        width,
-        page,
-        |this, forward, window, cx| this.step_chat_menu(forward, window, cx),
-        cx,
-    )
+    menu::surface(label, label, width, page, Workspace::step_chat_menu, cx)
 }
 
 fn entry(name: impl Into<String>, icon: Icon, key: &str) -> menu::Text {

@@ -338,7 +338,7 @@ impl Workspace {
                 named.then_some((!starts, std::cmp::Reverse(issue.id), key, issue))
             })
             .collect();
-        found.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+        found.sort_by_key(|task| (task.0, task.1));
         let offers = found.into_iter().take(LISTED);
         let offers = offers.map(|(_, _, key, issue)| Offer {
             names: issue.title.clone(),

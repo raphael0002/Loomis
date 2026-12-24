@@ -70,7 +70,7 @@ impl Dialog {
 }
 
 /// Everyone who may be brought into `room`, by name.
-fn addable<'a>(model: &'a client::Model, room: Room) -> Vec<&'a MemberRow> {
+fn addable(model: &client::Model, room: Room) -> Vec<&MemberRow> {
     let Some(actor) = model.actor(None) else {
         return Vec::new();
     };

@@ -627,7 +627,8 @@ impl Workspace {
             let channel = domain::direct_channel(model.me(), user);
             (channel, model.channel(channel).is_some())
         };
-        if !known && !(self.can_write(cx) && self.mutate(Op::OpenDirect { user }, cx)) {
+        let opens = known || (self.can_write(cx) && self.mutate(Op::OpenDirect { user }, cx));
+        if !opens {
             return;
         }
         self.open_channel(channel, window, cx);
@@ -696,14 +697,11 @@ impl Workspace {
     pub(super) fn sees(&self, message: &protocol::MessageRow, window: &Window) -> bool {
         let chat = self.chat.as_ref();
         let place = chat.map(|chat| (chat.open, chat.thread));
-        match message.thread {
-            Some(root) => {
-                self.reads(Side::Thread, window) && place.is_some_and(|p| p.1 == Some(root))
-            }
-            None => {
-                let open = place.is_some_and(|p| p.0 == Some(message.channel));
-                open && self.reads(Side::Log, window)
-            }
+        if let Some(root) = message.thread {
+            self.reads(Side::Thread, window) && place.is_some_and(|p| p.1 == Some(root))
+        } else {
+            let open = place.is_some_and(|p| p.0 == Some(message.channel));
+            open && self.reads(Side::Log, window)
         }
     }
 
@@ -747,7 +745,7 @@ impl Workspace {
         }
     }
 
-    /// The messages PageUp and PageDown move through.
+    /// The messages that page up and page down move through.
     pub(super) fn chat_log(&self) -> Option<gpui_kit::ListState> {
         let chat = self.chat.as_ref().filter(|chat| chat.open.is_some())?;
         Some(chat.log(Side::Log).scroll.clone())
@@ -855,15 +853,12 @@ impl Workspace {
         let on = chat.focused_message(window, cx);
         match (on, columns) {
             (Some(spot), 0) => self.step_message(spot, rows, window, cx),
-            (Some((Side::Thread, _)), -1) => {
+            (Some((Side::Thread, _)), -1) | (None, 1) => {
                 self.focus_last_message(Side::Log, window, cx);
             }
             (Some((Side::Log, _)), -1) => self.focus_chat(window, cx),
             (Some((Side::Log, _)), 1) if chat.thread.is_some() => {
                 self.focus_last_message(Side::Thread, window, cx);
-            }
-            (None, 1) => {
-                self.focus_last_message(Side::Log, window, cx);
             }
             (None, 0) => self.step_channel(rows, window, cx),
             _ => {}
@@ -1141,7 +1136,7 @@ pub(super) fn render(
     };
     let beside = !room.single || reading;
     let side = open.filter(|_| beside).and_then(|channel| match thread {
-        Some(root) => side::thread(this, channel, root, room, p, window, cx),
+        Some(first) => side::thread(this, channel, first, room, p, window, cx),
         None if details && (!room.single || this.asked_details()) => {
             side::details(this, channel, room, p, cx)
         }

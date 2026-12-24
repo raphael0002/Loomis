@@ -73,7 +73,7 @@ impl Entry {
     fn label(&self) -> String {
         let mut label = self.name.clone();
         match &self.other {
-            Some((_, online)) => label.push_str(&format!(", {}", online_name(*online))),
+            Some((_, online)) => label.extend([", ", online_name(*online)]),
             None if self.kind == ChannelKind::Client => {
                 label.push_str(", a client can see this channel");
             }
@@ -84,7 +84,7 @@ impl Entry {
             label.push_str(", muted");
         }
         if self.unread > 0 {
-            label.push_str(&format!(", {} unread", self.count()));
+            label.extend([", ", &self.count(), " unread"]);
         }
         label
     }

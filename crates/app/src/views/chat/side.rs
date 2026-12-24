@@ -325,17 +325,17 @@ fn place_line(this: &Workspace, channel: ChannelId) -> Option<String> {
     })
 }
 
-/// The thread under `root`, with its own composer.
+/// The thread under `first`, with its own composer.
 pub(super) fn thread(
     this: &mut Workspace,
     channel: ChannelId,
-    root: MessageId,
+    first: MessageId,
     room: Room,
     p: &Palette,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
-    this.engine.model().message(root)?;
+    this.engine.model().message(first)?;
     let line = place_line(this, channel)?;
     let head = zone("chat-thread-head", p, |p| {
         header("Thread", line, Workspace::close_answers, p, cx)
@@ -364,15 +364,14 @@ pub(super) fn details(
         .aside
         .as_ref()
         .filter(|known| (known.0, known.1) == (version, channel));
-    let details = match known {
-        Some((_, _, details)) => Rc::clone(details),
-        None => {
-            let details = Rc::new(read(this, channel)?);
-            if let Some(chat) = &mut this.chat {
-                chat.aside = Some((version, channel, Rc::clone(&details)));
-            }
-            details
+    let details = if let Some((_, _, details)) = known {
+        Rc::clone(details)
+    } else {
+        let details = Rc::new(read(this, channel)?);
+        if let Some(chat) = &mut this.chat {
+            chat.aside = Some((version, channel, Rc::clone(&details)));
         }
+        details
     };
     let line = place_line(this, channel)?;
     let head = zone("chat-details-head", p, |p| {
@@ -703,7 +702,7 @@ fn people(channel: ChannelId, details: &Details, p: &Palette, cx: &mut Context<W
             let writes = person.writes;
             row(format!("chat-person-{user}").into(), label, 44., &page)
                 .debug_selector(|| "chat-person".to_owned())
-                .when(!writes, |row| row.cursor_default())
+                .when(!writes, Styled::cursor_default)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if writes {
                         this.message_person(user, window, cx);

@@ -828,50 +828,8 @@ pub(super) fn render(
         inbox.watching = Some(issue);
         this.watch_thread(issue, cx);
     }
-    let said = this.mention_said(window, cx);
-    let (shown, floating) = (this.details_open(window), this.details_float(window));
     let stacked = this.page_width(window) < STACKS;
-    let right = task.and_then(|(id, issue)| {
-        let (conversation, me) = {
-            let model = this.engine.model();
-            let me = model
-                .member(model.me())
-                .map_or_else(String::new, |m| m.name.clone());
-            (conversation::read(&model, issue, p.accent)?, me)
-        };
-        let reply = conversation::reply_to(&conversation, &me);
-        let inbox = this.inbox.as_mut()?;
-        if inbox.swap_drafts(issue, window, cx) {
-            this.mention = None;
-        }
-        if inbox.reply_to != reply {
-            inbox.composer.update(cx, |state, cx| {
-                state.set_placeholder(reply.clone(), window, cx);
-            });
-            inbox.reply_to = reply;
-        }
-        let (leaving, toggle, open, send, state, blank) = (
-            inbox.leaving.is_some(),
-            inbox.details_toggle.clone(),
-            inbox.open.clone(),
-            inbox.send.clone(),
-            inbox.composer.clone(),
-            inbox.blank,
-        );
-        let label = mention::label("Message", state.entity_id(), said.as_ref());
-        let look = (blank, stacked);
-        let footer = zone("inbox-composer", &p, |p| {
-            conversation::composer(&state, label, look, &send, window, p, cx)
-        });
-        let talk = conversation::pane(&conversation, id, (shown, &toggle), &open, footer, &p, cx);
-        let details = (shown || leaving)
-            .then(|| Details::read(this, issue, id, &conversation))
-            .flatten();
-        Some((
-            talk,
-            details::aside(this, details, (shown, floating), &p, cx),
-        ))
-    });
+    let right = task.and_then(|task| conversation_of(this, task, stacked, &p, window, cx));
     let said = chosen
         .filter(|(_, issue)| issue.is_none())
         .and_then(|(id, _)| all.iter().find(|entry| entry.id == id))
@@ -896,7 +854,7 @@ pub(super) fn render(
             .overflow_hidden()
             .child(list)
             .map(|row| match right {
-                Some((talk, aside)) => row.child(talk).child(aside),
+                Some(panes) => row.children(panes),
                 None if alone => row,
                 None => row.child(zone("inbox-nothing", &p, |p| {
                     let page = tokens::page(p.mode);
@@ -909,6 +867,56 @@ pub(super) fn render(
             })
             .into_any_element(),
     )
+}
+
+/// The chosen task as a conversation, and its details beside it.
+fn conversation_of(
+    this: &mut Workspace,
+    (id, issue): (NotificationId, IssueId),
+    stacked: bool,
+    p: &theme::Palette,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<[AnyElement; 2]> {
+    let said = this.mention_said(window, cx);
+    let (shown, floating) = (this.details_open(window), this.details_float(window));
+    let (conversation, me) = {
+        let model = this.engine.model();
+        let me = model
+            .member(model.me())
+            .map_or_else(String::new, |m| m.name.clone());
+        (conversation::read(&model, issue, p.accent)?, me)
+    };
+    let reply = conversation::reply_to(&conversation, &me);
+    let inbox = this.inbox.as_mut()?;
+    if inbox.swap_drafts(issue, window, cx) {
+        this.mention = None;
+    }
+    if inbox.reply_to != reply {
+        inbox.composer.update(cx, |state, cx| {
+            state.set_placeholder(reply.clone(), window, cx);
+        });
+        inbox.reply_to = reply;
+    }
+    let (leaving, toggle, open, send, state, blank) = (
+        inbox.leaving.is_some(),
+        inbox.details_toggle.clone(),
+        inbox.open.clone(),
+        inbox.send.clone(),
+        inbox.composer.clone(),
+        inbox.blank,
+    );
+    let label = mention::label("Message", state.entity_id(), said.as_ref());
+    let look = (blank, stacked);
+    let footer = zone("inbox-composer", p, |p| {
+        conversation::composer(&state, label, look, &send, window, p, cx)
+    });
+    let talk = conversation::pane(&conversation, id, (shown, &toggle), &open, footer, p, cx);
+    let details = (shown || leaving)
+        .then(|| Details::read(this, issue, id, &conversation))
+        .flatten();
+    let aside = details::aside(this, details, (shown, floating), p, cx);
+    Some([talk.into_any_element(), aside.into_any_element()])
 }
 
 /// The room beside the list when no task is chosen.

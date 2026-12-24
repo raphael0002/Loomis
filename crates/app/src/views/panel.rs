@@ -754,10 +754,7 @@ impl Workspace {
             }
             // The filter stays open so several options can be toggled in a row.
             Aim::Filter => return self.toggle_filter(value, cx),
-            Aim::Chat(pick) => {
-                let pick = *pick;
-                return self.chat_picked(pick, value, window, cx);
-            }
+            Aim::Chat(pick) => return self.chat_picked(*pick, value, window, cx),
             Aim::Grouping | Aim::Order => self.set_arrangement(value, cx),
             Aim::TimeZone => self.set_time_zone(value, cx),
             Aim::DayHours => self.set_day_hours(value, cx),
@@ -804,11 +801,10 @@ impl Workspace {
             }
             Aim::Billing(project) => {
                 if let Value::Billing(billing) = value {
-                    let project = *project;
+                    self.billing_chosen(*project, billing, window, cx);
                     if billing == protocol::Billing::FixedFee {
-                        return self.billing_chosen(project, billing, window, cx);
+                        return;
                     }
-                    self.billing_chosen(project, billing, window, cx);
                 }
             }
             Aim::NewIssue(project) => {

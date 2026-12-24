@@ -64,15 +64,29 @@ struct Shared {
     text: Rich,
 }
 
+/// The status of a message that goes once there is a connection.
+const WAITS: &str = "Waiting for a connection";
+
+/// What was done to a message.
+struct Marks {
+    edited: bool,
+    pinned: bool,
+    decided: bool,
+}
+
+/// What this person may do with a message.
+struct Rights {
+    answer: bool,
+    mark: bool,
+}
+
 /// A message as it is drawn, read from the model in one go.
 struct Shown {
     id: MessageId,
     who: Who,
     time: String,
-    edited: bool,
     deleted: bool,
-    pinned: bool,
-    decided: bool,
+    marks: Marks,
     text: Rich,
     shared: Option<Shared>,
     files: Vec<MessageFile>,
@@ -85,11 +99,8 @@ struct Shown {
     last_reply: String,
     /// How far it got, under this person's newest message and under those that wait.
     status: Option<&'static str>,
-    waits: bool,
     sending: bool,
-    /// This person may answer it.
-    answers: bool,
-    marks: bool,
+    may: Rights,
 }
 
 /// The text of `message` with its people and tasks.
@@ -171,16 +182,15 @@ fn read(this: &Workspace, chat: &Chat, side: Side, id: MessageId, last: bool) ->
     let me = model.me();
     let room = model.room(message.channel)?;
     let actor = model.actor(None);
-    let answers = actor.is_some_and(|actor| domain::can_post(&actor, room));
-    let marks = actor.is_some_and(|actor| domain::can_mark_message(&actor, room));
+    let answer = actor.is_some_and(|actor| domain::can_post(&actor, room));
+    let mark = actor.is_some_and(|actor| domain::can_mark_message(&actor, room));
     let mine = message.author == me;
     let delivery = model.delivery(message);
     let sending = mine && delivery == Delivery::Sending && !cfg!(feature = "demo");
     let offline = this.engine.watch().borrow().connection != client::Connection::Online;
-    let waits = sending && offline;
     let newest = mine && last && !message.deleted;
     let status = match delivery {
-        _ if waits => Some("Waiting for a connection"),
+        _ if sending && offline => Some(WAITS),
         _ if !newest => None,
         _ if sending => Some("Sending"),
         Delivery::Seen => Some("Seen"),
@@ -227,10 +237,12 @@ fn read(this: &Workspace, chat: &Chat, side: Side, id: MessageId, last: bool) ->
         id,
         who: who(&model, slots, message.author),
         time: chat_clock_at(message.created_ms),
-        edited: message.edited_ms.is_some(),
         deleted: message.deleted,
-        pinned: message.pinned.is_some(),
-        decided: message.decided.is_some(),
+        marks: Marks {
+            edited: message.edited_ms.is_some(),
+            pinned: message.pinned.is_some(),
+            decided: message.decided.is_some(),
+        },
         text: rich(&model, &message.text, &message.mentions),
         shared,
         files: message.files.clone(),
@@ -244,57 +256,48 @@ fn read(this: &Workspace, chat: &Chat, side: Side, id: MessageId, last: bool) ->
             .take(3)
             .map(|user| who(&model, slots, *user))
             .collect(),
-        last_reply: message.last_reply_ms.map(when).unwrap_or_default(),
+        last_reply: message.last_reply_ms.map_or_default(when),
         status,
-        waits,
         sending,
-        answers,
-        marks,
+        may: Rights { answer, mark },
     })
 }
 
 impl Shown {
     fn label(&self) -> String {
         let mut label = format!("{}, {}", self.who.name, self.time);
-        if self.edited {
+        if self.marks.edited {
             label.push_str(", edited");
         }
         let text = self.text.plain();
         if self.deleted {
             label.push_str(": this message was deleted");
         } else if !text.is_empty() {
-            label.push_str(&format!(": {text}"));
+            label.extend([": ", &text]);
         }
-        if self.decided {
+        if self.marks.decided {
             label.push_str(". Decision");
         }
-        if self.pinned {
+        if self.marks.pinned {
             label.push_str(". Pinned");
         }
         if let Some(shared) = &self.shared {
-            label.push_str(&format!(
-                ". Shared from {}: {}",
-                shared.from,
-                shared.text.plain()
-            ));
+            label.extend([". Shared from ", &shared.from, ": ", &shared.text.plain()]);
         }
         for file in &self.files {
-            label.push_str(&format!(". File {}", file.name));
+            label.extend([". File ", &file.name]);
         }
         if let Some(card) = &self.card {
-            label.push_str(&format!(
-                ". Task {}, {}, {}",
-                card.key, card.title, card.status
-            ));
+            label.extend([". Task ", &card.key, ", ", &card.title, ", ", &card.status]);
         }
         for reaction in &self.reactions {
-            label.push_str(&format!(". {} {}", reaction.emoji, reaction.names));
+            label.extend([". ", &reaction.emoji, " ", &reaction.names]);
         }
         if self.replies > 0 {
-            label.push_str(&format!(". {}", replies_text(self.replies)));
+            label.extend([". ", &replies_text(self.replies)]);
         }
         if let Some(status) = self.status {
-            label.push_str(&format!(". {status}"));
+            label.extend([". ", status]);
         }
         label
     }
@@ -593,7 +596,7 @@ fn body(
         .collect();
     let column = column
         .children(text)
-        .when(shown.edited && !head, |column| {
+        .when(shown.marks.edited && !head, |column| {
             column.child(small("edited", &page))
         })
         .children(
@@ -617,7 +620,7 @@ fn body(
                 .flex()
                 .items_center()
                 .gap(px(5.))
-                .when(shown.waits, |line| {
+                .when(shown.status == Some(WAITS), |line| {
                     line.child(ui::icon(Icon::Clock, 11., page.mu))
                 })
         }));
@@ -629,7 +632,7 @@ fn small(text: &'static str, page: &PageColors) -> Div {
 }
 
 fn heading(shown: &Shown, page: &PageColors) -> Div {
-    let meta = if shown.edited {
+    let meta = if shown.marks.edited {
         format!("{} · edited", shown.time)
     } else {
         shown.time.clone()
@@ -651,9 +654,9 @@ fn heading(shown: &Shown, page: &PageColors) -> Div {
 
 /// "Decision" or "Pinned" over the text.
 fn tag(shown: &Shown, page: &PageColors) -> Option<Div> {
-    let (icon, text, ink) = if shown.decided {
+    let (icon, text, ink) = if shown.marks.decided {
         (Icon::Check, "Decision", page.ok_fg)
-    } else if shown.pinned {
+    } else if shown.marks.pinned {
         (Icon::Pin, "Pinned", page.mu)
     } else {
         return None;
@@ -759,7 +762,7 @@ fn file_button(
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
     let (id, name) = (file.id, SharedString::from(file.name.clone()));
-    let size = size_text(file.size);
+    let weight = size_text(file.size);
     let shadow = ui::hovered(p);
     div()
         .id(SharedString::from(format!(
@@ -768,7 +771,7 @@ fn file_button(
         )))
         .debug_selector(|| "chat-file".to_owned())
         .role(Role::Button)
-        .aria_label(format!("Open {name}, {size}"))
+        .aria_label(format!("Open {name}, {weight}"))
         .tab_index(0)
         .max_w(px(280.))
         .h(px(52.))
@@ -805,7 +808,7 @@ fn file_button(
                         .text_color(page.tx)
                         .child(name.clone()),
                 )
-                .child(div().text_size(px(12.)).text_color(page.mu).child(size)),
+                .child(div().text_size(px(12.)).text_color(page.mu).child(weight)),
         )
 }
 
@@ -821,7 +824,7 @@ fn picture(
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
     let (id, name) = (file.id, SharedString::from(file.name.clone()));
-    let size = size_text(file.size);
+    let weight = size_text(file.size);
     let shadow = ui::hovered(p);
     let art = div()
         .rounded_t(px(11.))
@@ -856,7 +859,7 @@ fn picture(
         )))
         .debug_selector(|| "chat-picture".to_owned())
         .role(Role::Button)
-        .aria_label(format!("Open the picture {name}, {size}"))
+        .aria_label(format!("Open the picture {name}, {weight}"))
         .tab_index(0)
         .w_full()
         .max_w(px(420.))
@@ -897,7 +900,7 @@ fn picture(
                             div()
                                 .flex_none()
                                 .text_color(page.mu)
-                                .child(format!("· {size}")),
+                                .child(format!("· {weight}")),
                         ),
                 )
                 .child(
@@ -951,20 +954,20 @@ fn sample(page: &PageColors) -> Div {
         .child(column(118., false))
 }
 
-/// The task on a message; its status changes from here.
-fn task_card(
+/// The status on a task's card, which opens the list to change it.
+fn card_status(
     card: &Card,
     (side, message): Spot,
-    p: &Palette,
+    page: &PageColors,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
-    let page = tokens::page(p.mode);
     let issue = card.issue;
     let (fill, ink) = page.status_pills[card.look.slot()];
-    let shadow = ui::hovered(p);
-    let id = |part: &str| SharedString::from(format!("chat-{part}-{}-{message}", side.name()));
-    let status = div()
-        .id(id("status"))
+    div()
+        .id(SharedString::from(format!(
+            "chat-status-{}-{message}",
+            side.name()
+        )))
         .debug_selector(|| "chat-card-status".to_owned())
         .role(Role::Button)
         .aria_label(format!("Status, {}. Change", card.status))
@@ -993,7 +996,20 @@ fn task_card(
         }))
         .child(spots::spot(None))
         .child(div().size(px(6.)).rounded_full().bg(ink))
-        .child(card.status.clone());
+        .child(card.status.clone())
+}
+
+/// The task on a message; its status changes from here.
+fn task_card(
+    card: &Card,
+    (side, message): Spot,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let issue = card.issue;
+    let shadow = ui::hovered(p);
+    let id = |part: &str| SharedString::from(format!("chat-{part}-{}-{message}", side.name()));
     let due = if card.late { page.late } else { page.mu };
     div()
         .id(id("card"))
@@ -1049,7 +1065,7 @@ fn task_card(
                 .gap(px(8.))
                 .text_size(px(12.5))
                 .text_color(page.mu)
-                .child(status)
+                .child(card_status(card, (side, message), &page, cx))
                 .children(card.assignee.as_ref().map(|who| {
                     div()
                         .flex()
@@ -1108,7 +1124,7 @@ fn reactions(
             .flex()
             .items_center()
             .gap(px(6.))
-            .when(shown.answers, |pill| {
+            .when(shown.may.answer, |pill| {
                 pill.tab_index(0)
                     .cursor_pointer()
                     .hover(move |pill| pill.border_color(page.b4))
@@ -1128,7 +1144,7 @@ fn reactions(
             .flex_wrap()
             .gap(px(5.))
             .children(pills)
-            .when(shown.answers, |row| {
+            .when(shown.may.answer, |row| {
                 // It keeps its place, so nothing moves as the pointer comes.
                 row.child(
                     div().when(!active, |more| more.opacity(0.)).child(
@@ -1209,35 +1225,46 @@ fn answers(shown: &Shown, p: &Palette, cx: &mut Context<Workspace>) -> Option<Di
     Some(div().flex().child(button))
 }
 
+/// One of the reactions a click gives at once.
+fn quick_emoji(
+    (at, emoji): (usize, &'static str),
+    (side, id): Spot,
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let hov = page.hov;
+    div()
+        .id(SharedString::from(format!(
+            "chat-quick-{at}-{}-{id}",
+            side.name()
+        )))
+        .debug_selector(move || format!("chat-quick-{at}"))
+        .role(Role::Button)
+        .aria_label(format!("React with {emoji}"))
+        .size(px(28.))
+        .rounded(px(7.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(14.))
+        .cursor_pointer()
+        .hover(move |button| button.bg(hov))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.toggle_emoji(id, emoji.to_owned(), cx);
+        }))
+        .child(emoji)
+        .into_any_element()
+}
+
 /// What the pointer finds over a message: quick reactions, then the rest of what can be done.
 fn toolbar(shown: &Shown, spot: Spot, p: &Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {
     let page = tokens::page(p.mode);
     let (side, id) = spot;
     let name = |part: &str| SharedString::from(format!("chat-{part}-{}-{id}", side.name()));
     let mut parts: Vec<AnyElement> = Vec::new();
-    if shown.answers {
-        for (at, emoji) in MESSAGE_EMOJI.iter().take(3).enumerate() {
-            parts.push(
-                div()
-                    .id(name(&format!("quick-{at}")))
-                    .debug_selector(move || format!("chat-quick-{at}"))
-                    .role(Role::Button)
-                    .aria_label(format!("React with {emoji}"))
-                    .size(px(28.))
-                    .rounded(px(7.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(14.))
-                    .cursor_pointer()
-                    .hover(move |button| button.bg(page.hov))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_emoji(id, (*emoji).to_owned(), cx);
-                    }))
-                    .child(*emoji)
-                    .into_any_element(),
-            );
-        }
+    if shown.may.answer {
+        let quick = MESSAGE_EMOJI.iter().take(3).enumerate();
+        parts.extend(quick.map(|(at, emoji)| quick_emoji((at, emoji), spot, &page, cx)));
         parts.push(
             tool(
                 name("emoji"),
@@ -1265,10 +1292,10 @@ fn toolbar(shown: &Shown, spot: Spot, p: &Palette, cx: &mut Context<Workspace>) 
         .size(px(28.))
         .into_any_element()
     };
-    if shown.answers && side == Side::Log {
+    if shown.may.answer && side == Side::Log {
         parts.push(act("reply", "Reply in thread, R", Icon::Reply, Act::Reply));
     }
-    if shown.marks && side == Side::Log {
+    if shown.may.mark && side == Side::Log {
         parts.push(act(
             "task",
             "Make a task from this, T",
