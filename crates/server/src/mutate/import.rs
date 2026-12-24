@@ -45,11 +45,7 @@ impl Write {
         if !can(&actor, Action::CreateIssue, &target) {
             return Err(reject(RejectCode::Forbidden));
         }
-        let source = match format {
-            ImportFormat::Jira => "jira",
-            ImportFormat::Linear => "linear",
-            ImportFormat::Csv => "csv",
-        };
+        let source = format.name();
         let states = sqlx::query!(
             "SELECT id, category FROM workflow_states \
              WHERE project_id = $1 AND archived_at IS NULL ORDER BY sort_key",

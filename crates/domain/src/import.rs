@@ -12,9 +12,28 @@ pub enum ImportFormat {
     Csv,
 }
 
+impl ImportFormat {
+    pub const ALL: [Self; 3] = [Self::Jira, Self::Linear, Self::Csv];
+
+    /// What the API and the table of imported keys call it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Jira => "jira",
+            Self::Linear => "linear",
+            Self::Csv => "csv",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|format| format.name() == name)
+    }
+}
+
 /// One CSV row, header names paired with their values.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Record {
+    /// Which row of a spreadsheet it is; the header is row 1.
+    row: usize,
     fields: Vec<(String, String)>,
 }
 
@@ -33,7 +52,8 @@ impl Record {
 /// doubled quotes and newlines, and a byte-order mark is skipped.
 pub fn parse_records(text: &str) -> Result<Vec<Record>, DomainError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut rows: Vec<(usize, Vec<String>)> = Vec::new();
+    let mut at = 1;
     let mut row: Vec<String> = Vec::new();
     let mut field = String::new();
     let mut quoted = false;
@@ -59,9 +79,10 @@ pub fn parse_records(text: &str) -> Result<Vec<Record>, DomainError> {
                 }
                 if seen || !field.is_empty() || !row.is_empty() {
                     row.push(std::mem::take(&mut field));
-                    rows.push(std::mem::take(&mut row));
+                    rows.push((at, std::mem::take(&mut row)));
                     seen = false;
                 }
+                at += 1;
             }
             c => {
                 field.push(c);
@@ -74,14 +95,15 @@ pub fn parse_records(text: &str) -> Result<Vec<Record>, DomainError> {
     }
     if seen || !field.is_empty() || !row.is_empty() {
         row.push(field);
-        rows.push(row);
+        rows.push((at, row));
     }
     let mut rows = rows.into_iter();
-    let Some(header) = rows.next() else {
+    let Some((_, header)) = rows.next() else {
         return Ok(Vec::new());
     };
     Ok(rows
-        .map(|values| Record {
+        .map(|(row, values)| Record {
+            row,
             fields: header.iter().cloned().zip(values).collect(),
         })
         .collect())
@@ -111,13 +133,46 @@ fn first<'a>(record: &'a Record, names: &[&str]) -> Option<&'a str> {
         .filter(|value| !value.is_empty())
 }
 
-/// The issues in an export of `format`. Rows with no title are skipped; a row with no key of its
-/// own takes its title as the key, so the same file still imports once.
+/// An export as read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Export {
+    pub issues: Vec<ImportedIssue>,
+    /// The spreadsheet rows left out, as they have no title.
+    pub untitled: Vec<usize>,
+}
+
+/// Reads an export of `format`. A row with no key of its own takes its title as the key, so the
+/// same file still imports once.
+pub fn read_export(format: ImportFormat, text: &str) -> Result<Export, DomainError> {
+    let mut export = Export::default();
+    for record in parse_records(text)? {
+        match imported(format, &record) {
+            Some(issue) => export.issues.push(issue),
+            None => export.untitled.push(record.row),
+        }
+    }
+    Ok(export)
+}
+
+/// The issues in an export of `format`, without the rows that have no title.
 pub fn import(format: ImportFormat, text: &str) -> Result<Vec<ImportedIssue>, DomainError> {
-    Ok(parse_records(text)?
-        .iter()
-        .filter_map(|record| imported(format, record))
-        .collect())
+    read_export(format, text).map(|export| export.issues)
+}
+
+/// Whose export `text` looks like, by the columns only that tracker has.
+pub fn import_format(text: &str) -> Result<ImportFormat, DomainError> {
+    let records = parse_records(text)?;
+    let has = |names: &[&str]| {
+        let mut records = records.iter();
+        records.any(|record| names.iter().all(|name| record.get(name).is_some()))
+    };
+    Ok(if has(&["Issue key", "Summary"]) {
+        ImportFormat::Jira
+    } else if has(&["ID", "Team", "Title"]) {
+        ImportFormat::Linear
+    } else {
+        ImportFormat::Csv
+    })
 }
 
 /// The columns each field is read from, first match wins.

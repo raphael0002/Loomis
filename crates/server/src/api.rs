@@ -10,7 +10,10 @@ use domain::{
     Day, IssueId, IssueType, LabelId, Priority, ProjectId, SortKey, StatusCategory, UserId,
     WorkflowStateId, WorkspaceId,
 };
-use protocol::{Mutation, Op, RejectCode};
+use protocol::{
+    ApiTokenRow, ImportDone, ImportRequest, MadeApiToken, Mutation, NewApiToken, Op, RejectCode,
+    Secret,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -268,22 +271,6 @@ async fn write(
         .map_err(rejection)
 }
 
-/// An import: the export's format and its text.
-#[derive(Deserialize)]
-pub(crate) struct ImportBody {
-    /// "jira", "linear" or "csv".
-    pub format: String,
-    pub csv: String,
-}
-
-/// What an import did.
-#[derive(Serialize)]
-pub(crate) struct ImportDone {
-    pub made: u32,
-    /// Rows that were imported before and are kept as they are.
-    pub kept: u32,
-}
-
 /// Refuses someone who may not open `workspace`.
 async fn member(state: &AppState, workspace: WorkspaceId, who: &ApiUser) -> Result<(), ApiError> {
     let mut tx = db::begin_read(&state.pool, workspace).await?;
@@ -296,14 +283,9 @@ pub(crate) async fn import_issues(
     State(state): State<AppState>,
     user: ApiUser,
     Path((workspace, project)): Path<(WorkspaceId, ProjectId)>,
-    Json(body): Json<ImportBody>,
+    Json(body): Json<ImportRequest>,
 ) -> Result<Json<ImportDone>, ApiError> {
-    let format = match body.format.as_str() {
-        "jira" => domain::ImportFormat::Jira,
-        "linear" => domain::ImportFormat::Linear,
-        "csv" => domain::ImportFormat::Csv,
-        _ => return Err(ApiError::Invalid("format")),
-    };
+    let format = domain::ImportFormat::named(&body.format).ok_or(ApiError::Invalid("format"))?;
     member(&state, workspace, &user).await?;
     let done = crate::import(
         &state.pool,
@@ -486,42 +468,17 @@ pub(crate) async fn update_issue(
     Ok(Json(read_issue(&state, workspace, &user, id).await?))
 }
 
-/// A new API token: for `workspace`, named.
-#[derive(Deserialize)]
-pub(crate) struct NewToken {
-    pub workspace: WorkspaceId,
-    pub name: String,
-}
-
-/// A made token; `token` is shown once and never again.
-#[derive(Serialize)]
-pub(crate) struct MadeToken {
-    pub id: Uuid,
-    pub name: String,
-    pub token: String,
-}
-
 #[derive(Deserialize)]
 pub(crate) struct WorkspaceQuery {
     pub workspace: WorkspaceId,
-}
-
-/// A token as listed: never its secret.
-#[derive(Serialize)]
-pub(crate) struct TokenInfo {
-    pub id: Uuid,
-    pub name: String,
-    /// Unix milliseconds, or absent if never used.
-    pub last_used_ms: Option<i64>,
-    pub revoked: bool,
 }
 
 /// Makes a token for the signed-in person, who must be a member of the workspace.
 pub(crate) async fn create_token(
     State(state): State<AppState>,
     session: Authenticated,
-    Json(body): Json<NewToken>,
-) -> Result<Json<MadeToken>, ApiError> {
+    Json(body): Json<NewApiToken>,
+) -> Result<Json<MadeApiToken>, ApiError> {
     let name = body.name.trim();
     if name.is_empty() || name.chars().count() > 60 {
         return Err(ApiError::Invalid("name"));
@@ -545,10 +502,10 @@ pub(crate) async fn create_token(
     )
     .execute(&state.pool)
     .await?;
-    Ok(Json(MadeToken {
+    Ok(Json(MadeApiToken {
         id,
         name: name.to_owned(),
-        token,
+        token: Secret::new(token),
     }))
 }
 
@@ -556,7 +513,7 @@ pub(crate) async fn list_tokens(
     State(state): State<AppState>,
     session: Authenticated,
     Query(query): Query<WorkspaceQuery>,
-) -> Result<Json<Vec<TokenInfo>>, ApiError> {
+) -> Result<Json<Vec<ApiTokenRow>>, ApiError> {
     let rows = sqlx::query!(
         r#"SELECT id, name,
                (extract(epoch FROM last_used_at) * 1000)::bigint AS last_used_ms,
@@ -570,7 +527,7 @@ pub(crate) async fn list_tokens(
     .await?;
     Ok(Json(
         rows.into_iter()
-            .map(|row| TokenInfo {
+            .map(|row| ApiTokenRow {
                 id: row.id,
                 name: row.name,
                 last_used_ms: row.last_used_ms,

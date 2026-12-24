@@ -4,6 +4,8 @@ use domain::{IssueId, ProjectId, UserId, WorkspaceId, WorkspaceRole};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::Secret;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
@@ -203,4 +205,45 @@ pub struct SessionRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewWorkspace {
     pub name: String,
+}
+
+/// `POST /api/v1/tokens`: a token that acts as the caller in one workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewApiToken {
+    pub workspace: WorkspaceId,
+    pub name: String,
+}
+
+/// The answer to it, the only time the token itself is sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MadeApiToken {
+    pub id: Uuid,
+    pub name: String,
+    pub token: Secret,
+}
+
+/// `GET /api/v1/tokens`: one of the caller's own tokens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiTokenRow {
+    pub id: Uuid,
+    pub name: String,
+    /// Milliseconds since 1970; `None` until it is used.
+    pub last_used_ms: Option<i64>,
+    pub revoked: bool,
+}
+
+/// `POST /api/v1/workspaces/{id}/projects/{id}/import`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportRequest {
+    /// `domain::ImportFormat::name`.
+    pub format: String,
+    pub csv: String,
+}
+
+/// What an import did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportDone {
+    pub made: u32,
+    /// Rows that were imported before and are kept as they are.
+    pub kept: u32,
 }

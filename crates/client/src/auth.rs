@@ -4,10 +4,11 @@
 use std::{collections::HashMap, io, time::Duration};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use domain::{AttachmentId, WorkspaceId};
+use domain::{AttachmentId, ImportFormat, ProjectId, WorkspaceId};
 use protocol::{
-    AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, InviteLink, InviteLinkChange, Me,
-    MyWorkspace, NewWorkspace, Provider, RefreshRequest, SessionRow, SignInRequest, Tokens,
+    ApiTokenRow, AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, ImportDone,
+    ImportRequest, InviteLink, InviteLinkChange, MadeApiToken, Me, MyWorkspace, NewApiToken,
+    NewWorkspace, Provider, RefreshRequest, SessionRow, SignInRequest, Tokens,
 };
 use reqwest::{StatusCode, Url, header::CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
@@ -25,6 +26,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
 /// Room for the largest attachment on a slow line.
 const UPLOAD_TIMEOUT: Duration = Duration::from_mins(5);
+/// The server makes an import's tasks one by one before it answers.
+const IMPORT_TIMEOUT: Duration = Duration::from_mins(5);
 /// Sends of one upload when the network fails: the same id each time, so the server keeps one copy.
 const UPLOAD_TRIES: u32 = 3;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -349,6 +352,61 @@ impl Auth {
         let url = self.url(&format!("workspaces/{workspace}/invite-link"))?;
         let request = self.http.put(url).bearer_auth(access_token).json(&change);
         Ok(check(request.send().await?)?.json().await?)
+    }
+
+    /// The caller's own API tokens in `workspace`, the oldest first, revoked ones too.
+    pub async fn api_tokens(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<ApiTokenRow>, AuthError> {
+        let mut url = self.url("api/v1/tokens")?;
+        url.query_pairs_mut()
+            .append_pair("workspace", &workspace.to_string());
+        let response = self.http.get(url).bearer_auth(access_token).send().await?;
+        Ok(check(response)?.json().await?)
+    }
+
+    /// Makes a token that acts as the caller in `workspace`. Only this answer holds it.
+    pub async fn create_api_token(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        name: &str,
+    ) -> Result<MadeApiToken, AuthError> {
+        let request = self.http.post(self.url("api/v1/tokens")?);
+        let new = NewApiToken {
+            workspace,
+            name: name.to_owned(),
+        };
+        let response = request.bearer_auth(access_token).json(&new).send().await?;
+        Ok(check(response)?.json().await?)
+    }
+
+    /// Makes one of the caller's own tokens useless, for good.
+    pub async fn revoke_api_token(&self, access_token: &str, id: Uuid) -> Result<(), AuthError> {
+        let url = self.url(&format!("api/v1/tokens/{id}"))?;
+        let request = self.http.delete(url).bearer_auth(access_token);
+        check(request.send().await?).map(drop)
+    }
+
+    /// Makes the tasks of an export in `project`: all of them or none, and none twice, so it can be
+    /// sent again when the answer was lost.
+    pub async fn import_tasks(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        project: ProjectId,
+        (format, csv): (ImportFormat, String),
+    ) -> Result<ImportDone, AuthError> {
+        let path = format!("api/v1/workspaces/{workspace}/projects/{project}/import");
+        let request = self.http.post(self.url(&path)?).timeout(IMPORT_TIMEOUT);
+        let body = ImportRequest {
+            format: format.name().to_owned(),
+            csv,
+        };
+        let response = request.bearer_auth(access_token).json(&body).send().await?;
+        Ok(check(response)?.json().await?)
     }
 
     async fn post<T: DeserializeOwned>(
