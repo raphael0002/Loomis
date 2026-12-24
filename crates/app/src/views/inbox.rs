@@ -2,7 +2,6 @@
 //! the one in focus. Enter opens the issue and marks it read, U toggles read, Shift+U marks
 //! everything read. New ones also toast.
 use crate::components::segmented::{self, Size};
-use crate::theme::wave::zone;
 use std::{collections::HashMap, time::Duration};
 
 use crate::scale::px;
@@ -376,10 +375,9 @@ impl Workspace {
             return div().into_any_element();
         };
         match inbox.items.get(index).cloned() {
-            Some(Item::Group(name)) => zone(("inbox-group", index), &p, |p| {
-                div().child(group_label(name, &tokens::page(p.mode)))
-            })
-            .into_any_element(),
+            Some(Item::Group(name)) => div()
+                .child(group_label(name, &tokens::page(p.mode)))
+                .into_any_element(),
             Some(Item::Row(entry)) => {
                 let chosen = inbox.chosen == Some(entry.id);
                 let focus = inbox
@@ -389,10 +387,10 @@ impl Workspace {
                     .clone()
                     .tab_stop(inbox.stop == Some(entry.id));
                 // The design's 2 px under each row: the list measures an item without its margin.
-                zone(("inbox-row", index), &p, |p| {
-                    let row = row(&entry, index, chosen, &focus, p, cx);
+                {
+                    let row = row(&entry, index, chosen, &focus, &p, cx);
                     div().pb(px(2.)).child(row)
-                })
+                }
                 .into_any_element()
             }
             None => div().into_any_element(),
@@ -856,14 +854,14 @@ pub(super) fn render(
             .map(|row| match right {
                 Some(panes) => row.children(panes),
                 None if alone => row,
-                None => row.child(zone("inbox-nothing", &p, |p| {
+                None => row.child({
                     let page = tokens::page(p.mode);
                     match &said {
                         Some(said) => said_in_chat(said, &page, cx),
                         None => beside().child("Select a notification to read it."),
                     }
                     .text_color(page.mu)
-                })),
+                }),
             })
             .into_any_element(),
     )
@@ -908,9 +906,7 @@ fn conversation_of(
     );
     let label = mention::label("Message", state.entity_id(), said.as_ref());
     let look = (blank, stacked);
-    let footer = zone("inbox-composer", p, |p| {
-        conversation::composer(&state, label, look, &send, window, p, cx)
-    });
+    let footer = conversation::composer(&state, label, look, &send, window, p, cx);
     let talk = conversation::pane(&conversation, id, (shown, &toggle), &open, footer, p, cx);
     let details = (shown || leaving)
         .then(|| Details::read(this, issue, id, &conversation))
@@ -1051,10 +1047,10 @@ fn list_pane(
     });
     inbox.stop = stop.and_then(|line| inbox.items[line].id());
     let scroll = inbox.scroll.clone();
-    let filters = zone("inbox-filters", p, |p| {
+    let filters = {
         let tabs = filter_tabs(&inbox.tabs, filter, counts, p, cx);
         div().px(px(16.)).pb(px(8.)).child(tabs)
-    });
+    };
     Some(
         chat::frame(false, &page)
             .when(stacked, |pane| {

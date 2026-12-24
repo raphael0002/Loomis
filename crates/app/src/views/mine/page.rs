@@ -32,7 +32,7 @@ use crate::{
     icons::Icon,
     scale::px,
     spots,
-    theme::{self, wave::zone},
+    theme::{self},
     ui,
     ui::tokens,
 };
@@ -498,22 +498,16 @@ pub(super) fn render(
         .work()
         .and_then(|work| charts::render(work, (today(), width), p, window, cx));
     let top = project_header::frame()
-        .child(zone("work-title", p, |p| {
-            div().children(header(this, width >= 560., p, cx))
-        }))
-        .child(zone("work-load", p, |p| {
+        .child(div().children(header(this, width >= 560., p, cx)))
+        .child(
             div().children(
                 (this.work())
                     .map(|work| strip("work-load", "Your workload", figures(work.shown(), p), p)),
-            )
-        }))
+            ),
+        )
         .children(cards)
-        .child(zone("work-toolbar", p, |p| {
-            div().children(toolbar(this, Fit::of(width, 900.), p, window, cx))
-        }));
-    let compose = zone("work-compose", p, |p| {
-        div().children(compose_bar(this, p, window, cx))
-    });
+        .child(div().children(toolbar(this, Fit::of(width, 900.), p, window, cx)));
+    let compose = div().children(compose_bar(this, p, window, cx));
     let main = list::frame().size_full().child(top).child(compose);
     let main = if layout == Layout::Board {
         main.child(board::body(this, cx))

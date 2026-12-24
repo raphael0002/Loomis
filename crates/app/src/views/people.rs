@@ -669,7 +669,7 @@ fn nav(
     let tabs = &people.tabs;
     let mut item = |at: Section| {
         let (id, name, icon) = at.look();
-        kit::zone(("settings-tab", at as usize), p, |_, page| {
+        kit::paged(p, |page| {
             section_item(id, (name, icon), at == section, page)
         })
         .track_focus(&tabs[at as usize])

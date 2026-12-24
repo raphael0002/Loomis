@@ -56,9 +56,7 @@ pub(super) fn render(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let page = tokens::page(p.mode);
-    let body = div().child(kit::zone("work-head", p, |_, page| {
-        header(this, page, window, cx)
-    }));
+    let body = div().child(kit::paged(p, |page| header(this, page, window, cx)));
     let Some(work) = &this.work else {
         return body;
     };
@@ -81,14 +79,14 @@ pub(super) fn render(
         return body.child(kit::card(&page).child(nothing));
     }
     let weeks = work.weeks;
-    let strip = kit::zone("work-figures", p, |p, _| figures(&people, weeks, width, p));
-    let table = kit::zone("work-table", p, |p, page| {
+    let strip = kit::paged(p, |_| figures(&people, weeks, width, p));
+    let table = kit::paged(p, |page| {
         table(this, report, &people, &work.rows, p, page, cx)
     });
-    let planned = kit::zone("work-planned", p, |p, page| {
+    let planned = kit::paged(p, |page| {
         planned(&people, report.today, p, page, window, cx)
     });
-    let talk = kit::zone("work-talk", p, |p, page| talk(&people, p, page, cx));
+    let talk = kit::paged(p, |page| talk(&people, p, page, cx));
     let under = card::row(
         [1.9, 1.],
         width,

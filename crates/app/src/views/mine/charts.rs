@@ -24,7 +24,7 @@ use crate::{
     icons::Icon,
     motion,
     scale::px,
-    theme::{self, Palette, wave::zone},
+    theme::{self, Palette},
     ui::{
         self,
         tokens::{self, PageColors},
@@ -323,10 +323,8 @@ pub(super) fn render(
         return None;
     }
     let Shown { plan, .. } = work.shown();
-    let days = zone("work-plan", p, |p| {
-        plan_card((plan, work.day), (today, width), p, window, cx)
-    });
-    let split = zone("work-split", p, |p| split_card(plan, p, window, cx));
+    let days = plan_card((plan, work.day), (today, width), p, window, cx);
+    let split = split_card(plan, p, window, cx);
     let cells = [
         motion::rise_over("work-plan-in", days, 0, 300).into_any_element(),
         motion::rise_over("work-split-in", split, 40, 300).into_any_element(),

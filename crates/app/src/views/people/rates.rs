@@ -127,17 +127,15 @@ pub(super) fn render(
     };
     let wide = this.section_width(window) >= WIDE;
     kit::section("Rates and budgets", line, None, p)
+        .children(
+            currency.map(|currency| kit::paged(p, |page| currency_card(this, currency, page, cx))),
+        )
         .children(currency.map(|currency| {
-            kit::zone("settings-money", p, |_, page| {
-                currency_card(this, currency, page, cx)
-            })
-        }))
-        .children(currency.map(|currency| {
-            kit::zone("settings-rates", p, |p, page| {
+            kit::paged(p, |page| {
                 rates_part(this, (currency, wide), (p, page), window, cx)
             })
         }))
-        .child(kit::zone("settings-budgets", p, |p, page| {
+        .child(kit::paged(p, |page| {
             budgets_part(this, (currency, wide), (p, page), cx)
         }))
 }

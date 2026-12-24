@@ -2,7 +2,6 @@
 //! figures (progress, schedule, hours and, for finance members, money), then Board · List and
 //! New issue. Figures come from `domain` and the same model reads as Time & budget.
 use crate::components::segmented::{self, Size};
-use crate::theme::wave::zone;
 use std::collections::HashMap;
 
 use crate::scale::px;
@@ -37,13 +36,9 @@ pub(super) fn render(
 ) -> Div {
     let invite = this.sidebar.keyed(&SharedString::from("invite"), cx);
     frame()
-        .child(zone("project-title", p, |p| {
-            title(this, project, name, &invite, p, cx)
-        }))
-        .child(zone("figures", p, |p| figures(this, project, p)))
-        .child(zone("project-toolbar", p, |p| {
-            toolbar(this, bar, fit, p, cx)
-        }))
+        .child(title(this, project, name, &invite, p, cx))
+        .child(figures(this, project, p))
+        .child(toolbar(this, bar, fit, p, cx))
 }
 
 /// The top of a page of tasks: the title, the figures and the toolbar go in it.

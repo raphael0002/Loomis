@@ -259,10 +259,10 @@ pub(super) fn render(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>)
     let me = this.my_row()?;
     let profile = &this.people.as_ref()?.profile;
     let line = format!("How you appear to everyone in {}.", this.title);
-    let about = kit::zone("settings-profile", p, |_, page| {
+    let about = kit::paged(p, |page| {
         kit::part("About you", about(profile, &me, page, cx))
     });
-    let hours = kit::zone("settings-hours", p, |_, page| {
+    let hours = kit::paged(p, |page| {
         kit::part("Working hours", hours(this, &me, page, cx))
     });
     Some(kit::section("Profile", line, None, p).child(kit::columns([about], [hours])))

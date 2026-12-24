@@ -264,11 +264,8 @@ pub(super) fn cards(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) 
     if projects.is_empty() {
         return None;
     }
-    let card = |service: Service| {
-        kit::zone(service.id(), p, |_, page| {
-            service_card(this, service, &projects, page, cx)
-        })
-    };
+    let card =
+        |service: Service| kit::paged(p, |page| service_card(this, service, &projects, page, cx));
     let cards = div().flex().flex_col().gap(px(12.));
     Some(kit::part(
         "Chat apps",

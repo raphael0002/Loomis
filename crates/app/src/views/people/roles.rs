@@ -453,12 +453,8 @@ pub(super) fn render(
         let empty = kit::nothing("No roles yet", text, &page);
         return section.child(kit::card(&page).child(empty));
     };
-    let list = kit::zone("settings-roles", p, |_, page| {
-        list(this, &listed, id, page, window, cx)
-    });
-    let card = kit::zone("settings-role", p, |p, _| {
-        card(this, id, &role, p, window, cx)
-    });
+    let list = kit::paged(p, |page| list(this, &listed, id, page, window, cx));
+    let card = kit::paged(p, |_| card(this, id, &role, p, window, cx));
     let narrow = this.page_width(window) <= 860.;
     let body = div().flex().gap(px(16.));
     let body = if narrow {

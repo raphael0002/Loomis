@@ -911,7 +911,7 @@ fn row(
 ) -> Option<AnyElement> {
     let id = line.who.id();
     let focus = this.people.as_ref()?.rows.get(&id)?;
-    let row = kit::zone(id, p, |p, page| {
+    let row = kit::paged(p, |page| {
         let hov = page.row_hov;
         let inner = div()
             .id(SharedString::from(format!("member-{id}")))

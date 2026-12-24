@@ -7,7 +7,6 @@ pub(super) const HEIGHT: f32 = 40.;
 use super::people::Section;
 use super::workspaces::Space;
 use crate::scale::px;
-use crate::theme::wave::zone;
 use client::Connection;
 use domain::{MembershipStatus, can_invite};
 use gpui_kit::{
@@ -123,13 +122,13 @@ pub(super) fn render(
     // smallest, which has no room for the field.
     let width = crate::scale::design(window.viewport_size().width);
     let smallest = width <= 460.;
-    let left = zone("bar-left", &p, |p| {
+    let left = {
         let t = tokens::title_bar(p.mode);
         div()
             .flex()
             .items_center()
             .ml(px(8.))
-            .child(switcher(this, &t, p, cx))
+            .child(switcher(this, &t, &p, cx))
             .when(!smallest, |left| {
                 left.child(div().w(px(1.)).h(px(16.)).mx(px(6.)).bg(t.bd2))
                     .child(arrow(
@@ -147,19 +146,19 @@ pub(super) fn render(
                         &t,
                     ))
             })
-    });
+    };
     let status = *this.engine.watch().borrow();
     let waiting = this.engine.model().waiting();
     let unread = this.waiting_counts().to_me;
-    let right = zone("bar-right", &p, |p| {
+    let right = {
         let t = tokens::title_bar(p.mode);
         div()
             .flex()
             .items_center()
-            .child(sync(this, (status, waiting), (&t, p), cx))
+            .child(sync(this, (status, waiting), (&t, &p), cx))
             .child(theme_switch(&f.theme, p.mode, &t))
             .child(bell(unread, &f.bell, &t))
-    });
+    };
     div()
         .id("title-bar")
         .relative()
@@ -182,15 +181,11 @@ pub(super) fn render(
         )
         .child(left)
         .when(!smallest, |bar| {
-            bar.child(zone("bar-search", &p, |p| {
-                search(this, (&tokens::title_bar(p.mode), p), width, cx)
-            }))
+            bar.child(search(this, (&tokens::title_bar(p.mode), &p), width, cx))
         })
         .child(div().flex_1())
         .child(right)
-        .child(zone("captions", &p, |p| {
-            captions(window, &tokens::title_bar(p.mode))
-        }))
+        .child(captions(window, &tokens::title_bar(p.mode)))
 }
 
 /// The workspace's name and mark; opens the workspace menu.

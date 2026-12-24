@@ -26,7 +26,6 @@ use super::{
     planning::today,
     sprints::{kit, menu::Menus},
 };
-use crate::theme::wave::zone;
 use crate::{
     scale::{design, px},
     theme::{self, Palette},
@@ -654,9 +653,7 @@ pub(super) fn render(
     screen.links = links;
     let focus = screen.focus.clone();
     let critical = screen.show.contains(&Show::Critical);
-    let head = zone("timeline-head", &p, |p| {
-        head::render(this, project, &plan, window, p, cx)
-    });
+    let head = head::render(this, project, &plan, window, &p, cx);
     let grid = grid(this, &plan, view, &p, cx)?;
     let menu = menus::bar_menu(this, &plan, &p, cx);
     let settings = settings::render(this, &p, cx);
@@ -682,7 +679,7 @@ pub(super) fn render(
             .overflow_hidden()
             .child(head)
             .child(grid)
-            .child(zone("timeline-help", &p, |p| {
+            .child(
                 div()
                     .flex_none()
                     .px(px(28.))
@@ -690,8 +687,8 @@ pub(super) fn render(
                     .pb(px(16.))
                     .text_size(px(12.5))
                     .text_color(tokens::page(p.mode).mu)
-                    .child(help)
-            }))
+                    .child(help),
+            )
             .children(menu)
             .children(settings)
             .into_any_element(),

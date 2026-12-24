@@ -2,7 +2,6 @@
 //! projects as a tree (each opens to its pages and milestones), the timer card, the workspace
 //! switcher and the account. Ctrl+\ collapses it to a 68 px rail; the left edge then peeks the
 //! whole sidebar over the content. Its right edge drags between `MIN_WIDTH` and `MAX_WIDTH`.
-use crate::theme::wave::zone;
 use crate::ui::tokens;
 use std::{
     collections::{HashMap, HashSet},
@@ -613,20 +612,21 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .gap(px(14.))
         .px(px(10.))
         .pb(px(BODY_END))
-        .child(zone("sidebar-nav", &p, |p| nav(this, *mine, p, window, cx)))
-        .child(zone("sidebar-tree", &p, |p| {
-            tree::render(this, &all, counts, p, window, cx)
-        }));
+        .child(nav(this, *mine, &p, window, cx))
+        .child(tree::render(this, &all, counts, &p, window, cx));
     // The design's body ends with the timer card (gap 14 above, padding 12 below), then the
     // workspace switcher. Here the card stays put while the list above it scrolls.
     let bottom = div()
         .flex_none()
         .flex()
         .flex_col()
-        .child(div().pt(px(2.)).pb(px(12.)).child(zone("timer", &p, |p| {
-            div().child(super::time::chip(this, p, window, cx))
-        })))
-        .child(zone("workspaces", &p, |p| workspaces(this, p, window, cx)));
+        .child(
+            div()
+                .pt(px(2.))
+                .pb(px(12.))
+                .child(div().child(super::time::chip(this, &p, window, cx))),
+        )
+        .child(workspaces(this, &p, window, cx));
     div()
         .id("sidebar")
         .debug_selector(|| "sidebar".to_owned())
@@ -651,10 +651,10 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .bg(tokens::sidebar(p.mode).bg)
         .text_size(px(13.5))
         .text_color(tokens::sidebar(p.mode).tx)
-        .child(zone("sidebar-top", &p, |p| top(this, p)))
+        .child(top(this, &p))
         .child(body)
         .child(bottom)
-        .child(zone("account", &p, |p| account(this, p, cx)))
+        .child(account(this, &p, cx))
         .child(resize_edge(&this.sidebar.splitter, cx))
 }
 
@@ -736,28 +736,26 @@ fn nav_page(
     focus: &FocusHandle,
     p: &theme::Palette,
 ) -> Stateful<Div> {
-    zone(id, p, |p| {
-        row(id, Role::Button, label, focus, current, p)
-            .debug_selector(move || id.to_owned())
-            .gap(px(10.))
-            .px(px(10.))
-            .text_color(if current {
+    row(id, Role::Button, label, focus, current, p)
+        .debug_selector(move || id.to_owned())
+        .gap(px(10.))
+        .px(px(10.))
+        .text_color(if current {
+            tokens::sidebar(p.mode).tx
+        } else {
+            tokens::sidebar(p.mode).tx2
+        })
+        .when(current, |row| row.font_weight(FontWeight::MEDIUM))
+        .child(ui::icon(
+            glyph,
+            16.,
+            if current {
                 tokens::sidebar(p.mode).tx
             } else {
-                tokens::sidebar(p.mode).tx2
-            })
-            .when(current, |row| row.font_weight(FontWeight::MEDIUM))
-            .child(ui::icon(
-                glyph,
-                16.,
-                if current {
-                    tokens::sidebar(p.mode).tx
-                } else {
-                    tokens::sidebar(p.mode).mu
-                },
-            ))
-            .child(div().flex_1().child(name))
-    })
+                tokens::sidebar(p.mode).mu
+            },
+        ))
+        .child(div().flex_1().child(name))
 }
 
 /// The main pages, in the design's order: Home, Inbox, My tasks, Timesheet, Reports, Insights,

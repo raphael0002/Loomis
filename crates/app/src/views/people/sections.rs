@@ -106,9 +106,7 @@ pub(super) fn integrations(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let line = "Connect the tools your team already uses.";
-    let github = kit::zone("settings-github", p, |_, page| {
-        kit::part("Code", github(this, page, cx))
-    });
+    let github = kit::paged(p, |page| kit::part("Code", github(this, page, cx)));
     let cards = connections::cards(this, p, cx);
     kit::section("Integrations", line, None, p).child(kit::columns([github], cards))
 }
@@ -274,7 +272,7 @@ pub(super) fn shortcuts(p: &theme::Palette) -> Div {
             &mut right
         };
         before += listed.len();
-        side.push(kit::zone(heading, p, |p, page| {
+        side.push(kit::paged(p, |page| {
             let rows = listed.into_iter().enumerate();
             let rows = rows.map(|(at, command)| shortcut(at, command, page, p));
             let list = div()

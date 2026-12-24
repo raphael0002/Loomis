@@ -1086,13 +1086,9 @@ impl Render for Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(theme::wave::zone("sign-in-form", &p, |_| {
-                        div().child(self.form(cx))
-                    })),
+                    .child(div().child(self.form(cx))),
             )
-            .child(theme::wave::zone("showcase", &p, |p| {
-                showcase::panel(p, film, beside(window))
-            }));
+            .child(showcase::panel(&p, film, beside(window)));
         div()
             .size_full()
             .flex()

@@ -16,7 +16,7 @@ use crate::{
         donut::{self, Donut, Part},
     },
     motion,
-    theme::{Palette, wave::zone},
+    theme::Palette,
     ui::{
         self,
         tokens::{self, PageColors},
@@ -190,13 +190,9 @@ pub(super) fn render(
 ) -> Div {
     let model = this.engine.model();
     let all: u32 = lists.iter().map(|list| points(list)).sum();
-    let size = zone("backlog-size", p, |p| {
-        size_card(project, (all, velocity), (&model, width), p, window, cx)
-    });
+    let size = size_card(project, (all, velocity), (&model, width), p, window, cx);
     let items: Vec<&Item> = lists.into_iter().flatten().collect();
-    let split = zone("backlog-split", p, |p| {
-        split_card(project, &items, p, window, cx)
-    });
+    let split = split_card(project, &items, p, window, cx);
     let cells = [
         motion::rise_over("backlog-size-in", size, 0, 300).into_any_element(),
         motion::rise_over("backlog-split-in", split, 40, 300).into_any_element(),

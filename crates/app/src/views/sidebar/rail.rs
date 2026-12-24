@@ -1,6 +1,5 @@
 //! The collapsed sidebar: a 68 px rail of icons, each named in a tooltip.
 use crate::scale::px;
-use crate::theme::wave::zone;
 use crate::ui::tokens;
 use gpui_kit::{
     Div, ElementId, FocusHandle, Role, SharedString, Stateful, Window, div, prelude::*,
@@ -33,7 +32,7 @@ fn button(
     focus: &FocusHandle,
     p: &Palette,
 ) -> Stateful<Div> {
-    zone(id, p, |p| {
+    {
         let (fill, ring) = (
             if current {
                 tokens::sidebar(p.mode).act
@@ -79,12 +78,12 @@ fn button(
             ));
         let name = label.split(',').next().unwrap_or(label);
         tip(control, name.to_owned())
-    })
+    }
 }
 
 /// The primary Create task button.
 fn create_button(focus: &FocusHandle, p: &Palette) -> Stateful<Div> {
-    zone("rail-create", p, |p| {
+    {
         let ring = crate::ui::tokens::FOCUS_RING;
         tip(
             div()
@@ -120,7 +119,7 @@ fn create_button(focus: &FocusHandle, p: &Palette) -> Stateful<Div> {
                 .child(ui::icon(Icon::Plus, 16., tokens::sidebar(p.mode).on_pri)),
             "Create task",
         )
-    })
+    }
 }
 
 /// The bordered button that opens the full sidebar.
@@ -410,7 +409,7 @@ pub(super) fn render(
     let create = this.sidebar.keyed(&"rail-create".into(), cx);
     let pages = pages(this, &p, window, cx);
     let shortcuts = shortcuts(this, &p, window, cx);
-    let timer = zone("rail-timer", &p, |p| timer(this, p, cx));
+    let timer = timer(this, &p, cx);
     div()
         .id("rail")
         .role(Role::Navigation)
@@ -428,7 +427,7 @@ pub(super) fn render(
         .pb(px(10.))
         .bg(tokens::sidebar(p.mode).bg)
         .text_color(tokens::sidebar(p.mode).tx)
-        .child(zone("rail-expand", &p, |p| expand_button(&expand, p)))
+        .child(expand_button(&expand, &p))
         .child(create_button(&create, &p))
         .child(pages)
         .child(
@@ -456,9 +455,9 @@ pub(super) fn render(
             |focus, at, _| focus.rail_scroll.scroll_to_item(at),
             cx,
         ))
-        .child(zone("rail-workspaces", &p, |p| workspaces(this, p, cx)))
+        .child(workspaces(this, &p, cx))
         .child(timer)
-        .child(zone("rail-account", &p, |p| account(this, p, cx)))
+        .child(account(this, &p, cx))
 }
 
 /// The workspace switcher as a column (`Sidebar.dc.html:136`): 32 × 28 radios, each named in a

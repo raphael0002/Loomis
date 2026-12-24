@@ -1,9 +1,9 @@
 //! What every Settings page is made of (`design/v3/source/Settings.dc.html`): its head, cards of
 //! settings, tables, buttons, switches and dialogs.
 use gpui_kit::{
-    AnimationExt as _, AnyElement, BoxShadow, ClickEvent, Div, ElementId, FocusHandle, FontWeight,
-    Role, SharedString, SpringAnimation, SpringConfig, Stateful, Toggled, Window, anchored,
-    deferred, div, point, prelude::*,
+    AnimationExt as _, AnyElement, BoxShadow, ClickEvent, Div, FocusHandle, FontWeight, Role,
+    SharedString, SpringAnimation, SpringConfig, Stateful, Toggled, Window, anchored, deferred,
+    div, point, prelude::*,
 };
 
 use super::super::{FocusNext, FocusPrevious, Workspace};
@@ -12,7 +12,7 @@ use crate::{
     motion,
     scale::px,
     spots,
-    theme::{Palette, wave},
+    theme::Palette,
     ui::{
         self,
         tokens::{self, PageColors},
@@ -27,13 +27,9 @@ pub(in crate::views) trait Press:
 
 impl<F: Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static> Press for F {}
 
-/// A part of a page that changes theme by itself (`wave::zone`), with both sets of colours.
-pub(in crate::views) fn zone<E: ParentElement + Styled>(
-    key: impl Into<ElementId>,
-    p: &Palette,
-    draw: impl FnOnce(&Palette, &PageColors) -> E,
-) -> E {
-    wave::zone(key, p, |p| draw(p, &tokens::page(p.mode)))
+/// A part of a page, drawn with its colours.
+pub(in crate::views) fn paged<E>(p: &Palette, draw: impl FnOnce(&PageColors) -> E) -> E {
+    draw(&tokens::page(p.mode))
 }
 
 /// A section: its head, then what the caller adds, 20 px apart.
@@ -43,7 +39,7 @@ pub(in crate::views) fn section(
     action: Option<AnyElement>,
     p: &Palette,
 ) -> Div {
-    let head = zone("settings-head", p, |_, page| {
+    let head = paged(p, |page| {
         div().flex().flex_wrap().items_end().gap(px(12.)).child(
             div()
                 .flex_1()

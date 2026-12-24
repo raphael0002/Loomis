@@ -76,9 +76,7 @@ pub(super) fn render(
     let Some(work) = &this.work else {
         return div();
     };
-    let head = kit::zone("worker-head", p, |p, page| {
-        header(this, &who, p, page, window, cx)
-    });
+    let head = kit::paged(p, |page| header(this, &who, p, page, window, cx));
     let body = div().child(head);
     let retry =
         move |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| this.ask_person(user, cx);
@@ -90,25 +88,17 @@ pub(super) fn render(
     let Some(report) = work.one.here() else {
         return body;
     };
-    let tabs = kit::zone("worker-tabs", p, |p, page| {
-        tabs(this, &who, report, p, page, cx)
-    });
+    let tabs = kit::paged(p, |page| tabs(this, &who, report, p, page, cx));
     let body = body.child(tabs);
     match work.tab {
         Tab::Overview => {
-            let strip = kit::zone("worker-figures", p, |p, _| {
-                figures(report, work.weeks, width, p)
-            });
-            let weeks = kit::zone("worker-weeks", p, |_, page| {
-                weeks_card(report, width, page, window, cx)
-            });
-            let went = kit::zone("worker-projects", p, |_, page| {
+            let strip = kit::paged(p, |_| figures(report, work.weeks, width, p));
+            let weeks = kit::paged(p, |page| weeks_card(report, width, page, window, cx));
+            let went = kit::paged(p, |page| {
                 projects_card(this, report, work.weeks, page, window, cx)
             });
-            let clock = kit::zone("worker-clock", p, |_, page| {
-                clock_card(report, width, page, window, cx)
-            });
-            let ranges = kit::zone("worker-ranges", p, |_, page| ranges_card(report, page));
+            let clock = kit::paged(p, |page| clock_card(report, width, page, window, cx));
+            let ranges = kit::paged(p, |page| ranges_card(report, page));
             let first = [weeks.into_any_element(), went.into_any_element()];
             let second = [clock.into_any_element(), ranges.into_any_element()];
             body.child(motion::rise_over("worker-in", strip, 0, 300))
@@ -125,12 +115,8 @@ pub(super) fn render(
                     300,
                 ))
         }
-        Tab::Work => body.child(kit::zone("worker-tasks", p, |_, page| {
-            task_table(this, report, page, cx)
-        })),
-        Tab::Log => body.child(kit::zone("worker-log", p, |_, page| {
-            log(this, report, width, page, cx)
-        })),
+        Tab::Work => body.child(kit::paged(p, |page| task_table(this, report, page, cx))),
+        Tab::Log => body.child(kit::paged(p, |page| log(this, report, width, page, cx))),
     }
 }
 

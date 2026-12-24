@@ -96,7 +96,7 @@ impl Workspace {
 /// The card, for people who invite others.
 pub(super) fn card(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<Div> {
     let people = this.people.as_ref().filter(|_| this.may_invite())?;
-    Some(kit::zone("invite-link", p, |_, page| {
+    Some(kit::paged(p, |page| {
         let retry = |this: &mut Workspace, _: &mut _, cx: &mut Context<_>| this.ask_link(cx);
         let about = ("invite-link-waiting", "the invite link");
         let waiting = ask::waiting(&people.link, about, page, retry, cx);

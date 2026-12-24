@@ -12,7 +12,6 @@ pub(in crate::views) use connect::Connect;
 use std::collections::HashMap;
 
 use crate::scale::px;
-use crate::theme::wave::zone;
 use domain::{Action, GitLinkId, ProjectId, RepoId, Target, branch_name, can, repo_name};
 use gpui_kit::{
     AnyElement, ClipboardItem, Div, Entity, FocusHandle, FontWeight, Role, SharedString, Stateful,
@@ -617,13 +616,11 @@ pub(super) fn render(
     let known = |id: &RepoId| repos.iter().any(|repo| repo.id == *id);
     screen.rows.retain(|id, _| known(id));
     screen.repo = screen.repo.filter(known);
-    let header = zone("github-header", &p, |p| {
-        header(
-            [this.title.clone(), name.into()],
-            repos.len(),
-            &tokens::page(p.mode),
-        )
-    });
+    let header = header(
+        [this.title.clone(), name.into()],
+        repos.len(),
+        &tokens::page(p.mode),
+    );
     let connected = !repos.is_empty();
     let width = this.page_width(window);
     let lists = activity::render(this, project, may, window, &p, cx)?;

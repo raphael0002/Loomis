@@ -4,7 +4,6 @@
 use std::{collections::HashSet, f32::consts::FRAC_PI_2};
 
 use crate::scale::px;
-use crate::theme::wave::zone;
 use client::{Connection, Insights, InsightsOf};
 use domain::{
     Currency, Day, Lasts, Money, Portfolio, ProjectId, Spend, burn_rate, grouped, lasts_until,
@@ -554,19 +553,11 @@ pub(super) fn render(
         cost: report.currency.is_some(),
         lasts: report.budgets && width > 720.,
     };
-    let header = zone("reports-header", &p, |p| {
-        header(workspace, &team, &report, &tokens::page(p.mode), p)
-    });
-    let toolbar = zone("reports-toolbar", &p, |p| toolbar(&report, screen, p, cx));
-    let weeks = zone("reports-weeks", &p, |p| {
-        weeks::render(&report, screen, width <= THIN, p, window, cx)
-    });
-    let table = zone("reports-table", &p, |p| {
-        table(&report, open, (screen, columns), p, cx)
-    });
-    let donut = zone("reports-donut", &p, |p| {
-        donut(&report, screen.measure, p, window, cx)
-    });
+    let header = header(workspace, &team, &report, &tokens::page(p.mode), &p);
+    let toolbar = toolbar(&report, screen, &p, cx);
+    let weeks = weeks::render(&report, screen, width <= THIN, &p, window, cx);
+    let table = table(&report, open, (screen, columns), &p, cx);
+    let donut = donut(&report, screen.measure, &p, window, cx);
     // `.g2`: 1.9 to 1, one column once the page is under 900 px.
     let wide = width > 900.;
     let pair = div()
@@ -615,7 +606,7 @@ pub(super) fn render(
                     .child(header)
                     .child(motion::rise_over(
                         "reports-totals-in",
-                        zone("reports-totals", &p, |p| totals(&report, width > THIN, p)),
+                        totals(&report, width > THIN, &p),
                         0,
                         300,
                     ))

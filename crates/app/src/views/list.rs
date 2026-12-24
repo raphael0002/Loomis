@@ -1723,12 +1723,10 @@ pub(super) fn table(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let page = tokens::page(p.mode);
-    let head = theme::wave::zone("list-head", p, |p| {
-        div()
-            .flex_none()
-            .bg(tokens::page(p.mode).card)
-            .child(table_head(this, p, cx))
-    });
+    let head = div()
+        .flex_none()
+        .bg(tokens::page(p.mode).card)
+        .child(table_head(this, p, cx));
     this.list.settle_stop();
     let several = this.list.several();
     let scroll = this.list.scroll.clone();
@@ -1736,11 +1734,9 @@ pub(super) fn table(
         gpui_kit::list(
             scroll,
             cx.processor(|this, index: usize, _, cx| {
-                let p = theme::palette(cx);
-                theme::wave::zone(("list-row", index), &p, |_| {
-                    div().child(this.list.row(index, &this.engine, cx))
-                })
-                .into_any_element()
+                div()
+                    .child(this.list.row(index, &this.engine, cx))
+                    .into_any_element()
             }),
         )
         .size_full()

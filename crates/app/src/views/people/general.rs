@@ -135,12 +135,10 @@ pub(super) fn general(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let line = "The name, calendar and defaults for the whole workspace.";
-    let about = kit::zone("settings-general", p, |_, page| {
+    let about = kit::paged(p, |page| {
         kit::part("Workspace", workspace(this, page, window, cx))
     });
-    let calendar = kit::zone("settings-calendar", p, |_, page| {
-        calendar::section(this, page, cx)
-    });
+    let calendar = kit::paged(p, |page| calendar::section(this, page, cx));
     kit::section("General", line, None, p).child(kit::columns([about], [calendar]))
 }
 
@@ -256,10 +254,8 @@ pub(super) fn preferences(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let line = "These only change the app for you, on this computer.";
-    let looks = kit::zone("settings-looks", p, |_, page| looks(page, cx));
-    let behavior = kit::zone("settings-behavior", p, |_, page| {
-        behavior(this, page, window, cx)
-    });
+    let looks = kit::paged(p, |page| looks(page, cx));
+    let behavior = kit::paged(p, |page| behavior(this, page, window, cx));
     kit::section("Preferences", line, None, p).child(kit::columns([looks], [behavior]))
 }
 
