@@ -213,20 +213,12 @@ pub(super) fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
             started_ms,
         } => {
             if let Some(entry) = rows.time_entries.get_mut(id) {
-                if let Some(billable) = billable {
-                    entry.billable = *billable;
-                }
-                if let Some(minutes) = minutes {
-                    entry.minutes = *minutes;
-                }
-                if let Some(archived) = archived {
-                    entry.archived = *archived;
-                }
+                entry.billable = billable.unwrap_or(entry.billable);
+                entry.minutes = minutes.unwrap_or(entry.minutes);
+                entry.archived = archived.unwrap_or(entry.archived);
+                entry.day = day.unwrap_or(entry.day);
                 if let Some(note) = note {
                     note.trim().clone_into(&mut entry.note);
-                }
-                if let Some(day) = day {
-                    entry.day = *day;
                 }
                 if let Some(start) = started_ms.map(Set::into_option) {
                     // A timer's stop moves with its start.

@@ -16,8 +16,16 @@ struct Stored {
     minutes: i32,
     day: Day,
     archived: bool,
-    timer: bool,
-    has_start: bool,
+    start: Start,
+}
+
+/// Whether a stored entry says when it began.
+#[derive(PartialEq, Eq)]
+enum Start {
+    Unset,
+    Typed,
+    /// By a timer, which always does.
+    Timed,
 }
 
 /// Time logged by hand, as asked for.
@@ -236,13 +244,14 @@ impl Write {
         // bring back.
         let moved = day.filter(|day| *day != stored.day);
         let start = started_ms.map(Set::into_option);
+        let timer = stored.start == Start::Timed;
         let refused = stored.running
             || minutes.is_some_and(|m| !(1..=ENTRY_MAX_MINUTES).contains(&m))
             || archived == Some(false) && minutes.is_none() && stored.minutes == 0
             || note.as_ref().is_some_and(|n| n.chars().count() > NOTE_MAX)
             // A timer always knows when it began, and a start is on its entry's day.
-            || start == Some(None) && stored.timer
-            || moved.is_some() && start.is_none() && stored.has_start;
+            || start == Some(None) && timer
+            || moved.is_some() && start.is_none() && stored.start != Start::Unset;
         if refused {
             return Err(reject(RejectCode::Invalid));
         }
@@ -255,7 +264,7 @@ impl Write {
             self.week_must_be_open(day).await?;
         }
         if let Some(start) = start.flatten() {
-            self.start_must_fit(start, day.unwrap_or(stored.day), length, stored.timer)
+            self.start_must_fit(start, day.unwrap_or(stored.day), length, timer)
                 .await?;
         }
         // Bringing back removed time is never refused, so Undo loses none.
@@ -385,8 +394,11 @@ impl Write {
             minutes: found.minutes,
             day: Day::from_days(found.day),
             archived: found.archived,
-            timer: found.timer,
-            has_start: found.has_start,
+            start: match (found.timer, found.has_start) {
+                (true, _) => Start::Timed,
+                (false, true) => Start::Typed,
+                (false, false) => Start::Unset,
+            },
         })
     }
 

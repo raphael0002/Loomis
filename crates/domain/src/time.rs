@@ -41,6 +41,17 @@ pub fn snapped_length(start: u16, at: i32) -> u16 {
         .saturating_sub(start)
 }
 
+/// The steps a press at `from` dragged to `to` (minutes after midnight) covers, up or down: where
+/// they start and how long they are.
+pub fn swept(from: i32, to: i32) -> (u16, u16) {
+    let step = i32::from(TIME_STEP);
+    let last = i32::from(ENTRY_MAX_MINUTES) - step;
+    let floor = |at: i32| at.clamp(0, last).div_euclid(step) * step;
+    let (start, end) = (floor(from.min(to)), floor(from.max(to)) + step);
+    let minutes = |at: i32| u16::try_from(at).unwrap_or(0);
+    (minutes(start), minutes(end - start))
+}
+
 /// How many days after today time may be logged on.
 const LOG_AHEAD_DAYS: i32 = 7;
 
@@ -275,7 +286,7 @@ pub fn parse_clock(text: &str) -> Option<u16> {
     }
     let (hour, minute) = (hour.parse::<u16>().ok()?, minute.parse::<u16>().ok()?);
     let hour = match half {
-        Some(half) => Some(hour % 12 + half).filter(|_| (1..=12).contains(&hour)),
+        Some(half) => (1..=12).contains(&hour).then_some(hour % 12 + half),
         None => Some(hour).filter(|hour| *hour < 24),
     }?;
     (minute < 60).then_some(hour * 60 + minute)
