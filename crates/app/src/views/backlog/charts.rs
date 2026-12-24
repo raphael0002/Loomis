@@ -5,18 +5,19 @@ use domain::{ProjectId, axis_top, sprints_left, weekly_open};
 use gpui_kit::{App, Div, Stateful, Window, div, prelude::*};
 
 use super::{
-    super::{insights::week_starts, planning::date_text},
-    Item, KINDS, Kind, count,
+    super::{Workspace, insights::week_starts, planning::date_text},
+    Item, KINDS, Kind, count, points,
 };
 use crate::{
     components::charts::{
         THIN,
         area::{self, Area, Line, Look, Step},
-        card::{card, card_head, none},
+        card::{card, card_head, none, row},
         donut::{self, Donut, Part},
     },
+    motion,
     scale::px,
-    theme::Palette,
+    theme::{Palette, wave::zone},
     ui::{
         self,
         tokens::{self, PageColors},
@@ -33,9 +34,9 @@ fn work_left(points: u32, pace: Option<u32>) -> Option<String> {
 }
 
 /// The tasks open at the end of each week, and how long the `points` in the backlog last.
-pub(super) fn size_card(
+fn size_card(
     project: ProjectId,
-    (points, pace): (u32, Option<u32>),
+    (points, velocity): (u32, Option<u32>),
     (model, width): (&client::Model, f32),
     p: &Palette,
     window: &mut Window,
@@ -43,9 +44,9 @@ pub(super) fn size_card(
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
     let title = "Size of the backlog";
-    let sub = match (work_left(points, pace), pace) {
-        (Some(left), Some(pace)) => {
-            format!("Tasks still open. At {pace} points a sprint, this is about {left}")
+    let sub = match (work_left(points, velocity), velocity) {
+        (Some(left), Some(done)) => {
+            format!("Tasks still open. At {done} points a sprint, this is about {left}")
         }
         _ => "Tasks still open at the end of each week".to_owned(),
     };
@@ -120,7 +121,7 @@ pub(super) fn size_card(
 }
 
 /// The backlog's points by type; its items while none is estimated.
-pub(super) fn split_card(
+fn split_card(
     project: ProjectId,
     items: &[&Item],
     p: &Palette,
@@ -183,6 +184,32 @@ pub(super) fn split_card(
             .items_center()
             .child(ring.render(&page, window, cx)),
     )
+}
+
+/// Both cards, between the figures and the lists.
+pub(super) fn render(
+    this: &Workspace,
+    project: ProjectId,
+    lists: [&[Item]; 2],
+    (velocity, width): (Option<u32>, f32),
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let model = this.engine.model();
+    let all: u32 = lists.iter().map(|list| points(list)).sum();
+    let size = zone("backlog-size", p, |p| {
+        size_card(project, (all, velocity), (&model, width), p, window, cx)
+    });
+    let items: Vec<&Item> = lists.into_iter().flatten().collect();
+    let split = zone("backlog-split", p, |p| {
+        split_card(project, &items, p, window, cx)
+    });
+    let cells = [
+        motion::rise_over("backlog-size-in", size, 0, 300).into_any_element(),
+        motion::rise_over("backlog-split-in", split, 40, 300).into_any_element(),
+    ];
+    row([1.9, 1.], width, cells)
 }
 
 const fn ink(kind: Kind, page: &PageColors) -> gpui_kit::Rgba {

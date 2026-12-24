@@ -38,11 +38,10 @@ use super::{
 use crate::theme::wave::zone;
 use crate::{
     components::{
-        charts::{THIN, card},
+        charts::THIN,
         segmented::{self, Size},
     },
     icons::Icon,
-    motion,
     scale::px,
     theme::{self, Palette},
     ui::{self, tokens},
@@ -580,22 +579,9 @@ pub(super) fn render(
     });
     let all_points = points(planned) + points(&backlog);
     let summary = format!("{} \u{b7} {}", count(counts[0]), point_count(all_points));
-    let charts = charts.then(|| {
-        let model = this.engine.model();
-        let size = zone("backlog-size", &p, |p| {
-            let shown = (&*model, width);
-            charts::size_card(project, (all_points, capacity), shown, p, window, cx)
-        });
-        let items: Vec<&Item> = planned.iter().chain(&backlog).collect();
-        let split = zone("backlog-split", &p, |p| {
-            charts::split_card(project, &items, p, window, cx)
-        });
-        let cells = [
-            motion::rise_over("backlog-size-in", size, 0, 300).into_any_element(),
-            motion::rise_over("backlog-split-in", split, 40, 300).into_any_element(),
-        ];
-        card::row([1.9, 1.], width, cells)
-    });
+    let lists = [planned, &backlog];
+    let charts =
+        charts.then(|| charts::render(this, project, lists, (capacity, width), &p, window, cx));
     // Which list the item under the pointer comes from: true for the sprint.
     let from_sprint = screen
         .drag
@@ -849,7 +835,7 @@ fn toolbar(
         return div();
     };
     let kind = screen.kind;
-    let thin = this.page_width(window) <= THIN;
+    let narrow = this.page_width(window) <= THIN;
     let tabs: Vec<_> = KINDS
         .iter()
         .zip(&screen.kinds)
@@ -864,8 +850,8 @@ fn toolbar(
                 Size::Large,
                 p.mode,
             )
-            .px(px(if thin { 6. } else { 13. }))
-            .gap(px(if thin { 4. } else { 7. }))
+            .px(px(if narrow { 6. } else { 13. }))
+            .gap(px(if narrow { 4. } else { 7. }))
             .on_click(cx.listener(move |this, _, _, cx| this.show_kind(each, cx)))
             .child(*name)
             .child(

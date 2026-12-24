@@ -258,15 +258,6 @@ pub(super) fn finish_card(
     let grid = (0..=days)
         .step_by(step)
         .map(|day| grid_line(day, up(day * 24), &page));
-    let level = |hours: u32, colour: Rgba| {
-        div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom(relative(up(hours)))
-            .h(px(1.5))
-            .child(dashes(colour, 1.5))
-    };
     let first = starts.first().copied().unwrap_or(today);
     let span = i64::from(today.days() - first.days() + 1) * 2;
     let dots = done.iter().enumerate().map(|(at, task)| {
@@ -299,8 +290,8 @@ pub(super) fn finish_card(
         .h(px(PLOT))
         .ml(px(GUTTER))
         .children(grid)
-        .child(level(median, page.acc))
-        .child(level(p85, tokens::MARK_DOING))
+        .child(level(up(median), page.acc))
+        .child(level(up(p85), tokens::MARK_DOING))
         .children(dots);
     shell
         .child(walk_keys(plot, &walk, (last, 1), cx))
@@ -320,6 +311,17 @@ pub(super) fn finish_card(
             ],
             &page,
         ))
+}
+
+/// A dashed line across the plot, `at` of its height.
+fn level(at: f32, colour: Rgba) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom(relative(at))
+        .h(px(1.5))
+        .child(dashes(colour, 1.5))
 }
 
 /// The `at`th finished task, half as large again under the pointer, its centre at `x`, `y`.

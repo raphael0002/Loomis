@@ -762,23 +762,8 @@ pub(super) fn render(
                 ];
                 column.child(row([1., 1.], width, cells))
             });
-        let hours: Vec<u32> = ready.done.iter().map(|(_, hours)| *hours).collect();
-        let median = percentile(&hours, 50).map(days_tenths);
-        let stages = zone("insights-stages", &p, |p| {
-            stages::stages_card(&ready.stages, median, p)
-        });
-        let people = zone("insights-people", &p, |p| {
-            stages::people_card(&ready.people, project.is_some(), p)
-        });
-        let split = zone("insights-split", &p, |p| {
-            split::split_card(&ready.split, project, p, window, cx)
-        });
-        let cells = [
-            motion::rise_over("insights-stages-in", stages, 70, 300).into_any_element(),
-            motion::rise_over("insights-people-in", people, 100, 300).into_any_element(),
-            motion::rise_over("insights-split-in", split, 130, 300).into_any_element(),
-        ];
-        column = column.child(row([1., 1., 1.], width, cells));
+        let place = (project, width);
+        column = column.child(where_row(&ready, place, &p, window, cx));
     } else {
         let text = if board.loading {
             "Working out the figures…"
@@ -811,6 +796,33 @@ pub(super) fn render(
             .child(column)
             .into_any_element(),
     )
+}
+
+/// Where tasks spend their time, who has how much in progress, and where the logged time went.
+fn where_row(
+    ready: &Ready,
+    (project, width): (Option<ProjectId>, f32),
+    p: &theme::Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let hours: Vec<u32> = ready.done.iter().map(|(_, hours)| *hours).collect();
+    let median = percentile(&hours, 50).map(days_tenths);
+    let stages = zone("insights-stages", p, |p| {
+        stages::stages_card(&ready.stages, median, p)
+    });
+    let people = zone("insights-people", p, |p| {
+        stages::people_card(&ready.people, project.is_some(), p)
+    });
+    let split = zone("insights-split", p, |p| {
+        split::split_card(&ready.split, project, p, window, cx)
+    });
+    let cells = [
+        motion::rise_over("insights-stages-in", stages, 70, 300).into_any_element(),
+        motion::rise_over("insights-people-in", people, 100, 300).into_any_element(),
+        motion::rise_over("insights-split-in", split, 130, 300).into_any_element(),
+    ];
+    row([1., 1., 1.], width, cells)
 }
 
 /// Workspace › Insights over the title and what it covers.
@@ -1018,6 +1030,38 @@ fn menu_panel(
     menu::under(36., menu::Side::Right, panel)
 }
 
+/// A measure's value with its trend beside it.
+fn tile_value(value: String, spark: Option<AnyElement>, page: &tokens::PageColors) -> Div {
+    div()
+        .flex()
+        .items_end()
+        .justify_between()
+        .gap(px(10.))
+        .h(px(26.))
+        .child(
+            div()
+                .flex_none()
+                .max_w_full()
+                .truncate()
+                .text_size(px(20.))
+                .line_height(px(26.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .font_features(theme::tabular())
+                .text_color(page.tx)
+                .child(value),
+        )
+        .children(spark.map(|spark| {
+            // Taller than its row on purpose: it reaches into the tile's padding.
+            div()
+                .flex_basis(px(112.))
+                .flex_shrink(1.)
+                .min_w(px(40.))
+                .h(px(34.))
+                .mb(px(-8.))
+                .child(spark)
+        }))
+}
+
 /// The measures as tabs, the picked one raised with an accent edge; one under the other on a
 /// `thin` page (`Insights.dc.html:107-111`).
 fn strip(
@@ -1103,36 +1147,7 @@ fn strip(
                                 .child(change),
                         ),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_end()
-                        .justify_between()
-                        .gap(px(10.))
-                        .h(px(26.))
-                        .child(
-                            div()
-                                .flex_none()
-                                .max_w_full()
-                                .truncate()
-                                .text_size(px(20.))
-                                .line_height(px(26.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .font_features(theme::tabular())
-                                .text_color(page.tx)
-                                .child(m.value.clone()),
-                        )
-                        .children(spark.map(|spark| {
-                            // Taller than its row on purpose: it reaches into the tile's padding.
-                            div()
-                                .flex_basis(px(112.))
-                                .flex_shrink(1.)
-                                .min_w(px(40.))
-                                .h(px(34.))
-                                .mb(px(-8.))
-                                .child(spark)
-                        })),
-                )
+                .child(tile_value(m.value.clone(), spark, &page))
         });
     div()
         .id("insights-measures")
