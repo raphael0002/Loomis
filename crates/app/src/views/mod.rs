@@ -3,6 +3,7 @@
 mod backlog;
 mod board;
 mod budget;
+mod chat;
 mod commands;
 mod confirm;
 mod conversation;
@@ -205,6 +206,7 @@ const TOAST_FOR: Duration = Duration::from_millis(2400);
 
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys(commands::bindings(CONTEXT, thread::CONTEXT));
+    cx.bind_keys(chat::bindings());
     // A filter field would otherwise take the arrows for its own cursor.
     cx.bind_keys([
         KeyBinding::new("ctrl-enter", new_issue::SubmitIssue, Some("NewIssue")),
@@ -300,6 +302,9 @@ pub(crate) struct Workspace {
     roles: people::Roles,
     /// The Inbox, shown instead of the issues while open.
     inbox: Option<inbox::Inbox>,
+    /// The chat on the Inbox: kept while the Inbox is closed, with every draft.
+    chat: Option<chat::Chat>,
+    chat_counts: chat::Counted,
     /// Time & budget, shown instead of the issues while open.
     budget: Option<budget::Budget>,
     /// Insights, shown instead of the issues while open.
@@ -435,6 +440,8 @@ impl Workspace {
             work: None,
             roles: people::Roles::default(),
             inbox: None,
+            chat: None,
+            chat_counts: chat::Counted::default(),
             budget: None,
             insights: None,
             mine: None,
@@ -524,6 +531,7 @@ impl Workspace {
         self.close_timesheet_menu(window, cx);
         self.close_page_menu(window, cx);
         self.close_work_menu(window, cx);
+        self.close_chat_popup(window, cx);
     }
 
     /// Asks before signing out, which also deletes writes the server has not got yet.
@@ -1124,6 +1132,7 @@ impl Workspace {
             || self.sprints.is_some()
             || self.github.is_some()
             || self.timeline.is_some()
+            || self.chat_shown()
     }
 
     /// The details sheet over everything under the title bar, on a scrim that closes it
@@ -1226,6 +1235,9 @@ impl Workspace {
         if self.work.is_some() {
             return self.step_work(rows, window, cx);
         }
+        if self.chat_shown() {
+            return self.step_chat((rows, columns), window, cx);
+        }
         if self.inbox.is_some() {
             return self.step_notification(rows, window, cx);
         }
@@ -1326,7 +1338,10 @@ impl Workspace {
             self.focus.focus(window, cx);
             return;
         }
-        if self.close_people_popup(window, cx) || self.close_work_popup(window, cx) {
+        if self.close_people_popup(window, cx)
+            || self.close_work_popup(window, cx)
+            || self.close_chat_popup(window, cx)
+        {
             return;
         }
         if self.dialog.take().is_some()
@@ -1348,6 +1363,7 @@ impl Workspace {
             || self.close_people(window, cx)
             || self.leave_worker(window, cx)
             || self.close_work(window, cx)
+            || self.dismiss_chat(window, cx)
             || self.leave_details(window, cx)
             || self.close_inbox(window, cx)
             || self.close_budget(window, cx)
@@ -1842,6 +1858,7 @@ impl Render for Workspace {
             .children(peeked)
             .children(mentions)
             .children(self.dialog_layer())
+            .children(chat::popups(self, window, cx).into_iter().flatten())
             .children(sprints::change::layer(self, cx))
             .children(self.picker.as_ref().map(|picker| picker.layer(window)))
             .children(
@@ -1966,6 +1983,7 @@ fn screen_actions(
         people::work::actions,
         time_zone::actions,
         inbox::actions,
+        chat::actions,
         budget::actions,
         insights::actions,
         planning::actions,

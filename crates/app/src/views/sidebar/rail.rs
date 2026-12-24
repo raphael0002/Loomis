@@ -159,7 +159,7 @@ fn pages(
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let stops = page_stops(this, &this.sidebar.rail_pages, window);
-    let unread = this.engine.model().unread() > 0;
+    let unread = this.waiting_counts().to_me > 0;
     let people = this.has_work_page().then(|| {
         button(
             "rail-people",

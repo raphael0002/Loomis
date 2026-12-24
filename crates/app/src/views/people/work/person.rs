@@ -236,6 +236,21 @@ fn header(
     )
     .child(ui::icon(Icon::Eye, 15., page.tx))
     .child("Who can see this");
+    let person = this.work.as_ref().and_then(|work| work.person);
+    let talk = person.filter(|user| this.may_message(*user)).map(|user| {
+        let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+            this.message_person(user, window, cx);
+        };
+        kit::button(
+            "work-message",
+            format!("Message {}", who.name),
+            page,
+            press,
+            cx,
+        )
+        .child(ui::icon(Icon::Chat, 15., page.tx))
+        .child("Message")
+    });
     div().flex().flex_col().gap(px(10.)).child(crumbs).child(
         div()
             .flex()
@@ -250,6 +265,7 @@ fn header(
                     .flex_wrap()
                     .items_center()
                     .gap(px(10.))
+                    .children(talk)
                     .child(access)
                     .children(period(this, page, window, cx)),
             ),

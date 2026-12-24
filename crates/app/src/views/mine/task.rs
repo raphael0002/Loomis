@@ -134,7 +134,7 @@ impl Task {
 
 /// "Overdue", "Today", "Tomorrow", "Dec 18" or "No date"; a done task says its date
 /// (`dueL`, `Dashboard.dc.html:200`).
-pub(super) fn due_label(due: Option<Day>, done: bool, today: Day) -> String {
+pub(in crate::views) fn due_label(due: Option<Day>, done: bool, today: Day) -> String {
     match due {
         None => "No date".to_owned(),
         Some(due) if done => date_text(due, today),

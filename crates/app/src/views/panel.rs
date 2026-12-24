@@ -69,6 +69,8 @@ pub(super) enum Aim {
     Filter,
     Grouping,
     Order,
+    /// Something of the chat.
+    Chat(super::chat::Pick),
     /// Whose tasks in a project the page shows, or Invite.
     Team(ProjectId),
     /// A member's role in a project.
@@ -446,7 +448,8 @@ impl Workspace {
                 | Aim::Sprint(..)
                 | Aim::Project(_)
                 | Aim::Team(_) => true,
-                Aim::Currency
+                Aim::Chat(_)
+                | Aim::Currency
                 | Aim::TimeZone
                 | Aim::DayHours
                 | Aim::DayOff
@@ -751,6 +754,10 @@ impl Workspace {
             }
             // The filter stays open so several options can be toggled in a row.
             Aim::Filter => return self.toggle_filter(value, cx),
+            Aim::Chat(pick) => {
+                let pick = *pick;
+                return self.chat_picked(pick, value, window, cx);
+            }
             Aim::Grouping | Aim::Order => self.set_arrangement(value, cx),
             Aim::TimeZone => self.set_time_zone(value, cx),
             Aim::DayHours => self.set_day_hours(value, cx),
@@ -1143,6 +1150,7 @@ impl Workspace {
             | Value::Color(_)
             | Value::Health(_)
             | Value::Project(_)
+            | Value::Channel(_)
             | Value::Invite => return None,
         };
         Some(op)

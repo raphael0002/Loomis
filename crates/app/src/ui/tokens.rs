@@ -401,6 +401,9 @@ pub(crate) struct PageColors {
     pub(crate) line: Rgba,
     /// Menus, tooltips and dialogs (`Dashboard.dc.html:17-18`).
     pub(crate) menu: Rgba,
+    /// The Inbox's list of conversations, and the open one in it (`Inbox.dc.html:15-16`).
+    pub(crate) pane: Rgba,
+    pub(crate) on: Rgba,
 }
 
 /// The Timeline's own colours in one mode (`Timeline.dc.html:102-103`).
@@ -536,6 +539,8 @@ const LIGHT_PAGE: PageColors = PageColors {
     check_on: argb(0x16A34AFF),
     line: argb(0xF1F1F3FF),
     menu: argb(0xFFFFFFFF),
+    pane: argb(0xFAFAFAFF),
+    on: argb(0xEDEDF0FF),
 };
 
 const DARK_PAGE: PageColors = PageColors {
@@ -609,11 +614,13 @@ const DARK_PAGE: PageColors = PageColors {
     check_on: argb(0x22C55EFF),
     line: argb(0x1A1A1FFF),
     menu: argb(0x18181CFF),
+    pane: argb(0x0C0C0FFF),
+    on: argb(0x1F1F25FF),
 };
 
-/// The design's four avatar pairs (`tokens.json` "avatars", light then dark), in its people's
-/// order. The nth member by join time takes pair n mod 4 (UX-06 D10).
-const AVATARS: [[Rgba; 4]; 4] = [
+/// The design's avatar pairs (`tokens.json` "avatars", then the people `Inbox.dc.html` adds; light
+/// then dark), in its people's order. The nth member by join time takes pair n mod 7 (UX-06 D10).
+const AVATARS: [[Rgba; 4]; 7] = [
     [
         argb(0xE0E7FFFF),
         argb(0x3730A3FF),
@@ -638,6 +645,24 @@ const AVATARS: [[Rgba; 4]; 4] = [
         argb(0x4A3410FF),
         argb(0xFDE68AFF),
     ],
+    [
+        argb(0xE0F2FEFF),
+        argb(0x075985FF),
+        argb(0x0C3A52FF),
+        argb(0xBAE6FDFF),
+    ],
+    [
+        argb(0xFFEDD5FF),
+        argb(0x9A3412FF),
+        argb(0x552410FF),
+        argb(0xFED7AAFF),
+    ],
+    [
+        argb(0xEDE9FEFF),
+        argb(0x5B21B6FF),
+        argb(0x3B2370FF),
+        argb(0xDDD6FEFF),
+    ],
 ];
 
 /// The fill and initials colour of avatar `slot`.
@@ -657,6 +682,27 @@ pub(crate) const fn person(slot: usize) -> Rgba {
         argb(0xEC4899FF),
         argb(0xF59E0BFF),
     ][slot % 4]
+}
+
+/// Someone at their computer, and someone away from it (`Inbox.dc.html`).
+pub(crate) const ACTIVE: Rgba = argb(0x22C55EFF);
+pub(crate) const AWAY: Rgba = argb(0xF59E0BFF);
+/// A count of what is meant for this person. The design's #EF4444 holds white at 3.76:1; one step
+/// darker reaches AA.
+pub(crate) const FOR_ME: Rgba = argb(0xDC2626FF);
+
+/// A file's tile by its ending: the fill and the text on it, the same in both themes
+/// (`Inbox.dc.html`). `None` for an ending the design has no colours for.
+pub(crate) fn file_tile(ending: &str) -> Option<(Rgba, Rgba)> {
+    Some(match ending {
+        "FIG" => (argb(0xF3E8FFFF), argb(0x7E22CEFF)),
+        "PDF" => (argb(0xFEE2E2FF), argb(0xB91C1CFF)),
+        "CSV" | "XLS" | "XLSX" => (argb(0xDCFCE7FF), argb(0x15803DFF)),
+        "DOC" | "DOCX" => (argb(0xDBEAFEFF), argb(0x1D4ED8FF)),
+        "PNG" | "JPG" | "JPEG" => (argb(0xFCE7F3FF), argb(0xBE185DFF)),
+        "ZIP" => (argb(0xFEF3C7FF), argb(0x92400EFF)),
+        _ => return None,
+    })
 }
 
 /// Insights' flow bands, bottom up: finished, in progress or review, to do (`CC`,
@@ -797,7 +843,7 @@ mixes!(
     PageColors: page bg card hov sel b1 b2 b3 b4 acc_fill acc pri bad_bg warn_bg info_bg soft bub
         grid area seg seg_on seg_drop seg_ring ok_bg track sh status_icons col col_bd dash drop_bg
         drop_bd sh_h row_hov thead row_sel row_hov_card bar status_pills scrim sheet_sh
-        modal_scrim pop_sh check_on line menu;
+        modal_scrim pop_sh check_on line menu pane on;
     TEXT: tx tx2 tx3 mu mu2 acc_tx bad late bad_fg warn_fg info_fg
         ok_fg;
     ON_MAIN: onpri;

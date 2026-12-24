@@ -22,6 +22,10 @@ use super::{
     ToggleExpenseBillable, ToggleFinance, ToggleLayout, TogglePin, ToggleRead, ToggleSidebar,
     ToggleTheme, ToggleTimer, TriageAccept, TriageDecline, Undo, WithdrawWeek, ZoomIn, ZoomOut,
     ZoomReset,
+    chat::{
+        self, CopyMessageLink, MakeTask, MarkDecision, MessageMenu, NewChannel, NewMessage,
+        PinMessage, SaveMessage, SearchMessages, ShareMessage, ToggleDetails, WriteMessage,
+    },
 };
 
 /// Where a command's keys work.
@@ -43,6 +47,8 @@ enum Scope {
     Github,
     /// On a focused comment in an issue's thread.
     Comment,
+    /// On a message with the keyboard in the chat.
+    Message,
     /// On a project's Triage page, outside its fields.
     Triage,
 }
@@ -71,7 +77,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 126] = [
+pub(super) static COMMANDS: [Command; 138] = [
     command!("Create task", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Import tasks", ImportTasks, ["alt-i"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
@@ -160,6 +166,18 @@ pub(super) static COMMANDS: [Command; 126] = [
     command!("Withdraw the week sent for approval", WithdrawWeek, ["alt-w"], scope: Free, listed: true),
     command!("Reports", OpenReports, ["g r"], scope: Free, listed: true),
     command!("Mark read or unread", ToggleRead, ["u"], scope: Inbox, listed: false),
+    command!("New message", NewMessage, ["n"], scope: Inbox, listed: true),
+    command!("New channel", NewChannel, ["shift-n"], scope: Inbox, listed: true),
+    command!("Write a message", WriteMessage, ["m"], scope: Inbox, listed: true),
+    command!("Search messages", SearchMessages, ["/"], scope: Inbox, listed: true),
+    command!("Show or hide channel details", ToggleDetails, ["i"], scope: Inbox, listed: true),
+    command!("Make a task from the message", MakeTask, ["t"], scope: Message, listed: false),
+    command!("Save the message", SaveMessage, ["s"], scope: Message, listed: false),
+    command!("Pin the message", PinMessage, ["p"], scope: Message, listed: false),
+    command!("Mark as a decision", MarkDecision, ["d"], scope: Message, listed: false),
+    command!("Share the message", ShareMessage, ["shift-s"], scope: Message, listed: false),
+    command!("Copy the message link", CopyMessageLink, ["ctrl-shift-c"], scope: Message, listed: false),
+    command!("Message menu", MessageMenu, ["shift-f10"], scope: Message, listed: false),
     command!("Mark all notifications read", ReadAll, ["shift-u"], scope: Inbox, listed: true),
     command!("Time & budget", OpenBudget, ["ctrl-shift-b"], scope: Anywhere, listed: true),
     command!("Set the hours budget", SetHoursBudget, ["h"], scope: Budget, listed: true),
@@ -300,7 +318,7 @@ impl Command {
     /// The one page its keys work on, or `None` for more than one.
     pub(super) const fn page(&self) -> Option<&'static str> {
         match self.scope {
-            Scope::Anywhere | Scope::Free | Scope::Comment => None,
+            Scope::Anywhere | Scope::Free | Scope::Comment | Scope::Message => None,
             Scope::People => Some("In Settings"),
             Scope::Inbox => Some("In Inbox"),
             Scope::Budget => Some("In Time & budget"),
@@ -320,6 +338,7 @@ pub(super) fn bindings(anywhere: &str, comment: &str) -> Vec<KeyBinding> {
             let context = match command.scope {
                 Scope::Anywhere => anywhere,
                 Scope::Comment => comment,
+                Scope::Message => chat::MESSAGE,
                 Scope::Free => "Workspace && !Input && !SettingsDialog",
                 Scope::People => "People && !Input && !SettingsDialog",
                 Scope::Inbox => "Inbox && !Input && !SettingsDialog",
