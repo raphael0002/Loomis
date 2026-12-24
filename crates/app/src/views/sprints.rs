@@ -222,20 +222,22 @@ impl Workspace {
     /// The running sprint's work left from the server's report, while it covers `current`.
     fn burn(&self, project: ProjectId, current: CycleId, day: Day) -> Burn {
         let model = self.engine.model();
-        match model.insights(client::InsightsOf::Project(project)) {
-            Loaded::Loading
-                if self.engine.watch().borrow().connection != client::Connection::Online =>
-            {
-                Burn::Offline
-            }
-            Loaded::Loading => Burn::Loading,
-            Loaded::Hidden => Burn::Missing,
+        let shown = match model.insights(client::InsightsOf::Project(project)) {
+            Loaded::Loading => None,
+            Loaded::Hidden => return Burn::Missing,
+            // One from before the sprint started does not know it; the next one does.
             Loaded::Ready(report) => report
                 .cycles
                 .as_ref()
                 .and_then(|cycles| cycles.shown.as_ref())
-                .filter(|shown| shown.id == current)
-                .map_or(Burn::Missing, |shown| Burn::Ready(Chart::of(shown, day))),
+                .filter(|shown| shown.id == current),
+        };
+        match shown {
+            Some(shown) => Burn::Ready(Chart::of(shown, day)),
+            None if self.engine.watch().borrow().connection == client::Connection::Online => {
+                Burn::Loading
+            }
+            None => Burn::Offline,
         }
     }
 
