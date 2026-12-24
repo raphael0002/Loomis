@@ -421,7 +421,8 @@ impl Workspace {
         for (channel, unread) in model.unread_channels() {
             counts.messages += unread.messages;
             counts.to_me += if model.direct_with(channel).is_some() {
-                unread.messages
+                // Answers in its threads are not among its messages.
+                unread.messages.max(unread.to_me)
             } else {
                 unread.to_me
             };
