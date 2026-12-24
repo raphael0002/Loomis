@@ -15,7 +15,10 @@ use gpui_kit::{
     AnyElement, ClickEvent, Div, Entity, FocusHandle, FontWeight, KeyboardButton,
     KeyboardClickEvent, ListAlignment, ListState, Pixels, Point, Role, SharedString, Stateful,
     Subscription, Task, Window,
-    component::input::{InputEvent, InputState},
+    component::{
+        Sizable as _,
+        input::{InputEvent, InputState},
+    },
     div,
     prelude::*,
     transparent_black,
@@ -869,7 +872,13 @@ pub(super) fn render(
             details::aside(this, details, (shown, floating), &p, cx),
         ))
     });
-    let list = list_pane(this, all, stacked, &p, window, cx)?;
+    let said = chosen
+        .filter(|(_, issue)| issue.is_none())
+        .and_then(|(id, _)| all.iter().find(|entry| entry.id == id))
+        .map(|entry| (entry.id, entry.text.clone(), entry.preview.clone()));
+    // Over nothing, the list has the page to itself.
+    let alone = stacked && right.is_none();
+    let list = list_pane(this, all, (stacked, alone), &p, window, cx)?;
     let screen_focus = this.inbox.as_ref()?.focus.clone();
     Some(
         div()
@@ -888,29 +897,68 @@ pub(super) fn render(
             .child(list)
             .map(|row| match right {
                 Some((talk, aside)) => row.child(talk).child(aside),
+                None if alone => row,
                 None => row.child(zone("inbox-nothing", &p, |p| {
-                    nothing_chosen(chosen.is_some(), &tokens::page(p.mode))
+                    let page = tokens::page(p.mode);
+                    match &said {
+                        Some(said) => said_in_chat(said, &page, cx),
+                        None => beside().child("Select a notification to read it."),
+                    }
+                    .text_color(page.mu)
                 })),
             })
             .into_any_element(),
     )
 }
 
-fn nothing_chosen(message: bool, page: &tokens::PageColors) -> Div {
+/// The room beside the list when no task is chosen.
+fn beside() -> Div {
     div()
         .flex_grow(999.)
         .flex_shrink(1.)
         .flex_basis(px(420.))
+        .p(px(24.))
         .flex()
+        .flex_col()
         .items_center()
         .justify_center()
+        .gap(px(6.))
         .text_size(px(13.))
-        .text_color(page.mu)
-        .child(if message {
-            "Press Enter to read it where it was written."
-        } else {
-            "Select a notification to read it."
-        })
+}
+
+/// A notification about a message: who did what, what was said, and the way there.
+fn said_in_chat(
+    (id, title, text): &(NotificationId, String, String),
+    page: &tokens::PageColors,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let id = *id;
+    beside()
+        .child(
+            div()
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(page.tx)
+                .child(title.clone()),
+        )
+        .child(
+            div()
+                .max_w(px(420.))
+                .text_center()
+                .line_height(gpui_kit::relative(1.5))
+                .child(text.clone()),
+        )
+        .child(
+            ui::text_button("inbox-go-to-message", "Open conversation")
+                .debug_selector(|| "inbox-go-to-message".to_owned())
+                .outline()
+                .small()
+                .mt(px(8.))
+                .tooltip("Open conversation, Enter")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_notice(id, window, cx);
+                })),
+        )
 }
 
 /// One line of the list: a day heading, or a notification.
@@ -959,7 +1007,7 @@ fn grouped(shown: Vec<Entry>, slots: &HashMap<UserId, usize>, today: Day) -> Vec
 fn list_pane(
     this: &mut Workspace,
     all: Vec<Entry>,
-    stacked: bool,
+    (stacked, alone): (bool, bool),
     p: &theme::Palette,
     window: &Window,
     cx: &mut Context<Workspace>,
@@ -1002,8 +1050,9 @@ fn list_pane(
     Some(
         chat::frame(false, &page)
             .when(stacked, |pane| {
-                pane.w_full().h(px(340.)).border_r_0().border_b_1()
+                pane.w_full().h(px(386.)).border_r_0().border_b_1()
             })
+            .when(alone, |pane| pane.h_full().border_b_0())
             .child(head)
             .child(filters)
             .child(

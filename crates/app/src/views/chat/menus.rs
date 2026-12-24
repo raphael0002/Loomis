@@ -608,7 +608,7 @@ fn entry(name: impl Into<String>, icon: Icon, key: &str) -> menu::Text {
 }
 
 fn new_menu(rows: &[FocusHandle], page: &PageColors, cx: &mut Context<Workspace>) -> Panel {
-    surface("New", 200., page, cx)
+    surface("New", 224., page, cx)
         .child(
             menu::item(
                 "chat-menu-message",
