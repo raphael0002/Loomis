@@ -63,7 +63,9 @@ ids!(
     RecurringId,
     WebhookId,
     RoleId,
-    InvitationId
+    InvitationId,
+    ChannelId,
+    MessageId
 );
 
 #[cfg(test)]

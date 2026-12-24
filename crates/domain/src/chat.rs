@@ -1,0 +1,348 @@
+//! Chat: who may read, write and manage which channel, what a message may hold, and which files
+//! are programs.
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::{
+    Actor, ChannelId, DomainError, MembershipStatus, Permission, RoleKind, UserId, allowed,
+    can_run_workspace,
+};
+
+/// Longest message, in characters.
+pub const MESSAGE_MAX: usize = 10_000;
+pub const CHANNEL_NAME_MAX: usize = 80;
+pub const CHANNEL_TOPIC_MAX: usize = 250;
+/// Most people added while making a channel.
+pub const CHANNEL_START_MAX: usize = 200;
+pub const FILES_PER_MESSAGE_MAX: usize = 10;
+pub const CHAT_FILE_MAX_BYTES: usize = 50 * 1024 * 1024;
+/// Newest messages of each channel a device starts with; it asks for older ones.
+pub const RECENT_MESSAGES: i64 = 30;
+/// Most messages in one page of older ones.
+pub const MESSAGE_PAGE: usize = 50;
+/// How long a deleted message can still come back; then it is gone for good.
+pub const DELETED_MESSAGE_DAYS: i32 = 30;
+/// How long an uploaded file waits for its message.
+pub const UNSENT_FILE_DAYS: i32 = 7;
+/// How long "is typing" stays after the last word of it.
+pub const TYPING_MS: i64 = 6_000;
+
+/// Who a channel is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ChannelKind {
+    /// Everyone but guests.
+    Public,
+    /// The people in it.
+    Private,
+    /// The people in it, who may be guests.
+    Client,
+    /// Two people.
+    Direct,
+}
+
+/// What a person hears about a channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub enum Notify {
+    #[default]
+    All,
+    /// Mentions of them and replies to them.
+    Mentions,
+    Nothing,
+}
+
+impl Notify {
+    /// Whether a new message rings; `to_them` is whether it mentions or answers them.
+    pub const fn rings(self, to_them: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::Mentions => to_them,
+            Self::Nothing => false,
+        }
+    }
+}
+
+/// Whether a person is online, never stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+pub enum Online {
+    #[default]
+    Offline,
+    Away,
+    Active,
+}
+
+/// A channel as one person stands to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Room {
+    pub kind: ChannelKind,
+    pub member: bool,
+}
+
+/// Reading a channel, its people and its files. A guest reads only what is meant for guests, also
+/// when they were in a private channel before they became one.
+pub fn can_read_channel(actor: &Actor, room: Room) -> bool {
+    actor.status == MembershipStatus::Active
+        && match room.kind {
+            ChannelKind::Public => !actor.kind.guest(),
+            ChannelKind::Private => room.member && !actor.kind.guest(),
+            ChannelKind::Client | ChannelKind::Direct => room.member,
+        }
+}
+
+/// Writing, answering and reacting.
+pub fn can_post(actor: &Actor, room: Room) -> bool {
+    can_read_channel(actor, room)
+        && (room.kind != ChannelKind::Public || allowed(actor, Permission::PostPublicly))
+}
+
+/// Making a channel. A direct one opens with [`can_open_direct`] instead.
+pub fn can_create_channel(actor: &Actor, kind: ChannelKind) -> bool {
+    kind != ChannelKind::Direct && !actor.kind.guest() && allowed(actor, Permission::CreateChannels)
+}
+
+/// Starting a conversation with one other person: a guest answers, but does not begin one.
+pub fn can_open_direct(actor: &Actor, other: UserId, status: MembershipStatus) -> bool {
+    actor.status == MembershipStatus::Active
+        && !actor.kind.guest()
+        && other != actor.user
+        && status == MembershipStatus::Active
+}
+
+/// Bringing `person`, who may be the actor, into a channel.
+pub fn can_add_to_channel(
+    actor: &Actor,
+    room: Room,
+    person: RoleKind,
+    status: MembershipStatus,
+) -> bool {
+    can_read_channel(actor, room)
+        && !actor.kind.guest()
+        && status == MembershipStatus::Active
+        && match room.kind {
+            ChannelKind::Public | ChannelKind::Private => !person.guest(),
+            ChannelKind::Client => true,
+            ChannelKind::Direct => false,
+        }
+}
+
+/// Renaming, archiving and taking people out: whoever made the channel or runs the workspace, if
+/// they read it.
+pub fn can_manage_channel(actor: &Actor, room: Room, creator: Option<UserId>) -> bool {
+    can_read_channel(actor, room)
+        && room.kind != ChannelKind::Direct
+        && !actor.kind.guest()
+        && (creator == Some(actor.user) || can_run_workspace(actor))
+}
+
+/// Leaving, or taking someone out.
+pub fn can_remove_from_channel(
+    actor: &Actor,
+    room: Room,
+    creator: Option<UserId>,
+    person: UserId,
+) -> bool {
+    if person == actor.user {
+        room.kind != ChannelKind::Direct && can_read_channel(actor, room)
+    } else {
+        can_manage_channel(actor, room, creator)
+    }
+}
+
+/// Only the author changes what a message says.
+pub fn can_edit_message(actor: &Actor, room: Room, author: UserId) -> bool {
+    can_post(actor, room) && actor.user == author
+}
+
+/// The author, or whoever runs the workspace.
+pub fn can_delete_message(actor: &Actor, room: Room, author: UserId) -> bool {
+    can_read_channel(actor, room) && (actor.user == author || can_run_workspace(actor))
+}
+
+/// Bringing a deleted message back: whoever deleted it, or runs the workspace.
+pub fn can_restore_message(actor: &Actor, room: Room, deleter: UserId) -> bool {
+    can_read_channel(actor, room) && (actor.user == deleter || can_run_workspace(actor))
+}
+
+/// Pinning a message, marking it as a decision, or putting a task on it.
+pub fn can_mark_message(actor: &Actor, room: Room) -> bool {
+    can_post(actor, room) && !actor.kind.guest()
+}
+
+/// Whether `actor` sees who is online: guests only for people they share a channel with.
+pub fn can_see_online(actor: &Actor, shares_channel: bool) -> bool {
+    actor.status == MembershipStatus::Active && (!actor.kind.guest() || shares_channel)
+}
+
+/// Set in the id of every direct channel. In others this bit belongs to the time they were made,
+/// and stays unset for thousands of years.
+const DIRECT: u128 = 1 << 127;
+
+/// The id of the direct channel of two people, the same whoever asks and whatever device is
+/// offline, so a pair never gets two. Shaped like every other id, but see [`is_direct`].
+pub fn direct_channel(a: UserId, b: UserId) -> ChannelId {
+    let (a, b) = (a.as_uuid(), b.as_uuid());
+    let (low, high) = if a <= b { (a, b) } else { (b, a) };
+    let mixed = low
+        .as_u128()
+        .rotate_left(41)
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835)
+        .wrapping_add(high.as_u128());
+    let bits = mixed ^ (mixed >> 67);
+    // Version 7 and the variant every UUID has.
+    let shaped = bits & !(0xF << 76) & !(0x3 << 62) | (0x7 << 76) | (0x2 << 62);
+    ChannelId::from_uuid(Uuid::from_u128(shaped | DIRECT))
+}
+
+/// Whether `id` is one [`direct_channel`] makes; no other channel may take it.
+pub const fn is_direct(id: ChannelId) -> bool {
+    id.as_uuid().as_u128() & DIRECT != 0
+}
+
+/// `raw` without surrounding space. A message needs text unless it `carries` a file, a task or
+/// another message.
+pub fn message_text(raw: &str, carries: bool) -> Result<&str, DomainError> {
+    let text = raw.trim();
+    if text.is_empty() && !carries {
+        Err(DomainError::EmptyMessage)
+    } else if text.chars().count() > MESSAGE_MAX {
+        Err(DomainError::MessageTooLong)
+    } else {
+        Ok(text)
+    }
+}
+
+/// A channel's name as it is kept: lowercase words joined by dashes.
+pub fn channel_name(raw: &str) -> Result<String, DomainError> {
+    let words = raw
+        .split(|c: char| !c.is_alphanumeric() && !is_mark(c))
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    let name = words.join("-").to_lowercase();
+    if !name.chars().any(char::is_alphanumeric) {
+        Err(DomainError::EmptyName)
+    } else if name.chars().count() > CHANNEL_NAME_MAX {
+        Err(DomainError::NameTooLong)
+    } else {
+        Ok(name)
+    }
+}
+
+/// Vowel signs and joins inside words of Indic scripts, which are not letters on their own.
+const fn is_mark(c: char) -> bool {
+    matches!(c, '\u{0300}'..='\u{036F}' | '\u{0900}'..='\u{0DFF}' | '\u{200C}' | '\u{200D}')
+}
+
+/// One line about a channel; may be empty.
+pub fn channel_topic(raw: &str) -> Result<&str, DomainError> {
+    let topic = raw.trim();
+    if topic.chars().any(char::is_control) {
+        Err(DomainError::InvalidName)
+    } else if topic.chars().count() > CHANNEL_TOPIC_MAX {
+        Err(DomainError::NoteTooLong)
+    } else {
+        Ok(topic)
+    }
+}
+
+/// What a message can be answered with, in the picker's order; the first three are the quick ones.
+pub const MESSAGE_EMOJI: [&str; 32] = [
+    "👍", "✅", "🎉", "❤️", "😄", "👀", "🙏", "🚀", "💯", "🔥", "👏", "🤔", "😅", "😮", "😢", "💡",
+    "⭐", "⚠️", "❌", "➕", "📌", "📎", "📅", "⏰", "🐛", "🧪", "🎨", "💰", "📈", "☕", "🌱", "🏁",
+];
+
+/// `raw` if it is one of [`MESSAGE_EMOJI`].
+pub fn message_emoji(raw: &str) -> Option<&'static str> {
+    MESSAGE_EMOJI.into_iter().find(|&emoji| emoji == raw)
+}
+
+/// Endings a computer runs when the file is opened.
+const PROGRAM_ENDINGS: [&str; 56] = [
+    "apk",
+    "app",
+    "appimage",
+    "application",
+    "appref-ms",
+    "appx",
+    "appxbundle",
+    "bash",
+    "bat",
+    "chm",
+    "cmd",
+    "com",
+    "command",
+    "cpl",
+    "deb",
+    "dll",
+    "dmg",
+    "dylib",
+    "elf",
+    "exe",
+    "gadget",
+    "hta",
+    "inf",
+    "jar",
+    "js",
+    "jse",
+    "lnk",
+    "msc",
+    "msi",
+    "msix",
+    "msixbundle",
+    "msp",
+    "mst",
+    "ocx",
+    "pif",
+    "pkg",
+    "ps1",
+    "psd1",
+    "psm1",
+    "reg",
+    "rpm",
+    "run",
+    "scf",
+    "scr",
+    "sh",
+    "so",
+    "sys",
+    "url",
+    "vb",
+    "vbe",
+    "vbs",
+    "ws",
+    "wsc",
+    "wsf",
+    "wsh",
+    "zsh",
+];
+
+/// How many bytes from its start [`is_program`] needs of a file.
+pub const PROGRAM_HEAD: usize = 64;
+
+/// Whether a file is a program, by its name or by how it starts whatever it is called.
+pub fn is_program(name: &str, head: &[u8]) -> bool {
+    // Windows drops dots and spaces at the end, and what follows a colon names a hidden stream.
+    let named = name.split(':').any(|part| {
+        part.trim_end_matches(['.', ' '])
+            .rsplit_once('.')
+            .is_some_and(|(_, ending)| {
+                PROGRAM_ENDINGS.contains(&ending.trim().to_ascii_lowercase().as_str())
+            })
+    });
+    let head = &head[..head.len().min(PROGRAM_HEAD)];
+    // Windows, Linux, macOS (and Java), Android, a shortcut, a script.
+    let windows = head.starts_with(b"MZ") && head.contains(&0);
+    let others: [&[u8]; 9] = [
+        b"\x7fELF",
+        b"\xfe\xed\xfa\xce",
+        b"\xfe\xed\xfa\xcf",
+        b"\xce\xfa\xed\xfe",
+        b"\xcf\xfa\xed\xfe",
+        b"\xca\xfe\xba\xbe",
+        b"dex\n",
+        b"L\0\0\0\x01\x14\x02\0",
+        b"#!",
+    ];
+    named || windows || others.iter().any(|magic| head.starts_with(magic))
+}
+
+#[cfg(test)]
+mod tests;

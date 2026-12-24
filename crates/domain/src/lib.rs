@@ -2,6 +2,7 @@
 #![deny(clippy::float_arithmetic)]
 
 mod access;
+mod chat;
 mod comment;
 mod cycles;
 mod day;
@@ -31,6 +32,15 @@ mod workspace;
 pub use access::{
     Level, Permission, ROLE_NAME_MAX, ROLE_TEXT_MAX, Rights, RoleKind, can_save_role,
 };
+pub use chat::{
+    CHANNEL_NAME_MAX, CHANNEL_START_MAX, CHANNEL_TOPIC_MAX, CHAT_FILE_MAX_BYTES, ChannelKind,
+    DELETED_MESSAGE_DAYS, FILES_PER_MESSAGE_MAX, MESSAGE_EMOJI, MESSAGE_MAX, MESSAGE_PAGE, Notify,
+    Online, PROGRAM_HEAD, RECENT_MESSAGES, Room, TYPING_MS, UNSENT_FILE_DAYS, can_add_to_channel,
+    can_create_channel, can_delete_message, can_edit_message, can_manage_channel, can_mark_message,
+    can_open_direct, can_post, can_read_channel, can_remove_from_channel, can_restore_message,
+    can_see_online, channel_name, channel_topic, direct_channel, is_direct, is_program,
+    message_emoji, message_text,
+};
 pub use comment::{
     COMMENT_MAX, MENTIONS_MAX, REACTIONS, Reaction, can_delete_comment, can_edit_comment,
     comment_body, mention_at, mention_handle, mention_handles,
@@ -54,9 +64,9 @@ pub use home::{
     task_percent, timesheet, week_hours, week_start,
 };
 pub use id::{
-    AttachmentId, CommentId, CycleId, ExpenseId, GitLinkId, InvitationId, IssueId, LabelId,
-    MilestoneId, NotificationId, ProjectId, RateId, RecurringId, RepoId, RoleId, TemplateId,
-    TimeEntryId, UserId, ViewId, WebhookId, WorkflowStateId, WorkspaceId,
+    AttachmentId, ChannelId, CommentId, CycleId, ExpenseId, GitLinkId, InvitationId, IssueId,
+    LabelId, MessageId, MilestoneId, NotificationId, ProjectId, RateId, RecurringId, RepoId,
+    RoleId, TemplateId, TimeEntryId, UserId, ViewId, WebhookId, WorkflowStateId, WorkspaceId,
 };
 pub use import::{
     Export, ImportFormat, ImportedIssue, Record, csv_cell, import, import_format, import_priority,
