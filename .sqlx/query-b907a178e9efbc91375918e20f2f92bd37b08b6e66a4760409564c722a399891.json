@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE sessions SET revoked_at = now() WHERE previous_refresh_hash = $1 AND revoked_at IS NULL RETURNING id",
+  "query": "UPDATE sessions SET revoked_at = now() WHERE revoked_at IS NULL AND (previous_refresh_hash = $1 OR id = ( SELECT session_id FROM retired_refresh_tokens WHERE refresh_hash = $1 AND retired_at <= now() - make_interval(secs => $2::int))) RETURNING id",
   "describe": {
     "columns": [
       {
@@ -17,12 +17,13 @@
     ],
     "parameters": {
       "Left": [
-        "Bytea"
+        "Bytea",
+        "Int4"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "a5122bb2041fc877b8d8a67eb63655d3ab4f786b5b0c0225732f0fb2dfe5430c"
+  "hash": "b907a178e9efbc91375918e20f2f92bd37b08b6e66a4760409564c722a399891"
 }
