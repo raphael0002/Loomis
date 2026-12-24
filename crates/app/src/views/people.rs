@@ -597,7 +597,10 @@ pub(super) fn render(
                             .track_scroll(&scroll)
                             .child(
                                 div()
-                                    .max_w(px(900. + 2. * side))
+                                    // The whole page; in the middle of a very wide one.
+                                    .w_full()
+                                    .max_w(px(1680.))
+                                    .mx_auto()
                                     .px(px(side))
                                     .pt(px(top))
                                     .pb(px(bottom))

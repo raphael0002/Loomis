@@ -77,6 +77,31 @@ pub(super) fn section(
         .child(head.children(action))
 }
 
+/// Parts of a section side by side where each has room for a setting and its control on one line,
+/// else under each other.
+pub(super) fn columns(
+    left: impl IntoIterator<Item = Div>,
+    right: impl IntoIterator<Item = Div>,
+) -> Div {
+    let column = || {
+        div()
+            .flex_grow(1.)
+            .flex_shrink(1.)
+            .flex_basis(px(540.))
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(20.))
+    };
+    div()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .gap(px(20.))
+        .child(column().children(left))
+        .child(column().children(right))
+}
+
 /// A titled part of a section.
 pub(super) fn part(title: &'static str, body: impl IntoElement) -> Div {
     div()

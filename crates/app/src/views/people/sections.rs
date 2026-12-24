@@ -106,11 +106,11 @@ pub(super) fn integrations(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let line = "Connect the tools your team already uses.";
-    kit::section("Integrations", line, None, p)
-        .child(kit::zone("settings-github", p, |_, page| {
-            github(this, page, cx)
-        }))
-        .children(connections::cards(this, p, cx))
+    let github = kit::zone("settings-github", p, |_, page| {
+        kit::part("Code", github(this, page, cx))
+    });
+    let cards = connections::cards(this, p, cx);
+    kit::section("Integrations", line, None, p).child(kit::columns([github], cards))
 }
 
 /// GitHub: its repositories, each opening its project's GitHub page, and what it does to tasks
@@ -263,8 +263,18 @@ fn shortcut(
 
 /// Every command Ctrl+K lists, with the keys that run it.
 pub(super) fn shortcuts(p: &theme::Palette) -> Div {
-    let parts = commands::by_heading().into_iter().map(|(heading, listed)| {
-        kit::zone(heading, p, |p, page| {
+    let headings = commands::by_heading();
+    let all: usize = headings.iter().map(|(_, listed)| listed.len()).sum();
+    let (mut left, mut right, mut before) = (Vec::new(), Vec::new(), 0);
+    for (heading, listed) in headings {
+        // In reading order: the first half of the keys down the left, the others down the right.
+        let side = if before + listed.len() / 2 < all / 2 {
+            &mut left
+        } else {
+            &mut right
+        };
+        before += listed.len();
+        side.push(kit::zone(heading, p, |p, page| {
             let rows = listed.into_iter().enumerate();
             let rows = rows.map(|(at, command)| shortcut(at, command, page, p));
             let list = div()
@@ -273,8 +283,8 @@ pub(super) fn shortcuts(p: &theme::Palette) -> Div {
                 .aria_label(heading)
                 .children(rows);
             kit::part(heading, kit::card(page).child(list))
-        })
-    });
+        }));
+    }
     let line = "The main keys. Ctrl+K runs any of these by name.";
-    kit::section("Shortcuts", line, None, p).children(parts)
+    kit::section("Shortcuts", line, None, p).child(kit::columns(left, right))
 }
