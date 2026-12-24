@@ -16,6 +16,7 @@ mod issue;
 mod member;
 mod money;
 mod notification;
+mod people;
 mod permission;
 mod planning;
 mod project;
@@ -84,6 +85,12 @@ pub use money::{
 };
 pub use notification::{
     INBOX_MAX, READ_BATCH_MAX, TOAST_WINDOW_MS, notified_assignee, toast_worthy,
+};
+pub use people::{
+    DayLoad, FinishedTask, FinishedWork, OpenTask, PEOPLE_WEEKS, PlannedDay, Stretch, Talk,
+    UsualDay, UsualRange, agreed_day, agreed_minutes, clock_grid, day_load, finished_work,
+    minutes_by_week, minutes_per_point, percent_of, period_start, planned_days, usual_day,
+    usual_range, weekend_minutes, worth_a_talk,
 };
 pub use permission::{
     Action, Actor, FinanceDenied, Held, Target, allowed, can, can_change_role, can_create_project,

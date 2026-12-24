@@ -130,7 +130,7 @@ pub fn days_tenths(hours: u32) -> u32 {
 }
 
 /// Which of the `weeks` weeks ending `today` holds `day`, oldest first; `None` outside them.
-fn week_of(day: Day, today: Day, weeks: u16) -> Option<usize> {
+pub(crate) fn week_of(day: Day, today: Day, weeks: u16) -> Option<usize> {
     let first = today.plus(1 - 7 * i32::from(weeks));
     if day < first || day > today {
         return None;
