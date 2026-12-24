@@ -27,17 +27,22 @@ pub(in super::super) struct Spent {
     pub(in super::super) days: [u32; 7],
 }
 
-/// The week's bars. The weekend has none while nothing was logged on it.
+/// The week's bars. Unless `whole`, the weekend has none while nothing was logged on it.
 pub(in super::super) fn bars(
     id: &'static str,
     play: String,
     week: &WeekHours,
     spent: &[Spent],
+    whole: bool,
 ) -> Stacked {
     let longest = week.days.iter().copied().max().unwrap_or(0);
     let full = i64::from(longest.max(FULL));
     let shown = week.days.iter().rposition(|minutes| *minutes > 0);
-    let shown = shown.unwrap_or(0).max(week.today).clamp(4, 6);
+    let shown = if whole {
+        6
+    } else {
+        shown.unwrap_or(0).max(week.today).clamp(4, 6)
+    };
     let bars = DAYS.iter().zip(week.days).enumerate().take(shown + 1);
     Stacked {
         id,
@@ -88,7 +93,7 @@ pub(super) fn render(
         let billable = nearest_percent(week.billable.into(), week.total.into());
         format!("{total}, {billable}% billable")
     };
-    let chart = bars("home-days", String::new(), week, spent).render(&page, window, cx);
+    let chart = bars("home-days", String::new(), week, spent, false).render(&page, window, cx);
     card("home-hours", format!("Hours this week, {said}"), &page)
         .h_full()
         .pt(px(13.))

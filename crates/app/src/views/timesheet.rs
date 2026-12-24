@@ -29,6 +29,7 @@ use crate::{
 
 mod approvals;
 mod calendar;
+mod charts;
 mod grid;
 mod log_bar;
 mod sheet;
@@ -321,6 +322,7 @@ pub(super) fn render(
     if picker_closed && window.focused(cx).is_none() {
         screen.focus.focus(window, cx);
     }
+    let width = this.page_width(window);
     let screen = this.timesheet.as_ref()?;
     screen.grid.follow_focus(&sheet, window, cx);
     let editable = !sheet.locked() && screen.tab != Tab::Approvals;
@@ -375,7 +377,10 @@ pub(super) fn render(
                 .text_color(page.mu)
                 .child(hint)
         }))
-        .when(screen.tab != Tab::Approvals, |column| {
+        .when(screen.tab == Tab::Week, |column| {
+            column.child(charts::render(&sheet, width, &p, window, cx))
+        })
+        .when(screen.tab == Tab::Calendar, |column| {
             column.child(rise(
                 "sheet-projects-in",
                 zone("sheet-projects", &p, |p| by_project(&sheet, p)),
