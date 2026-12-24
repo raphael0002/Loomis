@@ -11,8 +11,10 @@ use domain::{
     leaf_progress, nearest_percent, plan_at, progress_percent, progress_step, shown_health,
 };
 use gpui_kit::{
-    Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful,
-    component::menu::DropdownMenu as _, div, prelude::*,
+    AnyElement, Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful,
+    component::{button::Button, menu::DropdownMenu as _},
+    div,
+    prelude::*,
 };
 
 use super::{
@@ -34,6 +36,18 @@ pub(super) fn render(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let invite = this.sidebar.keyed(&SharedString::from("invite"), cx);
+    frame()
+        .child(zone("project-title", p, |p| {
+            title(this, project, name, &invite, p, cx)
+        }))
+        .child(zone("figures", p, |p| figures(this, project, p)))
+        .child(zone("project-toolbar", p, |p| {
+            toolbar(this, bar, wide, p, cx)
+        }))
+}
+
+/// The top of a page of tasks: the title, the figures and the toolbar go in it.
+pub(super) fn frame() -> Div {
     div()
         .flex_none()
         .flex()
@@ -42,13 +56,89 @@ pub(super) fn render(
         .px(px(28.))
         .pt(px(22.))
         .pb(px(18.))
-        .child(zone("project-title", p, |p| {
-            title(this, project, name, &invite, p, cx)
-        }))
-        .child(zone("figures", p, |p| figures(this, project, p)))
-        .child(zone("project-toolbar", p, |p| {
-            toolbar(this, bar, wide, p, cx)
-        }))
+}
+
+/// Where the page sits, its name with what is `beside` it, and what is at the row's `end`.
+pub(super) fn heading(
+    above: SharedString,
+    name: SharedString,
+    beside: Vec<AnyElement>,
+    end: Vec<AnyElement>,
+    page: &tokens::PageColors,
+) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .justify_between()
+        .gap_x(px(16.))
+        .gap_y(px(12.))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(240.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(13.))
+                        .text_color(page.mu)
+                        .child(above)
+                        .child(ui::icon(Icon::Chevron, 12., page.mu))
+                        .child(div().text_color(page.tx2).child(name.clone())),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .id("project-title")
+                                .role(Role::Heading)
+                                .aria_label(name.clone())
+                                .relative()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(24.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(name)
+                                // The commands' popups open under it.
+                                .child(spots::name("project-name")),
+                        )
+                        .children(beside),
+                ),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .children(end),
+        )
+}
+
+/// The outlined button at the end of the title's row; the caller adds its icon and words.
+pub(super) fn end_button(
+    id: &'static str,
+    label: &'static str,
+    focus: &FocusHandle,
+    p: &Palette,
+) -> Button {
+    let page = tokens::page(p.mode);
+    ui::outlined(id, label, focus, p)
+        .h(px(34.))
+        .rounded(px(10.))
+        .bg(page.card)
+        .border_color(page.b2)
+        .shadow(ui::resting(p))
+        .px(px(12.))
+        .gap(px(7.))
 }
 
 /// Workspace › project, the name and its health, the people and Invite.
@@ -72,74 +162,19 @@ fn title(
             .debug_selector(|| "project-menu".to_owned())
             .dropdown_menu(move |menu, _, _| project_menu(menu, focus.clone()))
     });
-    let invite = ui::outlined("invite", "Invite people", invite, p)
-        .h(px(34.))
-        .rounded(px(10.))
-        .bg(page.card)
-        .border_color(page.b2)
-        .shadow(ui::resting(p))
-        .px(px(12.))
-        .gap(px(7.))
+    let invite = end_button("invite", "Invite people", invite, p)
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))
         .child(ui::icon(Icon::UserPlus, 15., p.text))
         .child(ui::words("Invite"));
-    div()
-        .flex()
-        .flex_wrap()
-        .items_start()
-        .justify_between()
-        .gap_x(px(16.))
-        .gap_y(px(12.))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(240.))
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_size(px(13.))
-                        .text_color(page.mu)
-                        .child(this.title.clone())
-                        .child(ui::icon(Icon::Chevron, 12., page.mu))
-                        .child(div().text_color(page.tx2).child(name.clone())),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .id("project-title")
-                                .role(Role::Heading)
-                                .aria_label(name.clone())
-                                .relative()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(24.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(name)
-                                // The commands' popups open under it.
-                                .child(spots::name("project-name")),
-                        )
-                        .children(menu)
-                        .children(health.map(|health| health_pill(health, p))),
-                ),
-        )
-        .child(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(stack)
-                .child(invite),
-        )
+    let beside = menu.map(IntoElement::into_any_element).into_iter();
+    let health = health.map(|health| health_pill(health, p).into_any_element());
+    heading(
+        this.title.clone(),
+        name,
+        beside.chain(health).collect(),
+        vec![stack.into_any_element(), invite.into_any_element()],
+        &page,
+    )
 }
 
 /// Each member's avatar colours by join time: `UUIDv7` ids sort in the order people joined
@@ -433,13 +468,9 @@ fn toolbar(
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
-    let tab = |layout: Layout, name: &'static str, focus: &FocusHandle| {
-        let id = SharedString::from(format!("layout-{name}"));
-        segmented::tab(id, name, this.layout == layout, focus, Size::Large, p.mode)
-            .min_w(px(92.))
-            .aria_keyshortcuts("Control+B")
+    let tab = |layout: Layout, focus: &FocusHandle| {
+        layout_tab(layout, this.layout == layout, focus, p)
             .on_click(cx.listener(move |this, _, window, cx| this.set_layout(layout, window, cx)))
-            .child(name)
     };
     // Timeline is a page of its own: the tab opens it.
     let timeline = segmented::tab(
@@ -454,16 +485,49 @@ fn toolbar(
     .on_click(cx.listener(|this, _, window, cx| this.open_timeline(window, cx)))
     .child("Timeline");
     let tabs = segmented::track("layout", "Layout", Size::Large, p.mode)
-        .child(tab(Layout::Board, "Board", &this.layout_tabs[1]))
-        .child(tab(Layout::List, "List", &this.layout_tabs[0]))
+        .child(tab(Layout::Board, &this.layout_tabs[1]))
+        .child(tab(Layout::List, &this.layout_tabs[0]))
         .child(timeline);
     let new_issue = this.list.can_create().then(|| {
-        ui::primary("new-issue", "New task", &this.list.new_issue, p)
+        new_task("new-issue", &this.list.new_issue, p)
             .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
-            .child(ui::icon(Icon::Plus, 14., p.on_primary))
-            .child(ui::words("New task"))
     });
     let row = div().flex().items_center().gap(px(10.)).child(tabs);
+    tool_rows(row, bar, new_issue, wide)
+}
+
+/// The Board or List tab.
+pub(super) fn layout_tab(
+    layout: Layout,
+    on: bool,
+    focus: &FocusHandle,
+    p: &Palette,
+) -> Stateful<Div> {
+    let name = match layout {
+        Layout::Board => "Board",
+        Layout::List => "List",
+    };
+    let id = SharedString::from(format!("layout-{name}"));
+    segmented::tab(id, name, on, focus, Size::Large, p.mode)
+        .min_w(px(92.))
+        .aria_keyshortcuts("Control+B")
+        .child(name)
+}
+
+/// The toolbar's main action.
+pub(super) fn new_task(id: &'static str, focus: &FocusHandle, p: &Palette) -> Button {
+    ui::primary(id, "New task", focus, p)
+        .child(ui::icon(Icon::Plus, 14., p.on_primary))
+        .child(ui::words("New task"))
+}
+
+/// The tabs' `row` with the view bar and New task after them, or the view bar under them.
+pub(super) fn tool_rows(
+    row: Div,
+    bar: impl IntoElement,
+    new_issue: Option<Button>,
+    wide: bool,
+) -> Div {
     if wide {
         return row
             .child(div().flex_1().min_w_0().child(bar))

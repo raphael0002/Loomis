@@ -1,15 +1,15 @@
 //! A task as a row of Home's Up next and of My tasks, and what its buttons and keys change
 //! where it stands (`Dashboard.dc.html:117`, `MyTasks.dc.html:121`).
-use std::{collections::HashMap, rc::Rc, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
 use domain::{
     Action, AutoTimer, Day, DomainError, IssueId, IssueType, Priority, ProjectId, StatusCategory,
-    TITLE_MAX, Target, WorkflowStateId, can, issue_title, progress_step,
+    TITLE_MAX, Target, WorkflowStateId, can, issue_title,
 };
 use gpui_kit::{
     AnyElement, ClickEvent, Div, Easing, FocusHandle, FontWeight, KeyboardButton,
-    KeyboardClickEvent, Rgba, Role, SharedString, Stateful, TimedTransformation, Toggled,
-    Transformation, Window, canvas, component::tooltip::Tooltip, div, point, prelude::*, size, svg,
+    KeyboardClickEvent, Rgba, Role, SharedString, Stateful, TimedTransformation, Transformation,
+    Window, canvas, component::tooltip::Tooltip, div, point, prelude::*, size, svg,
     transparent_black,
 };
 use protocol::{IssuePatch, IssueRow, Op, ProjectRow, Set, StateRow};
@@ -19,16 +19,15 @@ use super::{
     super::{
         LogTime, PickAssignee, PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone,
         PickParent, PickPriority, PickStatus, ToggleDone, ToggleTimer, Workspace,
-        board::DraggedCard,
         panel::{Property, priority_label},
         picker::Value,
         planning::{date_text, issue_key, today},
     },
-    Target as Line,
+    Kind, Target as Line,
 };
 use crate::theme::wave::{shade, shaded};
 use crate::{
-    components::priority::bar_colours, icons::Icon, scale::px, spots, theme, theme::StatusLook, ui,
+    components::priority::bar_colours, icons::Icon, scale::px, spots, theme, theme::StatusLook,
     ui::tokens,
 };
 
@@ -38,8 +37,6 @@ use crate::{
 pub(in crate::views) struct Fit {
     /// Over 900 px of page: two columns, and rows name their project.
     pub(in crate::views) wide: bool,
-    /// Over 780 px of page: My tasks' toolbar is one row (`MyTasks.dc.html:81`).
-    pub(in crate::views) snug: bool,
     /// Over 720 px of page: full padding, and rows show their key.
     pub(in crate::views) full: bool,
 }
@@ -88,16 +85,13 @@ pub(super) struct Task {
     look: StatusLook,
     pub(super) priority: Priority,
     due: Option<Day>,
-    estimate: Option<u16>,
-    /// Sub-issues done and counted.
-    subs: (u32, u32),
     pub(super) done: bool,
     /// My timer runs on it.
     running: bool,
 }
 
 impl Task {
-    fn of(model: &client::Model, mine: &Mine, subs: (u32, u32)) -> Self {
+    fn of(model: &client::Model, mine: &Mine) -> Self {
         Self {
             id: mine.issue.id,
             key: issue_key(model, mine.issue),
@@ -108,8 +102,6 @@ impl Task {
             look: StatusLook::of(mine.state),
             priority: mine.issue.priority,
             due: mine.issue.due,
-            estimate: mine.issue.estimate,
-            subs,
             done: !mine.is_open(),
             running: model
                 .running_timer()
@@ -350,14 +342,6 @@ pub(super) fn due(
         .child(text)
 }
 
-/// How My tasks marks a row; Home's rows have none of it.
-#[derive(Clone, Copy)]
-struct Marks {
-    chosen: bool,
-    /// Drawn faint, as it is being dragged.
-    dragged: bool,
-}
-
 /// Whether a click came from Space, which marks a task done, not from Enter or the pointer.
 pub(super) fn is_space(event: &ClickEvent) -> bool {
     matches!(
@@ -367,120 +351,6 @@ pub(super) fn is_space(event: &ClickEvent) -> bool {
             ..
         })
     )
-}
-
-/// Lets `element` be dragged as `task`: a line for a row, else a card.
-pub(super) fn drag(
-    element: Stateful<Div>,
-    task: &Task,
-    row: bool,
-    cx: &mut Context<Workspace>,
-) -> Stateful<Div> {
-    let id = task.id;
-    let card = DraggedCard::new(id, &task.key.clone().into(), &task.title.clone().into());
-    let card = if row { card.in_row() } else { card };
-    let workspace = cx.entity();
-    element.on_drag(card, move |card, _, _, cx| {
-        workspace.update(cx, |this, cx| {
-            if let Some(work) = this.work_mut() {
-                work.dragged = Some(id);
-            }
-            cx.notify();
-        });
-        cx.new(|_| card.clone())
-    })
-}
-
-/// My tasks' first two parts: the grip, there under the pointer, and the box that selects.
-fn lead(
-    task: &Task,
-    (marks, full): (Marks, bool),
-    group: &SharedString,
-    page: &tokens::PageColors,
-    cx: &mut Context<Workspace>,
-) -> [AnyElement; 2] {
-    let (id, key) = (task.id, task.key.clone());
-    let grip = ui::icon(Icon::GripDots, 14., page.mu2)
-        .when(!full, Styled::hidden)
-        .mr(px(-6.))
-        .opacity(0.)
-        .group_hover(group.clone(), |grip| grip.opacity(1.));
-    let check = div()
-        .id(SharedString::from(format!("row-check-{id}")))
-        .debug_selector(move || format!("row-check-{key}"))
-        .role(Role::CheckBox)
-        .aria_label(format!("Select {}", task.key))
-        .aria_toggled(Toggled::from(marks.chosen))
-        .flex_none()
-        .size(px(17.))
-        .rounded(px(5.))
-        .border(px(1.5))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .map(|check| {
-            if marks.chosen {
-                check.border_color(page.pri).bg(page.pri).child(ui::icon(
-                    Icon::Tick,
-                    10.,
-                    page.onpri,
-                ))
-            } else {
-                check
-                    .border_color(page.b4)
-                    .opacity(0.55)
-                    .group_hover(group.clone(), |check| check.opacity(1.))
-            }
-        })
-        .on_click(cx.listener(move |this, _, _, cx| {
-            cx.stop_propagation();
-            this.choose(id, cx);
-        }));
-    [grip.into_any_element(), check.into_any_element()]
-}
-
-/// Subtasks done, "2/3", or a dash without any.
-fn subtasks(task: &Task, page: &tokens::PageColors) -> Div {
-    let (done, total) = task.subs;
-    div()
-        .w(px(46.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(5.))
-        .text_size(px(12.))
-        .font_features(theme::tabular())
-        .text_color(page.mu)
-        .child(ui::icon(Icon::EventStatus, 12., page.mu))
-        .child(if total == 0 {
-            "–".to_owned()
-        } else {
-            format!("{done}/{total}")
-        })
-}
-
-/// The estimate in a small frame; it opens the estimate picker.
-fn estimate(task: &Task, page: &tokens::PageColors, cx: &mut Context<Workspace>) -> Stateful<Div> {
-    let text = task
-        .estimate
-        .map_or_else(|| "–".to_owned(), |points| points.to_string());
-    let label = match task.estimate {
-        None => "No estimate. Change estimate".to_owned(),
-        Some(1) => "1 point. Change estimate".to_owned(),
-        Some(points) => format!("{points} points. Change estimate"),
-    };
-    pick("estimate", task, label, Property::Estimate, page, cx)
-        .w_auto()
-        .min_w(px(28.))
-        .h(px(22.))
-        .px(px(5.))
-        .border_1()
-        .border_color(page.b2)
-        .text_size(px(12.))
-        .font_features(theme::tabular())
-        .text_color(page.tx2)
-        .child(text)
 }
 
 /// The priority bars, which open the priority picker.
@@ -514,12 +384,11 @@ fn status(task: &Task, page: &tokens::PageColors, cx: &mut Context<Workspace>) -
         .child(glyph)
 }
 
-/// One task: priority, key, status, title, project, due and timer, and on My tasks a box,
-/// subtasks and the estimate too. Enter or a click opens it; Space marks it done or puts it back.
+/// One task: priority, key, status, title, project, due and timer. Enter or a click opens it; Space marks it done or puts it back.
 fn row(
     task: &Task,
     focus: &FocusHandle,
-    (fit, marks, round): (Fit, Option<Marks>, bool),
+    (fit, round): (Fit, bool),
     p: &theme::Palette,
     window: &Window,
     cx: &mut Context<Workspace>,
@@ -533,36 +402,19 @@ fn row(
         .track_focus(focus)
         .size_full()
         // The clear frame turns into the focus ring.
-        .px(px(if marks.is_some() { 11. } else { 13. }))
+        .px(px(13.))
         .border_1()
         .border_color(transparent_black())
         .when(round, |row| row.rounded_b(px(13.)))
         .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
-        .map(|row| match marks {
-            Some(Marks { chosen: true, .. }) => row.bg(page.row_sel),
-            _ => row.hover(move |row| row.bg(page.row_hov_card)),
-        })
-        .when(marks.is_some_and(|marks| marks.dragged), |row| {
-            row.opacity(0.4)
-        })
+        .hover(move |row| row.bg(page.row_hov_card))
         .flex()
         .items_center()
         .gap(px(10.))
         .cursor_pointer()
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-            if is_space(event) {
-                this.toggle_task_done(id, cx);
-            } else {
-                this.open_line(Line::Issue(id), window, cx);
-            }
-        }));
-    let inner = match marks {
-        Some(marks) => {
-            drag(inner, task, true, cx).children(lead(task, (marks, fit.full), &group, &page, cx))
-        }
-        None => inner,
-    };
-    let inner = inner
+            this.press_task(id, event, window, cx);
+        }))
         .child(spots::spot(Some(focus)))
         .child(priority(task, &page, p.mode, cx))
         .when(fit.full, |row| {
@@ -579,14 +431,8 @@ fn row(
         })
         .child(status(task, &page, cx))
         .child(title(task, &page))
-        .when(fit.wide && marks.is_some(), |row| {
-            row.child(subtasks(task, &page))
-        })
         .when(fit.wide, |row| row.child(project(task, &page, p.accent)))
         .child(due(task, today, &page, cx))
-        .when(fit.full && marks.is_some(), |row| {
-            row.child(estimate(task, &page, cx))
-        })
         .child(timer(task, &group, focus.is_focused(window), &page, cx));
     div()
         .group(group)
@@ -597,30 +443,8 @@ fn row(
         .into_any_element()
 }
 
-/// How many of each task's sub-tasks are done, and how many count.
-pub(in crate::views) type Subs = Rc<HashMap<IssueId, (u32, u32)>>;
-
-/// One pass over every issue for a whole page: asked row by row or group by group, each would
-/// look through all of them.
-pub(in crate::views) fn subs_of(model: &client::Model) -> Subs {
-    let states: HashMap<_, _> = model.states().map(|state| (state.id, state)).collect();
-    let mut subs: HashMap<IssueId, (u32, u32)> = HashMap::new();
-    for sub in model.issues() {
-        if let (Some(parent), Some(state)) = (sub.parent, states.get(&sub.state)) {
-            let (done, counted) = progress_step(state.category);
-            let sum = subs.entry(parent).or_default();
-            *sum = (sum.0 + done, sum.1 + counted);
-        }
-    }
-    Rc::new(subs)
-}
-
 /// The tasks of `ids` as this client has them now.
-pub(super) fn tasks_of(
-    this: &Workspace,
-    ids: impl Iterator<Item = IssueId>,
-    subs: &Subs,
-) -> Vec<Task> {
+pub(super) fn tasks_of(this: &Workspace, ids: impl Iterator<Item = IssueId>) -> Vec<Task> {
     let model = this.engine.model();
     let states: HashMap<_, _> = model.states().map(|state| (state.id, state)).collect();
     ids.filter_map(|id| {
@@ -630,11 +454,7 @@ pub(super) fn tasks_of(
             project: model.project(issue.project)?,
             state: states.get(&issue.state)?,
         };
-        Some(Task::of(
-            &model,
-            &mine,
-            subs.get(&id).copied().unwrap_or_default(),
-        ))
+        Some(Task::of(&model, &mine))
     })
     .collect()
 }
@@ -650,7 +470,6 @@ pub(in crate::views) fn lines(
     ids: Vec<IssueId>,
     fit: Fit,
     round: bool,
-    subs: Subs,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let (count, height) = (ids.len(), px(ROW));
@@ -675,7 +494,7 @@ pub(in crate::views) fn lines(
                     };
                     let drawn = ids.iter().enumerate().filter(|(at, _)| near(*at));
                     let drawn: Vec<(usize, IssueId)> = drawn.map(|(at, id)| (at, *id)).collect();
-                    let tasks = tasks_of(this, drawn.iter().map(|(_, id)| *id), &subs);
+                    let tasks = tasks_of(this, drawn.iter().map(|(_, id)| *id));
                     let p = theme::palette(cx);
                     let mut rows = Vec::with_capacity(tasks.len());
                     for task in &tasks {
@@ -684,11 +503,7 @@ pub(in crate::views) fn lines(
                             continue;
                         };
                         let focus = screen.row_focus(Line::Issue(task.id), cx);
-                        let marks = screen.work.as_ref().map(|work| Marks {
-                            chosen: work.chosen.contains(&task.id),
-                            dragged: work.dragged == Some(task.id),
-                        });
-                        let look = (fit, marks, round && at + 1 == count);
+                        let look = (fit, round && at + 1 == count);
                         let top = bounds.top() + height * *at;
                         rows.push((top, row(task, &focus, look, &p, window, cx)));
                     }
@@ -720,7 +535,7 @@ fn picks<A: gpui_kit::Action>(
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     region.on_action(cx.listener(move |this, _: &A, window, cx| {
-        let ids = this.aimed(window, cx);
+        let ids = this.aimed(window);
         if ids.is_empty() {
             cx.propagate();
         } else {
@@ -743,8 +558,8 @@ fn on_row<A: gpui_kit::Action>(
     ))
 }
 
-/// The usual keys on the focused row, or on My tasks' selected ones: a screen has no selected issue of its own, so without
-/// these they would do nothing here.
+/// The usual keys on Home's focused row, or on My tasks' ticked or selected ones, whichever
+/// projects they come from.
 pub(in crate::views) fn row_actions(
     region: Stateful<Div>,
     cx: &mut Context<Workspace>,
@@ -776,8 +591,29 @@ pub(super) fn statuses(
 }
 
 impl Workspace {
-    /// The task whose row has focus.
+    /// Enter or a click on a task opens it; Space, on Home and My tasks, marks it done or puts it
+    /// back.
+    pub(in crate::views) fn press_task(
+        &mut self,
+        id: IssueId,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mine.is_none() {
+            self.open_panel(id, window, cx);
+        } else if is_space(event) {
+            self.toggle_task_done(id, cx);
+        } else {
+            self.open_line(Line::Issue(id), window, cx);
+        }
+    }
+
+    /// The task whose row has focus on Home, or the selected one on My tasks.
     pub(super) fn focused_task(&self, window: &Window) -> Option<IssueId> {
+        if self.showing(Kind::MyIssues) {
+            return self.selection();
+        }
         match self.focused_line(window)? {
             Line::Issue(id) => Some(id),
             Line::Project(_) => None,
@@ -873,12 +709,12 @@ impl Workspace {
             .map(|(id, ..)| *id)
     }
 
-    /// Adds the task `typed` to `project`, mine and due on `due`; gives its title once sent. A
-    /// refusal says why and gives `None`, so what was typed stays.
+    /// Adds the task `typed` to `project`, in `state` or where its tasks start, mine and due on
+    /// `due`; gives its title once sent. A refusal says why and gives `None`, so what was typed stays.
     pub(in crate::views) fn add_task(
         &mut self,
         typed: &str,
-        project: ProjectId,
+        (project, state): (ProjectId, Option<WorkflowStateId>),
         due: Option<Day>,
         cx: &mut Context<Self>,
     ) -> Option<String> {
@@ -892,7 +728,8 @@ impl Workspace {
         };
         let (me, start) = {
             let model = self.engine.model();
-            (model.me(), domain::start_state(&statuses(&model, project)))
+            let start = state.or_else(|| domain::start_state(&statuses(&model, project)));
+            (model.me(), start)
         };
         let Some((state, sort_key)) = start.and_then(|s| Some((s, self.end_of(project, s)?)))
         else {

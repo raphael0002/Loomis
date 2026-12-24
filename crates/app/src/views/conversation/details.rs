@@ -2,7 +2,9 @@
 //! same pickers as the task's sheet, its time, sub-tasks and GitHub links, and who is in the thread.
 use std::collections::HashMap;
 
-use domain::{Action, IssueId, NotificationId, Priority, StatusCategory, UserId, logged_text};
+use domain::{
+    Action, IssueId, NotificationId, Priority, StatusCategory, UserId, logged_text, progress_step,
+};
 use gpui_kit::{
     AnimationExt, AnyElement, BoxShadow, ClipboardItem, Context, Div, FocusHandle, FontWeight,
     MouseDownEvent, Rgba, Role, SharedString, SpringAnimation, Stateful, div, prelude::*,
@@ -13,7 +15,6 @@ use uuid::Uuid;
 use super::{
     super::{
         Workspace, github,
-        mine::task::subs_of,
         panel::{Property, priority_label},
         planning::{date_text, due_note, today},
         sidebar::control,
@@ -136,7 +137,7 @@ impl Details {
             mine: (model.time_entries(issue).iter())
                 .map(|entry| u32::from(entry.minutes))
                 .sum(),
-            subs: subs_of(&model).get(&issue).copied().unwrap_or_default(),
+            subs: subs_of(&model, issue),
             links: github::section(&model, row),
             people,
         })
@@ -622,4 +623,13 @@ fn people(people: &[Speaker], p: &theme::Palette) -> Div {
             .gap(px(10.))
             .children(rows),
     )
+}
+
+/// How many of `issue`'s sub-tasks are done, and how many count.
+fn subs_of(model: &client::Model, issue: IssueId) -> (u32, u32) {
+    let states: HashMap<_, _> = model.states().map(|state| (state.id, state)).collect();
+    let subs = model.issues().filter(|sub| sub.parent == Some(issue));
+    subs.filter_map(|sub| states.get(&sub.state))
+        .map(|state| progress_step(state.category))
+        .fold((0, 0), |sum, sub| (sum.0 + sub.0, sum.1 + sub.1))
 }

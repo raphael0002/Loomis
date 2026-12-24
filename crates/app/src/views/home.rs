@@ -29,7 +29,7 @@ use super::{
     budget::hours_text,
     mine::{
         Kind, Target,
-        task::{Fit, Subs, lines, mine, subs_of},
+        task::{Fit, lines, mine},
     },
     planning::{self, date_text, today},
     project_header::{self, avatar_slots},
@@ -156,7 +156,6 @@ pub(super) fn fit(this: &Workspace, window: &Window) -> Fit {
     let page = crate::scale::design(window.viewport_size().width) - sidebar;
     Fit {
         wide: page > 900.,
-        snug: page > 780.,
         full: page > 720.,
     }
 }
@@ -568,7 +567,7 @@ fn add_row(
 
 /// Up next: its tabs, the field, the rows, and the way to My tasks (`Dashboard.dc.html:112-119`).
 fn up_next(
-    (ids, counts, subs): (Vec<IssueId>, [usize; 3], Subs),
+    (ids, counts): (Vec<IssueId>, [usize; 3]),
     home: &Home,
     fit: Fit,
     p: &theme::Palette,
@@ -589,7 +588,7 @@ fn up_next(
                 .id("focus-list")
                 .role(Role::List)
                 .aria_label("Up next")
-                .child(lines(ids, fit, false, subs, cx)),
+                .child(lines(ids, fit, false, cx)),
         )
         .when(none, |card| {
             card.child(empty(
@@ -939,7 +938,7 @@ impl Workspace {
             return self.no_task_project(cx);
         };
         let typed = add.read(cx).value();
-        if let Some(title) = self.add_task(&typed, project, Some(today()), cx) {
+        if let Some(title) = self.add_task(&typed, (project, None), Some(today()), cx) {
             add.update(cx, |state, cx| {
                 state.set_value("", window, cx);
                 state.focus(window, cx);
@@ -1077,7 +1076,6 @@ pub(super) fn render(
     let replying = this.home()?.reply.as_ref().map(|reply| reply.to);
     let waiting = this.waiting(waiting::LISTED, replying);
     let slots = avatar_slots(&this.engine.model());
-    let subs = subs_of(&this.engine.model());
     let said = this.mention_said(window, cx);
 
     let screen = this.mine.as_mut()?;
@@ -1100,7 +1098,7 @@ pub(super) fn render(
         strip("home-week", "Your week", figures, p)
     });
     let next = zone("home-next", p, |p| {
-        up_next((tasks.rows, tasks.tabs, subs), home, fit, p, window, cx)
+        up_next((tasks.rows, tasks.tabs), home, fit, p, window, cx)
     });
     let reply = home.reply.as_ref().map(|reply| (reply, said.as_ref()));
     let waiting = zone("home-waiting", p, |p| {

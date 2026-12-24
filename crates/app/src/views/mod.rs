@@ -1004,12 +1004,16 @@ impl Workspace {
         }
     }
 
+    /// How the issues on screen are laid out: the project's, or My tasks' own while it is open.
+    /// `None` under any other page.
+    fn shown_layout(&self) -> Option<Layout> {
+        self.work_layout()
+            .or_else(|| (!self.screen_open()).then_some(self.layout))
+    }
+
     /// The selected issue in the current layout, if it is shown.
     fn selection(&self) -> Option<domain::IssueId> {
-        if self.screen_open() {
-            return None;
-        }
-        match self.layout {
+        match self.shown_layout()? {
             Layout::List => self.list.active(),
             Layout::Board => self.board.active(),
         }
@@ -1179,7 +1183,7 @@ impl Workspace {
         if self.insights.is_some() {
             return;
         }
-        if self.mine.is_some() {
+        if self.showing(mine::Kind::Home) {
             return self.step_mine(rows, window, cx);
         }
         if self.reports.is_some() {
@@ -1209,11 +1213,11 @@ impl Workspace {
             }
             return self.shift_bar(i32::try_from(columns).unwrap_or(0), window, cx);
         }
-        match self.layout {
-            Layout::List if columns == 0 => self.list.step(rows, window, cx),
-            Layout::List => return,
-            Layout::Board if columns == 0 => self.board.step_row(rows, window, cx),
-            Layout::Board => self.board.step_column(columns, window, cx),
+        match self.shown_layout() {
+            Some(Layout::List) if columns == 0 => self.list.step(rows, window, cx),
+            Some(Layout::Board) if columns == 0 => self.board.step_row(rows, window, cx),
+            Some(Layout::Board) => self.board.step_column(columns, window, cx),
+            Some(Layout::List) | None => return,
         }
         self.follow_selection(window, cx);
     }

@@ -1,7 +1,7 @@
 //! Page up, page down, Home and End scroll the open page, or the details sheet while it is open.
 use gpui_kit::{Div, ListOffset, ListState, Pixels, ScrollHandle, Stateful, point, prelude::*};
 
-use super::{Layout, PageDown, PageEnd, PageStart, PageUp, Workspace, inbox, list};
+use super::{Layout, PageDown, PageEnd, PageStart, PageUp, Workspace, inbox, list, mine::Kind};
 use crate::scale::px;
 
 /// How much of the view a page key moves, so a line or two stays to read on from.
@@ -86,7 +86,10 @@ impl Workspace {
             sheet.map(|panel| &panel.scroll),
             self.people.as_ref().map(|page| &page.scroll),
             self.insights.as_ref().map(|page| &page.scroll),
-            self.mine.as_ref().map(|page| &page.scroll),
+            self.mine
+                .as_ref()
+                .filter(|page| page.kind() == Kind::Home)
+                .map(|page| &page.scroll),
             self.reports.as_ref().map(|page| &page.scroll),
             self.timesheet.as_ref().map(|page| &page.scroll),
             self.github.as_ref().map(|page| &page.walk.scroll),
@@ -110,7 +113,7 @@ impl Workspace {
             let rows = timeline.scroll.0.borrow().base_handle.clone();
             return Some(Page::Whole(rows));
         }
-        let shown = self.budget.is_none() && self.layout == Layout::List;
+        let shown = self.shown_layout() == Some(Layout::List);
         shown.then(|| Page::Rows(self.list.scroll.clone(), list::ISSUE_ROW))
     }
 
