@@ -408,6 +408,7 @@ impl Connection {
     async fn refresh_view(&mut self, socket: &mut WebSocket) -> Result<Option<End>, SyncError> {
         let before = self.view.reach();
         let access = self.view.access();
+        let managed = self.view.managed();
         if !self.reload_view().await? {
             return Ok(Some(End::Close(CLOSE_POLICY, "membership ended")));
         }
@@ -417,8 +418,15 @@ impl Connection {
         // What this client may learn about others changed with its access.
         let channel = self.hub.channel(self.workspace);
         self.retell(socket, &channel).await?;
+        // A project that is new to them brings its own rows; one they knew only a snapshot fits.
+        let now = self.view.managed();
+        let lead_moved =
+            (managed.symmetric_difference(&now)).any(|project| before.contains(project));
         // Money, people and invitations come or go whole with a role: only a snapshot is right.
-        if access != self.view.access() || self.lost_or_found_history(&before, cursor).await? {
+        if access != self.view.access()
+            || lead_moved
+            || self.lost_or_found_history(&before, cursor).await?
+        {
             return self.catch_up(socket, None).await;
         }
         Ok(None)

@@ -37,6 +37,8 @@ use crate::{
 };
 
 /// The largest form the join page sends: one address.
+const BUTTON: &str =
+    "font:inherit;background:#5B5BD6;color:#FFFFFF;border:0;padding:10px 16px;border-radius:8px";
 const JOIN_MAX_BYTES: usize = 4 * 1024;
 
 #[derive(Clone)]
@@ -79,7 +81,7 @@ pub async fn serve(
         .route("/auth/refresh", post(refresh))
         .route("/auth/sign-out", post(sign_out))
         .route("/auth/me", get(me))
-        .route("/auth/invite/{token}", get(invite_link))
+        .route("/auth/invite/{token}", get(invite_link).post(accept_invite))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&auth_limit),
             limited,
@@ -342,26 +344,61 @@ async fn me(State(state): State<AppState>, session: Authenticated) -> Result<Jso
     Ok(Json(auth::me(&state.pool, session.user).await?))
 }
 
-/// Opens an invite link: says how to join. The token grants nothing
-/// itself; signing in with the invited email does.
+/// Opens an invite link: says how to join, or asks someone who is in another workspace already.
+/// Opening it changes nothing, as mail scanners do it too.
 async fn invite_link(State(state): State<AppState>, Path(token): Path<String>) -> Response {
     match opened_invite(&state, &token).await {
-        Ok(Some((workspace, email))) => page(
-            StatusCode::OK,
-            "Your invite is ready",
-            &format!(
-                "Open Loomis and sign in with <strong>{}</strong> to join {}.",
-                crate::mail::escape(&email),
-                crate::mail::escape(&workspace)
-            ),
-        ),
-        Ok(None) => page(
-            StatusCode::NOT_FOUND,
-            "This invite link is not valid",
-            "It may have expired, or been used or cancelled. Ask whoever invited you to send it again.",
-        ),
+        Ok(Some((workspace, email, joins))) => {
+            let (workspace, email) = (crate::mail::escape(&workspace), crate::mail::escape(&email));
+            let body = if joins {
+                format!(
+                    r#"<form method="post">
+  <p style="margin:0 0 16px">You will join {workspace} as <strong>{email}</strong>.</p>
+  <button style="{BUTTON}">Join {workspace}</button>
+</form>"#
+                )
+            } else {
+                format!(
+                    "Open Loomis and sign in with <strong>{email}</strong> to join {workspace}."
+                )
+            };
+            page(StatusCode::OK, "Your invite is ready", &body)
+        }
+        Ok(None) => unusable_invite(),
         Err(error) => failed(&error),
     }
+}
+
+fn unusable_invite() -> Response {
+    page(
+        StatusCode::NOT_FOUND,
+        "This invite link is not valid",
+        "It may have expired, or been used or cancelled. Ask whoever invited you to send it again.",
+    )
+}
+
+/// Joins the workspace of an invite link, for someone who is in another one already.
+async fn accept_invite(State(state): State<AppState>, Path(token): Path<String>) -> Response {
+    match joined(&state, &token).await {
+        Ok(Some(workspace)) => page(
+            StatusCode::OK,
+            &format!("You are in {workspace}"),
+            "Open Loomis and choose it in the menu at the top left. If Loomis is open, start it again first.",
+        ),
+        Ok(None) => unusable_invite(),
+        Err(error) => failed(&error),
+    }
+}
+
+async fn joined(state: &AppState, token: &str) -> Result<Option<String>, db::DbError> {
+    let Some(linked) = crate::invite::by_link(&state.pool, token).await? else {
+        return Ok(None);
+    };
+    let Some(user) = crate::invite::joins_here(&state.pool, &linked.email).await? else {
+        return Ok(None);
+    };
+    crate::invite::accept_link(&state.pool, &state.hub, user, &linked).await?;
+    Ok(Some(linked.name))
 }
 
 fn failed(error: &db::DbError) -> Response {
@@ -399,7 +436,7 @@ async fn join_page(State(state): State<AppState>, Path(code): Path<String>) -> R
             r#"<form method="post">
   <label for="email">Your address at {}</label>
   <input id="email" name="email" type="email" required maxlength="254" autocomplete="email" style="display:block;box-sizing:border-box;width:100%;margin:8px 0 16px;padding:10px 12px;font:inherit;border:1px solid #A1A1AA;border-radius:8px">
-  <button style="font:inherit;background:#5B5BD6;color:#FFFFFF;border:0;padding:10px 16px;border-radius:8px">Mail me an invitation</button>
+  <button style="{BUTTON}">Mail me an invitation</button>
 </form>"#,
             crate::mail::escape(&domain)
         ),
@@ -440,14 +477,15 @@ async fn ask_to_join(
     )
 }
 
-/// The workspace and email of a live invite token, marking it opened; `None` for an unknown or
-/// expired one.
+/// The workspace and email of a live invite token and whether its person joins on its page, marking
+/// it opened; `None` for an unknown or expired one.
 async fn opened_invite(
     state: &AppState,
     token: &str,
-) -> Result<Option<(String, String)>, db::DbError> {
+) -> Result<Option<(String, String, bool)>, db::DbError> {
     if let Some(found) = crate::invite::by_link(&state.pool, token).await? {
-        return Ok(Some(found));
+        let joins = crate::invite::joins_here(&state.pool, &found.email).await?;
+        return Ok(Some((found.name, found.email, joins.is_some())));
     }
     // Links from before invitations were their own table.
     let hash = auth::hash_token(token);
@@ -478,7 +516,7 @@ async fn opened_invite(
     )
     .execute(&state.pool)
     .await?;
-    Ok(Some((workspace, email)))
+    Ok(Some((workspace, email, false)))
 }
 
 /// A small page in the app's colours; `body` is already escaped HTML.

@@ -217,6 +217,15 @@ impl View {
         self.may(project, Action::ViewProject)
     }
 
+    /// The projects this member manages, whose webhooks they get.
+    pub(crate) fn managed(&self) -> HashSet<ProjectId> {
+        self.projects
+            .keys()
+            .copied()
+            .filter(|&project| self.may(project, Action::ManageProject))
+            .collect()
+    }
+
     /// What this member may do beyond their projects: a client whose copy was made with other
     /// access than this needs a new one.
     pub(crate) fn access(&self) -> (RoleKind, Rights, HashSet<UserId>) {

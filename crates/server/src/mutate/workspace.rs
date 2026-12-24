@@ -52,6 +52,9 @@ impl Write {
         let stored: Vec<String> = (providers.iter())
             .map(|&provider| db::provider_sql(provider).to_owned())
             .collect();
+        if was.providers.iter().any(|kept| !providers.contains(kept)) {
+            self.keeps_a_way_in(used, &stored).await?;
+        }
         sqlx::query!(
             "UPDATE workspaces SET idle_days = $1::int, providers = $2 WHERE id = $3",
             idle_days.map(i32::from),
@@ -74,6 +77,32 @@ impl Write {
             self.audit(Kind::Security, &what).await?;
         }
         self.log_workspace().await
+    }
+
+    /// Refuses to turn a method off when the actor's own is not known (a sign-in from before it was
+    /// kept), or when an owner has no other.
+    async fn keeps_a_way_in(
+        &mut self,
+        used: Option<Provider>,
+        methods: &[String],
+    ) -> Result<(), MutationError> {
+        if used.is_none() {
+            return Err(reject(RejectCode::NotFound));
+        }
+        let locked_out = sqlx::query_scalar!(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM memberships m JOIN identities i ON i.user_id = m.user_id
+                   WHERE m.role = 'owner' AND m.status = 'active'
+                   GROUP BY m.user_id HAVING NOT bool_or(i.provider = ANY($1))
+               ) AS "locked_out!""#,
+            methods
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        if locked_out {
+            return Err(reject(RejectCode::Conflict));
+        }
+        Ok(())
     }
 
     async fn log_workspace(&mut self) -> Result<(), MutationError> {

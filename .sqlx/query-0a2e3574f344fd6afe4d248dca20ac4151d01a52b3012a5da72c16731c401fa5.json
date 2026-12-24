@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n                   SELECT 1 FROM memberships m JOIN identities i ON i.user_id = m.user_id\n                   WHERE m.role = 'owner' AND m.status = 'active'\n                   GROUP BY m.user_id HAVING NOT bool_or(i.provider = ANY($1))\n               ) AS \"locked_out!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "locked_out!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "0a2e3574f344fd6afe4d248dca20ac4151d01a52b3012a5da72c16731c401fa5"
+}

@@ -338,18 +338,22 @@ pub(crate) fn hash_token(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
 }
 
-/// The session, if it is one, and user a bearer credential names for the REST API: a session
-/// access token, or an API token (looked up by its hash, which is all the server keeps).
-pub(crate) async fn api_user(
-    pool: &PgPool,
-    token: &str,
-) -> Result<(Option<Uuid>, UserId), AuthError> {
+/// What a REST request was made with: a sign-in, or an API token of one workspace.
+pub(crate) enum Bearer {
+    Session(Uuid),
+    ApiToken(Uuid),
+}
+
+/// The bearer credential of a REST request and its user: a session access token, or an API token
+/// (looked up by its hash, which is all the server keeps).
+pub(crate) async fn api_user(pool: &PgPool, token: &str) -> Result<(Bearer, UserId), AuthError> {
     if let Ok((session, user)) = authenticate(pool, token).await {
-        return Ok((Some(session), user));
+        return Ok((Bearer::Session(session), user));
     }
     let hash = hash_token(token);
     let found = sqlx::query!(
-        "SELECT id, user_id FROM api_tokens WHERE token_hash = $1 AND revoked_at IS NULL",
+        "SELECT id, workspace_id, user_id FROM api_tokens \
+         WHERE token_hash = $1 AND revoked_at IS NULL",
         &hash
     )
     .fetch_optional(pool)
@@ -367,7 +371,10 @@ pub(crate) async fn api_user(
     {
         tracing::warn!(%error, "api token last use not recorded");
     }
-    Ok((None, UserId::from_uuid(found.user_id)))
+    Ok((
+        Bearer::ApiToken(found.workspace_id),
+        UserId::from_uuid(found.user_id),
+    ))
 }
 
 pub(crate) fn http_client() -> reqwest::Result<reqwest::Client> {
@@ -447,7 +454,11 @@ pub(crate) async fn sign_in(
         user,
         session: Some(session),
     };
-    crate::invite::accept(pool, hub, by, &identity.email).await?;
+    // Anyone can invite any address: someone who is in a workspace already answers each new
+    // invitation on the page its mail links to.
+    if workspaces_of(pool, user).await?.is_empty() {
+        crate::invite::accept(pool, hub, by, &identity.email).await?;
+    }
     let what = format!("Signed in with {}", provider.kind.name());
     note_everywhere(pool, by, Kind::SignIn, &what).await?;
     Ok(tokens)
@@ -533,7 +544,7 @@ async fn github_identity(
         .ok_or(AuthError::NotInvited)?;
     Ok(Identity {
         subject: user.id.to_string(),
-        email,
+        email: email.to_lowercase(),
         name: user.name.or(Some(user.login)),
     })
 }
@@ -664,7 +675,10 @@ async fn try_announce(
 }
 
 /// The workspaces `user` is an active member of.
-async fn workspaces_of(pool: &PgPool, user: UserId) -> Result<Vec<WorkspaceId>, AuthError> {
+pub(crate) async fn workspaces_of(
+    pool: &PgPool,
+    user: UserId,
+) -> Result<Vec<WorkspaceId>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     // RLS `self` policy: this user's own memberships, across workspaces.
     sqlx::query("SELECT set_config('app.user_id', $1, true)")

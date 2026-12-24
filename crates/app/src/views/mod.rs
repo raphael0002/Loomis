@@ -1483,7 +1483,10 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         assignee: issue.assignee,
     };
     if can(&actor, Action::EditIssue, &target) {
-        return None;
+        let dates = matches!(op, Op::UpdateIssue { patch, .. }
+            if patch.due.is_some() || patch.start.is_some());
+        return (dates && !can(&actor, Action::PlanTimeline, &target))
+            .then_some("You can't change dates in this project.");
     }
     Some(if actor.rights.level(Permission::EditTasks) == Level::Own {
         "You can edit only issues assigned to you."
@@ -1652,6 +1655,12 @@ fn refusals(refused: &[client::Rejection], name: impl Fn(&Op) -> Option<String>)
             }
             (Op::SetSecurity { .. }, RejectCode::Invalid) => {
                 "You signed in that way yourself, so it stays on."
+            }
+            (Op::SetSecurity { .. }, RejectCode::Conflict) => {
+                "An owner has no other way to sign in, so it stays on."
+            }
+            (Op::SetSecurity { .. }, RejectCode::NotFound) => {
+                "Sign out and in again first, so Loomis knows which way is yours."
             }
             (_, code) => refusal(code),
         };
