@@ -11,6 +11,49 @@ pub fn day_holds(was: u32, now: u32) -> bool {
     now <= ENTRY_MAX_MINUTES.into() || now <= was
 }
 
+/// Dragging on the calendar sets starts and lengths in steps of these minutes.
+pub const TIME_STEP: u16 = 15;
+
+/// Whether an entry of `minutes` may start `start` minutes after midnight: it ends by the next one.
+/// Only a timer (`timed`) may have run past it.
+pub fn start_fits(start: u16, minutes: u16, timed: bool) -> bool {
+    start < ENTRY_MAX_MINUTES
+        && (timed || u32::from(start) + u32::from(minutes) <= ENTRY_MAX_MINUTES.into())
+}
+
+/// `at` on the nearest step of its day.
+fn snapped(at: i32) -> u16 {
+    let step = i32::from(TIME_STEP);
+    let at = (at + step / 2).div_euclid(step) * step;
+    u16::try_from(at.max(0)).map_or(ENTRY_MAX_MINUTES, |at| at.min(ENTRY_MAX_MINUTES))
+}
+
+/// Where an entry of `minutes` dragged to `at` (minutes after midnight, either side of the day)
+/// starts: on a step, or as late as still fits in the day.
+pub fn snapped_start(at: i32, minutes: u16) -> u16 {
+    snapped(at).min(ENTRY_MAX_MINUTES.saturating_sub(minutes))
+}
+
+/// How long an entry from `start` is once its end is dragged to `at`: a step or more, up to
+/// midnight.
+pub fn snapped_length(start: u16, at: i32) -> u16 {
+    snapped(at)
+        .max(start.saturating_add(TIME_STEP))
+        .min(ENTRY_MAX_MINUTES)
+        .saturating_sub(start)
+}
+
+/// The steps a press at `from` dragged to `to` (minutes after midnight) covers, up or down: where
+/// they start and how long they are.
+pub fn swept(from: i32, to: i32) -> (u16, u16) {
+    let step = i32::from(TIME_STEP);
+    let last = i32::from(ENTRY_MAX_MINUTES) - step;
+    let floor = |at: i32| at.clamp(0, last).div_euclid(step) * step;
+    let (start, end) = (floor(from.min(to)), floor(from.max(to)) + step);
+    let minutes = |at: i32| u16::try_from(at).unwrap_or(0);
+    (minutes(start), minutes(end - start))
+}
+
 /// How many days after today time may be logged on.
 const LOG_AHEAD_DAYS: i32 = 7;
 
@@ -217,6 +260,38 @@ pub fn logged_text(minutes: u32) -> String {
 /// "0:05", "2:05": a running timer.
 pub fn clock_text(minutes: u32) -> String {
     format!("{}:{:02}", minutes / 60, minutes % 60)
+}
+
+/// "09:05 AM": a time of day, from its minutes after midnight.
+pub fn day_clock_text(minute: u16) -> String {
+    let (hour, half) = match minute / 60 % 24 {
+        0 => (12, "AM"),
+        hour @ 1..12 => (hour, "AM"),
+        12 => (12, "PM"),
+        hour => (hour - 12, "PM"),
+    };
+    format!("{hour:02}:{:02} {half}", minute % 60)
+}
+
+/// A time of day as typed, in minutes after midnight: `9`, `9:30`, `14:30`, `9am` or `02:30 PM`.
+pub fn parse_clock(text: &str) -> Option<u16> {
+    let text = text.trim().to_ascii_lowercase();
+    let (clock, half) = match (text.strip_suffix("am"), text.strip_suffix("pm")) {
+        (Some(clock), _) => (clock.trim_end(), Some(0)),
+        (_, Some(clock)) => (clock.trim_end(), Some(12)),
+        _ => (text.as_str(), None),
+    };
+    let (hour, minute) = clock.split_once(':').unwrap_or((clock, "00"));
+    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if !digits(hour) || !digits(minute) || minute.len() != 2 {
+        return None;
+    }
+    let (hour, minute) = (hour.parse::<u16>().ok()?, minute.parse::<u16>().ok()?);
+    let hour = match half {
+        Some(half) => (1..=12).contains(&hour).then_some(hour % 12 + half),
+        None => Some(hour).filter(|hour| *hour < 24),
+    }?;
+    (minute < 60).then_some(hour * 60 + minute)
 }
 
 /// "0:42:10": the sidebar timer card's running clock.

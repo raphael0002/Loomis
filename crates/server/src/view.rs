@@ -187,6 +187,18 @@ impl View {
         })
     }
 
+    /// Whether `row`, written while this member was away, may have changed what they see. Whose
+    /// team someone left is not in the row, so for a team's lead any member's row counts.
+    pub(crate) fn changed_by(&self, row: &Row) -> bool {
+        let leads = self.actor.rights.level(Permission::ApproveTime) == Level::Team;
+        match row {
+            Row::Member(member) => leads || member.user == self.actor.user,
+            Row::Role(role) => role.id == self.role,
+            Row::ProjectMember(member) => member.user == self.actor.user,
+            _ => false,
+        }
+    }
+
     /// The projects this member may read.
     pub(crate) fn reach(&self) -> HashSet<ProjectId> {
         self.projects

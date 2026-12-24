@@ -485,6 +485,7 @@ impl Workspace {
             minutes: log.minutes,
             note: log.note,
             billable: true,
+            started_ms: None,
         };
         let sent = self.send(vec![op], cx);
         if sent {
@@ -583,6 +584,9 @@ impl Workspace {
             billable: None,
             minutes,
             archived: minutes.is_none().then_some(true),
+            note: None,
+            day: None,
+            started_ms: None,
         };
         if let Some(step) = self.edit(vec![op], cx)
             && minutes.is_none()
@@ -606,6 +610,9 @@ impl Workspace {
                 billable: Some(billable),
                 minutes: None,
                 archived: None,
+                note: None,
+                day: None,
+                started_ms: None,
             })
             .collect();
         if let Some(step) = self.edit(ops, cx) {

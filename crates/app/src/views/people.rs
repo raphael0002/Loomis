@@ -29,7 +29,7 @@ use uuid::Uuid;
 use super::{
     ArchivePerson, ChangeProjectRole, ChangeRole, CopyInvite, InvitePeople, OpenPeople,
     ToggleFinance, Workspace,
-    menu::{self, Menu},
+    menu::{self, Menu, Side},
     panel::Aim,
     picker::{Choice, Picker, Value},
 };
@@ -374,10 +374,10 @@ const WALK: menu::Step = |this, forward, window, cx| {
     }
 };
 
-/// `button` with `kind`'s menu under it while that is open.
+/// `button` with `kind`'s menu under it while that is open, their `side` edges level.
 fn with_menu(
     this: &Workspace,
-    kind: Open,
+    (kind, side): (Open, Side),
     button: impl IntoElement,
     window: &Window,
     cx: &mut Context<Workspace>,
@@ -393,7 +393,7 @@ fn with_menu(
         let close = cx.listener(|this, _: &MouseDownEvent, window, cx| {
             this.close_people_popup(window, cx);
         });
-        menu::place(panel, false, 4., window, close)
+        menu::place(panel, side, false, 4., window, close)
     });
     div().relative().child(button).children(panel)
 }
@@ -402,7 +402,7 @@ fn with_menu(
 fn menu_rows(id: &'static str, rows: impl IntoIterator<Item = Stateful<Div>>) -> Stateful<Div> {
     div()
         .id(id)
-        .max_h(px(320.))
+        .max_h(px(430.))
         .overflow_y_scroll()
         .children(rows)
 }

@@ -74,7 +74,12 @@ fn people(report: &Report, model: &client::Model) -> Option<Vec<Person>> {
     Some(members.iter().map(person).collect())
 }
 
-fn charts(report: &Report, dates: (Option<Day>, Option<Day>), finance: bool) -> Vec<Chart> {
+/// The burn charts of someone who sees money or not, and budgets or not.
+fn charts(
+    report: &Report,
+    dates: (Option<Day>, Option<Day>),
+    (finance, budgets): (bool, bool),
+) -> Vec<Chart> {
     let mut charts = vec![burn_chart(
         ("hours-burn", "Hours burn"),
         &report.hours,
@@ -83,7 +88,11 @@ fn charts(report: &Report, dates: (Option<Day>, Option<Day>), finance: bool) -> 
         (&hours_text, &hours_text),
         (
             "No time logged yet. Log some on a task with Shift+T.",
-            "Set an hours budget in Time & budget to plan against it.",
+            if budgets {
+                "Set an hours budget in Time & budget to plan against it."
+            } else {
+                "Hours people logged, added up day by day."
+            },
         ),
     )];
     let money = report.money.as_ref().filter(|_| finance).and_then(|money| {
@@ -125,7 +134,7 @@ impl Workspace {
             Loaded::Ready(report) => Ok(Figures {
                 // The report in hand may be from before a change of role or of finance access.
                 people: people(report, &model).filter(|_| may_dates),
-                charts: charts(report, dates, model.finance()),
+                charts: charts(report, dates, (model.finance(), model.budgets())),
             }),
             Loaded::Loading if self.engine.watch().borrow().connection != Connection::Online => {
                 Err("Its figures come back when you are online.")

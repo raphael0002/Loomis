@@ -85,6 +85,8 @@ struct ProjectLine {
     colour: String,
     standing: Option<Standing>,
     budget: Option<u32>,
+    /// Whether this user sees budgets.
+    budgets: bool,
     /// "$17,400 of $25,000", or hours when the money stays hidden.
     spent: Option<String>,
     /// Its members' names and avatar slots.
@@ -98,10 +100,12 @@ impl ProjectLine {
     fn label(&self) -> String {
         let mut parts = vec![self.name.clone()];
         parts.extend(self.standing.map(|s| standing_text(s).to_owned()));
-        parts.push(
-            self.budget
-                .map_or_else(|| "no budget".to_owned(), |p| format!("{p}% of budget")),
-        );
+        if self.budgets {
+            parts.push(
+                self.budget
+                    .map_or_else(|| "no budget".to_owned(), |p| format!("{p}% of budget")),
+            );
+        }
         parts.push(self.next.clone());
         parts.join(", ")
     }
@@ -1009,6 +1013,7 @@ impl Workspace {
                     colour: project.color.clone(),
                     standing: standing(project_header::project_health(&model, project.id), budget),
                     budget,
+                    budgets: model.budgets(),
                     spent,
                     team: team
                         .into_iter()

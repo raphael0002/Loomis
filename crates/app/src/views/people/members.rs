@@ -16,7 +16,7 @@ use super::{
     super::{
         Workspace,
         conversation::initials,
-        menu::{self, Mark, Text},
+        menu::{self, Mark, Side, Text},
         project_header::avatar_slots,
     },
     Open, Section, WALK, kit, menu_rows, people_count, project_role_label, with_menu,
@@ -954,27 +954,34 @@ fn role_cell(
         .child(div().min_w_0().truncate().child(name))
         .child(ui::icon(Icon::ChevronDown, 12., page.mu2));
     let title = format!("Role of {}", line.name);
-    with_menu(this, Open::Role(user), button, window, cx, |rows, cx| {
-        let items = offered.into_iter().zip(rows);
-        let items: Vec<_> = items
-            .map(|((role, name, about, on), focus)| {
-                let id = format!("role-menu-{name}");
-                let text = Text {
-                    name,
-                    sub: Some(about),
-                    ..Text::default()
-                };
-                menu::item(id, Some(focus), text, on, page)
-                    .py(px(6.))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.close_people_popup(window, cx);
-                        this.give_role(user, role, cx);
-                    }))
-            })
-            .collect();
-        menu::panel(title, 300., page, WALK, cx).child(menu_rows("role-rows", items))
-    })
+    with_menu(
+        this,
+        (Open::Role(user), Side::Left),
+        button,
+        window,
+        cx,
+        |rows, cx| {
+            let items = offered.into_iter().zip(rows);
+            let items: Vec<_> = items
+                .map(|((role, name, about, on), focus)| {
+                    let id = format!("role-menu-{name}");
+                    let text = Text {
+                        name,
+                        sub: Some(about),
+                        ..Text::default()
+                    };
+                    menu::item(id, Some(focus), text, on, page)
+                        .py(px(6.))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_people_popup(window, cx);
+                            this.give_role(user, role, cx);
+                        }))
+                })
+                .collect();
+            menu::panel(title, 300., page, WALK, cx).child(menu_rows("role-rows", items))
+        },
+    )
 }
 
 /// The projects, with a menu that stays open while several are ticked.
@@ -1006,7 +1013,7 @@ fn projects_cell(
         .child(div().min_w_0().truncate().child(text))
         .child(ui::icon(Icon::ChevronDown, 12., page.mu2));
     let kind = Open::Projects(user);
-    with_menu(this, kind, button, window, cx, |rows, cx| {
+    with_menu(this, (kind, Side::Left), button, window, cx, |rows, cx| {
         let items = seats.into_iter().zip(rows).enumerate();
         let items: Vec<_> = items
             .map(|(at, (seat, focus))| {
@@ -1084,26 +1091,33 @@ fn last_cell(
         .text_color(page.tx3)
         .child(div().min_w_0().truncate().child(name))
         .child(ui::icon(Icon::ChevronDown, 12., page.mu2));
-    with_menu(this, Open::Lead(user), button, window, cx, |rows, cx| {
-        let items = leads.into_iter().zip(rows).enumerate();
-        let items: Vec<_> = items
-            .map(|(at, ((lead, name, on), focus))| {
-                let text = Text {
-                    name,
-                    ..Text::default()
-                };
-                menu::item(format!("lead-menu-{at}"), Some(focus), text, on, page).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.close_people_popup(window, cx);
-                        this.set_team_lead(user, lead, cx);
-                    }),
-                )
-            })
-            .collect();
-        let title = "Approves their timesheets";
-        menu::panel(title, 230., page, WALK, cx).child(menu_rows("lead-rows", items))
-    })
+    with_menu(
+        this,
+        (Open::Lead(user), Side::Left),
+        button,
+        window,
+        cx,
+        |rows, cx| {
+            let items = leads.into_iter().zip(rows).enumerate();
+            let items: Vec<_> = items
+                .map(|(at, ((lead, name, on), focus))| {
+                    let text = Text {
+                        name,
+                        ..Text::default()
+                    };
+                    menu::item(format!("lead-menu-{at}"), Some(focus), text, on, page).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_people_popup(window, cx);
+                            this.set_team_lead(user, lead, cx);
+                        }),
+                    )
+                })
+                .collect();
+            let title = "Approves their timesheets";
+            menu::panel(title, 230., page, WALK, cx).child(menu_rows("lead-rows", items))
+        },
+    )
 }
 
 /// The dots at a row's end.
@@ -1130,7 +1144,7 @@ fn more_cell(
         .px_0()
         .size(px(30.))
         .child(ui::icon(Icon::More, 16., page.mu));
-    with_menu(this, kind, button, window, cx, |rows, cx| {
+    with_menu(this, (kind, Side::Right), button, window, cx, |rows, cx| {
         let items = more.into_iter().zip(rows);
         let items: Vec<_> = items
             .map(|((act, name, icon), focus)| {

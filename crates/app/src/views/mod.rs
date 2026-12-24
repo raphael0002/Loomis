@@ -1156,8 +1156,11 @@ impl Workspace {
         if self.mine.is_some() {
             return self.step_mine(rows, window, cx);
         }
-        if self.reports.is_some() || self.timesheet.is_some() {
+        if self.reports.is_some() {
             return;
+        }
+        if self.timesheet.is_some() {
+            return self.enter_calendar(window, cx);
         }
         if self.docs.is_some() {
             return self.step_docs(rows, window, cx);
@@ -1216,6 +1219,9 @@ impl Workspace {
     /// or view name, description edit, title edit, the X selection, panel, then the newest toast.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
+        if self.let_go(cx) {
+            return;
+        }
         if self.bar.menu_open() {
             return self.close_filter_menu(window, cx);
         }
@@ -1285,7 +1291,17 @@ impl Workspace {
 
 /// As [`refused`], for time on `day`: a far-off day, a week sent for approval or a full day.
 fn refused_time(model: &client::Model, op: &Op, day: Option<Day>) -> Option<&'static str> {
-    let new = matches!(op, Op::LogTime { .. });
+    // An entry that moves takes time to its new day, too.
+    let to = match op {
+        Op::UpdateTimeEntry { day: to, .. } => to.filter(|to| Some(*to) != day),
+        _ => None,
+    };
+    let new = to.is_some() || matches!(op, Op::LogTime { .. });
+    let day = if day.is_some_and(|day| model.week_locked(day)) {
+        day
+    } else {
+        to.or(day)
+    };
     if new && day.is_some_and(|day| !loggable(day, planning::today())) {
         Some("Time can be logged from 1 year back to 1 week ahead, so that was not saved.")
     } else if day.is_some_and(|day| model.week_locked(day)) {

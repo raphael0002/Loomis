@@ -33,6 +33,7 @@ use crate::{
 };
 
 mod chart;
+pub(super) use chart::colour as task_colour;
 mod drag;
 mod head;
 mod links;

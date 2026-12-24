@@ -61,7 +61,8 @@ pub(super) fn colour_of(item: &Item) -> Rgba {
     colour(item.color.as_deref(), number)
 }
 
-pub(super) fn colour(color: Option<&str>, number: u32) -> Rgba {
+/// A task's colour on the Timeline and the calendar.
+pub(in crate::views) fn colour(color: Option<&str>, number: u32) -> Rgba {
     let at = usize::try_from(number).unwrap_or(0) % SWATCHES.len();
     let own = theme::hex(SWATCHES[at].1, theme::hex_const(0x0025_63EB));
     color.map_or(own, |color| theme::hex(color, own))

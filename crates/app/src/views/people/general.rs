@@ -8,7 +8,7 @@ use protocol::Op;
 use super::{
     super::{
         ChangeCurrency, ChangeTimeZone, Workspace,
-        menu::{self, Text},
+        menu::{self, Side, Text},
     },
     Open, WALK, kit, with_menu,
 };
@@ -203,23 +203,30 @@ fn makers(
         this.open_people_menu(kind, (MAKERS.len(), now.unwrap_or(0)), window, cx);
     };
     let button = kit::select("project-makers", title, value, page, open, cx);
-    row.child(with_menu(this, kind, button, window, cx, |rows, cx| {
-        let items = MAKERS.iter().zip(rows).enumerate();
-        let items: Vec<_> = items
-            .map(|(at, ((name, _), focus))| {
-                let text = Text {
-                    name: (*name).to_owned(),
-                    ..Text::default()
-                };
-                let pick = cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.set_makers(at, window, cx);
-                });
-                menu::item(*name, Some(focus), text, now == Some(at), page).on_click(pick)
-            })
-            .collect();
-        menu::panel(title, 230., page, WALK, cx).children(items)
-    }))
+    row.child(with_menu(
+        this,
+        (kind, Side::Right),
+        button,
+        window,
+        cx,
+        |rows, cx| {
+            let items = MAKERS.iter().zip(rows).enumerate();
+            let items: Vec<_> = items
+                .map(|(at, ((name, _), focus))| {
+                    let text = Text {
+                        name: (*name).to_owned(),
+                        ..Text::default()
+                    };
+                    let pick = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.set_makers(at, window, cx);
+                    });
+                    menu::item(*name, Some(focus), text, now == Some(at), page).on_click(pick)
+                })
+                .collect();
+            menu::panel(title, 230., page, WALK, cx).children(items)
+        },
+    ))
 }
 
 /// How the app looks and behaves on this computer.
@@ -273,7 +280,8 @@ pub(super) fn preferences(
 }
 
 /// The app in small, in one mode.
-fn picture(mode: Mode) -> Div {
+/// `first` and `last` round its own corners: the frame's mask is square.
+fn picture(mode: Mode, first: bool, last: bool) -> Div {
     let page = tokens::page(mode);
     let bar = |width: f32, colour| div().h(px(5.)).w(px(width)).rounded(px(3.)).bg(colour);
     let side = div()
@@ -282,6 +290,7 @@ fn picture(mode: Mode) -> Div {
         .border_r_1()
         .border_color(page.b1)
         .bg(page.thead)
+        .when(first, |side| side.rounded_l(px(7.)))
         .p(px(7.))
         .flex()
         .flex_col()
@@ -302,6 +311,8 @@ fn picture(mode: Mode) -> Div {
         .flex_1()
         .h_full()
         .bg(page.bg)
+        .when(first, |pane| pane.rounded_l(px(7.)))
+        .when(last, |pane| pane.rounded_r(px(7.)))
         .flex()
         .child(side)
         .child(body)
@@ -310,7 +321,9 @@ fn picture(mode: Mode) -> Div {
 /// A look with its picture; picking it changes the app at once.
 fn look_card(look: Look, on: bool, page: &PageColors) -> Stateful<Div> {
     let name = look.name();
-    let pictures = look.modes().iter().map(|mode| picture(*mode));
+    let modes = look.modes();
+    let pictures = modes.iter().enumerate();
+    let pictures = pictures.map(|(at, mode)| picture(*mode, at == 0, at + 1 == modes.len()));
     div()
         .id(name)
         .debug_selector(move || format!("look-{}", name.to_lowercase().replace(' ', "-")))
@@ -366,7 +379,7 @@ fn zoom(this: &Workspace, page: &PageColors, window: &Window, cx: &mut Context<W
         this.open_people_menu(kind, (ZOOMS.len(), at), window, cx);
     };
     let button = kit::select("zoom", "Interface size", percent(now), page, open, cx);
-    with_menu(this, kind, button, window, cx, |rows, cx| {
+    with_menu(this, (kind, Side::Right), button, window, cx, |rows, cx| {
         let items = ZOOMS.into_iter().zip(rows);
         let items: Vec<_> = items
             .map(|(zoom, focus)| {

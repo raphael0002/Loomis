@@ -23,7 +23,7 @@ use super::{
 };
 use crate::{
     icons::Icon,
-    scale::px,
+    scale::{design, px},
     theme,
     ui::{self, tokens},
     views::{
@@ -50,10 +50,10 @@ pub(super) struct LogBar {
 /// One task a menu offers.
 #[derive(Clone)]
 pub(super) struct Choice {
-    issue: IssueId,
-    title: String,
-    detail: String,
-    colour: String,
+    pub(super) issue: IssueId,
+    pub(super) title: String,
+    pub(super) detail: String,
+    pub(super) colour: String,
 }
 
 impl LogBar {
@@ -137,6 +137,12 @@ impl Workspace {
             .collect()
     }
 
+    /// The task the log bar logs on: the one picked, or the week's first.
+    pub(super) fn log_task(&self) -> Option<Choice> {
+        let picked = self.timesheet.as_ref()?.log.task.clone();
+        picked.or_else(|| self.task_choices(false).into_iter().next())
+    }
+
     /// The menu's pick: the log bar's task, or a new row.
     fn pick_task(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         let adding = self
@@ -173,7 +179,7 @@ impl Workspace {
         if self.week_locked() {
             return self.show_toast("This week is locked", cx);
         }
-        if !self.add_time(issue, day, minutes, note, cx) {
+        if self.add_time(issue, day, minutes, note, None, cx).is_none() {
             return;
         }
         self.show_toast(
@@ -402,6 +408,7 @@ pub(super) fn render(
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
     let log = &screen.log;
+    let wide = design(window.viewport_size().width) >= 600.;
     let timing = log.time.focus_handle(cx).is_focused(window);
     let within = log.typing(window, cx)
         || [&log.task_button, &log.day_button, &log.add]
@@ -410,7 +417,7 @@ pub(super) fn render(
     let note = div()
         .debug_selector(|| "sheet-log-note".to_owned())
         .flex_1()
-        .min_w(px(150.))
+        .min_w(px(120.))
         .child(
             Styled::h(
                 Input::new(&log.note).aria_label("Note").appearance(false),
@@ -432,9 +439,19 @@ pub(super) fn render(
         .items_center()
         .gap(px(8.))
         .child(task_button(sheet, screen, &page, cx))
-        .child(div().w(px(1.)).h(px(20.)).flex_none().bg(page.b1))
+        .when(wide, |bar| {
+            bar.child(div().w(px(1.)).h(px(20.)).flex_none().bg(page.b1))
+        })
         .child(note)
-        .child(day_button(sheet, screen, &page, cx))
-        .child(time_field(&log.time, timing, &page))
-        .child(add)
+        .child(
+            // One piece, so that a narrow bar never leaves its button alone on a line.
+            div()
+                .ml_auto()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(day_button(sheet, screen, &page, cx))
+                .child(time_field(&log.time, timing, &page))
+                .child(add),
+        )
 }

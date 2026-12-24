@@ -317,6 +317,8 @@ pub(super) fn table_head(page: &PageColors) -> Div {
         .px(px(16.))
         .flex()
         .items_center()
+        // Masks are square: the head rounds its own corners inside the card's.
+        .rounded_t(px(13.))
         .bg(page.thead)
         .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)

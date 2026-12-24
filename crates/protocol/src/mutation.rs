@@ -215,9 +215,13 @@ pub enum Op {
         minutes: u16,
         note: String,
         billable: bool,
+        /// When the work began, on `day` (milliseconds since 1970); none when nobody said.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started_ms: Option<i64>,
     },
-    /// Changes your entry's minutes or whether it is billed, or archives it (`archived: false` is
-    /// its Undo).
+    /// Changes your entry: its minutes, whether it is billed, its note, its day and when it began
+    /// (on that day; an entry that has a start moves with a new one). Or archives it
+    /// (`archived: false` is its Undo).
     UpdateTimeEntry {
         id: TimeEntryId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -226,6 +230,12 @@ pub enum Op {
         minutes: Option<u16>,
         #[serde(default)]
         archived: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        day: Option<Day>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started_ms: Option<Set<i64>>,
     },
     /// A member's cost rate (minor units per hour, workspace currency) from `from` on, by
     /// default or for one project. Finance admins only.

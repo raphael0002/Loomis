@@ -735,8 +735,11 @@ impl Connection {
             Some(cursor) if resumable(&mut tx, cursor, head).await? => Some(cursor),
             _ => None,
         };
-        if let Some(cursor) = resume {
-            let changes = missed(&mut tx, cursor, &self.view).await?;
+        let changes = match resume {
+            Some(cursor) => missed(&mut tx, cursor, &self.view).await?,
+            None => None,
+        };
+        if let Some(changes) = changes {
             tx.commit().await?;
             send_delta(socket, changes, head).await?;
         } else {
@@ -776,8 +779,13 @@ async fn resumable(tx: &mut Tx, cursor: i64, head: i64) -> Result<bool, SyncErro
     Ok(behind <= SNAPSHOT_GAP)
 }
 
-/// Missed changes the member may read, each with its stored (= encoded) size.
-async fn missed(tx: &mut Tx, cursor: i64, view: &View) -> Result<Vec<(Change, usize)>, SyncError> {
+/// Missed changes the member may read, each with its stored (= encoded) size. `None` when one of
+/// them changed what they may see: their copy was made with other access, so only a snapshot fits.
+async fn missed(
+    tx: &mut Tx,
+    cursor: i64,
+    view: &View,
+) -> Result<Option<Vec<(Change, usize)>>, SyncError> {
     let rows = sqlx::query!(
         "SELECT sync_id, payload FROM change_log WHERE sync_id > $1 ORDER BY sync_id",
         cursor
@@ -786,7 +794,11 @@ async fn missed(tx: &mut Tx, cursor: i64, view: &View) -> Result<Vec<(Change, us
     .await?;
     let mut changes = Vec::with_capacity(rows.len());
     for row in rows {
-        if let Some(shown) = view.shown(decode_row(&row.payload)?) {
+        let missed = decode_row(&row.payload)?;
+        if view.changed_by(&missed) {
+            return Ok(None);
+        }
+        if let Some(shown) = view.shown(missed) {
             let change = Change {
                 sync_id: row.sync_id,
                 row: shown,
@@ -794,7 +806,7 @@ async fn missed(tx: &mut Tx, cursor: i64, view: &View) -> Result<Vec<(Change, us
             changes.push((change, row.payload.len()));
         }
     }
-    Ok(changes)
+    Ok(Some(changes))
 }
 
 /// The projects a snapshot reads from, for `= ANY`.

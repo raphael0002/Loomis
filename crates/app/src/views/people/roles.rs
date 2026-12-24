@@ -22,7 +22,7 @@ use super::{
     super::{
         Workspace,
         conversation::initials,
-        menu::{self, Mark, Text},
+        menu::{self, Mark, Side, Text},
         project_header::avatar_slots,
     },
     Open, Section, WALK, kit, menu_rows, people_count, with_menu,
@@ -566,24 +566,32 @@ fn new_role(
         .text_color(page.tx3)
         .child(ui::icon(Icon::PlusThin, 14., page.tx3))
         .child("New role");
-    with_menu(this, Open::CopyRole, button, window, cx, |rows, cx| {
-        let items = from.into_iter().zip(rows);
-        let items: Vec<_> = items
-            .map(|((id, name), focus)| {
-                let text = Text {
-                    name: name.clone(),
-                    ..Text::default()
-                };
-                let pick = cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.close_people_popup(window, cx);
-                    this.copy_role(id, window, cx);
-                });
-                menu::item(format!("copy-{name}"), Some(focus), text, false, page).on_click(pick)
-            })
-            .collect();
-        menu::panel("Start from", 230., page, WALK, cx).child(menu_rows("copy-rows", items))
-    })
+    with_menu(
+        this,
+        (Open::CopyRole, Side::Left),
+        button,
+        window,
+        cx,
+        |rows, cx| {
+            let items = from.into_iter().zip(rows);
+            let items: Vec<_> = items
+                .map(|((id, name), focus)| {
+                    let text = Text {
+                        name: name.clone(),
+                        ..Text::default()
+                    };
+                    let pick = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.close_people_popup(window, cx);
+                        this.copy_role(id, window, cx);
+                    });
+                    menu::item(format!("copy-{name}"), Some(focus), text, false, page)
+                        .on_click(pick)
+                })
+                .collect();
+            menu::panel("Start from", 230., page, WALK, cx).child(menu_rows("copy-rows", items))
+        },
+    )
 }
 
 fn unsaved_dot() -> Div {
@@ -686,7 +694,7 @@ fn value(
         .text_color(ink)
         .child(name)
         .child(ui::icon(Icon::ChevronDown, 12., page.mu2));
-    let menu = with_menu(this, kind, button, window, cx, |rows, cx| {
+    let menu = with_menu(this, (kind, Side::Right), button, window, cx, |rows, cx| {
         let items = levels.into_iter().zip(rows);
         let items: Vec<_> = items
             .map(|(level, focus)| {
@@ -867,28 +875,35 @@ fn give(
         .rounded(px(9.))
         .child(ui::icon(Icon::UserPlus, 14., page.tx))
         .child("Give to someone");
-    Some(with_menu(this, kind, button, window, cx, |rows, cx| {
-        let items = takers.into_iter().zip(rows).enumerate();
-        let items: Vec<_> = items
-            .map(|(at, ((user, name, has), focus))| {
-                let slot = slots.get(&user).copied().unwrap_or(at);
-                let text = Text {
-                    name,
-                    hint: has,
-                    mark: Mark::Dot(tokens::avatar(slot, mode).1),
-                    ..Text::default()
-                };
-                let pick = cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.close_people_popup(window, cx);
-                    this.give_role(user, id, cx);
-                });
-                menu::item(format!("give-{at}"), Some(focus), text, false, page).on_click(pick)
-            })
-            .collect();
-        let title = "Their role changes at once";
-        menu::panel(title, 270., page, WALK, cx).child(menu_rows("give-rows", items))
-    }))
+    Some(with_menu(
+        this,
+        (kind, Side::Right),
+        button,
+        window,
+        cx,
+        |rows, cx| {
+            let items = takers.into_iter().zip(rows).enumerate();
+            let items: Vec<_> = items
+                .map(|(at, ((user, name, has), focus))| {
+                    let slot = slots.get(&user).copied().unwrap_or(at);
+                    let text = Text {
+                        name,
+                        hint: has,
+                        mark: Mark::Dot(tokens::avatar(slot, mode).1),
+                        ..Text::default()
+                    };
+                    let pick = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.close_people_popup(window, cx);
+                        this.give_role(user, id, cx);
+                    });
+                    menu::item(format!("give-{at}"), Some(focus), text, false, page).on_click(pick)
+                })
+                .collect();
+            let title = "Their role changes at once";
+            menu::panel(title, 270., page, WALK, cx).child(menu_rows("give-rows", items))
+        },
+    ))
 }
 
 /// The bar under the page while the shown role has changes: who they reach, Discard and Save.

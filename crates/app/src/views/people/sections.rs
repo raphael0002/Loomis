@@ -1,6 +1,8 @@
 //! Settings' plainer sections: Rates, Integrations and Shortcuts.
 use domain::{Day, MembershipStatus, Money, ProjectId, Rate, UserId, default_rate, rate_margin};
-use gpui_kit::{AnyElement, Div, FontWeight, Role, Stateful, div, prelude::*, relative};
+use gpui_kit::{
+    AnyElement, Div, FontWeight, Role, SharedString, Stateful, div, prelude::*, relative,
+};
 
 use super::{
     super::{
@@ -376,38 +378,48 @@ fn automations(page: &tokens::PageColors) -> impl Iterator<Item = Stateful<Div>>
     })
 }
 
+/// One command, the page its keys need, and the keys.
+fn shortcut(
+    at: usize,
+    command: &commands::Command,
+    page: &tokens::PageColors,
+    p: &theme::Palette,
+) -> Stateful<Div> {
+    let keys = command.keys.first().map(|keys| commands::key_label(keys));
+    let label = match &keys {
+        Some(keys) => format!("{}, {keys}", command.name),
+        None => command.name.to_owned(),
+    };
+    let place = div().flex_none().text_size(px(12.5)).text_color(page.mu);
+    div()
+        .id(command.name)
+        .role(Role::ListItem)
+        .aria_label(label)
+        .h(px(44.))
+        .px(px(16.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .text_size(px(13.5))
+        .when(at > 0, |row| row.border_t_1().border_color(page.b1))
+        .child(div().flex_1().min_w_0().truncate().child(command.name))
+        .children(command.page().map(|name| place.child(name)))
+        .children(keys.map(|keys| ui::kbd(keys, p)))
+}
+
 /// Every command Ctrl+K lists, with the keys that run it.
 pub(super) fn shortcuts(p: &theme::Palette) -> Div {
     let page = tokens::page(p.mode);
-    let listed = commands::COMMANDS.iter().filter(|command| command.listed);
-    let rows = listed.enumerate().map(|(at, command)| {
-        let keys = command.keys.first().map(|keys| commands::key_label(keys));
-        let label = match &keys {
-            Some(keys) => format!("{}, {keys}", command.name),
-            None => command.name.to_owned(),
-        };
-        div()
-            .id(("shortcut", at))
-            .role(Role::ListItem)
-            .aria_label(label)
-            .h(px(44.))
-            .px(px(16.))
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .text_size(px(13.5))
-            .when(at > 0, |row| row.border_t_1().border_color(page.b1))
-            .child(div().flex_1().min_w_0().truncate().child(command.name))
-            .children(keys.map(|keys| ui::kbd(keys, p)))
+    let parts = commands::by_heading().into_iter().map(|(heading, listed)| {
+        let rows = listed.into_iter().enumerate();
+        let rows = rows.map(|(at, command)| shortcut(at, command, &page, p));
+        let list = div()
+            .id(SharedString::from(format!("shortcuts-{heading}")))
+            .role(Role::List)
+            .aria_label(heading)
+            .children(rows);
+        kit::part(heading, kit::card(&page).child(list))
     });
     let line = "The main keys. Ctrl+K runs any of these by name.";
-    kit::section("Shortcuts", line, None, &page).child(
-        kit::card(&page).child(
-            div()
-                .id("shortcuts")
-                .role(Role::List)
-                .aria_label("Shortcuts")
-                .children(rows),
-        ),
-    )
+    kit::section("Shortcuts", line, None, &page).children(parts)
 }

@@ -269,5 +269,12 @@ pub(super) fn render(
     let close = cx.listener(|this, _: &MouseDownEvent, window, cx| {
         this.close_work_menu(window, cx);
     });
-    Some(menu::place(panel, above, 6., window, close))
+    Some(menu::place(
+        panel,
+        menu::Side::Left,
+        above,
+        6.,
+        window,
+        close,
+    ))
 }
