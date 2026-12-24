@@ -76,6 +76,10 @@ pub(super) fn render(
     let p = theme::palette(cx);
     let t = tokens::title_bar(p.mode);
     let f = &this.title_focus;
+    // The bar's own widths (`tbar`, `TitleBar.dc.html:15-17`); Ctrl+K still searches in the
+    // smallest, which has no room for the field.
+    let width = crate::scale::design(window.viewport_size().width);
+    let smallest = width <= 460.;
     let left = div()
         .flex()
         .items_center()
@@ -87,21 +91,23 @@ pub(super) fn render(
             p.mode,
             this.title_menu == Some(Menu::Workspace),
         ))
-        .child(div().w(px(1.)).h(px(16.)).mx(px(6.)).bg(t.bd2))
-        .child(arrow(
-            "back",
-            "Back, Alt+Left",
-            Icon::Back,
-            this.history.can_go_back().then_some(&f.back),
-            &t,
-        ))
-        .child(arrow(
-            "forward",
-            "Forward, Alt+Right",
-            Icon::Forward,
-            this.history.can_go_forward().then_some(&f.forward),
-            &t,
-        ));
+        .when(!smallest, |left| {
+            left.child(div().w(px(1.)).h(px(16.)).mx(px(6.)).bg(t.bd2))
+                .child(arrow(
+                    "back",
+                    "Back, Alt+Left",
+                    Icon::Back,
+                    this.history.can_go_back().then_some(&f.back),
+                    &t,
+                ))
+                .child(arrow(
+                    "forward",
+                    "Forward, Alt+Right",
+                    Icon::Forward,
+                    this.history.can_go_forward().then_some(&f.forward),
+                    &t,
+                ))
+        });
     let status = *this.engine.watch().borrow();
     let model = this.engine.model();
     let (waiting, unread) = (model.waiting(), model.unread());
@@ -133,7 +139,10 @@ pub(super) fn render(
                 .window_control_area(WindowControlArea::Drag),
         )
         .child(left)
-        .child(search(&f.search, &t, this.title_menu == Some(Menu::Search)))
+        .when(!smallest, |bar| {
+            let open = this.title_menu == Some(Menu::Search);
+            bar.child(search(&f.search, &t, open, width))
+        })
         .child(div().flex_1())
         .child(right)
         .child(captions(window, &t))
@@ -379,9 +388,10 @@ fn arrow(
         .into_any_element()
 }
 
-/// The field in the middle, centred: `min(460px, 36%)` wide, 30 px tall. Its click opens the jump
-/// list; Ctrl+K opens the command palette, which reaches anything.
-fn search(focus: &FocusHandle, t: &Tokens, open: bool) -> impl IntoElement {
+/// The field in the middle, centred: `min(460px, 36%)` wide, 30 px tall. In a narrow bar it moves
+/// beside the sync state, and shrinks to its icon under 720 px. Its click opens the jump list; Ctrl+K opens the command palette, which reaches anything.
+fn search(focus: &FocusHandle, t: &Tokens, open: bool, bar: f32) -> impl IntoElement {
+    let (beside, icon_only) = (bar <= 900., bar <= 720.);
     let (field, border, hover_border, mu, kbd, tx2) = (t.field, t.bd2, t.bd3, t.mu, t.kbd, t.tx2);
     div()
         .absolute()
@@ -390,11 +400,15 @@ fn search(focus: &FocusHandle, t: &Tokens, open: bool) -> impl IntoElement {
         .right_0()
         .flex()
         .justify_center()
+        .when(beside, |row| row.right(px(236.)).justify_end())
         .child(
             div()
                 .relative()
-                .w(relative(0.36))
-                .max_w(px(460.))
+                .map(|field| match (beside, icon_only) {
+                    (_, true) => field.w(px(30.)),
+                    (true, _) => field.w(px((bar - 500.).min(300.))),
+                    _ => field.w(relative(0.36)).max_w(px(460.)),
+                })
                 .child(
                     focusable(div().id("search"), focus)
                         .debug_selector(|| "search".to_owned())
@@ -403,8 +417,8 @@ fn search(focus: &FocusHandle, t: &Tokens, open: bool) -> impl IntoElement {
                         .occlude()
                         .w_full()
                         .h(px(30.))
-                        .pl(px(10.))
-                        .pr(px(5.))
+                        .when(!icon_only, |field| field.pl(px(10.)).pr(px(5.)))
+                        .when(icon_only, gpui_kit::Styled::justify_center)
                         .rounded(px(9.))
                         .bg(field)
                         .border_color(border)
@@ -419,29 +433,34 @@ fn search(focus: &FocusHandle, t: &Tokens, open: bool) -> impl IntoElement {
                             window.dispatch_action(Box::new(ToggleSearchMenu), cx);
                         })
                         .child(ui::icon(Icon::Search, 14., mu))
-                        .child(
-                            div()
-                                .flex_1()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child("Search tasks, projects and people"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(3.))
-                                .child(key_chip("Ctrl", kbd, border, tx2))
-                                .child(key_chip("K", kbd, border, tx2)),
-                        ),
+                        .when(!icon_only, |field| {
+                            field
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child("Search tasks, projects and people"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap(px(3.))
+                                        .child(key_chip("Ctrl", kbd, border, tx2))
+                                        .child(key_chip("K", kbd, border, tx2)),
+                                )
+                        }),
                 )
-                .when(open, |wrap| wrap.child(search_menu(t))),
+                .when(open, |wrap| {
+                    wrap.child(search_menu(t).when(icon_only, |menu| menu.left_auto().w(px(300.))))
+                }),
         )
 }
 
 /// The jump list under the search field: the places the design lists. Its project and count
 /// rows are not built yet (GAPS J1 to J3).
-fn search_menu(t: &Tokens) -> impl IntoElement {
+fn search_menu(t: &Tokens) -> Stateful<Div> {
     div()
         .id("search-menu")
         .absolute()

@@ -16,7 +16,7 @@ pub(crate) const BUTTON: &str = "theme";
 
 const SWEEP: Duration = Duration::from_millis(280);
 const OPEN: Duration = Duration::from_millis(460);
-/// The colour's soft front reaches this far to each side of its edge.
+/// The colour's soft front reaches this far to each side of its edge: twice its blur.
 const FRONT: f32 = 56.;
 /// The soft edge the page opens with: this many bands, each this wide.
 const BANDS: u8 = 12;
@@ -143,7 +143,7 @@ fn disc(centre: Point<Pixels>, radius: Pixels) -> Bounds<Pixels> {
 /// The colour out to `radius`, fading across its edge: solid up to where the blur begins.
 fn sweep(from: Point<Pixels>, radius: Pixels, colour: Rgba, window: &mut Window) {
     let round = disc(from, radius);
-    let front = BoxShadow::new(px(0.), px(0.), colour.into()).blur_radius(px(FRONT));
+    let front = BoxShadow::new(px(0.), px(0.), colour.into()).blur_radius(px(FRONT / 2.));
     window.paint_drop_shadows(round, Corners::all(radius), &[front]);
     let solid = (radius - px(FRONT)).max(px(0.));
     window.paint_quad(quad(

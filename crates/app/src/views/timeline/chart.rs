@@ -527,11 +527,6 @@ fn chevron(
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let (key, open, hov) = (group.key, group.open, page.hov);
-    let icon = if open {
-        Icon::ChevronDown
-    } else {
-        Icon::Chevron
-    };
     div()
         .id(("timeline-toggle", at))
         .debug_selector(move || format!("timeline-toggle-{at}"))
@@ -563,7 +558,7 @@ fn chevron(
                 cx.notify();
             }
         }))
-        .child(ui::icon(icon, 14., page.mu))
+        .child(motion::fold(("timeline-fold", at), open, 14., page.mu))
 }
 
 fn group_line(
