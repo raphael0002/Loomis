@@ -386,15 +386,44 @@ impl Workspace {
         self.insights.as_ref().map(|screen| scope(screen.project))
     }
 
-    /// Keeps the report of `project`, or of all of them, loaded; the demo reads its own.
-    pub(super) fn watch_insights(&mut self, project: Option<ProjectId>, cx: &mut Context<Self>) {
-        let scope = scope(project);
+    /// The reports the open page draws from.
+    fn insights_wanted(&self) -> Vec<InsightsOf> {
+        if let Some(scope) = self.insights_of() {
+            return vec![scope];
+        }
+        // The demo's reports know no sprints.
+        if self.sprints.is_some() && cfg!(not(feature = "demo")) {
+            return self.selected.map(InsightsOf::Project).into_iter().collect();
+        }
+        if self.reports.is_none() && self.home().is_none() {
+            return Vec::new();
+        }
+        let model = self.engine.model();
+        let mut projects: Vec<_> = model
+            .projects()
+            .filter(|p| !p.archived)
+            .map(|p| p.id)
+            .collect();
+        projects.sort_unstable();
+        let projects = projects.into_iter().map(InsightsOf::Project);
+        std::iter::once(InsightsOf::Workspace)
+            .chain(projects)
+            .collect()
+    }
+
+    /// Keeps those reports loaded and no others; the demo reads its own.
+    pub(super) fn follow_insights(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.insights_wanted();
+        if wanted == self.watched {
+            return;
+        }
+        self.watched.clone_from(&wanted);
         #[cfg(not(feature = "demo"))]
-        self.engine.open_insights(Some(scope));
+        self.engine.open_insights(wanted);
         #[cfg(feature = "demo")]
         if let Err(error) = self
             .engine
-            .open_seeded_insights(scope, include_str!("../../assets/demo/insights.json"))
+            .open_seeded_insights(wanted, include_str!("../../assets/demo/insights.json"))
         {
             self.show_toast(error.to_string(), cx);
         }
@@ -430,7 +459,6 @@ impl Workspace {
                 buttons: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
                 tiles: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
             });
-            self.watch_insights(None, cx);
         }
         if let Some(screen) = &self.insights {
             screen.focus.focus(window, cx);
@@ -443,7 +471,6 @@ impl Workspace {
         if self.insights.take().is_none() {
             return false;
         }
-        self.engine.open_insights(None);
         self.focus.focus(window, cx);
         true
     }
@@ -517,7 +544,6 @@ impl Workspace {
         {
             screen.project = project;
             screen.hov = None;
-            self.watch_insights(project, cx);
         }
         cx.notify();
     }

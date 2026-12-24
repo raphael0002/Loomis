@@ -91,8 +91,6 @@ pub(super) struct Screen {
     finish: FocusHandle,
     closing: Option<change::Closing>,
     plan: FocusHandle,
-    /// The project whose report was last asked for, for the work left.
-    watching: Option<ProjectId>,
 }
 
 pub(super) fn actions(
@@ -192,7 +190,6 @@ impl Workspace {
                 finish: cx.focus_handle().tab_stop(true),
                 closing: None,
                 plan: cx.focus_handle().tab_stop(true),
-                watching: None,
             };
             screen.focus.focus(window, cx);
             self.sprints = Some(screen);
@@ -206,7 +203,6 @@ impl Workspace {
         if self.sprints.take().is_none() {
             return backlog;
         }
-        self.engine.open_insights(None);
         self.focus.focus(window, cx);
         true
     }
@@ -414,11 +410,6 @@ pub(super) fn render(
     let sprints = this.read_sprints(project);
     let day = today();
     let width = this.page_width(window);
-    if this.sprints.as_ref()?.watching != Some(project) {
-        this.engine
-            .open_insights(Some(client::InsightsOf::Project(project)));
-        this.sprints.as_mut()?.watching = Some(project);
-    }
     let burn = sprints
         .current
         .as_ref()

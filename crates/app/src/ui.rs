@@ -805,11 +805,32 @@ pub(crate) fn breadcrumb(
 pub(crate) fn stat(
     name: impl Into<SharedString>,
     value: String,
-    (detail, ink): (String, Rgba),
+    detail: (String, Rgba),
     track: Div,
     p: &Palette,
 ) -> Stateful<Div> {
-    let (name, page) = (name.into(), tokens::page(p.mode));
+    stat_cell(name.into(), value, detail, None, p).child(track)
+}
+
+/// The same cell with where its figure came from beside it, in the place of the bar.
+pub(crate) fn stat_trend(
+    name: impl Into<SharedString>,
+    value: String,
+    detail: (String, Rgba),
+    trend: Option<AnyElement>,
+    p: &Palette,
+) -> Stateful<Div> {
+    stat_cell(name.into(), value, detail, trend, p)
+}
+
+fn stat_cell(
+    name: SharedString,
+    value: String,
+    (detail, ink): (String, Rgba),
+    trend: Option<AnyElement>,
+    p: &Palette,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
     div()
         .id(name.clone())
         .role(Role::Group)
@@ -836,10 +857,18 @@ pub(crate) fn stat(
                 .gap(px(8.))
                 .h(px(17.))
                 .text_color(page.mu)
-                .child(div().flex_none().text_size(px(12.5)).child(name))
                 .child(
                     div()
+                        .flex_1()
                         .min_w_0()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(relative(0.7))
                         .truncate()
                         .text_size(px(12.))
                         .text_color(ink)
@@ -848,12 +877,31 @@ pub(crate) fn stat(
         )
         .child(
             div()
-                .truncate()
-                .text_size(px(20.))
-                .line_height(px(26.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(page.tx)
-                .child(value),
+                .flex()
+                .items_end()
+                .justify_between()
+                .gap(px(10.))
+                .h(px(26.))
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w_full()
+                        .truncate()
+                        .text_size(px(20.))
+                        .line_height(px(26.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(page.tx)
+                        .child(value),
+                )
+                .children(trend.map(|trend| {
+                    // Taller than its row on purpose: it reaches into the cell's padding.
+                    div()
+                        .flex_basis(px(112.))
+                        .flex_shrink(1.)
+                        .min_w(px(40.))
+                        .h(px(34.))
+                        .mb(px(-13.))
+                        .child(trend)
+                })),
         )
-        .child(track)
 }

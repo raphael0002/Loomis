@@ -150,19 +150,12 @@ impl Workspace {
         })
     }
 
-    /// A row's press opens it in place, or closes it. One at a time: the server keeps one
-    /// project's figures up to date for this window.
+    /// A row's press opens it in place, or closes it. One at a time.
     pub(super) fn toggle_report(&mut self, project: ProjectId, cx: &mut Context<Self>) {
         let Some(screen) = &mut self.reports else {
             return;
         };
-        if screen.open == Some(project) {
-            screen.open = None;
-            self.engine.open_insights(None);
-        } else {
-            screen.open = Some(project);
-            self.watch_insights(Some(project), cx);
-        }
+        screen.open = (screen.open != Some(project)).then_some(project);
         cx.notify();
     }
 }

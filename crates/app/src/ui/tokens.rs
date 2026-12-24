@@ -21,6 +21,30 @@ pub(crate) const fn argb(value: u32) -> Rgba {
 /// Pure white, and the keyboard focus ring (the design has none; it uses the search field's
 /// focus colour).
 pub(crate) const WHITE: Rgba = argb(0xFFFFFFFF);
+/// A project's colour in a chart: the picker's own colours have a lighter one for dark cards
+/// (`PJ`, `Dashboard.dc.html:218`); any other colour stays as it is.
+pub(crate) fn series(colour: Rgba, mode: Mode) -> Rgba {
+    const DARK: [(Rgba, Rgba); 7] = [
+        (argb(0x6366F1FF), argb(0x818CF8FF)),
+        (argb(0x0D9488FF), argb(0x2DD4BFFF)),
+        (argb(0xEA580CFF), argb(0xFB923CFF)),
+        (argb(0xDB2777FF), argb(0xF472B6FF)),
+        (argb(0x71717AFF), argb(0xA1A1AAFF)),
+        (argb(0x52525BFF), argb(0xA1A1AAFF)),
+        (argb(0x16A34AFF), argb(0x4ADE80FF)),
+    ];
+    let lighter = || DARK.iter().find(|(light, _)| *light == colour);
+    match mode {
+        Mode::Light => colour,
+        Mode::Dark => lighter().map_or(colour, |(_, dark)| *dark),
+    }
+}
+
+/// Money over time, whatever the project.
+pub(crate) fn money_series(mode: Mode) -> Rgba {
+    series(argb(0x0D9488FF), mode)
+}
+
 pub(crate) const FOCUS_RING: Rgba = argb(0x6366F1FF);
 /// The Inbox's kind badges, the same in both themes (`Inbox.dc.html:181`).
 pub(crate) const KIND_MENTION: Rgba = argb(0x6366F1FF);

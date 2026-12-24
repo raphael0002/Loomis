@@ -188,7 +188,6 @@ impl Workspace {
         if self.reports.take().is_none() {
             return false;
         }
-        self.engine.open_insights(None);
         self.focus.focus(window, cx);
         true
     }
