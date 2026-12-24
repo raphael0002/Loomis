@@ -1692,6 +1692,10 @@ fn subject(op: &Op, model: &client::Model) -> Option<String> {
         Op::CreateProject { name, .. } => Some(name.clone()),
         Op::UpdateIssue { id, .. }
         | Op::MoveIssue { id, .. }
+        Op::PostMessage { channel, .. } => Some(format!(
+            "Your message {}",
+            chat::place_name(model, *channel)
+        )),
         | Op::PurgeIssue { id }
         | Op::CreateComment { issue: id, .. }
         | Op::StartTimer { issue: id, .. }
@@ -1726,6 +1730,9 @@ fn refusals(refused: &[client::Rejection], name: impl Fn(&Op) -> Option<String>)
             }
             (Op::SetSecurity { .. }, RejectCode::Invalid) => {
                 "You signed in that way yourself, so it stays on."
+            (Op::PostMessage { share: None, .. }, _) => {
+                "The server did not take it. What you wrote is back where you wrote it."
+            }
             }
             (Op::SetSecurity { .. }, RejectCode::Conflict) => {
                 "An owner has no other way to sign in, so it stays on."

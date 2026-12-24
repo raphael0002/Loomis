@@ -61,7 +61,8 @@ struct Upload {
     key: Uuid,
     name: String,
     size: Option<u64>,
-    source: Source,
+    /// Where it is read from; nowhere for one that is there already.
+    source: Option<Source>,
     state: Progress,
     /// Reads and sends it; a cross stops it.
     run: Option<Task<()>>,
@@ -81,7 +82,6 @@ enum Progress {
 
 /// A sent message being changed.
 pub(super) struct Edit {
-    pub(super) spot: Spot,
     pub(super) input: Entity<TextareaState>,
     _events: Subscription,
 }
@@ -232,11 +232,9 @@ impl Workspace {
         {
             return Some((composer.input.clone(), *channel));
         }
-        let edit = chat
-            .editing
-            .as_ref()
-            .filter(|e| e.input.entity_id() == id)?;
-        Some((edit.input.clone(), self.channel_of(edit.spot.1)?))
+        let mut edits = chat.editing.iter();
+        let (spot, edit) = edits.find(|(_, edit)| edit.input.entity_id() == id)?;
+        Some((edit.input.clone(), self.channel_of(spot.1)?))
     }
 
     pub(super) fn send_message(
@@ -297,6 +295,57 @@ impl Workspace {
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
         cx.notify();
+    }
+
+    /// What the server did not take goes back to where it was written, before anything typed there
+    /// since.
+    pub(in crate::views) fn put_back(
+        &mut self,
+        refused: &[client::Rejection],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for rejection in refused.iter().rev() {
+            let Op::PostMessage {
+                channel,
+                thread,
+                text,
+                files,
+                card,
+                share: None,
+                ..
+            } = &rejection.op
+            else {
+                continue;
+            };
+            let files: Vec<Upload> = {
+                let model = self.engine.model();
+                let files = files.iter().filter_map(|id| model.uploaded_file(*id));
+                let upload = |file: &protocol::MessageFile| Upload {
+                    key: Uuid::now_v7(),
+                    name: file.name.clone(),
+                    size: Some(file.size),
+                    source: None,
+                    state: Progress::Ready(file.id),
+                    run: None,
+                };
+                files.map(upload).collect()
+            };
+            let composer = self.composer((*channel, *thread), window, cx);
+            composer.files.splice(0..0, files);
+            composer.card = composer.card.or(*card);
+            let newer = composer.input.read(cx).value();
+            let both = if newer.trim().is_empty() {
+                text.clone()
+            } else if text.is_empty() {
+                newer.to_string()
+            } else {
+                format!("{text}\n{newer}")
+            };
+            composer
+                .input
+                .update(cx, |input, cx| input.set_value(both, window, cx));
+        }
     }
 
     /// Writes `text` where the cursor of `place` is; `apart` puts a space before it when one is
@@ -375,7 +424,7 @@ impl Workspace {
                 key,
                 name,
                 size: None,
-                source,
+                source: Some(source),
                 state: Progress::Sending,
                 run: None,
             });
@@ -402,7 +451,9 @@ impl Workspace {
         let Some(file) = self.file(place, key) else {
             return;
         };
-        let (name, source) = (file.name.clone(), file.source.clone());
+        let (name, Some(source)) = (file.name.clone(), file.source.clone()) else {
+            return;
+        };
         let run = cx.spawn(async move |this, cx| {
             let named = name.clone();
             let read = cx.background_executor().spawn(async move {
@@ -555,6 +606,9 @@ impl Workspace {
         let (Some(text), Some(chat)) = (text, &mut self.chat) else {
             return;
         };
+        if let Some(edit) = chat.editing.get(&spot) {
+            return edit.input.update(cx, |input, cx| input.focus(window, cx));
+        }
         let end = text.len();
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -566,26 +620,27 @@ impl Workspace {
             input.focus(window, cx);
             input.set_selected_range(end..end, cx);
         });
-        let events = cx.subscribe_in(
-            &input,
-            window,
-            |this, input, event, window, cx| match event {
-                InputEvent::PressEnter {
-                    secondary: false,
-                    shift: false,
-                } => this.save_edit(window, cx),
-                InputEvent::Change => {
-                    this.mention_typed(input.entity_id(), cx);
-                    cx.notify();
-                }
-                _ => {}
-            },
-        );
-        chat.editing = Some(Edit {
-            spot,
+        let events =
+            cx.subscribe_in(
+                &input,
+                window,
+                move |this, input, event, window, cx| match event {
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false,
+                    } => this.save_edit(spot, window, cx),
+                    InputEvent::Change => {
+                        this.mention_typed(input.entity_id(), cx);
+                        cx.notify();
+                    }
+                    _ => {}
+                },
+            );
+        let edit = Edit {
             input,
             _events: events,
-        });
+        };
+        chat.editing.insert(spot, edit);
         let log = chat.log(spot.0);
         let at = log.lines.iter().position(|l| l.message() == Some(spot.1));
         if let Some(at) = at.filter(|_| !log.at_end()) {
@@ -594,11 +649,11 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn save_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = self.chat.as_ref().and_then(|chat| chat.editing.as_ref()) else {
+    fn save_edit(&mut self, spot: Spot, window: &mut Window, cx: &mut Context<Self>) {
+        let edit = self.chat.as_ref().and_then(|chat| chat.editing.get(&spot));
+        let Some(raw) = edit.map(|edit| edit.input.read(cx).value().to_string()) else {
             return;
         };
-        let (spot, raw) = (edit.spot, edit.input.read(cx).value().to_string());
         let op = {
             let model = self.engine.model();
             let Some(message) = model.message(spot.1) else {
@@ -623,17 +678,54 @@ impl Workspace {
             }
             Err(_) => return self.show_toast(too_long(), cx),
         }
-        self.cancel_edit(window, cx);
+        self.end_edit(spot, window, cx);
     }
 
-    /// True if a message was being changed; it stays as it was.
+    /// True if a message on the screen was being changed; it stays as it was.
     pub(super) fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let edit = self.chat.as_mut().and_then(|chat| chat.editing.take());
-        let Some(edit) = edit else {
-            return false;
-        };
-        self.write_message(edit.spot.0, window, cx);
-        true
+        let spot = self.chat.as_ref().and_then(|chat| {
+            let shown = |(side, id): Spot| {
+                let mut lines = chat.log(side).lines.iter();
+                (side == Side::Log || chat.thread.is_some())
+                    && lines.any(|line| line.message() == Some(id))
+            };
+            let edits = chat.editing.iter().filter(|(spot, _)| shown(**spot));
+            let here = |edit: &Edit| edit.input.focus_handle(cx).is_focused(window);
+            let edit = edits.max_by_key(|(_, edit)| here(edit));
+            edit.map(|(spot, _)| *spot)
+        });
+        if let Some(spot) = spot {
+            self.end_edit(spot, window, cx);
+        }
+        spot.is_some()
+    }
+
+    fn end_edit(&mut self, spot: Spot, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chat) = &mut self.chat {
+            chat.editing.remove(&spot);
+        }
+        self.write_message(spot.0, window, cx);
+    }
+
+    /// Something else opens: the messages being changed stay so only where the text differs.
+    pub(super) fn close_idle_edits(&mut self, cx: &gpui_kit::App) {
+        let model = self.engine.model();
+        if let Some(chat) = &mut self.chat {
+            chat.editing.retain(|(_, id), edit| {
+                let text = edit.input.read(cx).value();
+                (model.message(*id)).is_some_and(|message| *text != *message.text)
+            });
+        }
+    }
+
+    /// Whether this person may write in `place`, and whether they have to join its channel first.
+    pub(super) fn writes(&self, (channel, thread): Place) -> Option<(bool, bool)> {
+        let model = self.engine.model();
+        let (actor, room) = (model.actor(None)?, model.room(channel)?);
+        let join = thread.is_none()
+            && !room.member
+            && domain::can_add_to_channel(&actor, room, actor.kind, actor.status);
+        Some((domain::can_post(&actor, room), join))
     }
 
     /// The composer under `side`, or why this person cannot write there.
@@ -646,16 +738,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let place = self.writing_place(side)?;
-        let (post, join, name) = {
-            let model = self.engine.model();
-            let (actor, room) = (model.actor(None)?, model.room(place.0)?);
-            let post = domain::can_post(&actor, room);
-            let join =
-                !room.member && domain::can_add_to_channel(&actor, room, actor.kind, actor.status);
-            let name = channel_title(&model, model.channel(place.0)?);
-            (post, join, name)
-        };
-        if side == Side::Log && join {
+        let (post, join) = self.writes(place)?;
+        if join {
+            let name = {
+                let model = self.engine.model();
+                channel_title(&model, model.channel(place.0)?)
+            };
             return Some(join_bar(place.0, &name, p, cx));
         }
         if !post {
@@ -1002,6 +1090,7 @@ fn card_chip(
 
 /// The field in place of a message's text while it is being changed.
 pub(super) fn editor(
+    spot: Spot,
     input: &Entity<TextareaState>,
     p: &Palette,
     window: &Window,
@@ -1035,10 +1124,12 @@ pub(super) fn editor(
         )
         .child(
             kit::primary(
-                "chat-edit-save",
+                format!("chat-edit-save-{}-{}", spot.0.name(), spot.1),
                 "Save, Enter",
                 &page,
-                Workspace::save_edit,
+                move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+                    this.save_edit(spot, window, cx);
+                },
                 cx,
             )
             .h(px(28.))

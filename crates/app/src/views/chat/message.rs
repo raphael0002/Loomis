@@ -443,8 +443,7 @@ fn message(
     let flashing = chat.flash.as_ref().is_some_and(|(lit, _)| *lit == id);
     let still = cx.reduce_motion();
     let rises = chat.log(side).rises(id, cx.background_executor().now());
-    let edited = chat.editing.as_ref().filter(|edit| edit.spot == spot);
-    let editor = edited.map(|edit| edit.input.clone());
+    let editor = chat.editing.get(&spot).map(|edit| edit.input.clone());
     let pictures: HashMap<AttachmentId, Arc<Image>> = shown
         .files
         .iter()
@@ -580,7 +579,7 @@ fn body(
         return (left, column.child(gone).children(answers(shown, p, cx)));
     }
     let text = match editor {
-        Some(input) => Some(super::compose::editor(&input, p, window, cx).into_any_element()),
+        Some(input) => Some(super::compose::editor(spot, &input, p, window, cx).into_any_element()),
         None => (!shown.text.text.is_empty()).then(|| {
             let ink = if shown.sending { page.mu } else { page.tx };
             let id = SharedString::from(format!("chat-text-{}-{}", spot.0.name(), shown.id));

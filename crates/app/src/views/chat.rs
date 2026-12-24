@@ -167,7 +167,8 @@ pub(super) struct Chat {
     seek: Option<MessageId>,
     flash: Option<(MessageId, Task<()>)>,
     composers: HashMap<Place, compose::Composer>,
-    editing: Option<compose::Edit>,
+    /// Sent messages being changed; one out of sight waits like a draft.
+    editing: HashMap<Spot, compose::Edit>,
     hovered: Option<Spot>,
     menu: Menu<menus::Kind>,
     menu_at: Bounds<Pixels>,
@@ -362,7 +363,7 @@ impl Chat {
             seek: None,
             flash: None,
             composers: HashMap::new(),
-            editing: None,
+            editing: HashMap::new(),
             hovered: None,
             menu: Menu::new(),
             menu_at: Bounds::default(),
@@ -463,7 +464,7 @@ impl Workspace {
             return;
         };
         match chat.open {
-            Some(open) if chat.tab == Tab::Messages => {
+            Some(open) if chat.tab == Tab::Messages && !(single && chat.reading) => {
                 chat.place(list::row_name(open), cx).focus(window, cx);
             }
             _ => {
@@ -477,6 +478,7 @@ impl Workspace {
     /// The Inbox closed: nothing is on the screen any more.
     pub(super) fn leave_chat(&mut self) {
         if let Some(chat) = &mut self.chat {
+        let single = self.room(window).single;
             chat.menu.close();
             chat.dialog = None;
             chat.hovered = None;
@@ -530,7 +532,6 @@ impl Workspace {
         }
         chat.open = Some(channel);
         chat.thread = None;
-        chat.editing = None;
         chat.hovered = None;
         chat.seek = None;
         chat.new_after = new_after;
@@ -553,7 +554,6 @@ impl Workspace {
         if chat.thread != Some(root) {
             chat.thread = Some(root);
             chat.answers = talk::Log::new();
-            chat.editing = None;
             self.engine.open_chat(chat.open, Some(root));
         }
         self.write_message(Side::Thread, window, cx);
@@ -577,6 +577,7 @@ impl Workspace {
 
     /// Shows a message where it was written, and marks it for a moment.
     pub(super) fn go_to_message(
+            self.close_idle_edits(cx);
         &mut self,
         id: MessageId,
         window: &mut Window,
@@ -772,11 +773,15 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The cursor goes to the composer under `side`.
+    /// The cursor goes to the composer under `side`; where there is none, the list has the keyboard.
     fn write_message(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(place) = self.writing_place(side) {
-            let input = self.composer(place, window, cx).input.clone();
-            input.update(cx, |input, cx| input.focus(window, cx));
+        let place = self.writing_place(side);
+        match place.filter(|place| self.writes(*place) == Some((true, false))) {
+            Some(place) => {
+                let input = self.composer(place, window, cx).input.clone();
+                input.update(cx, |input, cx| input.focus(window, cx));
+            }
+            None => self.focus_chat(window, cx),
         }
         cx.notify();
     }
