@@ -382,18 +382,14 @@ fn toolbar(
             }))
         })
         .collect();
-    let bar = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(10.))
-        .child(
+    let bar = div().flex().flex_wrap().items_center().gap(px(10.)).child(
+        div().flex_auto().flex().child(
             segmented::track("git-tabs", "GitHub", Size::Large, p.mode)
                 .max_w_full()
                 .flex_wrap()
                 .children(tabs),
-        )
-        .child(div().flex_1());
+        ),
+    );
     if tab != Tab::Pulls {
         return bar;
     }

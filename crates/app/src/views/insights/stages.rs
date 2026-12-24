@@ -157,6 +157,7 @@ fn waiting_row(hours: u32, page: &PageColors) -> Stateful<Div> {
         )))
         .min_h(px(34.))
         .px(px(11.))
+        .py(px(6.))
         .rounded(px(9.))
         .border_1()
         .border_color(page.b1)
@@ -164,14 +165,15 @@ fn waiting_row(hours: u32, page: &PageColors) -> Stateful<Div> {
         .items_center()
         .gap(px(8.))
         .text_size(px(12.5))
-        .child(div().flex_1().child("Waiting before work starts"))
+        .child(div().flex_1().min_w_0().child("Waiting before work starts"))
         .child(
             div()
                 .font_weight(FontWeight::MEDIUM)
                 .font_features(theme::tabular())
+                .flex_none()
                 .child(days),
         )
-        .child(div().text_color(page.mu).child("not counted"))
+        .child(div().flex_none().text_color(page.mu).child("not counted"))
 }
 
 /// Each person's tasks in progress against the limit, filled for the ones in this project.
