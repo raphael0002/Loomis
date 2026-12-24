@@ -1,7 +1,9 @@
 //! Settings, opened on its Members (Ctrl+Shift+M): everyone in the workspace with their role and
-//! invite state (`people/members.rs`), and the other sections (`people/sections.rs`). Admins
+//! invite state (`people/members.rs`), the company calendar (`people/calendar.rs`) and the other sections
+//! (`people/sections.rs`). Admins
 //! invite by email (I), change roles (R, Shift+R) and archive (Shift+Delete); anyone copies an
 //! invite (Shift+C). Who may do what comes from `domain`.
+mod calendar;
 mod members;
 mod sections;
 
@@ -761,7 +763,9 @@ pub(super) fn render(
     let focus = people.focus.clone();
     let scroll = people.scroll.clone();
     let body = match section {
-        Section::General => sections::general(this, p.mode),
+        Section::General => {
+            sections::general(this, p.mode).child(calendar::section(this, &page, cx))
+        }
         Section::Members => members::render(this, &shown, &p, window, cx)?,
         Section::Roles => sections::roles(&page),
         Section::Rates => sections::rates(this, &page),
