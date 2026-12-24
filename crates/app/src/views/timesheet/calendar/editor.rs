@@ -408,6 +408,7 @@ pub(super) fn popover(
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(page.tx)
                         .line_clamp(3)
+                        .text_ellipsis()
                         .child(block.title.clone()),
                 )
                 .children([block.detail.clone(), when].map(|line| {

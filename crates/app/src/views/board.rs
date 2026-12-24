@@ -235,7 +235,7 @@ impl Render for DraggedCard {
             .child(
                 div()
                     .when(row, Styled::whitespace_nowrap)
-                    .when(!row, |title| title.line_clamp(2))
+                    .when(!row, |title| title.line_clamp(2).text_ellipsis())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.title.clone()),
             )
@@ -1146,6 +1146,7 @@ fn card_body(card: &Card, row: usize, p: &theme::Palette) -> Div {
         .child(
             div()
                 .line_clamp(2)
+                .text_ellipsis()
                 .text_size(px(13.5))
                 .line_height(relative(1.35))
                 .font_weight(FontWeight::MEDIUM)
@@ -1156,6 +1157,7 @@ fn card_body(card: &Card, row: usize, p: &theme::Palette) -> Div {
             body.child(
                 div()
                     .line_clamp(2)
+                    .text_ellipsis()
                     .text_size(px(12.5))
                     .line_height(relative(1.5))
                     .text_color(page.mu)

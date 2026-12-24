@@ -21,6 +21,7 @@ use gpui_kit::{
     prelude::*,
     relative, transparent_black,
 };
+use protocol::MyWorkspace;
 use protocol::{Me, Provider, Tokens};
 use tokio::{
     runtime::Handle,
@@ -106,6 +107,7 @@ fn address(typed: &str) -> String {
 }
 
 /// Who signed in last on this profile, so the next start opens the cache before the network.
+#[derive(Clone)]
 pub(crate) struct LastSession {
     pub(crate) workspace: WorkspaceId,
     pub(crate) user: UserId,
@@ -209,6 +211,8 @@ pub(crate) struct Shell {
     /// The provider of the sign-in in progress.
     chosen: Provider,
     session: Option<Session>,
+    /// The workspace opened last in this run.
+    last: Option<LastSession>,
 }
 
 const SAVE_FAILED: &str =
@@ -230,6 +234,7 @@ impl Shell {
             providers: vec![Provider::Google],
             chosen: Provider::Google,
             session: None,
+            last: None,
         };
         #[cfg(feature = "demo")]
         if let Some(last) = demo_session() {
@@ -269,7 +274,13 @@ impl Shell {
         #[cfg(not(feature = "demo"))]
         let store = Cache::open(&cache);
         let started = store
-            .and_then(|store| Ok((store, Prefs::open(&prefs_path(&cache))?)))
+            .and_then(|store| {
+                let mut prefs = Prefs::open(&prefs_path(&cache))?;
+                if let Screen::Ready { workspace, .. } = &self.screen {
+                    prefs.follow(workspace.read(cx).prefs())?;
+                }
+                Ok((store, prefs))
+            })
             .map_err(client::EngineError::from)
             .and_then(|(store, prefs)| {
                 let config = Config {
@@ -311,6 +322,7 @@ impl Shell {
             window,
             |this, _, event, window, cx| match event {
                 WorkspaceEvent::SignOut => this.sign_out(None, window, cx),
+                WorkspaceEvent::Open(to) => this.switch(to, window, cx),
                 WorkspaceEvent::NeedsAuth => {
                     if let Some(session) = &this.session {
                         session.wake.notify_one();
@@ -323,8 +335,46 @@ impl Shell {
             cache,
             _events: events,
         };
+        self.last = Some(last.clone());
         cx.notify();
         true
+    }
+
+    /// Shows another of this person's workspaces in place of the open one.
+    fn switch(&mut self, to: &MyWorkspace, window: &mut Window, cx: &mut Context<Self>) {
+        let (Screen::Ready { workspace: old, .. }, Some(from)) = (&self.screen, &self.last) else {
+            return;
+        };
+        let old = old.read(cx);
+        let (left, waiting) = (old.title().clone(), old.engine().model().waiting());
+        let mut known = old.workspaces().to_vec();
+        if known.iter().all(|space| space.id != to.id) {
+            known.push(to.clone());
+        }
+        let last = LastSession {
+            workspace: to.id,
+            user: from.user,
+            workspace_name: to.name.clone(),
+            user_name: from.user_name.clone(),
+        };
+        let access = self.access.clone().unwrap_or_default();
+        if !self.open(&last, access, window, cx) {
+            return;
+        }
+        // Without it the next start opens the workspace that was left.
+        let _ = last.save(&self.profile.dir);
+        if let Screen::Ready { workspace, .. } = &self.screen {
+            workspace.update(cx, |workspace, cx| {
+                workspace.know_workspaces(known, cx);
+                if waiting > 0 {
+                    let text = match waiting {
+                        1 => format!("1 change in {left} goes out when you open it again."),
+                        n => format!("{n} changes in {left} go out when you open it again."),
+                    };
+                    workspace.show_toast(text, cx);
+                }
+            });
+        }
     }
 
     /// Refreshes in the background and hands each new access token to the engine.
@@ -525,8 +575,11 @@ impl Shell {
             Ok(signed) => signed,
             Err(error) => return self.show_sign_in(Some(error), window, cx),
         };
-        // The workspace switcher is P3-M03; until then the first workspace opens.
-        let Some(workspace) = me.workspaces.first() else {
+        // Back to where a session that ended was.
+        let before = self.last.take().map(|last| last.workspace);
+        let mut mine = me.workspaces.iter();
+        let again = mine.find(|space| Some(space.id) == before);
+        let Some(workspace) = again.or_else(|| me.workspaces.first()) else {
             self.revoke(tokens.access_token);
             let reason = "Your account is not in a workspace yet. Ask an admin to invite you.";
             return self.show_sign_in(Some(reason.into()), window, cx);

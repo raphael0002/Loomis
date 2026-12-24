@@ -38,6 +38,7 @@ mod timesheet;
 mod title_bar;
 mod triage;
 mod view_bar;
+mod workspaces;
 
 use std::{
     collections::VecDeque,
@@ -55,10 +56,11 @@ use gpui_kit::component::{
     button::{ButtonCustomVariant, ButtonVariants as _},
 };
 use gpui_kit::{
-    AnyWindowHandle, App, ClickEvent, ElementId, Entity, EventEmitter, FocusHandle, KeyBinding,
-    MouseButton, MouseMoveEvent, Role, SharedString, Task, Window, actions, div, prelude::*,
+    AnyView, AnyWindowHandle, App, ClickEvent, ElementId, Entity, EventEmitter, FocusHandle,
+    KeyBinding, MouseButton, MouseMoveEvent, Role, SharedString, Task, Window, actions, div,
+    prelude::*,
 };
-use protocol::{InvitationState, Op, RejectCode};
+use protocol::{InvitationState, MyWorkspace, Op, RejectCode};
 
 use crate::{motion, spots, theme, ui, ui::tokens};
 use list::IssueList;
@@ -68,6 +70,7 @@ actions!(
     loomis,
     [
         CreateProject,
+        CreateWorkspace,
         CreateIssue,
         Dismiss,
         NextIssue,
@@ -208,6 +211,13 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-enter", new_project::SubmitProject, Some("NewProject")),
         KeyBinding::new("tab", FocusNext, Some("NewProject > Input")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("NewProject > Input")),
+        KeyBinding::new(
+            "ctrl-enter",
+            workspaces::SubmitWorkspace,
+            Some("NewWorkspace"),
+        ),
+        KeyBinding::new("tab", FocusNext, Some("NewWorkspace > Input")),
+        KeyBinding::new("shift-tab", FocusPrevious, Some("NewWorkspace > Input")),
         // The description would otherwise indent on Tab and trap the keyboard in the dialog.
         KeyBinding::new("tab", FocusNext, Some("NewIssue > Input")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("NewIssue > Input")),
@@ -234,6 +244,8 @@ pub(crate) enum WorkspaceEvent {
     SignOut,
     /// The server refused the access token; the shell refreshes it at once.
     NeedsAuth,
+    /// The person goes to another of their workspaces.
+    Open(MyWorkspace),
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -249,7 +261,9 @@ pub(crate) struct Workspace {
     focus: FocusHandle,
     selected: Option<ProjectId>,
     sidebar: sidebar::Focus,
-    dialog: Option<Entity<NewProject>>,
+    dialog: Option<AnyView>,
+    /// Every workspace this person is in, once the server has said.
+    workspaces: Vec<MyWorkspace>,
     issue_dialog: Option<Entity<new_issue::NewIssue>>,
     list: IssueList,
     board: board::Board,
@@ -384,6 +398,7 @@ impl Workspace {
             .map(|p| p.id)
             .min();
         let connection = engine.watch().borrow().connection;
+        let title = (engine.model().workspace()).map_or(title, |row| row.name.clone().into());
         planning::follow_zone(engine.model().time_zone());
         Self::follow_prefs(&prefs, cx);
         Self {
@@ -394,6 +409,7 @@ impl Workspace {
             selected,
             sidebar: sidebar::Focus::new(cx),
             dialog: None,
+            workspaces: Vec::new(),
             issue_dialog: None,
             list: IssueList::new(cx),
             board: board::Board::new(),
@@ -466,8 +482,22 @@ impl Workspace {
             return;
         }
         self.close_menus(window, cx);
-        self.title_menu.open(menu, menu.rows(), 0, window, cx);
+        let (rows, first) = title_bar::rows(self, menu);
+        self.title_menu.open(menu, rows, first, window, cx);
+        if menu == title_bar::Menu::Workspace {
+            self.load_workspaces(window, cx);
+        }
         cx.notify();
+    }
+
+    /// The workspace menu while open gets a row for each workspace the server just named.
+    fn renew_workspace_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let menu = title_bar::Menu::Workspace;
+        let (rows, first) = title_bar::rows(self, menu);
+        if self.title_menu.is_open(menu) && self.title_menu.rows().len() != rows {
+            self.title_menu.open(menu, rows, first, window, cx);
+            cx.notify();
+        }
     }
 
     /// True if one of the title bar's menus was open; focus goes back to its button.
@@ -541,6 +571,7 @@ impl Workspace {
         if let Some(text) = text {
             self.show_toast(text, cx);
         }
+        self.follow_name(window, cx);
         self.run_hook_jobs(cx);
         self.announce_arrivals(window, cx);
         self.leave_archived(window, cx);
@@ -550,6 +581,9 @@ impl Workspace {
         let connection = status.connection;
         if connection == Connection::NeedsAuth && self.connection != Connection::NeedsAuth {
             cx.emit(WorkspaceEvent::NeedsAuth);
+        }
+        if connection == Connection::Online && self.connection != Connection::Online {
+            self.load_workspaces(window, cx);
         }
         self.connection = connection;
         self.timer_changed(cx);
@@ -830,14 +864,14 @@ impl Workspace {
             this.focus.focus(window, cx);
         })
         .detach();
-        self.dialog = Some(dialog);
+        self.dialog = Some(dialog.into());
         cx.notify();
     }
 
     /// The open dialog over its scrim, if any: one at a time.
     fn dialog_layer(&self) -> Option<gpui_kit::AnyElement> {
-        let issue = self.issue_dialog.clone().map(gpui_kit::AnyView::from);
-        let dialog = issue.or_else(|| self.dialog.clone().map(gpui_kit::AnyView::from))?;
+        let issue = self.issue_dialog.clone().map(AnyView::from);
+        let dialog = issue.or_else(|| self.dialog.clone())?;
         Some(motion::overlay_in("dialog-in", dialog).into_any_element())
     }
 
@@ -1662,6 +1696,7 @@ impl Render for Workspace {
             .key_context(mention::key_context(mentions.is_some()))
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::create_project))
+            .on_action(cx.listener(Self::create_workspace))
             .on_action(cx.listener(Self::create_issue))
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(|this, _: &LogOut, _, cx| this.sign_out(cx)))

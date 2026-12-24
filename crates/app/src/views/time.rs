@@ -1124,6 +1124,7 @@ fn card_details(
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .line_height(gpui_kit::relative(1.35))
                 .line_clamp(2)
+                .text_ellipsis()
                 .child(task.title),
         )
         .child(

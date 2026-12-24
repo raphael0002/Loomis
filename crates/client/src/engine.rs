@@ -200,6 +200,11 @@ impl Engine {
         format!("{}/github/{repo}", self.server)
     }
 
+    /// The workspace this engine syncs.
+    pub const fn workspace(&self) -> WorkspaceId {
+        self.files.workspace
+    }
+
     /// The address of the server, without a trailing slash.
     pub fn server(&self) -> &str {
         &self.server

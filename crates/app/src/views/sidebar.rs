@@ -19,10 +19,12 @@ use gpui_kit::{
 };
 
 use super::{
-    ColumnLeft, ColumnRight, CreateIssue, LogOut, OpenHome, OpenInbox, OpenInsights, OpenMyIssues,
-    OpenPeople, OpenReports, OpenTimesheet, ToggleSidebar, ToggleTheme, Workspace, menu,
+    ColumnLeft, ColumnRight, CreateIssue, CreateWorkspace, LogOut, OpenHome, OpenInbox,
+    OpenInsights, OpenMyIssues, OpenPeople, OpenReports, OpenTimesheet, ToggleSidebar, ToggleTheme,
+    Workspace, menu,
     mine::Kind,
     title_bar::{self, Menu},
+    workspaces::Space,
 };
 use crate::{icons::Icon, motion, theme, ui};
 
@@ -68,8 +70,7 @@ pub(super) struct Focus {
     rail_projects: Vec<FocusHandle>,
     rail_scroll: ScrollHandle,
     new_project: FocusHandle,
-    /// The workspace switcher's radio and its Create a workspace link.
-    workspace: FocusHandle,
+    /// The workspace switcher's Create a workspace button.
     create_workspace: FocusHandle,
     /// The profile row, which opens the account menu.
     pub(super) account: FocusHandle,
@@ -107,7 +108,6 @@ impl Focus {
             rail_projects: Vec::new(),
             rail_scroll: ScrollHandle::new(),
             new_project: stop(),
-            workspace: stop(),
             create_workspace: stop(),
             account: stop(),
             timer: stop(),
@@ -624,7 +624,7 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .child(div().pt(px(2.)).pb(px(12.)).child(zone("timer", &p, |p| {
             div().child(super::time::chip(this, p, window, cx))
         })))
-        .child(zone("workspaces", &p, |p| workspaces(this, p, window)));
+        .child(zone("workspaces", &p, |p| workspaces(this, p, window, cx)));
     div()
         .id("sidebar")
         .debug_selector(|| "sidebar".to_owned())
@@ -902,95 +902,126 @@ fn plain_pages(
     ]
 }
 
-/// The chosen workspace's radio: the accent pill with a white mark, the design's drop shadow and
-/// top highlight (`Sidebar.dc.html:226`). The client holds one workspace until UX-09, so it is
-/// the only radio and always chosen.
-fn workspace_radio(name: &SharedString, focus: &FocusHandle, t: &tokens::Sidebar) -> Stateful<Div> {
-    let ring = tokens::FOCUS_RING;
+/// A workspace's radio. The chosen one is the accent pill with a white mark, the design's drop
+/// shadow and top highlight (`Sidebar.dc.html:226`).
+fn workspace_radio(
+    space: &Space,
+    side: &str,
+    t: &tokens::Sidebar,
+    this: &mut Workspace,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let (id, hov) = (space.id, t.hov);
+    let element = SharedString::from(format!("{side}-{id}"));
+    let selector = if space.current {
+        format!("{side}-current")
+    } else {
+        element.to_string()
+    };
+    let focus = this.sidebar.keyed(&element, cx);
     div()
-        .id("workspace-current")
-        .debug_selector(|| "workspace-current".to_owned())
+        .id(element)
+        .debug_selector(move || selector)
         .role(Role::RadioButton)
-        .aria_label(name.clone())
-        .aria_toggled(Toggled::True)
-        .track_focus(focus)
+        .aria_label(space.name.clone())
+        .aria_toggled(Toggled::from(space.current))
+        .track_focus(&focus)
         .relative()
         .flex_none()
         .h(px(28.))
         .border_1()
         .border_color(transparent_black())
-        .bg(t.accent)
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(1.), t.sw_sh.into()).blur_radius(px(2.)),
-            BoxShadow::new(px(0.), px(1.), t.sw_hi.into()).inset(),
-        ])
+        .map(|radio| {
+            if space.current {
+                radio.bg(t.accent).shadow(vec![
+                    BoxShadow::new(px(0.), px(1.), t.sw_sh.into()).blur_radius(px(2.)),
+                    BoxShadow::new(px(0.), px(1.), t.sw_hi.into()).inset(),
+                ])
+            } else {
+                radio.cursor_pointer().hover(move |style| style.bg(hov))
+            }
+        })
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
-        .focus_visible(move |style| style.border_color(ring))
+        .focus_visible(|style| style.border_color(tokens::FOCUS_RING))
+        .on_click(cx.listener(move |this, _, window, cx| this.go_to_workspace(id, window, cx)))
 }
 
-/// The workspace switcher (`Sidebar.dc.html:105`): the workspaces as radios, the chosen one's
-/// name in a tip above while pointed at or focused, then Create a workspace, which opens
-/// Settings as the design's link does.
-fn workspaces(this: &Workspace, p: &theme::Palette, window: &Window) -> Div {
+/// The ink of a workspace's icon in the sidebar.
+fn workspace_ink(space: &Space, t: &tokens::Sidebar) -> Rgba {
+    if space.current { tokens::WHITE } else { t.mu }
+}
+
+/// The workspace switcher (`Sidebar.dc.html:105`): the workspaces as radios, each one's name in a
+/// tip above while pointed at or focused, then Create a workspace for those who may.
+fn workspaces(
+    this: &mut Workspace,
+    p: &theme::Palette,
+    window: &Window,
+    cx: &mut Context<Workspace>,
+) -> Div {
     let t = tokens::sidebar(p.mode);
-    let s = &this.sidebar;
-    let (pri, on_pri) = (t.pri, t.on_pri);
-    // 6 px above the radio, centred on it, as the design's tip at `bottom: 46px`.
-    let name_tip = div()
-        .absolute()
-        .left_0()
-        .right_0()
-        .bottom(px(34.))
-        .flex()
-        .justify_center()
-        .opacity(if s.workspace.is_focused(window) {
-            1.
-        } else {
-            0.
+    let radios: Vec<_> = (this.spaces().into_iter())
+        .map(|space| {
+            let group = SharedString::from(format!("space-{}", space.id));
+            let radio = workspace_radio(&space, "workspace", &t, this, cx);
+            let key = SharedString::from(format!("workspace-{}", space.id));
+            let focused = this.sidebar.keyed(&key, cx).is_focused(window);
+            // 6 px above the radio, centred on it, as the design's tip at `bottom: 46px`.
+            let name = div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(34.))
+                .flex()
+                .justify_center()
+                .opacity(if focused { 1. } else { 0. })
+                .group_hover(group.clone(), |style| style.opacity(1.))
+                .child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .px(px(9.))
+                        .py(px(4.))
+                        .rounded(px(7.))
+                        .bg(t.pri)
+                        .text_color(t.on_pri)
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(space.name.clone()),
+                );
+            radio
+                .group(group)
+                .flex_1()
+                .rounded(px(8.))
+                .child(ui::icon(space.side_icon(), 15., workspace_ink(&space, &t)))
+                .child(name)
         })
-        .group_hover("workspace-current", |style| style.opacity(1.))
-        .child(
-            div()
-                .flex_none()
-                .whitespace_nowrap()
-                .px(px(9.))
-                .py(px(4.))
-                .rounded(px(7.))
-                .bg(pri)
-                .text_color(on_pri)
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
-                .child(this.title.clone()),
-        );
-    let radio = workspace_radio(&this.title, &s.workspace, &t)
-        .group("workspace-current")
-        .flex_1()
-        .rounded(px(8.))
-        .child(ui::icon(Icon::Hammer, 15., tokens::WHITE))
-        .child(name_tip);
+        .collect();
     let (hov, ring) = (t.hov, tokens::FOCUS_RING);
-    let create = div()
-        .id("create-workspace")
-        .debug_selector(|| "create-workspace".to_owned())
-        .role(Role::Link)
-        .aria_label("Create a workspace")
-        .track_focus(&s.create_workspace)
-        .flex_none()
-        .size(px(28.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(transparent_black())
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .hover(move |style| style.bg(hov))
-        .focus_visible(move |style| style.border_color(ring))
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))
-        .child(ui::icon(Icon::PlusSmall, 13., t.mu));
+    let create = this.may_create_workspace().then(|| {
+        let create = div()
+            .id("create-workspace")
+            .debug_selector(|| "create-workspace".to_owned())
+            .role(Role::Button)
+            .aria_label("Create a workspace")
+            .track_focus(&this.sidebar.create_workspace)
+            .flex_none()
+            .size(px(28.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(transparent_black())
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(move |style| style.bg(hov))
+            .focus_visible(move |style| style.border_color(ring))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateWorkspace), cx))
+            .child(ui::icon(Icon::PlusSmall, 13., t.mu));
+        tip(create, "Create a workspace")
+    });
     div().px(px(12.)).pb(px(8.)).child(
         div()
             .id("workspaces")
@@ -1003,8 +1034,8 @@ fn workspaces(this: &Workspace, p: &theme::Palette, window: &Window) -> Div {
             .bg(t.sw_bg)
             .border_1()
             .border_color(t.sw_bd)
-            .child(radio)
-            .child(tip(create, "Create a workspace")),
+            .children(radios)
+            .children(create),
     )
 }
 

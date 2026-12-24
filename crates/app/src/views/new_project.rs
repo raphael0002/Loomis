@@ -49,7 +49,10 @@ impl NewProject {
                 window,
                 |this, name, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => {
-                        this.error = None;
+                        // Enter in the empty field changes nothing: what is wrong stays.
+                        if !name.read(cx).value().is_empty() {
+                            this.error = None;
+                        }
                         if !this.key_edited {
                             let suggested = suggest_key(&name.read(cx).value()).unwrap_or_default();
                             this.key

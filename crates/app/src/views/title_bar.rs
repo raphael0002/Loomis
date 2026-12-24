@@ -4,16 +4,20 @@
 /// The title bar's height (`Main.dc.html`, `.tb` 40 px); layers under it start here.
 pub(super) const HEIGHT: f32 = 40.;
 
+use super::people::Section;
+use super::workspaces::Space;
 use crate::scale::px;
 use crate::theme::wave::{ground, zone};
 use client::Connection;
+use domain::{MembershipStatus, can_invite};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, FocusHandle, FontWeight, IntoElement, MouseDownEvent, Rgba,
     Role, Stateful, Window, WindowControlArea, div, prelude::*,
 };
+use gpui_kit::{SharedString, component::tooltip::Tooltip};
 
 use super::{
-    GoBack, GoForward, LogOut, OpenHome, OpenInbox, OpenPeople, OpenReports, OpenTimeline,
+    CreateWorkspace, GoBack, GoForward, LogOut, OpenHome, OpenInbox, OpenReports, OpenTimeline,
     OpenTimesheet, ToggleTheme, Workspace,
     menu::{self, Side},
 };
@@ -37,15 +41,20 @@ pub(super) enum Menu {
     Account,
 }
 
-impl Menu {
-    /// How many rows the arrows walk; the sync popover has none.
-    pub(super) const fn rows(self) -> usize {
-        match self {
-            Self::Sync => 0,
-            Self::Workspace => 2,
-            Self::Search => 5,
-            Self::Account => 3,
+/// How many rows the arrows walk in `menu`, and the one they start from; the sync popover has none.
+pub(super) fn rows(this: &Workspace, menu: Menu) -> (usize, usize) {
+    match menu {
+        Menu::Sync => (0, 0),
+        Menu::Workspace => {
+            let spaces = this.spaces();
+            let first = spaces.iter().position(|space| space.current);
+            (
+                spaces.len() + workspace_acts(this).len(),
+                first.unwrap_or_default(),
+            )
         }
+        Menu::Search => (5, 0),
+        Menu::Account => (3, 0),
     }
 }
 
@@ -191,7 +200,7 @@ fn switcher(this: &Workspace, t: &Tokens, p: &Palette, cx: &mut Context<Workspac
     let (name, focus) = (this.title.clone(), &this.title_focus.switcher);
     let open = this.title_menu.is_open(Menu::Workspace);
     let (hov, open_bg) = (t.hov, if open { t.open } else { t.bar.opacity(0.) });
-    let (mark_ink, mark_fill) = mark_colours(p.mode);
+    let mark = (this.open_space()).map(|space| mark(&space, (20., 6., 12.), p.mode));
     let button = focusable(div().id("workspace-switcher"), focus)
         .debug_selector(|| "workspace-switcher".to_owned())
         .role(Role::Button)
@@ -209,16 +218,7 @@ fn switcher(this: &Workspace, t: &Tokens, p: &Palette, cx: &mut Context<Workspac
         .hover(move |style| style.bg(hov))
         .aria_expanded(open)
         .on_click(opens(Menu::Workspace, cx))
-        .child(
-            div()
-                .size(px(20.))
-                .rounded(px(6.))
-                .bg(mark_fill)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(ui::icon(Icon::WorkspaceMark, 12., mark_ink)),
-        )
+        .children(mark)
         .child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
@@ -231,10 +231,18 @@ fn switcher(this: &Workspace, t: &Tokens, p: &Palette, cx: &mut Context<Workspac
     })
 }
 
-/// The mark's ink and fill: the design's white or near-black on the text colour, as a main button.
-fn mark_colours(mode: Mode) -> (Rgba, Rgba) {
-    let page = tokens::page(mode);
-    (page.onpri, page.pri)
+/// A workspace's mark, `side` px, with its icon `glyph` px.
+fn mark(space: &Space, (side, round, glyph): (f32, f32, f32), mode: Mode) -> Div {
+    let (fill, ink) = space.colours(mode);
+    div()
+        .flex_none()
+        .size(px(side))
+        .rounded(px(round))
+        .bg(fill)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(ui::icon(space.bar_icon(), glyph, ink))
 }
 
 /// The box of an open title bar menu; a press anywhere else closes it.
@@ -265,76 +273,193 @@ pub(super) fn rule(p: &Palette) -> Div {
         .bg(tokens::page(p.mode).b1)
 }
 
-/// The workspace menu: the workspace with its switch list, then account actions. It lists only
-/// the workspace the client holds and only actions whose screens exist (GAPS W1 to W3).
-fn workspace_menu(this: &Workspace, p: &Palette, cx: &Context<Workspace>) -> Stateful<Div> {
-    let (name, page) = (this.title.clone(), tokens::page(p.mode));
-    let (mark_ink, mark_fill) = mark_colours(p.mode);
-    let mark = |side: f32, round: f32, glyph: f32| {
-        div()
-            .size(px(side))
-            .rounded(px(round))
-            .bg(mark_fill)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(ui::icon(Icon::WorkspaceMark, glyph, mark_ink))
+/// What the workspace menu offers under its list.
+#[derive(Clone, Copy)]
+enum Act {
+    Invite,
+    Members,
+    Rates,
+    Create,
+    LogOut,
+}
+
+impl Act {
+    const fn look(self) -> (&'static str, Icon, &'static str) {
+        match self {
+            Self::Invite => ("menu-invite", Icon::Invite, "Invite people"),
+            Self::Members => ("menu-members", Icon::NavMembers, "Members and roles"),
+            Self::Rates => ("menu-rates", Icon::NavRates, "Rates and budgets"),
+            Self::Create => (
+                "menu-create-workspace",
+                Icon::PlusSmall,
+                "Create a workspace",
+            ),
+            Self::LogOut => ("menu-log-out", Icon::LogOut, "Log out"),
+        }
+    }
+
+    fn run(self, this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+        match self {
+            Self::Invite => this.start_invite(window, cx),
+            Self::Members => settings(this, Section::Members, window, cx),
+            Self::Rates => settings(this, Section::Rates, window, cx),
+            Self::Create => this.create_workspace(&CreateWorkspace, window, cx),
+            Self::LogOut => window.dispatch_action(Box::new(LogOut), cx),
+        }
+    }
+}
+
+/// What this person may do of the workspace menu, from the top.
+fn workspace_acts(this: &Workspace) -> Vec<Act> {
+    let (invites, finance) = {
+        let model = this.engine.model();
+        let actor = model.actor(None);
+        let invites = actor.is_some_and(|actor| can_invite(&actor));
+        (invites, model.finance())
     };
-    surface("workspace-menu", "Workspace", 300., p, cx)
+    [
+        (Act::Invite, invites),
+        (Act::Members, true),
+        (Act::Rates, finance),
+        (Act::Create, this.may_create_workspace()),
+        (Act::LogOut, true),
+    ]
+    .into_iter()
+    .filter_map(|(act, may)| may.then_some(act))
+    .collect()
+}
+
+fn settings(
+    this: &mut Workspace,
+    section: Section,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    this.open_people(window, cx);
+    this.show_section(section, window, cx);
+}
+
+/// The open workspace with how many are in it, and the way to its settings.
+fn workspace_head(
+    this: &Workspace,
+    space: &Space,
+    p: &Palette,
+    cx: &Context<Workspace>,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let count = (this.engine.model().members())
+        .filter(|member| member.status == MembershipStatus::Active)
+        .count();
+    let people = match count {
+        1 => "Only you".to_owned(),
+        n => format!("{n} members"),
+    };
+    let hov = page.hov;
+    let settings_button = div()
+        .id("menu-workspace-settings")
+        .debug_selector(|| "menu-workspace-settings".to_owned())
+        .role(Role::Button)
+        .aria_label("Workspace settings")
+        .tab_index(0)
+        .flex_none()
+        .size(px(28.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(gpui_kit::transparent_black())
+        .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
+        .hover(move |button| button.bg(hov))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+        .tooltip(|window, cx| Tooltip::new("Workspace settings").build(window, cx))
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.close_title_menu(window, cx);
+            settings(this, Section::General, window, cx);
+        }))
+        .child(ui::icon(Icon::Settings, 15., page.mu));
+    div()
+        .id("menu-workspace-head")
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .px(px(8.))
+        .pt(px(8.))
+        .pb(px(4.))
+        .child(mark(space, (34., 10., 17.), p.mode))
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
-                .items_center()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(space.name.clone()),
+                )
+                .child(div().text_size(px(12.)).text_color(page.mu).child(people)),
+        )
+        .child(settings_button)
+}
+
+/// The workspace menu (`TitleBar.dc.html:37`): the open workspace, the switch list, then what
+/// this person may do.
+fn workspace_menu(this: &Workspace, p: &Palette, cx: &Context<Workspace>) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let spaces = this.spaces();
+    let open = spaces.iter().find(|space| space.current);
+    let handles = this.title_menu.rows();
+    let list: Vec<_> = (spaces.iter().enumerate())
+        .map(|(at, space)| {
+            let id = space.id;
+            let key = SharedString::from(format!("menu-workspace-{id}"));
+            let selector = key.to_string();
+            let label = if space.current {
+                format!("{}, current", space.name)
+            } else {
+                space.name.to_string()
+            };
+            menu::row(key, move || selector, label, handles.get(at), &page)
+                .role(Role::MenuItemRadio)
                 .gap(px(10.))
-                .px(px(8.))
-                .pt(px(8.))
-                .pb(px(4.))
-                .child(mark(34., 10., 17.))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.close_title_menu(window, cx);
+                    this.go_to_workspace(id, window, cx);
+                }))
+                .child(mark(space, (22., 6., 12.), p.mode))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(name.clone()),
-                ),
-        )
+                        .child(space.name.clone()),
+                )
+                .child(menu::tick(space.current, &page))
+        })
+        .collect();
+    let acts: Vec<_> = (workspace_acts(this).into_iter().enumerate())
+        .map(|(at, act)| {
+            let run = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+                act.run(this, window, cx);
+            };
+            run_row(this, spaces.len() + at, act.look(), "", p, run, cx)
+        })
+        .collect();
+    let list = div()
+        .id("menu-workspaces")
+        .max_h(px(238.))
+        .overflow_y_scroll()
+        .children(list);
+    surface("workspace-menu", "Workspace", 300., p, cx)
+        .children(open.map(|space| workspace_head(this, space, p, cx)))
         .child(rule(p))
         .child(menu::title("Switch workspace", &page).pt(px(2.)))
-        .child(
-            div()
-                .id("menu-workspace-current")
-                .role(Role::MenuItemRadio)
-                .aria_label(format!("{name}, current"))
-                .h(px(34.))
-                .px(px(8.))
-                .rounded(px(8.))
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(mark(22., 6., 12.))
-                .child(div().flex_1().min_w_0().truncate().child(name))
-                .child(ui::icon(Icon::Check, 14., page.tx)),
-        )
+        .child(list)
         .child(rule(p))
-        .child(menu_row(
-            this,
-            0,
-            ("menu-invite", Icon::Invite, "Invite people"),
-            "Ctrl+Shift+M",
-            p,
-            Box::new(OpenPeople),
-            cx,
-        ))
-        .child(menu_row(
-            this,
-            1,
-            ("menu-log-out", Icon::LogOut, "Log out"),
-            "",
-            p,
-            Box::new(LogOut),
-            cx,
-        ))
+        .children(acts)
 }
 
 /// The open menu's row `at`: its icon, name and key. A click closes the menu, then runs `action`.
@@ -345,6 +470,22 @@ pub(super) fn menu_row(
     key: &'static str,
     p: &Palette,
     action: Box<dyn gpui_kit::Action>,
+    cx: &Context<Workspace>,
+) -> Stateful<Div> {
+    let run = move |_: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+        window.dispatch_action(action.boxed_clone(), cx);
+    };
+    run_row(this, at, (id, icon, label), key, p, run, cx)
+}
+
+/// `menu_row` for what is not an action.
+fn run_row(
+    this: &Workspace,
+    at: usize,
+    (id, icon, label): (&'static str, Icon, &'static str),
+    key: &'static str,
+    p: &Palette,
+    run: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
     cx: &Context<Workspace>,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
@@ -358,7 +499,7 @@ pub(super) fn menu_row(
         .text_color(ink)
         .on_click(cx.listener(move |this, _, window, cx| {
             this.close_title_menu(window, cx);
-            window.dispatch_action(action.boxed_clone(), cx);
+            run(this, window, cx);
         }))
         .child(ui::icon(icon, 16., quiet))
         .child(div().flex_1().min_w_0().truncate().child(label))

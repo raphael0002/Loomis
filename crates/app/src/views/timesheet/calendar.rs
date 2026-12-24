@@ -805,7 +805,7 @@ fn title_line(block: &Block, tall: f32, wide: f32, page: &tokens::PageColors) ->
         .text_color(page.tx)
         .map(|title| {
             if tall > 84. && wide >= NARROW {
-                title.line_clamp(2)
+                title.line_clamp(2).text_ellipsis()
             } else {
                 title.truncate()
             }

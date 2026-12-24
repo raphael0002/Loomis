@@ -184,6 +184,22 @@ impl Prefs {
         Ok(())
     }
 
+    /// Takes over how the app looks and works from `other`: that belongs to the computer, not to
+    /// one workspace.
+    pub fn follow(&mut self, other: &Self) -> Result<(), CacheError> {
+        self.set_dark(other.dark)?;
+        self.set_zoom(other.zoom)?;
+        self.set_hidden(other.hidden)?;
+        self.set_auto_timer(other.auto_timer)?;
+        if let Some(width) = other.width {
+            self.set_width(width)?;
+        }
+        if let Some(on) = other.reduce_motion {
+            self.set_reduce_motion(on)?;
+        }
+        Ok(())
+    }
+
     /// `project`'s pins, in pinning order.
     pub fn pins(&self, project: ProjectId) -> impl Iterator<Item = &Pin> {
         self.pins

@@ -448,13 +448,16 @@ pub(super) fn render(
 /// tip.
 fn workspaces(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {
     let t = tokens::sidebar(p.mode);
-    let focus = this
-        .sidebar
-        .keyed(&SharedString::from("rail-workspace"), cx);
-    let radio = super::workspace_radio(&this.title, &focus, &t)
-        .w(px(32.))
-        .rounded(px(7.))
-        .child(ui::icon(Icon::Hammer, 16., tokens::WHITE));
+    let radios: Vec<_> = (this.spaces().into_iter())
+        .map(|space| {
+            let ink = super::workspace_ink(&space, &t);
+            let radio = super::workspace_radio(&space, "rail-workspace", &t, this, cx)
+                .w(px(32.))
+                .rounded(px(7.))
+                .child(ui::icon(space.side_icon(), 16., ink));
+            tip(radio, space.name)
+        })
+        .collect();
     div()
         .id("rail-workspaces")
         .role(Role::RadioGroup)
@@ -470,7 +473,7 @@ fn workspaces(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) ->
         .bg(t.sw_bg)
         .border_1()
         .border_color(t.sw_bd)
-        .child(tip(radio, this.title.clone()))
+        .children(radios)
 }
 
 /// The 32 px avatar that opens the account menu, as the full sidebar's profile row does.

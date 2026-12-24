@@ -159,7 +159,7 @@ impl Workspace {
     }
 
     /// I, and "Invite people".
-    pub(super) fn start_invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::views) fn start_invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let may = (self.engine.model().actor(None)).is_some_and(|actor| can_invite(&actor));
         let offers = self.invite_offers();
         // Most people who join are plain members; without that role, the last one offered.

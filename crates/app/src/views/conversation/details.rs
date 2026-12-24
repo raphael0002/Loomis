@@ -382,6 +382,7 @@ fn head(
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(page.tx)
         .line_clamp(3)
+        .text_ellipsis()
         .child(details.title.clone());
     let actions = div()
         .flex()

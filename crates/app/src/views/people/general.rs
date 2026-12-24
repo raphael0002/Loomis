@@ -163,8 +163,12 @@ fn workspace(
         (model.time_zone().to_owned(), currency, runs)
     };
     let line = "Shown in the sidebar and on invitations";
-    let name = kit::setting("Workspace name", line, true, page)
-        .child(kit::plain(this.title.clone(), page));
+    let name = kit::setting("Workspace name", line, true, page);
+    let field = this.people.as_ref().and_then(|people| people.name.as_ref());
+    let name = match field.filter(|_| runs) {
+        Some(field) => name.child(field.show(page)),
+        None => name.child(kit::plain(this.title.clone(), page)),
+    };
     let line = "Days and weeks start by this clock";
     let zone_row = kit::setting("Time zone", line, false, page);
     let zone_row = if runs {

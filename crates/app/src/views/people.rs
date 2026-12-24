@@ -26,6 +26,7 @@ use gpui_kit::{
 use protocol::Op;
 use uuid::Uuid;
 
+use super::workspaces::NameField;
 use super::{
     ArchivePerson, ChangeProjectRole, ChangeRole, CopyInvite, InvitePeople, OpenPeople,
     ToggleFinance, Workspace,
@@ -67,6 +68,8 @@ enum Open {
 }
 
 pub(super) struct People {
+    /// The workspace's name in General, for people who may change it.
+    pub(super) name: Option<NameField>,
     /// The screen itself, focused while no row can be, so its keys still work.
     pub(super) focus: FocusHandle,
     pub(super) scroll: ScrollHandle,
@@ -89,7 +92,7 @@ pub(super) struct People {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Section {
+pub(super) enum Section {
     Preferences,
     Shortcuts,
     General,
@@ -200,6 +203,7 @@ impl Workspace {
                 }
             });
             self.people = Some(People {
+                name: self.name_field(window, cx),
                 focus: cx.focus_handle(),
                 scroll: ScrollHandle::new(),
                 row: ScrollHandle::new(),
@@ -284,7 +288,12 @@ impl Workspace {
         open
     }
 
-    fn show_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_section(
+        &mut self,
+        section: Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let finance = self.engine.model().finance();
         if let Some(people) = &mut self.people {
             people.section = section;
