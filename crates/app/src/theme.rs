@@ -135,9 +135,8 @@ pub(crate) struct Palette {
     /// Sidebar rows under the pointer, and the row that is open.
     pub(crate) hover: Rgba,
     pub(crate) active: Rgba,
-    /// Cards on the canvas (the timer) and their outline.
+    /// Cards on the canvas (the timer).
     pub(crate) card: Rgba,
-    pub(crate) card_border: Rgba,
     /// Avatars without a picture.
     pub(crate) avatar: Rgba,
     pub(crate) avatar_text: Rgba,
@@ -194,7 +193,6 @@ impl Palette {
             hover: t.hov,
             active: t.sel,
             card: t.card,
-            card_border: t.b3,
             avatar: side.av,
             avatar_text: side.av_fg,
             well: t.seg,

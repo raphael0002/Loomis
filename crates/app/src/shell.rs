@@ -30,6 +30,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
+mod film;
 mod showcase;
 
 use crate::{
@@ -213,6 +214,9 @@ pub(crate) struct Shell {
     session: Option<Session>,
     /// The workspace opened last in this run.
     last: Option<LastSession>,
+    /// The film beside the sign-in form.
+    film: film::Reel,
+    _front: Subscription,
 }
 
 const SAVE_FAILED: &str =
@@ -235,6 +239,9 @@ impl Shell {
             chosen: Provider::Google,
             session: None,
             last: None,
+            film: film::Reel::default(),
+            // The film holds still while another window is in front.
+            _front: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
         };
         #[cfg(feature = "demo")]
         if let Some(last) = demo_session() {
@@ -963,6 +970,20 @@ impl Shell {
             )
     }
 
+    /// What the film may do now: nothing where the panel wraps under the form.
+    fn play(&self, window: &Window, cx: &Context<Self>) -> film::Play {
+        let wide = crate::scale::design(window.viewport_size().width);
+        if cx.reduce_motion() || wide < 960. {
+            film::Play::Still
+        } else if !window.is_window_active() {
+            film::Play::Held
+        } else if self.server.is_some() {
+            film::Play::Rest
+        } else {
+            film::Play::Run
+        }
+    }
+
     /// The left half: the mark over the step the sign-in is at.
     fn form(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let page = tokens::page(theme::palette(cx).mode);
@@ -1046,6 +1067,7 @@ impl Render for Shell {
         crate::spots::redraw();
         theme::wave::begin(window, cx);
         let p = theme::palette(cx);
+        let film = self.film.frame(self.play(window, cx), window, cx);
         // The form and the panel share a wide window; in a narrow one the panel wraps under it.
         let body = div()
             .min_h(window.viewport_size().height - px(crate::chrome::HEIGHT))
@@ -1065,7 +1087,9 @@ impl Render for Shell {
                         div().child(self.form(cx))
                     })),
             )
-            .child(theme::wave::zone("showcase", &p, showcase::panel));
+            .child(theme::wave::zone("showcase", &p, |p| {
+                showcase::panel(p, film)
+            }));
         div()
             .size_full()
             .flex()
