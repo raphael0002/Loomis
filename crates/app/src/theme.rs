@@ -80,19 +80,13 @@ pub(crate) fn look(cx: &App) -> Look {
 
 /// Changes to `look`, in a wave when the colours change by it.
 pub(crate) fn choose(look: Look, window: &mut Window, cx: &mut App) {
-    match look.modes() {
-        [mode] if palette(cx).mode == *mode => cx.set_global(Forced(*mode)),
-        [_] => wave::toggle(window, cx),
-        _ => {
-            if palette(cx).mode != system(window) {
-                wave::toggle(window, cx);
-            }
-            if cx.has_global::<Forced>() {
-                cx.remove_global::<Forced>();
-            }
-        }
-    }
-    window.refresh();
+    window.defer(cx, move |window, cx| {
+        let forced = match look.modes() {
+            [mode] => Some(*mode),
+            _ => None,
+        };
+        wave::lead(forced, window, cx);
+    });
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -14,7 +14,7 @@ use gpui_kit::{
     canvas, deferred, div, point, prelude::*,
 };
 
-use super::{Forced, Mode, Palette, palette, sync};
+use super::{Forced, Mode, Palette, palette, sync, system};
 use crate::{motion, scale::px, spots};
 
 /// The spot of the title bar's theme button.
@@ -34,6 +34,7 @@ struct Wave {
     from: Point<Pixels>,
     /// The window in the theme it had.
     was: Arc<RenderImage>,
+    area: Size<Pixels>,
     /// The theme inside the front, and whether the front is on its way out or back.
     to: Mode,
     out: bool,
@@ -41,6 +42,8 @@ struct Wave {
     /// that the front must not skip.
     start: f32,
     since: Option<Instant>,
+    /// Whether the app follows the computer once the front is back at the button.
+    follow: bool,
 }
 
 impl Global for Wave {}
@@ -57,6 +60,11 @@ impl Wave {
             self.start - run
         };
         progress.clamp(0., 1.)
+    }
+
+    /// The theme the app has once the front is done.
+    const fn bound(&self) -> Mode {
+        if self.out { self.to } else { other(self.to) }
     }
 
     const fn over(&self, progress: f32) -> bool {
@@ -77,12 +85,43 @@ const fn other(mode: Mode) -> Mode {
 
 /// Changes to the other theme, or back while a change is on its way.
 pub(crate) fn toggle(window: &mut Window, cx: &mut App) {
+    // Once the menu it was picked from has closed.
+    window.defer(cx, turn);
+}
+
+/// Changes to `forced`, or to the computer's theme from now on.
+pub(super) fn lead(forced: Option<Mode>, window: &mut Window, cx: &mut App) {
+    let to = forced.unwrap_or_else(|| system(window));
+    let bound = cx.try_global::<Wave>().map(Wave::bound);
+    if bound.unwrap_or_else(|| palette(cx).mode) != to {
+        turn(window, cx);
+    }
+    let back = |wave: &Wave| !wave.out;
+    if cx.try_global::<Wave>().is_some_and(back) {
+        // Until it is over the app is in the theme the front turned back from.
+        cx.global_mut::<Wave>().follow = forced.is_none();
+    } else {
+        force(forced, cx);
+    }
+    window.refresh();
+}
+
+fn force(mode: Option<Mode>, cx: &mut App) {
+    if let Some(mode) = mode {
+        cx.set_global(Forced(mode));
+    } else if cx.has_global::<Forced>() {
+        cx.remove_global::<Forced>();
+    }
+}
+
+fn turn(window: &mut Window, cx: &mut App) {
     let now = now(cx);
     if cx.has_global::<Wave>() {
         let wave = cx.global_mut::<Wave>();
         wave.start = wave.progress(now);
         wave.out = !wave.out;
         wave.since = Some(now);
+        wave.follow = false;
         return;
     }
     let to = other(palette(cx).mode);
@@ -103,16 +142,20 @@ pub(crate) fn toggle(window: &mut Window, cx: &mut App) {
     cx.set_global(Wave {
         from,
         was,
+        area: window.viewport_size(),
         to,
         out: true,
         start: 0.,
         since: None,
+        follow: false,
     });
     window.on_next_frame(step);
 }
 
-/// The window as it was last drawn.
-fn picture(window: &Window, cx: &App) -> Option<Arc<RenderImage>> {
+/// The window as it is now: the frame on screen may still show the menu this was picked from.
+fn picture(window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+    window.refresh();
+    window.draw(cx).clear(cx);
     let drawn = window.render_to_image().ok()?;
     // The plainest format GPUI reads: a few words, then the pixels as they are.
     let mut bytes = format!(
@@ -139,14 +182,17 @@ fn step(window: &mut Window, cx: &mut App) {
     }
     let wave = cx.global_mut::<Wave>();
     wave.since.get_or_insert(now);
-    let (over, out, to) = (wave.over(wave.progress(now)), wave.out, wave.to);
-    if over {
+    // A picture of another size than the window's would be stretched.
+    if wave.area != window.viewport_size() || wave.over(wave.progress(now)) {
         let wave = cx.remove_global::<Wave>();
+        if !wave.out {
+            set(wave.bound(), window, cx);
+            if wave.follow {
+                force(None, cx);
+            }
+        }
         // Its memory only: the next frame no longer draws it.
         window.drop_image(wave.was).ok();
-        if !out {
-            set(other(to), window, cx);
-        }
     } else {
         window.on_next_frame(step);
     }
