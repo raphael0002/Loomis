@@ -10,14 +10,14 @@ use domain::{
 };
 use gpui_kit::{
     AnyElement, Div, DragMoveEvent, ElementId, FocusHandle, FontWeight, ListAlignment, ListOffset,
-    ListState, MouseButton, Rgba, Role, SharedString, Stateful, Toggled, Transformation, Window,
+    ListState, MouseButton, Rgba, Role, SharedString, Stateful, Toggled, Window,
     component::{
         button::Button,
         menu::{ContextMenu, ContextMenuExt, PopupMenu},
     },
     div,
     prelude::*,
-    radians, relative, svg, transparent_black,
+    relative, svg, transparent_black,
 };
 use protocol::{IssueRow, Op, StateRow};
 
@@ -1130,11 +1130,6 @@ fn fold_button(index: usize, open: bool, name: &str, page: &tokens::PageColors) 
     } else {
         format!("Expand {name}")
     };
-    let turn = if open {
-        0.
-    } else {
-        -std::f32::consts::FRAC_PI_2
-    };
     let selector = format!("fold-{name}");
     let hov = page.hov;
     div()
@@ -1151,13 +1146,12 @@ fn fold_button(index: usize, open: bool, name: &str, page: &tokens::PageColors) 
         .items_center()
         .justify_center()
         .hover(move |button| button.bg(hov))
-        .child(
-            svg()
-                .path(Icon::Fold.path())
-                .size(px(13.))
-                .text_color(page.tx2)
-                .with_transformation(Transformation::rotate(radians(turn))),
-        )
+        .child(crate::motion::fold(
+            ("fold-turn", index),
+            open,
+            13.,
+            page.tx2,
+        ))
 }
 
 /// A status pill: a dot and the words (`Main.dc.html:182`).
@@ -1445,8 +1439,8 @@ pub(super) fn render(
     this.ensure_search(window, cx);
     let bar = view_bar::render(this, cx);
     // One toolbar row needs about 940 px of page; narrower, the view bar goes under the tabs.
-    let page = f32::from(window.viewport_size().width)
-        - if this.prefs.hidden() { 68. } else { this.width };
+    let page =
+        f32::from(window.viewport_size().width) - if this.folded() { 68. } else { this.width };
     let header = project_header::render(this, project, name, bar, page >= 940., &p, cx);
     let filtered = !this.view.filter.is_empty();
     let searched = !this.view.query.trim().is_empty();

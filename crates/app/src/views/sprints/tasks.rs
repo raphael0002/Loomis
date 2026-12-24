@@ -467,7 +467,7 @@ fn add_here(this: &mut Workspace, at: usize, p: &Palette, cx: &mut Context<Works
     let page = tokens::page(p.mode);
     let id = SharedString::from(format!("sprints-add-{at}"));
     let look = Look {
-        title: "Add from the backlog",
+        title: "Add from the backlog".into(),
         width: 320.,
         right: true,
         under: 28.,

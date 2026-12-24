@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE workspaces SET work_week = $2, day_minutes = $3 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "BoolArray",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "decc6a5ff14ec72c203bc7357c23eac1d01a7c813f12c6950b31c0982658168c"
+}

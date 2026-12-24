@@ -12,6 +12,8 @@ use gpui_kit::{
 
 use crate::{icons::Icon, ui::tokens};
 
+pub(crate) mod wave;
+
 /// The UI font, bundled; Windows falls back to Segoe UI Variable for missing glyphs.
 pub(crate) const FONT: &str = "Geist";
 /// IDs, figures, clocks and key caps.
@@ -286,16 +288,6 @@ pub(crate) fn load_fonts(cx: &App) -> gpui_kit::Result<()> {
 pub(crate) fn follow(window: &mut Window, cx: &mut App) {
     sync(window, cx);
     window.observe_window_appearance(sync).detach();
-}
-
-/// Flips between light and dark for this run, whatever Windows uses.
-pub(crate) fn toggle(window: &mut Window, cx: &mut App) {
-    let next = match palette(cx).mode {
-        Mode::Dark => Mode::Light,
-        Mode::Light => Mode::Dark,
-    };
-    cx.set_global(Forced(next));
-    sync(window, cx);
 }
 
 /// Project colours new projects cycle through: the reference's indigo, teal, orange, pink and

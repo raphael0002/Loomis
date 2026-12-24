@@ -10,7 +10,7 @@ use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, Bounds, DispatchPhase, Div, Easing, Element,
     ElementId, GlobalElementId, Hitbox, HitboxBehavior, IntoElement, LayoutId, MouseExitEvent,
     MouseMoveEvent, Pixels, Rgba, SpringAnimation, SpringConfig, TimedTransformation,
-    Transformation, Window, div, prelude::*, size, svg,
+    Transformation, Window, div, prelude::*, radians, size, svg,
 };
 
 /// A screen, section or card arriving: the design's `up` keyframe, .35 s.
@@ -202,6 +202,26 @@ pub(crate) fn hover<E: IntoElement + 'static>(
         child: Some(child),
         style: Some(Box::new(style)),
     }
+}
+
+/// A group's chevron: down while open, turned left while folded (`transition: transform .15s`).
+pub(crate) fn fold(
+    id: impl Into<ElementId>,
+    open: bool,
+    side: f32,
+    color: Rgba,
+) -> impl IntoElement {
+    let turned = SpringAnimation::new(HOVER_SPRING)
+        .to(if open { 0.0 } else { 1.0 })
+        .with_epsilon(0.01);
+    svg()
+        .path(Icon::Fold.path())
+        .size(px(side))
+        .text_color(color)
+        .with_spring(id, turned, |chevron, t| {
+            let turn = radians(-std::f32::consts::FRAC_PI_2 * t);
+            chevron.with_transformation(Transformation::rotate(turn))
+        })
 }
 
 /// `child` with its background easing from `from` to `to` while hovered.

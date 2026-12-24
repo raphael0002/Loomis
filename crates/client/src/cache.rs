@@ -4,7 +4,7 @@
 use sha2::{Digest, Sha256};
 use std::{path::Path, time::Duration};
 
-use domain::{IssueId, UserId};
+use domain::{IssueId, PlanItem, UserId};
 use protocol::{
     BudgetKind, Change, Mutation, ProtocolError, Row, decode_mutation, decode_row, encode_mutation,
     encode_row,
@@ -365,6 +365,22 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
             id.copy_from_slice(&pair[..16]);
             Some(("dependency", Uuid::from_bytes(id)))
         }
+        Row::MilestoneLink(row) => {
+            let mut pair = Sha256::new();
+            for end in [row.link.before, row.link.after] {
+                if let PlanItem::Milestone(id) = end {
+                    pair.update(id.as_uuid().as_bytes());
+                }
+            }
+            for end in [row.link.before, row.link.after] {
+                if let PlanItem::Issue(id) = end {
+                    pair.update(id.as_uuid().as_bytes());
+                }
+            }
+            let mut id = [0; 16];
+            id.copy_from_slice(&pair.finalize()[..16]);
+            Some(("milestone_link", Uuid::from_bytes(id)))
+        }
         Row::Recurring(repeat) => Some(("recurring", repeat.id.as_uuid())),
         Row::WeekApproval(week) => {
             let pair = Sha256::new()
@@ -378,6 +394,7 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
         // One per workspace, and each workspace has its own cache.
         Row::Currency(_) => Some(("currency", Uuid::nil())),
         Row::TimeZone(_) => Some(("time_zone", Uuid::nil())),
+        Row::Calendar(_) => Some(("calendar", Uuid::nil())),
     }
 }
 

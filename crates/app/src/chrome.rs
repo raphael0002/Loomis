@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use crate::{
     icons::Icon,
-    motion,
+    motion, spots,
     theme::{self, Palette},
     ui,
 };
@@ -72,7 +72,9 @@ pub(crate) fn plain(window: &Window, p: &Palette) -> Stateful<Div> {
     let right = div().mr(px(2.)).child(
         button("theme", label, icon, p)
             .tab_index(0)
-            .on_click(|_, window, cx| theme::toggle(window, cx)),
+            .relative()
+            .child(spots::name(theme::wave::BUTTON))
+            .on_click(|_, window, cx| theme::wave::toggle(window, cx)),
     );
     let left = div()
         .ml(px(14.))

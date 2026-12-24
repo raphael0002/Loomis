@@ -1,8 +1,8 @@
 //! Labels, milestones, cycles, sub-issues and attachments as the UI reads them, and the optimistic
 //! effect of writing them.
 use domain::{
-    AttachmentId, CycleId, Day, IssueId, LabelId, MilestoneId, ProjectId, held_days, issue_labels,
-    overlaps, unfinished,
+    AttachmentId, CycleId, Day, IssueId, LabelId, LinkRule, MilestoneId, ProjectId, held_days,
+    issue_labels, overlaps, unfinished,
 };
 use protocol::{
     Assignee, AttachmentRow, CyclePatch, CycleRow, DependencyRow, IssuePatch, IssueRow, LabelRow,
@@ -117,6 +117,10 @@ impl Rows {
     /// Drops a purged issue and everything this client holds about it.
     pub(super) fn forget(&mut self, issue: IssueId) {
         self.issues.remove(&issue);
+        self.dependencies
+            .retain(|(before, after), _| *before != issue && *after != issue);
+        self.milestone_links
+            .retain(|(_, linked), _| *linked != issue);
         for id in self.git_by_issue.remove(&issue).unwrap_or_default() {
             if let Some(link) = self.git_links.remove(&id)
                 && let Some(list) = self.git_by_repo.get_mut(&link.repo)
@@ -293,6 +297,15 @@ pub(super) fn apply_patch(issue: &mut IssueRow, patch: &IssuePatch) {
     {
         issue.labels = labels;
     }
+    if (patch.due.is_some() || patch.start.is_some())
+        && issue.first_start.is_none()
+        && issue.first_due.is_none()
+    {
+        (issue.first_start, issue.first_due) = (issue.start, issue.due);
+    }
+    if let Some(color) = &patch.color {
+        issue.color = color.clone().into_option();
+    }
     if let Some(due) = patch.due {
         issue.due = due.into_option();
     }
@@ -351,6 +364,9 @@ fn patch_project(row: &mut ProjectRow, patch: &ProjectPatch) {
     }
     if let Some(health) = patch.health {
         row.health = health.into_option();
+    }
+    if let Some(moves) = patch.linked_moves {
+        row.linked_moves = moves;
     }
 }
 
@@ -469,6 +485,7 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
                 target: *target,
                 sort_key: sort_key.clone(),
                 archived: false,
+                dates_locked: false,
             });
         }
         Op::CreateCycle { .. }
@@ -508,6 +525,13 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
         | Op::SetBilling { .. }
         | Op::SetCurrency { .. }
         | Op::SetTimeZone { .. }
+        | Op::Reschedule { .. }
+        | Op::LinkTasks { .. }
+        | Op::UnlinkTasks { .. }
+        | Op::RestorePlan { .. }
+        | Op::LockDates { .. }
+        | Op::SetWorkWeek { .. }
+        | Op::SetDayOff { .. }
         | Op::SubmitWeek { .. }
         | Op::WithdrawWeek { .. }
         | Op::DecideWeek { .. }
@@ -600,6 +624,10 @@ fn apply_template_op(rows: &mut Rows, op: &Op) {
                     estimate: shape.estimate,
                     logged_minutes: 0,
                     triage: false,
+                    dates_locked: false,
+                    first_start: None,
+                    first_due: None,
+                    color: None,
                 });
             }
         }
@@ -636,6 +664,8 @@ fn apply_dependency_op(rows: &mut Rows, op: &Op) {
                         blocker: *blocker,
                         blocked: *blocked,
                         removed: false,
+                        rule: LinkRule::default(),
+                        gap: 0,
                     },
                 );
             }

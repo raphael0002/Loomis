@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT work_week, day_minutes FROM workspaces",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "work_week",
+        "type_info": "BoolArray",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "work_week"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "day_minutes",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "day_minutes"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "50f184c3a7e2393bea0d3a02f5d7a11bc73fa41dc5ab70b485cb9f921dc8cf29"
+}

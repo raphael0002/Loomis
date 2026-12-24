@@ -85,7 +85,8 @@ impl Write {
         sqlx::query!(
             r#"UPDATE projects SET name = COALESCE($2, name), color = COALESCE($3, color),
                    lead_id = CASE WHEN $4 THEN $5 ELSE lead_id END,
-                   health = CASE WHEN $6 THEN $7 ELSE health END
+                   health = CASE WHEN $6 THEN $7 ELSE health END,
+                   linked_moves = COALESCE($8, linked_moves)
                WHERE id = $1"#,
             project.as_uuid(),
             name,
@@ -93,7 +94,8 @@ impl Write {
             patch.lead.is_some(),
             lead.map(UserId::as_uuid),
             patch.health.is_some(),
-            health.map(db::health_sql)
+            health.map(db::health_sql),
+            patch.linked_moves.map(db::linked_moves_sql)
         )
         .execute(&mut *self.tx)
         .await?;
@@ -174,7 +176,8 @@ impl Write {
             r#"SELECT id, key, name, color, lead_id, visibility, health,
                    archived_at IS NOT NULL AS "archived!",
                    start_date - DATE '1970-01-01' AS start,
-                   target_date - DATE '1970-01-01' AS target
+                   target_date - DATE '1970-01-01' AS target,
+                   linked_moves
                FROM projects WHERE id = $1"#,
             project.as_uuid()
         )

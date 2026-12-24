@@ -40,6 +40,21 @@ pub(super) const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
+pub(super) const LONG_MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
 pub(super) const WEEKDAYS: [&str; 7] = [
     "Monday",
     "Tuesday",
@@ -201,23 +216,9 @@ pub(super) fn sprint_text(cycle: &CycleRow) -> String {
 
 /// "December 20, 2026", as the list's Due date column shows it (`Main.dc.html:366`).
 pub(super) fn long_date(day: Day) -> String {
-    const LONG: [&str; 12] = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ];
     let (year, month, date) = day.ymd();
     let index = usize::try_from(month.saturating_sub(1)).unwrap_or(0);
-    format!("{} {date}, {year}", LONG[index.min(11)])
+    format!("{} {date}, {year}", LONG_MONTHS[index.min(11)])
 }
 
 /// "Jan 15", with the year when it is not this one.
@@ -437,7 +438,19 @@ impl Workspace {
                     typed: self.may(id, Action::ManageProject).then_some(typed),
                 }
             }
-            Property::Due => due_options(issue),
+            Property::Due => {
+                let mut options = due_options(issue);
+                if let Some(days) = self.timeline_due(id) {
+                    options.choices = days
+                        .into_iter()
+                        .map(|(name, day)| {
+                            let label = format!("{name} · {}", date_text(day, today()));
+                            plain(label, Value::Due(Some(day)))
+                        })
+                        .collect();
+                }
+                options
+            }
 
             Property::Estimate => {
                 let mut choices = vec![plain("No estimate", Value::Estimate(None))];

@@ -56,6 +56,13 @@ macro_rules! icons {
 }
 
 icons! {
+    // The Timeline's own marks (`Timeline.dc.html:131-172, 453-456`).
+    ZoomOut => stroke "1.9", "M4 11a7 7 0 1 0 14 0a7 7 0 1 0 -14 0M20 20l-4.2-4.2M8 11h6";
+    ZoomIn => stroke "1.9", "M4 11a7 7 0 1 0 14 0a7 7 0 1 0 -14 0M20 20l-4.2-4.2M11 8v6M8 11h6";
+    Conflict => stroke "1.8", "M12 8v5M12 17h.01M10.3 3.9L2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z";
+    DatesLocked => stroke "1.8", "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3";
+    OpenTask => stroke "1.8", "M5 5h14v14H5zM9 9h6M9 13h6";
+    Milestone => fill "M14.83 2.1L21.9 9.17A4 4 0 0 1 21.9 14.83L14.83 21.9A4 4 0 0 1 9.17 21.9L2.1 14.83A4 4 0 0 1 2.1 9.17L9.17 2.1A4 4 0 0 1 14.83 2.1z";
     Mark => stroke "3", "M7 7v10M12 7v6M17 7v8";
     // The sign-in screen's mark, spinner and lock (SignIn.dc.html:77, 107, 268).
     MarkLarge => stroke "2.6", "M7 7v10M12 7v6M17 7v8";
@@ -192,7 +199,6 @@ icons! {
     StatusCanceled => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2"/><path d="M9.5 9.5l5 5M14.5 9.5l-5 5" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round"/>"##;
     PriorityFlag => raw "0 0 24 24", r##"<path d="M5 21V4" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round"/><path d="M5 4h12l-2.5 4.5L17 13H5z" fill="#000"/>"##;
     Dot => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="12" fill="#000"/>"##;
-    Diamond => raw "0 0 24 24", r##"<path d="M12 1.5l10.5 10.5l-10.5 10.5l-10.5-10.5z" fill="#000"/>"##;
 }
 
 #[cfg(test)]

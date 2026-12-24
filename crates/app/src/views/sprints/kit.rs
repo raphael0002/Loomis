@@ -55,7 +55,7 @@ impl Person {
 impl Workspace {
     /// The width of the page beside the sidebar, for what the design hides or stacks when narrow.
     pub(in crate::views) fn page_width(&self, window: &Window) -> f32 {
-        design(window.viewport_size().width) - if self.prefs.hidden() { 68. } else { self.width }
+        design(window.viewport_size().width) - if self.folded() { 68. } else { self.width }
     }
 
     /// The project's people in join order.

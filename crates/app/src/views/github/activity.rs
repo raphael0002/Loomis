@@ -431,7 +431,7 @@ fn repo_button(
         .find(|(id, _)| Some(*id) == chosen)
         .map_or_else(|| "All repositories".to_owned(), |(_, name)| name.clone());
     let look = Look {
-        title: "Repository",
+        title: "Repository".into(),
         width: 210.,
         right: true,
         under: 36.,

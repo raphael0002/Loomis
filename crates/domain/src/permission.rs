@@ -24,6 +24,8 @@ pub enum Action {
     Comment,
     CreateIssue,
     EditIssue,
+    /// Moving dates and changing links on the timeline.
+    PlanTimeline,
     ManageProject,
     ManageMembers,
     ManageBudget,
@@ -71,7 +73,8 @@ pub fn can_invite(actor: &Actor) -> bool {
     actor.status == MembershipStatus::Active && actor.workspace_role >= WorkspaceRole::Admin
 }
 
-/// The workspace time zone sets the days every chart counts in: active admins and owners.
+/// The workspace time zone and calendar set the days every chart and plan counts in: active admins
+/// and owners.
 pub fn can_set_time_zone(actor: &Actor) -> bool {
     actor.status == MembershipStatus::Active && actor.workspace_role >= WorkspaceRole::Admin
 }
@@ -179,7 +182,7 @@ pub fn can(actor: &Actor, action: Action, target: &Target) -> bool {
     match action {
         Action::ViewProject => sees,
         Action::Comment => admin || in_project,
-        Action::CreateIssue => admin || editor,
+        Action::CreateIssue | Action::PlanTimeline => admin || editor,
         Action::EditIssue => admin || editor || (in_project && target.assignee == Some(actor.user)),
         Action::ManageProject => admin || lead,
         Action::ManageMembers => admin,

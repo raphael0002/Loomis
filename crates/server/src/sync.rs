@@ -808,7 +808,8 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
         db::ProjectRecord,
         r#"SELECT id, key, name, color, lead_id, visibility, health,
                archived_at IS NOT NULL AS "archived!",
-               start_date - DATE '1970-01-01' AS start, target_date - DATE '1970-01-01' AS target
+               start_date - DATE '1970-01-01' AS start, target_date - DATE '1970-01-01' AS target,
+               linked_moves
            FROM projects ORDER BY created_at"#
     )
     .fetch_all(&mut **tx)
@@ -852,7 +853,8 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
                start_date - DATE '1970-01-01' AS start,
                (SELECT COALESCE(sum(minutes), 0) FROM time_entries
                  WHERE issue_id = issues.id AND archived_at IS NULL)::bigint AS "logged!",
-               triage
+               triage, dates_locked, first_start_date - DATE '1970-01-01' AS first_start,
+               first_due_date - DATE '1970-01-01' AS first_due, bar_color
            FROM issues ORDER BY project_id, number"#
     )
     .fetch_all(&mut **tx)
@@ -866,6 +868,7 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     rows.push(Row::TimeZone(TimeZoneRow {
         name: db::time_zone(tx).await?,
     }));
+    rows.push(Row::Calendar(db::calendar(tx).await?));
     Ok(rows.into_iter().filter_map(|row| view.shown(row)).collect())
 }
 
@@ -891,7 +894,8 @@ async fn planning(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     let milestones = sqlx::query_as!(
         db::MilestoneRecord,
         r#"SELECT id, project_id, name, description,
-               target_date - DATE '1970-01-01' AS target, sort_key, false AS "archived!"
+               target_date - DATE '1970-01-01' AS target, sort_key, false AS "archived!",
+               dates_locked
            FROM milestones WHERE archived_at IS NULL ORDER BY project_id, sort_key"#
     )
     .fetch_all(&mut **tx)
@@ -928,20 +932,12 @@ async fn planning(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
         rows.push(Row::Attachment(attachment.try_into()?));
     }
     rows.extend(templates_and_repeats(tx).await?);
-    let dependencies = sqlx::query!(
-        r#"SELECT project_id, blocker_id, blocked_id, removed_at IS NOT NULL AS "removed!"
-           FROM issue_dependencies ORDER BY project_id, blocker_id, blocked_id"#
-    )
-    .fetch_all(&mut **tx)
-    .await?;
-    for dependency in dependencies {
-        rows.push(Row::Dependency(protocol::DependencyRow {
-            project: ProjectId::from_uuid(dependency.project_id),
-            blocker: domain::IssueId::from_uuid(dependency.blocker_id),
-            blocked: domain::IssueId::from_uuid(dependency.blocked_id),
-            removed: dependency.removed,
-        }));
-    }
+    let links = db::plan_links(tx, None).await?;
+    rows.extend(
+        links
+            .into_iter()
+            .map(|(project, state)| Row::plan_link(project, state)),
+    );
     // github_repos has no row-level security: the transaction's workspace is named.
     let repos = sqlx::query_as!(
         db::RepoRecord,

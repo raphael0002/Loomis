@@ -46,7 +46,8 @@ use std::{
 use crate::scale::px;
 use client::{Connection, Engine, EngineError, Prefs, Status, Trouble};
 use domain::{
-    Action, Day, IssueId, Layout, ProjectId, Target, TemplateId, WorkspaceRole, can, loggable,
+    Action, Day, IssueId, Layout, PlanItem, ProjectId, Target, TemplateId, WorkspaceRole, can,
+    loggable,
 };
 use gpui_kit::component::{
     Sizable as _,
@@ -237,6 +238,10 @@ pub(crate) enum WorkspaceEvent {
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is one independent state of the window"
+)]
 pub(crate) struct Workspace {
     engine: Engine,
     title: SharedString,
@@ -268,6 +273,8 @@ pub(crate) struct Workspace {
     resizing: bool,
     /// The hidden sidebar shows over the content while the pointer is near it.
     peek: bool,
+    /// The window is too narrow for the whole sidebar: its rail shows, whatever the setting.
+    narrow: bool,
     /// The People screen, shown instead of the issues while open.
     people: Option<people::People>,
     /// The Inbox, shown instead of the issues while open.
@@ -400,6 +407,7 @@ impl Workspace {
             prefs,
             resizing: false,
             peek: false,
+            narrow: false,
             people: None,
             inbox: None,
             budget: None,
@@ -1163,7 +1171,7 @@ impl Workspace {
             if columns == 0 {
                 return self.step_timeline(rows, window, cx);
             }
-            return self.shift_bar(i32::try_from(columns).unwrap_or(0), cx);
+            return self.shift_bar(i32::try_from(columns).unwrap_or(0), window, cx);
         }
         match self.layout {
             Layout::List if columns == 0 => self.list.step(rows, window, cx),
@@ -1244,6 +1252,7 @@ impl Workspace {
             || self.leave_composer(window, cx)
             || self.revert_title(window, cx)
             || !std::mem::take(&mut self.list.chosen).is_empty()
+            || self.leave_timeline_popup(window, cx)
             || self.clear_page_picks(window, cx)
             // The sheet lies over the page.
             || (self.sheet_fits() && self.panel_shown() && self.close_panel(window, cx))
@@ -1350,6 +1359,14 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::ArchiveRecurring { .. }
         | Op::AddDependency { .. }
         | Op::RemoveDependency { .. }
+        // The timeline asks for `PlanTimeline` before it offers any of these.
+        | Op::Reschedule { .. }
+        | Op::LinkTasks { .. }
+        | Op::UnlinkTasks { .. }
+        | Op::RestorePlan { .. }
+        | Op::LockDates { .. }
+        | Op::SetWorkWeek { .. }
+        | Op::SetDayOff { .. }
         | Op::ConnectWebhook { .. }
         | Op::ArchiveWebhook { .. }
         | Op::Unknown => return None,
@@ -1420,6 +1437,14 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
             model.cycle(*id).is_some_and(|cycle| !cycle.archived)
         }
         Op::SetMilestoneTarget { id, .. } => model.milestone(*id).is_some_and(|m| !m.archived),
+        Op::RestorePlan { dates, link } => dates
+            .iter()
+            .map(|dates| dates.item)
+            .chain(link.iter().flat_map(|s| [s.link.before, s.link.after]))
+            .all(|item| plannable(model, item)),
+        Op::Reschedule { item, .. } | Op::LockDates { item, .. } => plannable(model, *item),
+        Op::LinkTasks { link, .. } => plannable(model, link.before) && plannable(model, link.after),
+        Op::UnlinkTasks { before, after } => plannable(model, *before) && plannable(model, *after),
         Op::ArchiveRepo { id, .. } => model
             .repo(*id)
             .and_then(|repo| model.project(repo.project))
@@ -1441,6 +1466,8 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::ArchiveRecurring { .. }
         | Op::AddDependency { .. }
         | Op::RemoveDependency { .. }
+        | Op::SetWorkWeek { .. }
+        | Op::SetDayOff { .. }
         | Op::ConnectWebhook { .. }
         | Op::ArchiveWebhook { .. }
         | Op::InviteMember { .. }
@@ -1457,6 +1484,14 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::ConnectRepo { .. }
         | Op::CreateCycle { .. }
         | Op::Unknown => true,
+    }
+}
+
+/// Whether `item` is still on its project's timeline.
+fn plannable(model: &client::Model, item: PlanItem) -> bool {
+    match item {
+        PlanItem::Issue(id) => model.issue(id).is_some_and(|issue| !issue.archived),
+        PlanItem::Milestone(id) => model.milestone(id).is_some_and(|m| !m.archived),
     }
 }
 
@@ -1540,6 +1575,7 @@ impl Render for Workspace {
         self.drawn = Some(*self.engine.watch().borrow());
         planning::follow_zone(self.engine.model().time_zone());
         spots::redraw();
+        self.fit_sidebar(window);
         let p = theme::palette(cx);
         // Every way of moving (clicks, keys, the palette) ends in a render: note the place here.
         self.history.visit(self.place());
@@ -1617,7 +1653,7 @@ impl Render for Workspace {
                         .flex_col()
                         .bg(p.surface)
                         .child(spots::name("page"))
-                        .when(!self.prefs.hidden(), |main| {
+                        .when(!self.folded(), |main| {
                             main.border_l_1().border_color(p.border)
                         })
                         .children(banner)
@@ -1637,6 +1673,7 @@ impl Render for Workspace {
                     .map(|palette| palette_layer(palette.view())),
             )
             .children(self.toast_layer(&p, cx))
+            .children(theme::wave::layer(cx))
     }
 }
 

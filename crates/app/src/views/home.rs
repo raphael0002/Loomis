@@ -146,7 +146,7 @@ fn greeting(name: &str) -> (String, String) {
 
 /// How much of the page fits beside the sidebar.
 pub(super) fn fit(this: &Workspace, window: &Window) -> Fit {
-    let sidebar = if this.prefs.hidden() { 68. } else { this.width };
+    let sidebar = if this.folded() { 68. } else { this.width };
     let page = crate::scale::design(window.viewport_size().width) - sidebar;
     Fit {
         wide: page > 900.,

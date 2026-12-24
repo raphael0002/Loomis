@@ -1,9 +1,9 @@
 //! Client mutations (ADR 0002): the domain decides who may do what; rows and `change_log` are
 //! written in one transaction; a mutation id is applied at most once.
 use domain::{
-    Action, Actor, DEFAULT_STATES, IssueId, IssueType, MembershipStatus, Priority, ProjectId,
-    ProjectRole, SortKey, Stamp, StatusCategory, Target, UserId, VIEWS_MAX, ViewId, Visibility,
-    WorkflowStateId, WorkspaceId, can, can_create_project, view_name,
+    Action, Actor, DEFAULT_STATES, IssueId, IssueType, LinkedMoves, MembershipStatus, Priority,
+    ProjectId, ProjectRole, SortKey, Stamp, StatusCategory, Target, UserId, VIEWS_MAX, ViewId,
+    Visibility, WorkflowStateId, WorkspaceId, can, can_create_project, label_color, view_name,
 };
 use protocol::{
     Assignee, Change, IssuePatch, IssueRow, Mutation, Op, ProjectMemberRow, ProjectRow, RejectCode,
@@ -25,6 +25,7 @@ mod notifications;
 mod people;
 mod planning;
 mod project;
+mod schedule;
 mod template;
 mod time;
 mod webhook;
@@ -308,6 +309,13 @@ impl Write {
             | Op::UpdateCycle { .. }
             | Op::CompleteCycle { .. } => self.cycle_op(op).await,
             Op::SetTimeZone { name } => self.set_time_zone(&name).await,
+            Op::Reschedule { .. }
+            | Op::LinkTasks { .. }
+            | Op::UnlinkTasks { .. }
+            | Op::RestorePlan { .. }
+            | Op::LockDates { .. }
+            | Op::SetWorkWeek { .. }
+            | Op::SetDayOff { .. } => self.schedule_op(op).await,
             Op::SubmitWeek { .. } | Op::WithdrawWeek { .. } | Op::DecideWeek { .. } => {
                 self.approval_op(op).await
             }
@@ -346,6 +354,7 @@ impl Write {
             start: None,
             target: None,
             health: None,
+            linked_moves: LinkedMoves::default(),
         };
         self.create_project(project, &states).await
     }
@@ -671,6 +680,10 @@ impl Write {
             None => None,
         };
         let plan = self.plan(&before, &patch).await?;
+        let color = patch.color;
+        if let Some(Set::To(color)) = &color {
+            label_color(color).map_err(|_| reject(RejectCode::Invalid))?;
+        }
         sqlx::query!(
             r#"UPDATE issues SET
                    title = COALESCE($2, title),
@@ -687,7 +700,14 @@ impl Write {
                    estimate_points = CASE WHEN $15 THEN $16 ELSE estimate_points END,
                    cycle_id = CASE WHEN $17 THEN $18 ELSE cycle_id END,
                    start_date = CASE WHEN $19 THEN DATE '1970-01-01' + $20::integer
-                                     ELSE start_date END
+                                     ELSE start_date END,
+                   first_start_date = CASE WHEN ($13 OR $19) AND first_due_date IS NULL
+                                           THEN COALESCE(first_start_date, start_date)
+                                           ELSE first_start_date END,
+                   first_due_date = CASE WHEN ($13 OR $19) AND first_start_date IS NULL
+                                         THEN COALESCE(first_due_date, due_date)
+                                         ELSE first_due_date END,
+                   bar_color = CASE WHEN $21 THEN $22 ELSE bar_color END
                WHERE id = $1"#,
             id.as_uuid(),
             patch.title,
@@ -709,6 +729,8 @@ impl Write {
             plan.cycle.and_then(Set::into_option),
             plan.start.is_some(),
             plan.start.and_then(Set::into_option),
+            color.is_some(),
+            color.and_then(Set::into_option),
         )
         .execute(&mut *self.tx)
         .await?;

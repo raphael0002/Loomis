@@ -1,11 +1,13 @@
 //! Timeline maths: a bar's span from an issue's dates, zoom columns, moving and resizing a bar,
 //! and the advisory check between a blocker and the issue it blocks.
-use std::collections::HashSet;
+use std::{collections::HashSet, hash::Hash};
 
-use crate::{Day, IssueId};
+use serde::{Deserialize, Serialize};
+
+use crate::{Day, DomainError};
 
 /// A bar's first and last day, both included.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Span {
     pub start: Day,
     pub end: Day,
@@ -15,12 +17,41 @@ impl Span {
     /// From an issue's start and due: one takes the other when it is missing; neither: one day
     /// on `today`. Dates stored the wrong way round are shown in order.
     pub fn from(start: Option<Day>, due: Option<Day>, today: Day) -> Self {
+        Self::planned(start, due).unwrap_or(Self {
+            start: today,
+            end: today,
+        })
+    }
+
+    /// As `from`; `None` without a date.
+    pub fn planned(start: Option<Day>, due: Option<Day>) -> Option<Self> {
         let (start, end) = match (start, due) {
             (Some(start), Some(due)) => (start.min(due), start.max(due)),
             (Some(day), None) | (None, Some(day)) => (day, day),
-            (None, None) => (today, today),
+            (None, None) => return None,
         };
-        Self { start, end }
+        Some(Self { start, end })
+    }
+
+    /// The start and due that show as this bar. An issue with one date keeps to one while its
+    /// bar is a single day.
+    pub fn dates(self, start: Option<Day>, due: Option<Day>) -> (Option<Day>, Option<Day>) {
+        let one = self.start == self.end;
+        match (start, due) {
+            (None, Some(_)) if one => (None, Some(self.end)),
+            (Some(_), None) if one => (Some(self.start), None),
+            _ => (Some(self.start), Some(self.end)),
+        }
+    }
+
+    /// Its days as Loomis accepts them, the start never after the end.
+    pub fn checked(self) -> Result<Self, DomainError> {
+        let (start, end) = (self.start.checked()?, self.end.checked()?);
+        if start <= end {
+            Ok(Self { start, end })
+        } else {
+            Err(DomainError::InvalidDate)
+        }
     }
 
     /// Days covered, both ends counted.
@@ -127,7 +158,7 @@ pub fn violated(blocker: Span, successor: Span) -> bool {
 
 /// Whether adding `blocker` before `blocked` would close a loop, given the edges `(blocker,
 /// blocked)` already there: true when `blocker` is reachable from `blocked`.
-pub fn would_cycle(edges: &[(IssueId, IssueId)], blocker: IssueId, from: IssueId) -> bool {
+pub fn would_cycle<K: Copy + Eq + Hash>(edges: &[(K, K)], blocker: K, from: K) -> bool {
     let mut seen = HashSet::new();
     let mut stack = vec![from];
     while let Some(at) = stack.pop() {

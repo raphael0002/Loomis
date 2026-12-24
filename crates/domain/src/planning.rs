@@ -23,6 +23,23 @@ pub fn milestone_name(raw: &str) -> Result<&str, DomainError> {
     name(raw, MILESTONE_NAME_MAX)
 }
 
+/// Longest name of a company day off, in characters.
+const DAY_OFF_NAME_MAX: usize = 60;
+
+/// A company day off's name: trimmed, 1–60 characters.
+pub fn day_off_name(raw: &str) -> Result<&str, DomainError> {
+    name(raw, DAY_OFF_NAME_MAX)
+}
+
+/// A working week, Monday first, with at least one working day of 1 to 24 hours.
+pub fn check_work_week(week: [bool; 7], day_minutes: u16) -> Result<(), DomainError> {
+    if week.contains(&true) && (60..=24 * 60).contains(&day_minutes) {
+        Ok(())
+    } else {
+        Err(DomainError::InvalidWeek)
+    }
+}
+
 /// Longest template name, in characters.
 pub const TEMPLATE_NAME_MAX: usize = 60;
 

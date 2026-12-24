@@ -59,6 +59,7 @@ struct Editing {
 }
 
 /// What an open picker changes.
+#[derive(Clone)]
 pub(super) enum Aim {
     /// These issues' status, priority, assignee, type or parent: one write each.
     Issues(Property, Vec<IssueId>),
@@ -97,6 +98,10 @@ pub(super) enum Aim {
     Repo(ProjectId),
     /// The workspace time zone.
     TimeZone,
+    /// The hours in a company working day.
+    DayHours,
+    /// A new company day off, typed as its date and name.
+    DayOff,
     /// A new expense's amount, category and note.
     Expense(ProjectId),
     /// How a project bills.
@@ -194,13 +199,11 @@ impl Workspace {
 
     /// The issue S, P, A and E act on: the open one, else the focused row.
     pub(super) fn target(&self) -> Option<IssueId> {
-        if self.screen_open() {
-            return None;
+        match &self.panel {
+            Some(panel) if self.sheet_fits() => Some(panel.issue),
+            _ if self.screen_open() => None,
+            _ => self.selection(),
         }
-        self.panel
-            .as_ref()
-            .map(|panel| panel.issue)
-            .or(self.selection())
     }
 
     /// Opens `issue` in the panel on purpose (Enter, a click, Ctrl+K, a pin).
@@ -434,7 +437,12 @@ impl Workspace {
                 | Aim::RepeatDays(_)
                 | Aim::Sprint(..)
                 | Aim::Project(_) => true,
-                Aim::Member(_) | Aim::Currency | Aim::TimeZone | Aim::Restore => false,
+                Aim::Member(_)
+                | Aim::Currency
+                | Aim::TimeZone
+                | Aim::DayHours
+                | Aim::DayOff
+                | Aim::Restore => false,
             };
             drop(model);
             if stale {
@@ -727,11 +735,9 @@ impl Workspace {
             // The filter stays open so several options can be toggled in a row.
             Aim::Filter => return self.toggle_filter(value, cx),
             Aim::Grouping | Aim::Order => self.set_arrangement(value, cx),
-            Aim::Member(user) => {
-                let user = *user;
-                self.set_person_role(user, value, cx);
-            }
+            &Aim::Member(user) => self.set_person_role(user, value, cx),
             Aim::TimeZone => self.set_time_zone(value, cx),
+            Aim::DayHours => self.set_day_hours(value, cx),
             Aim::ProjectMember(project, user) => {
                 let (project, user) = (*project, *user);
                 self.set_person_project_role(project, user, value, cx);
@@ -805,6 +811,7 @@ impl Workspace {
             Aim::Rate(..)
             | Aim::ChangeRate(_)
             | Aim::Currency
+            | Aim::DayOff
             | Aim::Dates(_)
             | Aim::Repo(_)
             | Aim::Expense(_)
@@ -824,11 +831,16 @@ impl Workspace {
 
     /// Moves `id` to its first done status, or back to work when it is done.
     fn toggle_done_of(&mut self, id: IssueId, cx: &mut Context<Self>) {
+        if let Some(op) = self.done_op(id, cx) {
+            self.edit(vec![op], cx);
+        }
+    }
+
+    /// The op that does so; `None`, saying why, when there is no status to go to.
+    pub(super) fn done_op(&mut self, id: IssueId, cx: &mut Context<Self>) -> Option<Op> {
         let state = {
             let model = self.engine.model();
-            let Some(issue) = model.issue(id) else {
-                return;
-            };
+            let issue = model.issue(id)?;
             let mut states: Vec<_> = model
                 .states()
                 .filter(|s| s.project == issue.project)
@@ -837,14 +849,19 @@ impl Workspace {
             let states: Vec<_> = states.iter().map(|s| (s.id, s.category)).collect();
             domain::done_toggle(&states, issue.state)
         };
-        match state {
-            Some(state) => self.pick_all(&[id], Value::State(state), cx),
-            None => self.show_toast("This project has no status to move it to.", cx),
+        if state.is_none() {
+            self.show_toast("This project has no status to move it to.", cx);
         }
+        self.pick_op(id, Value::State(state?))
     }
 
     /// Gives every issue in `ids` `value`, as one undo step.
     fn pick_all(&mut self, ids: &[IssueId], value: Value, cx: &mut Context<Self>) {
+        if let (&[id], Value::Due(Some(day))) = (ids, value)
+            && self.run_until(id, day, cx)
+        {
+            return;
+        }
         let ops: Vec<Op> = ids
             .iter()
             .filter_map(|id| self.pick_op(*id, value))
@@ -885,102 +902,37 @@ impl Workspace {
 
     /// The picker's typed option: a new label or milestone, a date or a number of points.
     fn typed(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let (property, ids) = match self.picker.as_ref().map(|open| &open.aim) {
-            Some(Aim::Field(property, ids)) => (*property, ids.clone()),
-            Some(Aim::Log(issue, day)) => {
-                let issue = *issue;
-                let day = *day;
-                self.typed_worklog(issue, day, text, cx);
-                self.close_picker(window, cx);
-                return;
-            }
-            Some(Aim::Entry(id)) => {
-                let id = *id;
-                self.typed_entry(id, text, cx);
-                self.close_picker(window, cx);
-                return;
-            }
-            Some(Aim::Budget(project, kind)) => {
-                let (project, kind) = (*project, *kind);
-                self.typed_budget(project, kind, text, cx);
-                self.close_picker(window, cx);
-                return;
-            }
-            Some(Aim::Rate(project, user)) => {
-                let (project, user) = (*project, *user);
-                self.typed_rate(project, user, text, cx);
-                self.close_picker(window, cx);
-                return;
-            }
-            Some(Aim::ChangeRate(id)) => {
-                let id = *id;
-                self.typed_rate_change(id, text, cx);
-                self.close_picker(window, cx);
-                return;
-            }
-            Some(Aim::Currency) => {
-                self.typed_currency(text, cx);
-                self.close_picker(window, cx);
-                return;
-            }
-            Some(Aim::MilestoneTarget(id)) => {
-                let id = *id;
+        let Some(aim) = self.picker.as_ref().map(|open| open.aim.clone()) else {
+            return;
+        };
+        match aim {
+            Aim::Field(property, ids) => self.typed_property(property, &ids, text, cx),
+            Aim::Log(issue, day) => self.typed_worklog(issue, day, text, cx),
+            Aim::Entry(id) => self.typed_entry(id, text, cx),
+            Aim::Budget(project, kind) => self.typed_budget(project, kind, text, cx),
+            Aim::Rate(project, user) => self.typed_rate(project, user, text, cx),
+            Aim::ChangeRate(id) => self.typed_rate_change(id, text, cx),
+            Aim::DayOff => self.typed_day_off(text, cx),
+            Aim::Currency => self.typed_currency(text, cx),
+            Aim::MilestoneTarget(id) => {
                 if let Ok(day) = text.parse() {
                     self.set_milestone_target(id, Some(day), cx);
                 }
-                self.close_picker(window, cx);
-                return;
             }
-            Some(Aim::Dates(project)) => {
-                let project = *project;
-                self.typed_dates(project, text, cx);
-                self.close_picker(window, cx);
-                return;
-            }
-            Some(Aim::Repo(project)) => {
-                let project = *project;
-                self.typed_repo(project, text, cx);
-                self.close_picker(window, cx);
-                return;
-            }
-            Some(Aim::Expense(project)) => {
-                let project = *project;
-                self.typed_expense(project, text, cx);
-                self.close_picker(window, cx);
-                return;
-            }
-            Some(Aim::Fee(project)) => {
-                let project = *project;
-                self.typed_fee(project, text, cx);
-                self.close_picker(window, cx);
-                return;
-            }
-            Some(Aim::RepeatDays(template)) => {
-                let template = *template;
-                self.typed_repeat_days(template, text, cx);
-                self.close_picker(window, cx);
-                return;
-            }
-            Some(Aim::Sprint(detail, id)) => {
-                let (detail, id) = (*detail, *id);
-                self.typed_sprint(detail, id, text, cx);
-                self.close_picker(window, cx);
-                return;
-            }
-            Some(Aim::Project(project)) => {
-                let project = *project;
-                self.typed_project_name(project, text, cx);
-                self.close_picker(window, cx);
-                return;
-            }
-            Some(Aim::NewIssue(_)) => {
+            Aim::Dates(project) => self.typed_dates(project, text, cx),
+            Aim::Repo(project) => self.typed_repo(project, text, cx),
+            Aim::Expense(project) => self.typed_expense(project, text, cx),
+            Aim::Fee(project) => self.typed_fee(project, text, cx),
+            Aim::RepeatDays(template) => self.typed_repeat_days(template, text, cx),
+            Aim::Sprint(detail, id) => self.typed_sprint(detail, id, text, cx),
+            Aim::Project(project) => self.typed_project_name(project, text, cx),
+            Aim::NewIssue(_) => {
                 self.close_picker(window, cx);
                 self.open_new_issue(text, None, window, cx);
                 return;
             }
             _ => return,
-        };
-        self.typed_property(property, &ids, text, cx);
+        }
         self.close_picker(window, cx);
     }
 
@@ -1283,6 +1235,8 @@ pub(super) fn render(
     let steps = !this.screen_open();
     let page = tokens::page(p.mode);
     let said = this.mention_said(window, cx);
+    let open = this.panel.as_ref()?.issue;
+    let linked = super::timeline::linked_tasks(this, open, &p, cx);
     let panel = this.panel.as_mut()?;
     let model = this.engine.model();
     let issue = model.issue(panel.issue)?;
@@ -1369,6 +1323,7 @@ pub(super) fn render(
                     .child(grid)
                     .child(description_section(description, &p))
                     .child(subtasks)
+                    .children(linked)
                     .child(sections)
                     .child(git)
                     .child(time)

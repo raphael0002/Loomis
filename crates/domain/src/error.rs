@@ -43,6 +43,10 @@ pub enum DomainError {
     NameTooLong,
     #[error("not a date")]
     InvalidDate,
+    #[error("not a link between two tasks, or its gap is too long")]
+    InvalidLink,
+    #[error("a working week needs a working day of 1 to 24 hours")]
+    InvalidWeek,
     #[error("too many labels on one issue")]
     TooManyLabels,
     #[error("estimate too large")]

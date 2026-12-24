@@ -4,14 +4,16 @@ use std::time::Duration;
 
 use domain::{
     AttachmentId, CommentId, CycleId, Day, Filter, GitLinkId, Grouping, Health, IssueId, IssueType,
-    LabelId, Layout, MembershipStatus, MilestoneId, NotificationId, Order, Priority, ProjectId,
-    ProjectRole, Reaction, RecurringId, RepoId, SortKey, StatusCategory, TemplateId, TimeEntryId,
-    UserId, ViewId, Visibility, WorkflowStateId, WorkspaceId, WorkspaceRole,
+    LabelId, Layout, Link, LinkRule, LinkedMoves, MembershipStatus, MilestoneId, NotificationId,
+    Order, PlanItem, Priority, ProjectId, ProjectRole, Reaction, RecurringId, RepoId, SortKey,
+    StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId,
+    WorkspaceId, WorkspaceRole,
 };
 use protocol::{
-    ActivityField, AttachmentRow, CommentRow, CycleRow, GitKind, GitLinkRow, GitState, IssueRow,
-    MemberRow, MilestoneRow, NotificationKind, NotificationRow, ProjectRow, RecurringRow, RepoRow,
-    Row, TemplateRow, TimeEntryRow, TimeSource, ViewRow, WebhookKind, encode_row,
+    ActivityField, AttachmentRow, CalendarRow, CommentRow, CycleRow, DayOff, GitKind, GitLinkRow,
+    GitState, IssueRow, LinkState, MemberRow, MilestoneRow, NotificationKind, NotificationRow,
+    ProjectRow, RecurringRow, RepoRow, Row, TemplateRow, TimeEntryRow, TimeSource, ViewRow,
+    WebhookKind, encode_row,
 };
 use sqlx::{PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
 use uuid::Uuid;
@@ -236,6 +238,8 @@ pub(crate) async fn log_change(
         Row::Template(_) => "template",
         Row::Recurring(_) => "recurring",
         Row::Dependency(_) => "dependency",
+        Row::MilestoneLink(_) => "milestone_link",
+        Row::Calendar(_) => "calendar",
         Row::Webhook(_) => "webhook",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
@@ -306,6 +310,12 @@ pub(crate) struct IssueRecord {
     pub(crate) logged: i64,
     /// Waiting on the Triage page.
     pub(crate) triage: bool,
+    pub(crate) dates_locked: bool,
+    /// Days since 1970-01-01.
+    pub(crate) first_start: Option<i32>,
+    /// Days since 1970-01-01.
+    pub(crate) first_due: Option<i32>,
+    pub(crate) bar_color: Option<String>,
 }
 
 impl TryFrom<IssueRecord> for IssueRow {
@@ -341,6 +351,10 @@ impl TryFrom<IssueRecord> for IssueRow {
             logged_minutes: u32::try_from(record.logged)
                 .map_err(|_| DbError::Stored("logged minutes"))?,
             triage: record.triage,
+            dates_locked: record.dates_locked,
+            first_start: record.first_start.map(Day::from_days),
+            first_due: record.first_due.map(Day::from_days),
+            color: record.bar_color,
         })
     }
 }
@@ -354,6 +368,7 @@ pub(crate) struct MilestoneRecord {
     pub(crate) target: Option<i32>,
     pub(crate) sort_key: String,
     pub(crate) archived: bool,
+    pub(crate) dates_locked: bool,
 }
 
 impl TryFrom<MilestoneRecord> for MilestoneRow {
@@ -368,6 +383,7 @@ impl TryFrom<MilestoneRecord> for MilestoneRow {
             target: record.target.map(Day::from_days),
             sort_key: sort_key(record.sort_key)?,
             archived: record.archived,
+            dates_locked: record.dates_locked,
         })
     }
 }
@@ -384,6 +400,7 @@ pub(crate) struct ProjectRecord {
     pub(crate) archived: bool,
     pub(crate) start: Option<i32>,
     pub(crate) target: Option<i32>,
+    pub(crate) linked_moves: String,
 }
 
 impl TryFrom<ProjectRecord> for ProjectRow {
@@ -401,6 +418,7 @@ impl TryFrom<ProjectRecord> for ProjectRow {
             start: record.start.map(Day::from_days),
             target: record.target.map(Day::from_days),
             health: record.health.as_deref().map(health).transpose()?,
+            linked_moves: linked_moves(&record.linked_moves)?,
         })
     }
 }
@@ -661,7 +679,8 @@ pub(crate) async fn issue(tx: &mut Tx, id: IssueId) -> Result<Option<IssueRow>, 
                start_date - DATE '1970-01-01' AS start,
                (SELECT COALESCE(sum(minutes), 0) FROM time_entries
                  WHERE issue_id = issues.id AND archived_at IS NULL)::bigint AS "logged!",
-               triage
+               triage, dates_locked, first_start_date - DATE '1970-01-01' AS first_start,
+               first_due_date - DATE '1970-01-01' AS first_due, bar_color
            FROM issues WHERE id = $1"#,
         id.as_uuid()
     )
@@ -749,6 +768,132 @@ pub(crate) const fn health_sql(health: Health) -> &'static str {
         Health::AtRisk => "at_risk",
         Health::OffTrack => "off_track",
     }
+}
+
+pub(crate) fn linked_moves(stored: &str) -> Result<LinkedMoves, DbError> {
+    match stored {
+        "if_needed" => Ok(LinkedMoves::IfNeeded),
+        "together" => Ok(LinkedMoves::Together),
+        "leave" => Ok(LinkedMoves::Leave),
+        _ => Err(DbError::Stored("linked moves")),
+    }
+}
+
+pub(crate) const fn linked_moves_sql(moves: LinkedMoves) -> &'static str {
+    match moves {
+        LinkedMoves::IfNeeded => "if_needed",
+        LinkedMoves::Together => "together",
+        LinkedMoves::Leave => "leave",
+    }
+}
+
+pub(crate) fn link_rule(stored: &str) -> Result<LinkRule, DbError> {
+    match stored {
+        "finish_start" => Ok(LinkRule::FinishStart),
+        "start_start" => Ok(LinkRule::StartStart),
+        "finish_finish" => Ok(LinkRule::FinishFinish),
+        "start_finish" => Ok(LinkRule::StartFinish),
+        _ => Err(DbError::Stored("link rule")),
+    }
+}
+
+pub(crate) const fn link_rule_sql(rule: LinkRule) -> &'static str {
+    match rule {
+        LinkRule::FinishStart => "finish_start",
+        LinkRule::StartStart => "start_start",
+        LinkRule::FinishFinish => "finish_finish",
+        LinkRule::StartFinish => "start_finish",
+    }
+}
+
+/// Links between tasks and with milestones, removed ones too, in `project` or everywhere.
+pub(crate) async fn plan_links(
+    tx: &mut Tx,
+    project: Option<ProjectId>,
+) -> Result<Vec<(ProjectId, LinkState)>, DbError> {
+    let project = project.map(ProjectId::as_uuid);
+    let mut links = Vec::new();
+    let between = sqlx::query!(
+        r#"SELECT project_id, blocker_id, blocked_id, rule, gap_days,
+               removed_at IS NOT NULL AS "removed!"
+           FROM issue_dependencies WHERE $1::uuid IS NULL OR project_id = $1
+           ORDER BY project_id, blocker_id, blocked_id"#,
+        project
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for link in between {
+        links.push((
+            ProjectId::from_uuid(link.project_id),
+            LinkState {
+                link: Link {
+                    before: PlanItem::Issue(IssueId::from_uuid(link.blocker_id)),
+                    after: PlanItem::Issue(IssueId::from_uuid(link.blocked_id)),
+                    rule: link_rule(&link.rule)?,
+                    gap: link.gap_days,
+                },
+                removed: link.removed,
+            },
+        ));
+    }
+    let milestones = sqlx::query!(
+        r#"SELECT project_id, milestone_id, issue_id, milestone_first, rule, gap_days,
+               removed_at IS NOT NULL AS "removed!"
+           FROM milestone_links WHERE $1::uuid IS NULL OR project_id = $1
+           ORDER BY project_id, milestone_id, issue_id"#,
+        project
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for link in milestones {
+        let milestone = PlanItem::Milestone(MilestoneId::from_uuid(link.milestone_id));
+        let issue = PlanItem::Issue(IssueId::from_uuid(link.issue_id));
+        let (before, after) = if link.milestone_first {
+            (milestone, issue)
+        } else {
+            (issue, milestone)
+        };
+        links.push((
+            ProjectId::from_uuid(link.project_id),
+            LinkState {
+                link: Link {
+                    before,
+                    after,
+                    rule: link_rule(&link.rule)?,
+                    gap: link.gap_days,
+                },
+                removed: link.removed,
+            },
+        ));
+    }
+    Ok(links)
+}
+
+/// The company calendar; row-level security leaves only the transaction's workspace.
+pub(crate) async fn calendar(tx: &mut Tx) -> Result<CalendarRow, DbError> {
+    let week = sqlx::query!("SELECT work_week, day_minutes FROM workspaces")
+        .fetch_one(&mut **tx)
+        .await?;
+    let days = sqlx::query!(
+        r#"SELECT day - DATE '1970-01-01' AS "day!", name FROM company_days_off ORDER BY day"#
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(CalendarRow {
+        week: week
+            .work_week
+            .try_into()
+            .map_err(|_| DbError::Stored("working week"))?,
+        day_minutes: u16::try_from(week.day_minutes)
+            .map_err(|_| DbError::Stored("hours in a day"))?,
+        days_off: days
+            .into_iter()
+            .map(|off| DayOff {
+                day: Day::from_days(off.day),
+                name: off.name,
+            })
+            .collect(),
+    })
 }
 
 /// The workspace's IANA time zone; row-level security leaves only the transaction's workspace.

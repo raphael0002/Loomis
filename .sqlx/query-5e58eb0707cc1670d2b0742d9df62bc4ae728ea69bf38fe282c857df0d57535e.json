@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO company_days_off (workspace_id, day, name) VALUES ($1, DATE '1970-01-01' + $2::integer, $3) ON CONFLICT (workspace_id, day) DO UPDATE SET name = EXCLUDED.name",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5e58eb0707cc1670d2b0742d9df62bc4ae728ea69bf38fe282c857df0d57535e"
+}

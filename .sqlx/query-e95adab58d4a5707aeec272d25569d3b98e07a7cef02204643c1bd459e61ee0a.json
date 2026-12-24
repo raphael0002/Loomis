@@ -1,0 +1,51 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO issue_dependencies (workspace_id, project_id, blocker_id, blocked_id,\n                   removed_at)\n               VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN NULL ELSE now() END)\n               ON CONFLICT (blocker_id, blocked_id) DO UPDATE\n                   SET removed_at = CASE WHEN $5 THEN NULL ELSE COALESCE(issue_dependencies.removed_at, now()) END\n                   WHERE issue_dependencies.removed_at IS DISTINCT FROM\n                         (CASE WHEN $5 THEN NULL::timestamptz ELSE now() END)\n               RETURNING removed_at IS NOT NULL AS \"removed!\", rule, gap_days",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "removed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "rule",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issue_dependencies",
+            "name": "rule"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "gap_days",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "issue_dependencies",
+            "name": "gap_days"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false
+    ]
+  },
+  "hash": "e95adab58d4a5707aeec272d25569d3b98e07a7cef02204643c1bd459e61ee0a"
+}
