@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::db::{self, DbError, Tx, ViewRecord};
 
 mod approval;
+mod chat;
 mod comments;
 mod cycles;
 mod expense;
@@ -112,11 +113,13 @@ pub async fn apply(
         changes,
         signed_out,
         renamed,
+        already,
         ..
     } = write;
     let sync_id = changes
         .last()
         .map(|change| change.sync_id)
+        .or(already)
         .ok_or(DbError::Stored("empty mutation"))?;
     sqlx::query!(
         "INSERT INTO mutations (id, workspace_id, user_id, sync_id) VALUES ($1, $2, $3, $4)",
@@ -136,15 +139,19 @@ pub async fn apply(
     })
 }
 
-/// Stores an uploaded file on an issue as `user`. The client mints the id, so a retry of the
-/// same upload is refused as a conflict.
+/// Stores an uploaded file as `user`. The client mints the id, so a retry of the same upload is
+/// refused as a conflict. One for a channel reaches nobody until its message is sent, so it does
+/// not hold up other writers.
 pub(crate) async fn attach(
     pool: &PgPool,
     workspace: WorkspaceId,
     user: UserId,
     file: NewAttachment,
 ) -> Result<Vec<Change>, MutationError> {
-    let tx = db::begin_write(pool, workspace).await?;
+    let tx = match file.to {
+        protocol::AttachTo::Channel(_) => db::begin_job(pool, workspace).await?,
+        _ => db::begin_write(pool, workspace).await?,
+    };
     let mut write = Write::start(tx, workspace, user, None).await?;
     write.attach(file).await?;
     let Write { tx, changes, .. } = write;
@@ -192,6 +199,8 @@ struct Write {
     changes: Vec<Change>,
     signed_out: Vec<Uuid>,
     renamed: bool,
+    /// The change that already made it so, for a write with nothing to do.
+    already: Option<i64>,
     /// An import brings old work in: no webhook or notification for each of its tasks.
     quiet: bool,
 }
@@ -213,6 +222,7 @@ impl Write {
                 changes: Vec::new(),
                 signed_out: Vec::new(),
                 renamed: false,
+                already: None,
                 quiet: false,
             }),
             None => Err(reject(RejectCode::Forbidden)),
@@ -298,6 +308,20 @@ impl Write {
             | Op::CreateRecurring { .. }
             | Op::ArchiveRecurring { .. } => self.template_op(op).await,
             Op::ConnectWebhook { .. } | Op::ArchiveWebhook { .. } => self.webhook_op(op).await,
+            Op::CreateChannel { .. }
+            | Op::UpdateChannel { .. }
+            | Op::OpenDirect { .. }
+            | Op::SetChannelMember { .. }
+            | Op::ReadChannel { .. }
+            | Op::SetChannelNotify { .. }
+            | Op::PostMessage { .. }
+            | Op::EditMessage { .. }
+            | Op::DeleteMessage { .. }
+            | Op::PinMessage { .. }
+            | Op::DecideMessage { .. }
+            | Op::SetMessageCard { .. }
+            | Op::ReactToMessage { .. }
+            | Op::SaveMessage { .. } => self.chat_op(op).await,
             Op::Unknown => Err(reject(RejectCode::Invalid)),
         }
     }

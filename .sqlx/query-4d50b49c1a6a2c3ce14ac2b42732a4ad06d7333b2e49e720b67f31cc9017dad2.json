@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT message_id, emoji, array_agg(user_id ORDER BY created_at) AS \"users!\"\n           FROM message_reactions WHERE message_id = ANY($1)\n           GROUP BY message_id, emoji ORDER BY message_id, min(created_at)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "message_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "message_reactions",
+            "name": "message_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "emoji",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "message_reactions",
+            "name": "emoji"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "users!",
+        "type_info": "UuidArray",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "4d50b49c1a6a2c3ce14ac2b42732a4ad06d7333b2e49e720b67f31cc9017dad2"
+}

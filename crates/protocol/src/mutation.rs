@@ -1,10 +1,10 @@
 //! Client write requests. The server validates, applies and acknowledges each one.
 use domain::{
-    AttachmentId, CommentId, CycleId, Day, ExpenseId, Filter, Grouping, Health, InvitationId,
-    IssueId, IssueType, LabelId, Layout, Link, LinkedMoves, MilestoneId, NotificationId, Order,
-    PlanItem, Priority, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights,
-    RoleId, SortKey, Span, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId,
-    WorkflowStateId, WorkspaceRole,
+    AttachmentId, ChannelId, ChannelKind, CommentId, CycleId, Day, ExpenseId, Filter, Grouping,
+    Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkedMoves, MessageId,
+    MilestoneId, NotificationId, Notify, Order, PlanItem, Priority, ProjectId, ProjectRole, RateId,
+    Reaction, RecurringId, RepoId, Rights, RoleId, SortKey, Span, TemplateId, TimeEntryId, UserId,
+    ViewId, Visibility, WebhookId, WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -528,6 +528,101 @@ pub enum Op {
     ArchiveRepo {
         id: RepoId,
         archived: bool,
+    },
+    /// Makes a channel with the caller and `members` in it; `kind` is not `Direct`.
+    CreateChannel {
+        id: ChannelId,
+        kind: ChannelKind,
+        name: String,
+        #[serde(default)]
+        topic: String,
+        #[serde(default)]
+        members: Vec<UserId>,
+    },
+    /// Changed fields only; absent = unchanged. `archived: false` is the Undo of archiving.
+    UpdateChannel {
+        id: ChannelId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        topic: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        archived: Option<bool>,
+    },
+    /// Opens the caller's direct channel with `user`, `domain::direct_channel` of the two; does
+    /// nothing when it is there.
+    OpenDirect {
+        user: UserId,
+    },
+    /// Joins, adds, leaves or takes out: `user` may be the caller.
+    SetChannelMember {
+        channel: ChannelId,
+        user: UserId,
+        on: bool,
+    },
+    /// The caller has read up to this number; never goes back.
+    ReadChannel {
+        channel: ChannelId,
+        up_to: i64,
+    },
+    SetChannelNotify {
+        channel: ChannelId,
+        notify: Notify,
+    },
+    /// The server gives the number that orders it. Whoever writes in a public channel joins it.
+    PostMessage {
+        id: MessageId,
+        channel: ChannelId,
+        /// The message it answers, itself not an answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<MessageId>,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mentions: Vec<UserId>,
+        /// The caller's files, uploaded to this channel before.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<AttachmentId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card: Option<IssueId>,
+        /// A message the caller reads, passed on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        share: Option<MessageId>,
+    },
+    EditMessage {
+        id: MessageId,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mentions: Vec<UserId>,
+    },
+    /// `deleted: false` is its Undo, until the message is removed for good.
+    DeleteMessage {
+        id: MessageId,
+        deleted: bool,
+    },
+    PinMessage {
+        id: MessageId,
+        on: bool,
+    },
+    /// Marks a message as a decision.
+    DecideMessage {
+        id: MessageId,
+        on: bool,
+    },
+    /// Puts a task's card on a message, or takes it off.
+    SetMessageCard {
+        id: MessageId,
+        card: Option<IssueId>,
+    },
+    /// Adds (`on`) or removes the caller's `emoji`, one of `domain::MESSAGE_EMOJI`.
+    ReactToMessage {
+        id: MessageId,
+        emoji: String,
+        on: bool,
+    },
+    /// Keeps a message for later, for the caller alone.
+    SaveMessage {
+        id: MessageId,
+        on: bool,
     },
     /// An operation from a newer client; the server rejects it.
     #[serde(other)]

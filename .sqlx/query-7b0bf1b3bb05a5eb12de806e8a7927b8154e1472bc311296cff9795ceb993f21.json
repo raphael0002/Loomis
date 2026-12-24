@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO notifications (id, workspace_id, user_id, kind, issue_id, comment_id,\n                   actor_id)\n               VALUES ($1, $2, $3, $4, $5, $6, $7)\n               ON CONFLICT DO NOTHING\n               RETURNING id, user_id, kind, issue_id, $8::uuid AS \"project_id!\", comment_id,\n                   actor_id, (extract(epoch FROM created_at) * 1000)::bigint AS \"created_ms!\",\n                   read_at IS NOT NULL AS \"read!\"",
+  "query": "INSERT INTO notifications (id, workspace_id, user_id, kind, issue_id, comment_id,\n                   actor_id)\n               VALUES ($1, $2, $3, $4, $5, $6, $7)\n               ON CONFLICT DO NOTHING\n               RETURNING id, user_id, kind, issue_id AS \"issue_id!\", $8::uuid AS \"project_id!\", comment_id,\n                   actor_id, (extract(epoch FROM created_at) * 1000)::bigint AS \"created_ms!\",\n                   read_at IS NOT NULL AS \"read!\"",
   "describe": {
     "columns": [
       {
@@ -38,7 +38,7 @@
       },
       {
         "ordinal": 3,
-        "name": "issue_id",
+        "name": "issue_id!",
         "type_info": "Uuid",
         "origin": {
           "Table": {
@@ -104,7 +104,7 @@
       false,
       false,
       false,
-      false,
+      true,
       null,
       true,
       true,
@@ -112,5 +112,5 @@
       null
     ]
   },
-  "hash": "64b760d219b3a35c79002412765234fb5ddfe781772ffcbc2be76d5c26dc0065"
+  "hash": "7b0bf1b3bb05a5eb12de806e8a7927b8154e1472bc311296cff9795ceb993f21"
 }

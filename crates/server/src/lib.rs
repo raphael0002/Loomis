@@ -3,6 +3,7 @@
 mod api;
 mod audit;
 mod auth;
+mod chat;
 mod config;
 mod db;
 mod files;

@@ -10,6 +10,9 @@ pub(super) fn mark(rows: &mut Rows, ids: &[NotificationId], read: bool) {
         if let Some(notification) = rows.notifications.get_mut(id) {
             notification.read = read;
         }
+        if let Some(notice) = rows.chat_notices.get_mut(id) {
+            notice.read = read;
+        }
     }
 }
 
@@ -58,8 +61,9 @@ impl Model {
         };
     }
 
-    /// Offline, nobody is known to look at anything.
+    /// Offline, nobody is known to look at anything, to be online or to type.
     pub(crate) fn forget_presence(&mut self) {
         self.presence.clear();
+        self.chat.forget_live();
     }
 }

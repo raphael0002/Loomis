@@ -4,6 +4,7 @@
 //! older clients reject the whole frame, so the server keeps sending them the previous form.
 
 mod auth;
+mod chat;
 mod codec;
 mod envelope;
 mod insights;
@@ -17,6 +18,10 @@ pub use auth::{
     AuthConfig, ImportDone, ImportRequest, InviteLink, InviteLinkChange, MadeApiToken, Me,
     MyWorkspace, NewApiToken, NewWorkspace, Provider, RefreshRequest, SessionRow, SignInRequest,
     Tokens,
+};
+pub use chat::{
+    ChannelMemberRow, ChannelNotifyRow, ChannelReadRow, ChannelRow, ChatNoticeKind, ChatNoticeRow,
+    Mark, MessageFile, MessageReaction, MessageRow, MessageScope, SavedMessageRow, SharedMessage,
 };
 pub use codec::{
     MAX_DEPTH, MAX_FRAME, ProtocolError, decode, decode_mutation, decode_row, encode,

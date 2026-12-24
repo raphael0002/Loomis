@@ -1,28 +1,28 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT project_id FROM attachments WHERE id = $1 AND archived_at IS NULL",
+  "query": "SELECT DISTINCT user_id FROM channel_members WHERE channel_id = ANY($1)",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "project_id",
+        "name": "user_id",
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "attachments",
-            "name": "project_id"
+            "table": "channel_members",
+            "name": "user_id"
           }
         }
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "UuidArray"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "76f07c7dccd7983a63004f711ede788b1df2c36d28709d8ec1aaad4955b83478"
+  "hash": "dfb2620d9c4bce7f0c74ac4fb64d21e9407e043683497f8ab281ffe755fce3bc"
 }

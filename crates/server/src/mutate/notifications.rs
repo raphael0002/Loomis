@@ -33,7 +33,7 @@ impl Write {
                    actor_id)
                VALUES ($1, $2, $3, $4, $5, $6, $7)
                ON CONFLICT DO NOTHING
-               RETURNING id, user_id, kind, issue_id, $8::uuid AS "project_id!", comment_id,
+               RETURNING id, user_id, kind, issue_id AS "issue_id!", $8::uuid AS "project_id!", comment_id,
                    actor_id, (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
                    read_at IS NOT NULL AS "read!""#,
             Uuid::now_v7(),
@@ -64,7 +64,7 @@ impl Write {
     ) -> Result<(), MutationError> {
         let records = sqlx::query_as!(
             NotificationRecord,
-            r#"SELECT id, user_id, kind, issue_id, $2::uuid AS "project_id!", comment_id, actor_id,
+            r#"SELECT id, user_id, kind, issue_id AS "issue_id!", $2::uuid AS "project_id!", comment_id, actor_id,
                    (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
                    read_at IS NOT NULL AS "read!"
                FROM notifications WHERE comment_id = $1 ORDER BY id"#,
@@ -114,6 +114,7 @@ impl Write {
         if ids.is_empty() || ids.len() > READ_BATCH_MAX {
             return Err(reject(RejectCode::Invalid));
         }
+        self.read_chat_notices(ids, read).await?;
         let ids: Vec<Uuid> = ids.iter().map(|id| id.as_uuid()).collect();
         let updated = sqlx::query_as!(
             NotificationRecord,
@@ -124,7 +125,7 @@ impl Write {
                  AND NOT EXISTS (SELECT 1 FROM comments c
                                  WHERE c.id = n.comment_id AND c.archived_at IS NOT NULL)
                    AND (n.read_at IS NOT NULL) <> $3
-               RETURNING n.id, n.user_id, n.kind, n.issue_id, i.project_id, n.comment_id,
+               RETURNING n.id, n.user_id, n.kind, n.issue_id AS "issue_id!", i.project_id, n.comment_id,
                    n.actor_id, (extract(epoch FROM n.created_at) * 1000)::bigint AS "created_ms!",
                    n.read_at IS NOT NULL AS "read!""#,
             &ids,
@@ -134,10 +135,10 @@ impl Write {
         .fetch_all(&mut *self.tx)
         .await?;
         // Only real changes are logged; a read of read ones still needs one row to acknowledge.
-        let logged = if updated.is_empty() {
+        let logged = if updated.is_empty() && self.changes.is_empty() {
             sqlx::query_as!(
                 NotificationRecord,
-                r#"SELECT n.id, n.user_id, n.kind, n.issue_id, i.project_id, n.comment_id,
+                r#"SELECT n.id, n.user_id, n.kind, n.issue_id AS "issue_id!", i.project_id, n.comment_id,
                        n.actor_id, (extract(epoch FROM n.created_at) * 1000)::bigint AS "created_ms!",
                        n.read_at IS NOT NULL AS "read!"
                    FROM notifications n JOIN issues i ON i.id = n.issue_id
@@ -155,7 +156,7 @@ impl Write {
         } else {
             updated
         };
-        if logged.is_empty() {
+        if logged.is_empty() && self.changes.is_empty() {
             return Err(reject(RejectCode::NotFound));
         }
         for record in logged {

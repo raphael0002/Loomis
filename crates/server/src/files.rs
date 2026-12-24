@@ -12,7 +12,8 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{
-    ATTACHMENT_LINK_SECS, AttachmentId, IssueId, ProjectId, WorkspaceId, attachment_mime,
+    ATTACHMENT_LINK_SECS, ATTACHMENT_MAX_BYTES, AttachmentId, ChannelId, IssueId, ProjectId,
+    UserId, WorkspaceId, attachment_mime,
 };
 use hmac::{Hmac, KeyInit, Mac};
 use protocol::{AttachTo, AttachmentLink, RejectCode};
@@ -20,7 +21,8 @@ use serde::Deserialize;
 use sha2::Sha256;
 
 use crate::{
-    db::{self, DbError},
+    chat,
+    db::{self, DbError, Tx},
     http::{AppState, Authenticated},
     mutate::{self, MutationError, NewAttachment},
     view::View,
@@ -41,22 +43,34 @@ impl Signer {
         Ok(Self { keyed })
     }
 
-    fn mac(&self, id: AttachmentId, workspace: WorkspaceId, expires: i64) -> Hmac<Sha256> {
+    fn mac(&self, id: AttachmentId, to: &Bearer) -> Hmac<Sha256> {
+        let Bearer {
+            workspace,
+            user,
+            expires,
+        } = to;
         self.keyed
             .clone()
-            .chain_update(format!("{id}.{workspace}.{expires}"))
+            .chain_update(format!("{id}.{workspace}.{user}.{expires}"))
     }
 
-    fn sign(&self, id: AttachmentId, workspace: WorkspaceId, expires: i64) -> String {
-        URL_SAFE_NO_PAD.encode(self.mac(id, workspace, expires).finalize().into_bytes())
+    fn sign(&self, id: AttachmentId, to: &Bearer) -> String {
+        URL_SAFE_NO_PAD.encode(self.mac(id, to).finalize().into_bytes())
     }
 
     /// Constant-time check of a link's signature.
-    fn verify(&self, id: AttachmentId, workspace: WorkspaceId, expires: i64, sig: &str) -> bool {
+    fn verify(&self, id: AttachmentId, to: &Bearer, sig: &str) -> bool {
         URL_SAFE_NO_PAD
             .decode(sig)
-            .is_ok_and(|tag| self.mac(id, workspace, expires).verify_slice(&tag).is_ok())
+            .is_ok_and(|tag| self.mac(id, to).verify_slice(&tag).is_ok())
     }
+}
+
+/// Who a link was signed for, and until when, in seconds since 1970.
+struct Bearer {
+    workspace: WorkspaceId,
+    user: UserId,
+    expires: i64,
 }
 
 fn now_secs() -> i64 {
@@ -70,15 +84,17 @@ fn now_secs() -> i64 {
 #[derive(Deserialize)]
 pub(crate) struct UploadQuery {
     workspace: WorkspaceId,
-    /// The issue the file goes on; without one, `project` takes it as a document.
+    /// Where the file goes, exactly one of these: on an issue, in a project as a document, or to
+    /// a channel for the message about to be sent.
     issue: Option<IssueId>,
     project: Option<ProjectId>,
+    channel: Option<ChannelId>,
     id: AttachmentId,
     name: String,
 }
 
 /// Stores the request body as a file on the issue, or as a project document; the row streams to
-/// clients through sync.
+/// clients through sync. One for a channel is on nothing until its message is sent.
 pub(crate) async fn upload(
     State(state): State<AppState>,
     session: Authenticated,
@@ -91,11 +107,16 @@ pub(crate) async fn upload(
             .get(header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok()),
     );
-    let to = match (query.issue, query.project) {
-        (Some(_), Some(_)) | (None, None) => return Err(StatusCode::BAD_REQUEST),
-        (Some(issue), None) => AttachTo::Issue(issue),
-        (None, Some(project)) => AttachTo::Project(project),
+    let to = match (query.issue, query.project, query.channel) {
+        (Some(issue), None, None) => AttachTo::Issue(issue),
+        (None, Some(project), None) => AttachTo::Project(project),
+        (None, None, Some(channel)) => AttachTo::Channel(channel),
+        _ => return Err(StatusCode::BAD_REQUEST),
     };
+    let in_chat = query.channel.is_some();
+    if !in_chat && body.len() > ATTACHMENT_MAX_BYTES {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
     let file = NewAttachment {
         id: query.id,
         to,
@@ -114,16 +135,25 @@ pub(crate) async fn upload(
     tx.commit()
         .await
         .map_err(|error| internal(&DbError::from(error)))?;
-    let writer = state.hub.writer(query.workspace).await;
+    // Nobody is told of a chat file before its message, so it takes no turn among the writers.
+    let writer = if in_chat {
+        None
+    } else {
+        Some(state.hub.writer(query.workspace).await)
+    };
     match mutate::attach(&state.pool, query.workspace, session.user, file).await {
         Ok(changes) => {
-            writer.publish(changes);
+            if let Some(writer) = writer {
+                writer.publish(changes);
+            }
             Ok(StatusCode::CREATED)
         }
         Err(MutationError::Rejected(code)) => Err(rejected(code)),
         Err(MutationError::Db(error)) => {
             // The commit may still have landed: every socket resyncs.
-            writer.resync();
+            if let Some(writer) = writer {
+                writer.resync();
+            }
             Err(internal(&error))
         }
     }
@@ -149,47 +179,82 @@ pub(crate) async fn link(
         .await
         .map_err(|error| internal(&error))?
         .ok_or(StatusCode::FORBIDDEN)?;
-    let project = sqlx::query_scalar!(
-        "SELECT project_id FROM attachments WHERE id = $1 AND archived_at IS NULL",
-        id.as_uuid()
-    )
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| internal(&DbError::from(error)))?;
+    let allowed = may_have(&mut tx, &view, id)
+        .await
+        .map_err(|error| internal(&error))?;
     tx.commit()
         .await
         .map_err(|error| internal(&DbError::from(error)))?;
-    // An attachment in a project the caller cannot see does not exist for them.
-    match project {
-        Some(project) if view.sees_project(ProjectId::from_uuid(project)) => {}
-        _ => return Err(StatusCode::NOT_FOUND),
+    // An attachment in a project or channel the caller cannot see does not exist for them.
+    if !allowed {
+        return Err(StatusCode::NOT_FOUND);
     }
-    let expires = now_secs().saturating_add(ATTACHMENT_LINK_SECS);
-    let sig = state.signer.sign(id, workspace, expires);
+    let (user, expires) = (
+        session.user,
+        now_secs().saturating_add(ATTACHMENT_LINK_SECS),
+    );
+    let bearer = Bearer {
+        workspace,
+        user,
+        expires,
+    };
+    let sig = state.signer.sign(id, &bearer);
     Ok(Json(AttachmentLink {
-        path: format!("/files/{id}?w={workspace}&e={expires}&s={sig}"),
+        path: format!("/files/{id}?w={workspace}&u={user}&e={expires}&s={sig}"),
     }))
+}
+
+/// Whether `view`'s member may have the bytes of a live attachment.
+async fn may_have(tx: &mut Tx, view: &View, id: AttachmentId) -> Result<bool, DbError> {
+    let project = sqlx::query_scalar!(
+        r#"SELECT project_id AS "project_id!" FROM attachments
+           WHERE id = $1 AND archived_at IS NULL AND project_id IS NOT NULL"#,
+        id.as_uuid()
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    match project {
+        Some(project) => Ok(view.sees_project(ProjectId::from_uuid(project))),
+        None => chat::may_have_file(tx, view, id).await,
+    }
 }
 
 #[derive(Deserialize)]
 pub(crate) struct FileQuery {
     w: WorkspaceId,
+    u: UserId,
     e: i64,
     s: String,
 }
 
-/// Serves a file through a signed link: always as a download, never rendered by the browser.
+/// Serves a file through a signed link, if whoever asked for the link may still have it: always as
+/// a download, never rendered by the browser.
 pub(crate) async fn download(
     State(state): State<AppState>,
     Path(id): Path<AttachmentId>,
     Query(query): Query<FileQuery>,
 ) -> Result<Response, StatusCode> {
-    if query.e < now_secs() || !state.signer.verify(id, query.w, query.e, &query.s) {
+    let bearer = Bearer {
+        workspace: query.w,
+        user: query.u,
+        expires: query.e,
+    };
+    if query.e < now_secs() || !state.signer.verify(id, &bearer, &query.s) {
         return Err(StatusCode::FORBIDDEN);
     }
     let mut tx = db::begin_read(&state.pool, query.w)
         .await
         .map_err(|error| internal(&error))?;
+    let view = View::load(&mut tx, query.u, None)
+        .await
+        .map_err(|error| internal(&error))?
+        .ok_or(StatusCode::FORBIDDEN)?;
+    let allowed = may_have(&mut tx, &view, id)
+        .await
+        .map_err(|error| internal(&error))?;
+    if !allowed {
+        return Err(StatusCode::NOT_FOUND);
+    }
     let found = sqlx::query!(
         "SELECT a.filename, a.mime, b.bytes FROM attachments a \
          JOIN attachment_blobs b ON b.attachment_id = a.id \

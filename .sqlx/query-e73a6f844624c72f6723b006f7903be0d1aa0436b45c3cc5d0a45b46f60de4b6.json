@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM message_mentions WHERE message_id = $1 AND user_id <> ALL($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e73a6f844624c72f6723b006f7903be0d1aa0436b45c3cc5d0a45b46f60de4b6"
+}

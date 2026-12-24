@@ -47,8 +47,8 @@ use std::{collections::VecDeque, time::Duration};
 use crate::scale::px;
 use client::{Connection, Engine, EngineError, Prefs, Status, Trouble};
 use domain::{
-    Action, Day, IssueId, Layout, Level, Permission, PlanItem, ProjectId, Target, TemplateId, can,
-    loggable,
+    Action, Day, IssueId, Layout, Level, Permission, PlanItem, ProjectId, RepoId, Target,
+    TemplateId, can, loggable,
 };
 use gpui_kit::component::{
     Sizable as _,
@@ -59,7 +59,7 @@ use gpui_kit::{
     KeyBinding, MouseButton, MouseMoveEvent, Role, SharedString, Task, Window, actions, div,
     prelude::*,
 };
-use protocol::{InvitationState, MyWorkspace, Op, RejectCode};
+use protocol::{InvitationState, LinkState, MyWorkspace, Op, PlanDates, RejectCode};
 
 use crate::{icons::Icon, motion, spots, theme, ui, ui::tokens};
 use list::IssueList;
@@ -1482,8 +1482,28 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::SetDayOff { .. }
         | Op::ConnectWebhook { .. }
         | Op::ArchiveWebhook { .. }
+        // Chat asks `domain` with the channel at hand.
+        | Op::CreateChannel { .. }
+        | Op::UpdateChannel { .. }
+        | Op::OpenDirect { .. }
+        | Op::SetChannelMember { .. }
+        | Op::ReadChannel { .. }
+        | Op::SetChannelNotify { .. }
+        | Op::PostMessage { .. }
+        | Op::EditMessage { .. }
+        | Op::DeleteMessage { .. }
+        | Op::PinMessage { .. }
+        | Op::DecideMessage { .. }
+        | Op::SetMessageCard { .. }
+        | Op::ReactToMessage { .. }
+        | Op::SaveMessage { .. }
         | Op::Unknown => return None,
     };
+    refused_edit(model, op, id)
+}
+
+/// Why this user may not make the edit `op` to the task `id`.
+fn refused_edit(model: &client::Model, op: &Op, id: IssueId) -> Option<&'static str> {
     let issue = model.issue(id)?;
     let project = model.project(issue.project)?;
     let actor = model.actor(Some(issue.project))?;
@@ -1559,18 +1579,11 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
             model.cycle(*id).is_some_and(|cycle| !cycle.archived)
         }
         Op::SetMilestoneTarget { id, .. } => model.milestone(*id).is_some_and(|m| !m.archived),
-        Op::RestorePlan { dates, link } => dates
-            .iter()
-            .map(|dates| dates.item)
-            .chain(link.iter().flat_map(|s| [s.link.before, s.link.after]))
-            .all(|item| plannable(model, item)),
+        Op::RestorePlan { dates, link } => plan_there(model, dates, link.as_ref()),
         Op::Reschedule { item, .. } | Op::LockDates { item, .. } => plannable(model, *item),
-        Op::LinkTasks { link, .. } => plannable(model, link.before) && plannable(model, link.after),
-        Op::UnlinkTasks { before, after } => plannable(model, *before) && plannable(model, *after),
-        Op::ArchiveRepo { id, .. } => model
-            .repo(*id)
-            .and_then(|repo| model.project(repo.project))
-            .is_some_and(|p| !p.archived),
+        Op::LinkTasks { link, .. } => all_plannable(model, [link.before, link.after]),
+        Op::UnlinkTasks { before, after } => all_plannable(model, [*before, *after]),
+        Op::ArchiveRepo { id, .. } => repo_open(model, *id),
         Op::SetRate { .. }
         | Op::ArchiveRate { .. }
         | Op::AddExpense { .. }
@@ -1611,8 +1624,40 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::LogTime { .. }
         | Op::ConnectRepo { .. }
         | Op::CreateCycle { .. }
+        | Op::CreateChannel { .. }
+        | Op::UpdateChannel { .. }
+        | Op::OpenDirect { .. }
+        | Op::SetChannelMember { .. }
+        | Op::ReadChannel { .. }
+        | Op::SetChannelNotify { .. }
+        | Op::PostMessage { .. }
+        | Op::EditMessage { .. }
+        | Op::DeleteMessage { .. }
+        | Op::PinMessage { .. }
+        | Op::DecideMessage { .. }
+        | Op::SetMessageCard { .. }
+        | Op::ReactToMessage { .. }
+        | Op::SaveMessage { .. }
         | Op::Unknown => true,
     }
+}
+
+/// Whether the project of the repository `id` is still open.
+fn repo_open(model: &client::Model, id: RepoId) -> bool {
+    model
+        .repo(id)
+        .and_then(|repo| model.project(repo.project))
+        .is_some_and(|project| !project.archived)
+}
+
+/// Whether everything a plan is put back to is still on its project's timeline.
+fn plan_there(model: &client::Model, dates: &[PlanDates], link: Option<&LinkState>) -> bool {
+    let linked = link.into_iter().flat_map(|s| [s.link.before, s.link.after]);
+    all_plannable(model, dates.iter().map(|dates| dates.item).chain(linked))
+}
+
+fn all_plannable(model: &client::Model, items: impl IntoIterator<Item = PlanItem>) -> bool {
+    items.into_iter().all(|item| plannable(model, item))
 }
 
 /// Whether `item` is still on its project's timeline.

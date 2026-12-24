@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT created_at > now() - make_interval(days => $2) AS \"recent!\"\n           FROM change_log WHERE sync_id = $1",
+  "query": "SELECT created_at > now() - make_interval(days => $2) AS \"recent!\"\n           FROM change_log WHERE sync_id <= $1 ORDER BY sync_id DESC LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -20,5 +20,5 @@
       null
     ]
   },
-  "hash": "dc5fb4ddba97a299c959544806f621ad71a5bcbd0b5d5e2624f76ffecef87e75"
+  "hash": "e3ba2489bbe9f0bc1c24a33ef6da7b17ca75fddf47071b9fa9a37bc087356805"
 }

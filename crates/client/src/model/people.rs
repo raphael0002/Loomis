@@ -315,7 +315,7 @@ impl Model {
         })
     }
 
-    fn acting(&self, member: &MemberRow, project: Option<ProjectId>) -> Actor {
+    pub(super) fn acting(&self, member: &MemberRow, project: Option<ProjectId>) -> Actor {
         let held = self.held(member);
         Actor {
             user: member.user,
