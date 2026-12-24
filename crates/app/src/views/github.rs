@@ -167,7 +167,7 @@ impl Workspace {
     }
 
     /// Whether this user may connect and disconnect `project`'s repos: its managers.
-    fn may_connect(&self, project: ProjectId) -> bool {
+    pub(super) fn may_connect(&self, project: ProjectId) -> bool {
         let model = self.engine.model();
         let (Some(actor), Some(row)) = (model.actor(Some(project)), model.project(project)) else {
             return false;

@@ -426,6 +426,7 @@ pub(super) fn render(
         label: "Invite people".into(),
         width: 540.,
         top: 0.1,
+        stays: !invite.emails.is_empty() || !invite.field.read(cx).value().is_empty(),
     };
     Some(dialog.show(&invite.ends, body, page, window, cx))
 }

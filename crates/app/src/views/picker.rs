@@ -49,6 +49,8 @@ pub(super) enum Value {
     Estimate(Option<u16>),
     /// A time to log, in minutes.
     Minutes(u16),
+    /// When a day usually starts and ends, in minutes after midnight.
+    UsualDay(Option<(u16, u16)>),
     /// Marks a time entry billable or not.
     EntryBillable(bool),
     /// Takes a time entry away.

@@ -254,7 +254,16 @@ fn rejection(error: crate::MutationError) -> ApiError {
     }
 }
 
-/// Applies one write as `who`, under every rule the app's writes follow.
+/// The answer to a failed write. After a database error the commit may still have landed, so every
+/// open app is told to look again.
+fn told(writer: &crate::sync::Writer, error: crate::MutationError) -> ApiError {
+    if let crate::MutationError::Db(_) = &error {
+        writer.resync();
+    }
+    rejection(error)
+}
+
+/// Applies one write as `who`, under every rule the app's writes follow, and tells every open app.
 async fn write(
     state: &AppState,
     workspace: WorkspaceId,
@@ -265,10 +274,14 @@ async fn write(
         id: Uuid::now_v7(),
         op,
     };
-    apply(&state.pool, workspace, who.user, who.session, mutation)
-        .await
-        .map(|_| ())
-        .map_err(rejection)
+    let writer = state.hub.writer(workspace).await;
+    match apply(&state.pool, workspace, who.user, who.session, mutation).await {
+        Ok(applied) => {
+            writer.publish(applied.changes);
+            Ok(())
+        }
+        Err(error) => Err(told(&writer, error)),
+    }
 }
 
 /// Refuses someone who may not open `workspace`.
@@ -287,6 +300,7 @@ pub(crate) async fn import_issues(
 ) -> Result<Json<ImportDone>, ApiError> {
     let format = domain::ImportFormat::named(&body.format).ok_or(ApiError::Invalid("format"))?;
     member(&state, workspace, &user).await?;
+    let writer = state.hub.writer(workspace).await;
     let done = crate::import(
         &state.pool,
         workspace,
@@ -296,7 +310,8 @@ pub(crate) async fn import_issues(
         &body.csv,
     )
     .await
-    .map_err(rejection)?;
+    .map_err(|error| told(&writer, error))?;
+    writer.publish_in_parts(done.changes);
     Ok(Json(ImportDone {
         made: done.made,
         kept: done.kept,
@@ -416,6 +431,7 @@ pub(crate) async fn update_issue(
     Path((workspace, id)): Path<(WorkspaceId, IssueId)>,
     Json(body): Json<IssueChanges>,
 ) -> Result<Json<ApiIssue>, ApiError> {
+    member(&state, workspace, &user).await?;
     if body.title.is_some()
         || body.description.is_some()
         || body.priority.is_some()

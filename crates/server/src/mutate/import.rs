@@ -4,17 +4,18 @@ use domain::{
     Action, ImportFormat, ImportedIssue, IssueId, IssueType, LabelId, ProjectId, SortKey, Target,
     can, estimate, issue_labels, landing_state,
 };
-use protocol::{IssuePatch, RejectCode, Set};
+use protocol::{Change, IssuePatch, RejectCode, Set};
 use uuid::Uuid;
 
 use super::{MutationError, NewIssue, Write, reject};
 use crate::db::DbError;
 
-/// What an import did: issues made, and rows already imported before.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What an import did: issues made, rows already imported before, and the changes to stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Imported {
     pub made: u32,
     pub kept: u32,
+    pub changes: Vec<Change>,
 }
 
 /// The colours a new label takes, by name, so the same label always looks the same.
@@ -127,7 +128,12 @@ impl Write {
             .await?;
             made += 1;
         }
-        Ok(Imported { made, kept })
+        let changes = std::mem::take(&mut self.changes);
+        Ok(Imported {
+            made,
+            kept,
+            changes,
+        })
     }
 
     /// The member an export names, by email first then name; only if they may see the project.

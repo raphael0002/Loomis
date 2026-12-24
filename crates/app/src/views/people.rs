@@ -2,18 +2,27 @@
 //! with its people and roles, and money and tools (`design/v3/source/Settings.dc.html`). Every
 //! section is its own module; this one holds what they share. Who may do what comes from
 //! `domain`, never from a role's name.
+mod ask;
+mod audit;
 mod calendar;
+mod connections;
 mod general;
 mod invite;
 mod kit;
+mod link;
 mod members;
+mod profile;
 mod roles;
+#[cfg(feature = "demo")]
+mod sample;
 mod sections;
+mod security;
 
 use std::collections::HashMap;
 
 use domain::{
-    InvitationId, Permission, ProjectId, ProjectRole, UserId, allowed, can_set_project_role,
+    InvitationId, Permission, ProjectId, ProjectRole, UserId, allowed, can_invite,
+    can_run_workspace, can_set_project_role,
 };
 use gpui_kit::{
     AnyElement, Div, Entity, FocusHandle, FontWeight, MouseDownEvent, Role, ScrollHandle,
@@ -23,7 +32,7 @@ use gpui_kit::{
     prelude::*,
     transparent_black,
 };
-use protocol::Op;
+use protocol::{ApiTokenRow, InviteLink, Op, SessionRow};
 use uuid::Uuid;
 
 use super::workspaces::NameField;
@@ -44,8 +53,12 @@ use crate::{
         tokens::{self, PageColors},
     },
 };
+use ask::Asked;
+use audit::Log;
+use connections::Connecting;
 use invite::Invite;
 use members::Listed;
+use profile::Profile;
 pub(super) use roles::Roles;
 
 /// Which menu of Settings is open.
@@ -65,6 +78,8 @@ enum Open {
     GiveRole,
     ProjectMakers,
     Zoom,
+    /// When an unused sign-in ends.
+    Idle,
 }
 
 pub(super) struct People {
@@ -88,46 +103,72 @@ pub(super) struct People {
     invite: Option<Invite>,
     /// Who is about to be suspended.
     suspending: Option<(UserId, kit::Ends)>,
+    profile: Profile,
+    log: Log,
+    devices: Asked<Vec<SessionRow>>,
+    link: Asked<InviteLink>,
+    tokens: Asked<Vec<ApiTokenRow>>,
+    /// The token whose next press on Revoke does it.
+    revoking: Option<Uuid>,
+    connecting: Option<Connecting>,
     _find: Subscription,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Section {
+    Profile,
     Preferences,
     Shortcuts,
     General,
     Members,
     Roles,
+    Security,
+    AuditLog,
     Rates,
     Integrations,
 }
 
 impl Section {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 10] = [
+        Self::Profile,
         Self::Preferences,
         Self::Shortcuts,
         Self::General,
         Self::Members,
         Self::Roles,
+        Self::Security,
+        Self::AuditLog,
         Self::Rates,
         Self::Integrations,
     ];
 
     /// The list's groups, each with its sections.
     const GROUPS: [(&str, &[Self]); 3] = [
-        ("You", &[Self::Preferences, Self::Shortcuts]),
-        ("Workspace", &[Self::General, Self::Members, Self::Roles]),
+        ("You", &[Self::Profile, Self::Preferences, Self::Shortcuts]),
+        (
+            "Workspace",
+            &[
+                Self::General,
+                Self::Members,
+                Self::Roles,
+                Self::Security,
+                Self::AuditLog,
+            ],
+        ),
         ("Money and tools", &[Self::Rates, Self::Integrations]),
     ];
 
     /// Its row's id, name and icon.
     const fn look(self) -> (&'static str, &'static str, Icon) {
         match self {
+            Self::Profile => ("settings-profile", "Profile", Icon::User),
             Self::Preferences => ("settings-preferences", "Preferences", Icon::NavPreferences),
             Self::Shortcuts => ("settings-shortcuts", "Shortcuts", Icon::Keyboard),
             Self::General => ("settings-general", "General", Icon::Settings),
             Self::Members => ("settings-members", "Members", Icon::NavMembers),
             Self::Roles => ("settings-roles", "Roles", Icon::NavRoles),
+            Self::Security => ("settings-security", "Security", Icon::DatesLocked),
+            Self::AuditLog => ("settings-audit", "Audit log", Icon::List),
             Self::Rates => ("settings-rates", "Rates", Icon::NavRates),
             Self::Integrations => (
                 "settings-integrations",
@@ -135,11 +176,6 @@ impl Section {
                 Icon::NavIntegrations,
             ),
         }
-    }
-
-    /// Rates are listed only for who may see them.
-    fn listed(self, finance: bool) -> bool {
-        self != Self::Rates || finance
     }
 }
 
@@ -217,18 +253,61 @@ impl Workspace {
                 back: None,
                 invite: None,
                 suspending: None,
+                profile: Profile::new(window, cx),
+                log: Log::new(window, cx),
+                devices: Asked::default(),
+                link: Asked::default(),
+                tokens: Asked::default(),
+                revoking: None,
+                connecting: None,
                 _find: typed,
             });
         }
-        if let Some(people) = &mut self.people {
-            people.section = Section::Members;
+        if self.may_open(Section::Members) {
+            if let Some(people) = &mut self.people {
+                people.section = Section::Members;
+            }
+            self.focus_first_person(window, cx);
+        } else {
+            self.show_section(Section::Profile, window, cx);
         }
-        self.focus_first_person(window, cx);
         cx.notify();
+    }
+
+    /// Whether `section` is listed: everyone has their own, and the others show what they may
+    /// change or read. Before the first sync nobody's rights are known, and Members waits.
+    fn may_open(&self, section: Section) -> bool {
+        let actor = self.engine.model().actor(None);
+        let Some(actor) = actor else {
+            return Section::GROUPS[0].1.contains(&section) || section == Section::Members;
+        };
+        let (runs, roles) = (
+            can_run_workspace(&actor),
+            allowed(&actor, Permission::ManageRoles),
+        );
+        match section {
+            // Everyone has API tokens of their own under Integrations.
+            Section::Profile
+            | Section::Preferences
+            | Section::Shortcuts
+            | Section::Integrations => true,
+            Section::General => runs || roles || self.may_rates(),
+            Section::Members => can_invite(&actor) || roles,
+            Section::Roles => roles,
+            Section::Security => runs,
+            Section::AuditLog => allowed(&actor, Permission::ReadAudit),
+            Section::Rates => self.engine.model().finance(),
+        }
+    }
+
+    fn sections(&self) -> Vec<Section> {
+        let all = Section::ALL.into_iter();
+        all.filter(|section| self.may_open(*section)).collect()
     }
 
     /// True if Settings was open; the issues come back.
     pub(super) fn close_people(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.save_profile(cx);
         if self.people.take().is_none() {
             return false;
         }
@@ -278,7 +357,8 @@ impl Workspace {
         };
         let open = people.menu.close().is_some()
             || people.invite.take().is_some()
-            || people.suspending.take().is_some();
+            || people.suspending.take().is_some()
+            || people.connecting.take().is_some();
         if open {
             if let Some(back) = people.back.take() {
                 back.focus(window, cx);
@@ -294,13 +374,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let finance = self.engine.model().finance();
+        let mut listed = self.sections().into_iter();
         if let Some(people) = &mut self.people {
             people.section = section;
+            // Asked again each time, as others change them.
+            match section {
+                Section::Members => people.link = Asked::default(),
+                Section::Security => people.devices = Asked::default(),
+                Section::AuditLog => people.log.found = Asked::default(),
+                Section::Integrations => people.tokens = Asked::default(),
+                _ => {}
+            }
+            people.revoking = None;
             people.menu.close();
             people.scroll.set_offset(gpui_kit::Point::default());
-            let mut listed = Section::ALL.iter().filter(|at| at.listed(finance));
-            if let Some(at) = listed.position(|at| *at == section) {
+            if let Some(at) = listed.position(|at| at == section) {
                 people.row.scroll_to_item(at);
             }
             people.tabs[section as usize].focus(window, cx);
@@ -425,26 +513,33 @@ pub(super) fn render(
 ) -> Option<AnyElement> {
     let p = theme::palette(cx);
     let page = tokens::page(p.mode);
-    let finance = this.engine.model().finance();
+    let sections = this.sections();
     let people = this.people.as_mut()?;
-    // Rates leave with the finance access that showed them.
-    if people.section == Section::Rates && !finance {
-        people.section = Section::General;
+    // A section leaves with the right that showed it.
+    if !sections.contains(&people.section) {
+        people.section = Section::Profile;
     }
     let (section, focus) = (people.section, people.focus.clone());
     let scroll = people.scroll.clone();
+    this.ask_missing(cx);
+    if section == Section::Profile {
+        this.refresh_profile(window, cx);
+    }
     let body = match section {
+        Section::Profile => profile::render(this, &p, cx)?,
         Section::Preferences => general::preferences(this, &p, window, cx),
         Section::Shortcuts => sections::shortcuts(&p),
         Section::General => general::general(this, &p, window, cx),
         Section::Members => members::render(this, &p, window, cx)?,
         Section::Roles => roles::render(this, &p, window, cx),
+        Section::Security => security::render(this, &p, window, cx),
+        Section::AuditLog => audit::render(this, &p, window, cx)?,
         Section::Rates => sections::rates(this, &p),
         Section::Integrations => sections::integrations(this, &p, cx),
     };
     // The design's page puts its sections in a row on top from here down.
     let narrow = this.page_width(window) <= 760.;
-    let nav = nav(this, section, finance, narrow, &p, cx)?;
+    let nav = nav(this, section, &sections, narrow, &p, cx)?;
     let foot = roles::foot(this, &page, cx);
     let (side, top, bottom) = if narrow {
         (16., 20., 40.)
@@ -498,6 +593,7 @@ pub(super) fn render(
             )
             .children(invite::render(this, &page, window, cx))
             .children(members::suspend_dialog(this, &page, window, cx))
+            .children(connections::dialog(this, &page, window, cx))
             .into_any_element(),
     )
 }
@@ -506,7 +602,7 @@ pub(super) fn render(
 fn nav(
     this: &Workspace,
     section: Section,
-    finance: bool,
+    shown: &[Section],
     narrow: bool,
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
@@ -522,18 +618,13 @@ fn nav(
         .track_focus(&tabs[at as usize])
         .on_click(cx.listener(move |this, _, window, cx| this.show_section(at, window, cx)))
     };
-    let shown = |at: &Section| at.listed(finance);
     let list = div()
         .id("settings-sections")
         .debug_selector(|| "settings-sections".to_owned())
         .role(Role::TabList)
         .aria_label("Settings");
     if narrow {
-        let items: Vec<_> = Section::ALL
-            .into_iter()
-            .filter(shown)
-            .map(&mut item)
-            .collect();
+        let items: Vec<_> = shown.iter().copied().map(&mut item).collect();
         let row = list
             .flex()
             .gap(px(2.))
@@ -550,14 +641,14 @@ fn nav(
     }
     let groups: Vec<Div> = Section::GROUPS
         .iter()
-        .map(|(name, sections)| {
+        .filter_map(|(name, sections)| {
             let items: Vec<_> = sections
                 .iter()
                 .copied()
-                .filter(shown)
+                .filter(|at| shown.contains(at))
                 .map(&mut item)
                 .collect();
-            div()
+            let group = div()
                 .flex()
                 .flex_col()
                 .gap(px(1.))
@@ -569,7 +660,11 @@ fn nav(
                         .text_color(page.mu)
                         .child(*name),
                 )
-                .children(items)
+                .children(items);
+            sections
+                .iter()
+                .any(|at| shown.contains(at))
+                .then_some(group)
         })
         .collect();
     Some(

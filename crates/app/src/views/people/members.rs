@@ -19,7 +19,7 @@ use super::{
         menu::{self, Mark, Side, Text},
         project_header::avatar_slots,
     },
-    Open, Section, WALK, kit, menu_rows, people_count, project_role_label, with_menu,
+    Open, Section, WALK, kit, link, menu_rows, people_count, project_role_label, with_menu,
 };
 use crate::{
     components::segmented::{self, Size},
@@ -727,9 +727,14 @@ pub(super) fn render(
         p,
         cx,
     )?);
+    let invite_link = link::card(this, p, cx);
     if shown.is_empty() {
         let empty = empty_text(this, listed, &page, cx);
-        return Some(section.child(kit::card(&page).child(empty)));
+        return Some(
+            section
+                .child(kit::card(&page).child(empty))
+                .children(invite_link),
+        );
     }
     let rows: Vec<AnyElement> = shown
         .iter()
@@ -756,7 +761,8 @@ pub(super) fn render(
         .child(kit::column(LAST).child(last))
         .child(kit::column(MORE));
     let width = if manages { 820. } else { 560. };
-    Some(section.child(kit::table("people", "Members", width, head, rows, &page)))
+    let table = kit::table("people", "Members", width, head, rows, &page);
+    Some(section.child(table).children(invite_link))
 }
 
 /// What an empty list says.
@@ -1220,6 +1226,7 @@ pub(super) fn suspend_dialog(
         label: title,
         width: 420.,
         top: 0.24,
+        stays: false,
     };
     Some(dialog.show(ends, body, page, window, cx))
 }

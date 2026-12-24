@@ -84,6 +84,7 @@ icons! {
     ToSprint => stroke "2", "M12 19V5M6 11l6-6l6 6";
     ArrowLeft => stroke "2.2", "M19 12H5M11 6l-6 6l6 6";
     Copy => stroke "1.8", "M9 9h11v11H9zM5 15H4V4h11v1";
+    Reset => stroke "1.8", "M20 11a8 8 0 0 0-14.5-4M4 4v4h4M4 13a8 8 0 0 0 14.5 4M20 20v-4h-4";
     List => stroke "1.8", "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01";
     Sort => stroke "1.8", "M7 4v16M3.5 16.5L7 20l3.5-3.5M17 20V4M13.5 7.5L17 4l3.5 3.5";
     ToBacklog => stroke "2", "M12 5v14M6 13l6 6l6-6";

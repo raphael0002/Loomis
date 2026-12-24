@@ -11,7 +11,7 @@ use super::{
         planning::{date_text, today},
         project_header::avatar_slots,
     },
-    kit,
+    connections, kit,
 };
 use crate::{icons::Icon, scale::px, theme, ui, ui::tokens};
 
@@ -265,9 +265,11 @@ pub(super) fn integrations(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let line = "Connect the tools your team already uses.";
-    kit::section("Integrations", line, None, p).child(kit::zone("settings-github", p, |_, page| {
-        github(this, page, cx)
-    }))
+    kit::section("Integrations", line, None, p)
+        .child(kit::zone("settings-github", p, |_, page| {
+            github(this, page, cx)
+        }))
+        .children(connections::cards(this, p, cx))
 }
 
 /// GitHub: its repositories, each opening its project's GitHub page, and what it does to tasks

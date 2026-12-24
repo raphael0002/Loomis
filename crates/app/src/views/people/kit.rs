@@ -415,13 +415,15 @@ pub(super) fn close(this: &mut Workspace, window: &mut Window, cx: &mut Context<
     this.close_people_popup(window, cx);
 }
 
-/// A dialog over the whole window. A press beside it closes it, as Esc does.
+/// A dialog over the whole window. A press beside it closes it, as Esc does, unless it `stays`.
 pub(super) struct Dialog {
     pub(super) id: &'static str,
     pub(super) label: SharedString,
     pub(super) width: f32,
     /// How far down it starts, as a part of the window's height.
     pub(super) top: f32,
+    /// A press beside it leaves it open, as what is typed or shown in it would be lost.
+    pub(super) stays: bool,
 }
 
 impl Dialog {
@@ -451,7 +453,9 @@ impl Dialog {
                 stay_inside(&back, window, cx);
             }))
             .occlude()
-            .on_mouse_down_out(cx.listener(|this, _, window, cx| close(this, window, cx)))
+            .when(!self.stays, |panel| {
+                panel.on_mouse_down_out(cx.listener(|this, _, window, cx| close(this, window, cx)))
+            })
             .w_full()
             .max_w(px(self.width))
             .max_h(view.height * (1. - self.top) - px(16.))

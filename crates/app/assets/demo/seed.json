@@ -1,5 +1,5 @@
 [
-  {"sync_id":1,"row":{"t":"Member","user":"0190f000-0000-7000-8000-000000000001","name":"Asha Gurung","role":"Owner","status":"Active","email":"asha@example.com","finance":true,"role_id":"0190f000-0000-7000-8000-000000000901"}},
+  {"sync_id":1,"row":{"t":"Member","user":"0190f000-0000-7000-8000-000000000001","name":"Asha Gurung","title":"Creative director","starts":540,"ends":1080,"role":"Owner","status":"Active","email":"asha@example.com","finance":true,"role_id":"0190f000-0000-7000-8000-000000000901"}},
   {"sync_id":2,"row":{"t":"Member","user":"0190f000-0000-7000-8000-000000000002","name":"Rohan Shrestha","role":"Member","status":"Active","email":"rohan@example.com","role_id":"0190f000-0000-7000-8000-000000000903"}},
   {"sync_id":3,"row":{"t":"Member","user":"0190f000-0000-7000-8000-000000000003","name":"Mina Tamang","role":"Member","status":"Active","email":"mina@example.com","role_id":"0190f000-0000-7000-8000-000000000904","lead":"0190f000-0000-7000-8000-000000000002"}},
   {"sync_id":4,"row":{"t":"Member","user":"0190f000-0000-7000-8000-000000000004","name":"Dev Karki","role":"Guest","status":"Active","email":"dev@example.com","role_id":"0190f000-0000-7000-8000-000000000905"}},
@@ -124,5 +124,6 @@
   {"sync_id":123,"row":{"t":"Rate","id":"0190f000-0000-7000-8000-000000000921","user":"0190f000-0000-7000-8000-000000000001","cost_minor":6000,"bill_minor":12000,"currency":"USD","from":20636}},
   {"sync_id":124,"row":{"t":"Rate","id":"0190f000-0000-7000-8000-000000000922","user":"0190f000-0000-7000-8000-000000000002","cost_minor":4000,"bill_minor":8500,"currency":"USD","from":20636}},
   {"sync_id":125,"row":{"t":"Rate","id":"0190f000-0000-7000-8000-000000000923","user":"0190f000-0000-7000-8000-000000000003","cost_minor":3500,"bill_minor":7500,"currency":"USD","from":20636}},
-  {"sync_id":126,"row":{"t":"Rate","id":"0190f000-0000-7000-8000-000000000924","user":"0190f000-0000-7000-8000-000000000004","cost_minor":3000,"bill_minor":5000,"currency":"USD","from":20636}}
+  {"sync_id":126,"row":{"t":"Rate","id":"0190f000-0000-7000-8000-000000000924","user":"0190f000-0000-7000-8000-000000000004","cost_minor":3000,"bill_minor":5000,"currency":"USD","from":20636}},
+  {"sync_id":127,"row":{"t":"Workspace","name":"Acme Studio","idle_days":30,"providers":["google","microsoft"]}}
 ]

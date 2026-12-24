@@ -103,6 +103,10 @@ pub(super) enum Aim {
     DayHours,
     /// A new company day off, typed as its date and name.
     DayOff,
+    /// The hours a week I agreed to.
+    WeekHours,
+    /// When my day usually starts and ends.
+    UsualDay,
     /// A new expense's amount, category and note.
     Expense(ProjectId),
     /// How a project bills.
@@ -442,7 +446,13 @@ impl Workspace {
                 | Aim::Sprint(..)
                 | Aim::Project(_)
                 | Aim::Team(_) => true,
-                Aim::Currency | Aim::TimeZone | Aim::DayHours | Aim::DayOff | Aim::Restore => false,
+                Aim::Currency
+                | Aim::TimeZone
+                | Aim::DayHours
+                | Aim::DayOff
+                | Aim::WeekHours
+                | Aim::UsualDay
+                | Aim::Restore => false,
             };
             drop(model);
             if stale {
@@ -744,6 +754,8 @@ impl Workspace {
             Aim::Grouping | Aim::Order => self.set_arrangement(value, cx),
             Aim::TimeZone => self.set_time_zone(value, cx),
             Aim::DayHours => self.set_day_hours(value, cx),
+            Aim::WeekHours => self.set_week_hours(value, cx),
+            Aim::UsualDay => self.set_usual_day(value, cx),
             Aim::ProjectMember(project, user) => {
                 let (project, user) = (*project, *user);
                 self.set_person_project_role(project, user, value, cx);
@@ -920,6 +932,8 @@ impl Workspace {
             Aim::Rate(project, user) => self.typed_rate(project, user, text, cx),
             Aim::ChangeRate(id) => self.typed_rate_change(id, text, cx),
             Aim::DayOff => self.typed_day_off(text, cx),
+            Aim::WeekHours => self.typed_week_hours(text, cx),
+            Aim::UsualDay => self.typed_usual_day(text, cx),
             Aim::Currency => self.typed_currency(text, cx),
             Aim::MilestoneTarget(id) => {
                 if let Ok(day) = text.parse() {
@@ -1118,6 +1132,7 @@ impl Workspace {
             | Value::Due(_)
             | Value::Estimate(_)
             | Value::Minutes(_)
+            | Value::UsualDay(_)
             | Value::EntryBillable(_)
             | Value::RemoveEntry
             | Value::ClearBudget

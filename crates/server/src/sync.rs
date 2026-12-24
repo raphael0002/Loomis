@@ -126,6 +126,18 @@ impl Writer {
         }
     }
 
+    /// The same for changes that may not fit in one message, such as an import's.
+    pub(crate) fn publish_in_parts(&self, changes: Vec<Change>) {
+        let sized = changes.into_iter().map(|change| {
+            // What cannot be encoded is not sent, and the socket that tries says so.
+            let size = encode_row(&change.row).map_or(0, |row| row.len());
+            (change, size)
+        });
+        for part in chunks(sized.collect()) {
+            self.publish(part);
+        }
+    }
+
     /// After a commit that may or may not have landed: every socket here resyncs.
     pub(crate) fn resync(&self) {
         self.channel.changes.send(Arc::from([])).ok();
