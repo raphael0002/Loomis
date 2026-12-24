@@ -1204,7 +1204,7 @@ impl Workspace {
     /// Whether this person may start a conversation or a channel at all: guests only answer.
     fn may_start(&self) -> bool {
         let actor = self.engine.model().actor(None);
-        actor.is_some_and(|actor| !actor.kind.guest())
+        actor.is_some_and(|actor| domain::can_start_chats(&actor))
     }
 
     /// Everything counts as read: every channel, and everything in Activity. Reading has no Undo.

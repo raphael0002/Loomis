@@ -9,8 +9,8 @@ use std::{
 };
 
 use domain::{
-    ChannelId, ChannelKind, MessageId, Notify, Online, RECENT_MESSAGES, Room, TYPING_MS, UserId,
-    can_read_channel, channel_name, direct_channel,
+    AttachmentId, ChannelId, ChannelKind, MessageId, Notify, Online, RECENT_MESSAGES, Room,
+    TYPING_MS, UserId, can_read_channel, channel_name, direct_channel,
 };
 use protocol::{
     ChannelReadRow, ChannelRow, ChatNoticeKind, ChatNoticeRow, Mark, MessageFile, MessageReaction,
@@ -43,6 +43,8 @@ pub(super) struct Chat {
     threads: HashMap<MessageId, Reach>,
     /// Channels whose pinned messages, decisions, files and tasks were loaded.
     detailed: HashSet<ChannelId>,
+    /// Messages the server was asked for by id and answered without.
+    absent: HashSet<MessageId>,
     /// When each person was last heard typing, and where.
     typing: HashMap<(ChannelId, UserId), (Option<MessageId>, i64)>,
     online: HashMap<UserId, Online>,
@@ -128,11 +130,7 @@ impl Model {
 
     /// This person's direct channels with the other person of each, the last written in first.
     pub fn directs(&self) -> Vec<(&ChannelRow, UserId)> {
-        let mut last: HashMap<ChannelId, i64> = HashMap::new();
-        for message in self.shown.messages.values() {
-            let at = last.entry(message.channel).or_default();
-            *at = (*at).max(message.created_ms);
-        }
+        let last = self.last_written();
         let mut directs: Vec<_> = self
             .shown
             .channels
@@ -144,6 +142,16 @@ impl Model {
             Reverse((at.unwrap_or(channel.created_ms), channel.id))
         });
         directs
+    }
+
+    /// When something was last written in each channel, as far as it is here.
+    pub fn last_written(&self) -> HashMap<ChannelId, i64> {
+        let mut last: HashMap<ChannelId, i64> = HashMap::new();
+        for message in self.shown.messages.values() {
+            let at = last.entry(message.channel).or_default();
+            *at = (*at).max(message.created_ms);
+        }
+        last
     }
 
     pub fn channel(&self, id: ChannelId) -> Option<&ChannelRow> {
@@ -267,6 +275,23 @@ impl Model {
     /// `Engine::load_older_messages`.
     pub fn has_older_messages(&self, scope: &MessageScope) -> bool {
         self.reach(scope).is_some_and(|reach| reach.older)
+    }
+
+    /// Whether the newest page of a channel or thread is here. Until then single messages of it may
+    /// be, such as decisions, but they say nothing about the rest.
+    pub fn is_loaded(&self, scope: &MessageScope) -> bool {
+        self.reach(scope).is_some()
+    }
+
+    /// Whether the server, asked with `Engine::load_messages`, answered without this message: it
+    /// was deleted, or is not for this person.
+    pub fn is_absent(&self, message: MessageId) -> bool {
+        self.chat.absent.contains(&message)
+    }
+
+    /// `messages` are being asked for, whatever was answered before.
+    pub(crate) fn expect_messages(&mut self, messages: &[MessageId]) {
+        self.chat.absent.retain(|id| !messages.contains(id));
     }
 
     /// Whether opening a channel should ask for its newest messages: a channel this person is not
@@ -431,6 +456,11 @@ impl Model {
         self.chat.online.insert(user, online);
     }
 
+    /// A file this device sent since it started.
+    pub fn uploaded_file(&self, id: AttachmentId) -> Option<&MessageFile> {
+        self.confirmed.uploads.get(&id)
+    }
+
     /// A file that just reached the server, so its message shows it before the server's row does.
     pub(crate) fn uploaded(&mut self, file: &MessageFile) {
         for rows in [&mut self.confirmed, &mut self.shown] {
@@ -545,7 +575,13 @@ impl Model {
                 self.chat.detailed.insert(*channel);
                 true
             }
-            MessageScope::Exactly { .. } => true,
+            MessageScope::Exactly { ids } => {
+                // A page that was cut says nothing about the rest.
+                let gone = ids.iter().filter(|_| older.is_none());
+                let gone = gone.filter(|id| rows.iter().all(|row| row.id != **id));
+                self.chat.absent.extend(gone);
+                true
+            }
             MessageScope::Unknown => false,
         };
         if !joins {

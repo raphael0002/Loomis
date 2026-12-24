@@ -190,7 +190,6 @@ fn read(this: &Workspace, channel: ChannelId) -> Option<Details> {
         Some(creator) => format!("Made by {} · {}", creator.name, date(row.created_ms)),
         None => format!("Made {}", date(row.created_ms)),
     };
-    let direct = row.kind == ChannelKind::Direct;
     Some(Details {
         title: channel_title(&model, row),
         topic: row.topic.clone(),
@@ -202,7 +201,7 @@ fn read(this: &Workspace, channel: ChannelId) -> Option<Details> {
         files: files.collect(),
         people,
         manages: domain::can_manage_channel(&actor, room, row.creator),
-        adds: !direct && !actor.kind.guest() && domain::can_read_channel(&actor, room),
+        adds: domain::can_add_people(&actor, room),
         leaves: room.member && domain::can_remove_from_channel(&actor, room, row.creator, me),
     })
 }
