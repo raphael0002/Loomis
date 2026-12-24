@@ -2,7 +2,11 @@
 //! of windows (docs/LOGIN-FILM.md). Drawn live from its timeline, so it is sharp at every size
 //! and follows the theme; it holds still while the window is not in front, while someone types,
 //! and always when Windows asks for less motion.
-use std::time::{Duration, Instant};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{
     Bounds, Context, IntoElement, PathBuilder, Pixels, Rgba, SharedString, Window, canvas, point,
@@ -40,6 +44,8 @@ pub(super) struct Reel {
     at: f32,
     speed: f32,
     drawn: Option<Instant>,
+    /// A frame is on its way: other draws of the page (a key, the pointer) ask for no second one.
+    waiting: Rc<Cell<bool>>,
 }
 
 impl Reel {
@@ -50,7 +56,10 @@ impl Reel {
             .map_or(0., |drawn| (now - drawn).as_secs_f32().min(LATE));
         let goal = match play {
             Play::Still => {
-                *self = Self::default();
+                *self = Self {
+                    waiting: self.waiting.clone(),
+                    ..Self::default()
+                };
                 return (score::POSTER, false);
             }
             Play::Held => {
@@ -77,19 +86,20 @@ impl Reel {
     ) -> f32 {
         let now = cx.background_executor().now();
         let (at, more) = self.turn(now, play);
-        if more {
-            next(now, cx.entity_id(), window);
+        if more && !self.waiting.replace(true) {
+            next(now, self.waiting.clone(), cx.entity_id(), window);
         }
         at
     }
 }
 
-fn next(drawn: Instant, view: gpui_kit::EntityId, window: &Window) {
+fn next(drawn: Instant, waiting: Rc<Cell<bool>>, view: gpui_kit::EntityId, window: &Window) {
     window.on_next_frame(move |window, cx| {
         if cx.background_executor().now() - drawn >= FRAME {
+            waiting.set(false);
             cx.notify(view);
         } else {
-            next(drawn, view, window);
+            next(drawn, waiting, view, window);
         }
     });
 }
