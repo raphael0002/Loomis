@@ -90,9 +90,10 @@ pub use member::{
 pub use money::{
     AMOUNT_MAX_MINOR, Billed, Billing, Burn, Cost, Currency, EXPENSE_CATEGORY_MAX,
     EXPENSE_NOTE_MAX, Expense, Forecast, IssueWork, Money, Portfolio, Profit, ProfitInput,
-    RATE_MAX_MINOR, Rate, Spend, Work, bill_rate, billable_value, burn, default_rate, fee_revenue,
-    forecast, grouped, labor_cost, nearest_percent, parse_bill_rate, parse_cost_rate, parse_money,
-    parse_spend, portfolio, profitability, project_rate, rate_margin, spread,
+    RATE_MAX_MINOR, Rate, Spend, Work, bill_rate, billable_value, burn, default_rate,
+    expense_total, fee_revenue, forecast, grouped, labor_cost, nearest_percent, parse_bill_rate,
+    parse_cost_rate, parse_money, parse_spend, portfolio, profitability, project_rate, rate_margin,
+    spread,
 };
 pub use notification::{
     INBOX_MAX, READ_BATCH_MAX, TOAST_WINDOW_MS, notified_assignee, toast_worthy,

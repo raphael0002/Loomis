@@ -488,6 +488,12 @@ pub struct Expense {
     pub billable: bool,
 }
 
+/// What expenses of these amounts, all in `currency`, come to.
+pub fn expense_total(amounts: impl Iterator<Item = Money>, currency: Currency) -> Money {
+    let total = amounts.fold(0_i64, |total, amount| total.saturating_add(amount.minor()));
+    Money::new(total, currency)
+}
+
 /// One issue's part in a fixed fee's spread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IssueWork {
@@ -636,14 +642,9 @@ pub struct ProfitInput<'a> {
 /// A project's revenue and cost to date. Revenue is billable time at the bill rate, or a fixed
 /// fee's earned part, plus billable expenses; cost is labour plus every expense.
 pub fn profitability(currency: Currency, input: &ProfitInput<'_>) -> Profit {
-    let mut expenses = 0_i64;
-    let mut billable_expenses = 0_i64;
-    for expense in input.expenses {
-        expenses = expenses.saturating_add(expense.amount.minor());
-        if expense.billable {
-            billable_expenses = billable_expenses.saturating_add(expense.amount.minor());
-        }
-    }
+    let expenses = expense_total(input.expenses.iter().map(|e| e.amount), currency);
+    let billable = input.expenses.iter().filter(|e| e.billable);
+    let billable = expense_total(billable.map(|e| e.amount), currency);
     let time = match (input.billing, input.fee) {
         (Billing::FixedFee, Some(fee)) => fee_revenue(fee, input.issues).minor(),
         (Billing::TimeMaterials, _) => input.time_revenue.minor(),
@@ -651,8 +652,8 @@ pub fn profitability(currency: Currency, input: &ProfitInput<'_>) -> Profit {
     };
     Profit {
         labor_cost: input.labor_cost,
-        expenses: Money::new(expenses, currency),
-        revenue: Money::new(time.saturating_add(billable_expenses), currency),
+        expenses,
+        revenue: Money::new(time.saturating_add(billable.minor()), currency),
     }
 }
 

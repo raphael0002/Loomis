@@ -42,7 +42,7 @@ use crate::{
     icons::Icon,
     motion,
     scale::px,
-    theme::{self, Palette, wave::zone},
+    theme::{self, Palette},
     ui::{
         self,
         tokens::{self, PageColors},
@@ -301,20 +301,13 @@ pub(in crate::views) fn render(
         Measure::Hours
     };
     let (expenses, rates) = row_stops(budget, shown.finance.as_ref(), cx);
-    let header = zone("budget-header", &p, |p| {
-        header(workspace, &shown, &stops, p, cx)
-    });
-    let figures = zone("budget-figures", &p, |p| figures(&shown, p));
-    let start =
-        needs_budget(&shown).then(|| zone("budget-start", &p, |p| start_card(&stops, p, cx)));
-    let chart = zone("budget-weeks", &p, |p| {
-        weeks_card(&shown, (measure, &stops), width <= THIN, p, window, cx)
-    });
+    let header = header(workspace, &shown, &stops, &p, cx);
+    let figures = figures(&shown, &p);
+    let start = needs_budget(&shown).then(|| start_card(&stops, &p, cx));
+    let chart = weeks_card(&shown, (measure, &stops), width <= THIN, &p, window, cx);
     let people = shown.split.as_ref().map(|split| {
-        zone("budget-people", &p, |p| {
-            let look = donut::Look::Over;
-            split::split_card(split, (Some(shown.project), look), p, window, cx)
-        })
+        let look = donut::Look::Over;
+        split::split_card(split, (Some(shown.project), look), &p, window, cx)
     });
     let first = match people {
         Some(people) => card_row(
@@ -328,15 +321,9 @@ pub(in crate::views) fn render(
         None => div().child(chart),
     };
     let money = shown.finance.as_ref().map(|finance| {
-        let billing = zone("budget-billing", &p, |p| {
-            billing_card(&shown, finance, &stops, p, cx)
-        });
-        let expenses = zone("budget-expenses", &p, |p| {
-            expenses_card(&shown, finance, (expenses, every, &stops), p, cx)
-        });
-        let rates = zone("budget-rates", &p, |p| {
-            rates_card(&shown, finance, (rates, &stops), p, cx)
-        });
+        let billing = billing_card(&shown, finance, &stops, &p, cx);
+        let expenses = expenses_card(&shown, finance, (expenses, every, &stops), &p, cx);
+        let rates = rates_card(&shown, finance, (rates, &stops), &p, cx);
         let cards = card_row(
             [1., 1.],
             width,
@@ -1143,11 +1130,13 @@ fn expenses_card(
     let page = tokens::page(p.mode);
     let exact = |minor| Money::new(minor, finance.currency).exact();
     let count = finance.expenses.len();
-    let total: i64 = finance.expenses.iter().map(|row| row.amount_minor).sum();
+    let amounts = finance.expenses.iter();
+    let amounts = amounts.map(|row| Money::new(row.amount_minor, finance.currency));
+    let total = domain::expense_total(amounts, finance.currency);
     let sub = if count == 0 {
         "What it paid for besides time".to_owned()
     } else {
-        format!("{} in all, counted in the profit", exact(total))
+        format!("{} in all, counted in the profit", total.exact())
     };
     let add = shown.may.spend.then(|| {
         small("budget-expense-add", "Add expense", &stops.expense, p)
