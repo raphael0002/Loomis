@@ -538,6 +538,7 @@ impl Workspace {
         chat.rows.clear();
         chat.log = talk::Log::new();
         chat.log.wait(cx);
+        self.close_idle_edits(cx);
         self.engine.open_chat(Some(channel), None);
         cx.notify();
     }

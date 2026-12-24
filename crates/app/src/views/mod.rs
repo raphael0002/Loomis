@@ -585,6 +585,7 @@ impl Workspace {
         if let Some(text) = text {
             self.show_toast(text, cx);
         }
+        self.put_back(&refused, window, cx);
         self.follow_name(window, cx);
         self.run_hook_jobs(cx);
         self.announce_arrivals(window, cx);
