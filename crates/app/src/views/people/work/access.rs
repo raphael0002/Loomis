@@ -49,7 +49,7 @@ impl Workspace {
         let person = self.work.as_ref().and_then(|work| work.person);
         let about = person.map_or_else(
             || "People".to_owned(),
-            |user| format!("Opened {}", Named::of(self, user).name),
+            |user| format!("Opened {}'s page", Named::of(self, user).name),
         );
         self.fetch(
             |this| Some(&mut this.work.as_mut()?.views),
