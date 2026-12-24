@@ -39,7 +39,7 @@ pub(super) struct Row {
 pub(super) enum PaletteEvent {
     Query(String),
     Chosen(Item),
-    /// A click outside: the palette closes and focus stays where the click put it.
+    /// A click outside: the palette closes and focus goes back where it was.
     ClickedAway,
 }
 

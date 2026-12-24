@@ -30,6 +30,7 @@ use super::{
     ArchiveSprint, OpenSprints, Workspace,
     planning::{date_text, issue_key, today},
     project_header::avatar_slots,
+    team,
 };
 use crate::{
     components::segmented::{self, Size},
@@ -77,7 +78,7 @@ pub(super) struct Screen {
     query: String,
     _search: Subscription,
     /// Narrows the tasks to one person's.
-    who: Option<UserId>,
+    pub(super) who: Vec<UserId>,
     /// The status groups folded away, by their place on the page.
     folded: [bool; 4],
     /// The task the pointer last lifted.
@@ -181,7 +182,7 @@ impl Workspace {
                 search,
                 query: String::new(),
                 _search: events,
-                who: None,
+                who: Vec::new(),
                 folded: [false; 4],
                 drag: None,
                 everyone: cx.focus_handle().tab_stop(true),
@@ -257,7 +258,7 @@ impl Workspace {
     /// Shows only `who`'s tasks, or everyone's.
     fn show_sprint_person(&mut self, who: Option<UserId>, cx: &mut Context<Self>) {
         if let Some(screen) = &mut self.sprints {
-            screen.who = who;
+            screen.who = who.into_iter().collect();
             cx.notify();
         }
     }
@@ -552,13 +553,14 @@ fn goal(sprint: Option<&Sprint>, page: &tokens::PageColors) -> Option<Stateful<D
 
 /// Breadcrumb, the sprint's name, phase and dates, the team, and Complete sprint while one runs.
 fn header(
-    this: &Workspace,
+    this: &mut Workspace,
     project: ProjectId,
     sprints: &Sprints,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
     let page = tokens::page(p.mode);
+    let stack = team::stack(this, project, "sprints-team", p, cx);
     let running = sprints.current.is_some();
     let complete = running.then(|| change::complete_button(this, project, p, cx));
     let complete = complete.flatten();
@@ -605,7 +607,7 @@ fn header(
                 .flex_wrap()
                 .items_center()
                 .gap(px(10.))
-                .child(kit::team(this, project, "sprints-team", p))
+                .child(stack)
                 .children(complete),
         )
 }
@@ -749,13 +751,15 @@ fn everyone(
     let page = tokens::page(p.mode);
     let people: Vec<Person> = sprint.load.iter().map(|row| row.person.clone()).collect();
     let (who, focus) = this.sprints.as_ref().map_or_else(
-        || (None, cx.focus_handle()),
-        |screen| (screen.who, screen.everyone.clone()),
+        || (Vec::new(), cx.focus_handle()),
+        |screen| (screen.who.clone(), screen.everyone.clone()),
     );
-    let name = people
-        .iter()
-        .find(|person| Some(person.user) == who)
-        .map_or_else(|| "Everyone".to_owned(), Person::first_name);
+    let name = match who[..] {
+        [] => "Everyone".to_owned(),
+        [one] => (people.iter().find(|person| person.user == one))
+            .map_or_else(|| "1 person".to_owned(), Person::first_name),
+        _ => format!("{} people", who.len()),
+    };
     let look = Look {
         title: "Show tasks for".into(),
         width: 210.,
@@ -769,13 +773,13 @@ fn everyone(
         |_| {
             let everyone = Row::new("Everyone", |this, _, cx| this.show_sprint_person(None, cx))
                 .mark(Mark::Icon(Icon::User))
-                .on(who.is_none());
+                .on(who.is_empty());
             let people = people.into_iter().map(|person| {
                 let user = person.user;
                 Row::new(person.name.clone(), move |this, _, cx| {
                     this.show_sprint_person(Some(user), cx);
                 })
-                .on(who == Some(user))
+                .on(who.contains(&user))
                 .mark(Mark::Face(person))
             });
             std::iter::once(everyone).chain(people).collect()
@@ -935,7 +939,7 @@ fn team_load(
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
-    let who = this.sprints.as_ref().and_then(|screen| screen.who);
+    let who = (this.sprints.as_ref()).map_or(&[][..], |screen| &screen.who);
     let note = sprints.velocity.map(|tenths| {
         let over = match sprints.ended.len() {
             1 => "in the last sprint",
@@ -948,7 +952,7 @@ fn team_load(
         .load
         .iter()
         .enumerate()
-        .map(|(at, row)| person_load(at, row, who == Some(row.person.user), p, cx))
+        .map(|(at, row)| person_load(at, row, who.contains(&row.person.user), p, cx))
         .collect();
     let nobody = people.is_empty().then(|| {
         div()

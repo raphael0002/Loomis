@@ -1,6 +1,6 @@
 //! Pieces the Sprints and Backlog pages draw alike: the team, the figures under the title, the
 //! search field and the parts of a task's row (`Sprints.dc.html`, `Backlog.dc.html`).
-use domain::{Day, IssueId, MembershipStatus, Priority, ProjectId, UserId};
+use domain::{Day, IssueId, Priority, UserId};
 use gpui_kit::{
     App, BoxShadow, Div, Entity, Focusable as _, FontWeight, Rgba, Role, SharedString, Stateful,
     Window,
@@ -16,7 +16,6 @@ use super::{
         conversation::initials,
         panel::{Property, priority_label},
         planning::{date_text, points_text},
-        project_header::avatar_slots,
     },
     lines::Line,
 };
@@ -31,9 +30,6 @@ use crate::{
 
 /// Row heights on both pages.
 pub(in crate::views) const ROW: f32 = 44.;
-/// How many faces the team pill shows before "+N".
-const FACES: usize = 4;
-
 /// Someone tasks can be given to.
 #[derive(Clone, PartialEq, Eq)]
 pub(in crate::views) struct Person {
@@ -57,70 +53,6 @@ impl Workspace {
     pub(in crate::views) fn page_width(&self, window: &Window) -> f32 {
         design(window.viewport_size().width) - if self.folded() { 68. } else { self.width }
     }
-
-    /// The project's people in join order.
-    fn project_team(&self, project: ProjectId) -> Vec<Person> {
-        let model = self.engine.model();
-        let slots = avatar_slots(&model);
-        let mut team: Vec<Person> = model
-            .members()
-            .filter(|m| {
-                m.status == MembershipStatus::Active
-                    && model.project_role(project, m.user).is_some()
-            })
-            .map(|m| Person {
-                user: m.user,
-                name: m.name.clone(),
-                slot: slots.get(&m.user).copied(),
-            })
-            .collect();
-        team.sort_unstable_by_key(|person| person.user);
-        team
-    }
-}
-
-/// The first four faces, 3 px over each other, then "+3" (`Sprints.dc.html`, header).
-pub(in crate::views) fn team(
-    this: &Workspace,
-    project: ProjectId,
-    id: &'static str,
-    p: &Palette,
-) -> Stateful<Div> {
-    let page = tokens::page(p.mode);
-    let team = this.project_team(project);
-    let count = team.len();
-    let faces = team.iter().take(FACES).enumerate().map(|(at, person)| {
-        initials(&person.name, person.slot, 24., 9.1, p)
-            .when(at > 0, |face| face.ml(px(-3.)))
-            .shadow(vec![
-                BoxShadow::new(px(0.), px(0.), page.seg.into()).spread_radius(px(2.)),
-            ])
-    });
-    div()
-        .id(id)
-        .role(Role::Label)
-        .aria_label(if count == 1 {
-            "1 person".to_owned()
-        } else {
-            format!("{count} people")
-        })
-        .h(px(34.))
-        .pl(px(5.))
-        .pr(px(9.))
-        .rounded_full()
-        .bg(page.seg)
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .child(div().flex().children(faces))
-        .when(count > FACES, |pill| {
-            pill.child(
-                div()
-                    .text_size(px(12.5))
-                    .text_color(page.tx3)
-                    .child(format!("+{}", count - FACES)),
-            )
-        })
 }
 
 /// The page's name, 24 px semibold on a 30 px line.

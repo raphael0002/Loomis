@@ -11,9 +11,7 @@ use domain::{
 };
 use gpui_kit::{
     Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful,
-    component::{menu::DropdownMenu as _, tooltip::Tooltip},
-    div,
-    prelude::*,
+    component::menu::DropdownMenu as _, div, prelude::*,
 };
 
 use super::{
@@ -21,11 +19,9 @@ use super::{
     budget::{Card, MoneyFigures},
     planning::{date_text, today},
     project_menu::project_menu,
+    team,
 };
 use crate::{icons::Icon, spots, theme::Palette, ui, ui::tokens};
-
-/// Avatars shown before "+N".
-const FACES: usize = 4;
 
 pub(super) fn render(
     this: &mut Workspace,
@@ -45,24 +41,25 @@ pub(super) fn render(
         .px(px(28.))
         .pt(px(22.))
         .pb(px(18.))
-        .child(title(this, project, name, &invite, p))
+        .child(title(this, project, name, &invite, p, cx))
         .child(figures(this, project, p))
         .child(toolbar(this, bar, wide, p, cx))
 }
 
 /// Workspace › project, the name and its health, the people and Invite.
 fn title(
-    this: &Workspace,
+    this: &mut Workspace,
     project: ProjectId,
     name: SharedString,
     invite: &FocusHandle,
     p: &Palette,
+    cx: &mut Context<Workspace>,
 ) -> Div {
     let page = tokens::page(p.mode);
     let model = this.engine.model();
     let health = project_health(&model, project);
     drop(model);
-    let stack = people_stack(this, project, p);
+    let stack = team::stack(this, project, "project-people", p, cx);
     let menu = this.may_manage(project).then(|| {
         let focus = this.focus.clone();
         ui::icon_button_sized("project-menu", "Project menu", Icon::ChevronDown, 14., p)
@@ -83,12 +80,15 @@ fn title(
         .child(ui::words("Invite"));
     div()
         .flex()
+        .flex_wrap()
         .items_start()
         .justify_between()
-        .gap(px(16.))
+        .gap_x(px(16.))
+        .gap_y(px(12.))
         .child(
             div()
-                .min_w_0()
+                .flex_1()
+                .min_w(px(240.))
                 .flex()
                 .flex_col()
                 .gap(px(8.))
@@ -135,76 +135,6 @@ fn title(
                 .child(stack)
                 .child(invite),
         )
-}
-
-/// The project's people, first four by join time, then "+N".
-fn people_stack(this: &Workspace, project: ProjectId, p: &Palette) -> Stateful<Div> {
-    let page = tokens::page(p.mode);
-    let model = this.engine.model();
-    let slots = avatar_slots(&model);
-    let mut people: Vec<_> = model
-        .members()
-        .filter(|m| {
-            m.status == domain::MembershipStatus::Active
-                && model.project_role(project, m.user).is_some()
-        })
-        .map(|m| (m.user, m.name.clone()))
-        .collect();
-    people.sort_unstable();
-    let lead = (model.project(project).and_then(|row| row.lead))
-        .and_then(|user| model.member(user))
-        .map(|member| member.name.clone());
-    drop(model);
-    let count = people.len();
-    let mut label = if count == 1 {
-        "1 person".to_owned()
-    } else {
-        format!("{count} people")
-    };
-    if let Some(lead) = lead {
-        label = format!("{label}, led by {lead}");
-    }
-    let tip = SharedString::from(label.clone());
-    let faces = people
-        .iter()
-        .take(FACES)
-        .enumerate()
-        .map(|(at, (user, person))| {
-            let (fill, ink) = tokens::avatar(slots.get(user).copied().unwrap_or(0), p.mode);
-            div()
-                .when(at > 0, |face| face.ml(px(-7.)))
-                .rounded_full()
-                .border_2()
-                .border_color(page.seg)
-                .child(
-                    ui::avatar(person, 22., false, p)
-                        .bg(fill)
-                        .text_color(ink)
-                        .text_size(px(10.)),
-                )
-        });
-    div()
-        .id("project-people")
-        .role(Role::Label)
-        .aria_label(label)
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .h(px(34.))
-        .pl(px(4.))
-        .pr(px(8.))
-        .rounded_full()
-        .bg(page.seg)
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .child(div().flex().children(faces))
-        .when(count > FACES, |stack| {
-            stack.child(
-                div()
-                    .text_size(px(12.5))
-                    .text_color(page.tx3)
-                    .child(format!("+{}", count - FACES)),
-            )
-        })
 }
 
 /// Each member's avatar colours by join time: `UUIDv7` ids sort in the order people joined
@@ -539,6 +469,6 @@ fn toolbar(
         .flex()
         .flex_col()
         .gap(px(12.))
-        .child(row.child(div().flex_1()).children(new_issue))
+        .child(row.flex_wrap().justify_between().children(new_issue))
         .child(bar)
 }

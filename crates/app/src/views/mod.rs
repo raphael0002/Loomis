@@ -29,6 +29,7 @@ mod reports;
 mod scroll;
 mod sidebar;
 mod sprints;
+mod team;
 mod thread;
 mod time;
 mod time_zone;

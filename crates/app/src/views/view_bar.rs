@@ -115,7 +115,7 @@ impl Bar {
     }
 }
 
-fn toggle<T: PartialEq>(options: &mut Vec<T>, value: T) {
+pub(super) fn toggle<T: PartialEq>(options: &mut Vec<T>, value: T) {
     match options.iter().position(|option| *option == value) {
         Some(at) => {
             options.remove(at);
@@ -151,7 +151,11 @@ fn choice(label: impl Into<SharedString>, value: Value, detail: Option<&'static 
 }
 
 impl Workspace {
-    fn change_view(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut ViewState)) {
+    pub(super) fn change_view(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut ViewState),
+    ) {
         change(&mut self.view);
         self.view.rev += 1;
         cx.notify();
@@ -196,7 +200,8 @@ impl Workspace {
             | Value::NewIssue
             | Value::Color(_)
             | Value::Health(_)
-            | Value::Project(_) => {}
+            | Value::Project(_)
+            | Value::Invite => {}
         });
     }
 
@@ -231,7 +236,8 @@ impl Workspace {
             | Value::NewIssue
             | Value::Color(_)
             | Value::Health(_)
-            | Value::Project(_) => {}
+            | Value::Project(_)
+            | Value::Invite => {}
         });
     }
 

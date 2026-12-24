@@ -27,6 +27,7 @@ use super::{
         picks::glyph,
         rise,
     },
+    team,
 };
 use crate::{
     components::segmented::{self, Size},
@@ -292,7 +293,7 @@ pub(super) fn render(
     let all = this.project_docs(project);
     let shown = this.shown_docs(project);
     let width = this.page_width(window) - 56.;
-    let header = header(this, project, all.len(), &p);
+    let header = header(this, project, all.len(), &p, cx);
     let toolbar = toolbar(this, may, window, &p, cx);
     let screen = this.docs.as_ref()?;
     let recent = !screen.grid && screen.query.is_empty() && !all.is_empty();
@@ -349,8 +350,15 @@ pub(super) fn render(
 }
 
 /// Breadcrumb, title and count, and the team.
-fn header(this: &Workspace, project: ProjectId, count: usize, p: &Palette) -> Div {
+fn header(
+    this: &mut Workspace,
+    project: ProjectId,
+    count: usize,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
     let page = tokens::page(p.mode);
+    let stack = team::stack(this, project, "docs-team", p, cx);
     let name = this
         .engine
         .model()
@@ -390,7 +398,7 @@ fn header(this: &Workspace, project: ProjectId, count: usize, p: &Palette) -> Di
                         .child(div().text_size(px(13.)).text_color(page.mu).child(count)),
                 ),
         )
-        .child(kit::team(this, project, "docs-team", p))
+        .child(stack)
 }
 
 /// The search, List or Grid, and Upload for those who may.

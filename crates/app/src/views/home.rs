@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use crate::scale::px;
 use domain::{
-    Day, FocusRange, HomeCounts, IssueId, Money, ProjectId, Standing, UserId, WEEK_TARGET_MINUTES,
+    Day, FocusRange, HomeCounts, IssueId, Money, ProjectId, Standing, WEEK_TARGET_MINUTES,
     WeekHours, WorkflowStateId, home_counts, logged_text, nearest_percent, next_milestone,
     standing, week_hours,
 };
@@ -26,7 +26,6 @@ use gpui_kit::{
 use super::{
     OpenReports, Workspace,
     budget::hours_text,
-    conversation::initials,
     mine::{
         Kind, Target,
         task::{Fit, Subs, lines, mine, subs_of},
@@ -34,6 +33,8 @@ use super::{
     planning::{self, date_text, today},
     project_header::{self, avatar_slots},
     reports,
+    sprints::kit::Person,
+    team,
 };
 use crate::{
     components::segmented::{self, Size},
@@ -87,8 +88,8 @@ struct ProjectLine {
     budget: Option<u32>,
     /// "$17,400 of $25,000", or hours when the money stays hidden.
     spent: Option<String>,
-    /// Its members' names and avatar slots.
-    team: Vec<(String, Option<usize>)>,
+    /// Its first members, each with their name and role in words.
+    team: Vec<(Person, SharedString)>,
     /// "Beta · Dec 18", "No upcoming dates" or "No dates set".
     next: String,
 }
@@ -772,23 +773,30 @@ fn budget_cell(line: &ProjectLine, page: &tokens::PageColors) -> Option<Div> {
     )
 }
 
-/// The Team cell: overlapping faces, each ringed in the card's colour and named on hover.
-fn faces(line: &ProjectLine, p: &theme::Palette) -> Div {
-    let ring =
-        BoxShadow::new(px(0.), px(0.), tokens::page(p.mode).card.into()).spread_radius(px(2.));
-    div()
-        .flex()
-        .children(line.team.iter().enumerate().map(|(at, (name, slot))| {
-            let shown = name.clone();
-            div()
-                .id(SharedString::from(format!("home-face-{}-{at}", line.id)))
-                .flex_none()
-                .rounded_full()
-                .shadow(vec![ring.clone()])
-                .when(at > 0, |face| face.ml(px(-3.)))
-                .tooltip(move |window, cx| Tooltip::new(shown.clone()).build(window, cx))
-                .child(initials(name, *slot, 22., 8.4, p))
-        }))
+/// The Team cell. A press on a face opens the project's board with that person's tasks.
+fn faces(line: &ProjectLine, p: &theme::Palette, cx: &mut Context<Workspace>) -> Div {
+    let look = team::Look {
+        size: 22.,
+        text: 8.4,
+        ring: tokens::page(p.mode).card,
+    };
+    let project = line.id;
+    team::faces(
+        &format!("home-face-{project}").into(),
+        &line.team,
+        &[],
+        &look,
+        |person, face| {
+            let user = person.user;
+            face.cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    // The row under it opens the project as it was left.
+                    cx.stop_propagation();
+                    this.show_person(project, user, window, cx);
+                }))
+        },
+        p,
+    )
 }
 
 /// One project: name, health, budget used, team and next milestone. Enter or a click opens it.
@@ -842,7 +850,7 @@ fn project_row(
         .child(column(1, fit).children(line.standing.map(|standing| pill(standing, &page))))
         .child(column(2, fit).children(budget_cell(line, &page)))
         .when(fit.full, |row| {
-            row.child(column(3, fit).child(faces(line, p))).child(
+            row.child(column(3, fit).child(faces(line, p, cx))).child(
                 column(4, fit).justify_end().text_color(page.tx3).child(
                     div()
                         .min_w_0()
@@ -994,15 +1002,7 @@ impl Workspace {
                     )),
                     _ => None,
                 };
-                let mut team: Vec<(UserId, String)> = model
-                    .members()
-                    .filter(|m| {
-                        m.status == domain::MembershipStatus::Active
-                            && model.project_role(project.id, m.user).is_some()
-                    })
-                    .map(|m| (m.user, m.name.clone()))
-                    .collect();
-                team.sort_unstable();
+                let team = team::people(&model, &slots, project.id).into_iter();
                 ProjectLine {
                     id: project.id,
                     name: project.name.clone(),
@@ -1010,11 +1010,7 @@ impl Workspace {
                     standing: standing(project_header::project_health(&model, project.id), budget),
                     budget,
                     spent,
-                    team: team
-                        .into_iter()
-                        .take(FACES)
-                        .map(|(user, name)| (name, slots.get(&user).copied()))
-                        .collect(),
+                    team: team.take(team::FACES).map(team::named).collect(),
                     next: next_text(&model, project.id, today),
                 }
             })
@@ -1040,9 +1036,6 @@ impl Workspace {
         (me, week_hours(&entries, today()))
     }
 }
-
-/// How many faces a project's Team shows.
-const FACES: usize = 4;
 
 fn order(tasks: &[IssueId], projects: &[ProjectLine]) -> Vec<Target> {
     tasks

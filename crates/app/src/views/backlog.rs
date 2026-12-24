@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use domain::{
     Action, BacklogHealth, BacklogOrder, CycleId, CyclePhase, Day, IssueId, IssueType, Priority,
-    ProjectId, StatusCategory, Target, can, held_days, in_backlog, over_capacity, phase,
+    ProjectId, StatusCategory, Target, UserId, can, held_days, in_backlog, over_capacity, phase,
     plan_target, rounded_percent,
 };
 use gpui_kit::{
@@ -33,6 +33,7 @@ use super::{
         picks::{self, check, glyph},
         sprint_name,
     },
+    team,
 };
 use crate::{
     components::segmented::{self, Size},
@@ -96,6 +97,8 @@ pub(super) struct Screen {
     /// Narrows both lists to items whose key, title or label holds it.
     search: Entity<InputState>,
     query: String,
+    /// Whose items show; empty for everyone's.
+    pub(super) people: Vec<UserId>,
     kind: Kind,
     kinds: [FocusHandle; 4],
     order: BacklogOrder,
@@ -137,6 +140,11 @@ struct Item {
 }
 
 impl Item {
+    /// Whether it goes to one of `people`; an empty list holds all.
+    fn is_for(&self, people: &[UserId]) -> bool {
+        people.is_empty() || (self.who.as_ref()).is_some_and(|who| people.contains(&who.user))
+    }
+
     /// Whether "key title label" holds `query` (already lowercase); an empty query holds all.
     fn matches(&self, query: &str) -> bool {
         query.is_empty()
@@ -225,6 +233,7 @@ impl Workspace {
                 menus: Menus::default(),
                 search,
                 query: String::new(),
+                people: Vec::new(),
                 kind: Kind::All,
                 kinds: [(); 4].map(|()| cx.focus_handle().tab_stop(true)),
                 order: BacklogOrder::Priority,
@@ -264,7 +273,11 @@ impl Workspace {
         backlog
             .iter()
             .chain(&planned)
-            .filter(|item| screen.kind.holds(item.kind) && item.matches(&screen.query))
+            .filter(|item| {
+                screen.kind.holds(item.kind)
+                    && item.matches(&screen.query)
+                    && item.is_for(&screen.people)
+            })
             .map(|item| item.id)
             .collect()
     }
@@ -549,6 +562,7 @@ pub(super) fn render(
     let capacity = this.velocity_points(project);
     let screen = this.backlog.as_ref()?;
     let (query, kind) = (screen.query.clone(), screen.kind);
+    let people = screen.people.clone();
     let planned = target.as_ref().map_or(&[][..], |target| &target.items[..]);
     let counts = type_counts(planned, &backlog);
     let strip = kit::figures(
@@ -567,7 +581,7 @@ pub(super) fn render(
         .drag
         .filter(|_| cx.has_active_drag())
         .map(|id| planned.iter().any(|item| item.id == id));
-    let shown = |item: &Item| kind.holds(item.kind) && item.matches(&query);
+    let shown = |item: &Item| kind.holds(item.kind) && item.matches(&query) && item.is_for(&people);
     let sprint_rows = rows(
         planned.iter().filter(|item| shown(item)).cloned().collect(),
         (width, true),
@@ -724,13 +738,14 @@ fn health(
 
 /// Breadcrumb, title and summary, the team and View sprints.
 fn header(
-    this: &Workspace,
+    this: &mut Workspace,
     project: ProjectId,
     summary: String,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
     let page = tokens::page(p.mode);
+    let stack = team::stack(this, project, "backlog-team", p, cx);
     let name = this
         .engine
         .model()
@@ -790,7 +805,7 @@ fn header(
                 .flex_wrap()
                 .items_center()
                 .gap(px(10.))
-                .child(kit::team(this, project, "backlog-team", p))
+                .child(stack)
                 .children(view),
         )
 }

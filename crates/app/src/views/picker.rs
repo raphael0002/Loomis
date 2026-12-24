@@ -1,5 +1,7 @@
 //! Popover pickers: type to filter, ↑/↓ to move, Enter to pick, Esc or a click outside to close.
 //! Some also take what was typed, such as a new label's name or a date.
+use std::collections::HashMap;
+
 use crate::scale::px;
 use domain::{
     CycleId, Day, Grouping, Health, IssueId, IssueType, LabelId, MilestoneId, Order, Priority,
@@ -19,7 +21,8 @@ use gpui_kit::{
     svg,
 };
 
-use crate::{theme, ui};
+use super::conversation::initials;
+use crate::{icons::Icon, theme, ui};
 
 actions!(picker, [Up, Down]);
 
@@ -66,6 +69,8 @@ pub(super) enum Value {
     /// A project's health, or `None` for the one its dates give.
     Health(Option<Health>),
     Project(ProjectId),
+    /// Ask someone new in.
+    Invite,
 }
 
 pub(super) struct Choice {
@@ -109,6 +114,8 @@ pub(super) struct Picker {
     checked: Option<Vec<Value>>,
     /// Names the option a query adds, such as "Create label “bug”"; `None` offers nothing.
     typed: Option<Typed>,
+    /// Each person's avatar colours, for a picker that shows people's faces.
+    faces: HashMap<UserId, usize>,
     /// That option for the current query.
     offer: Option<SharedString>,
     query: Entity<InputState>,
@@ -144,6 +151,7 @@ impl Picker {
             active,
             checked: None,
             typed: None,
+            faces: HashMap::new(),
             offer: None,
             query,
             scroll,
@@ -154,6 +162,12 @@ impl Picker {
     /// Options toggle on Enter or a click, and the picker stays open.
     pub(super) fn multi(mut self, checked: Vec<Value>) -> Self {
         self.checked = Some(checked);
+        self
+    }
+
+    /// Draws each person's face before their name, in the colours of their slot.
+    pub(super) fn faces(mut self, slots: HashMap<UserId, usize>) -> Self {
+        self.faces = slots;
         self
     }
 
@@ -294,6 +308,7 @@ impl Render for Picker {
                 let checked = self
                     .checked
                     .as_ref()
+                    .filter(|_| choice.value != Value::Invite)
                     .map(|checked| checked.contains(&choice.value));
                 let label = match choice.detail {
                     Some(detail) => SharedString::from(format!("{}, {detail}", choice.label)),
@@ -339,6 +354,7 @@ impl Render for Picker {
                         option.child(theme::status_icon(("icon", index), look, cx))
                     })
                     .children(swatch(choice.value, &p))
+                    .children(self.lead(choice, &p))
                     .child(div().flex_1().truncate().child(choice.label.clone()))
                     .when_some(choice.detail, |option, detail| {
                         option.child(div().text_color(p.text_muted).child(detail))
@@ -385,6 +401,21 @@ impl Render for Picker {
 }
 
 impl Picker {
+    /// The face before a person's name, or the glyph before Invite.
+    fn lead(&self, choice: &Choice, p: &theme::Palette) -> Option<gpui_kit::Div> {
+        match choice.value {
+            Value::Assignee(Some(user)) => {
+                let slot = self.faces.get(&user).copied()?;
+                Some(initials(&choice.label, Some(slot), 22., 9., p))
+            }
+            Value::Invite => {
+                let icon = ui::icon(Icon::UserPlus, 14., p.text_muted);
+                Some(div().w(px(22.)).flex().justify_center().child(icon))
+            }
+            _ => None,
+        }
+    }
+
     /// Whether typing is the only way to answer and nothing usable is typed yet: the hint says
     /// what to do, and there is nothing to match.
     fn only_hint(&self) -> bool {

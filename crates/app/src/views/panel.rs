@@ -25,6 +25,7 @@ use super::{
     ArchiveIssue, Layout, ToggleDone, Workspace, github,
     picker::{Choice, Picker, PickerEvent, Value},
     planning::{self, Options},
+    project_header::avatar_slots,
     sidebar::control,
     thread::{self, Thread},
     time,
@@ -68,6 +69,8 @@ pub(super) enum Aim {
     Filter,
     Grouping,
     Order,
+    /// Whose tasks in a project the page shows, or Invite.
+    Team(ProjectId),
     /// A member's workspace role.
     Member(UserId),
     /// A member's role in a project.
@@ -436,7 +439,8 @@ impl Workspace {
                 | Aim::RepeatTemplate(_)
                 | Aim::RepeatDays(_)
                 | Aim::Sprint(..)
-                | Aim::Project(_) => true,
+                | Aim::Project(_)
+                | Aim::Team(_) => true,
                 Aim::Member(_)
                 | Aim::Currency
                 | Aim::TimeZone
@@ -630,6 +634,7 @@ impl Workspace {
             | Property::Type
             | Property::Parent => Aim::Issues(property, ids),
         };
+        let slots = avatar_slots(&self.engine.model());
         self.show_picker(aim, window, cx, |window, cx| {
             let Options {
                 title,
@@ -644,6 +649,9 @@ impl Workspace {
             }
             if let Some(typed) = typed {
                 picker = picker.typed(typed);
+            }
+            if property == Property::Assignee {
+                picker = picker.faces(slots);
             }
             picker
         });
@@ -805,6 +813,7 @@ impl Workspace {
                     return self.open_repeat_days(project, template, window, cx);
                 }
             }
+            Aim::Team(project) => return self.team_picked(*project, value, window, cx),
             Aim::Project(id) => return self.project_picked(Some(*id), value, window, cx),
             Aim::Restore => return self.project_picked(None, value, window, cx),
             Aim::Rate(..)
@@ -1122,7 +1131,8 @@ impl Workspace {
             | Value::NewIssue
             | Value::Color(_)
             | Value::Health(_)
-            | Value::Project(_) => return None,
+            | Value::Project(_)
+            | Value::Invite => return None,
         };
         Some(op)
     }
