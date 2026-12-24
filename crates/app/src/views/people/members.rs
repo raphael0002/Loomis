@@ -104,6 +104,7 @@ struct Seat {
 /// What a menu at a row's end does.
 #[derive(Clone, Copy)]
 enum Act {
+    SeeWork(UserId),
     CopyEmail(UserId),
     SignOut(UserId),
     Suspend(UserId),
@@ -623,6 +624,7 @@ impl Workspace {
     fn run_more(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         self.close_people_popup(window, cx);
         match act {
+            Act::SeeWork(user) => self.open_work(Some(user), window, cx),
             Act::CopyEmail(user) => {
                 let model = self.engine.model();
                 let email = model.member(user).map(|member| member.email.clone());
@@ -670,7 +672,11 @@ impl Workspace {
                 ];
             }
         };
-        let mut more = vec![(Act::CopyEmail(user), "Copy email address", Icon::Copy)];
+        let mut more = Vec::new();
+        if self.sees_work_of(user) {
+            more.push((Act::SeeWork(user), "See their work", Icon::NavMembers));
+        }
+        more.push((Act::CopyEmail(user), "Copy email address", Icon::Copy));
         if !self.may_manage_person(user) {
             return more;
         }

@@ -68,6 +68,7 @@ impl Workspace {
             return self.show_toast("Create a project first: press Ctrl+Shift+N.", cx);
         }
         self.close_people(window, cx);
+        self.close_work(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
         self.close_insights(window, cx);

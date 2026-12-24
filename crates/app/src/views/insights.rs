@@ -126,7 +126,7 @@ impl Metric {
 }
 
 /// Tenths as "1.5" or "2".
-fn tenths_text(tenths: u32) -> String {
+pub(super) fn tenths_text(tenths: u32) -> String {
     if tenths.is_multiple_of(10) {
         (tenths / 10).to_string()
     } else {
@@ -142,7 +142,7 @@ fn tasks_text(n: u32) -> String {
     }
 }
 
-fn days_text(tenths: u32) -> String {
+pub(super) fn days_text(tenths: u32) -> String {
     if tenths == 10 {
         "1 day".to_owned()
     } else {
@@ -407,6 +407,7 @@ impl Workspace {
             return self.show_toast("Create a project first: press Ctrl+Shift+N.", cx);
         }
         self.close_people(window, cx);
+        self.close_work(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
         self.close_mine(window, cx);

@@ -119,6 +119,7 @@ actions!(
         Project8,
         Project9,
         OpenPeople,
+        OpenWork,
         InvitePeople,
         ChangeRole,
         ChangeProjectRole,
@@ -294,6 +295,8 @@ pub(crate) struct Workspace {
     narrow: bool,
     /// The People screen, shown instead of the issues while open.
     people: Option<people::People>,
+    /// People, what they logged and finished, shown instead of the issues while open.
+    work: Option<people::work::Screen>,
     /// Settings' Roles, with the changes not saved yet.
     roles: people::Roles,
     /// The Inbox, shown instead of the issues while open.
@@ -431,6 +434,7 @@ impl Workspace {
             peek: false,
             narrow: false,
             people: None,
+            work: None,
             roles: people::Roles::default(),
             inbox: None,
             budget: None,
@@ -519,6 +523,7 @@ impl Workspace {
         self.close_title_menu(window, cx);
         self.close_insights_menu(window, cx);
         self.close_reports_menu(window, cx);
+        self.close_work_popup(window, cx);
         self.close_timesheet_menu(window, cx);
         self.close_page_menu(window, cx);
         self.close_work_menu(window, cx);
@@ -1009,6 +1014,7 @@ impl Workspace {
         };
         self.close_menus(window, cx);
         self.close_people(window, cx);
+        self.close_work(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
         self.close_insights(window, cx);
@@ -1070,6 +1076,8 @@ impl Workspace {
     ) -> Option<gpui_kit::AnyElement> {
         let (id, shown) = if let Some(shown) = people::render(self, window, cx) {
             ("people", shown)
+        } else if let Some(shown) = people::work::render(self, window, cx) {
+            ("work", shown)
         } else if let Some(shown) = inbox::render(self, window, cx) {
             ("inbox", shown)
         } else if let Some(shown) = budget::render(self, window, cx) {
@@ -1169,6 +1177,7 @@ impl Workspace {
     /// People, the Inbox, Time & budget, Insights, Home or My tasks is shown instead of the issues.
     pub(super) fn screen_open(&self) -> bool {
         self.people.is_some()
+            || self.work.is_some()
             || self.inbox.is_some()
             || self.budget.is_some()
             || self.insights.is_some()
@@ -1187,6 +1196,7 @@ impl Workspace {
     fn page_focus(&self) -> &FocusHandle {
         let pages = [
             self.people.as_ref().map(|page| &page.focus),
+            self.work.as_ref().map(|page| &page.focus),
             self.inbox.as_ref().map(|page| &page.focus),
             self.budget.as_ref().map(|page| &page.focus),
             self.insights.as_ref().map(|page| &page.focus),
@@ -1215,6 +1225,9 @@ impl Workspace {
     fn step(&mut self, rows: isize, columns: isize, window: &mut Window, cx: &mut Context<Self>) {
         if self.people.is_some() {
             return self.step_person(rows, window, cx);
+        }
+        if self.work.is_some() {
+            return self.step_work(rows, window, cx);
         }
         if self.inbox.is_some() {
             return self.step_notification(rows, window, cx);
@@ -1316,7 +1329,7 @@ impl Workspace {
             self.focus.focus(window, cx);
             return;
         }
-        if self.close_people_popup(window, cx) {
+        if self.close_people_popup(window, cx) || self.close_work_popup(window, cx) {
             return;
         }
         if self.dialog.take().is_some()
@@ -1336,6 +1349,8 @@ impl Workspace {
             // The sheet lies over the page.
             || (self.sheet_fits() && self.panel_shown() && self.close_panel(window, cx))
             || self.close_people(window, cx)
+            || self.leave_worker(window, cx)
+            || self.close_work(window, cx)
             || self.leave_details(window, cx)
             || self.close_inbox(window, cx)
             || self.close_budget(window, cx)
@@ -1894,6 +1909,7 @@ fn screen_actions(
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     [
         people::actions,
+        people::work::actions,
         time_zone::actions,
         inbox::actions,
         budget::actions,
