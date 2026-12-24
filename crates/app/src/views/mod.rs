@@ -205,7 +205,8 @@ const CONTEXT: &str = "Workspace";
 const TOAST_FOR: Duration = Duration::from_millis(2400);
 
 pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys(commands::bindings(CONTEXT, thread::CONTEXT));
+    // Not while a message is being changed: its field is inside its row.
+    cx.bind_keys(commands::bindings(CONTEXT, "Comment && !Input"));
     cx.bind_keys(chat::bindings());
     // A filter field would otherwise take the arrows for its own cursor.
     cx.bind_keys([
