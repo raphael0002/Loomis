@@ -10,7 +10,7 @@ use super::{
         SetProjectDates, Workspace, budget::hours_text, conversation::initials, planning::day_text,
         project_header::avatar_slots,
     },
-    Sort,
+    Columns, Sort,
     burn::{Chart, burn_chart, chart_card},
     cell, hours,
 };
@@ -162,7 +162,7 @@ impl Workspace {
 
 /// A person's row: avatar and name, hours, and their share of the project's hours. The server
 /// gives no cost per person.
-fn person_row(at: usize, person: &Person, money: bool, p: &theme::Palette) -> Stateful<Div> {
+fn person_row(at: usize, person: &Person, columns: Columns, p: &theme::Palette) -> Stateful<Div> {
     let page = tokens::page(p.mode);
     let label = format!(
         "{}, {}, {}% of its hours",
@@ -182,17 +182,18 @@ fn person_row(at: usize, person: &Person, money: bool, p: &theme::Palette) -> St
         .items_center()
         .text_color(page.tx3)
         .child(
-            cell(Sort::Name, money)
+            cell(Sort::Name, columns)
                 .pl(px(42.))
                 .gap(px(10.))
                 .text_color(page.tx2)
                 .child(initials(&person.name, person.slot, 24., 9., p))
                 .child(div().min_w_0().truncate().child(person.name.clone())),
         )
-        .child(cell(Sort::Hours, money).child(hours(person.minutes)))
-        .when(money, |row| row.child(cell(Sort::Cost, money)))
+        .when(columns.lasts, |row| row.child(cell(Sort::Lasts, columns)))
+        .child(cell(Sort::Hours, columns).child(hours(person.minutes)))
+        .when(columns.cost, |row| row.child(cell(Sort::Cost, columns)))
         .child(
-            cell(Sort::Used, money)
+            cell(Sort::Used, columns)
                 .text_color(page.mu)
                 .child(format!("{}%", person.share)),
         )
@@ -202,7 +203,7 @@ fn person_row(at: usize, person: &Person, money: bool, p: &theme::Palette) -> St
 pub(super) fn render(
     open: Open,
     (dates, budget): (&FocusHandle, &FocusHandle),
-    (colour, money): (Rgba, bool),
+    (colour, columns): (Rgba, Columns),
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
@@ -268,7 +269,7 @@ pub(super) fn render(
         .child(foot);
     let people = people.iter().enumerate();
     div()
-        .children(people.map(|(at, person)| person_row(at, person, money, p)))
+        .children(people.map(|(at, person)| person_row(at, person, columns, p)))
         .child(motion::fade_rise("report-panel-in", panel, 4.))
 }
 

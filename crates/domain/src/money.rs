@@ -123,8 +123,8 @@ impl Money {
         if self.minor == 0 || self.minor % thousand != 0 {
             return self.short();
         }
-        let units = u64::try_from(self.minor.unsigned_abs() / thousand.unsigned_abs());
-        self.with_symbol(&format!("{}k", grouped(units.unwrap_or(u64::MAX))))
+        let units = self.minor.unsigned_abs() / thousand.unsigned_abs();
+        self.with_symbol(&format!("{}k", grouped(units)))
     }
 
     /// The amount to the last minor unit behind the currency's symbol: `$45.00`.

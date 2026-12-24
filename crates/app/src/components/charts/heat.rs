@@ -115,7 +115,7 @@ impl Heat {
                     SharedString::from(format!("{}-week-{week}", self.id)),
                     Animation::new(Duration::from_millis(u64::from(delay) + 300))
                         .with_easing(motion::delayed(delay, 300)),
-                    |week, t| week.opacity(t),
+                    Styled::opacity,
                 )
         });
         let map = div()

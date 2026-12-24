@@ -123,7 +123,7 @@ impl Donut {
         // The design draws in a 120 unit box.
         let (side, radius, dim, value) = match self.look {
             Look::Beside => (140., 50., 0.35, 18.),
-            Look::Over => (186., 48., 0.3, 22.),
+            Look::Over => (186., 48., 0.3, 23.),
         };
         let unit = side / 120.;
         let mut end = 0.;
@@ -142,15 +142,19 @@ impl Donut {
             width: width * unit,
             round: false,
         };
-        let gap = if arcs.len() > 1 { GAP } else { 0. };
+        let drawn = arcs.iter().filter(|(from, to, _)| to > from).count();
+        let gap = if drawn > 1 { GAP } else { 0. };
         let track = page.track;
         let paint = Rc::new(move |t: f32, bounds: Bounds<Pixels>, window: &mut Window| {
             let ms = t * 900.;
             let sweep = motion::cubic_bezier(0.3, 0.1, 0.2, 1., step(ms, 0., 900.));
-            if arcs.is_empty() {
+            if whole <= 0 {
                 ui::arc(bounds.center(), band(14.), (0., 1.), track, window);
             }
             for (at, (from, to, ink)) in arcs.iter().enumerate() {
+                if to <= from {
+                    continue;
+                }
                 let to = (to - gap).max(from + 0.001).min(sweep);
                 if to <= *from {
                     continue;
@@ -163,37 +167,6 @@ impl Donut {
                 ui::arc(bounds.center(), band(width), (*from, to), ink, window);
             }
         });
-        let picked = shown.and_then(|at| self.parts.get(at));
-        let (figure, name) = picked.map_or_else(
-            || (self.total.0.clone(), SharedString::from(self.total.1)),
-            |part| (part.text.clone(), part.name.clone()),
-        );
-        let middle = div()
-            .absolute()
-            .inset_0()
-            .px(px(26.))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(1.))
-            .child(
-                div()
-                    .text_size(px(value))
-                    .line_height(px(value * 1.3))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .font_features(theme::tabular())
-                    .text_color(page.tx)
-                    .child(figure),
-            )
-            .child(
-                div()
-                    .max_w_full()
-                    .truncate()
-                    .text_size(px(12.))
-                    .text_color(page.mu)
-                    .child(name),
-            );
         let (on, off) = (spot.clone(), spot.clone());
         div()
             .id((ElementId::from(self.id), "ring"))
@@ -236,7 +209,42 @@ impl Donut {
                     )
                 },
             ))
-            .child(middle)
+            .child(self.middle(shown, value, page))
+    }
+
+    /// The whole, or the part read, in the ring.
+    fn middle(&self, shown: Option<usize>, value: f32, page: &PageColors) -> Div {
+        let picked = shown.and_then(|at| self.parts.get(at));
+        let (figure, name) = picked.map_or_else(
+            || (self.total.0.clone(), SharedString::from(self.total.1)),
+            |part| (part.text.clone(), part.name.clone()),
+        );
+        div()
+            .absolute()
+            .inset_0()
+            .px(px(26.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(1.))
+            .child(
+                div()
+                    .text_size(px(value))
+                    .line_height(px(value * 1.3))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_features(theme::tabular())
+                    .text_color(page.tx)
+                    .child(figure),
+            )
+            .child(
+                div()
+                    .max_w_full()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(page.mu)
+                    .child(name),
+            )
     }
 
     /// A part by name: its colour, amount and share of the whole.
@@ -250,7 +258,26 @@ impl Donut {
         cx: &App,
     ) -> Stateful<Div> {
         let percent = domain::nearest_percent(part.amount, whole);
-        let label = format!("{}, {}, {percent}%", part.name, part.text);
+        let label = format!("{}, {percent}%, {}", part.name, part.text);
+        let over = self.look == Look::Over;
+        let amount = div()
+            .flex_none()
+            .when(over, |amount| amount.min_w(px(56.)).flex().justify_end())
+            .font_weight(FontWeight::MEDIUM)
+            .child(part.text.clone());
+        let share = div()
+            .flex_none()
+            .w(px(36.))
+            .flex()
+            .justify_end()
+            .when(over, |share| share.text_size(px(12.5)))
+            .text_color(page.mu)
+            .child(format!("{percent}%"));
+        let [first, second] = if over {
+            [share, amount]
+        } else {
+            [amount, share]
+        };
         let hov = page.row_hov_card;
         let row = div()
             .id((
@@ -276,21 +303,8 @@ impl Donut {
             })
             .child(swatch(9., part.ink))
             .child(div().flex_1().min_w_0().truncate().child(part.name.clone()))
-            .child(
-                div()
-                    .flex_none()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(part.text.clone()),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(36.))
-                    .flex()
-                    .justify_end()
-                    .text_color(page.mu)
-                    .child(format!("{percent}%")),
-            );
+            .child(first)
+            .child(second);
         stop(row, at, label, spot, cx).role(Role::ListItem)
     }
 }

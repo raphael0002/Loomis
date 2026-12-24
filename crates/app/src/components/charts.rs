@@ -75,7 +75,7 @@ pub(crate) fn stop(
     let on = spot.clone();
     el.role(Role::Image)
         .aria_label(label)
-        .when_some(spot.read(cx).stops.get(at), |el, stop| el.track_focus(stop))
+        .when_some(spot.read(cx).stops.get(at), InteractiveElement::track_focus)
         .border_1()
         .border_color(transparent_black())
         .focus_visible(|el| el.border_color(FOCUS_RING))
@@ -164,14 +164,14 @@ fn tip(min: f32, page: &PageColors) -> Div {
 fn tip_row(
     name: impl Into<SharedString>,
     value: String,
-    (dot, ink): (Rgba, Rgba),
+    (dot, ink): (Div, Rgba),
     page: &PageColors,
 ) -> Div {
     div()
         .flex()
         .items_center()
         .gap(px(7.))
-        .child(swatch(8., dot))
+        .child(dot)
         .child(
             div()
                 .flex_1()
@@ -226,7 +226,7 @@ fn curve(points: &[(f32, f32)]) -> Vec<[(f32, f32); 3]> {
 }
 
 /// The curve through `points`, drawn where `at` puts them. `floor` closes it into an area.
-fn trace(
+pub(crate) fn trace(
     path: &mut PathBuilder,
     points: &[(f32, f32)],
     floor: Option<f32>,
@@ -247,7 +247,7 @@ fn trace(
 }
 
 /// A round pen `width` px wide.
-fn pen(width: f32) -> PathBuilder {
+pub(crate) fn pen(width: f32) -> PathBuilder {
     PathBuilder::fill().with_style(PathStyle::Stroke(StrokeOptions {
         line_width: f32::from(px(width)),
         line_cap: LineCap::Round,

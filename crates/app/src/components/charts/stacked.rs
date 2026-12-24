@@ -6,7 +6,7 @@ use gpui_kit::{
     Window, div, prelude::*, relative,
 };
 
-use super::{Spot, dashes, stop, tip, tip_row};
+use super::{Spot, dashes, stop, swatch, tip, tip_row};
 use crate::{motion, scale::px, theme, ui::tokens::PageColors};
 
 /// The bars' height, and the room for a day's name under them.
@@ -216,7 +216,7 @@ fn beside(at: usize, count: usize, bar: &Bar, page: &PageColors) -> Div {
         tip_row(
             part.name.clone(),
             part.text.clone(),
-            (part.ink, page.tx),
+            (swatch(8., part.ink), page.tx),
             page,
         )
     }));

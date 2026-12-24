@@ -852,23 +852,26 @@ fn stat_cell(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_baseline()
                 .justify_between()
-                .gap(px(8.))
-                .h(px(17.))
+                .gap_x(px(8.))
+                .gap_y(px(1.))
+                .min_h(px(17.))
+                .line_height(px(17.))
                 .text_color(page.mu)
+                // Too narrow for both, the detail goes on a line of its own.
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
+                        .flex_none()
+                        .whitespace_nowrap()
                         .text_size(px(12.5))
                         .child(name),
                 )
                 .child(
                     div()
                         .flex_none()
-                        .max_w(relative(0.7))
+                        .max_w_full()
                         .truncate()
                         .text_size(px(12.))
                         .text_color(ink)

@@ -1184,7 +1184,7 @@ pub(super) fn render(
     let tasks = this.home_tasks()?;
     let projects = this.project_lines();
     let (me, hours, weeks) = this.home_week();
-    let thin = this.page_width(window) <= THIN;
+    let narrow = this.page_width(window) <= THIN;
     let trend = this.team_trend();
     let spent = this.hours_by_project(hours.monday, p);
     let budget = this.budget_used();
@@ -1210,7 +1210,7 @@ pub(super) fn render(
     home.listed.extend(tasks.open);
 
     let strip = zone("home-week", p, |p| {
-        let figures = figures((&hours, &weeks), tasks.counts, budget, (&trend, thin), p);
+        let figures = figures((&hours, &weeks), tasks.counts, budget, (&trend, narrow), p);
         strip("home-week", "Your week", figures, p)
     });
     let next = zone("home-next", p, |p| {
@@ -1223,7 +1223,7 @@ pub(super) fn render(
     let team = (!matches!(trend, trend::Trend::Hidden)).then(|| {
         zone("home-trend", p, |p| {
             let picked = (home.measure, &home.measures);
-            trend::render(&trend, picked, thin, p, window, cx)
+            trend::render(&trend, picked, narrow, p, window, cx)
         })
     });
     let week = zone("home-hours", p, |p| {

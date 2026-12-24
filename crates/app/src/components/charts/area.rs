@@ -8,7 +8,7 @@ use gpui_kit::{
     linear_color_stop, linear_gradient, point, prelude::*, relative, size,
 };
 
-use super::{Spot, across, dashes, pen, step, stop, tip, tip_row, trace};
+use super::{Spot, across, dashes, pen, step, stop, swatch, tip, tip_row, trace};
 use crate::{
     motion,
     scale::px,
@@ -58,6 +58,15 @@ pub(crate) struct Area {
     /// The line whose name is under the pointer: the others fade.
     pub(crate) over: Option<usize>,
     pub(crate) thin: bool,
+}
+
+/// A line as it is painted: its colour, points and pen, and how strong its fill is.
+struct Drawn {
+    ink: Rgba,
+    points: Vec<(f32, f32)>,
+    quiet: bool,
+    fill: f32,
+    width: f32,
 }
 
 /// Four even steps to `top`, each read by `text`.
@@ -195,15 +204,16 @@ impl Area {
             .left(px(52.))
             .right(px(6.))
             .top(px(12. + self.plot * (1. - at)))
-            .h(px(1.))
-            .child(dashes(ui::tokens::MARK_LATE, 1.));
+            .h(px(1.5))
+            .child(dashes(ui::tokens::MARK_LATE.opacity(0.7), 1.5));
         Some(
             row.child(
                 div()
                     .absolute()
-                    .left(px(8.))
-                    .top(px(-20.))
+                    .left_0()
+                    .top(px(-19.))
                     .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
                     .line_height(px(16.))
                     .text_color(page.bad_fg)
                     .child("Budget limit"),
@@ -211,19 +221,10 @@ impl Area {
         )
     }
 
-    /// The lines and their fills, drawn from the left.
-    fn lines_drawn(&self) -> AnyElement {
-        struct Drawn {
-            ink: Rgba,
-            points: Vec<(f32, f32)>,
-            quiet: bool,
-            fill: f32,
-            width: f32,
-        }
+    fn drawn(&self) -> Vec<Drawn> {
         let count = self.steps.len();
         let alone = self.lines.len() == 1;
-        let drawn: Vec<Drawn> = self
-            .lines
+        self.lines
             .iter()
             .enumerate()
             .map(|(at, line)| {
@@ -247,10 +248,9 @@ impl Area {
                         .collect(),
                     quiet: line.quiet,
                     fill: match (line.quiet, many) {
-                        (true, _) => 0.,
                         (false, false) => 0.2,
                         (false, true) if over || alone => 0.16,
-                        (false, true) => 0.,
+                        _ => 0.,
                     },
                     width: match (line.quiet, many) {
                         (true, _) => 1.6,
@@ -259,8 +259,12 @@ impl Area {
                     },
                 }
             })
-            .collect();
-        let drawn = Rc::new(drawn);
+            .collect()
+    }
+
+    /// The lines and their fills, drawn from the left.
+    fn lines_drawn(&self) -> AnyElement {
+        let drawn = Rc::new(self.drawn());
         let paint = move |t: f32, bounds: Bounds<Pixels>, window: &mut Window| {
             let ms = t * DRAW;
             let reach = motion::cubic_bezier(0.4, 0.1, 0.2, 1., step(ms, 0., DRAW));
@@ -417,7 +421,8 @@ impl Area {
                 } else {
                     page.tx
                 };
-                let row = tip_row(line.name.clone(), text.clone(), (line.ink, ink), page);
+                let dot = swatch(8., line.ink).when(report, Styled::rounded_full);
+                let row = tip_row(line.name.clone(), text.clone(), (dot, ink), page);
                 Some((*share, row))
             })
             .collect();

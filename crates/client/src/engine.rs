@@ -1102,10 +1102,10 @@ impl SyncTask {
                 );
                 self.shared.changed();
                 // More are waiting, or changes came in while this was being worked out.
-                return Ok(if !self.insights.stale.is_empty() {
-                    Received::Touched
-                } else {
+                return Ok(if self.insights.stale.is_empty() {
                     Received::Other
+                } else {
+                    Received::Touched
                 });
             }
             ServerMessage::Presence { user, viewing } => self.shared.model().see(user, viewing),
