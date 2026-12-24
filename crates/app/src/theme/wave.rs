@@ -16,7 +16,7 @@ pub(crate) const BUTTON: &str = "theme";
 
 const SWEEP: Duration = Duration::from_millis(280);
 const OPEN: Duration = Duration::from_millis(460);
-/// How far ahead of the colour its soft front reaches.
+/// The colour's soft front reaches this far to each side of its edge.
 const FRONT: f32 = 56.;
 /// The soft edge the page opens with: this many bands, each this wide.
 const BANDS: u8 = 12;
@@ -140,14 +140,15 @@ fn disc(centre: Point<Pixels>, radius: Pixels) -> Bounds<Pixels> {
     Bounds::centered_at(centre, size(radius * 2., radius * 2.))
 }
 
-/// The colour as far as `radius`, its front fading out ahead of it.
+/// The colour out to `radius`, fading across its edge: solid up to where the blur begins.
 fn sweep(from: Point<Pixels>, radius: Pixels, colour: Rgba, window: &mut Window) {
     let round = disc(from, radius);
     let front = BoxShadow::new(px(0.), px(0.), colour.into()).blur_radius(px(FRONT));
     window.paint_drop_shadows(round, Corners::all(radius), &[front]);
+    let solid = (radius - px(FRONT)).max(px(0.));
     window.paint_quad(quad(
-        round,
-        radius,
+        disc(from, solid),
+        solid,
         colour,
         px(0.),
         transparent_black(),
@@ -176,6 +177,11 @@ fn open(from: Point<Pixels>, radius: Pixels, far: Pixels, colour: Rgba, window: 
             ring(inner, radius, faint);
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn origin(cx: &App) -> Option<Point<Pixels>> {
+    cx.try_global::<Wave>().map(|wave| wave.from)
 }
 
 #[cfg(test)]

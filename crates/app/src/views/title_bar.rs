@@ -713,6 +713,7 @@ fn theme_switch(focus: &FocusHandle, mode: Mode, t: &Tokens) -> impl IntoElement
     };
     let (hov, tx2) = (t.hov, t.tx2);
     focusable(div().id("theme"), focus)
+        .debug_selector(|| "theme".to_owned())
         .role(Role::Button)
         .aria_label(label)
         .occlude()
