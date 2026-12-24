@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 /// Bump when the tables change or `Row` gains a kind or field this build stores. Older caches are
 /// dropped and refilled, so what an older build skipped as unknown is fetched again.
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 /// Another app instance may hold the write lock briefly.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -397,6 +397,7 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
         Row::Currency(_) => Some(("currency", Uuid::nil())),
         Row::TimeZone(_) => Some(("time_zone", Uuid::nil())),
         Row::Calendar(_) => Some(("calendar", Uuid::nil())),
+        Row::Workspace(_) => Some(("workspace", Uuid::nil())),
     }
 }
 

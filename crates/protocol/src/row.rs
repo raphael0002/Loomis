@@ -9,7 +9,7 @@ use domain::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::LinkState;
+use crate::{LinkState, Provider};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t")]
@@ -78,6 +78,8 @@ pub enum Row {
     Role(RoleRow),
     /// Someone asked to join; only those who may invite receive it.
     Invitation(InvitationRow),
+    /// The workspace itself; every member.
+    Workspace(WorkspaceRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -210,6 +212,22 @@ pub struct MemberRow {
     /// Whose team they are in.
     #[serde(default)]
     pub lead: Option<UserId>,
+    /// What they do; empty when they have not said.
+    #[serde(default)]
+    pub title: String,
+    /// Their usual day, in minutes from midnight; both or neither.
+    #[serde(default)]
+    pub starts: Option<u16>,
+    #[serde(default)]
+    pub ends: Option<u16>,
+    /// The hours they agreed to work a week, in minutes.
+    #[serde(default = "usual_week")]
+    pub week_minutes: u16,
+}
+
+/// The agreed week of someone nobody set another for: 40 hours.
+pub const fn usual_week() -> u16 {
+    2_400
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -637,6 +655,17 @@ pub struct ProjectProfitRow {
     pub billable_minutes: i64,
     /// Billable minutes with no bill rate in force.
     pub unrated_minutes: u32,
+}
+
+/// The workspace's name, and which sign-ins open it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceRow {
+    pub name: String,
+    /// Days without use after which its people's sign-ins end; `None` for never.
+    #[serde(default)]
+    pub idle_days: Option<u16>,
+    /// The sign-in methods that open it; never empty.
+    pub providers: Vec<Provider>,
 }
 
 /// An IANA name such as `Asia/Karachi`.

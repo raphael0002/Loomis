@@ -13,8 +13,8 @@ use domain::{
 use protocol::{
     ActivityField, AttachmentRow, CalendarRow, CommentRow, CycleRow, DayOff, GitKind, GitLinkRow,
     GitState, InvitationRow, InvitationState, IssueRow, LinkState, MemberRow, MilestoneRow,
-    NotificationKind, NotificationRow, ProjectRow, RecurringRow, RepoRow, RoleRow, Row,
-    TemplateRow, TimeEntryRow, TimeSource, ViewRow, WebhookKind, encode_row,
+    NotificationKind, NotificationRow, ProjectRow, Provider, RecurringRow, RepoRow, RoleRow, Row,
+    TemplateRow, TimeEntryRow, TimeSource, ViewRow, WebhookKind, WorkspaceRow, encode_row,
 };
 use sqlx::{PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
 use uuid::Uuid;
@@ -244,6 +244,7 @@ pub(crate) async fn log_change(
         Row::Webhook(_) => "webhook",
         Row::Role(_) => "role",
         Row::Invitation(_) => "invitation",
+        Row::Workspace(_) => "workspace",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
     let sync_id = sqlx::query_scalar!(
@@ -275,6 +276,7 @@ pub(crate) async fn member_rows(
 ) -> Result<Vec<MemberRow>, DbError> {
     let found = sqlx::query!(
         r#"SELECT m.user_id, u.name, u.email, m.role, m.status, m.can_view_financials, m.lead_id,
+               m.title, m.starts_minute, m.ends_minute, m.week_minutes,
                r.id AS role_id, r.kind, r.levels::text AS "levels!",
                NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS "invited!"
            FROM memberships m JOIN users u ON u.id = m.user_id
@@ -300,6 +302,10 @@ pub(crate) async fn member_rows(
                 finance: held.has(Permission::SeeBudgets) && held.has(Permission::SeeRates),
                 role_id: Some(RoleId::from_uuid(member.role_id)),
                 lead: member.lead_id.map(UserId::from_uuid),
+                title: member.title,
+                starts: member.starts_minute.map(minutes).transpose()?,
+                ends: member.ends_minute.map(minutes).transpose()?,
+                week_minutes: minutes(member.week_minutes)?,
             })
         })
         .collect()
@@ -331,6 +337,69 @@ pub(crate) async fn actor(tx: &mut Tx, user: UserId) -> Result<Option<(Actor, Ro
         status: membership_status(&found.status)?,
     };
     Ok(Some((actor, RoleId::from_uuid(found.role_id))))
+}
+
+fn minutes(stored: i16) -> Result<u16, DbError> {
+    u16::try_from(stored).map_err(|_| DbError::Stored("minutes"))
+}
+
+/// `user` as they act from the sign-in `session` (an API token has none), with the id of their
+/// role; `None` for anyone who is not an active member, or who signed in with a method this
+/// workspace does not allow.
+pub(crate) async fn acting(
+    tx: &mut Tx,
+    user: UserId,
+    session: Option<Uuid>,
+) -> Result<Option<(Actor, RoleId)>, DbError> {
+    let member = actor(tx, user)
+        .await?
+        .filter(|(actor, _)| actor.status == MembershipStatus::Active);
+    let (Some(_), Some(session)) = (&member, session) else {
+        return Ok(member);
+    };
+    let opens = sqlx::query!(
+        "SELECT w.providers, s.provider FROM workspaces w, sessions s WHERE s.id = $1",
+        session
+    )
+    .fetch_optional(&mut **tx)
+    .await?
+    .is_some_and(|found| domain::opens_with(&found.providers, found.provider.as_ref()));
+    Ok(member.filter(|_| opens))
+}
+
+/// The workspace as it streams; row-level security leaves only the transaction's.
+pub(crate) async fn workspace_row(tx: &mut Tx) -> Result<WorkspaceRow, DbError> {
+    let found = sqlx::query!("SELECT name, idle_days, providers FROM workspaces")
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok(WorkspaceRow {
+        name: found.name,
+        idle_days: found
+            .idle_days
+            .map(u16::try_from)
+            .transpose()
+            .map_err(|_| DbError::Stored("idle days"))?,
+        providers: (found.providers.iter())
+            .map(|stored| provider(stored))
+            .collect::<Result<_, _>>()?,
+    })
+}
+
+pub(crate) fn provider(stored: &str) -> Result<Provider, DbError> {
+    match stored {
+        "google" => Ok(Provider::Google),
+        "microsoft" => Ok(Provider::Microsoft),
+        "github" => Ok(Provider::GitHub),
+        _ => Err(DbError::Stored("sign-in method")),
+    }
+}
+
+pub(crate) const fn provider_sql(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Google => "google",
+        Provider::Microsoft => "microsoft",
+        Provider::GitHub => "github",
+    }
 }
 
 /// Whether `user` is in `lead`'s team.

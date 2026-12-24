@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE sessions s SET revoked_at = now() WHERE refresh_hash = $1 AND revoked_at IS NULL AND last_used_at < now() - make_interval(days => ( SELECT min(w.idle_days)::int FROM memberships m JOIN workspaces w ON w.id = m.workspace_id WHERE m.user_id = s.user_id AND m.status = 'active')) RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3de77eda58b4878656d3f1e94e3305eebe25362f7dae4e408a5b88c0b4b1af45"
+}

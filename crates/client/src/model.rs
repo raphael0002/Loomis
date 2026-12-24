@@ -15,6 +15,7 @@ use protocol::{
     MemberRow, MilestoneLinkRow, MilestoneRow, Mutation, NotificationRow, Op, ProjectCostRow,
     ProjectMemberRow, ProjectPatch, ProjectProfitRow, ProjectRow, RateRow, RecurringRow, RepoRow,
     RoleRow, Row, Set, StateRow, TemplateRow, TimeEntryRow, ViewRow, WebhookRow, WeekApprovalRow,
+    WorkspaceRow,
 };
 use uuid::Uuid;
 
@@ -28,6 +29,7 @@ mod schedule;
 mod search;
 mod thread;
 mod time;
+mod workspace;
 
 pub(crate) use insights::touches;
 pub use insights::{Insights, InsightsOf};
@@ -85,6 +87,8 @@ struct Rows {
     milestone_links: HashMap<(MilestoneId, IssueId), MilestoneLinkRow>,
     /// The usual week until a server says otherwise.
     calendar: CalendarRow,
+    /// Absent from servers before it existed.
+    workspace: Option<WorkspaceRow>,
 }
 
 impl Rows {
@@ -123,6 +127,10 @@ impl Rows {
             Row::Calendar(calendar) => {
                 self.calendar = calendar;
                 Some(Entity::Calendar)
+            }
+            Row::Workspace(workspace) => {
+                self.workspace = Some(workspace);
+                Some(Entity::Workspace)
             }
             _ => None,
         }
@@ -195,7 +203,9 @@ impl Rows {
                 self.profits.insert(profit.project, profit);
                 None
             }
-            Row::Currency(_) | Row::TimeZone(_) | Row::Calendar(_) => self.put_setting(row),
+            Row::Currency(_) | Row::TimeZone(_) | Row::Calendar(_) | Row::Workspace(_) => {
+                self.put_setting(row)
+            }
             Row::Repo(repo) => Some(Entity::Repo(keep(&mut self.repos, repo.id, repo))),
             // Written by GitHub only; no write here changes it.
             Row::GitLink(link) => {
@@ -265,6 +275,7 @@ enum Entity {
     Webhook(WebhookId),
     Currency,
     TimeZone,
+    Workspace,
     Repo(RepoId),
 }
 
@@ -285,7 +296,9 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         | Op::AssignRole { user, .. }
         | Op::SetLead { user, .. }
         | Op::SignOutMember { user }
+        | Op::SetWeekHours { user, .. }
         | Op::SetFinanceAccess { user, .. } => Some(Entity::Member(*user)),
+        Op::SetProfile { .. } => Some(Entity::Member(me)),
         Op::SaveRole { id, .. } => Some(Entity::Role(*id)),
         Op::Invite { id, .. } | Op::ResendInvitation { id } | Op::CancelInvitation { id, .. } => {
             Some(Entity::Invitation(*id))
@@ -346,6 +359,7 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         }
         Op::SetCurrency { .. } => Some(Entity::Currency),
         Op::SetTimeZone { .. } => Some(Entity::TimeZone),
+        Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => Some(Entity::Workspace),
         Op::ConnectRepo { id, .. } | Op::ArchiveRepo { id, .. } => Some(Entity::Repo(*id)),
         Op::Unknown => None,
     }
@@ -443,6 +457,11 @@ impl Model {
         self.shown.time_zone.as_deref().unwrap_or("UTC")
     }
 
+    /// The workspace's name and sign-in rules; `None` until a server that sends them did.
+    pub fn workspace(&self) -> Option<&WorkspaceRow> {
+        self.shown.workspace.as_ref()
+    }
+
     /// The op that undoes `op`, read from the rows as shown now, so call it before applying
     /// `op`. Only the fields `op` changes are put back; `None` for absent rows and for creates,
     /// save a cycle's, which undo archives so its days are free again.
@@ -457,25 +476,7 @@ impl Model {
                     sort_key: was.sort_key.clone(),
                 })
             }
-            Op::SaveView { id, .. } => {
-                let was = self.view(*id)?;
-                Some(Op::SaveView {
-                    id: *id,
-                    project: was.project,
-                    name: was.name.clone(),
-                    filter: was.filter.clone(),
-                    grouping: was.grouping,
-                    order: was.order,
-                    layout: was.layout,
-                })
-            }
-            Op::ArchiveView { id, .. } => {
-                let was = self.view(*id)?;
-                Some(Op::ArchiveView {
-                    id: *id,
-                    archived: was.archived,
-                })
-            }
+            Op::SaveView { .. } | Op::ArchiveView { .. } => self.view_inverse(op),
             Op::SetMemberRole { .. }
             | Op::ArchiveMember { .. }
             | Op::AssignRole { .. }
@@ -483,6 +484,8 @@ impl Model {
             | Op::SaveRole { .. }
             | Op::Invite { .. }
             | Op::CancelInvitation { .. }
+            | Op::SetProfile { .. }
+            | Op::SetWeekHours { .. }
             | Op::SetProjectRole { .. } => self.people_inverse(op),
             Op::SetProjectDates { .. } | Op::UpdateProject { .. } | Op::ArchiveProject { .. } => {
                 self.project_inverse(op)
@@ -528,6 +531,7 @@ impl Model {
             Op::SetTimeZone { .. } => Some(Op::SetTimeZone {
                 name: self.shown.time_zone.clone()?,
             }),
+            Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => self.workspace_inverse(op),
             Op::CreateProject { .. }
             | Op::CreateIssue { .. }
             | Op::InviteMember { .. }
@@ -548,6 +552,32 @@ impl Model {
             | Op::DecideWeek { .. }
             | Op::CreateIssueFromTemplate { .. }
             | Op::Unknown => None,
+        }
+    }
+
+    /// `inverse` for a saved view.
+    fn view_inverse(&self, op: &Op) -> Option<Op> {
+        match op {
+            Op::SaveView { id, .. } => {
+                let was = self.view(*id)?;
+                Some(Op::SaveView {
+                    id: *id,
+                    project: was.project,
+                    name: was.name.clone(),
+                    filter: was.filter.clone(),
+                    grouping: was.grouping,
+                    order: was.order,
+                    layout: was.layout,
+                })
+            }
+            Op::ArchiveView { id, .. } => {
+                let was = self.view(*id)?;
+                Some(Op::ArchiveView {
+                    id: *id,
+                    archived: was.archived,
+                })
+            }
+            _ => None,
         }
     }
 
@@ -948,6 +978,7 @@ impl Model {
             }
             Entity::Currency => self.shown.currency.clone_from(&self.confirmed.currency),
             Entity::TimeZone => self.shown.time_zone.clone_from(&self.confirmed.time_zone),
+            Entity::Workspace => self.shown.workspace.clone_from(&self.confirmed.workspace),
             Entity::Repo(id) => {
                 let confirmed = self.confirmed.repos.get(&id).cloned();
                 restore(&mut self.shown.repos, id, confirmed);
@@ -1110,7 +1141,9 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::ResendInvitation { .. }
         | Op::CancelInvitation { .. }
         | Op::SignOutMember { .. }
-        | Op::SetProjectRole { .. } => rows.apply_people_op(op),
+        | Op::SetProfile { .. }
+        | Op::SetWeekHours { .. }
+        | Op::SetProjectRole { .. } => rows.apply_people_op(me, op),
         Op::CreateComment { .. }
         | Op::EditComment { .. }
         | Op::ArchiveComment { .. }
@@ -1162,6 +1195,7 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::SetDayOff { .. } => schedule::apply_op(rows, op),
         Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => github::apply_op(rows, op),
         Op::SetTimeZone { name } => rows.time_zone = Some(name.clone()),
+        Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => rows.apply_workspace_op(op),
         Op::Unknown => {}
     }
 }
@@ -1269,74 +1303,7 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
                 view.archived = *archived;
             }
         }
-        Op::CreateProject { .. }
-        | Op::CreateIssue { .. }
-        | Op::UpdateIssue { .. }
-        | Op::MoveIssue { .. }
-        | Op::InviteMember { .. }
-        | Op::SetMemberRole { .. }
-        | Op::ArchiveMember { .. }
-        | Op::SaveRole { .. }
-        | Op::AssignRole { .. }
-        | Op::SetLead { .. }
-        | Op::Invite { .. }
-        | Op::ResendInvitation { .. }
-        | Op::CancelInvitation { .. }
-        | Op::SignOutMember { .. }
-        | Op::SetProjectRole { .. }
-        | Op::CreateComment { .. }
-        | Op::EditComment { .. }
-        | Op::ArchiveComment { .. }
-        | Op::React { .. }
-        | Op::ReadNotifications { .. }
-        | Op::CreateLabel { .. }
-        | Op::CreateMilestone { .. }
-        | Op::SetMilestoneTarget { .. }
-        | Op::CreateCycle { .. }
-        | Op::ArchiveCycle { .. }
-        | Op::UpdateCycle { .. }
-        | Op::CompleteCycle { .. }
-        | Op::ArchiveAttachment { .. }
-        | Op::PurgeIssue { .. }
-        | Op::AddDependency { .. }
-        | Op::RemoveDependency { .. }
-        | Op::Reschedule { .. }
-        | Op::LinkTasks { .. }
-        | Op::UnlinkTasks { .. }
-        | Op::RestorePlan { .. }
-        | Op::LockDates { .. }
-        | Op::SetWorkWeek { .. }
-        | Op::SetDayOff { .. }
-        | Op::CreateTemplate { .. }
-        | Op::ArchiveTemplate { .. }
-        | Op::CreateIssueFromTemplate { .. }
-        | Op::TriageIssue { .. }
-        | Op::CreateRecurring { .. }
-        | Op::ArchiveRecurring { .. }
-        | Op::StartTimer { .. }
-        | Op::StopTimer { .. }
-        | Op::LogTime { .. }
-        | Op::UpdateTimeEntry { .. }
-        | Op::SetRate { .. }
-        | Op::ArchiveRate { .. }
-        | Op::SetBudget { .. }
-        | Op::SetFinanceAccess { .. }
-        | Op::AddExpense { .. }
-        | Op::UpdateExpense { .. }
-        | Op::SetBilling { .. }
-        | Op::SetProjectDates { .. }
-        | Op::UpdateProject { .. }
-        | Op::ArchiveProject { .. }
-        | Op::SetCurrency { .. }
-        | Op::SetTimeZone { .. }
-        | Op::SubmitWeek { .. }
-        | Op::WithdrawWeek { .. }
-        | Op::DecideWeek { .. }
-        | Op::ConnectRepo { .. }
-        | Op::ArchiveRepo { .. }
-        | Op::ConnectWebhook { .. }
-        | Op::ArchiveWebhook { .. }
-        | Op::Unknown => {}
+        _ => {}
     }
 }
 

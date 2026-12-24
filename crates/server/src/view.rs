@@ -2,11 +2,12 @@
 use std::collections::{HashMap, HashSet};
 
 use domain::{
-    Action, Actor, Level, MembershipStatus, Permission, ProjectId, ProjectRole, Rights, RoleId,
-    RoleKind, Target, UserId, Visibility, allowed, can, can_approve_week, can_invite,
-    can_view_emails, can_view_members, reaches,
+    Action, Actor, Level, Permission, ProjectId, ProjectRole, Rights, RoleId, RoleKind, Target,
+    UserId, Visibility, allowed, can, can_approve_week, can_invite, can_view_emails,
+    can_view_members, reaches,
 };
-use protocol::{Change, Row};
+use protocol::{Change, Row, usual_week};
+use uuid::Uuid;
 
 use crate::db::{self, DbError, Tx};
 
@@ -30,14 +31,15 @@ pub(crate) struct View {
 }
 
 impl View {
-    /// `None` when `user` is not an active member of the transaction's workspace.
-    pub(crate) async fn load(tx: &mut Tx, user: UserId) -> Result<Option<Self>, DbError> {
-        let Some((actor, role)) = db::actor(tx, user).await? else {
+    /// `None` when `user`, signed in as `session`, may not open the transaction's workspace.
+    pub(crate) async fn load(
+        tx: &mut Tx,
+        user: UserId,
+        session: Option<Uuid>,
+    ) -> Result<Option<Self>, DbError> {
+        let Some((actor, role)) = db::acting(tx, user, session).await? else {
             return Ok(None);
         };
-        if actor.status != MembershipStatus::Active {
-            return Ok(None);
-        }
         let team = sqlx::query_scalar!(
             "SELECT user_id FROM memberships WHERE lead_id = $1",
             user.as_uuid()
@@ -74,7 +76,8 @@ impl View {
         self.actor.user
     }
 
-    /// `row` as this member may read it, or `None`: guests get colleagues' rows without email.
+    /// `row` as this member may read it, or `None`: guests get colleagues' rows without email and
+    /// hours.
     pub(crate) fn shown(&self, mut row: Row) -> Option<Row> {
         if !self.sees(&row) {
             return None;
@@ -84,6 +87,8 @@ impl View {
             && !can_view_emails(&self.actor)
         {
             member.email.clear();
+            (member.starts, member.ends) = (None, None);
+            member.week_minutes = usual_week();
         }
         Some(row)
     }
@@ -135,17 +140,17 @@ impl View {
             Row::Billing(billing) => self.sees_money(billing.project),
             Row::ProjectProfit(profit) => self.sees_money(profit.project),
             Row::Currency(_) => self.rates() || self.budgets(),
-            Row::TimeZone(_) | Row::Calendar(_) | Row::Role(_) => true,
+            Row::TimeZone(_) | Row::Calendar(_) | Row::Role(_) | Row::Workspace(_) => true,
             Row::Invitation(_) => can_invite(&self.actor),
             Row::Unknown => false,
         }
     }
 
-    /// Whether `changes` may alter what this member sees: a project, or their own role, team or
-    /// project roles.
+    /// Whether `changes` may alter what this member sees: a project, their own role, team or
+    /// project roles, or which sign-ins open the workspace.
     pub(crate) fn outdated_by(&self, changes: &[Change]) -> bool {
         changes.iter().any(|change| match &change.row {
-            Row::Project(_) => true,
+            Row::Project(_) | Row::Workspace(_) => true,
             Row::Member(member) => {
                 member.user == self.actor.user
                     || member.lead == Some(self.actor.user)

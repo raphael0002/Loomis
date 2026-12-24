@@ -3,12 +3,22 @@
 use domain::{IssueId, ProjectId, UserId, WorkspaceId, WorkspaceRole};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     Google,
     Microsoft,
     GitHub,
+}
+
+impl Provider {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Google => "Google",
+            Self::Microsoft => "Microsoft",
+            Self::GitHub => "GitHub",
+        }
+    }
 }
 
 /// Where the client sends the browser; served by the Loomis server so clients need no config.

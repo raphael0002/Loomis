@@ -8,7 +8,7 @@ use domain::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Billing, BudgetKind, WebhookKind};
+use crate::{Billing, BudgetKind, Provider, WebhookKind};
 use uuid::Uuid;
 
 /// A credential on the wire: sent as a plain string, never printed by `Debug`, so a logged op
@@ -442,6 +442,29 @@ pub enum Op {
     /// Ends a member's sign-ins on every device.
     SignOutMember {
         user: UserId,
+    },
+    /// Your own name, everywhere you are a member, and your title and usual day in this
+    /// workspace: minutes from midnight, both or neither.
+    SetProfile {
+        name: String,
+        title: String,
+        starts: Option<u16>,
+        ends: Option<u16>,
+    },
+    /// The hours a member agreed to work a week, in minutes; whoever manages members.
+    SetWeekHours {
+        user: UserId,
+        minutes: u16,
+    },
+    /// Whoever runs the workspace only, like the next one.
+    RenameWorkspace {
+        name: String,
+    },
+    /// After how many days without use its people's sign-ins end (`domain::IDLE_DAYS`, or never),
+    /// and the sign-in methods that open it, the caller's own among them.
+    SetSecurity {
+        idle_days: Option<u16>,
+        providers: Vec<Provider>,
     },
     /// Posts a project's issue events to `url`; project managers only. `secret` signs the body
     /// and is never sent back.

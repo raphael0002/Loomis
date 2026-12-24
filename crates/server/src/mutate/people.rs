@@ -2,9 +2,10 @@
 //! by `domain`; each change of access is written to the audit log with it.
 use domain::{
     Action, Held, INVITE_DAYS, InvitationId, MembershipStatus, Permission, ProjectId, ProjectRole,
-    ROLE_NAME_MAX, ROLE_TEXT_MAX, Rights, RoleId, RoleKind, UserId, can, can_change_role,
-    can_invite, can_invite_as, can_manage_member, can_save_role, can_set_lead,
-    can_set_project_role, finance_denied, invite_email, project_role_for,
+    ROLE_NAME_MAX, ROLE_TEXT_MAX, Rights, RoleId, RoleKind, UserId, WEEK_MINUTES_MAX, can,
+    can_change_role, can_invite, can_invite_as, can_manage_member, can_save_role, can_set_lead,
+    can_set_project_role, can_set_week_hours, duration_text, finance_denied, invite_email,
+    job_title, member_name, project_role_for, valid_usual_day,
 };
 use protocol::{InvitationState, MemberRow, Op, ProjectMemberRow, RejectCode, RoleRow, Row};
 
@@ -65,6 +66,13 @@ impl Write {
             Op::CancelInvitation { id, cancelled } => self.cancel(id, cancelled).await,
             Op::ArchiveMember { user, archived } => self.suspend(user, archived).await,
             Op::SignOutMember { user } => self.sign_out_member(user).await,
+            Op::SetProfile {
+                name,
+                title,
+                starts,
+                ends,
+            } => self.set_profile(&name, &title, (starts, ends)).await,
+            Op::SetWeekHours { user, minutes } => self.set_week_hours(user, minutes).await,
             _ => Err(reject(RejectCode::Invalid)),
         }
     }
@@ -95,7 +103,7 @@ impl Write {
         Ok((member, self.role(role).await?))
     }
 
-    async fn audit(&mut self, kind: Kind, what: &str) -> Result<(), MutationError> {
+    pub(super) async fn audit(&mut self, kind: Kind, what: &str) -> Result<(), MutationError> {
         let by = audit::By {
             user: self.actor.user,
             session: self.session,
@@ -420,6 +428,66 @@ impl Write {
         self.log_member(user, "update").await
     }
 
+    /// The actor's own name, title and usual day.
+    async fn set_profile(
+        &mut self,
+        name: &str,
+        title: &str,
+        (starts, ends): (Option<u16>, Option<u16>),
+    ) -> Result<(), MutationError> {
+        let invalid = |_| reject(RejectCode::Invalid);
+        let name = member_name(name).map_err(invalid)?;
+        let title = job_title(title).map_err(invalid)?;
+        if !valid_usual_day(starts, ends) {
+            return Err(reject(RejectCode::Invalid));
+        }
+        let user = self.actor.user;
+        sqlx::query!(
+            "UPDATE memberships SET title = $2, starts_minute = $3, ends_minute = $4 \
+             WHERE user_id = $1",
+            user.as_uuid(),
+            title,
+            starts.map(minutes_sql).transpose()?,
+            ends.map(minutes_sql).transpose()?
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        self.renamed = sqlx::query!(
+            "UPDATE users SET name = $2 WHERE id = $1 AND name <> $2",
+            user.as_uuid(),
+            name
+        )
+        .execute(&mut *self.tx)
+        .await?
+        .rows_affected()
+            > 0;
+        self.log_member(user, "update").await
+    }
+
+    async fn set_week_hours(&mut self, user: UserId, minutes: u16) -> Result<(), MutationError> {
+        let (member, role) = self.member(user).await?;
+        if !can_set_week_hours(&self.actor, &held(&role), user) {
+            return Err(reject(RejectCode::Forbidden));
+        }
+        if minutes > WEEK_MINUTES_MAX {
+            return Err(reject(RejectCode::Invalid));
+        }
+        sqlx::query!(
+            "UPDATE memberships SET week_minutes = $2 WHERE user_id = $1",
+            user.as_uuid(),
+            minutes_sql(minutes)?
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        let hours = duration_text(minutes.into());
+        self.audit(
+            Kind::Member,
+            &format!("Set {}'s week to {hours}", member.name),
+        )
+        .await?;
+        self.log_member(user, "update").await
+    }
+
     /// A member the actor may suspend or sign out.
     async fn managed(&mut self, user: UserId) -> Result<MemberRow, MutationError> {
         let (member, role) = self.member(user).await?;
@@ -555,6 +623,10 @@ fn held(role: &RoleRow) -> Held {
         kind: role.kind,
         rights: role.rights,
     }
+}
+
+fn minutes_sql(minutes: u16) -> Result<i16, MutationError> {
+    i16::try_from(minutes).map_err(|_| reject(RejectCode::Invalid))
 }
 
 fn new_token() -> Result<String, MutationError> {

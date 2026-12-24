@@ -408,7 +408,7 @@ async fn sync(
     Query(query): Query<SyncQuery>,
 ) -> Result<Response, AuthError> {
     let mut tx = db::begin_read(&state.pool, query.workspace).await?;
-    let view = View::load(&mut tx, session.user)
+    let view = View::load(&mut tx, session.user, Some(session.id))
         .await?
         .ok_or(AuthError::NotMember)?;
     tx.commit().await?;
@@ -428,7 +428,7 @@ async fn sync(
 
 /// A request carrying a live `Authorization: Bearer <access token>`.
 pub(crate) struct Authenticated {
-    id: Uuid,
+    pub(crate) id: Uuid,
     pub(crate) user: UserId,
 }
 

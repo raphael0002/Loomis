@@ -36,5 +36,5 @@ pub use row::{
     MilestoneLinkRow, MilestoneRow, NotificationKind, NotificationRow, ProjectCostRow,
     ProjectMemberRow, ProjectProfitRow, ProjectRow, PurgedRow, RateRow, ReactionRow, RecurringRow,
     RepoRow, RoleRow, Row, StateRow, TemplateRow, TimeEntryRow, TimeSource, TimeZoneRow, ViewRow,
-    WebhookKind, WebhookRow, WeekApprovalRow,
+    WebhookKind, WebhookRow, WeekApprovalRow, WorkspaceRow, usual_week,
 };

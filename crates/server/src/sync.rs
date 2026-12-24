@@ -26,6 +26,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
+    auth,
     db::{
         self, DbError, IssueRecord, NotificationRecord, RecurringRecord, TemplateRecord,
         TimeEntryRecord, Tx, ViewRecord,
@@ -414,7 +415,7 @@ impl Connection {
     /// Re-reads what the member may see; `false` when they are no longer an active member.
     async fn reload_view(&mut self) -> Result<bool, SyncError> {
         let mut tx = db::begin_read(&self.pool, self.workspace).await?;
-        let view = View::load(&mut tx, self.user).await?;
+        let view = View::load(&mut tx, self.user, Some(self.session)).await?;
         tx.commit().await?;
         Ok(view.map(|view| self.view = view).is_some())
     }
@@ -594,7 +595,7 @@ impl Connection {
     ) -> Result<ServerMessage, SyncError> {
         let id = mutation.id;
         // Held across commit and publish: publish order is commit order.
-        let _write = channel.write.lock().await;
+        let write = channel.write.lock().await;
         match mutate::apply(
             &self.pool,
             self.workspace,
@@ -611,6 +612,12 @@ impl Connection {
                 if !applied.changes.is_empty() {
                     // No receivers means no one to tell.
                     channel.changes.send(applied.changes.into()).ok();
+                }
+                // Let go first: two people with the same workspaces would wait on each other.
+                drop(write);
+                if applied.renamed {
+                    let here = Some(self.workspace);
+                    auth::announce(&self.pool, &self.hub, self.user, here).await;
                 }
                 Ok(ServerMessage::Ack {
                     mutation: id,
@@ -723,7 +730,7 @@ impl Connection {
     ) -> Result<Option<End>, SyncError> {
         let mut tx = db::begin_read(&self.pool, self.workspace).await?;
         // Same instant as the rows below, so the filter matches them exactly.
-        let Some(view) = View::load(&mut tx, self.user).await? else {
+        let Some(view) = View::load(&mut tx, self.user, Some(self.session)).await? else {
             return Ok(Some(End::Close(CLOSE_POLICY, "membership ended")));
         };
         self.view = view;
@@ -808,7 +815,7 @@ fn reach_of(view: &View) -> Vec<uuid::Uuid> {
 /// Current rows the member may read, parents before children.
 // ponytail: whole workspace in memory; stream with a cursor if one outgrows a few hundred MB.
 async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
-    let mut rows = Vec::new();
+    let mut rows = vec![Row::Workspace(db::workspace_row(tx).await?)];
     // Roles first: a member's role is one of them.
     rows.extend(db::role_rows(tx, None).await?.into_iter().map(Row::Role));
     rows.extend(

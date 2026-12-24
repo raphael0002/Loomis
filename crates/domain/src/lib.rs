@@ -25,6 +25,7 @@ mod sort_key;
 mod time;
 mod timeline;
 mod view;
+mod workspace;
 
 pub use access::{
     Level, Permission, ROLE_NAME_MAX, ROLE_TEXT_MAX, Rights, RoleKind, can_save_role,
@@ -68,7 +69,10 @@ pub use issue::{
     BulkMove, DEFAULT_STATES, DefaultState, IssueType, Lifecycle, Priority, REVIEW_STATE, Stamp,
     StatusCategory, TITLE_MAX, bulk_target, done_toggle, issue_title, start_state,
 };
-pub use member::{INVITE_DAYS, NAME_MAX, company_domain, invite_email, invitee_name};
+pub use member::{
+    INVITE_DAYS, JOB_TITLE_MAX, NAME_MAX, WEEK_MINUTES_MAX, company_domain, invite_email,
+    invitee_name, job_title, member_name, valid_usual_day,
+};
 pub use money::{
     AMOUNT_MAX_MINOR, Billed, Billing, Burn, Cost, Currency, EXPENSE_CATEGORY_MAX,
     EXPENSE_NOTE_MAX, Expense, ExpenseInput, Forecast, IssueWork, Money, Portfolio, Profit,
@@ -82,8 +86,8 @@ pub use notification::{
 pub use permission::{
     Action, Actor, FinanceDenied, Held, Target, allowed, can, can_change_role, can_create_project,
     can_invite, can_invite_as, can_lead, can_manage_member, can_purge, can_run_workspace,
-    can_set_lead, can_set_project_role, can_track_time, can_view_emails, can_view_members,
-    finance_denied, project_role_for, reaches,
+    can_set_lead, can_set_project_role, can_set_week_hours, can_track_time, can_view_emails,
+    can_view_members, finance_denied, project_role_for, reaches,
 };
 pub use planning::{
     ATTACHMENT_LINK_SECS, ATTACHMENT_MAX_BYTES, ATTACHMENT_NAME_MAX, ESTIMATE_MAX, LABEL_NAME_MAX,
@@ -113,4 +117,7 @@ pub use timeline::{Facts, IssueNow, Rewind, Was, rewind, time_in_status};
 pub use view::{
     FILTER_MAX, Facets, Filter, Grouping, Layout, Order, Ranked, VIEW_NAME_MAX, VIEWS_MAX,
     priority_rank, view_name,
+};
+pub use workspace::{
+    IDLE_DAYS, WORKSPACE_NAME_MAX, can_keep_only, opens_with, valid_idle_days, workspace_name,
 };
