@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"asked!\" FROM invitations WHERE invited_by IS NULL\n           AND used_at IS NULL AND cancelled_at IS NULL AND expires_at > now()",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "asked!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "30152b9a850ea58e2ae3fb9922dfc880de33599e63e663013ba2463d3ba7124e"
+}

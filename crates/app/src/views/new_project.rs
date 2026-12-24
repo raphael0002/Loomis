@@ -12,7 +12,7 @@ use gpui_kit::{
 use protocol::Op;
 use uuid::Uuid;
 
-use super::{FocusNext, FocusPrevious};
+use super::{Dismiss, FocusNext, FocusPrevious};
 use crate::{theme, ui};
 
 actions!(loomis, [SubmitProject]);
@@ -49,7 +49,10 @@ impl NewProject {
                 window,
                 |this, name, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => {
-                        this.error = None;
+                        // Enter in the empty field changes nothing: what is wrong stays.
+                        if !name.read(cx).value().is_empty() {
+                            this.error = None;
+                        }
                         if !this.key_edited {
                             let suggested = suggest_key(&name.read(cx).value()).unwrap_or_default();
                             this.key
@@ -168,6 +171,13 @@ impl Render for NewProject {
                     this.cycle(-1, window, cx);
                 }))
                 .on_action(cx.listener(|this, _: &SubmitProject, _, cx| this.submit(cx)))
+                // What is already typed is not thrown away by a stray press.
+                .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                    if this.name.read(cx).value().is_empty() && this.key.read(cx).value().is_empty()
+                    {
+                        window.dispatch_action(Box::new(Dismiss), cx);
+                    }
+                }))
                 .child(ui::field(
                     "Project name",
                     Input::new(&self.name).aria_label("Project name"),

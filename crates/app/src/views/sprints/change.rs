@@ -621,6 +621,9 @@ pub(in crate::views) fn layer(
         .on_action(cx.listener(move |this, _: &FocusPrevious, window, cx| {
             this.step_completing(&back, false, window, cx);
         }))
+        .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+            this.close_completing(window, cx);
+        }))
         .w_full()
         .max_w(px(460.))
         .rounded(px(16.))

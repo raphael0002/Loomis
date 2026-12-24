@@ -1,6 +1,8 @@
 //! Outgoing webhooks: what a delivery posts, how it is signed, and the job that sends it with
 //! retries. A hook is per project; deliveries wait in a table until they are sent.
-use std::{fmt::Write as _, time::Duration};
+mod reach;
+
+use std::fmt::Write as _;
 
 use hmac::{Hmac, KeyInit, Mac};
 use protocol::{IssueRow, WebhookKind};
@@ -10,9 +12,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::db::{self, DbError};
+pub use reach::HookReach;
 
-/// Longest one delivery may take.
-const TIMEOUT: Duration = Duration::from_secs(10);
 /// Deliveries tried in one run, so a dead endpoint cannot hold the job.
 const BATCH: i64 = 50;
 /// Attempts before a delivery is given up.
@@ -126,11 +127,12 @@ pub(crate) async fn queue_issue(
 /// Sends every due delivery of `workspace`, then sets the job's next run: the earliest retry, or
 /// a day of quiet. A failed delivery backs off (2^attempts minutes, an hour at most) and is given
 /// up after `TRIES_MAX`.
-pub(crate) async fn deliver(pool: &PgPool, workspace: domain::WorkspaceId) -> Result<(), DbError> {
-    let http = reqwest::Client::builder()
-        .timeout(TIMEOUT)
-        .build()
-        .map_err(|_| DbError::Stored("http client"))?;
+pub(crate) async fn deliver(
+    pool: &PgPool,
+    workspace: domain::WorkspaceId,
+    reach: HookReach,
+) -> Result<(), DbError> {
+    let http = reach.client().map_err(|_| DbError::Stored("http client"))?;
     loop {
         let mut tx = db::begin_job(pool, workspace).await?;
         let due = sqlx::query!(
@@ -158,20 +160,20 @@ pub(crate) async fn deliver(pool: &PgPool, workspace: domain::WorkspaceId) -> Re
         }
         tx.commit().await?;
         for delivery in due {
-            let posted = http
-                .post(&delivery.url)
-                .header("content-type", "application/json")
-                .header(
-                    "x-loomis-signature",
-                    signature(&delivery.secret, delivery.payload.as_bytes()),
-                )
-                .body(delivery.payload)
-                .send()
-                .await;
-            let outcome = match posted {
-                Ok(response) if response.status().is_success() => Ok(()),
-                Ok(response) => Err(format!("status {}", response.status())),
-                Err(error) => Err(error.without_url().to_string()),
+            let outcome = if reach.allows(&delivery.url) {
+                let signed = signature(&delivery.secret, delivery.payload.as_bytes());
+                let request = http
+                    .post(&delivery.url)
+                    .header("content-type", "application/json")
+                    .header("x-loomis-signature", signed)
+                    .body(delivery.payload);
+                match request.send().await {
+                    Ok(response) if response.status().is_success() => Ok(()),
+                    Ok(response) => Err(format!("status {}", response.status())),
+                    Err(error) => Err(error.without_url().to_string()),
+                }
+            } else {
+                Err("not a public address".to_owned())
             };
             let mut tx = db::begin_job(pool, workspace).await?;
             match outcome {

@@ -1,13 +1,11 @@
 //! Outgoing webhooks: a project's Slack, Teams or generic hook. Project managers only; the URL
 //! and secret never stream back.
-use domain::{Action, ProjectId, Target, WebhookId, can};
+use domain::{Action, ProjectId, Target, WebhookId, can, hook_url};
 use protocol::{Op, RejectCode, Row, WebhookKind, WebhookRow};
 
 use super::{MutationError, Write, reject};
 use crate::db::DbError;
 
-/// Longest hook URL kept.
-const URL_MAX: usize = 500;
 /// Shortest and longest signing secret kept.
 const SECRET_MIN: usize = 16;
 const SECRET_MAX: usize = 100;
@@ -53,12 +51,8 @@ impl Write {
         secret: &str,
     ) -> Result<(), MutationError> {
         self.may_manage_hooks(project).await?;
-        let url = url.trim();
-        if url.is_empty()
-            || url.chars().count() > URL_MAX
-            || !(url.starts_with("https://") || url.starts_with("http://"))
-            || kind == WebhookKind::Unknown
-        {
+        let url = hook_url(url).map_err(|_| reject(RejectCode::Invalid))?;
+        if kind == WebhookKind::Unknown {
             return Err(reject(RejectCode::Invalid));
         }
         if !(SECRET_MIN..=SECRET_MAX).contains(&secret.chars().count()) {

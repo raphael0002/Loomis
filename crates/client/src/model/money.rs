@@ -1,6 +1,6 @@
 //! Hours, budgets, rates and costs as the UI reads them. Money rows exist only for finance
 //! members; the server never sends them to anyone else.
-use domain::{Currency, ExpenseId, ProjectId, WorkspaceRole};
+use domain::{Currency, ExpenseId, Permission, ProjectId, allowed};
 use protocol::{
     BillingRow, BudgetKind, BudgetRow, ExpenseRow, Op, ProjectCostRow, ProjectProfitRow, RateRow,
     WebhookRow,
@@ -9,10 +9,16 @@ use protocol::{
 use super::{Model, Rows};
 
 impl Model {
-    /// Whether this user sees rates, costs and money budgets.
+    /// Whether this user sees rates and costs.
     pub fn finance(&self) -> bool {
-        self.member(self.me)
-            .is_some_and(|me| me.finance && me.role != WorkspaceRole::Guest)
+        self.actor(None)
+            .is_some_and(|me| allowed(&me, Permission::SeeRates))
+    }
+
+    /// Whether this user sees budgets.
+    pub fn budgets(&self) -> bool {
+        self.actor(None)
+            .is_some_and(|me| allowed(&me, Permission::SeeBudgets))
     }
 
     /// The workspace currency; finance members only.

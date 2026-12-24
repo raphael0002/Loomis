@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO audit_log (id, workspace_id, actor_id, kind, what, device)\n           VALUES ($1, $2, $3, $4, $5,\n                   COALESCE((SELECT left(device_name, 100) FROM sessions WHERE id = $6), ''))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d11d7adff74d50e8b38da841a1510f1668e144c27a0541163fa325e2f26d5295"
+}

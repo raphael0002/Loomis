@@ -17,6 +17,7 @@ use super::{
             kit,
             menu::{self, Look, Row},
         },
+        team,
     },
     ZOOMS, menus,
     plan::{Plan, Show},
@@ -45,12 +46,18 @@ pub(super) fn render(
         .px(px(28.))
         .pt(px(22.))
         .pb(px(16.))
-        .child(title(this, project, p))
+        .child(title(this, project, p, cx))
         .child(toolbar(this, plan, window, p, cx))
 }
 
-fn title(this: &Workspace, project: ProjectId, p: &Palette) -> Div {
+fn title(
+    this: &mut Workspace,
+    project: ProjectId,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
     let page = tokens::page(p.mode);
+    let stack = team::stack(this, project, "timeline-team", p, cx);
     let (name, health) = {
         let model = this.engine.model();
         let name = model.project(project).map(|row| row.name.clone());
@@ -98,7 +105,7 @@ fn title(this: &Workspace, project: ProjectId, p: &Palette) -> Div {
                 .flex_wrap()
                 .items_center()
                 .gap(px(10.))
-                .child(kit::team(this, project, "timeline-team", p))
+                .child(stack)
                 .children(new_task),
         )
 }

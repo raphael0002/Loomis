@@ -7,8 +7,9 @@ use domain::{ProjectId, StageTime, StatusCategory, UserId, WIP_LIMIT, stage_shar
 use gpui_kit::{Div, FontWeight, Rgba, Role, SharedString, Stateful, div, prelude::*, relative};
 use protocol::Report;
 
-use super::{super::project_header::avatar_slots, card, card_head, days_text};
+use super::{super::project_header::avatar_slots, days_text};
 use crate::{
+    components::charts::card::{card, card_head, none},
     theme,
     ui::tokens::{self, PageColors},
 };
@@ -83,18 +84,6 @@ pub(super) fn people(project: Option<ProjectId>, model: &client::Model) -> Vec<P
         .collect();
     people.sort_by(|a, b| b.total.cmp(&a.total).then_with(|| a.name.cmp(&b.name)));
     people
-}
-
-/// A line where a card has nothing to list.
-fn none(id: &'static str, text: &'static str, page: &PageColors) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Label)
-        .aria_label(text)
-        .text_size(px(13.))
-        .line_height(px(34.))
-        .text_color(page.mu)
-        .child(text)
 }
 
 /// The share of the time in progress beside the share in review, and the wait before them, which

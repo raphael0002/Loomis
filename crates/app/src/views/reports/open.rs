@@ -2,7 +2,10 @@
 //! cost against the budget and the plan, its dates, and the way to its Time & budget.
 use client::{Connection, Insights as Loaded, InsightsOf};
 use domain::{Currency, Day, Money, ProjectId, UserId, nearest_percent};
-use gpui_kit::{Context, Div, FocusHandle, Rgba, Role, SharedString, Stateful, div, prelude::*};
+use gpui_kit::{
+    Bounds, Context, Div, FocusHandle, Pixels, Rgba, Role, SharedString, Stateful, div, point,
+    prelude::*,
+};
 use protocol::Report;
 
 use super::{
@@ -10,7 +13,7 @@ use super::{
         SetProjectDates, Workspace, budget::hours_text, conversation::initials, planning::day_text,
         project_header::avatar_slots,
     },
-    Sort,
+    Columns, Sort,
     burn::{Chart, burn_chart, chart_card},
     cell, hours,
 };
@@ -74,7 +77,12 @@ fn people(report: &Report, model: &client::Model) -> Option<Vec<Person>> {
     Some(members.iter().map(person).collect())
 }
 
-fn charts(report: &Report, dates: (Option<Day>, Option<Day>), finance: bool) -> Vec<Chart> {
+/// The burn charts of someone who sees money or not, and budgets or not.
+fn charts(
+    report: &Report,
+    dates: (Option<Day>, Option<Day>),
+    (finance, budgets): (bool, bool),
+) -> Vec<Chart> {
     let mut charts = vec![burn_chart(
         ("hours-burn", "Hours burn"),
         &report.hours,
@@ -83,7 +91,11 @@ fn charts(report: &Report, dates: (Option<Day>, Option<Day>), finance: bool) -> 
         (&hours_text, &hours_text),
         (
             "No time logged yet. Log some on a task with Shift+T.",
-            "Set an hours budget in Time & budget to plan against it.",
+            if budgets {
+                "Set an hours budget in Time & budget to plan against it."
+            } else {
+                "Hours people logged, added up day by day."
+            },
         ),
     )];
     let money = report.money.as_ref().filter(|_| finance).and_then(|money| {
@@ -113,6 +125,22 @@ fn charts(report: &Report, dates: (Option<Day>, Option<Day>), finance: bool) -> 
     charts
 }
 
+impl super::Screen {
+    /// Where the open row's dates button is, with the page scrolled just enough to show it.
+    pub(in super::super) fn dates_spot(&self) -> Option<Bounds<Pixels>> {
+        let mut button = spots::held(&self.foot[0])?;
+        let (seen, was, room) = (self.scroll.bounds(), self.scroll.offset(), px(16.));
+        let by = if button.top() < seen.top() {
+            seen.top() - button.top() + room
+        } else {
+            (seen.bottom() - button.bottom() - room).min(Pixels::ZERO)
+        };
+        self.scroll.set_offset(point(was.x, was.y + by));
+        button.origin.y += by;
+        Some(button)
+    }
+}
+
 impl Workspace {
     /// What the open row shows, if one is open and its project is still there.
     pub(super) fn open_report(&self, today: Day) -> Option<Open> {
@@ -125,7 +153,7 @@ impl Workspace {
             Loaded::Ready(report) => Ok(Figures {
                 // The report in hand may be from before a change of role or of finance access.
                 people: people(report, &model).filter(|_| may_dates),
-                charts: charts(report, dates, model.finance()),
+                charts: charts(report, dates, (model.finance(), model.budgets())),
             }),
             Loaded::Loading if self.engine.watch().borrow().connection != Connection::Online => {
                 Err("Its figures come back when you are online.")
@@ -141,26 +169,19 @@ impl Workspace {
         })
     }
 
-    /// A row's press opens it in place, or closes it. One at a time: the server keeps one
-    /// project's figures up to date for this window.
+    /// A row's press opens it in place, or closes it. One at a time.
     pub(super) fn toggle_report(&mut self, project: ProjectId, cx: &mut Context<Self>) {
         let Some(screen) = &mut self.reports else {
             return;
         };
-        if screen.open == Some(project) {
-            screen.open = None;
-            self.engine.open_insights(None);
-        } else {
-            screen.open = Some(project);
-            self.watch_insights(Some(project), cx);
-        }
+        screen.open = (screen.open != Some(project)).then_some(project);
         cx.notify();
     }
 }
 
 /// A person's row: avatar and name, hours, and their share of the project's hours. The server
 /// gives no cost per person.
-fn person_row(at: usize, person: &Person, money: bool, p: &theme::Palette) -> Stateful<Div> {
+fn person_row(at: usize, person: &Person, columns: Columns, p: &theme::Palette) -> Stateful<Div> {
     let page = tokens::page(p.mode);
     let label = format!(
         "{}, {}, {}% of its hours",
@@ -180,17 +201,18 @@ fn person_row(at: usize, person: &Person, money: bool, p: &theme::Palette) -> St
         .items_center()
         .text_color(page.tx3)
         .child(
-            cell(Sort::Name, money)
+            cell(Sort::Name, columns)
                 .pl(px(42.))
                 .gap(px(10.))
                 .text_color(page.tx2)
                 .child(initials(&person.name, person.slot, 24., 9., p))
                 .child(div().min_w_0().truncate().child(person.name.clone())),
         )
-        .child(cell(Sort::Hours, money).child(hours(person.minutes)))
-        .when(money, |row| row.child(cell(Sort::Cost, money)))
+        .when(columns.lasts, |row| row.child(cell(Sort::Lasts, columns)))
+        .child(cell(Sort::Hours, columns).child(hours(person.minutes)))
+        .when(columns.cost, |row| row.child(cell(Sort::Cost, columns)))
         .child(
-            cell(Sort::Used, money)
+            cell(Sort::Used, columns)
                 .text_color(page.mu)
                 .child(format!("{}%", person.share)),
         )
@@ -200,7 +222,7 @@ fn person_row(at: usize, person: &Person, money: bool, p: &theme::Palette) -> St
 pub(super) fn render(
     open: Open,
     (dates, budget): (&FocusHandle, &FocusHandle),
-    (colour, money): (Rgba, bool),
+    (colour, columns): (Rgba, Columns),
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
@@ -266,7 +288,7 @@ pub(super) fn render(
         .child(foot);
     let people = people.iter().enumerate();
     div()
-        .children(people.map(|(at, person)| person_row(at, person, money, p)))
+        .children(people.map(|(at, person)| person_row(at, person, columns, p)))
         .child(motion::fade_rise("report-panel-in", panel, 4.))
 }
 

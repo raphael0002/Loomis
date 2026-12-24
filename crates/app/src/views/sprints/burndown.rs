@@ -35,7 +35,7 @@ pub(super) enum Burn {
     Loading,
     /// The report waits on a connection.
     Offline,
-    /// No report for this person, or none for this sprint.
+    /// No report for this person.
     Missing,
     Ready(Chart),
 }

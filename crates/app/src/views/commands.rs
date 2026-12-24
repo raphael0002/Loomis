@@ -8,12 +8,12 @@ use super::{
     ClearFilters, ColumnLeft, ColumnRight, CommentOnIssue, CompleteSprint, ConnectRepository,
     CopyBranch, CopyInvite, CreateIssue, CreateProject, DeleteComment, DeleteView,
     DisconnectRepository, Dismiss, EditComment, EditDescription, EditSprint, ExportProfit,
-    FocusNext, FocusPrevious, FoldAll, GoBack, GoForward, GroupBy, InvitePeople, LogTime, MoveDown,
-    MoveLeft, MoveRight, MoveUp, NextIssue, NextProject, OpenBacklog, OpenBudget, OpenDocs,
-    OpenFilter, OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMyIssues, OpenPalette,
-    OpenPeople, OpenRepeat, OpenReports, OpenSprints, OpenTimeline, OpenTimesheet, OpenTriage,
-    OrderBy, PageDown, PageEnd, PageStart, PageUp, PickAssignee, PickCycle, PickDue, PickEstimate,
-    PickLabels, PickMilestone, PickParent, PickPriority, PickStatus, PreviousIssue,
+    FocusNext, FocusPrevious, FoldAll, GoBack, GoForward, GroupBy, ImportTasks, InvitePeople,
+    LogTime, MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject, OpenBacklog,
+    OpenBudget, OpenDocs, OpenFilter, OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMyIssues,
+    OpenPalette, OpenPeople, OpenRepeat, OpenReports, OpenSprints, OpenTimeline, OpenTimesheet,
+    OpenTriage, OrderBy, PageDown, PageEnd, PageStart, PageUp, PickAssignee, PickCycle, PickDue,
+    PickEstimate, PickLabels, PickMilestone, PickParent, PickPriority, PickStatus, PreviousIssue,
     PreviousProject, Project1, Project2, Project3, Project4, Project5, Project6, Project7,
     Project8, Project9, PurgeIssue, ReactToComment, ReadAll, RemoveExpense, RemoveRate,
     RenameProject, ReplyToComment, RestoreProject, SaveAsTemplate, SaveView, SendToTriage,
@@ -71,8 +71,9 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 124] = [
-    command!("Create issue", CreateIssue, ["c"], scope: Free, listed: true),
+pub(super) static COMMANDS: [Command; 125] = [
+    command!("Create task", CreateIssue, ["c"], scope: Free, listed: true),
+    command!("Import tasks", ImportTasks, ["alt-i"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
     command!("Change status", PickStatus, ["s"], scope: Free, listed: true),
     command!("Change priority", PickPriority, ["p"], scope: Free, listed: true),
@@ -81,41 +82,41 @@ pub(super) static COMMANDS: [Command; 124] = [
     command!("Change labels", PickLabels, ["l"], scope: Free, listed: true),
     command!("Change due date", PickDue, ["d"], scope: Free, listed: true),
     command!("Change estimate", PickEstimate, ["shift-e"], scope: Free, listed: true),
-    command!("Set parent issue", PickParent, ["alt-p"], scope: Free, listed: true),
+    command!("Set parent task", PickParent, ["alt-p"], scope: Free, listed: true),
     command!("Set milestone", PickMilestone, ["shift-m"], scope: Free, listed: true),
-    command!("Set cycle", PickCycle, ["shift-c"], scope: Free, listed: true),
+    command!("Set sprint", PickCycle, ["shift-c"], scope: Free, listed: true),
     command!("Attach file", AttachFile, ["shift-a"], scope: Free, listed: true),
-    command!("Archive or restore issue", ArchiveIssue, ["ctrl-delete"], scope: Free, listed: true),
-    command!("Delete issue for good", PurgeIssue, ["shift-delete"], scope: Free, listed: true),
+    command!("Archive or restore task", ArchiveIssue, ["ctrl-delete"], scope: Free, listed: true),
+    command!("Delete task for good", PurgeIssue, ["shift-delete"], scope: Free, listed: true),
     command!("Mark done or reopen", ToggleDone, ["shift-d"], scope: Free, listed: true),
-    command!("Show or hide archived issues", ToggleArchived, ["alt-a"], scope: Free, listed: true),
+    command!("Show or hide archived tasks", ToggleArchived, ["alt-a"], scope: Free, listed: true),
     command!("Start or stop the timer", ToggleTimer, ["t"], scope: Free, listed: true),
     command!("Log time", LogTime, ["shift-t"], scope: Free, listed: true),
     command!("Turn auto timer on or off", ToggleAutoTimer, ["alt-t"], scope: Free, listed: true),
     command!("Comment", CommentOnIssue, ["m"], scope: Free, listed: true),
-    command!("Select issue", ToggleChosen, ["x"], scope: Free, listed: true),
-    command!("Select all issues", ChooseAll, ["ctrl-a"], scope: Free, listed: true),
+    command!("Select task", ToggleChosen, ["x"], scope: Free, listed: true),
+    command!("Select all tasks", ChooseAll, ["ctrl-a"], scope: Free, listed: true),
     command!("Fold or unfold all groups", FoldAll, ["z"], scope: Free, listed: true),
     command!("Switch between list and board", ToggleLayout, ["ctrl-b"], scope: Free, listed: true),
-    command!("Filter issues", OpenFilter, ["f"], scope: Free, listed: true),
+    command!("Filter tasks", OpenFilter, ["f"], scope: Free, listed: true),
     command!("Clear filters", ClearFilters, ["shift-f"], scope: Free, listed: true),
-    command!("Group issues by", GroupBy, ["shift-g"], scope: Free, listed: true),
-    command!("Order issues by", OrderBy, ["shift-o"], scope: Free, listed: true),
+    command!("Group tasks by", GroupBy, ["shift-g"], scope: Free, listed: true),
+    command!("Order tasks by", OrderBy, ["shift-o"], scope: Free, listed: true),
     command!("Save view", SaveView, ["ctrl-shift-v"], scope: Free, listed: true),
     command!("Delete view", DeleteView, ["ctrl-shift-delete"], scope: Free, listed: true),
     command!("Undo", Undo, ["ctrl-z"], scope: Free, listed: true),
-    command!("Next issue", NextIssue, ["j", "down"], scope: Free, listed: true),
-    command!("Previous issue", PreviousIssue, ["k", "up"], scope: Free, listed: true),
+    command!("Next task", NextIssue, ["j", "down"], scope: Free, listed: true),
+    command!("Previous task", PreviousIssue, ["k", "up"], scope: Free, listed: true),
     command!("Column to the left", ColumnLeft, ["left"], scope: Free, listed: false),
     command!("Column to the right", ColumnRight, ["right"], scope: Free, listed: false),
     command!("Page up", PageUp, ["pageup"], scope: Free, listed: false),
     command!("Page down", PageDown, ["pagedown"], scope: Free, listed: false),
     command!("Top of the page", PageStart, ["home"], scope: Free, listed: false),
     command!("End of the page", PageEnd, ["end"], scope: Free, listed: false),
-    command!("Move issue up", MoveUp, ["ctrl-up"], scope: Free, listed: true),
-    command!("Move issue down", MoveDown, ["ctrl-down"], scope: Free, listed: true),
-    command!("Move issue to the left column", MoveLeft, ["ctrl-left"], scope: Free, listed: true),
-    command!("Move issue to the right column", MoveRight, ["ctrl-right"], scope: Free, listed: true),
+    command!("Move task up", MoveUp, ["ctrl-up"], scope: Free, listed: true),
+    command!("Move task down", MoveDown, ["ctrl-down"], scope: Free, listed: true),
+    command!("Move task to the left column", MoveLeft, ["ctrl-left"], scope: Free, listed: true),
+    command!("Move task to the right column", MoveRight, ["ctrl-right"], scope: Free, listed: true),
     command!("Close", Dismiss, ["escape"], scope: Anywhere, listed: false),
     command!("Next control", FocusNext, ["tab"], scope: Anywhere, listed: false),
     command!("Previous control", FocusPrevious, ["shift-tab"], scope: Anywhere, listed: false),
@@ -197,6 +198,116 @@ pub(super) static COMMANDS: [Command; 124] = [
     command!("Send to Triage", SendToTriage, ["ctrl-shift-t"], scope: Free, listed: true),
     command!("Save as template", SaveAsTemplate, ["ctrl-alt-t"], scope: Free, listed: true),
 ];
+
+/// The commands Settings lists under each heading; every other listed one is under Tasks.
+const HEADINGS: [(&str, &[&str]); 4] = [
+    (
+        "Go to",
+        &[
+            "Home",
+            "Inbox",
+            "My tasks",
+            "Timesheet",
+            "Reports",
+            "Insights",
+            "People",
+            "Backlog",
+            "Sprints",
+            "Timeline",
+            "Docs",
+            "Triage",
+            "GitHub",
+            "Time & budget",
+            "Go back",
+            "Go forward",
+            "Next project",
+            "Previous project",
+        ],
+    ),
+    (
+        "View",
+        &[
+            "Switch between list and board",
+            "Filter tasks",
+            "Clear filters",
+            "Group tasks by",
+            "Order tasks by",
+            "Save view",
+            "Delete view",
+            "Fold or unfold all groups",
+            "Show or hide archived tasks",
+            "Show or hide the sidebar",
+            "Pin or unpin",
+            "Switch light or dark theme",
+            "Zoom in",
+            "Zoom out",
+            "Actual size",
+        ],
+    ),
+    (
+        "Projects and sprints",
+        &[
+            "Create project",
+            "Rename project",
+            "Change project colour",
+            "Set project lead",
+            "Set project health",
+            "Set the project dates",
+            "Set a milestone's target date",
+            "Archive project",
+            "Restore a project",
+            "Edit sprint",
+            "Complete sprint",
+            "Archive sprint",
+        ],
+    ),
+    (
+        "Money and workspace",
+        &[
+            "Set the hours budget",
+            "Set the money budget",
+            "Add a rate",
+            "Add an expense",
+            "Set the project billing",
+            "Export profitability",
+            "Change the workspace currency",
+            "Change the workspace time zone",
+            "Invite people",
+            "Change project role",
+            "Connect a GitHub repo",
+        ],
+    ),
+];
+
+/// Every command Ctrl+K lists, under its heading.
+pub(super) fn by_heading() -> Vec<(&'static str, Vec<&'static Command>)> {
+    let listed = || COMMANDS.iter().filter(|command| command.listed);
+    let named = |name: &str| HEADINGS.iter().any(|(_, names)| names.contains(&name));
+    let tasks = listed().filter(|command| !named(command.name)).collect();
+    let mut headings = vec![("Tasks", tasks)];
+    headings.extend(HEADINGS.iter().map(|(heading, names)| {
+        let commands = names
+            .iter()
+            .filter_map(|name| listed().find(|command| command.name == *name));
+        (*heading, commands.collect())
+    }));
+    headings
+}
+
+impl Command {
+    /// The one page its keys work on, or `None` for more than one.
+    pub(super) const fn page(&self) -> Option<&'static str> {
+        match self.scope {
+            Scope::Anywhere | Scope::Free | Scope::Comment => None,
+            Scope::People => Some("In Settings"),
+            Scope::Inbox => Some("In Inbox"),
+            Scope::Budget => Some("In Time & budget"),
+            Scope::Insights => Some("In Insights"),
+            Scope::Github => Some("In GitHub"),
+            Scope::Triage => Some("In Triage"),
+        }
+    }
+}
 
 /// Every binding in the table, each in the context its scope names: `anywhere` is the
 /// workspace's, `comment` a focused comment's. Single keys never fire while typing.

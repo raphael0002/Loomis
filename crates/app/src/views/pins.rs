@@ -5,7 +5,7 @@ use client::{PinTarget, now_ms};
 use domain::ProjectId;
 use gpui_kit::{SharedString, prelude::*};
 
-use super::Workspace;
+use super::{Workspace, mine::Kind};
 
 /// Seconds since 1970, the clock pins are ordered by.
 fn now() -> i64 {
@@ -15,12 +15,14 @@ fn now() -> i64 {
 impl Workspace {
     /// What Shift+P acts on, with its project and its name in toasts.
     fn pin_target(&self) -> Option<(ProjectId, PinTarget, String)> {
-        if self.screen_open() {
+        if self.screen_open() && !self.showing(Kind::MyIssues) {
             return None;
         }
         // Read before taking the model: a second read lock on this thread can deadlock behind a
         // waiting sync writer.
-        let (target, open) = (self.target(), self.open_view());
+        // My tasks has no saved views; the one open behind it stays out of this.
+        let open = self.open_view().filter(|_| !self.screen_open());
+        let target = self.target();
         let model = self.engine.model();
         if let Some(issue) = target.and_then(|id| model.issue(id)) {
             let key = model.project(issue.project).map_or("", |p| p.key.as_str());

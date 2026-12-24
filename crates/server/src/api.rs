@@ -2,7 +2,7 @@
 //! the app: a write becomes the same [`Op`] a client would send.
 use axum::{
     Json,
-    extract::{FromRequestParts, Path, Query, State},
+    extract::{FromRequestParts, Path, Query, RawPathParams, State},
     http::{StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
 };
@@ -10,13 +10,16 @@ use domain::{
     Day, IssueId, IssueType, LabelId, Priority, ProjectId, SortKey, StatusCategory, UserId,
     WorkflowStateId, WorkspaceId,
 };
-use protocol::{Mutation, Op, RejectCode};
+use protocol::{
+    ApiTokenRow, ImportDone, ImportRequest, MadeApiToken, Mutation, NewApiToken, Op, RejectCode,
+    Secret,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
     apply,
-    auth::{self, AuthError},
+    auth::{self, AuthError, Bearer},
     db::{self, DbError, Tx},
     http::{AppState, Authenticated},
     view::View,
@@ -51,6 +54,8 @@ pub(crate) enum ApiError {
     Unauthorized,
     /// Signed in, but not a member of that workspace.
     NotMember,
+    /// A member whose role does not allow it.
+    Forbidden,
     NotFound,
     Invalid(&'static str),
     Rejected(RejectCode),
@@ -88,6 +93,7 @@ impl IntoResponse for ApiError {
                 StatusCode::FORBIDDEN,
                 "not a member of that workspace".to_owned(),
             ),
+            Self::Forbidden => (StatusCode::FORBIDDEN, "not allowed".to_owned()),
             Self::NotFound => (StatusCode::NOT_FOUND, "not found".to_owned()),
             Self::Invalid(what) => (StatusCode::BAD_REQUEST, format!("invalid {what}")),
             Self::Rejected(code) => (StatusCode::BAD_REQUEST, format!("rejected: {code:?}")),
@@ -110,6 +116,8 @@ impl IntoResponse for ApiError {
 /// A request carrying a session access token or an API token.
 pub(crate) struct ApiUser {
     pub(crate) user: UserId,
+    /// `None` for an API token.
+    session: Option<Uuid>,
 }
 
 impl FromRequestParts<AppState> for ApiUser {
@@ -122,9 +130,23 @@ impl FromRequestParts<AppState> for ApiUser {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.strip_prefix("Bearer "))
             .ok_or(ApiError::Unauthorized)?;
-        Ok(Self {
-            user: auth::api_user(&state.pool, token).await?,
-        })
+        let (bearer, user) = auth::api_user(&state.pool, token).await?;
+        let session = match bearer {
+            Bearer::Session(id) => Some(id),
+            // It works in the workspace that lists it, where it can be seen and revoked.
+            Bearer::ApiToken(workspace) => {
+                let path = RawPathParams::from_request_parts(parts, state)
+                    .await
+                    .map_err(|_| ApiError::NotFound)?;
+                let asked =
+                    (path.iter()).find_map(|(name, id)| (name == "workspace").then_some(id));
+                if asked.and_then(|id| id.parse().ok()) != Some(workspace) {
+                    return Err(ApiError::NotMember);
+                }
+                None
+            }
+        };
+        Ok(Self { user, session })
     }
 }
 
@@ -212,11 +234,11 @@ async fn issue_rows(tx: &mut Tx, id: Option<IssueId>) -> Result<Vec<IssueRecord>
 async fn read_issues(
     state: &AppState,
     workspace: WorkspaceId,
-    user: UserId,
+    who: &ApiUser,
     id: Option<IssueId>,
 ) -> Result<Vec<ApiIssue>, ApiError> {
     let mut tx = db::begin_read(&state.pool, workspace).await?;
-    let view = View::load(&mut tx, user)
+    let view = View::load(&mut tx, who.user, who.session)
         .await?
         .ok_or(ApiError::NotMember)?;
     let rows = issue_rows(&mut tx, id).await?;
@@ -230,10 +252,10 @@ async fn read_issues(
 async fn read_issue(
     state: &AppState,
     workspace: WorkspaceId,
-    user: UserId,
+    who: &ApiUser,
     id: IssueId,
 ) -> Result<ApiIssue, ApiError> {
-    read_issues(state, workspace, user, Some(id))
+    read_issues(state, workspace, who, Some(id))
         .await?
         .into_iter()
         .next()
@@ -247,51 +269,53 @@ fn rejection(error: crate::MutationError) -> ApiError {
     }
 }
 
-/// Applies one write as `user`, under every rule the app's writes follow.
+/// The answer to a failed write. After a database error the commit may still have landed, so every
+/// open app is told to look again.
+fn told(writer: &crate::sync::Writer, error: crate::MutationError) -> ApiError {
+    if let crate::MutationError::Db(_) = &error {
+        writer.resync();
+    }
+    rejection(error)
+}
+
+/// Applies one write as `who`, under every rule the app's writes follow, and tells every open app.
 async fn write(
     state: &AppState,
     workspace: WorkspaceId,
-    user: UserId,
+    who: &ApiUser,
     op: Op,
 ) -> Result<(), ApiError> {
     let mutation = Mutation {
         id: Uuid::now_v7(),
         op,
     };
-    apply(&state.pool, workspace, user, mutation)
-        .await
-        .map(|_| ())
-        .map_err(rejection)
+    let writer = state.hub.writer(workspace).await;
+    match apply(&state.pool, workspace, who.user, who.session, mutation).await {
+        Ok(applied) => {
+            writer.publish(applied.changes);
+            Ok(())
+        }
+        Err(error) => Err(told(&writer, error)),
+    }
 }
 
-/// An import: the export's format and its text.
-#[derive(Deserialize)]
-pub(crate) struct ImportBody {
-    /// "jira", "linear" or "csv".
-    pub format: String,
-    pub csv: String,
-}
-
-/// What an import did.
-#[derive(Serialize)]
-pub(crate) struct ImportDone {
-    pub made: u32,
-    /// Rows that were imported before and are kept as they are.
-    pub kept: u32,
+/// Refuses someone who may not open `workspace`.
+async fn member(state: &AppState, workspace: WorkspaceId, who: &ApiUser) -> Result<(), ApiError> {
+    let mut tx = db::begin_read(&state.pool, workspace).await?;
+    let member = db::acting(&mut tx, who.user, who.session).await?;
+    tx.commit().await?;
+    member.map(drop).ok_or(ApiError::NotMember)
 }
 
 pub(crate) async fn import_issues(
     State(state): State<AppState>,
     user: ApiUser,
     Path((workspace, project)): Path<(WorkspaceId, ProjectId)>,
-    Json(body): Json<ImportBody>,
+    Json(body): Json<ImportRequest>,
 ) -> Result<Json<ImportDone>, ApiError> {
-    let format = match body.format.as_str() {
-        "jira" => domain::ImportFormat::Jira,
-        "linear" => domain::ImportFormat::Linear,
-        "csv" => domain::ImportFormat::Csv,
-        _ => return Err(ApiError::Invalid("format")),
-    };
+    let format = domain::ImportFormat::named(&body.format).ok_or(ApiError::Invalid("format"))?;
+    member(&state, workspace, &user).await?;
+    let writer = state.hub.writer(workspace).await;
     let done = crate::import(
         &state.pool,
         workspace,
@@ -301,7 +325,8 @@ pub(crate) async fn import_issues(
         &body.csv,
     )
     .await
-    .map_err(rejection)?;
+    .map_err(|error| told(&writer, error))?;
+    writer.publish_in_parts(done.changes);
     Ok(Json(ImportDone {
         made: done.made,
         kept: done.kept,
@@ -313,7 +338,7 @@ pub(crate) async fn list_issues(
     user: ApiUser,
     Path(workspace): Path<WorkspaceId>,
 ) -> Result<Json<Vec<ApiIssue>>, ApiError> {
-    Ok(Json(read_issues(&state, workspace, user.user, None).await?))
+    Ok(Json(read_issues(&state, workspace, &user, None).await?))
 }
 
 pub(crate) async fn get_issue(
@@ -321,7 +346,7 @@ pub(crate) async fn get_issue(
     user: ApiUser,
     Path((workspace, id)): Path<(WorkspaceId, IssueId)>,
 ) -> Result<Json<ApiIssue>, ApiError> {
-    Ok(Json(read_issue(&state, workspace, user.user, id).await?))
+    Ok(Json(read_issue(&state, workspace, &user, id).await?))
 }
 
 /// A new issue's fields; the state defaults to the project's first Todo.
@@ -372,17 +397,15 @@ pub(crate) async fn create_issue(
     Path(workspace): Path<WorkspaceId>,
     Json(body): Json<NewIssue>,
 ) -> Result<(StatusCode, Json<ApiIssue>), ApiError> {
+    member(&state, workspace, &user).await?;
     let mut tx = db::begin_read(&state.pool, workspace).await?;
-    if View::load(&mut tx, user.user).await?.is_none() {
-        return Err(ApiError::NotMember);
-    }
     let (default_state, sort_key) = placement(&mut tx, body.project).await?;
     tx.commit().await?;
     let id = IssueId::from_uuid(Uuid::now_v7());
     write(
         &state,
         workspace,
-        user.user,
+        &user,
         Op::CreateIssue {
             id,
             project: body.project,
@@ -398,7 +421,7 @@ pub(crate) async fn create_issue(
     .await?;
     Ok((
         StatusCode::CREATED,
-        Json(read_issue(&state, workspace, user.user, id).await?),
+        Json(read_issue(&state, workspace, &user, id).await?),
     ))
 }
 
@@ -423,6 +446,7 @@ pub(crate) async fn update_issue(
     Path((workspace, id)): Path<(WorkspaceId, IssueId)>,
     Json(body): Json<IssueChanges>,
 ) -> Result<Json<ApiIssue>, ApiError> {
+    member(&state, workspace, &user).await?;
     if body.title.is_some()
         || body.description.is_some()
         || body.priority.is_some()
@@ -431,7 +455,7 @@ pub(crate) async fn update_issue(
         write(
             &state,
             workspace,
-            user.user,
+            &user,
             Op::UpdateIssue {
                 id,
                 patch: protocol::IssuePatch {
@@ -463,7 +487,7 @@ pub(crate) async fn update_issue(
         write(
             &state,
             workspace,
-            user.user,
+            &user,
             Op::MoveIssue {
                 id,
                 state: target,
@@ -472,22 +496,7 @@ pub(crate) async fn update_issue(
         )
         .await?;
     }
-    Ok(Json(read_issue(&state, workspace, user.user, id).await?))
-}
-
-/// A new API token: for `workspace`, named.
-#[derive(Deserialize)]
-pub(crate) struct NewToken {
-    pub workspace: WorkspaceId,
-    pub name: String,
-}
-
-/// A made token; `token` is shown once and never again.
-#[derive(Serialize)]
-pub(crate) struct MadeToken {
-    pub id: Uuid,
-    pub name: String,
-    pub token: String,
+    Ok(Json(read_issue(&state, workspace, &user, id).await?))
 }
 
 #[derive(Deserialize)]
@@ -495,42 +504,22 @@ pub(crate) struct WorkspaceQuery {
     pub workspace: WorkspaceId,
 }
 
-/// A token as listed: never its secret.
-#[derive(Serialize)]
-pub(crate) struct TokenInfo {
-    pub id: Uuid,
-    pub name: String,
-    /// Unix milliseconds, or absent if never used.
-    pub last_used_ms: Option<i64>,
-    pub revoked: bool,
-}
-
 /// Makes a token for the signed-in person, who must be a member of the workspace.
 pub(crate) async fn create_token(
     State(state): State<AppState>,
     session: Authenticated,
-    Json(body): Json<NewToken>,
-) -> Result<Json<MadeToken>, ApiError> {
+    Json(body): Json<NewApiToken>,
+) -> Result<Json<MadeApiToken>, ApiError> {
     let name = body.name.trim();
     if name.is_empty() || name.chars().count() > 60 {
         return Err(ApiError::Invalid("name"));
     }
     // Under the workspace's row-level security, so the membership is the one asked about.
-    let mut tx = db::begin_read(&state.pool, body.workspace).await?;
-    let member = sqlx::query_scalar!(
-        r#"SELECT EXISTS (
-               SELECT 1 FROM memberships
-               WHERE workspace_id = $1 AND user_id = $2 AND status = 'active'
-           ) AS "member!""#,
-        body.workspace.as_uuid(),
-        session.user.as_uuid()
-    )
-    .fetch_one(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    if !member {
-        return Err(ApiError::NotMember);
-    }
+    let who = ApiUser {
+        user: session.user,
+        session: Some(session.id),
+    };
+    member(&state, body.workspace, &who).await?;
     let token = format!("lm_{}", auth::new_token()?);
     let id = Uuid::now_v7();
     sqlx::query!(
@@ -544,10 +533,10 @@ pub(crate) async fn create_token(
     )
     .execute(&state.pool)
     .await?;
-    Ok(Json(MadeToken {
+    Ok(Json(MadeApiToken {
         id,
         name: name.to_owned(),
-        token,
+        token: Secret::new(token),
     }))
 }
 
@@ -555,7 +544,7 @@ pub(crate) async fn list_tokens(
     State(state): State<AppState>,
     session: Authenticated,
     Query(query): Query<WorkspaceQuery>,
-) -> Result<Json<Vec<TokenInfo>>, ApiError> {
+) -> Result<Json<Vec<ApiTokenRow>>, ApiError> {
     let rows = sqlx::query!(
         r#"SELECT id, name,
                (extract(epoch FROM last_used_at) * 1000)::bigint AS last_used_ms,
@@ -569,7 +558,7 @@ pub(crate) async fn list_tokens(
     .await?;
     Ok(Json(
         rows.into_iter()
-            .map(|row| TokenInfo {
+            .map(|row| ApiTokenRow {
                 id: row.id,
                 name: row.name,
                 last_used_ms: row.last_used_ms,

@@ -41,6 +41,8 @@ pub enum DomainError {
     EmptyName,
     #[error("the name is too long")]
     NameTooLong,
+    #[error("a name fits on one line")]
+    InvalidName,
     #[error("not a date")]
     InvalidDate,
     #[error("not a link between two tasks, or its gap is too long")]
@@ -61,4 +63,6 @@ pub enum DomainError {
     InvalidAmount,
     #[error("not an issue export")]
     InvalidExport,
+    #[error("not an https address")]
+    InvalidUrl,
 }

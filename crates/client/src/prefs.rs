@@ -47,6 +47,10 @@ pub struct Prefs {
     auto_timer: bool,
     /// How much larger than its fit the interface is drawn; 1 by default.
     zoom: f64,
+    /// The theme picked, dark or light; `None` follows the computer.
+    dark: Option<bool>,
+    /// `None` until it is switched here.
+    reduce_motion: Option<bool>,
     /// In pinning order, with pinning time. Folders from older builds are ignored.
     pins: Vec<(Pin, i64)>,
 }
@@ -97,12 +101,16 @@ impl Prefs {
         let zoom = setting("zoom")?
             .filter(|zoom| zoom.is_finite() && (0.5..=2.0).contains(zoom))
             .unwrap_or(1.0);
+        let dark = setting("dark")?.filter(|dark| *dark >= 0.0);
+        let reduce_motion = setting("reduce_motion")?;
         let mut prefs = Self {
             timer_carry,
             width,
             hidden,
             auto_timer,
             zoom,
+            dark: dark.map(|dark| dark != 0.0),
+            reduce_motion: reduce_motion.map(|on| on != 0.0),
             pins: load_pins(&conn)?,
             conn,
         };
@@ -146,10 +154,49 @@ impl Prefs {
         Ok(())
     }
 
+    /// The theme picked on this device: dark, or light. `None` follows the computer.
+    pub fn dark(&self) -> Option<bool> {
+        self.dark
+    }
+
+    pub fn set_dark(&mut self, dark: Option<bool>) -> Result<(), CacheError> {
+        let value = dark.map_or(-1.0, |dark| f64::from(u8::from(dark)));
+        self.set("dark", value)?;
+        self.dark = dark;
+        Ok(())
+    }
+
+    /// Whether motion was switched off or on here; `None` while it never was.
+    pub fn reduce_motion(&self) -> Option<bool> {
+        self.reduce_motion
+    }
+
+    pub fn set_reduce_motion(&mut self, on: bool) -> Result<(), CacheError> {
+        self.set("reduce_motion", f64::from(u8::from(on)))?;
+        self.reduce_motion = Some(on);
+        Ok(())
+    }
+
     /// Turns the auto timer on or off, for this and later runs.
     pub fn set_auto_timer(&mut self, on: bool) -> Result<(), CacheError> {
         self.set("auto_timer", f64::from(u8::from(on)))?;
         self.auto_timer = on;
+        Ok(())
+    }
+
+    /// Takes over how the app looks and works from `other`: that belongs to the computer, not to
+    /// one workspace.
+    pub fn follow(&mut self, other: &Self) -> Result<(), CacheError> {
+        self.set_dark(other.dark)?;
+        self.set_zoom(other.zoom)?;
+        self.set_hidden(other.hidden)?;
+        self.set_auto_timer(other.auto_timer)?;
+        if let Some(width) = other.width {
+            self.set_width(width)?;
+        }
+        if let Some(on) = other.reduce_motion {
+            self.set_reduce_motion(on)?;
+        }
         Ok(())
     }
 

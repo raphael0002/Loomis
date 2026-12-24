@@ -989,7 +989,7 @@ impl Workspace {
     fn cards(&self, project: ProjectId) -> (Card, Option<(Card, Option<String>)>) {
         let model = self.engine.model();
         let logged = i64::try_from(model.logged_minutes(project)).unwrap_or(i64::MAX);
-        let hours = card_of(
+        let mut hours = card_of(
             "Hours",
             logged,
             model
@@ -997,6 +997,10 @@ impl Workspace {
                 .map(|b| (b.amount, b.thresholds.as_slice())),
             &hours_text,
         );
+        if !model.budgets() {
+            // There may be one that this member may not see.
+            "Everyone's time.".clone_into(&mut hours.line);
+        }
         let money = model
             .currency()
             .filter(|_| model.finance())

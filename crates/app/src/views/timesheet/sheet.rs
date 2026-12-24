@@ -1,17 +1,20 @@
 //! What the Timesheet shows of one week, read from the model.
 use std::collections::{BTreeSet, HashMap};
 
+use client::now_ms;
 use domain::{
     Approval, Currency, Day, IssueId, Money, ProjectId, Rate, SheetRow, TimeEntryId, UserId,
-    WeekHours, Work, bill_rate, billable_value, can_approve_week, timesheet, week_hours,
-    week_start,
+    WeekHours, Work, bill_rate, billable_value, can_approve_week, elapsed_minutes, timesheet,
+    week_hours, week_start,
 };
-use protocol::TimeEntryRow;
+use gpui_kit::gpui::Rgba;
+use protocol::{TimeEntryRow, TimeSource};
 
 use crate::views::{
     Workspace,
-    planning::{clock_at, issue_key, today},
+    planning::{issue_key, minute_of_day, today},
     project_header::avatar_slots,
+    timeline::task_colour,
 };
 
 /// Where a row stands: rows already on the grid keep their place, others follow by project name,
@@ -33,6 +36,8 @@ pub(super) struct Share {
     pub(super) name: String,
     pub(super) colour: String,
     pub(super) minutes: u32,
+    /// Those minutes, Monday to Sunday.
+    pub(super) days: [u32; 7],
     pub(super) billable: u32,
     /// What its billable time is worth, for finance members; none when nothing is.
     pub(super) value: Option<String>,
@@ -73,17 +78,28 @@ impl Value {
     }
 }
 
-/// A timer's entry on the calendar.
+/// An entry on the calendar.
+#[derive(Clone)]
 pub(super) struct Block {
     pub(super) id: TimeEntryId,
+    pub(super) issue: IssueId,
     pub(super) title: String,
-    pub(super) colour: String,
+    pub(super) project: String,
+    /// "WEB-101 · Website".
+    pub(super) detail: String,
+    /// The task's, as on the Timeline.
+    pub(super) colour: Rgba,
     /// 0 for Monday.
     pub(super) day: usize,
-    /// Minutes after midnight.
-    pub(super) start: u16,
+    /// Minutes after midnight; none when nobody said when the work began.
+    pub(super) start: Option<u16>,
+    /// So far, for the timer still running.
     pub(super) minutes: u16,
     pub(super) billable: bool,
+    pub(super) note: String,
+    /// Logged by a timer, and one that still runs.
+    pub(super) timed: bool,
+    pub(super) running: bool,
 }
 
 /// Someone else's week, for an admin.
@@ -105,7 +121,10 @@ pub(super) struct Sheet {
     /// Largest first.
     pub(super) projects: Vec<Share>,
     pub(super) money: Option<Value>,
+    /// By day, then start.
     pub(super) blocks: Vec<Block>,
+    /// Whose week it is, and their avatar's colours.
+    pub(super) me: (String, usize),
     pub(super) approval: Option<Approval>,
     pub(super) decided_by: Option<String>,
     /// Whether this person decides anyone's week, and those weeks.
@@ -147,13 +166,6 @@ pub(super) fn place_in(monday: Day, day: Day) -> Option<usize> {
         .filter(|at| *at < 7)
 }
 
-/// Minutes after midnight, on the workspace's clock.
-pub(super) fn minute_of_day(ms: i64) -> Option<u16> {
-    let clock = clock_at(ms);
-    let (hours, minutes) = clock.split_once(':')?;
-    Some(hours.parse::<u16>().ok()? * 60 + minutes.parse::<u16>().ok()?)
-}
-
 impl Workspace {
     /// The week from `monday`, with a row for each issue of `order` even when it holds no time.
     pub(super) fn sheet(&self, monday: Day, order: &[IssueId]) -> Sheet {
@@ -173,7 +185,7 @@ impl Workspace {
             .copied()
             .filter(|e| place_in(monday, e.day).is_some())
             .collect();
-        let (projects, money) = shares(&model, &this_week);
+        let (projects, money) = shares(&model, &this_week, monday);
         let approval = model.week_approval(me, monday);
         let decided_by = approval
             .and_then(|week| week.decided_by)
@@ -189,6 +201,12 @@ impl Workspace {
             projects,
             money,
             blocks: blocks(&model, &this_week, monday),
+            me: (
+                model
+                    .member(me)
+                    .map_or_else(String::new, |member| member.name.clone()),
+                avatar_slots(&model).get(&me).copied().unwrap_or(0),
+            ),
             approval: approval.map(|week| week.status),
             decided_by,
             approver,
@@ -252,7 +270,11 @@ fn tasks(
 }
 
 /// Each project's part of `entries`, and for finance members what their billable time is worth.
-fn shares(model: &client::Model, entries: &[&TimeEntryRow]) -> (Vec<Share>, Option<Value>) {
+fn shares(
+    model: &client::Model,
+    entries: &[&TimeEntryRow],
+    monday: Day,
+) -> (Vec<Share>, Option<Value>) {
     let me = model.me();
     let currency = model.currency().filter(|_| model.finance());
     let rates: Vec<Rate> = model
@@ -297,7 +319,14 @@ fn shares(model: &client::Model, entries: &[&TimeEntryRow]) -> (Vec<Share>, Opti
                 money.minor = money.minor.saturating_add(worth.value.minor());
                 money.unrated = money.unrated.saturating_add(worth.unrated_minutes);
             }
+            let mut days = [0; 7];
+            for work in &works {
+                if let Some(day) = place_in(monday, work.day).and_then(|at| days.get_mut(at)) {
+                    *day += work.minutes;
+                }
+            }
             Some(Share {
+                days,
                 name: project.name.clone(),
                 colour: project.color.clone(),
                 minutes: works.iter().map(|work| work.minutes).sum(),
@@ -312,20 +341,34 @@ fn shares(model: &client::Model, entries: &[&TimeEntryRow]) -> (Vec<Share>, Opti
     (shares, money)
 }
 
-/// The entries a timer timed, which alone know when they began.
+/// The week's entries, the running timer among them as long as it has run.
 fn blocks(model: &client::Model, entries: &[&TimeEntryRow], monday: Day) -> Vec<Block> {
     let mut blocks: Vec<Block> = entries
         .iter()
+        .copied()
+        .chain(model.running_timer())
         .filter_map(|e| {
-            e.ended_ms?;
+            let (issue, project) = (model.issue(e.issue)?, model.project(e.project)?);
+            let running = e.running();
+            let ran = || elapsed_minutes(e.started_ms?, now_ms());
             Some(Block {
                 id: e.id,
-                title: model.issue(e.issue)?.title.clone(),
-                colour: model.project(e.project)?.color.clone(),
+                issue: e.issue,
+                title: issue.title.clone(),
+                project: project.name.clone(),
+                detail: format!("{} · {}", issue_key(model, issue), project.name),
+                colour: task_colour(issue.color.as_deref(), issue.number),
                 day: place_in(monday, e.day)?,
-                start: minute_of_day(e.started_ms?)?,
-                minutes: e.minutes,
+                start: e.started_ms.and_then(minute_of_day),
+                minutes: if running {
+                    ran().unwrap_or(0)
+                } else {
+                    e.minutes
+                },
                 billable: e.billable,
+                note: e.note.clone(),
+                timed: e.source == TimeSource::Timer,
+                running,
             })
         })
         .collect();
@@ -352,7 +395,7 @@ fn team(model: &client::Model, monday: Day) -> (bool, Vec<Person>) {
     let mut people: Vec<Person> = model
         .members()
         .filter(|m| m.status == domain::MembershipStatus::Active)
-        .filter(|m| can_approve_week(&actor, m.user))
+        .filter(|m| can_approve_week(&actor, m.user, model.leads(m.user)))
         .map(|m| {
             let status = model.week_approval(m.user, monday).map(|week| week.status);
             person(m.user, monday, status)
@@ -362,7 +405,9 @@ fn team(model: &client::Model, monday: Day) -> (bool, Vec<Person>) {
     let others = model
         .week_approvals()
         .into_iter()
-        .filter(|week| week.status.waits() && can_approve_week(&actor, week.user))
+        .filter(|week| {
+            week.status.waits() && can_approve_week(&actor, week.user, model.leads(week.user))
+        })
         .filter(|week| {
             !people
                 .iter()

@@ -2,7 +2,7 @@
 //! in. Owners and admins pick one of the IANA names this build knows; the server checks it too.
 use std::sync::LazyLock;
 
-use domain::can_set_time_zone;
+use domain::can_run_workspace;
 use gpui_kit::{Window, prelude::*};
 use protocol::Op;
 
@@ -37,7 +37,7 @@ impl Workspace {
         let model = self.engine.model();
         let allowed = model
             .actor(None)
-            .is_some_and(|actor| can_set_time_zone(&actor));
+            .is_some_and(|actor| can_run_workspace(&actor));
         let current = model.time_zone().to_owned();
         drop(model);
         if !allowed {

@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Actor, DomainError, MembershipStatus, UserId, WorkspaceRole};
+use crate::{Actor, DomainError, MembershipStatus, UserId, can_run_workspace};
 
 /// Longest comment body, in characters.
 pub const COMMENT_MAX: usize = 10_000;
@@ -27,8 +27,7 @@ pub fn can_edit_comment(actor: &Actor, author: UserId) -> bool {
 
 /// The author, or an admin keeping the workspace tidy.
 pub fn can_delete_comment(actor: &Actor, author: UserId) -> bool {
-    actor.status == MembershipStatus::Active
-        && (actor.user == author || actor.workspace_role >= WorkspaceRole::Admin)
+    actor.status == MembershipStatus::Active && (actor.user == author || can_run_workspace(actor))
 }
 
 /// The fixed reaction set: small rows, and every emoji is one the app's fonts draw.

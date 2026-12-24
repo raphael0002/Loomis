@@ -2,11 +2,12 @@
 //! messages Loomis writes, and the job that sends the outbox with retries.
 use std::{path::PathBuf, time::Duration};
 
+use domain::WorkspaceId;
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::db::{self, DbError};
+use crate::db::{self, DbError, Tx};
 
 /// Longest a provider call may take.
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -120,26 +121,75 @@ fn now_ms() -> i64 {
         })
 }
 
+/// Queues one message in the transaction it belongs to, and the job that sends it.
+pub(crate) async fn queue(
+    tx: &mut Tx,
+    workspace: WorkspaceId,
+    to: &str,
+    (subject, text, html): (String, String, String),
+) -> Result<(), DbError> {
+    sqlx::query!(
+        "INSERT INTO mail_outbox (id, workspace_id, to_email, subject, text_body, html_body) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
+        Uuid::now_v7(),
+        workspace.as_uuid(),
+        to,
+        subject,
+        text,
+        html
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query!(
+        "INSERT INTO jobs (id, workspace_id, kind, run_at) VALUES ($1, $2, 'mail', now()) \
+         ON CONFLICT (workspace_id, kind) DO UPDATE SET run_at = least(jobs.run_at, now())",
+        Uuid::now_v7(),
+        workspace.as_uuid()
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Where an invitation's link leads.
+pub(crate) fn invite_link(token: &str) -> String {
+    link(&format!("auth/invite/{token}"))
+}
+
+/// Where a workspace's invite link leads.
+pub(crate) fn join_link(code: &str) -> String {
+    link(&format!("join/{code}"))
+}
+
+fn link(path: &str) -> String {
+    let base = public_url().unwrap_or_else(|| "http://127.0.0.1:8080".to_owned());
+    format!("{}/{path}", base.trim_end_matches('/'))
+}
+
 /// What an invite mail says.
 pub(crate) struct Invite<'a> {
     pub(crate) workspace: &'a str,
-    pub(crate) inviter: &'a str,
+    /// `None` when its person asked for it.
+    pub(crate) inviter: Option<&'a str>,
     pub(crate) email: &'a str,
     pub(crate) link: &'a str,
 }
 
 /// The invite's subject, plain text and HTML.
 pub(crate) fn invite_message(invite: &Invite<'_>) -> (String, String, String) {
-    let subject = format!(
-        "{} invited you to {} on Loomis",
-        invite.inviter, invite.workspace
-    );
+    let subject = match invite.inviter {
+        Some(inviter) => format!("{inviter} invited you to {} on Loomis", invite.workspace),
+        None => format!("Join {} on Loomis", invite.workspace),
+    };
+    let who = match invite.inviter {
+        Some(inviter) => format!("{inviter} invited you to"),
+        None => "You asked to join".to_owned(),
+    };
     let text = format!(
-        "{inviter} invited you to the {workspace} workspace on Loomis.\n\n\
+        "{who} the {workspace} workspace on Loomis.\n\n\
          Open Loomis and sign in with this address: {email}\n\
-         The invite link (expires in 14 days): {link}\n\n\
+         The invite link (expires in 7 days): {link}\n\n\
          If you were not expecting this, ignore it: nothing happens until you sign in.\n",
-        inviter = invite.inviter,
         workspace = invite.workspace,
         email = invite.email,
         link = invite.link
@@ -151,20 +201,20 @@ pub(crate) fn invite_message(invite: &Invite<'_>) -> (String, String, String) {
     <div style="font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#71717A">Loomis</div>
     <h1 style="font-size:22px;margin:12px 0 8px">Join {workspace}</h1>
     <p style="font-size:14px;line-height:1.5;color:#3F3F46;margin:0 0 20px">
-      {inviter} invited you to the <strong>{workspace}</strong> workspace.
+      {who} the <strong>{workspace}</strong> workspace.
     </p>
     <p style="font-size:14px;line-height:1.5;color:#3F3F46;margin:0 0 20px">
       Open Loomis and sign in with <strong>{email}</strong>.
     </p>
     <a href="{link}" style="display:inline-block;background:#5B5BD6;color:#FFFFFF;text-decoration:none;font-size:14px;padding:10px 16px;border-radius:8px">Open the invite</a>
     <p style="font-size:12px;line-height:1.5;color:#71717A;margin:24px 0 0">
-      The link expires in 14 days. If you were not expecting this, ignore it: nothing happens
+      The link expires in 7 days. If you were not expecting this, ignore it: nothing happens
       until you sign in.
     </p>
   </div>
 </body></html>"#,
         workspace = escape(invite.workspace),
-        inviter = escape(invite.inviter),
+        who = escape(&who),
         email = escape(invite.email),
         link = escape(invite.link),
     );

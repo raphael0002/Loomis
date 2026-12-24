@@ -2,7 +2,7 @@
 //! writes. The server's clock decides the minutes; these show the local guess until it answers.
 
 use domain::{Approval, Day, IssueId, TimeEntryId, UserId, elapsed_minutes, week_start};
-use protocol::{Op, TimeEntryRow, TimeSource, WeekApprovalRow};
+use protocol::{Op, Set, TimeEntryRow, TimeSource, WeekApprovalRow};
 
 use super::{Model, Rows};
 use crate::now_ms;
@@ -48,6 +48,9 @@ impl Model {
                 billable,
                 minutes,
                 archived,
+                note,
+                day,
+                started_ms,
             } => {
                 let was = self.shown.time_entries.get(id)?;
                 Some(Op::UpdateTimeEntry {
@@ -55,6 +58,9 @@ impl Model {
                     billable: billable.map(|_| was.billable),
                     minutes: minutes.map(|_| was.minutes),
                     archived: archived.map(|_| was.archived),
+                    note: note.as_ref().map(|_| was.note.clone()),
+                    day: day.map(|_| was.day),
+                    started_ms: started_ms.map(|_| Set::from_option(was.started_ms)),
                 })
             }
             Op::WithdrawWeek { week_start: day } => {
@@ -84,11 +90,16 @@ impl Model {
             } => (*id, *day, *minutes),
             Op::UpdateTimeEntry {
                 id,
-                minutes: Some(minutes),
+                minutes,
                 archived,
+                day,
                 ..
-            } => match self.time_entry(*id) {
-                Some(entry) if !archived.unwrap_or(entry.archived) => (*id, entry.day, *minutes),
+            } if minutes.is_some() || day.is_some() => match self.time_entry(*id) {
+                Some(entry) if !archived.unwrap_or(entry.archived) => (
+                    *id,
+                    day.unwrap_or(entry.day),
+                    minutes.unwrap_or(entry.minutes),
+                ),
                 _ => return true,
             },
             _ => return true,
@@ -170,6 +181,7 @@ pub(super) fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
             minutes,
             note,
             billable,
+            started_ms,
         } => {
             let Some(project) = rows.issues.get(issue).map(|i| i.project) else {
                 return;
@@ -182,7 +194,7 @@ pub(super) fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
                     project,
                     user: me,
                     day: *day,
-                    started_ms: None,
+                    started_ms: *started_ms,
                     ended_ms: None,
                     minutes: *minutes,
                     billable: *billable,
@@ -196,16 +208,23 @@ pub(super) fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
             billable,
             minutes,
             archived,
+            note,
+            day,
+            started_ms,
         } => {
             if let Some(entry) = rows.time_entries.get_mut(id) {
-                if let Some(billable) = billable {
-                    entry.billable = *billable;
+                entry.billable = billable.unwrap_or(entry.billable);
+                entry.minutes = minutes.unwrap_or(entry.minutes);
+                entry.archived = archived.unwrap_or(entry.archived);
+                entry.day = day.unwrap_or(entry.day);
+                if let Some(note) = note {
+                    note.trim().clone_into(&mut entry.note);
                 }
-                if let Some(minutes) = minutes {
-                    entry.minutes = *minutes;
-                }
-                if let Some(archived) = archived {
-                    entry.archived = *archived;
+                if let Some(start) = started_ms.map(Set::into_option) {
+                    // A timer's stop moves with its start.
+                    let moved = start.zip(entry.started_ms).map_or(0, |(to, was)| to - was);
+                    entry.ended_ms = entry.ended_ms.map(|end| end + moved);
+                    entry.started_ms = start;
                 }
             }
         }

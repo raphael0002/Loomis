@@ -100,10 +100,29 @@ pub(super) fn follow_zone(name: &str) {
     });
 }
 
-/// `at` in the workspace's time zone; this computer's before the first sync.
+/// The workspace's time zone; this computer's before the first sync.
+fn zone() -> jiff::tz::TimeZone {
+    ZONE.with_borrow(|zone| zone.as_ref().map(|(_, tz)| tz.clone()))
+        .unwrap_or_else(jiff::tz::TimeZone::system)
+}
+
 fn zoned(at: jiff::Timestamp) -> jiff::ZonedDateTime {
-    let zone = ZONE.with_borrow(|zone| zone.as_ref().map(|(_, tz)| tz.clone()));
-    at.to_zoned_datetime(zone.unwrap_or_else(jiff::tz::TimeZone::system))
+    at.to_zoned_datetime(zone())
+}
+
+/// When the workspace's wall clock reads `minute` minutes after midnight on `day`, in
+/// milliseconds since 1970.
+pub(super) fn ms_at(day: Day, minute: u16) -> Option<i64> {
+    let (year, month, date) = day.ymd();
+    let date = jiff::civil::Date::new(
+        i16::try_from(year).ok()?,
+        i8::try_from(month).ok()?,
+        i8::try_from(date).ok()?,
+    );
+    let (hour, minute) = (minute / 60, minute % 60);
+    let time = jiff::civil::Time::new(hour.try_into().ok()?, minute.try_into().ok()?, 0, 0);
+    let at = date.ok()?.to_datetime(time.ok()?).to_zoned_datetime(zone());
+    Some(at.ok()?.timestamp().as_millisecond())
 }
 
 /// Now in the workspace's time zone; this computer's before the first sync.
@@ -157,6 +176,13 @@ pub(super) fn day_at(ms: i64) -> Day {
         .ok()
         .and_then(|at| day_of(&zoned(at)))
         .unwrap_or_else(|| Day::from_ms(ms))
+}
+
+/// Minutes after midnight on the workspace's clock at `ms`.
+pub(super) fn minute_of_day(ms: i64) -> Option<u16> {
+    let clock = clock_at(ms);
+    let (hours, minutes) = clock.split_once(':')?;
+    Some(hours.parse::<u16>().ok()? * 60 + minutes.parse::<u16>().ok()?)
 }
 
 /// Today in the workspace's time zone; this computer's before the first sync.

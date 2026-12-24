@@ -1,0 +1,147 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE time_entries\n               SET minutes = COALESCE($2, minutes), billable = COALESCE($4, billable),\n                   archived_at = CASE WHEN $3::boolean IS NULL THEN archived_at\n                                      WHEN $3 THEN COALESCE(archived_at, now()) END,\n                   note = COALESCE($5, note),\n                   work_date = COALESCE(DATE '1970-01-01' + $6::integer, work_date),\n                   -- A timer's stop moves with its start.\n                   ended_at = CASE WHEN $7::boolean AND started_at IS NOT NULL\n                                   THEN ended_at + (TIMESTAMPTZ 'epoch'\n                                       + $8::bigint * INTERVAL '1 millisecond' - started_at)\n                                   ELSE ended_at END,\n                   started_at = CASE WHEN $7\n                                     THEN TIMESTAMPTZ 'epoch' + $8 * INTERVAL '1 millisecond'\n                                     ELSE started_at END\n               WHERE id = $1\n               RETURNING id, issue_id, project_id, user_id,\n                   work_date - DATE '1970-01-01' AS \"day!\",\n                   (extract(epoch FROM started_at) * 1000)::bigint AS started_ms,\n                   (extract(epoch FROM ended_at) * 1000)::bigint AS ended_ms,\n                   minutes, billable, note, source, archived_at IS NOT NULL AS \"archived!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "time_entries",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "issue_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "time_entries",
+            "name": "issue_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "project_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "time_entries",
+            "name": "project_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "time_entries",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "day!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "started_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "ended_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "minutes",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "time_entries",
+            "name": "minutes"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "billable",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "time_entries",
+            "name": "billable"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "note",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "time_entries",
+            "name": "note"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "source",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "time_entries",
+            "name": "source"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "archived!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Bool",
+        "Bool",
+        "Text",
+        "Int4",
+        "Bool",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      false,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "3dae07d56ec2bc6a741ca4f081ffa9c943d876ccfed652d2167c627459ed876b"
+}

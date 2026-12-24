@@ -115,7 +115,7 @@ impl Bar {
     }
 }
 
-fn toggle<T: PartialEq>(options: &mut Vec<T>, value: T) {
+pub(super) fn toggle<T: PartialEq>(options: &mut Vec<T>, value: T) {
     match options.iter().position(|option| *option == value) {
         Some(at) => {
             options.remove(at);
@@ -151,7 +151,11 @@ fn choice(label: impl Into<SharedString>, value: Value, detail: Option<&'static 
 }
 
 impl Workspace {
-    fn change_view(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut ViewState)) {
+    pub(super) fn change_view(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut ViewState),
+    ) {
         change(&mut self.view);
         self.view.rev += 1;
         cx.notify();
@@ -177,7 +181,6 @@ impl Workspace {
             Value::Type(kind) => toggle(&mut view.filter.types, kind),
             Value::Grouping(_)
             | Value::Order(_)
-            | Value::Role(_)
             | Value::ProjectRole(_)
             | Value::Reaction(_)
             | Value::Label(_)
@@ -187,6 +190,7 @@ impl Workspace {
             | Value::Due(_)
             | Value::Estimate(_)
             | Value::Minutes(_)
+            | Value::UsualDay(_)
             | Value::EntryBillable(_)
             | Value::RemoveEntry
             | Value::ClearBudget
@@ -196,7 +200,8 @@ impl Workspace {
             | Value::NewIssue
             | Value::Color(_)
             | Value::Health(_)
-            | Value::Project(_) => {}
+            | Value::Project(_)
+            | Value::Invite => {}
         });
     }
 
@@ -213,7 +218,6 @@ impl Workspace {
             | Value::Priority(_)
             | Value::Assignee(_)
             | Value::Type(_)
-            | Value::Role(_)
             | Value::ProjectRole(_)
             | Value::Reaction(_)
             | Value::Label(_)
@@ -222,6 +226,7 @@ impl Workspace {
             | Value::Due(_)
             | Value::Estimate(_)
             | Value::Minutes(_)
+            | Value::UsualDay(_)
             | Value::EntryBillable(_)
             | Value::RemoveEntry
             | Value::ClearBudget
@@ -231,7 +236,8 @@ impl Workspace {
             | Value::NewIssue
             | Value::Color(_)
             | Value::Health(_)
-            | Value::Project(_) => {}
+            | Value::Project(_)
+            | Value::Invite => {}
         });
     }
 
@@ -486,7 +492,7 @@ impl Workspace {
             return;
         }
         match self.list.fold_all() {
-            Some(true) => self.focus.focus(window, cx),
+            Some(true) => self.page_focus().focus(window, cx),
             Some(false) => {}
             None => return,
         }
@@ -495,7 +501,7 @@ impl Workspace {
 
     /// The list's keys act only while the list itself shows, not under another page.
     fn list_keys(&self) -> bool {
-        self.layout == domain::Layout::List && !self.screen_open()
+        self.shown_layout() == Some(domain::Layout::List)
     }
 }
 
@@ -546,71 +552,22 @@ pub(super) fn render(
             })
             .collect::<Vec<_>>()
     });
-    let filter = Button::new("filter")
-        .debug_selector(|| "filter".to_owned())
-        .outline()
-        .accessibility_label(label.clone())
-        .track_focus(&this.bar.filter)
-        .flex_none()
-        .h(px(36.))
-        .px(px(12.))
-        .gap(px(7.))
-        .rounded(px(10.))
-        .border_color(page.b2)
-        .bg(if on == 0 { page.card } else { page.seg })
-        .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(page.tx)
-        .aria_expanded(this.bar.menu.is_some())
-        .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-            if !menu::same_press(this.bar.closed_at.take(), event) {
-                this.toggle_filter_menu(window, cx);
-            }
-        }))
-        .child(
-            svg()
-                .path(IconName::ListFilter.path())
-                .size(px(15.))
-                .text_color(page.tx),
-        )
-        .child(ui::words(label))
-        .child(
-            svg()
-                .path(IconName::ChevronDown.path())
-                .size(px(12.))
-                .text_color(page.tx)
-                .opacity(0.6),
-        );
-    div()
-        .id("view-bar")
-        .role(Role::Toolbar)
-        .aria_label(saved.map_or_else(|| "View".to_owned(), |name| format!("View {name}")))
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_end()
-        .gap(px(10.))
-        .children(search.map(|search| {
-            div().debug_selector(|| "search-tasks".to_owned()).child(
-                // Kit's own `h` sizes multi-line inputs only; the box takes its height from `Styled`.
-                Styled::h(Input::new(&search), px(36.))
-                    .aria_label("Search tasks")
-                    .prefix(
-                        svg()
-                            .path(IconName::Search.path())
-                            .size(px(15.))
-                            .text_color(page.mu),
-                    )
-                    .w(px(240.))
-                    .px(px(12.))
-                    .gap(px(8.))
-                    .rounded(px(10.))
-                    .border_color(page.b2)
-                    .bg(page.card)
-                    .text_color(page.tx)
-                    .text_size(px(13.)),
-            )
-        }))
+    let filter = menu_button(
+        "filter",
+        label,
+        IconName::ListFilter.path(),
+        &this.bar.filter,
+        &page,
+    )
+    .when(on > 0, |button| button.bg(page.seg))
+    .aria_expanded(this.bar.menu.is_some())
+    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+        if !menu::same_press(this.bar.closed_at.take(), event) {
+            this.toggle_filter_menu(window, cx);
+        }
+    }));
+    frame(saved.map_or_else(|| "View".to_owned(), |name| format!("View {name}")))
+        .children(search.map(|search| search_field(&search, &page)))
         .child(
             div()
                 .relative()
@@ -618,6 +575,79 @@ pub(super) fn render(
                 .child(spots::name("filter"))
                 .child(filter)
                 .children(menu.map(|rows| filter_menu(rows, &p, cx))),
+        )
+}
+
+/// The toolbar's end: the search, then the page's menus.
+pub(super) fn frame(label: impl Into<SharedString>) -> Stateful<Div> {
+    div()
+        .id("view-bar")
+        .role(Role::Toolbar)
+        .aria_label(label)
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_end()
+        .gap(px(10.))
+}
+
+/// The toolbar's search field, 240 px wide where there is room.
+pub(super) fn search_field(search: &Entity<InputState>, page: &tokens::PageColors) -> Div {
+    let field = div().flex_1().min_w(px(100.)).max_w(px(240.));
+    field.debug_selector(|| "search-tasks".to_owned()).child(
+        // Kit's own `h` sizes multi-line inputs only; the box takes its height from `Styled`.
+        Styled::h(Input::new(search), px(36.))
+            .aria_label("Search tasks")
+            .prefix(
+                svg()
+                    .path(IconName::Search.path())
+                    .size(px(15.))
+                    .text_color(page.mu),
+            )
+            .w_full()
+            .px(px(12.))
+            .gap(px(8.))
+            .rounded(px(10.))
+            .border_color(page.b2)
+            .bg(page.card)
+            .text_color(page.tx)
+            .text_size(px(13.)),
+    )
+}
+
+/// A toolbar button that opens a menu: its icon, its words and a chevron. The caller adds the
+/// click.
+pub(super) fn menu_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    icon: SharedString,
+    focus: &FocusHandle,
+    page: &tokens::PageColors,
+) -> Button {
+    let label = label.into();
+    Button::new(id)
+        .debug_selector(move || id.to_owned())
+        .outline()
+        .accessibility_label(label.clone())
+        .track_focus(focus)
+        .flex_none()
+        .h(px(36.))
+        .px(px(12.))
+        .gap(px(7.))
+        .rounded(px(10.))
+        .border_color(page.b2)
+        .bg(page.card)
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(page.tx)
+        .child(svg().path(icon).size(px(15.)).text_color(page.tx))
+        .child(ui::words(label))
+        .child(
+            svg()
+                .path(IconName::ChevronDown.path())
+                .size(px(12.))
+                .text_color(page.tx)
+                .opacity(0.6),
         )
 }
 

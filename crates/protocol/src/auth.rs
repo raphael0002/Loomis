@@ -2,13 +2,26 @@
 //! secrets do not implement `Debug`, so they cannot end up in logs.
 use domain::{IssueId, ProjectId, UserId, WorkspaceId, WorkspaceRole};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+use crate::Secret;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     Google,
     Microsoft,
     GitHub,
+}
+
+impl Provider {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Google => "Google",
+            Self::Microsoft => "Microsoft",
+            Self::GitHub => "GitHub",
+        }
+    }
 }
 
 /// Where the client sends the browser; served by the Loomis server so clients need no config.
@@ -90,4 +103,147 @@ impl AttachTo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentLink {
     pub path: String,
+}
+
+/// What an entry of the audit log is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditKind {
+    Role,
+    Member,
+    /// Asked for, it finds the sign-ins too.
+    Security,
+    /// Someone took private data out.
+    Private,
+    SignIn,
+    /// A kind from a newer server.
+    #[serde(other)]
+    Unknown,
+}
+
+impl AuditKind {
+    /// As it is stored and asked for.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Role => "role",
+            Self::Member => "member",
+            Self::Security => "security",
+            Self::Private => "private",
+            Self::SignIn => "sign_in",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// `GET /workspaces/{id}/audit`: which entries, newest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditQuery {
+    pub kind: Option<AuditKind>,
+    /// Text in the entry or the name of who did it.
+    pub q: Option<String>,
+    /// The last entry of the page before.
+    pub before: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditPage {
+    pub entries: Vec<AuditEntry>,
+    /// Whether older ones follow.
+    pub more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditEntry {
+    pub id: Uuid,
+    /// Milliseconds since 1970.
+    pub at_ms: i64,
+    /// `None` when nobody signed in did it.
+    pub actor: Option<UserId>,
+    pub kind: AuditKind,
+    pub what: String,
+    /// Empty when it was not done from a named device.
+    pub device: String,
+}
+
+/// `GET /workspaces/{id}/invite-link`: the page where people of the company ask to join.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteLink {
+    /// `None` while it is off or has run out.
+    pub url: Option<String>,
+    /// Whose addresses may use it; `None` when the owner's is at a public mail service, and then
+    /// it cannot be turned on.
+    pub domain: Option<String>,
+    /// Milliseconds since 1970.
+    pub expires_ms: Option<i64>,
+}
+
+/// `PUT /workspaces/{id}/invite-link`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InviteLinkChange {
+    /// Works for another `domain::INVITE_DAYS` days; one that is on keeps its address.
+    On,
+    Off,
+    /// Another address in place of the one that is on, which stops working.
+    Reset,
+}
+
+/// `GET /sessions`: one of the caller's own live sign-ins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRow {
+    pub id: Uuid,
+    /// Empty when the device gave no name.
+    pub device: String,
+    /// Milliseconds since 1970.
+    pub created_ms: i64,
+    pub last_used_ms: i64,
+    /// The one that asked.
+    pub current: bool,
+}
+
+/// `POST /workspaces`: a new workspace, owned by the caller. The answer is its `MyWorkspace`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewWorkspace {
+    pub name: String,
+}
+
+/// `POST /api/v1/tokens`: a token that acts as the caller in one workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewApiToken {
+    pub workspace: WorkspaceId,
+    pub name: String,
+}
+
+/// The answer to it, the only time the token itself is sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MadeApiToken {
+    pub id: Uuid,
+    pub name: String,
+    pub token: Secret,
+}
+
+/// `GET /api/v1/tokens`: one of the caller's own tokens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiTokenRow {
+    pub id: Uuid,
+    pub name: String,
+    /// Milliseconds since 1970; `None` until it is used.
+    pub last_used_ms: Option<i64>,
+    pub revoked: bool,
+}
+
+/// `POST /api/v1/workspaces/{id}/projects/{id}/import`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportRequest {
+    /// `domain::ImportFormat::name`.
+    pub format: String,
+    pub csv: String,
+}
+
+/// What an import did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportDone {
+    pub made: u32,
+    /// Rows that were imported before and are kept as they are.
+    pub kept: u32,
 }

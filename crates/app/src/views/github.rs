@@ -4,6 +4,7 @@
 //! lists the branches, pull requests and commits that name the issue; Shift+B copies a branch
 //! name for it. GitHub does the linking: this file only shows it.
 mod activity;
+mod charts;
 mod connect;
 
 pub(in crate::views) use connect::Connect;
@@ -11,6 +12,7 @@ pub(in crate::views) use connect::Connect;
 use std::collections::HashMap;
 
 use crate::scale::px;
+use crate::theme::wave::zone;
 use domain::{Action, GitLinkId, ProjectId, RepoId, Target, branch_name, can, repo_name};
 use gpui_kit::{
     AnyElement, ClipboardItem, Div, Entity, FocusHandle, FontWeight, Role, SharedString, Stateful,
@@ -166,7 +168,7 @@ impl Workspace {
     }
 
     /// Whether this user may connect and disconnect `project`'s repos: its managers.
-    fn may_connect(&self, project: ProjectId) -> bool {
+    pub(super) fn may_connect(&self, project: ProjectId) -> bool {
         let model = self.engine.model();
         let (Some(actor), Some(row)) = (model.actor(Some(project)), model.project(project)) else {
             return false;
@@ -572,7 +574,6 @@ pub(super) fn render(
 ) -> Option<AnyElement> {
     this.github.as_ref()?;
     let p = theme::palette(cx);
-    let page = tokens::page(p.mode);
     let project = this.selected?;
     let may = this.may_connect(project);
     let (key, name, repos) = {
@@ -603,13 +604,23 @@ pub(super) fn render(
     let known = |id: &RepoId| repos.iter().any(|repo| repo.id == *id);
     screen.rows.retain(|id, _| known(id));
     screen.repo = screen.repo.filter(known);
-    let header = header([this.title.clone(), name.into()], repos.len(), &page);
+    let header = zone("github-header", &p, |p| {
+        header(
+            [this.title.clone(), name.into()],
+            repos.len(),
+            &tokens::page(p.mode),
+        )
+    });
+    let connected = !repos.is_empty();
+    let width = this.page_width(window);
     let lists = activity::render(this, project, may, window, &p, cx)?;
     let body = match lists.list {
         Some(list) => rise("git-list-in", list, 0).into_any_element(),
         None => settings(this, &key, repos, (may, window), cx)?.into_any_element(),
     };
     let screen = this.github.as_ref()?;
+    let charts = (connected && screen.tab == activity::Tab::Pulls)
+        .then(|| charts::render(&lists.seen, width, &p, window, cx));
     Some(
         div()
             .id("github")
@@ -622,7 +633,6 @@ pub(super) fn render(
             .h_full()
             .overflow_y_scroll()
             .track_scroll(&screen.walk.scroll)
-            .bg(page.bg)
             .child(
                 div()
                     .pt(px(22.))
@@ -634,7 +644,8 @@ pub(super) fn render(
                     .child(header)
                     .child(rise("git-summary-in", lists.strip, 0))
                     .child(lists.toolbar)
-                    .child(body),
+                    .child(body)
+                    .children(charts),
             )
             .into_any_element(),
     )

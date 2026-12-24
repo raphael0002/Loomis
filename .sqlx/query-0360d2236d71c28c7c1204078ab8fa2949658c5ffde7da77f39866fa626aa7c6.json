@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE invitations SET cancelled_at = now() WHERE email = $1 AND used_at IS NULL AND cancelled_at IS NULL AND expires_at <= now() RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "invitations",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0360d2236d71c28c7c1204078ab8fa2949658c5ffde7da77f39866fa626aa7c6"
+}

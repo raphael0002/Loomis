@@ -9,6 +9,7 @@ mod docs;
 mod github;
 mod history;
 mod home;
+mod import;
 mod inbox;
 mod insights;
 mod list;
@@ -29,6 +30,7 @@ mod reports;
 mod scroll;
 mod sidebar;
 mod sprints;
+mod team;
 mod thread;
 mod time;
 mod time_zone;
@@ -37,6 +39,7 @@ mod timesheet;
 mod title_bar;
 mod triage;
 mod view_bar;
+mod workspaces;
 
 use std::{
     collections::VecDeque,
@@ -46,7 +49,7 @@ use std::{
 use crate::scale::px;
 use client::{Connection, Engine, EngineError, Prefs, Status, Trouble};
 use domain::{
-    Action, Day, IssueId, Layout, PlanItem, ProjectId, Target, TemplateId, WorkspaceRole, can,
+    Action, Day, IssueId, Layout, Level, Permission, PlanItem, ProjectId, Target, TemplateId, can,
     loggable,
 };
 use gpui_kit::component::{
@@ -54,10 +57,11 @@ use gpui_kit::component::{
     button::{ButtonCustomVariant, ButtonVariants as _},
 };
 use gpui_kit::{
-    AnyWindowHandle, App, ElementId, Entity, EventEmitter, FocusHandle, KeyBinding, MouseButton,
-    MouseMoveEvent, Role, SharedString, Task, Window, actions, div, prelude::*,
+    AnyView, AnyWindowHandle, App, ClickEvent, ElementId, Entity, EventEmitter, FocusHandle,
+    KeyBinding, MouseButton, MouseMoveEvent, Role, SharedString, Task, Window, actions, div,
+    prelude::*,
 };
-use protocol::{Op, RejectCode};
+use protocol::{InvitationState, MyWorkspace, Op, RejectCode};
 
 use crate::{motion, spots, theme, ui, ui::tokens};
 use list::IssueList;
@@ -67,6 +71,7 @@ actions!(
     loomis,
     [
         CreateProject,
+        CreateWorkspace,
         CreateIssue,
         Dismiss,
         NextIssue,
@@ -99,9 +104,6 @@ actions!(
         SaveView,
         DeleteView,
         OpenPalette,
-        ToggleSync,
-        ToggleWorkspaceMenu,
-        ToggleSearchMenu,
         LogOut,
         ToggleSidebar,
         TogglePin,
@@ -193,7 +195,8 @@ actions!(
         SetProjectLead,
         SetProjectHealth,
         ArchiveProject,
-        RestoreProject
+        RestoreProject,
+        ImportTasks
     ]
 );
 
@@ -208,11 +211,21 @@ pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-enter", new_issue::SubmitIssue, Some("NewIssue")),
         KeyBinding::new("ctrl-enter", new_project::SubmitProject, Some("NewProject")),
+        KeyBinding::new("ctrl-enter", import::SubmitImport, Some("ImportTasks")),
         KeyBinding::new("tab", FocusNext, Some("NewProject > Input")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("NewProject > Input")),
+        KeyBinding::new(
+            "ctrl-enter",
+            workspaces::SubmitWorkspace,
+            Some("NewWorkspace"),
+        ),
+        KeyBinding::new("tab", FocusNext, Some("NewWorkspace > Input")),
+        KeyBinding::new("shift-tab", FocusPrevious, Some("NewWorkspace > Input")),
         // The description would otherwise indent on Tab and trap the keyboard in the dialog.
         KeyBinding::new("tab", FocusNext, Some("NewIssue > Input")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("NewIssue > Input")),
+        KeyBinding::new("tab", FocusNext, Some("SettingsDialog > Input")),
+        KeyBinding::new("shift-tab", FocusPrevious, Some("SettingsDialog > Input")),
         KeyBinding::new("up", picker::Up, Some("Picker > Input")),
         KeyBinding::new("down", picker::Down, Some("Picker > Input")),
         KeyBinding::new("up", mention::Up, Some("Mention > Input")),
@@ -234,6 +247,8 @@ pub(crate) enum WorkspaceEvent {
     SignOut,
     /// The server refused the access token; the shell refreshes it at once.
     NeedsAuth,
+    /// The person goes to another of their workspaces.
+    Open(MyWorkspace),
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -244,12 +259,16 @@ impl EventEmitter<WorkspaceEvent> for Workspace {}
 )]
 pub(crate) struct Workspace {
     engine: Engine,
+    /// The server reports the open page draws from.
+    watched: Vec<client::InsightsOf>,
     title: SharedString,
     user_name: SharedString,
     focus: FocusHandle,
     selected: Option<ProjectId>,
     sidebar: sidebar::Focus,
-    dialog: Option<Entity<NewProject>>,
+    dialog: Option<AnyView>,
+    /// Every workspace this person is in, once the server has said.
+    workspaces: Vec<MyWorkspace>,
     issue_dialog: Option<Entity<new_issue::NewIssue>>,
     list: IssueList,
     board: board::Board,
@@ -277,6 +296,8 @@ pub(crate) struct Workspace {
     narrow: bool,
     /// The People screen, shown instead of the issues while open.
     people: Option<people::People>,
+    /// Settings' Roles, with the changes not saved yet.
+    roles: people::Roles,
     /// The Inbox, shown instead of the issues while open.
     inbox: Option<inbox::Inbox>,
     /// Time & budget, shown instead of the issues while open.
@@ -307,8 +328,8 @@ pub(crate) struct Workspace {
     /// The places behind and ahead of this one, for Back and Forward.
     history: history::History,
     title_focus: title_bar::Focus,
-    /// The title bar popover open now: sync status or the workspace menu.
-    title_menu: Option<title_bar::Menu>,
+    /// The title bar's menus and the sidebar's account menu.
+    title_menu: menu::Menu<title_bar::Menu>,
     /// Newest last; Ctrl+Z takes back the newest.
     undo: VecDeque<Step>,
     next_step: u64,
@@ -382,15 +403,19 @@ impl Workspace {
             .map(|p| p.id)
             .min();
         let connection = engine.watch().borrow().connection;
+        let title = (engine.model().workspace()).map_or(title, |row| row.name.clone().into());
         planning::follow_zone(engine.model().time_zone());
+        Self::follow_prefs(&prefs, cx);
         Self {
             engine,
+            watched: Vec::new(),
             title,
             user_name,
             focus,
             selected,
             sidebar: sidebar::Focus::new(cx),
             dialog: None,
+            workspaces: Vec::new(),
             issue_dialog: None,
             list: IssueList::new(cx),
             board: board::Board::new(),
@@ -409,6 +434,7 @@ impl Workspace {
             peek: false,
             narrow: false,
             people: None,
+            roles: people::Roles::default(),
             inbox: None,
             budget: None,
             insights: None,
@@ -424,7 +450,7 @@ impl Workspace {
             timeline: None,
             history: history::History::default(),
             title_focus: title_bar::Focus::new(cx),
-            title_menu: None,
+            title_menu: menu::Menu::new(),
             undo: VecDeque::new(),
             next_step: 0,
             toasts: VecDeque::new(),
@@ -445,20 +471,60 @@ impl Workspace {
         &self.engine
     }
 
-    /// Opens `menu`, or closes it when open; only one title bar popover is open at a time.
-    fn toggle_title_menu(&mut self, menu: title_bar::Menu, cx: &mut Context<Self>) {
-        self.title_menu = if self.title_menu == Some(menu) {
-            None
-        } else {
-            Some(menu)
-        };
+    /// The button of `menu`: opens it on its first row, or closes it, unless this same press
+    /// already closed it.
+    fn press_title_menu(
+        &mut self,
+        menu: title_bar::Menu,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.title_menu.just_closed(event) == Some(menu) {
+            return;
+        }
+        if self.title_menu.is_open(menu) {
+            self.close_title_menu(window, cx);
+            return;
+        }
+        self.close_menus(window, cx);
+        let (rows, first) = title_bar::rows(self, menu);
+        self.title_menu.open(menu, rows, first, window, cx);
+        if menu == title_bar::Menu::Workspace {
+            self.load_workspaces(window, cx);
+        }
         cx.notify();
     }
 
-    /// Closes the title bar's menus and signs out (the Log out row of the workspace menu).
-    fn log_out(&mut self, cx: &mut Context<Self>) {
-        self.title_menu = None;
-        self.sign_out(cx);
+    /// The workspace menu while open gets a row for each workspace the server just named.
+    fn renew_workspace_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let menu = title_bar::Menu::Workspace;
+        let (rows, first) = title_bar::rows(self, menu);
+        if self.title_menu.is_open(menu) && self.title_menu.rows().len() != rows {
+            self.title_menu.open(menu, rows, first, window, cx);
+            cx.notify();
+        }
+    }
+
+    /// True if one of the title bar's menus was open; focus goes back to its button.
+    fn close_title_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.title_menu.close() else {
+            return false;
+        };
+        title_bar::button_of(self, menu).focus(window, cx);
+        cx.notify();
+        true
+    }
+
+    /// Something else opens over the page: whatever menu is open closes first.
+    fn close_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.bar.drop_menu();
+        self.close_title_menu(window, cx);
+        self.close_insights_menu(window, cx);
+        self.close_reports_menu(window, cx);
+        self.close_timesheet_menu(window, cx);
+        self.close_page_menu(window, cx);
+        self.close_work_menu(window, cx);
     }
 
     /// Signs out. With writes still waiting for the server the first press warns, since signing
@@ -511,6 +577,7 @@ impl Workspace {
         if let Some(text) = text {
             self.show_toast(text, cx);
         }
+        self.follow_name(window, cx);
         self.run_hook_jobs(cx);
         self.announce_arrivals(window, cx);
         self.leave_archived(window, cx);
@@ -521,7 +588,15 @@ impl Workspace {
         if connection == Connection::NeedsAuth && self.connection != Connection::NeedsAuth {
             cx.emit(WorkspaceEvent::NeedsAuth);
         }
+        if connection == Connection::Online && self.connection != Connection::Online {
+            self.load_workspaces(window, cx);
+        }
         self.connection = connection;
+        let model = self.engine.model();
+        if let Some(me) = model.member(model.me()) {
+            self.user_name = me.name.clone().into();
+        }
+        drop(model);
         self.timer_changed(cx);
         if self.drawn != Some(status) {
             cx.notify();
@@ -788,6 +863,7 @@ impl Workspace {
         if !self.can_write(cx) {
             return;
         }
+        self.close_menus(window, cx);
         let taken = self.engine.model().projects().count();
         let dialog = cx.new(|cx| NewProject::new(taken, window, cx));
         cx.subscribe_in(&dialog, window, |this, _, Submitted(op), window, cx| {
@@ -799,14 +875,14 @@ impl Workspace {
             this.focus.focus(window, cx);
         })
         .detach();
-        self.dialog = Some(dialog);
+        self.dialog = Some(dialog.into());
         cx.notify();
     }
 
     /// The open dialog over its scrim, if any: one at a time.
     fn dialog_layer(&self) -> Option<gpui_kit::AnyElement> {
-        let issue = self.issue_dialog.clone().map(gpui_kit::AnyView::from);
-        let dialog = issue.or_else(|| self.dialog.clone().map(gpui_kit::AnyView::from))?;
+        let issue = self.issue_dialog.clone().map(AnyView::from);
+        let dialog = issue.or_else(|| self.dialog.clone())?;
         Some(motion::overlay_in("dialog-in", dialog).into_any_element())
     }
 
@@ -840,8 +916,9 @@ impl Workspace {
                 .collect();
             let slots = project_header::avatar_slots(&model);
             let mut people: Vec<_> = model
-                .members()
-                .filter(|m| m.status == domain::MembershipStatus::Active)
+                .project(project)
+                .into_iter()
+                .flat_map(|project| model.readers(project))
                 .map(|member| new_issue::Person {
                     user: member.user,
                     name: member.name.clone().into(),
@@ -933,6 +1010,7 @@ impl Workspace {
             self.show_toast("Create a project first: press Ctrl+Shift+N.", cx);
             return;
         };
+        self.close_menus(window, cx);
         self.close_people(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
@@ -971,12 +1049,16 @@ impl Workspace {
         }
     }
 
+    /// How the issues on screen are laid out: the project's, or My tasks' own while it is open.
+    /// `None` under any other page.
+    fn shown_layout(&self) -> Option<Layout> {
+        self.work_layout()
+            .or_else(|| (!self.screen_open()).then_some(self.layout))
+    }
+
     /// The selected issue in the current layout, if it is shown.
     fn selection(&self) -> Option<domain::IssueId> {
-        if self.screen_open() {
-            return None;
-        }
-        match self.layout {
+        match self.shown_layout()? {
             Layout::List => self.list.active(),
             Layout::Board => self.board.active(),
         }
@@ -1146,11 +1228,14 @@ impl Workspace {
         if self.insights.is_some() {
             return;
         }
-        if self.mine.is_some() {
+        if self.showing(mine::Kind::Home) {
             return self.step_mine(rows, window, cx);
         }
-        if self.reports.is_some() || self.timesheet.is_some() {
+        if self.reports.is_some() {
             return;
+        }
+        if self.timesheet.is_some() {
+            return self.enter_calendar(window, cx);
         }
         if self.docs.is_some() {
             return self.step_docs(rows, window, cx);
@@ -1173,11 +1258,11 @@ impl Workspace {
             }
             return self.shift_bar(i32::try_from(columns).unwrap_or(0), window, cx);
         }
-        match self.layout {
-            Layout::List if columns == 0 => self.list.step(rows, window, cx),
-            Layout::List => return,
-            Layout::Board if columns == 0 => self.board.step_row(rows, window, cx),
-            Layout::Board => self.board.step_column(columns, window, cx),
+        match self.shown_layout() {
+            Some(Layout::List) if columns == 0 => self.list.step(rows, window, cx),
+            Some(Layout::Board) if columns == 0 => self.board.step_row(rows, window, cx),
+            Some(Layout::Board) => self.board.step_column(columns, window, cx),
+            Some(Layout::List) | None => return,
         }
         self.follow_selection(window, cx);
     }
@@ -1209,6 +1294,9 @@ impl Workspace {
     /// or view name, description edit, title edit, the X selection, panel, then the newest toast.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
+        if self.let_go(cx) {
+            return;
+        }
         if self.bar.menu_open() {
             return self.close_filter_menu(window, cx);
         }
@@ -1219,14 +1307,8 @@ impl Workspace {
         {
             return;
         }
-        if let Some(menu) = self.title_menu.take() {
-            // Back to the button that opened it, as the account menu took focus.
-            if menu == title_bar::Menu::Account {
-                self.sidebar.account.focus(window, cx);
-            }
-            return;
-        }
-        if self.close_palette(window, cx)
+        if self.close_title_menu(window, cx)
+            || self.close_palette(window, cx)
             || self.close_picker(window, cx)
             || self.close_completing(window, cx)
         {
@@ -1237,8 +1319,8 @@ impl Workspace {
             self.focus.focus(window, cx);
             return;
         }
-        if self.close_invite() {
-            return self.focus_first_person(window, cx);
+        if self.close_people_popup(window, cx) {
+            return;
         }
         if self.dialog.take().is_some()
             || self.issue_dialog.take().is_some()
@@ -1257,6 +1339,7 @@ impl Workspace {
             // The sheet lies over the page.
             || (self.sheet_fits() && self.panel_shown() && self.close_panel(window, cx))
             || self.close_people(window, cx)
+            || self.leave_details(window, cx)
             || self.close_inbox(window, cx)
             || self.close_budget(window, cx)
             || self.close_insights(window, cx)
@@ -1278,7 +1361,17 @@ impl Workspace {
 
 /// As [`refused`], for time on `day`: a far-off day, a week sent for approval or a full day.
 fn refused_time(model: &client::Model, op: &Op, day: Option<Day>) -> Option<&'static str> {
-    let new = matches!(op, Op::LogTime { .. });
+    // An entry that moves takes time to its new day, too.
+    let to = match op {
+        Op::UpdateTimeEntry { day: to, .. } => to.filter(|to| Some(*to) != day),
+        _ => None,
+    };
+    let new = to.is_some() || matches!(op, Op::LogTime { .. });
+    let day = if day.is_some_and(|day| model.week_locked(day)) {
+        day
+    } else {
+        to.or(day)
+    };
     if new && day.is_some_and(|day| !loggable(day, planning::today())) {
         Some("Time can be logged from 1 year back to 1 week ahead, so that was not saved.")
     } else if day.is_some_and(|day| model.week_locked(day)) {
@@ -1316,6 +1409,17 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::SetMemberRole { .. }
         | Op::ArchiveMember { .. }
         | Op::SetProjectRole { .. }
+        | Op::SaveRole { .. }
+        | Op::AssignRole { .. }
+        | Op::SetLead { .. }
+        | Op::Invite { .. }
+        | Op::ResendInvitation { .. }
+        | Op::CancelInvitation { .. }
+        | Op::SignOutMember { .. }
+        | Op::SetProfile { .. }
+        | Op::SetWeekHours { .. }
+        | Op::RenameWorkspace { .. }
+        | Op::SetSecurity { .. }
         // The server checks these; the app offers them only to people who may use them.
         | Op::CreateLabel { .. }
         | Op::CreateMilestone { .. }
@@ -1379,9 +1483,12 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         assignee: issue.assignee,
     };
     if can(&actor, Action::EditIssue, &target) {
-        return None;
+        let dates = matches!(op, Op::UpdateIssue { patch, .. }
+            if patch.due.is_some() || patch.start.is_some());
+        return (dates && !can(&actor, Action::PlanTimeline, &target))
+            .then_some("You can't change dates in this project.");
     }
-    Some(if actor.workspace_role == WorkspaceRole::Guest {
+    Some(if actor.rights.level(Permission::EditTasks) == Level::Own {
         "You can edit only issues assigned to you."
     } else {
         "You can view this project's issues but not edit them."
@@ -1414,9 +1521,16 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         Op::SaveView { id, .. } | Op::ArchiveView { id, .. } => model
             .view(*id)
             .is_some_and(|view| model.is_open(view.project)),
-        Op::SetMemberRole { user, .. } | Op::ArchiveMember { user, .. } => {
-            model.member(*user).is_some()
-        }
+        Op::SetMemberRole { user, .. }
+        | Op::ArchiveMember { user, .. }
+        | Op::AssignRole { user, .. }
+        | Op::SetFinanceAccess { user, .. }
+        | Op::SetWeekHours { user, .. }
+        | Op::SetLead { user, .. } => model.member(*user).is_some(),
+        Op::SaveRole { id, .. } => model.role(*id).is_some(),
+        Op::CancelInvitation { id, .. } => model
+            .invitation(*id)
+            .is_some_and(|row| row.state != InvitationState::Accepted),
         Op::SetProjectRole { project, user, .. } => {
             model.member(*user).is_some() && model.project(*project).is_some_and(|p| !p.archived)
         }
@@ -1431,7 +1545,6 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::SetProjectDates { project, .. }
         | Op::UpdateProject { id: project, .. } => model.is_open(*project),
         Op::ArchiveProject { id, .. } => model.project(*id).is_some(),
-        Op::SetFinanceAccess { user, .. } => model.member(*user).is_some(),
         Op::ArchiveCycle { id, .. } => model.cycle(*id).is_some(),
         Op::UpdateCycle { id, .. } | Op::CompleteCycle { id, .. } => {
             model.cycle(*id).is_some_and(|cycle| !cycle.archived)
@@ -1471,6 +1584,12 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::ConnectWebhook { .. }
         | Op::ArchiveWebhook { .. }
         | Op::InviteMember { .. }
+        | Op::Invite { .. }
+        | Op::ResendInvitation { .. }
+        | Op::SignOutMember { .. }
+        | Op::SetProfile { .. }
+        | Op::RenameWorkspace { .. }
+        | Op::SetSecurity { .. }
         | Op::CreateProject { .. }
         | Op::CreateIssue { .. }
         | Op::CreateComment { .. }
@@ -1534,6 +1653,15 @@ fn refusals(refused: &[client::Rejection], name: impl Fn(&Op) -> Option<String>)
             ) => {
                 "The sprint changed meanwhile, or another one has those days. The change was undone."
             }
+            (Op::SetSecurity { .. }, RejectCode::Invalid) => {
+                "You signed in that way yourself, so it stays on."
+            }
+            (Op::SetSecurity { .. }, RejectCode::Conflict) => {
+                "An owner has no other way to sign in, so it stays on."
+            }
+            (Op::SetSecurity { .. }, RejectCode::NotFound) => {
+                "Sign out and in again first, so Loomis knows which way is yours."
+            }
             (_, code) => refusal(code),
         };
         return Some(match names.pop() {
@@ -1574,7 +1702,9 @@ impl Render for Workspace {
         // Read before the model: a change that lands in between is drawn again, never missed.
         self.drawn = Some(*self.engine.watch().borrow());
         planning::follow_zone(self.engine.model().time_zone());
+        self.follow_insights(cx);
         spots::redraw();
+        theme::wave::begin(window, cx);
         self.fit_sidebar(window);
         let p = theme::palette(cx);
         // Every way of moving (clicks, keys, the palette) ends in a render: note the place here.
@@ -1590,18 +1720,10 @@ impl Render for Workspace {
             .key_context(mention::key_context(mentions.is_some()))
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::create_project))
+            .on_action(cx.listener(Self::create_workspace))
             .on_action(cx.listener(Self::create_issue))
             .on_action(cx.listener(Self::dismiss))
-            .on_action(cx.listener(|this, _: &ToggleSync, _, cx| {
-                this.toggle_title_menu(title_bar::Menu::Sync, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleWorkspaceMenu, _, cx| {
-                this.toggle_title_menu(title_bar::Menu::Workspace, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleSearchMenu, _, cx| {
-                this.toggle_title_menu(title_bar::Menu::Search, cx);
-            }))
-            .on_action(cx.listener(|this, _: &LogOut, _, cx| this.log_out(cx)))
+            .on_action(cx.listener(|this, _: &LogOut, _, cx| this.sign_out(cx)))
             .capture_any_mouse_down(|event, _, _| spots::press(event.position))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 let pressed = event.pressed_button == Some(MouseButton::Left);
@@ -1652,6 +1774,7 @@ impl Render for Workspace {
                         .flex()
                         .flex_col()
                         .bg(p.surface)
+                        .children(theme::wave::ground(|mode| tokens::page(mode).bg))
                         .child(spots::name("page"))
                         .when(!self.folded(), |main| {
                             main.border_l_1().border_color(p.border)
@@ -1673,7 +1796,6 @@ impl Render for Workspace {
                     .map(|palette| palette_layer(palette.view())),
             )
             .children(self.toast_layer(&p, cx))
-            .children(theme::wave::layer(cx))
     }
 }
 

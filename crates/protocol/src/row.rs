@@ -1,14 +1,15 @@
 //! Entity rows streamed to clients. Archive is a field: rows are never deleted.
 use domain::{
     Approval, AttachmentId, Calendar, CommentId, CycleId, Day, ExpenseId, Filter, GitLinkId,
-    Grouping, Health, IssueId, IssueType, LabelId, Layout, Link, LinkRule, LinkedMoves,
-    MembershipStatus, MilestoneId, NotificationId, Order, PlanItem, Priority, ProjectId,
-    ProjectRole, RateId, Reaction, RecurringId, RepoId, SortKey, StatusCategory, TemplateId,
-    TimeEntryId, UserId, ViewId, Visibility, WebhookId, WorkflowStateId, WorkspaceRole,
+    Grouping, Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkRule,
+    LinkedMoves, MembershipStatus, MilestoneId, NotificationId, Order, PlanItem, Priority,
+    ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights, RoleId, RoleKind,
+    SortKey, StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId,
+    WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::LinkState;
+use crate::{LinkState, Provider};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t")]
@@ -73,6 +74,12 @@ pub enum Row {
     Calendar(CalendarRow),
     /// An outgoing webhook; only project managers receive it, as it holds a secret URL.
     Webhook(WebhookRow),
+    /// A role and what it allows; every member.
+    Role(RoleRow),
+    /// Someone asked to join; only those who may invite receive it.
+    Invitation(InvitationRow),
+    /// The workspace itself; every member.
+    Workspace(WorkspaceRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -196,9 +203,62 @@ pub struct MemberRow {
     /// Invited and not signed in yet.
     #[serde(default)]
     pub invited: bool,
-    /// May see rates, costs and money budgets.
+    /// May see budgets and rates, from their role or from finance access.
     #[serde(default)]
     pub finance: bool,
+    /// Their role; `role` is what older apps take it for. Empty from an older server.
+    #[serde(default)]
+    pub role_id: Option<RoleId>,
+    /// Whose team they are in.
+    #[serde(default)]
+    pub lead: Option<UserId>,
+    /// What they do; empty when they have not said.
+    #[serde(default)]
+    pub title: String,
+    /// Their usual day, in minutes from midnight; both or neither.
+    #[serde(default)]
+    pub starts: Option<u16>,
+    #[serde(default)]
+    pub ends: Option<u16>,
+    /// The hours they agreed to work a week, in minutes.
+    #[serde(default = "usual_week")]
+    pub week_minutes: u16,
+}
+
+/// The agreed week of someone nobody set another for: 40 hours.
+pub const fn usual_week() -> u16 {
+    2_400
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleRow {
+    pub id: RoleId,
+    pub kind: RoleKind,
+    pub name: String,
+    pub description: String,
+    pub rights: Rights,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvitationRow {
+    pub id: InvitationId,
+    pub email: String,
+    pub role: RoleId,
+    pub projects: Vec<ProjectId>,
+    /// `None` when they asked for it through the invite link.
+    pub by: Option<UserId>,
+    pub expires_ms: i64,
+    pub state: InvitationState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InvitationState {
+    /// Neither accepted nor cancelled; it may have expired.
+    Waiting,
+    Accepted,
+    Cancelled,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,7 +452,8 @@ pub struct TimeEntryRow {
     pub user: UserId,
     /// The local day the work counts for.
     pub day: Day,
-    /// Server time, milliseconds since 1970; a timer's start and stop.
+    /// Milliseconds since 1970: a timer's start and stop on the server's clock, or when work
+    /// logged by hand began, if anyone said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -595,6 +656,17 @@ pub struct ProjectProfitRow {
     pub billable_minutes: i64,
     /// Billable minutes with no bill rate in force.
     pub unrated_minutes: u32,
+}
+
+/// The workspace's name, and which sign-ins open it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceRow {
+    pub name: String,
+    /// Days without use after which its people's sign-ins end; `None` for never.
+    #[serde(default)]
+    pub idle_days: Option<u16>,
+    /// The sign-in methods that open it; never empty.
+    pub providers: Vec<Provider>,
 }
 
 /// An IANA name such as `Asia/Karachi`.

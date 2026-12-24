@@ -2,19 +2,20 @@
 //! the app's writes, and a key table makes a re-import make nothing twice.
 use domain::{
     Action, ImportFormat, ImportedIssue, IssueId, IssueType, LabelId, ProjectId, SortKey, Target,
-    can, estimate, issue_labels, status_category,
+    can, estimate, issue_labels, landing_state,
 };
-use protocol::{IssuePatch, RejectCode, Set};
+use protocol::{Change, IssuePatch, RejectCode, Set};
 use uuid::Uuid;
 
 use super::{MutationError, NewIssue, Write, reject};
 use crate::db::DbError;
 
-/// What an import did: issues made, and rows already imported before.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What an import did: issues made, rows already imported before, and the changes to stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Imported {
     pub made: u32,
     pub kept: u32,
+    pub changes: Vec<Change>,
 }
 
 /// The colours a new label takes, by name, so the same label always looks the same.
@@ -45,11 +46,7 @@ impl Write {
         if !can(&actor, Action::CreateIssue, &target) {
             return Err(reject(RejectCode::Forbidden));
         }
-        let source = match format {
-            ImportFormat::Jira => "jira",
-            ImportFormat::Linear => "linear",
-            ImportFormat::Csv => "csv",
-        };
+        let source = format.name();
         let states = sqlx::query!(
             "SELECT id, category FROM workflow_states \
              WHERE project_id = $1 AND archived_at IS NULL ORDER BY sort_key",
@@ -75,11 +72,8 @@ impl Write {
                 kept += 1;
                 continue;
             }
-            let category = status_category(&row.status);
-            let state = states
-                .iter()
-                .find(|state| crate::db::category(&state.category).ok() == Some(category))
-                .or_else(|| states.first())
+            let category = crate::db::category;
+            let state = landing_state(&row.status, &states, |to| category(&to.category).ok())
                 .map(|state| domain::WorkflowStateId::from_uuid(state.id))
                 .ok_or(reject(RejectCode::Invalid))?;
             let assignee = self.assignee_for(row.assignee.as_deref()).await?;
@@ -134,7 +128,12 @@ impl Write {
             .await?;
             made += 1;
         }
-        Ok(Imported { made, kept })
+        let changes = std::mem::take(&mut self.changes);
+        Ok(Imported {
+            made,
+            kept,
+            changes,
+        })
     }
 
     /// The member an export names, by email first then name; only if they may see the project.

@@ -1,165 +1,183 @@
-//! Settings, opened on its Members (Ctrl+Shift+M): everyone in the workspace with their role and
-//! invite state (`people/members.rs`), the company calendar (`people/calendar.rs`) and the other sections
-//! (`people/sections.rs`). Admins
-//! invite by email (I), change roles (R, Shift+R) and archive (Shift+Delete); anyone copies an
-//! invite (Shift+C). Who may do what comes from `domain`.
+//! Settings (Ctrl+Shift+M opens it on Members): how the app behaves for this person, the workspace
+//! with its people and roles, and money and tools (`design/v3/source/Settings.dc.html`). Every
+//! section is its own module; this one holds what they share. Who may do what comes from
+//! `domain`, never from a role's name.
+mod ask;
+mod audit;
 mod calendar;
+mod connections;
+mod general;
+mod invite;
+mod kit;
+mod link;
 mod members;
+mod profile;
+mod roles;
+#[cfg(feature = "demo")]
+mod sample;
 mod sections;
+mod security;
 
 use std::collections::HashMap;
 
-use crate::scale::px;
 use domain::{
-    FinanceDenied, MembershipStatus, ProjectId, ProjectRole, UserId, WorkspaceRole, can_invite,
-    can_manage_member, can_set_project_role, finance_denied, invite_email, invitee_name,
+    InvitationId, Permission, ProjectId, ProjectRole, UserId, allowed, can_invite,
+    can_run_workspace, can_set_project_role,
 };
 use gpui_kit::{
-    AnyElement, ClipboardItem, Div, Entity, FocusHandle, Focusable as _, FontWeight, Role,
-    ScrollHandle, Stateful, Subscription, Window,
+    AnyElement, Div, Entity, FocusHandle, FontWeight, MouseDownEvent, Role, ScrollHandle,
+    SharedString, Stateful, Subscription, Window,
     component::input::{InputEvent, InputState},
     div,
     prelude::*,
+    transparent_black,
 };
-use protocol::Op;
+use protocol::{ApiTokenRow, InviteLink, Op, SessionRow};
 use uuid::Uuid;
 
+use super::workspaces::NameField;
 use super::{
-    ArchivePerson, ChangeProjectRole, ChangeRole, CopyInvite, Dismiss, InvitePeople, OpenPeople,
+    ArchivePerson, ChangeProjectRole, ChangeRole, CopyInvite, InvitePeople, OpenPeople,
     ToggleFinance, Workspace,
+    menu::{self, Menu, Side},
     panel::Aim,
     picker::{Choice, Picker, Value},
 };
-use crate::{icons::Icon, motion, theme, ui::tokens};
-use members::RoleMenu;
+use crate::{
+    icons::Icon,
+    motion,
+    scale::px,
+    theme,
+    ui::{
+        self,
+        tokens::{self, PageColors},
+    },
+};
+use ask::Asked;
+use audit::Log;
+use connections::Connecting;
+use invite::Invite;
+use members::Listed;
+use profile::Profile;
+pub(super) use roles::Roles;
+
+/// Which menu of Settings is open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Open {
+    /// A member's role, projects, team lead and the rest.
+    Role(UserId),
+    Projects(UserId),
+    Lead(UserId),
+    More(UserId),
+    Invitation(InvitationId),
+    /// The role a new one starts as.
+    CopyRole,
+    /// The level of a permission in the shown role.
+    Level(Permission),
+    /// Who else gets the shown role.
+    GiveRole,
+    ProjectMakers,
+    Zoom,
+    /// When an unused sign-in ends.
+    Idle,
+}
 
 pub(super) struct People {
+    /// The workspace's name in General, for people who may change it.
+    pub(super) name: Option<NameField>,
     /// The screen itself, focused while no row can be, so its keys still work.
     pub(super) focus: FocusHandle,
     pub(super) scroll: ScrollHandle,
-    rows: HashMap<UserId, FocusHandle>,
-    invite: Option<Invite>,
-    /// The settings section shown.
+    /// The section list while it is a row on top.
+    row: ScrollHandle,
+    /// The rows of Members, by the person's or the invitation's id.
+    rows: HashMap<Uuid, FocusHandle>,
     section: Section,
-    /// The section list's rows, by [`Section::at`].
-    tabs: [FocusHandle; 6],
-    /// Invite people.
-    invite_button: FocusHandle,
-    menu: Option<RoleMenu>,
+    tabs: [FocusHandle; Section::ALL.len()],
+    listed: Listed,
+    listed_tabs: [FocusHandle; Listed::ALL.len()],
+    find: Entity<InputState>,
+    menu: Menu<Open>,
+    /// What had the keyboard before a menu or dialog took it.
+    back: Option<FocusHandle>,
+    invite: Option<Invite>,
+    /// Who is about to be suspended.
+    suspending: Option<(UserId, kit::Ends)>,
+    profile: Profile,
+    log: Log,
+    devices: Asked<Vec<SessionRow>>,
+    link: Asked<InviteLink>,
+    tokens: Asked<Vec<ApiTokenRow>>,
+    /// The token whose next press on Revoke does it.
+    revoking: Option<Uuid>,
+    connecting: Option<Connecting>,
+    _find: Subscription,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Section {
+pub(super) enum Section {
+    Profile,
+    Preferences,
+    Shortcuts,
     General,
     Members,
     Roles,
+    Security,
+    AuditLog,
     Rates,
     Integrations,
-    Shortcuts,
 }
 
 impl Section {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 10] = [
+        Self::Profile,
+        Self::Preferences,
+        Self::Shortcuts,
         Self::General,
         Self::Members,
         Self::Roles,
+        Self::Security,
+        Self::AuditLog,
         Self::Rates,
         Self::Integrations,
-        Self::Shortcuts,
     ];
 
-    const fn at(self) -> usize {
-        match self {
-            Self::General => 0,
-            Self::Members => 1,
-            Self::Roles => 2,
-            Self::Rates => 3,
-            Self::Integrations => 4,
-            Self::Shortcuts => 5,
-        }
-    }
+    /// The list's groups, each with its sections.
+    const GROUPS: [(&str, &[Self]); 3] = [
+        ("You", &[Self::Profile, Self::Preferences, Self::Shortcuts]),
+        (
+            "Workspace",
+            &[
+                Self::General,
+                Self::Members,
+                Self::Roles,
+                Self::Security,
+                Self::AuditLog,
+            ],
+        ),
+        ("Money and tools", &[Self::Rates, Self::Integrations]),
+    ];
 
-    /// Its row's id, name and icon (`Settings.dc.html:226-233`).
+    /// Its row's id, name and icon.
     const fn look(self) -> (&'static str, &'static str, Icon) {
         match self {
-            Self::General => ("settings-general", "General", Icon::NavGeneral),
+            Self::Profile => ("settings-profile", "Profile", Icon::User),
+            Self::Preferences => ("settings-preferences", "Preferences", Icon::NavPreferences),
+            Self::Shortcuts => ("settings-shortcuts", "Shortcuts", Icon::Keyboard),
+            Self::General => ("settings-general", "General", Icon::Settings),
             Self::Members => ("settings-members", "Members", Icon::NavMembers),
-            Self::Roles => ("settings-roles", "Roles and access", Icon::NavRoles),
+            Self::Roles => ("settings-roles", "Roles", Icon::NavRoles),
+            Self::Security => ("settings-security", "Security", Icon::DatesLocked),
+            Self::AuditLog => ("settings-audit", "Audit log", Icon::List),
             Self::Rates => ("settings-rates", "Rates", Icon::NavRates),
             Self::Integrations => (
                 "settings-integrations",
                 "Integrations",
                 Icon::NavIntegrations,
             ),
-            Self::Shortcuts => ("settings-shortcuts", "Shortcuts", Icon::Keyboard),
         }
     }
 }
-
-/// Enter in either invite field sends it; typing takes the error away.
-fn enter_invite(
-    this: &mut Workspace,
-    _: &Entity<InputState>,
-    event: &InputEvent,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    match event {
-        InputEvent::PressEnter { .. } => this.send_invite(window, cx),
-        InputEvent::Change => {
-            if let Some(invite) = this
-                .people
-                .as_mut()
-                .and_then(|people| people.invite.as_mut())
-            {
-                invite.wrong = false;
-            }
-            cx.notify();
-        }
-        InputEvent::Focus | InputEvent::Blur => {}
-    }
-}
-
-/// An invite being typed: a name (optional), the email and the starting role.
-struct Invite {
-    name: Entity<InputState>,
-    email: Entity<InputState>,
-    role: WorkspaceRole,
-    /// The role radios' focus: Admin, Member, Guest.
-    roles: [FocusHandle; 3],
-    /// Sent with an email that is not one.
-    wrong: bool,
-    _events: [Subscription; 2],
-}
-
-/// One member as the screen shows them.
-struct Person {
-    user: UserId,
-    name: String,
-    email: String,
-    role: WorkspaceRole,
-    invited: bool,
-    archived: bool,
-    /// May see rates, costs and money budgets.
-    finance: bool,
-    project_role: Option<ProjectRole>,
-}
-
-/// Picker order, most rights first.
-const ROLES: [(WorkspaceRole, &str, &str); 4] = [
-    (
-        WorkspaceRole::Owner,
-        "Owner",
-        "Everything, including owners",
-    ),
-    (WorkspaceRole::Admin, "Admin", "Manages people and projects"),
-    (WorkspaceRole::Member, "Member", "Works in their projects"),
-    (
-        WorkspaceRole::Guest,
-        "Guest",
-        "Only issues assigned to them",
-    ),
-];
 
 const PROJECT_ROLES: [(Option<ProjectRole>, &str, &str); 4] = [
     (Some(ProjectRole::Lead), "Lead", "Manages the project"),
@@ -172,15 +190,6 @@ const PROJECT_ROLES: [(Option<ProjectRole>, &str, &str); 4] = [
     (None, "Not in project", "No access to a private project"),
 ];
 
-const fn role_label(role: WorkspaceRole) -> &'static str {
-    match role {
-        WorkspaceRole::Owner => "Owner",
-        WorkspaceRole::Admin => "Admin",
-        WorkspaceRole::Member => "Member",
-        WorkspaceRole::Guest => "Guest",
-    }
-}
-
 const fn project_role_label(role: ProjectRole) -> &'static str {
     match role {
         ProjectRole::Lead => "Lead",
@@ -189,31 +198,8 @@ const fn project_role_label(role: ProjectRole) -> &'static str {
     }
 }
 
-impl Person {
-    /// What a screen reader says for the row, and what tests look for.
-    fn label(&self, project: Option<&str>) -> String {
-        let mut label = format!("{}, {}, {}", self.name, self.email, role_label(self.role));
-        if self.invited {
-            label.push_str(", invited");
-        }
-        if self.archived {
-            label.push_str(", archived");
-        }
-        if let (Some(role), Some(project)) = (self.project_role, project) {
-            label = format!("{label}, {} in {project}", project_role_label(role));
-        }
-        if self.finance {
-            label.push_str(", finance");
-        }
-        label
-    }
-}
-
-/// Opening People, inviting and changing people, wherever focus is in the workspace.
-pub(super) fn actions(
-    root: gpui_kit::Stateful<gpui_kit::Div>,
-    cx: &mut Context<Workspace>,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
+/// Opening Settings, inviting and changing people, wherever focus is in the workspace.
+pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
     root.on_action(cx.listener(|this, _: &OpenPeople, window, cx| this.open_people(window, cx)))
         .on_action(cx.listener(|this, _: &InvitePeople, window, cx| {
             this.start_invite(window, cx);
@@ -223,7 +209,7 @@ pub(super) fn actions(
             this.pick_project_role(window, cx);
         }))
         .on_action(cx.listener(|this, _: &ArchivePerson, window, cx| {
-            this.toggle_archived(window, cx);
+            this.toggle_suspended(window, cx);
         }))
         .on_action(cx.listener(|this, _: &CopyInvite, window, cx| this.copy_invite(window, cx)))
         .on_action(cx.listener(|this, _: &ToggleFinance, window, cx| {
@@ -246,37 +232,82 @@ impl Workspace {
         self.close_timeline(window, cx);
         if self.people.is_none() {
             self.close_picker(window, cx);
+            let find = cx.new(|cx| InputState::new(window, cx).placeholder("Find a person"));
+            let typed = cx.subscribe(&find, |_, _, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    cx.notify();
+                }
+            });
             self.people = Some(People {
+                name: self.name_field(window, cx),
                 focus: cx.focus_handle(),
                 scroll: ScrollHandle::new(),
+                row: ScrollHandle::new(),
                 rows: HashMap::new(),
-                invite: None,
                 section: Section::Members,
                 tabs: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
-                invite_button: cx.focus_handle().tab_stop(true),
-                menu: None,
+                listed: Listed::Active,
+                listed_tabs: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+                find,
+                menu: Menu::new(),
+                back: None,
+                invite: None,
+                suspending: None,
+                profile: Profile::new(window, cx),
+                log: Log::new(window, cx),
+                devices: Asked::default(),
+                link: Asked::default(),
+                tokens: Asked::default(),
+                revoking: None,
+                connecting: None,
+                _find: typed,
             });
         }
-        if let Some(people) = &mut self.people {
-            people.section = Section::Members;
+        if self.may_open(Section::Members) {
+            if let Some(people) = &mut self.people {
+                people.section = Section::Members;
+            }
+            self.focus_first_person(window, cx);
+        } else {
+            self.show_section(Section::Profile, window, cx);
         }
-        self.focus_first_person(window, cx);
         cx.notify();
     }
 
-    pub(super) fn focus_first_person(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.people_shown().first() {
-            Some(first) => self.focus_person(first.user, window, cx),
-            None => {
-                if let Some(people) = &self.people {
-                    people.focus.focus(window, cx);
-                }
-            }
+    /// Whether `section` is listed: everyone has their own, and the others show what they may
+    /// change or read. Before the first sync nobody's rights are known, and Members waits.
+    fn may_open(&self, section: Section) -> bool {
+        let actor = self.engine.model().actor(None);
+        let Some(actor) = actor else {
+            return Section::GROUPS[0].1.contains(&section) || section == Section::Members;
+        };
+        let (runs, roles) = (
+            can_run_workspace(&actor),
+            allowed(&actor, Permission::ManageRoles),
+        );
+        match section {
+            // Everyone has API tokens of their own under Integrations.
+            Section::Profile
+            | Section::Preferences
+            | Section::Shortcuts
+            | Section::Integrations => true,
+            Section::General => runs || roles || self.may_rates(),
+            Section::Members => can_invite(&actor) || roles,
+            Section::Roles => roles,
+            Section::Security => runs,
+            Section::AuditLog => allowed(&actor, Permission::ReadAudit),
+            Section::Rates => self.engine.model().finance(),
         }
     }
 
-    /// True if People was open; the issues come back.
+    fn sections(&self) -> Vec<Section> {
+        let all = Section::ALL.into_iter();
+        all.filter(|section| self.may_open(*section)).collect()
+    }
+
+    /// True if Settings was open; the issues come back.
     pub(super) fn close_people(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.save_profile(cx);
         if self.people.take().is_none() {
             return false;
         }
@@ -284,228 +315,90 @@ impl Workspace {
         true
     }
 
-    /// True if the invite field was open.
-    pub(super) fn close_invite(&mut self) -> bool {
-        self.people
-            .as_mut()
-            .and_then(|people| people.invite.take())
-            .is_some()
-    }
-
-    /// Members in screen order: active first, then by role and name.
-    fn people_shown(&self) -> Vec<Person> {
-        let model = self.engine.model();
-        let mut people: Vec<Person> = model
-            .members()
-            .map(|member| Person {
-                user: member.user,
-                name: member.name.clone(),
-                email: member.email.clone(),
-                role: member.role,
-                invited: member.invited,
-                finance: member.finance && member.role != WorkspaceRole::Guest,
-                archived: member.status == MembershipStatus::Archived,
-                project_role: self
-                    .selected
-                    .and_then(|project| model.project_role(project, member.user)),
-            })
-            .collect();
-        people.sort_by_cached_key(|person| {
-            (
-                person.archived,
-                std::cmp::Reverse(person.role),
-                person.name.to_lowercase(),
-            )
-        });
-        people
-    }
-
-    fn focused_person(&self, window: &Window) -> Option<UserId> {
-        let people = self.people.as_ref()?;
-        people
-            .rows
-            .iter()
-            .find(|(_, focus)| focus.is_focused(window))
-            .map(|(user, _)| *user)
-    }
-
-    fn focus_person(&mut self, user: UserId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(people) = &mut self.people else {
-            return;
-        };
-        people
-            .rows
-            .entry(user)
-            .or_insert_with(|| cx.focus_handle().tab_stop(true))
-            .focus(window, cx);
-    }
-
-    /// J/K and ↑/↓ on the People screen.
-    pub(super) fn step_person(&mut self, rows: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .people
-            .as_ref()
-            .is_some_and(|people| people.section != Section::Members)
-        {
-            return;
-        }
-        let shown = self.people_shown();
-        let at = self
-            .focused_person(window)
-            .and_then(|user| shown.iter().position(|person| person.user == user));
-        let next = match at {
-            Some(at) => at
-                .saturating_add_signed(rows)
-                .min(shown.len().saturating_sub(1)),
-            None => 0,
-        };
-        if let Some(person) = shown.get(next) {
-            self.focus_person(person.user, window, cx);
-        }
-    }
-
-    /// Sets the starting role of the invite being typed.
-    fn set_invite_role(&mut self, role: WorkspaceRole) {
-        if let Some(invite) = self
-            .people
-            .as_mut()
-            .and_then(|people| people.invite.as_mut())
-        {
-            invite.role = role;
-        }
-    }
-
-    fn may_invite(&self) -> bool {
+    /// Whether I hold `permission`.
+    fn holds(&self, permission: Permission) -> bool {
         self.engine
             .model()
             .actor(None)
-            .is_some_and(|actor| can_invite(&actor))
+            .is_some_and(|actor| allowed(&actor, permission))
     }
 
-    fn start_invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.may_invite() {
-            return self.show_toast("Only admins and owners invite people.", cx);
-        }
-        self.open_people(window, cx);
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name (optional)"));
-        let email = cx.new(|cx| InputState::new(window, cx).placeholder("name@company.com"));
-        email.update(cx, |email, cx| email.focus(window, cx));
-
-        let events = [
-            cx.subscribe_in(&name, window, enter_invite),
-            cx.subscribe_in(&email, window, enter_invite),
-        ];
+    /// Notes what has the keyboard, for when the menu or dialog about to open closes.
+    fn leave_focus(&mut self, window: &Window, cx: &gpui_kit::App) {
+        let focused = window.focused(cx);
         if let Some(people) = &mut self.people {
-            people.invite = Some(Invite {
-                name,
-                email,
-                role: WorkspaceRole::Member,
-                roles: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
-                wrong: false,
-                _events: events,
-            });
+            people.back = focused.or_else(|| Some(people.focus.clone()));
+        }
+    }
+
+    /// Opens `kind` with `count` rows, the one at `at` focused.
+    fn open_people_menu(
+        &mut self,
+        kind: Open,
+        (count, at): (usize, usize),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.leave_focus(window, cx);
+        if let Some(people) = &mut self.people {
+            people.menu.open(kind, count, at, window, cx);
         }
         cx.notify();
     }
 
-    fn send_invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(invite) = self
-            .people
-            .as_ref()
-            .and_then(|people| people.invite.as_ref())
-        else {
-            return;
+    /// True if one of Settings' menus or dialogs was open; the keyboard goes back to where it was.
+    pub(super) fn close_people_popup(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(people) = &mut self.people else {
+            return false;
         };
-        let typed = invite.email.read(cx).value().to_string();
-        let named = invite.name.read(cx).value().to_string();
-        let role = invite.role;
-        let Ok(email) = invite_email(&typed) else {
-            if let Some(invite) = self
-                .people
-                .as_mut()
-                .and_then(|people| people.invite.as_mut())
-            {
-                invite.wrong = true;
-                // Back to the field, so that what is typed next corrects it.
-                invite.email.focus_handle(cx).focus(window, cx);
+        let open = people.menu.close().is_some()
+            || people.invite.take().is_some()
+            || people.suspending.take().is_some()
+            || people.connecting.take().is_some();
+        if open {
+            if let Some(back) = people.back.take() {
+                back.focus(window, cx);
             }
             cx.notify();
-            return;
-        };
-        let existing = self
-            .engine
-            .model()
-            .members()
-            .find(|member| member.email == email)
-            .map(|member| (member.user, member.name.clone(), member.status));
-        if let Some((user, name, status)) = existing {
-            self.close_invite();
-            self.focus_person(user, window, cx);
-            let text = if status == MembershipStatus::Archived {
-                format!("{name} is archived. Shift+Delete restores them.")
-            } else {
-                format!("{name} is already in this workspace.")
-            };
-            return self.show_toast(text, cx);
         }
-        if !self.can_write(cx) {
-            return;
-        }
-        let user = UserId::from_uuid(Uuid::now_v7());
-        let op = Op::InviteMember {
-            user,
-            name: invitee_name(&named, &email),
-            email: email.clone(),
-            role,
-        };
-        if self.mutate(op, cx) {
-            self.close_invite();
-            self.focus_person(user, window, cx);
-            self.show_toast(format!("Invited {email}. Shift+C copies an invite."), cx);
-        }
+        open
     }
 
-    /// R: the focused member's workspace role.
-    fn pick_role(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(user) = self.focused_person(window) else {
-            return self.show_toast("Pick someone first: J and K move through the list.", cx);
-        };
-        let model = self.engine.model();
-        let (Some(actor), Some(member)) = (model.actor(None), model.member(user)) else {
-            return;
-        };
-        let current = member.role;
-        let choices: Vec<Choice> = ROLES
-            .iter()
-            .filter(|(role, ..)| {
-                *role == current || can_manage_member(&actor, Some(current), *role, user)
-            })
-            .map(|&(role, label, detail)| Choice {
-                label: label.into(),
-                value: Value::Role(role),
-                icon: None,
-                detail: Some(detail),
-            })
-            .collect();
-        let refusal = (choices.len() < 2).then(|| {
-            if user == actor.user {
-                "You can't change your own role.".to_owned()
-            } else {
-                format!("You can't change {}'s role.", member.name)
+    pub(super) fn show_section(
+        &mut self,
+        section: Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut listed = self.sections().into_iter();
+        if let Some(people) = &mut self.people {
+            people.section = section;
+            // Asked again each time, as others change them.
+            match section {
+                Section::Members => people.link = Asked::default(),
+                Section::Security => people.devices = Asked::default(),
+                Section::AuditLog => people.log.found = Asked::default(),
+                Section::Integrations => people.tokens = Asked::default(),
+                _ => {}
             }
-        });
-        drop(model);
-        if let Some(refusal) = refusal {
-            return self.show_toast(refusal, cx);
+            people.revoking = None;
+            people.menu.close();
+            people.scroll.set_offset(gpui_kit::Point::default());
+            if let Some(at) = listed.position(|at| at == section) {
+                people.row.scroll_to_item(at);
+            }
+            people.tabs[section as usize].focus(window, cx);
         }
-        self.show_picker(Aim::Member(user), window, cx, |window, cx| {
-            Picker::new("Role", choices, Value::Role(current), window, cx)
-        });
+        cx.notify();
     }
 
     /// Shift+R: the focused member's role in the open project.
     fn pick_project_role(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(user) = self.focused_person(window) else {
+        let Some(user) = self.focused_member(window, cx) else {
             return self.show_toast("Pick someone first: J and K move through the list.", cx);
         };
         let Some(project) = self.selected else {
@@ -520,11 +413,10 @@ impl Workspace {
             return;
         };
         let current = model.project_role(project, user);
+        let kind = model.held(member).kind;
         let choices: Vec<Choice> = PROJECT_ROLES
             .iter()
-            .filter(|(role, ..)| {
-                *role == current || can_set_project_role(&actor, member.role, *role)
-            })
+            .filter(|(role, ..)| *role == current || can_set_project_role(&actor, kind, *role))
             .map(|&(role, label, detail)| Choice {
                 label: label.into(),
                 value: Value::ProjectRole(role),
@@ -549,28 +441,6 @@ impl Workspace {
         );
     }
 
-    pub(super) fn set_person_role(&mut self, user: UserId, value: Value, cx: &mut Context<Self>) {
-        if let Value::Role(role) = value {
-            self.give_role(user, role, cx);
-        }
-    }
-
-    /// Gives `user` the workspace role `role`, with Undo.
-    fn give_role(&mut self, user: UserId, role: WorkspaceRole, cx: &mut Context<Self>) {
-        let name = self
-            .engine
-            .model()
-            .member(user)
-            .filter(|member| member.role != role)
-            .map(|member| member.name.clone());
-        let Some(name) = name else {
-            return;
-        };
-        if let Some(step) = self.edit(vec![Op::SetMemberRole { user, role }], cx) {
-            self.show_undo(format!("{name} is now {}", role_label(role)), step, cx);
-        }
-    }
-
     pub(super) fn set_person_project_role(
         &mut self,
         project: ProjectId,
@@ -592,194 +462,89 @@ impl Workspace {
             );
         }
     }
-
-    /// Shift+Delete: archives the focused member, or restores an archived one.
-    fn toggle_archived(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(user) = self.focused_person(window) else {
-            return self.show_toast("Pick someone first: J and K move through the list.", cx);
-        };
-        let model = self.engine.model();
-        let (Some(actor), Some(member)) = (model.actor(None), model.member(user)) else {
-            return;
-        };
-        let (name, role) = (member.name.clone(), member.role);
-        let archived = member.status == MembershipStatus::Archived;
-        let allowed = can_manage_member(&actor, Some(role), role, user);
-        let own = user == actor.user;
-        drop(model);
-        if !allowed {
-            return self.show_toast(
-                if own {
-                    "You can't archive yourself."
-                } else {
-                    "Only admins archive members, and only owners archive owners."
-                },
-                cx,
-            );
-        }
-        let op = Op::ArchiveMember {
-            user,
-            archived: !archived,
-        };
-        if let Some(step) = self.edit(vec![op], cx) {
-            let done = if archived { "Restored" } else { "Archived" };
-            self.show_undo(format!("{done} {name}."), step, cx);
-        }
-    }
-
-    /// F: gives or takes the focused member's finance access, with Undo.
-    fn toggle_finance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(user) = self.focused_person(window) else {
-            return self.show_toast("Pick someone first: J and K move through the list.", cx);
-        };
-        let model = self.engine.model();
-        let (Some(actor), Some(member)) = (model.actor(None), model.member(user)) else {
-            return;
-        };
-        let (name, on) = (member.name.clone(), !member.finance);
-        let denied = finance_denied(&actor, member.role, user, on);
-        drop(model);
-        if let Some(denied) = denied {
-            return self.show_toast(
-                match denied {
-                    FinanceDenied::NotFinanceAdmin => {
-                        "Only admins with finance access give or take it."
-                    }
-                    FinanceDenied::Own => {
-                        "Nobody changes their own finance access, so one finance admin always \
-                         remains."
-                    }
-                    FinanceDenied::Guest => "Guests never see money.",
-                    FinanceDenied::Owner => "Only owners change an owner's finance access.",
-                },
-                cx,
-            );
-        }
-        if let Some(step) = self.edit(vec![Op::SetFinanceAccess { user, on }], cx) {
-            let done = if on {
-                format!("{name} now sees rates, costs and money budgets.")
-            } else {
-                format!("{name} no longer sees money.")
-            };
-            self.show_undo(done, step, cx);
-        }
-    }
-
-    /// Shift+C: a message to send someone invited, since Loomis sends no email yet.
-    fn copy_invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(user) = self.focused_person(window) else {
-            return self.show_toast("Pick someone first: J and K move through the list.", cx);
-        };
-        let Some((name, email, invited)) = self
-            .engine
-            .model()
-            .member(user)
-            .map(|m| (m.name.clone(), m.email.clone(), m.invited))
-        else {
-            return;
-        };
-        if !invited {
-            return self.show_toast(format!("{name} has already joined."), cx);
-        }
-        let text = format!(
-            "You're invited to {} on Loomis. Install Loomis and sign in with {email}.",
-            self.title
-        );
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.show_toast(format!("Copied an invite for {email}."), cx);
-    }
 }
 
-impl Workspace {
-    fn show_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(people) = &mut self.people {
-            people.section = section;
-            people.menu = None;
-            if section != Section::Members {
-                people.invite = None;
-            }
-            people.tabs[section.at()].focus(window, cx);
-        }
-        if section == Section::Members {
-            self.focus_first_person(window, cx);
-        }
-        cx.notify();
+/// Down and Up in an open menu.
+const WALK: menu::Step = |this, forward, window, cx| {
+    if let Some(people) = &this.people {
+        people.menu.step(forward, window, cx);
     }
+};
+
+/// `button` with `kind`'s menu under it while that is open, their `side` edges level.
+fn with_menu(
+    this: &Workspace,
+    (kind, side): (Open, Side),
+    button: impl IntoElement,
+    window: &Window,
+    cx: &mut Context<Workspace>,
+    menu: impl FnOnce(&[FocusHandle], &mut Context<Workspace>) -> Stateful<Div>,
+) -> Div {
+    let open = this
+        .people
+        .as_ref()
+        .filter(|people| people.menu.is_open(kind))
+        .map(|people| people.menu.rows());
+    let panel = open.map(|rows| {
+        let panel = menu(rows, cx);
+        let close = cx.listener(|this, _: &MouseDownEvent, window, cx| {
+            this.close_people_popup(window, cx);
+        });
+        menu::place(panel, side, false, 4., window, close)
+    });
+    div().relative().child(button).children(panel)
 }
 
-/// A black (or, in dark, white) button (`Settings.dc.html:51`). The caller adds its padding,
-/// focus, click and text.
-fn primary(
-    id: &'static str,
-    label: &'static str,
-    height: f32,
-    page: &tokens::PageColors,
-) -> Stateful<Div> {
+/// A menu's rows, scrolling when there are many.
+fn menu_rows(id: &'static str, rows: impl IntoIterator<Item = Stateful<Div>>) -> Stateful<Div> {
     div()
         .id(id)
-        .debug_selector(move || id.to_owned())
-        .role(Role::Button)
-        .aria_label(label)
-        .flex_none()
-        .h(px(height))
-        .rounded(px(10.))
-        .border_1()
-        .border_color(page.pri)
-        .bg(page.pri)
-        .text_color(page.onpri)
-        .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
-        .flex()
-        .items_center()
-        .cursor_pointer()
-        .whitespace_nowrap()
-        .text_size(px(14.))
-        .font_weight(FontWeight::MEDIUM)
+        .max_h(px(430.))
+        .overflow_y_scroll()
+        .children(rows)
 }
 
-/// The settings page in place of the issues, when open: its sections on the left, the picked one
-/// on the right.
+/// Settings in place of the issues, when open: its sections on the left, the picked one on the
+/// right.
 pub(super) fn render(
     this: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
-    this.people.as_ref()?;
     let p = theme::palette(cx);
     let page = tokens::page(p.mode);
-    let shown = this.people_shown();
-    let finance = this.engine.model().finance();
+    let sections = this.sections();
     let people = this.people.as_mut()?;
-    // Rates leave with the finance access that showed them.
-    if people.section == Section::Rates && !finance {
-        people.section = Section::General;
+    // A section leaves with the right that showed it.
+    if !sections.contains(&people.section) {
+        people.section = Section::Profile;
     }
-    for person in &shown {
-        people
-            .rows
-            .entry(person.user)
-            .or_insert_with(|| cx.focus_handle().tab_stop(true));
-    }
-    let section = people.section;
-    let focus = people.focus.clone();
+    let (section, focus) = (people.section, people.focus.clone());
     let scroll = people.scroll.clone();
+    this.ask_missing(cx);
+    if section == Section::Profile {
+        this.refresh_profile(window, cx);
+    }
     let body = match section {
-        Section::General => {
-            sections::general(this, p.mode).child(calendar::section(this, &page, cx))
-        }
-        Section::Members => members::render(this, &shown, &p, window, cx)?,
-        Section::Roles => sections::roles(&page),
-        Section::Rates => sections::rates(this, &page),
-        Section::Integrations => sections::integrations(this, &page, cx),
+        Section::Profile => profile::render(this, &p, cx)?,
+        Section::Preferences => general::preferences(this, &p, window, cx),
         Section::Shortcuts => sections::shortcuts(&p),
+        Section::General => general::general(this, &p, window, cx),
+        Section::Members => members::render(this, &p, window, cx)?,
+        Section::Roles => roles::render(this, &p, window, cx),
+        Section::Security => security::render(this, &p, window, cx),
+        Section::AuditLog => audit::render(this, &p, window, cx)?,
+        Section::Rates => sections::rates(this, &p),
+        Section::Integrations => sections::integrations(this, &p, cx),
     };
-    let count = shown.iter().filter(|person| !person.archived).count();
-    // The design's page (`Settings.dc.html:108`) puts its sections in a row on top from here down.
+    // The design's page puts its sections in a row on top from here down.
     let narrow = this.page_width(window) <= 760.;
-    let nav = nav(this, section, (count, finance), narrow, &page, cx)?;
+    let nav = nav(this, section, &sections, narrow, &p, cx)?;
+    let foot = roles::foot(this, &page, cx);
     let (side, top, bottom) = if narrow {
         (16., 20., 40.)
     } else {
-        (36., 28., 40.)
+        (36., 24., 48.)
     };
     Some(
         div()
@@ -787,126 +552,194 @@ pub(super) fn render(
             .key_context("People")
             .track_focus(&focus)
             .role(Role::Region)
-            .aria_label("People")
+            .aria_label("Settings")
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .when(narrow, Styled::flex_col)
-            .bg(page.bg)
             .text_color(page.tx)
-            .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
-                if !this.close_role_menu(window, cx) {
-                    cx.propagate();
-                }
-            }))
             .child(nav)
             .child(
                 div()
-                    .id("settings-page")
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .when(!narrow, Styled::h_full)
-                    .debug_selector(|| "settings-page".to_owned())
-                    .overflow_y_scroll()
-                    .track_scroll(&scroll)
+                    .flex()
+                    .flex_col()
                     .child(
                         div()
-                            .max_w(px(1040.))
-                            .px(px(side))
-                            .pt(px(top))
-                            .pb(px(bottom))
-                            .child(motion::rise_over(
-                                ("settings-in", section.at()),
-                                body,
-                                0,
-                                350,
-                            )),
-                    ),
+                            .id("settings-page")
+                            .flex_1()
+                            .min_h_0()
+                            .debug_selector(|| "settings-page".to_owned())
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .child(
+                                div()
+                                    .max_w(px(900. + 2. * side))
+                                    .px(px(side))
+                                    .pt(px(top))
+                                    .pb(px(bottom))
+                                    .child(motion::rise_over(
+                                        ("settings-in", section as usize),
+                                        body,
+                                        0,
+                                        350,
+                                    )),
+                            ),
+                    )
+                    .children(foot),
             )
+            .children(invite::render(this, &page, window, cx))
+            .children(members::suspend_dialog(this, &page, window, cx))
+            .children(connections::dialog(this, &page, window, cx))
             .into_any_element(),
     )
 }
 
-/// The section list (`Settings.dc.html:34-45`): the design's, but Plan and billing, which Loomis
-/// does not have, and with the app's Shortcuts last.
+/// The section list: three groups, or one row on top in a narrow window.
 fn nav(
     this: &Workspace,
     section: Section,
-    (count, finance): (usize, bool),
+    shown: &[Section],
     narrow: bool,
-    page: &tokens::PageColors,
+    p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
-    let tabs = &this.people.as_ref()?.tabs;
-    let items = Section::ALL
-        .into_iter()
-        .filter(|at| *at != Section::Rates || finance)
-        .map(|at| {
-            let (id, name, icon) = at.look();
-            sections::section_item(id, (name, icon), at == section, page)
-                .track_focus(&tabs[at.at()])
-                .on_click(cx.listener(move |this, _, window, cx| this.show_section(at, window, cx)))
-                .when(at == Section::Members, |item| {
-                    item.child(sections::section_count(count, page))
-                })
-        });
+    let page = tokens::page(p.mode);
+    let people = this.people.as_ref()?;
+    let tabs = &people.tabs;
+    let mut item = |at: Section| {
+        let (id, name, icon) = at.look();
+        kit::zone(("settings-tab", at as usize), p, |_, page| {
+            section_item(id, (name, icon), at == section, page)
+        })
+        .track_focus(&tabs[at as usize])
+        .on_click(cx.listener(move |this, _, window, cx| this.show_section(at, window, cx)))
+    };
     let list = div()
         .id("settings-sections")
         .debug_selector(|| "settings-sections".to_owned())
         .role(Role::TabList)
-        .aria_label("Settings")
-        .flex()
-        .gap(px(2.));
+        .aria_label("Settings");
     if narrow {
+        let items: Vec<_> = shown.iter().copied().map(&mut item).collect();
         let row = list
+            .flex()
+            .gap(px(2.))
             .flex_none()
             .w_full()
             .px(px(12.))
-            .py(px(10.))
+            .py(px(8.))
             .border_b_1()
             .border_color(page.b1)
-            .bg(page.thead)
             .overflow_x_scroll()
-            .children(items.map(Styled::flex_none));
+            .track_scroll(&people.row)
+            .children(items.into_iter().map(Styled::flex_none));
         return Some(row.into_any_element());
     }
+    let groups: Vec<Div> = Section::GROUPS
+        .iter()
+        .filter_map(|(name, sections)| {
+            let items: Vec<_> = sections
+                .iter()
+                .copied()
+                .filter(|at| shown.contains(at))
+                .map(&mut item)
+                .collect();
+            let group = div()
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .child(
+                    div()
+                        .px(px(10.))
+                        .pb(px(6.))
+                        .text_size(px(12.))
+                        .text_color(page.mu)
+                        .child(*name),
+                )
+                .children(items);
+            sections
+                .iter()
+                .any(|at| shown.contains(at))
+                .then_some(group)
+        })
+        .collect();
     Some(
         div()
+            .id("settings-nav")
             .w(px(220.))
             .flex_none()
             .h_full()
+            .overflow_y_scroll()
             .border_r_1()
             .border_color(page.b1)
-            .bg(page.thead)
             .px(px(12.))
             .py(px(22.))
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(px(18.))
             .child(
                 div()
                     .id("settings-title")
+                    .debug_selector(|| "settings-title".to_owned())
                     .role(Role::Heading)
                     .aria_label("Settings")
                     .px(px(10.))
-                    .pb(px(12.))
                     .text_size(px(20.))
+                    .line_height(px(28.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Settings"),
             )
-            .child(
-                div()
-                    .px(px(10.))
-                    .pt(px(8.))
-                    .pb(px(4.))
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(page.mu2)
-                    .child("Workspace"),
-            )
-            .child(list.flex_col().children(items))
+            .child(list.flex().flex_col().gap(px(18.)).children(groups))
             .into_any_element(),
     )
+}
+
+/// A row of the section list.
+fn section_item(
+    id: &'static str,
+    (name, glyph): (&'static str, Icon),
+    current: bool,
+    page: &PageColors,
+) -> Stateful<Div> {
+    let (hov, ink) = (page.hov, if current { page.tx } else { page.tx3 });
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .role(Role::Tab)
+        .aria_label(name)
+        .aria_selected(current)
+        .h(px(34.))
+        .px(px(9.))
+        .rounded(px(9.))
+        .border_1()
+        .border_color(transparent_black())
+        .focus_visible(|item| item.border_color(tokens::FOCUS_RING))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .cursor_pointer()
+        .text_size(px(13.5))
+        .text_color(ink)
+        .map(|item| {
+            if current {
+                item.bg(hov).font_weight(FontWeight::MEDIUM)
+            } else {
+                item.hover(move |item| item.bg(hov))
+            }
+        })
+        .child(ui::icon(glyph, 16., ink))
+        .child(div().flex_1().min_w_0().truncate().child(name))
+}
+
+/// "3 people", "1 person".
+fn people_count(count: usize) -> SharedString {
+    if count == 1 {
+        "1 person".into()
+    } else {
+        format!("{count} people").into()
+    }
 }

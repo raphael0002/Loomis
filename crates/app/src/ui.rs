@@ -181,7 +181,7 @@ pub(crate) fn outlined(
     focus: &FocusHandle,
     p: &Palette,
 ) -> Button {
-    Button::new(id)
+    let button = Button::new(id)
         .debug_selector(move || id.to_owned())
         .outline()
         .accessibility_label(label)
@@ -190,7 +190,17 @@ pub(crate) fn outlined(
         .h(px(36.))
         .rounded(px(9.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(p.text)
+        .text_color(p.text);
+    in_step(button, p.surface)
+}
+
+/// The kit fills its buttons from one theme for the whole window: while that changes, this one
+/// takes the `fill` that goes with its own text.
+fn in_step(button: Button, fill: Rgba) -> Button {
+    match theme::wave::shade() {
+        Some(_) => button.bg(fill),
+        None => button,
+    }
 }
 
 /// A thin track with coloured parts and, optionally, a marker (today on the schedule). Each
@@ -349,6 +359,11 @@ pub(crate) fn plot_at(bounds: Bounds<Pixels>, (x, y): (f32, f32)) -> Point<Pixel
 /// tile at a corner would show past the curve: these cover it with `outside`, what is behind the
 /// frame, and draw the frame's `edge` round the curve again. The frame clips what is beyond it.
 pub(crate) fn corners(radius: f32, edge: Rgba, outside: Rgba) -> [Div; 2] {
+    // While the theme changes, the page behind has no one colour to match.
+    let outside = match theme::wave::shade() {
+        Some(_) => outside.opacity(0.),
+        None => outside,
+    };
     let ring = |out: f32, width: f32, round: f32, ink: Rgba| {
         div()
             .absolute()
@@ -380,6 +395,28 @@ pub(crate) fn strip(id: &'static str, p: &Palette) -> Stateful<Div> {
         .flex_wrap()
 }
 
+/// `figures` in a [`strip`]: all in one row, two by two in a narrower page, then one by one.
+/// An odd number has no pairs to keep even, so those only wrap.
+pub(crate) fn two_by_two(strip: Stateful<Div>, figures: Vec<Stateful<Div>>) -> Stateful<Div> {
+    if figures.len() % 2 == 1 {
+        return strip.children(figures);
+    }
+    let mut figures = figures.into_iter();
+    strip.children(std::iter::from_fn(move || {
+        let first = figures.next()?;
+        Some(
+            div()
+                .flex_basis(px(400.))
+                .flex_grow(1.)
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .child(first)
+                .children(figures.next()),
+        )
+    }))
+}
+
 /// A 36 px `pri` button, 10 px round (`Main.dc.html:105`): the screen's one main action. The
 /// caller adds the icon and text.
 pub(crate) fn primary(
@@ -388,7 +425,7 @@ pub(crate) fn primary(
     focus: &FocusHandle,
     p: &Palette,
 ) -> Button {
-    Button::new(id)
+    let button = Button::new(id)
         .debug_selector(move || id.to_owned())
         .primary()
         .accessibility_label(label)
@@ -398,7 +435,8 @@ pub(crate) fn primary(
         .px(px(14.))
         .rounded(px(10.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(p.on_primary)
+        .text_color(p.on_primary);
+    in_step(button, p.primary)
 }
 
 /// A 34 px button, 9 px round (`Main.dc.html:269, 296-297`): `pri` when `main`, else outlined.
@@ -418,7 +456,7 @@ pub(crate) fn sheet_button(
         .rounded(px(9.))
         .font_weight(FontWeight::MEDIUM);
     if main {
-        button.primary().text_color(p.on_primary)
+        in_step(button.primary().text_color(p.on_primary), p.primary)
     } else {
         button.outline()
     }
@@ -631,6 +669,7 @@ pub(crate) fn scrim(panel: impl IntoElement) -> Div {
         .flex_col()
         .items_center()
         .pt(px(96.))
+        .px(px(16.))
         .bg(hsla(0., 0., 0., 0.5))
         .occlude()
         .child(panel)
@@ -648,6 +687,7 @@ pub(crate) fn dialog(
         .role(Role::Dialog)
         .aria_label(title)
         .w(px(width))
+        .max_w_full()
         .p(px(20.))
         .flex()
         .flex_col()
@@ -717,7 +757,11 @@ pub(crate) fn cancel_button(id: &'static str, focus: &FocusHandle) -> Button {
 }
 
 /// A dialog's main action: Ctrl+Enter, and Enter in a one-line field, do the same.
-pub(crate) fn main_button(id: &'static str, label: &'static str, focus: &FocusHandle) -> Button {
+pub(crate) fn main_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    focus: &FocusHandle,
+) -> Button {
     text_button(id, label)
         .debug_selector(move || id.to_owned())
         .primary()
@@ -794,11 +838,32 @@ pub(crate) fn breadcrumb(
 pub(crate) fn stat(
     name: impl Into<SharedString>,
     value: String,
-    (detail, ink): (String, Rgba),
+    detail: (String, Rgba),
     track: Div,
     p: &Palette,
 ) -> Stateful<Div> {
-    let (name, page) = (name.into(), tokens::page(p.mode));
+    stat_cell(name.into(), value, detail, None, p).child(track)
+}
+
+/// The same cell with where its figure came from beside it, in the place of the bar.
+pub(crate) fn stat_trend(
+    name: impl Into<SharedString>,
+    value: String,
+    detail: (String, Rgba),
+    trend: Option<AnyElement>,
+    p: &Palette,
+) -> Stateful<Div> {
+    stat_cell(name.into(), value, detail, trend, p)
+}
+
+fn stat_cell(
+    name: SharedString,
+    value: String,
+    (detail, ink): (String, Rgba),
+    trend: Option<AnyElement>,
+    p: &Palette,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
     div()
         .id(name.clone())
         .role(Role::Group)
@@ -820,15 +885,26 @@ pub(crate) fn stat(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_baseline()
                 .justify_between()
-                .gap(px(8.))
-                .h(px(17.))
+                .gap_x(px(8.))
+                .gap_y(px(1.))
+                .min_h(px(17.))
+                .line_height(px(17.))
                 .text_color(page.mu)
-                .child(div().flex_none().text_size(px(12.5)).child(name))
+                // Too narrow for both, the detail goes on a line of its own.
                 .child(
                     div()
-                        .min_w_0()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_size(px(12.5))
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w_full()
                         .truncate()
                         .text_size(px(12.))
                         .text_color(ink)
@@ -837,12 +913,31 @@ pub(crate) fn stat(
         )
         .child(
             div()
-                .truncate()
-                .text_size(px(20.))
-                .line_height(px(26.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(page.tx)
-                .child(value),
+                .flex()
+                .items_end()
+                .justify_between()
+                .gap(px(10.))
+                .h(px(26.))
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w_full()
+                        .truncate()
+                        .text_size(px(20.))
+                        .line_height(px(26.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(page.tx)
+                        .child(value),
+                )
+                .children(trend.map(|trend| {
+                    // Taller than its row on purpose: it reaches into the cell's padding.
+                    div()
+                        .flex_basis(px(112.))
+                        .flex_shrink(1.)
+                        .min_w(px(40.))
+                        .h(px(34.))
+                        .mb(px(-13.))
+                        .child(trend)
+                })),
         )
-        .child(track)
 }

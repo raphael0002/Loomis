@@ -20,6 +20,13 @@ macro_rules! ids {
             pub const fn as_uuid(self) -> Uuid {
                 self.0
             }
+
+            /// When it was minted, in milliseconds since 1970.
+            pub fn made_ms(self) -> Option<i64> {
+                let (secs, nanos) = self.0.get_timestamp()?.to_unix();
+                let ms = i64::try_from(secs).ok()?.checked_mul(1000)?;
+                ms.checked_add(i64::from(nanos / 1_000_000))
+            }
         }
 
         impl fmt::Display for $name {
@@ -61,7 +68,9 @@ ids!(
     ExpenseId,
     TemplateId,
     RecurringId,
-    WebhookId
+    WebhookId,
+    RoleId,
+    InvitationId
 );
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use std::{
 };
 
 use axum::{
-    Json, Router,
+    Form, Json, Router,
     extract::{
         ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, Request, State,
         WebSocketUpgrade,
@@ -27,6 +27,7 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 
 use crate::{
+    audit::By,
     auth::{self, AuthError, OidcProvider},
     db,
     files::{self, Signer},
@@ -34,6 +35,11 @@ use crate::{
     sync::{Connection, Hub},
     view::View,
 };
+
+/// The largest form the join page sends: one address.
+const BUTTON: &str =
+    "font:inherit;background:#5B5BD6;color:#FFFFFF;border:0;padding:10px 16px;border-radius:8px";
+const JOIN_MAX_BYTES: usize = 4 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct AppState {
@@ -61,12 +67,13 @@ pub async fn serve(
         hub: Arc::new(Hub::new()),
         signer: Arc::new(Signer::new()?),
     };
-    let (auth_limit, sync_limit, files_limit, hooks_limit, api_limit) = (
+    let (auth_limit, sync_limit, files_limit, hooks_limit, api_limit, join_limit) = (
         Arc::new(per_client()),
         Arc::new(per_client()),
         Arc::new(per_client()),
         Arc::new(hooks()),
         Arc::new(per_client()),
+        Arc::new(joins()),
     );
     let auth = Router::new()
         .route("/auth/config", get(auth_config))
@@ -74,7 +81,7 @@ pub async fn serve(
         .route("/auth/refresh", post(refresh))
         .route("/auth/sign-out", post(sign_out))
         .route("/auth/me", get(me))
-        .route("/auth/invite/{token}", get(invite_link))
+        .route("/auth/invite/{token}", get(invite_link).post(accept_invite))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&auth_limit),
             limited,
@@ -105,10 +112,16 @@ pub async fn serve(
             Arc::clone(&hooks_limit),
             limited,
         ));
-    let housekeeping = housekeeping(
-        state.pool.clone(),
-        [auth_limit, sync_limit, files_limit, hooks_limit, api_limit],
-    );
+    let join = join_routes(Arc::clone(&join_limit));
+    let limits = [
+        auth_limit,
+        sync_limit,
+        files_limit,
+        hooks_limit,
+        api_limit,
+        join_limit,
+    ];
+    let housekeeping = housekeeping(state.pool.clone(), limits);
     let jobs = crate::jobs::work(state.pool.clone());
     let app = Router::new()
         .route("/healthz", get(healthz))
@@ -118,6 +131,7 @@ pub async fn serve(
         .merge(attachments)
         .merge(hooks)
         .merge(api)
+        .merge(join)
         .with_state(state);
     // Sync frames are small and latency-bound: never let Nagle hold one back.
     let listener = listener.tap_io(|stream| {
@@ -138,7 +152,7 @@ pub async fn serve(
     }
 }
 
-/// The public API's routes, under the per-client limit.
+/// The routes of the public API and of the app's Settings, under the per-client limit.
 fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
     Router::new()
         .route(
@@ -158,7 +172,35 @@ fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
             "/api/v1/workspaces/{workspace}/projects/{project}/import",
             post(crate::api::import_issues),
         )
+        .route(
+            "/workspaces/{workspace}/audit",
+            get(crate::settings::audit_page),
+        )
+        .route("/workspaces", post(crate::settings::create_workspace))
+        .route("/sessions", get(crate::settings::sessions))
+        .route("/sessions/{id}", delete(crate::settings::end_session))
+        .route(
+            "/workspaces/{workspace}/invite-link",
+            get(crate::settings::invite_link).put(crate::settings::change_invite_link),
+        )
+        .route(
+            "/workspaces/{workspace}/audit/export",
+            get(crate::settings::audit_export),
+        )
         .route_layer(middleware::from_fn_with_state(limit, limited))
+}
+
+/// The page behind a workspace's invite link, for anyone who has it.
+fn join_routes(limit: Arc<Limiter>) -> Router<AppState> {
+    Router::new()
+        .route("/join/{code}", get(join_page).post(ask_to_join))
+        .layer(DefaultBodyLimit::max(JOIN_MAX_BYTES))
+        .route_layer(middleware::from_fn_with_state(limit, limited))
+}
+
+/// Each request may send a mail, so far fewer than elsewhere: still a team behind one address.
+fn joins() -> Limiter {
+    Limiter::new(30, 1)
 }
 
 /// Sized for an office of about 40 people behind one address all starting the app at once.
@@ -194,7 +236,7 @@ async fn limited(
 }
 
 /// Every minute: forget refilled rate-limit buckets. Every hour: purge dead sessions.
-async fn housekeeping(pool: PgPool, limiters: [Arc<Limiter>; 5]) -> std::convert::Infallible {
+async fn housekeeping(pool: PgPool, limiters: [Arc<Limiter>; 6]) -> std::convert::Infallible {
     const SWEEP: Duration = Duration::from_secs(60);
     const SWEEPS_PER_PURGE: u32 = 60;
     let mut ticks = tokio::time::interval(SWEEP);
@@ -302,41 +344,150 @@ async fn me(State(state): State<AppState>, session: Authenticated) -> Result<Jso
     Ok(Json(auth::me(&state.pool, session.user).await?))
 }
 
-/// Opens an invite link: marks the token opened and says how to join. The token grants nothing
-/// itself; signing in with the invited email does.
+/// Opens an invite link: says how to join, or asks someone who is in another workspace already.
+/// Opening it changes nothing, as mail scanners do it too.
 async fn invite_link(State(state): State<AppState>, Path(token): Path<String>) -> Response {
     match opened_invite(&state, &token).await {
-        Ok(Some((workspace, email))) => page(
-            StatusCode::OK,
-            "Your invite is ready",
-            &format!(
-                "Open Loomis and sign in with <strong>{}</strong> to join {}.",
-                crate::mail::escape(&email),
-                crate::mail::escape(&workspace)
-            ),
-        ),
-        Ok(None) => page(
-            StatusCode::NOT_FOUND,
-            "This invite link is not valid",
-            "It may have expired. Ask an admin in your workspace to send it again.",
-        ),
-        Err(error) => {
-            tracing::warn!(%error, "invite link failed");
-            page(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Something went wrong",
-                "Try again in a moment.",
-            )
+        Ok(Some((workspace, email, joins))) => {
+            let (workspace, email) = (crate::mail::escape(&workspace), crate::mail::escape(&email));
+            let body = if joins {
+                format!(
+                    r#"<form method="post">
+  <p style="margin:0 0 16px">You will join {workspace} as <strong>{email}</strong>.</p>
+  <button style="{BUTTON}">Join {workspace}</button>
+</form>"#
+                )
+            } else {
+                format!(
+                    "Open Loomis and sign in with <strong>{email}</strong> to join {workspace}."
+                )
+            };
+            page(StatusCode::OK, "Your invite is ready", &body)
         }
+        Ok(None) => unusable_invite(),
+        Err(error) => failed(&error),
     }
 }
 
-/// The workspace and email of a live invite token, marking it opened; `None` for an unknown or
-/// expired one.
+fn unusable_invite() -> Response {
+    page(
+        StatusCode::NOT_FOUND,
+        "This invite link is not valid",
+        "It may have expired, or been used or cancelled. Ask whoever invited you to send it again.",
+    )
+}
+
+/// Joins the workspace of an invite link, for someone who is in another one already.
+async fn accept_invite(State(state): State<AppState>, Path(token): Path<String>) -> Response {
+    match joined(&state, &token).await {
+        Ok(Some(workspace)) => page(
+            StatusCode::OK,
+            &format!("You are in {workspace}"),
+            "Open Loomis and choose it in the menu at the top left. If Loomis is open, start it again first.",
+        ),
+        Ok(None) => unusable_invite(),
+        Err(error) => failed(&error),
+    }
+}
+
+async fn joined(state: &AppState, token: &str) -> Result<Option<String>, db::DbError> {
+    let Some(linked) = crate::invite::by_link(&state.pool, token).await? else {
+        return Ok(None);
+    };
+    let Some(user) = crate::invite::joins_here(&state.pool, &linked.email).await? else {
+        return Ok(None);
+    };
+    crate::invite::accept_link(&state.pool, &state.hub, user, &linked).await?;
+    Ok(Some(linked.name))
+}
+
+fn failed(error: &db::DbError) -> Response {
+    tracing::warn!(%error, "invite link failed");
+    page(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Something went wrong",
+        "Try again in a moment.",
+    )
+}
+
+/// The workspace's name and domain, or the page to answer with instead.
+async fn opened_link(state: &AppState, code: &str) -> Result<(String, String), Response> {
+    match crate::invite::opened(&state.pool, code).await {
+        Ok(Some(found)) => Ok(found),
+        Ok(None) => Err(page(
+            StatusCode::NOT_FOUND,
+            "This invite link is not valid",
+            "It may have expired or been turned off. Ask whoever gave it to you for a new one.",
+        )),
+        Err(error) => Err(failed(&error)),
+    }
+}
+
+/// Opens a workspace's invite link: asks for a company address.
+async fn join_page(State(state): State<AppState>, Path(code): Path<String>) -> Response {
+    let (workspace, domain) = match opened_link(&state, &code).await {
+        Ok(found) => found,
+        Err(answer) => return answer,
+    };
+    page(
+        StatusCode::OK,
+        &format!("Join {workspace}"),
+        &format!(
+            r#"<form method="post">
+  <label for="email">Your address at {}</label>
+  <input id="email" name="email" type="email" required maxlength="254" autocomplete="email" style="display:block;box-sizing:border-box;width:100%;margin:8px 0 16px;padding:10px 12px;font:inherit;border:1px solid #A1A1AA;border-radius:8px">
+  <button style="{BUTTON}">Mail me an invitation</button>
+</form>"#,
+            crate::mail::escape(&domain)
+        ),
+    )
+}
+
+#[derive(Deserialize)]
+struct AskToJoin {
+    #[serde(default)]
+    email: String,
+}
+
+/// Mails an invitation if the address may have one. The answer is the same, and as fast, whether
+/// it may, is a member's already or is no address at all, so nobody learns who works here.
+async fn ask_to_join(
+    State(state): State<AppState>,
+    Path(code): Path<String>,
+    Form(asked): Form<AskToJoin>,
+) -> Response {
+    let (workspace, domain) = match opened_link(&state, &code).await {
+        Ok(found) => found,
+        Err(answer) => return answer,
+    };
+    tokio::spawn(async move {
+        let done = crate::invite::ask(&state.pool, &state.hub, &code, &asked.email).await;
+        if let Err(error) = done {
+            tracing::warn!(%error, "asking to join failed");
+        }
+    });
+    page(
+        StatusCode::OK,
+        "Check your mail",
+        &format!(
+            "If you gave an address at {} that is not in {} yet, an invitation is on its way to it.",
+            crate::mail::escape(&domain),
+            crate::mail::escape(&workspace)
+        ),
+    )
+}
+
+/// The workspace and email of a live invite token and whether its person joins on its page, marking
+/// it opened; `None` for an unknown or expired one.
 async fn opened_invite(
     state: &AppState,
     token: &str,
-) -> Result<Option<(String, String)>, db::DbError> {
+) -> Result<Option<(String, String, bool)>, db::DbError> {
+    if let Some(found) = crate::invite::by_link(&state.pool, token).await? {
+        let joins = crate::invite::joins_here(&state.pool, &found.email).await?;
+        return Ok(Some((found.name, found.email, joins.is_some())));
+    }
+    // Links from before invitations were their own table.
     let hash = auth::hash_token(token);
     let found = sqlx::query!(
         r#"SELECT workspace_id, user_id, expires_at <= now() AS "expired!"
@@ -365,29 +516,35 @@ async fn opened_invite(
     )
     .execute(&state.pool)
     .await?;
-    Ok(Some((workspace, email)))
+    Ok(Some((workspace, email, false)))
 }
 
 /// A small page in the app's colours; `body` is already escaped HTML.
 fn page(status: StatusCode, title: &str, body: &str) -> Response {
     let html = format!(
         r#"<!doctype html>
-<html><head><meta charset="utf-8"><title>{title}</title></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{title}</title></head>
 <body style="margin:0;background:#F4F4F5;font-family:Segoe UI,Helvetica,Arial,sans-serif;color:#18181B">
   <div style="max-width:440px;margin:15vh auto;background:#FFFFFF;border:1px solid #E4E4E7;border-radius:12px;padding:32px">
     <div style="font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#71717A">Loomis</div>
     <h1 style="font-size:20px;margin:12px 0 8px">{title}</h1>
-    <p style="font-size:14px;line-height:1.5;color:#3F3F46;margin:0">{body}</p>
+    <div style="font-size:14px;line-height:1.5;color:#3F3F46">{body}</div>
   </div>
 </body></html>"#,
         title = crate::mail::escape(title),
     );
-    (
-        status,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        html,
-    )
-        .into_response()
+    let headers = [
+        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; \
+             frame-ancestors 'none'",
+        ),
+        // The address holds the link's secret.
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::CACHE_CONTROL, "no-store"),
+    ];
+    (status, headers, html).into_response()
 }
 
 #[derive(Deserialize)]
@@ -404,7 +561,7 @@ async fn sync(
     Query(query): Query<SyncQuery>,
 ) -> Result<Response, AuthError> {
     let mut tx = db::begin_read(&state.pool, query.workspace).await?;
-    let view = View::load(&mut tx, session.user)
+    let view = View::load(&mut tx, session.user, Some(session.id))
         .await?
         .ok_or(AuthError::NotMember)?;
     tx.commit().await?;
@@ -424,8 +581,17 @@ async fn sync(
 
 /// A request carrying a live `Authorization: Bearer <access token>`.
 pub(crate) struct Authenticated {
-    id: Uuid,
+    pub(crate) id: Uuid,
     pub(crate) user: UserId,
+}
+
+impl Authenticated {
+    pub(crate) fn by(&self) -> By {
+        By {
+            user: self.user,
+            session: Some(self.id),
+        }
+    }
 }
 
 impl FromRequestParts<AppState> for Authenticated {

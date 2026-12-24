@@ -24,6 +24,9 @@ impl Write {
         kind: &str,
         about: About,
     ) -> Result<(), MutationError> {
+        if self.quiet {
+            return Ok(());
+        }
         let inserted = sqlx::query_as!(
             NotificationRecord,
             r#"INSERT INTO notifications (id, workspace_id, user_id, kind, issue_id, comment_id,

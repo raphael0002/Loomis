@@ -10,6 +10,7 @@ use gpui_kit::{
 use super::{NextIssue, PageDown, PageEnd, PageStart, PageUp, PreviousIssue, Workspace};
 use crate::{
     icons::Icon,
+    motion,
     scale::px,
     ui::{
         self,
@@ -37,6 +38,11 @@ impl<K: Copy + PartialEq> Menu<K> {
 
     pub(super) fn is_open(&self, kind: K) -> bool {
         self.open == Some(kind)
+    }
+
+    /// The menu that is open, if any.
+    pub(super) fn kind(&self) -> Option<K> {
+        self.open
     }
 
     pub(super) fn rows(&self) -> &[FocusHandle] {
@@ -69,6 +75,12 @@ impl<K: Copy + PartialEq> Menu<K> {
     /// Notes the press outside, at `at`, that is closing the menu.
     pub(super) fn pressed_outside(&mut self, at: Point<Pixels>) {
         self.closed_at = self.open.map(|kind| (kind, at));
+    }
+
+    /// The menu that the press going down at `at` just closed.
+    pub(super) fn closed_by(&mut self, at: Point<Pixels>) -> Option<K> {
+        let (kind, closed) = self.closed_at.take()?;
+        (closed == at).then_some(kind)
     }
 
     /// The menu that `event`, a click on a button, just closed as a press outside.
@@ -285,7 +297,7 @@ pub(super) enum Side {
 }
 
 /// `panel` 6 px under a button `height` px tall. Goes in the button's `relative()` wrapper.
-pub(super) fn under(height: f32, side: Side, panel: impl IntoElement) -> Div {
+pub(super) fn under(height: f32, side: Side, panel: impl IntoElement + 'static) -> Div {
     let (place, anchor) = match side {
         Side::Left => (div().left_0(), Anchor::TopLeft),
         Side::Right => (div().right_0(), Anchor::TopRight),
@@ -294,14 +306,25 @@ pub(super) fn under(height: f32, side: Side, panel: impl IntoElement) -> Div {
         anchored()
             .anchor(anchor)
             .snap_to_window_with_margin(px(8.))
-            .child(panel),
+            .child(motion::pop_in("menu-in", panel)),
     ))
 }
 
-/// Puts `panel` at its button, `gap` px under it, or over it when `above`, with `close` run by a
-/// press anywhere else. The button's box must be `relative`.
+/// `panel` 6 px over the top left of a button. Goes in the button's `relative()` wrapper.
+pub(super) fn over(panel: impl IntoElement + 'static) -> Div {
+    div().absolute().left_0().top(px(-6.)).child(deferred(
+        anchored()
+            .anchor(Anchor::BottomLeft)
+            .snap_to_window_with_margin(px(8.))
+            .child(motion::pop_in("menu-in", panel)),
+    ))
+}
+
+/// Puts `panel` at its button, their `side` edges level, `gap` px under it, or over it when
+/// `above`, with `close` run by a press anywhere else. The button's box must be `relative`.
 pub(super) fn place(
     panel: Stateful<Div>,
+    side: Side,
     above: bool,
     gap: f32,
     window: &Window,
@@ -314,10 +337,20 @@ pub(super) fn place(
         .h(view.height)
         .occlude()
         .on_mouse_down(MouseButton::Left, close);
-    let (anchor, edge) = if above {
-        (Anchor::BottomLeft, div().absolute().left_0().top(px(-gap)))
+    let anchor = match (side, above) {
+        (Side::Left, false) => Anchor::TopLeft,
+        (Side::Left, true) => Anchor::BottomLeft,
+        (Side::Right, false) => Anchor::TopRight,
+        (Side::Right, true) => Anchor::BottomRight,
+    };
+    let edge = match side {
+        Side::Left => div().absolute().left_0(),
+        Side::Right => div().absolute().right_0(),
+    };
+    let edge = if above {
+        edge.top(px(-gap))
     } else {
-        (Anchor::TopLeft, div().absolute().left_0().bottom(px(-gap)))
+        edge.bottom(px(-gap))
     };
     div()
         .absolute()
@@ -333,7 +366,7 @@ pub(super) fn place(
                     anchored()
                         .anchor(anchor)
                         .snap_to_window_with_margin(px(8.))
-                        .child(panel),
+                        .child(motion::pop_in("menu-in", panel)),
                 )
                 .with_priority(1),
             ),

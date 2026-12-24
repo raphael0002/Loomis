@@ -55,7 +55,7 @@ impl Write {
             visibility,
             assignee: None,
         };
-        if can(&actor, Action::ManageBudget, &target) {
+        if can(&actor, Action::ManageCosts, &target) {
             Ok(())
         } else {
             Err(reject(RejectCode::Forbidden))

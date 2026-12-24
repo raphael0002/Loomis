@@ -26,6 +26,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
+    auth,
     db::{
         self, DbError, IssueRecord, NotificationRecord, RecurringRecord, TemplateRecord,
         TimeEntryRecord, Tx, ViewRecord,
@@ -122,6 +123,18 @@ impl Writer {
         if !changes.is_empty() {
             // No receivers means no one to tell.
             self.channel.changes.send(changes.into()).ok();
+        }
+    }
+
+    /// The same for changes that may not fit in one message, such as an import's.
+    pub(crate) fn publish_in_parts(&self, changes: Vec<Change>) {
+        let sized = changes.into_iter().map(|change| {
+            // What cannot be encoded is not sent, and the socket that tries says so.
+            let size = encode_row(&change.row).map_or(0, |row| row.len());
+            (change, size)
+        });
+        for part in chunks(sized.collect()) {
+            self.publish(part);
         }
     }
 
@@ -394,7 +407,8 @@ impl Connection {
     /// snapshot. Whoever reloads the view must do both: the next one finds nothing changed.
     async fn refresh_view(&mut self, socket: &mut WebSocket) -> Result<Option<End>, SyncError> {
         let before = self.view.reach();
-        let finance = self.view.finance();
+        let access = self.view.access();
+        let managed = self.view.managed();
         if !self.reload_view().await? {
             return Ok(Some(End::Close(CLOSE_POLICY, "membership ended")));
         }
@@ -404,8 +418,15 @@ impl Connection {
         // What this client may learn about others changed with its access.
         let channel = self.hub.channel(self.workspace);
         self.retell(socket, &channel).await?;
-        // Money comes or goes whole with finance access: only a snapshot gets it right.
-        if finance != self.view.finance() || self.lost_or_found_history(&before, cursor).await? {
+        // A project that is new to them brings its own rows; one they knew only a snapshot fits.
+        let now = self.view.managed();
+        let lead_moved =
+            (managed.symmetric_difference(&now)).any(|project| before.contains(project));
+        // Money, people and invitations come or go whole with a role: only a snapshot is right.
+        if access != self.view.access()
+            || lead_moved
+            || self.lost_or_found_history(&before, cursor).await?
+        {
             return self.catch_up(socket, None).await;
         }
         Ok(None)
@@ -414,7 +435,7 @@ impl Connection {
     /// Re-reads what the member may see; `false` when they are no longer an active member.
     async fn reload_view(&mut self) -> Result<bool, SyncError> {
         let mut tx = db::begin_read(&self.pool, self.workspace).await?;
-        let view = View::load(&mut tx, self.user).await?;
+        let view = View::load(&mut tx, self.user, Some(self.session)).await?;
         tx.commit().await?;
         Ok(view.map(|view| self.view = view).is_some())
     }
@@ -594,12 +615,29 @@ impl Connection {
     ) -> Result<ServerMessage, SyncError> {
         let id = mutation.id;
         // Held across commit and publish: publish order is commit order.
-        let _write = channel.write.lock().await;
-        match mutate::apply(&self.pool, self.workspace, self.user, mutation).await {
+        let write = channel.write.lock().await;
+        match mutate::apply(
+            &self.pool,
+            self.workspace,
+            self.user,
+            Some(self.session),
+            mutation,
+        )
+        .await
+        {
             Ok(applied) => {
+                for session in applied.signed_out {
+                    self.hub.revoke(session);
+                }
                 if !applied.changes.is_empty() {
                     // No receivers means no one to tell.
                     channel.changes.send(applied.changes.into()).ok();
+                }
+                // Let go first: two people with the same workspaces would wait on each other.
+                drop(write);
+                if applied.renamed {
+                    let here = Some(self.workspace);
+                    auth::announce(&self.pool, &self.hub, self.user, here).await;
                 }
                 Ok(ServerMessage::Ack {
                     mutation: id,
@@ -712,7 +750,7 @@ impl Connection {
     ) -> Result<Option<End>, SyncError> {
         let mut tx = db::begin_read(&self.pool, self.workspace).await?;
         // Same instant as the rows below, so the filter matches them exactly.
-        let Some(view) = View::load(&mut tx, self.user).await? else {
+        let Some(view) = View::load(&mut tx, self.user, Some(self.session)).await? else {
             return Ok(Some(End::Close(CLOSE_POLICY, "membership ended")));
         };
         self.view = view;
@@ -724,8 +762,11 @@ impl Connection {
             Some(cursor) if resumable(&mut tx, cursor, head).await? => Some(cursor),
             _ => None,
         };
-        if let Some(cursor) = resume {
-            let changes = missed(&mut tx, cursor, &self.view).await?;
+        let changes = match resume {
+            Some(cursor) => missed(&mut tx, cursor, &self.view).await?,
+            None => None,
+        };
+        if let Some(changes) = changes {
             tx.commit().await?;
             send_delta(socket, changes, head).await?;
         } else {
@@ -765,8 +806,13 @@ async fn resumable(tx: &mut Tx, cursor: i64, head: i64) -> Result<bool, SyncErro
     Ok(behind <= SNAPSHOT_GAP)
 }
 
-/// Missed changes the member may read, each with its stored (= encoded) size.
-async fn missed(tx: &mut Tx, cursor: i64, view: &View) -> Result<Vec<(Change, usize)>, SyncError> {
+/// Missed changes the member may read, each with its stored (= encoded) size. `None` when one of
+/// them changed what they may see: their copy was made with other access, so only a snapshot fits.
+async fn missed(
+    tx: &mut Tx,
+    cursor: i64,
+    view: &View,
+) -> Result<Option<Vec<(Change, usize)>>, SyncError> {
     let rows = sqlx::query!(
         "SELECT sync_id, payload FROM change_log WHERE sync_id > $1 ORDER BY sync_id",
         cursor
@@ -775,7 +821,11 @@ async fn missed(tx: &mut Tx, cursor: i64, view: &View) -> Result<Vec<(Change, us
     .await?;
     let mut changes = Vec::with_capacity(rows.len());
     for row in rows {
-        if let Some(shown) = view.shown(decode_row(&row.payload)?) {
+        let missed = decode_row(&row.payload)?;
+        if view.changed_by(&missed) {
+            return Ok(None);
+        }
+        if let Some(shown) = view.shown(missed) {
             let change = Change {
                 sync_id: row.sync_id,
                 row: shown,
@@ -783,7 +833,7 @@ async fn missed(tx: &mut Tx, cursor: i64, view: &View) -> Result<Vec<(Change, us
             changes.push((change, row.payload.len()));
         }
     }
-    Ok(changes)
+    Ok(Some(changes))
 }
 
 /// The projects a snapshot reads from, for `= ANY`.
@@ -797,25 +847,15 @@ fn reach_of(view: &View) -> Vec<uuid::Uuid> {
 /// Current rows the member may read, parents before children.
 // ponytail: whole workspace in memory; stream with a cursor if one outgrows a few hundred MB.
 async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
-    let mut rows = Vec::new();
-    let members = sqlx::query!(
-        r#"SELECT m.user_id, u.name, u.email, m.role, m.status, m.can_view_financials,
-               NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS "invited!"
-           FROM memberships m JOIN users u ON u.id = m.user_id ORDER BY m.created_at"#
-    )
-    .fetch_all(&mut **tx)
-    .await?;
-    for member in members {
-        rows.push(Row::Member(protocol::MemberRow {
-            user: UserId::from_uuid(member.user_id),
-            name: member.name,
-            role: db::workspace_role(&member.role)?,
-            status: db::membership_status(&member.status)?,
-            email: member.email,
-            invited: member.invited,
-            finance: member.can_view_financials,
-        }));
-    }
+    let mut rows = vec![Row::Workspace(db::workspace_row(tx).await?)];
+    // Roles first: a member's role is one of them.
+    rows.extend(db::role_rows(tx, None).await?.into_iter().map(Row::Role));
+    rows.extend(
+        db::member_rows(tx, None)
+            .await?
+            .into_iter()
+            .map(Row::Member),
+    );
     let projects = sqlx::query_as!(
         db::ProjectRecord,
         r#"SELECT id, key, name, color, lead_id, visibility, health,
@@ -876,7 +916,11 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     }
     rows.extend(planning(tx, view).await?);
     rows.extend(own(tx, view).await?);
-    rows.extend(money::rows(tx, view.finance()).await?);
+    if view.rates() || view.budgets() {
+        rows.extend(money::rows(tx, view.rates()).await?);
+    }
+    let invitations = db::invitation_rows(tx, None).await?;
+    rows.extend(invitations.into_iter().map(Row::Invitation));
     rows.push(Row::TimeZone(TimeZoneRow {
         name: db::time_zone(tx).await?,
     }));
@@ -1082,7 +1126,7 @@ async fn own(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
         // As the stream does: time in a project you no longer see stays on the server.
         rows.extend(view.shown(Row::TimeEntry(entry.try_into()?)));
     }
-    // Everyone's weeks go out; the view keeps your own, and every one for admins.
+    // Everyone's weeks go out; the view keeps your own and those you decide.
     let approvals = sqlx::query_as!(
         crate::mutate::ApprovalRecord,
         r#"SELECT user_id, week_start - DATE '1970-01-01' AS "week_start!", status, note, decided_by

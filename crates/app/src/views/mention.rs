@@ -322,6 +322,7 @@ impl Workspace {
             cx,
         )
         .debug_selector(|| "mention-menu".to_owned())
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_mention(cx)))
         // The field keeps the focus.
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .children(open.offers.into_iter().enumerate().map(|(at, offer)| {

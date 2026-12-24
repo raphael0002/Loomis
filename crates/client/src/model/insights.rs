@@ -1,5 +1,5 @@
-//! The open Insights, of a project or of the whole workspace, as the server last worked them
-//! out. Kept in memory only, one report at a time; the engine asks again after changes that touch it.
+//! The open Insights, of projects or of the whole workspace, as the server last worked them
+//! out. Kept in memory only, the watched ones; the engine asks again after changes that touch them.
 use domain::ProjectId;
 use protocol::{Report, Row};
 
@@ -34,32 +34,33 @@ pub enum Insights<'a> {
 
 impl Model {
     pub fn insights(&self, scope: InsightsOf) -> Insights<'_> {
-        match &self.insights {
-            Some((watched, Some(report))) if *watched == scope => Insights::Ready(report),
-            Some((watched, None)) if *watched == scope => Insights::Hidden,
-            _ => Insights::Loading,
+        let kept = self.insights.iter().find(|(watched, _)| *watched == scope);
+        match kept {
+            Some((_, Some(report))) => Insights::Ready(report),
+            Some((_, None)) => Insights::Hidden,
+            None => Insights::Loading,
         }
     }
 
-    /// Drops a report of anything else.
-    pub(crate) fn watch_insights(&mut self, scope: Option<InsightsOf>) {
-        if self.insights.as_ref().map(|(watched, _)| *watched) != scope {
-            self.insights = None;
-        }
+    /// Drops the reports of anything else.
+    pub(crate) fn watch_insights(&mut self, scopes: &[InsightsOf]) {
+        self.insights
+            .retain(|(watched, _)| scopes.contains(watched));
     }
 
-    /// Keeps `report` while what it covers is what is watched. `project` is as the answer names it.
+    /// Keeps `report` while what it covers is watched. `project` is as the answer names it.
     pub(crate) fn load_insights(
         &mut self,
-        watching: Option<InsightsOf>,
+        watching: &[InsightsOf],
         project: Option<ProjectId>,
         report: Option<Report>,
     ) {
-        if let Some(scope) = watching
-            && scope.project() == project
-        {
-            self.insights = Some((scope, report));
+        let scope = project.map_or(InsightsOf::Workspace, InsightsOf::Project);
+        if !watching.contains(&scope) {
+            return;
         }
+        self.insights.retain(|(watched, _)| *watched != scope);
+        self.insights.push((scope, report));
     }
 }
 
@@ -81,7 +82,7 @@ pub(crate) fn touches(row: &Row, scope: InsightsOf) -> bool {
         // Who runs the project decides whose hours the report names.
         Row::ProjectMember(r) => covers(r.project),
         // A member's role reaches every project; the zone moves which day is today.
-        Row::Member(_) | Row::Rate(_) | Row::Currency(_) | Row::TimeZone(_) => true,
+        Row::Member(_) | Row::Role(_) | Row::Rate(_) | Row::Currency(_) | Row::TimeZone(_) => true,
         Row::View(_)
         | Row::Comment(_)
         | Row::Reaction(_)
@@ -98,6 +99,8 @@ pub(crate) fn touches(row: &Row, scope: InsightsOf) -> bool {
         | Row::MilestoneLink(_)
         | Row::Calendar(_)
         | Row::Webhook(_)
+        | Row::Invitation(_)
+        | Row::Workspace(_)
         | Row::Unknown => false,
     }
 }

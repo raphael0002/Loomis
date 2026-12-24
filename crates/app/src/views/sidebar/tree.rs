@@ -1,6 +1,7 @@
 //! The workspace's projects as a tree (`Sidebar.dc.html:37`): each opens to Board, Timeline,
 //! Sprints, Backlog, Documents, GitHub and Reports, then its milestones. Right opens a project
 //! from the keyboard, Left closes it.
+use crate::theme::wave::zone;
 use crate::ui::tokens;
 use std::collections::HashMap;
 
@@ -68,8 +69,6 @@ fn current_page(this: &Workspace) -> Option<Page> {
         Some(Page::Backlog)
     } else if this.timeline.is_some() {
         Some(Page::Timeline)
-    } else if this.reports.is_some() {
-        Some(Page::Reports)
     } else if this.screen_open() {
         None
     } else {
@@ -133,32 +132,34 @@ pub(super) fn render(
         1 => "1 project".to_owned(),
         n => format!("{n} projects"),
     };
-    let header = div()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .h(px(26.))
-        .pl(px(10.))
-        .pr(px(2.))
-        .child(
-            div()
-                .flex_1()
-                .truncate()
-                .text_size(px(12.))
-                .text_color(tokens::sidebar(p.mode).mu)
-                .child(this.title.clone()),
-        )
-        .child(
-            div()
-                .id("project-count")
-                .role(Role::Label)
-                .aria_label(projects.clone())
-                .font_family(theme::MONO)
-                .text_size(px(11.))
-                .text_color(tokens::sidebar(p.mode).mu2)
-                .child(projects),
-        )
-        .child(new_project(this, p));
+    let header = zone("sidebar-projects", p, |p| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(26.))
+            .pl(px(10.))
+            .pr(px(2.))
+            .child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(tokens::sidebar(p.mode).mu)
+                    .child(this.title.clone()),
+            )
+            .child(
+                div()
+                    .id("project-count")
+                    .role(Role::Label)
+                    .aria_label(projects.clone())
+                    .font_family(theme::MONO)
+                    .text_size(px(11.))
+                    .text_color(tokens::sidebar(p.mode).mu2)
+                    .child(projects),
+            )
+            .child(new_project(this, p))
+    });
     let empty = items.is_empty();
     div()
         .flex()
@@ -309,47 +310,49 @@ fn item(
             )
     };
     let selector = key.to_string();
-    let head = row(
-        key,
-        Role::TreeItem,
-        name.clone(),
-        &focus,
-        selected && !open,
-        p,
-    )
-    .debug_selector(move || selector.clone())
-    .aria_selected(selected)
-    .aria_expanded(open)
-    .aria_level(1)
-    .aria_position_in_set(at + 1)
-    .aria_size_of_set(total)
-    .gap(px(6.))
-    .pl(px(2.))
-    .pr(px(8.))
-    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-        this.issue_dialog = None;
-        this.select_project(id, window, cx);
-        this.show_project_pages(id, true, cx);
-        this.leave_sidebar(event, window, cx);
-    }))
-    .on_action(cx.listener(move |this, _: &ColumnRight, _, cx| {
-        this.show_project_pages(id, true, cx);
-    }))
-    .on_action(cx.listener(move |this, _: &ColumnLeft, _, cx| {
-        this.show_project_pages(id, false, cx);
-    }))
-    .child(toggle)
-    .child(ui::icon(Icon::Project, 15., color))
-    .child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .pl(px(3.))
-            .when(selected, |name| name.font_weight(FontWeight::SEMIBOLD))
-            .child(name.clone()),
-    )
-    .child(ui::count(count, p));
+    let head = zone(key.clone(), p, |p| {
+        row(
+            key,
+            Role::TreeItem,
+            name.clone(),
+            &focus,
+            selected && !open,
+            p,
+        )
+        .debug_selector(move || selector.clone())
+        .aria_selected(selected)
+        .aria_expanded(open)
+        .aria_level(1)
+        .aria_position_in_set(at + 1)
+        .aria_size_of_set(total)
+        .gap(px(6.))
+        .pl(px(2.))
+        .pr(px(8.))
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            this.issue_dialog = None;
+            this.select_project(id, window, cx);
+            this.show_project_pages(id, true, cx);
+            this.leave_sidebar(event, window, cx);
+        }))
+        .on_action(cx.listener(move |this, _: &ColumnRight, _, cx| {
+            this.show_project_pages(id, true, cx);
+        }))
+        .on_action(cx.listener(move |this, _: &ColumnLeft, _, cx| {
+            this.show_project_pages(id, false, cx);
+        }))
+        .child(toggle)
+        .child(ui::icon(Icon::Project, 15., color))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .pl(px(3.))
+                .when(selected, |name| name.font_weight(FontWeight::SEMIBOLD))
+                .child(name.clone()),
+        )
+        .child(ui::count(count, p))
+    });
     let head = with_project_menu(this, head, id, &focus, cx);
     let item = div().flex().flex_col().gap(px(1.)).child(head);
     if !open {
@@ -410,38 +413,41 @@ fn pages(
         };
         let focus = tree_row(this, &element, stop, cx);
         let on = current == Some(page);
-        let ink: Rgba = if on { t.tx } else { t.mu };
         let aria = match &date {
             Some(date) => format!("{label}, {date}"),
             None => label.to_string(),
         };
-        row(element, Role::TreeItem, aria, &focus, on, p)
-            .debug_selector(move || selector.clone())
-            .aria_level(2)
-            .aria_position_in_set(at)
-            .aria_size_of_set(total)
-            .gap(px(9.))
-            .pl(px(10.))
-            .pr(px(8.))
-            .text_color(ink)
-            .when(on, |row| row.font_weight(FontWeight::MEDIUM))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_page(project, page, window, cx);
-            }))
-            .child(ui::icon(glyph, 15., ink))
-            .child(div().flex_1().min_w_0().truncate().child(label))
-            .when_some(date, |row, date| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .font_family(theme::MONO)
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .font_features(theme::tabular())
-                        .text_color(t.date)
-                        .child(date),
-                )
-            })
+        zone(element.clone(), p, |p| {
+            let t = tokens::sidebar(p.mode);
+            let ink: Rgba = if on { t.tx } else { t.mu };
+            row(element, Role::TreeItem, aria, &focus, on, p)
+                .debug_selector(move || selector.clone())
+                .aria_level(2)
+                .aria_position_in_set(at)
+                .aria_size_of_set(total)
+                .gap(px(9.))
+                .pl(px(10.))
+                .pr(px(8.))
+                .text_color(ink)
+                .when(on, |row| row.font_weight(FontWeight::MEDIUM))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_page(project, page, window, cx);
+                }))
+                .child(ui::icon(glyph, 15., ink))
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .when_some(date, |row, date| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .font_family(theme::MONO)
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_features(theme::tabular())
+                            .text_color(t.date)
+                            .child(date),
+                    )
+                })
+        })
     };
     let mut rows: Vec<_> = list
         .into_iter()

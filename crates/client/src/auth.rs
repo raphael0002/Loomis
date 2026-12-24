@@ -4,8 +4,12 @@
 use std::{collections::HashMap, io, time::Duration};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use domain::{AttachmentId, WorkspaceId};
-use protocol::{AttachmentLink, AuthConfig, Me, Provider, RefreshRequest, SignInRequest, Tokens};
+use domain::{AttachmentId, ImportFormat, ProjectId, WorkspaceId};
+use protocol::{
+    ApiTokenRow, AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, ImportDone,
+    ImportRequest, InviteLink, InviteLinkChange, MadeApiToken, Me, MyWorkspace, NewApiToken,
+    NewWorkspace, Provider, RefreshRequest, SessionRow, SignInRequest, Tokens,
+};
 use reqwest::{StatusCode, Url, header::CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -22,6 +26,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
 /// Room for the largest attachment on a slow line.
 const UPLOAD_TIMEOUT: Duration = Duration::from_mins(5);
+/// The server makes an import's tasks one by one before it answers.
+const IMPORT_TIMEOUT: Duration = Duration::from_mins(5);
 /// Sends of one upload when the network fails: the same id each time, so the server keeps one copy.
 const UPLOAD_TRIES: u32 = 3;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -261,6 +267,146 @@ impl Auth {
         let response = self.http.get(url).bearer_auth(access_token).send().await?;
         let link: AttachmentLink = check(response)?.json().await?;
         self.url(link.path.trim_start_matches('/'))
+    }
+
+    /// Fifty entries of the workspace's audit log, newest first; for the next fifty, ask with the
+    /// last one's id as `before`.
+    pub async fn audit(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        query: &AuditQuery,
+    ) -> Result<AuditPage, AuthError> {
+        let mut url = self.url(&format!("workspaces/{workspace}/audit"))?;
+        let before = query.before.map(|id| id.to_string());
+        let asked = [
+            ("kind", query.kind.map(AuditKind::name)),
+            ("q", query.q.as_deref()),
+            ("before", before.as_deref()),
+        ];
+        for (name, value) in asked {
+            if let Some(value) = value {
+                url.query_pairs_mut().append_pair(name, value);
+            }
+        }
+        let response = self.http.get(url).bearer_auth(access_token).send().await?;
+        Ok(check(response)?.json().await?)
+    }
+
+    /// The whole audit log as CSV. The server notes that it was taken out.
+    pub async fn export_audit(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+    ) -> Result<String, AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/audit/export"))?;
+        let response = self.http.get(url).bearer_auth(access_token).send().await?;
+        Ok(check(response)?.text().await?)
+    }
+
+    /// Makes a workspace called `name`, owned by the caller. The server answers 403 when
+    /// `domain::can_create_workspace` says no.
+    pub async fn create_workspace(
+        &self,
+        access_token: &str,
+        name: &str,
+    ) -> Result<MyWorkspace, AuthError> {
+        let url = self.url("workspaces")?;
+        let request = self.http.post(url).bearer_auth(access_token);
+        let new = NewWorkspace { name: name.into() };
+        Ok(check(request.json(&new).send().await?)?.json().await?)
+    }
+
+    /// The caller's own live sign-ins, the last used first.
+    pub async fn sessions(&self, access_token: &str) -> Result<Vec<SessionRow>, AuthError> {
+        let url = self.url("sessions")?;
+        let response = self.http.get(url).bearer_auth(access_token).send().await?;
+        Ok(check(response)?.json().await?)
+    }
+
+    /// Signs one of the caller's own devices out.
+    pub async fn end_session(&self, access_token: &str, session: Uuid) -> Result<(), AuthError> {
+        let url = self.url(&format!("sessions/{session}"))?;
+        let request = self.http.delete(url).bearer_auth(access_token);
+        check(request.send().await?).map(drop)
+    }
+
+    /// The link where people of the company ask to join.
+    pub async fn invite_link(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+    ) -> Result<InviteLink, AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/invite-link"))?;
+        let response = self.http.get(url).bearer_auth(access_token).send().await?;
+        Ok(check(response)?.json().await?)
+    }
+
+    /// Turns the invite link on or off, or gives it another address.
+    pub async fn change_invite_link(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        change: InviteLinkChange,
+    ) -> Result<InviteLink, AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/invite-link"))?;
+        let request = self.http.put(url).bearer_auth(access_token).json(&change);
+        Ok(check(request.send().await?)?.json().await?)
+    }
+
+    /// The caller's own API tokens in `workspace`, the oldest first, revoked ones too.
+    pub async fn api_tokens(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<ApiTokenRow>, AuthError> {
+        let mut url = self.url("api/v1/tokens")?;
+        url.query_pairs_mut()
+            .append_pair("workspace", &workspace.to_string());
+        let response = self.http.get(url).bearer_auth(access_token).send().await?;
+        Ok(check(response)?.json().await?)
+    }
+
+    /// Makes a token that acts as the caller in `workspace`. Only this answer holds it.
+    pub async fn create_api_token(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        name: &str,
+    ) -> Result<MadeApiToken, AuthError> {
+        let request = self.http.post(self.url("api/v1/tokens")?);
+        let new = NewApiToken {
+            workspace,
+            name: name.to_owned(),
+        };
+        let response = request.bearer_auth(access_token).json(&new).send().await?;
+        Ok(check(response)?.json().await?)
+    }
+
+    /// Makes one of the caller's own tokens useless, for good.
+    pub async fn revoke_api_token(&self, access_token: &str, id: Uuid) -> Result<(), AuthError> {
+        let url = self.url(&format!("api/v1/tokens/{id}"))?;
+        let request = self.http.delete(url).bearer_auth(access_token);
+        check(request.send().await?).map(drop)
+    }
+
+    /// Makes the tasks of an export in `project`: all of them or none, and none twice, so it can be
+    /// sent again when the answer was lost.
+    pub async fn import_tasks(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        project: ProjectId,
+        (format, csv): (ImportFormat, String),
+    ) -> Result<ImportDone, AuthError> {
+        let path = format!("api/v1/workspaces/{workspace}/projects/{project}/import");
+        let request = self.http.post(self.url(&path)?).timeout(IMPORT_TIMEOUT);
+        let body = ImportRequest {
+            format: format.name().to_owned(),
+            csv,
+        };
+        let response = request.bearer_auth(access_token).json(&body).send().await?;
+        Ok(check(response)?.json().await?)
     }
 
     async fn post<T: DeserializeOwned>(

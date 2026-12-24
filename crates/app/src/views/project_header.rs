@@ -2,6 +2,7 @@
 //! figures (progress, schedule, hours and, for finance members, money), then Board · List and
 //! New issue. Figures come from `domain` and the same model reads as Time & budget.
 use crate::components::segmented::{self, Size};
+use crate::theme::wave::zone;
 use std::collections::HashMap;
 
 use crate::scale::px;
@@ -10,8 +11,8 @@ use domain::{
     leaf_progress, nearest_percent, plan_at, progress_percent, progress_step, shown_health,
 };
 use gpui_kit::{
-    Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful,
-    component::{menu::DropdownMenu as _, tooltip::Tooltip},
+    AnyElement, Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful,
+    component::{button::Button, menu::DropdownMenu as _},
     div,
     prelude::*,
 };
@@ -21,22 +22,32 @@ use super::{
     budget::{Card, MoneyFigures},
     planning::{date_text, today},
     project_menu::project_menu,
+    team,
 };
 use crate::{icons::Icon, spots, theme::Palette, ui, ui::tokens};
-
-/// Avatars shown before "+N".
-const FACES: usize = 4;
 
 pub(super) fn render(
     this: &mut Workspace,
     project: ProjectId,
     name: SharedString,
     bar: impl IntoElement,
-    wide: bool,
+    fit: Fit,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
     let invite = this.sidebar.keyed(&SharedString::from("invite"), cx);
+    frame()
+        .child(zone("project-title", p, |p| {
+            title(this, project, name, &invite, p, cx)
+        }))
+        .child(zone("figures", p, |p| figures(this, project, p)))
+        .child(zone("project-toolbar", p, |p| {
+            toolbar(this, bar, fit, p, cx)
+        }))
+}
+
+/// The top of a page of tasks: the title, the figures and the toolbar go in it.
+pub(super) fn frame() -> Div {
     div()
         .flex_none()
         .flex()
@@ -45,50 +56,27 @@ pub(super) fn render(
         .px(px(28.))
         .pt(px(22.))
         .pb(px(18.))
-        .child(title(this, project, name, &invite, p))
-        .child(figures(this, project, p))
-        .child(toolbar(this, bar, wide, p, cx))
 }
 
-/// Workspace › project, the name and its health, the people and Invite.
-fn title(
-    this: &Workspace,
-    project: ProjectId,
+/// Where the page sits, its name with what is `beside` it, and what is at the row's `end`.
+pub(super) fn heading(
+    above: SharedString,
     name: SharedString,
-    invite: &FocusHandle,
-    p: &Palette,
+    beside: Vec<AnyElement>,
+    end: Vec<AnyElement>,
+    page: &tokens::PageColors,
 ) -> Div {
-    let page = tokens::page(p.mode);
-    let model = this.engine.model();
-    let health = project_health(&model, project);
-    drop(model);
-    let stack = people_stack(this, project, p);
-    let menu = this.may_manage(project).then(|| {
-        let focus = this.focus.clone();
-        ui::icon_button_sized("project-menu", "Project menu", Icon::ChevronDown, 14., p)
-            .size(px(24.))
-            .debug_selector(|| "project-menu".to_owned())
-            .dropdown_menu(move |menu, _, _| project_menu(menu, focus.clone()))
-    });
-    let invite = ui::outlined("invite", "Invite people", invite, p)
-        .h(px(34.))
-        .rounded(px(10.))
-        .bg(page.card)
-        .border_color(page.b2)
-        .shadow(ui::resting(p))
-        .px(px(12.))
-        .gap(px(7.))
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))
-        .child(ui::icon(Icon::UserPlus, 15., p.text))
-        .child(ui::words("Invite"));
     div()
         .flex()
+        .flex_wrap()
         .items_start()
         .justify_between()
-        .gap(px(16.))
+        .gap_x(px(16.))
+        .gap_y(px(12.))
         .child(
             div()
-                .min_w_0()
+                .flex_1()
+                .min_w(px(240.))
                 .flex()
                 .flex_col()
                 .gap(px(8.))
@@ -99,13 +87,14 @@ fn title(
                         .gap(px(6.))
                         .text_size(px(13.))
                         .text_color(page.mu)
-                        .child(this.title.clone())
+                        .child(above)
                         .child(ui::icon(Icon::Chevron, 12., page.mu))
                         .child(div().text_color(page.tx2).child(name.clone())),
                 )
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(px(10.))
                         .child(
@@ -122,8 +111,7 @@ fn title(
                                 // The commands' popups open under it.
                                 .child(spots::name("project-name")),
                         )
-                        .children(menu)
-                        .children(health.map(|health| health_pill(health, p))),
+                        .children(beside),
                 ),
         )
         .child(
@@ -132,79 +120,62 @@ fn title(
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .child(stack)
-                .child(invite),
+                .children(end),
         )
 }
 
-/// The project's people, first four by join time, then "+N".
-fn people_stack(this: &Workspace, project: ProjectId, p: &Palette) -> Stateful<Div> {
+/// The outlined button at the end of the title's row; the caller adds its icon and words.
+pub(super) fn end_button(
+    id: &'static str,
+    label: &'static str,
+    focus: &FocusHandle,
+    p: &Palette,
+) -> Button {
+    let page = tokens::page(p.mode);
+    ui::outlined(id, label, focus, p)
+        .h(px(34.))
+        .rounded(px(10.))
+        .bg(page.card)
+        .border_color(page.b2)
+        .shadow(ui::resting(p))
+        .px(px(12.))
+        .gap(px(7.))
+}
+
+/// Workspace › project, the name and its health, the people and Invite.
+fn title(
+    this: &mut Workspace,
+    project: ProjectId,
+    name: SharedString,
+    invite: &FocusHandle,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
     let page = tokens::page(p.mode);
     let model = this.engine.model();
-    let slots = avatar_slots(&model);
-    let mut people: Vec<_> = model
-        .members()
-        .filter(|m| {
-            m.status == domain::MembershipStatus::Active
-                && model.project_role(project, m.user).is_some()
-        })
-        .map(|m| (m.user, m.name.clone()))
-        .collect();
-    people.sort_unstable();
-    let lead = (model.project(project).and_then(|row| row.lead))
-        .and_then(|user| model.member(user))
-        .map(|member| member.name.clone());
+    let health = project_health(&model, project);
     drop(model);
-    let count = people.len();
-    let mut label = if count == 1 {
-        "1 person".to_owned()
-    } else {
-        format!("{count} people")
-    };
-    if let Some(lead) = lead {
-        label = format!("{label}, led by {lead}");
-    }
-    let tip = SharedString::from(label.clone());
-    let faces = people
-        .iter()
-        .take(FACES)
-        .enumerate()
-        .map(|(at, (user, person))| {
-            let (fill, ink) = tokens::avatar(slots.get(user).copied().unwrap_or(0), p.mode);
-            div()
-                .when(at > 0, |face| face.ml(px(-7.)))
-                .rounded_full()
-                .border_2()
-                .border_color(page.seg)
-                .child(
-                    ui::avatar(person, 22., false, p)
-                        .bg(fill)
-                        .text_color(ink)
-                        .text_size(px(10.)),
-                )
-        });
-    div()
-        .id("project-people")
-        .role(Role::Label)
-        .aria_label(label)
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .h(px(34.))
-        .pl(px(4.))
-        .pr(px(8.))
-        .rounded_full()
-        .bg(page.seg)
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .child(div().flex().children(faces))
-        .when(count > FACES, |stack| {
-            stack.child(
-                div()
-                    .text_size(px(12.5))
-                    .text_color(page.tx3)
-                    .child(format!("+{}", count - FACES)),
-            )
-        })
+    let stack = team::stack(this, project, "project-people", p, cx);
+    let menu = this.may_manage(project).then(|| {
+        let focus = this.focus.clone();
+        ui::icon_button_sized("project-menu", "Project menu", Icon::ChevronDown, 14., p)
+            .size(px(24.))
+            .debug_selector(|| "project-menu".to_owned())
+            .dropdown_menu(move |menu, _, _| project_menu(menu, focus.clone()))
+    });
+    let invite = end_button("invite", "Invite people", invite, p)
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))
+        .child(ui::icon(Icon::UserPlus, 15., p.text))
+        .child(ui::words("Invite"));
+    let beside = menu.map(IntoElement::into_any_element).into_iter();
+    let health = health.map(|health| health_pill(health, p).into_any_element());
+    heading(
+        this.title.clone(),
+        name,
+        beside.chain(health).collect(),
+        vec![stack.into_any_element(), invite.into_any_element()],
+        &page,
+    )
 }
 
 /// Each member's avatar colours by join time: `UUIDv7` ids sort in the order people joined
@@ -321,16 +292,12 @@ fn figures(this: &Workspace, project: ProjectId, p: &Palette) -> Stateful<Div> {
         p,
     );
     let elapsed = elapsed(dates);
-    let strip =
-        ui::strip("figures", p)
-            .child(progress)
-            .child(schedule(dates, elapsed, &milestones, p));
+    let mut figures = vec![progress, schedule(dates, elapsed, &milestones, p)];
     match this.money_figures(project) {
-        Some(money) => strip
-            .child(budget(&money, elapsed, p))
-            .child(forecast(&money, p)),
-        None => strip.child(hours(&this.budget_cards(project).0, p)),
+        Some(money) => figures.extend([budget(&money, elapsed, p), forecast(&money, p)]),
+        None => figures.push(hours(&this.budget_cards(project).0, p)),
     }
+    ui::two_by_two(ui::strip("figures", p), figures)
 }
 
 /// The share of the project's dates gone today, when it has both.
@@ -494,17 +461,13 @@ fn hours(card: &Card, p: &Palette) -> Stateful<Div> {
 fn toolbar(
     this: &Workspace,
     bar: impl IntoElement,
-    wide: bool,
+    fit: Fit,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
-    let tab = |layout: Layout, name: &'static str, focus: &FocusHandle| {
-        let id = SharedString::from(format!("layout-{name}"));
-        segmented::tab(id, name, this.layout == layout, focus, Size::Large, p.mode)
-            .min_w(px(92.))
-            .aria_keyshortcuts("Control+B")
+    let tab = |layout: Layout, focus: &FocusHandle| {
+        layout_tab(layout, this.layout == layout, focus, p)
             .on_click(cx.listener(move |this, _, window, cx| this.set_layout(layout, window, cx)))
-            .child(name)
     };
     // Timeline is a page of its own: the tab opens it.
     let timeline = segmented::tab(
@@ -519,26 +482,86 @@ fn toolbar(
     .on_click(cx.listener(|this, _, window, cx| this.open_timeline(window, cx)))
     .child("Timeline");
     let tabs = segmented::track("layout", "Layout", Size::Large, p.mode)
-        .child(tab(Layout::Board, "Board", &this.layout_tabs[1]))
-        .child(tab(Layout::List, "List", &this.layout_tabs[0]))
+        .child(tab(Layout::Board, &this.layout_tabs[1]))
+        .child(tab(Layout::List, &this.layout_tabs[0]))
         .child(timeline);
     let new_issue = this.list.can_create().then(|| {
-        ui::primary("new-issue", "New task", &this.list.new_issue, p)
+        new_task("new-issue", &this.list.new_issue, fit, p)
             .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
-            .child(ui::icon(Icon::Plus, 14., p.on_primary))
-            .child(ui::words("New task"))
     });
     let row = div().flex().items_center().gap(px(10.)).child(tabs);
-    if wide {
-        return row
-            .child(div().flex_1().min_w_0().child(bar))
-            .children(new_issue);
+    tool_rows(row, bar, new_issue, fit)
+}
+
+/// The Board or List tab.
+pub(super) fn layout_tab(
+    layout: Layout,
+    on: bool,
+    focus: &FocusHandle,
+    p: &Palette,
+) -> Stateful<Div> {
+    let name = match layout {
+        Layout::Board => "Board",
+        Layout::List => "List",
+    };
+    let id = SharedString::from(format!("layout-{name}"));
+    segmented::tab(id, name, on, focus, Size::Large, p.mode)
+        .min_w(px(92.))
+        .aria_keyshortcuts("Control+B")
+        .child(name)
+}
+
+/// How the toolbar lies in the page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fit {
+    Row,
+    /// The tabs with New task, the view bar under them.
+    Two,
+    /// The tabs, then the view bar with New task as its icon.
+    Tight,
+}
+
+impl Fit {
+    /// In a page `width` wide, where the toolbar needs `row` to be one row.
+    pub(super) fn of(width: f32, row: f32) -> Self {
+        if width >= row {
+            Self::Row
+        } else if width >= 480. {
+            Self::Two
+        } else {
+            Self::Tight
+        }
     }
-    // Too narrow for one row: tabs and New task, then the view bar under them.
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(12.))
-        .child(row.child(div().flex_1()).children(new_issue))
-        .child(bar)
+}
+
+/// The toolbar's main action.
+pub(super) fn new_task(id: &'static str, focus: &FocusHandle, fit: Fit, p: &Palette) -> Button {
+    ui::primary(id, "New task", focus, p)
+        .child(ui::icon(Icon::Plus, 14., p.on_primary))
+        .when(fit != Fit::Tight, |new| new.child(ui::words("New task")))
+}
+
+/// The tabs' `row` with the view bar and New task after them, or the view bar under them.
+pub(super) fn tool_rows(
+    row: Div,
+    bar: impl IntoElement,
+    new_issue: Option<Button>,
+    fit: Fit,
+) -> Div {
+    let bar = div().flex_1().min_w_0().child(bar);
+    let two = div().flex().flex_col().gap(px(12.));
+    match fit {
+        Fit::Row => row.child(bar).children(new_issue),
+        Fit::Two => two
+            .child(div().flex().child(row.flex_1()).children(new_issue))
+            .child(bar),
+        Fit::Tight => two.child(row).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(bar)
+                .children(new_issue),
+        ),
+    }
 }

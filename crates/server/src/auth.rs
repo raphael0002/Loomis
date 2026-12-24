@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{NAME_MAX, UserId, WorkspaceId};
-use protocol::{Change, Me, MyWorkspace, Provider, Row, SignInRequest, Tokens};
+use protocol::{Change, Me, MyWorkspace, Provider, Row, SessionRow, SignInRequest, Tokens};
 use reqwest::Url;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -12,6 +12,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{
+    audit::{self, By, Kind},
     db::{self, DbError},
     sync::Hub,
 };
@@ -337,15 +338,22 @@ pub(crate) fn hash_token(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
 }
 
-/// The user a bearer credential names for the REST API: a session access token, or an API token
+/// What a REST request was made with: a sign-in, or an API token of one workspace.
+pub(crate) enum Bearer {
+    Session(Uuid),
+    ApiToken(Uuid),
+}
+
+/// The bearer credential of a REST request and its user: a session access token, or an API token
 /// (looked up by its hash, which is all the server keeps).
-pub(crate) async fn api_user(pool: &PgPool, token: &str) -> Result<UserId, AuthError> {
-    if let Ok((_, user)) = authenticate(pool, token).await {
-        return Ok(user);
+pub(crate) async fn api_user(pool: &PgPool, token: &str) -> Result<(Bearer, UserId), AuthError> {
+    if let Ok((session, user)) = authenticate(pool, token).await {
+        return Ok((Bearer::Session(session), user));
     }
     let hash = hash_token(token);
     let found = sqlx::query!(
-        "SELECT id, user_id FROM api_tokens WHERE token_hash = $1 AND revoked_at IS NULL",
+        "SELECT id, workspace_id, user_id FROM api_tokens \
+         WHERE token_hash = $1 AND revoked_at IS NULL",
         &hash
     )
     .fetch_optional(pool)
@@ -363,7 +371,10 @@ pub(crate) async fn api_user(pool: &PgPool, token: &str) -> Result<UserId, AuthE
     {
         tracing::warn!(%error, "api token last use not recorded");
     }
-    Ok(UserId::from_uuid(found.user_id))
+    Ok((
+        Bearer::ApiToken(found.workspace_id),
+        UserId::from_uuid(found.user_id),
+    ))
 }
 
 pub(crate) fn http_client() -> reqwest::Result<reqwest::Client> {
@@ -438,7 +449,19 @@ pub(crate) async fn sign_in(
         verify_id_token(&body.id_token, provider, &request.nonce, unix_now())?
     };
     let user = link_user(pool, hub, provider.kind, &identity).await?;
-    create_session(pool, user, &request.device_name).await
+    let (session, tokens) = create_session(pool, user, provider.kind, &request.device_name).await?;
+    let by = By {
+        user,
+        session: Some(session),
+    };
+    // Anyone can invite any address: someone who is in a workspace already answers each new
+    // invitation on the page its mail links to.
+    if workspaces_of(pool, user).await?.is_empty() {
+        crate::invite::accept(pool, hub, by, &identity.email).await?;
+    }
+    let what = format!("Signed in with {}", provider.kind.name());
+    note_everywhere(pool, by, Kind::SignIn, &what).await?;
+    Ok(tokens)
 }
 
 #[derive(Deserialize)]
@@ -521,7 +544,7 @@ async fn github_identity(
         .ok_or(AuthError::NotInvited)?;
     Ok(Identity {
         subject: user.id.to_string(),
-        email,
+        email: email.to_lowercase(),
         name: user.name.or(Some(user.login)),
     })
 }
@@ -534,11 +557,7 @@ async fn link_user(
     provider: Provider,
     identity: &Identity,
 ) -> Result<UserId, AuthError> {
-    let provider = match provider {
-        Provider::Google => "google",
-        Provider::Microsoft => "microsoft",
-        Provider::GitHub => "github",
-    };
+    let provider = db::provider_sql(provider);
     let known = sqlx::query_scalar!(
         "SELECT user_id FROM identities WHERE provider = $1 AND subject = $2",
         provider,
@@ -551,8 +570,17 @@ async fn link_user(
     }
     let user = sqlx::query_scalar!("SELECT id FROM users WHERE email = $1", identity.email)
         .fetch_optional(pool)
-        .await?
-        .ok_or(AuthError::NotInvited)?;
+        .await?;
+    let user = match user {
+        Some(user) => user,
+        None if crate::invite::waiting(pool, &identity.email)
+            .await?
+            .is_empty() =>
+        {
+            return Err(AuthError::NotInvited);
+        }
+        None => new_user(pool, &identity.email).await?,
+    };
     // Linking and the invitee's own name land together; `invited` follows from identities.
     let mut tx = pool.begin().await?;
     let first = sqlx::query_scalar!(
@@ -587,30 +615,43 @@ async fn link_user(
             .await?;
     }
     tx.commit().await?;
-    if joined && let Err(error) = announce_joined(pool, hub, UserId::from_uuid(user)).await {
-        // The sign-in stands; others see the joined row at their next snapshot.
-        tracing::warn!(%error, "joined member row not published");
+    if joined {
+        // They are no longer invited, and go by their own name.
+        announce(pool, hub, UserId::from_uuid(user), None).await;
     }
     Ok(UserId::from_uuid(owner))
 }
 
-/// After an invited person's first sign-in, every workspace they belong to sees them as joined,
-/// under their own name.
-async fn announce_joined(pool: &PgPool, hub: &Hub, user: UserId) -> Result<(), AuthError> {
-    let mut tx = pool.begin().await?;
-    // RLS `self` policy: this user's own memberships, across workspaces.
-    sqlx::query("SELECT set_config('app.user_id', $1, true)")
-        .bind(user.to_string())
-        .execute(&mut *tx)
-        .await?;
-    let workspaces = sqlx::query_scalar!(
-        "SELECT workspace_id FROM memberships WHERE user_id = $1",
-        user.as_uuid()
+/// The account of an invited person signing in for the first time.
+async fn new_user(pool: &PgPool, email: &str) -> Result<Uuid, AuthError> {
+    Ok(sqlx::query_scalar!(
+        "INSERT INTO users (id, email, name) VALUES ($1, $2, $3) \
+         ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id",
+        Uuid::now_v7(),
+        email,
+        domain::invitee_name("", email)
     )
-    .fetch_all(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    for workspace in workspaces.into_iter().map(WorkspaceId::from_uuid) {
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Streams `user`'s member row as it is now to every workspace they belong to, save `except`. What
+/// changed is stored already: whoever misses it sees it at their next snapshot.
+pub(crate) async fn announce(pool: &PgPool, hub: &Hub, user: UserId, except: Option<WorkspaceId>) {
+    if let Err(error) = try_announce(pool, hub, user, except).await {
+        tracing::warn!(%error, "member row not published");
+    }
+}
+
+async fn try_announce(
+    pool: &PgPool,
+    hub: &Hub,
+    user: UserId,
+    except: Option<WorkspaceId>,
+) -> Result<(), AuthError> {
+    let mut workspaces = workspaces_of(pool, user).await?;
+    workspaces.retain(|workspace| Some(*workspace) != except);
+    for workspace in workspaces {
         let writer = hub.writer(workspace).await;
         let mut tx = db::begin_write(pool, workspace).await?;
         let Some(row) = db::member_row(&mut tx, user).await? else {
@@ -633,36 +674,65 @@ async fn announce_joined(pool: &PgPool, hub: &Hub, user: UserId) -> Result<(), A
     Ok(())
 }
 
-async fn create_session(pool: &PgPool, user: UserId, device: &str) -> Result<Tokens, AuthError> {
+/// The workspaces `user` is an active member of.
+pub(crate) async fn workspaces_of(
+    pool: &PgPool,
+    user: UserId,
+) -> Result<Vec<WorkspaceId>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    // RLS `self` policy: this user's own memberships, across workspaces.
+    sqlx::query("SELECT set_config('app.user_id', $1, true)")
+        .bind(user.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let found = sqlx::query_scalar!(
+        "SELECT workspace_id FROM memberships WHERE user_id = $1 AND status = 'active'",
+        user.as_uuid()
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(found.into_iter().map(WorkspaceId::from_uuid).collect())
+}
+
+async fn create_session(
+    pool: &PgPool,
+    user: UserId,
+    provider: Provider,
+    device: &str,
+) -> Result<(Uuid, Tokens), AuthError> {
+    let id = Uuid::now_v7();
     let (access, refresh) = (new_token()?, new_token()?);
     sqlx::query!(
         "INSERT INTO sessions (id, user_id, access_hash, refresh_hash, access_expires_at, \
-         refresh_expires_at, device_name) \
+         refresh_expires_at, device_name, provider) \
          VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5::int), \
-         now() + make_interval(secs => $6::int), $7)",
-        Uuid::now_v7(),
+         now() + make_interval(secs => $6::int), $7, $8)",
+        id,
         user.as_uuid(),
         hash_token(&access),
         hash_token(&refresh),
         ACCESS_SECONDS,
         REFRESH_SECONDS,
-        device
+        device,
+        db::provider_sql(provider)
     )
     .execute(pool)
     .await?;
-    Ok(tokens(user, access, refresh))
+    Ok((id, tokens(user, access, refresh)))
 }
 
 /// Swaps a refresh token for a new pair, twice if the first reply was lost
 /// (`LOST_REPLY_SECONDS`). The pair being replaced is the retired one from then on. A retired
 /// refresh token coming back later means two parties hold the session, so the session ends
-/// (ADR 0004).
+/// (ADR 0004), and so does one left unused for longer than a workspace of its person allows.
 pub(crate) async fn refresh(
     pool: &PgPool,
     hub: &Hub,
     refresh_token: &str,
 ) -> Result<Tokens, AuthError> {
     let presented = hash_token(refresh_token);
+    end_idle(pool, hub, &presented).await?;
     let (access, refresh) = (new_token()?, new_token()?);
     let rotated = sqlx::query_scalar!(
         "WITH rotated AS ( \
@@ -711,6 +781,36 @@ pub(crate) async fn refresh(
     Err(AuthError::Unauthorized)
 }
 
+/// Ends the session with this refresh token if it went unused for more days than the strictest
+/// workspace its person is in allows.
+async fn end_idle(pool: &PgPool, hub: &Hub, refresh_hash: &[u8]) -> Result<(), AuthError> {
+    let mut tx = pool.begin().await?;
+    // RLS `self` policies: this person's own memberships and their workspaces.
+    sqlx::query(
+        "SELECT set_config('app.user_id', user_id::text, true) FROM sessions \
+         WHERE refresh_hash = $1",
+    )
+    .bind(refresh_hash)
+    .execute(&mut *tx)
+    .await?;
+    let ended = sqlx::query_scalar!(
+        "UPDATE sessions s SET revoked_at = now() \
+         WHERE refresh_hash = $1 AND revoked_at IS NULL \
+         AND last_used_at < now() - make_interval(days => ( \
+             SELECT min(w.idle_days)::int FROM memberships m \
+             JOIN workspaces w ON w.id = m.workspace_id \
+             WHERE m.user_id = s.user_id AND m.status = 'active')) RETURNING id",
+        refresh_hash
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    if let Some(session) = ended {
+        hub.revoke(session);
+    }
+    Ok(())
+}
+
 /// The session and user behind a live access token.
 pub(crate) async fn authenticate(
     pool: &PgPool,
@@ -735,6 +835,61 @@ pub(crate) async fn sign_out(pool: &PgPool, hub: &Hub, session: Uuid) -> Result<
     .execute(pool)
     .await?;
     hub.revoke(session);
+    Ok(())
+}
+
+/// `user`'s live sign-ins, the last used first; `current` is the one asking.
+pub(crate) async fn sessions(
+    pool: &PgPool,
+    user: UserId,
+    current: Uuid,
+) -> Result<Vec<SessionRow>, DbError> {
+    Ok(sqlx::query_as!(
+        SessionRow,
+        r#"SELECT id, COALESCE(device_name, '') AS "device!", id = $2 AS "current!",
+                  (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
+                  (extract(epoch FROM last_used_at) * 1000)::bigint AS "last_used_ms!"
+           FROM sessions
+           WHERE user_id = $1 AND revoked_at IS NULL AND refresh_expires_at > now()
+           ORDER BY last_used_at DESC, id DESC"#,
+        user.as_uuid(),
+        current
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Ends `session`, one of the caller's own; false when it is not, or has ended already.
+pub(crate) async fn end_session(
+    pool: &PgPool,
+    hub: &Hub,
+    by: By,
+    session: Uuid,
+) -> Result<bool, AuthError> {
+    let ended = sqlx::query_scalar!(
+        "UPDATE sessions SET revoked_at = now() WHERE id = $1 AND user_id = $2 \
+         AND revoked_at IS NULL AND refresh_expires_at > now() RETURNING device_name",
+        session,
+        by.user.as_uuid()
+    )
+    .fetch_optional(pool)
+    .await?;
+    let Some(device) = ended else {
+        return Ok(false);
+    };
+    hub.revoke(session);
+    let device = (device.filter(|name| !name.is_empty())).unwrap_or("an unnamed device".into());
+    note_everywhere(pool, by, Kind::Security, &format!("Signed out of {device}")).await?;
+    Ok(true)
+}
+
+/// Adds an entry to the audit log of every workspace its person is in.
+async fn note_everywhere(pool: &PgPool, by: By, kind: Kind, what: &str) -> Result<(), AuthError> {
+    for workspace in workspaces_of(pool, by.user).await? {
+        let mut tx = db::begin_write(pool, workspace).await?;
+        audit::record(&mut tx, workspace, by, kind, what).await?;
+        tx.commit().await?;
+    }
     Ok(())
 }
 

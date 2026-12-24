@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE workspaces SET invite_code = CASE WHEN $1 THEN invite_code ELSE $2 END, invite_code_expires_at = now() + make_interval(days => $3::int) WHERE id = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "Text",
+        "Int4",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "11de3e31fe63caef7d9e1d2ef485ca4a52a1897c09351675219a562a13fe4a69"
+}

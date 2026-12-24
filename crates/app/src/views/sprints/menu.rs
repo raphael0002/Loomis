@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui_kit::{
     AnyElement, ClickEvent, Div, FocusHandle, MouseDownEvent, Pixels, Point, Rgba, ScrollHandle,
-    SharedString, Window, anchored, deferred, div, prelude::*,
+    SharedString, Stateful, Window, anchored, deferred, div, prelude::*,
 };
 
 use super::{
@@ -251,7 +251,7 @@ pub(in crate::views) fn at(
     let menu = anchored()
         .position(at)
         .snap_to_window_with_margin(px(8.))
-        .child(panel);
+        .child(motion::pop_in("page-menu-in", panel));
     Some(deferred(menu).into_any_element())
 }
 
@@ -263,7 +263,7 @@ fn panel(
     rows: impl FnOnce(&Workspace) -> Vec<Row>,
     p: &Palette,
     cx: &mut Context<Workspace>,
-) -> Option<AnyElement> {
+) -> Option<Stateful<Div>> {
     let open = |this: &mut Workspace| {
         this.page_menus()
             .is_some_and(|menus| menus.open.as_ref().is_some_and(|open| open.id == id))
@@ -295,6 +295,7 @@ fn panel(
         .collect::<Vec<_>>();
     let walk = Workspace::step_page_menu;
     let panel = menu::surface("page-menu", look.title.clone(), look.width, &page, walk, cx)
+        .debug_selector(|| "page-menu".to_owned())
         .overflow_y_scroll()
         .track_scroll(&open.scroll)
         .max_h(px(380.))
@@ -313,7 +314,7 @@ fn panel(
                 .children(head),
         )
         .children(items);
-    Some(motion::pop_in("page-menu-in", panel).into_any_element())
+    Some(panel)
 }
 
 fn item(at: usize, row: Row, focus: &FocusHandle, p: &Palette, cx: &mut Context<Workspace>) -> Div {

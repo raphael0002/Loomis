@@ -290,27 +290,26 @@ pub(crate) async fn cost_rates(
     .collect())
 }
 
-/// Budgets, and for `finance` members rates, project costs and the currency too.
-pub(crate) async fn rows(tx: &mut Tx, finance: bool) -> Result<Vec<Row>, DbError> {
+/// The currency and budgets, and with `rates` the rates and project costs too.
+pub(crate) async fn rows(tx: &mut Tx, rates: bool) -> Result<Vec<Row>, DbError> {
     let mut rows: Vec<Row> = sqlx::query_as!(
         BudgetRecord,
         r#"SELECT project_id, kind, amount, currency::text AS currency, thresholds,
                false AS "archived!"
-           FROM budgets WHERE archived_at IS NULL AND ($1 OR kind = 'hours')"#,
-        finance
+           FROM budgets WHERE archived_at IS NULL"#
     )
     .fetch_all(&mut **tx)
     .await?
     .into_iter()
     .map(|b| b.try_into().map(Row::Budget))
     .collect::<Result<_, _>>()?;
-    if !finance {
-        return Ok(rows);
-    }
     let currency = currency(tx).await?;
     rows.push(Row::Currency(CurrencyRow {
         code: currency.to_string(),
     }));
+    if !rates {
+        return Ok(rows);
+    }
     let rates = sqlx::query_as!(
         RateRecord,
         r#"SELECT id, user_id, project_id, cost_rate, bill_rate, currency::text AS "currency!",

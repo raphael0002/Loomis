@@ -2,6 +2,7 @@
 //! projects as a tree (each opens to its pages and milestones), the timer card, the workspace
 //! switcher and the account. Ctrl+\ collapses it to a 68 px rail; the left edge then peeks the
 //! whole sidebar over the content. Its right edge drags between `MIN_WIDTH` and `MAX_WIDTH`.
+use crate::theme::wave::{ground, zone};
 use crate::ui::tokens;
 use std::{
     collections::{HashMap, HashSet},
@@ -18,10 +19,12 @@ use gpui_kit::{
 };
 
 use super::{
-    ColumnLeft, ColumnRight, CreateIssue, LogOut, OpenHome, OpenInbox, OpenInsights, OpenMyIssues,
-    OpenPeople, OpenReports, OpenTimesheet, ToggleSidebar, Workspace,
+    ColumnLeft, ColumnRight, CreateIssue, CreateWorkspace, LogOut, OpenHome, OpenInbox,
+    OpenInsights, OpenMyIssues, OpenPeople, OpenReports, OpenTimesheet, ToggleSidebar, ToggleTheme,
+    Workspace, menu,
     mine::Kind,
     title_bar::{self, Menu},
+    workspaces::Space,
 };
 use crate::{icons::Icon, motion, theme, ui};
 
@@ -67,13 +70,10 @@ pub(super) struct Focus {
     rail_projects: Vec<FocusHandle>,
     rail_scroll: ScrollHandle,
     new_project: FocusHandle,
-    /// The workspace switcher's radio and its Create a workspace link.
-    workspace: FocusHandle,
+    /// The workspace switcher's Create a workspace button.
     create_workspace: FocusHandle,
-    /// The profile row, and the account menu's rows while it is open.
+    /// The profile row, which opens the account menu.
     pub(super) account: FocusHandle,
-    account_settings: FocusHandle,
-    account_sign_out: FocusHandle,
     /// The timer card's Start or Stop, Pause or Resume, and Timesheet buttons.
     pub(super) timer: FocusHandle,
     pub(super) timer_pause: FocusHandle,
@@ -108,11 +108,8 @@ impl Focus {
             rail_projects: Vec::new(),
             rail_scroll: ScrollHandle::new(),
             new_project: stop(),
-            workspace: stop(),
             create_workspace: stop(),
             account: stop(),
-            account_settings: stop(),
-            account_sign_out: stop(),
             timer: stop(),
             timer_pause: stop(),
             timer_timesheet: stop(),
@@ -614,21 +611,20 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .gap(px(14.))
         .px(px(10.))
         .pb(px(BODY_END))
-        .child(nav(this, *mine, &p, window, cx))
-        .child(tree::render(this, &all, counts, &p, window, cx));
+        .child(zone("sidebar-nav", &p, |p| nav(this, *mine, p, window, cx)))
+        .child(zone("sidebar-tree", &p, |p| {
+            tree::render(this, &all, counts, p, window, cx)
+        }));
     // The design's body ends with the timer card (gap 14 above, padding 12 below), then the
     // workspace switcher. Here the card stays put while the list above it scrolls.
     let bottom = div()
         .flex_none()
         .flex()
         .flex_col()
-        .child(
-            div()
-                .pt(px(2.))
-                .pb(px(12.))
-                .child(super::time::chip(this, &p, window, cx)),
-        )
-        .child(workspaces(this, &p, window));
+        .child(div().pt(px(2.)).pb(px(12.)).child(zone("timer", &p, |p| {
+            div().child(super::time::chip(this, p, window, cx))
+        })))
+        .child(zone("workspaces", &p, |p| workspaces(this, p, window, cx)));
     div()
         .id("sidebar")
         .debug_selector(|| "sidebar".to_owned())
@@ -651,12 +647,13 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .flex()
         .flex_col()
         .bg(tokens::sidebar(p.mode).bg)
+        .children(ground(|mode| tokens::sidebar(mode).bg))
         .text_size(px(13.5))
         .text_color(tokens::sidebar(p.mode).tx)
-        .child(top(this, &p))
+        .child(zone("sidebar-top", &p, |p| top(this, p)))
         .child(body)
         .child(bottom)
-        .child(account(this, cx))
+        .child(zone("account", &p, |p| account(this, p, cx)))
         .child(resize_edge(&this.sidebar.splitter, cx))
 }
 
@@ -738,26 +735,28 @@ fn nav_page(
     focus: &FocusHandle,
     p: &theme::Palette,
 ) -> Stateful<Div> {
-    row(id, Role::Button, label, focus, current, p)
-        .debug_selector(move || id.to_owned())
-        .gap(px(10.))
-        .px(px(10.))
-        .text_color(if current {
-            tokens::sidebar(p.mode).tx
-        } else {
-            tokens::sidebar(p.mode).tx2
-        })
-        .when(current, |row| row.font_weight(FontWeight::MEDIUM))
-        .child(ui::icon(
-            glyph,
-            16.,
-            if current {
+    zone(id, p, |p| {
+        row(id, Role::Button, label, focus, current, p)
+            .debug_selector(move || id.to_owned())
+            .gap(px(10.))
+            .px(px(10.))
+            .text_color(if current {
                 tokens::sidebar(p.mode).tx
             } else {
-                tokens::sidebar(p.mode).mu
-            },
-        ))
-        .child(div().flex_1().child(name))
+                tokens::sidebar(p.mode).tx2
+            })
+            .when(current, |row| row.font_weight(FontWeight::MEDIUM))
+            .child(ui::icon(
+                glyph,
+                16.,
+                if current {
+                    tokens::sidebar(p.mode).tx
+                } else {
+                    tokens::sidebar(p.mode).mu
+                },
+            ))
+            .child(div().flex_1().child(name))
+    })
 }
 
 /// The main pages, in the design's order: Home, Inbox, My tasks, Timesheet, Reports, Insights
@@ -903,95 +902,126 @@ fn plain_pages(
     ]
 }
 
-/// The chosen workspace's radio: the accent pill with a white mark, the design's drop shadow and
-/// top highlight (`Sidebar.dc.html:226`). The client holds one workspace until UX-09, so it is
-/// the only radio and always chosen.
-fn workspace_radio(name: &SharedString, focus: &FocusHandle, t: &tokens::Sidebar) -> Stateful<Div> {
-    let ring = tokens::FOCUS_RING;
+/// A workspace's radio. The chosen one is the accent pill with a white mark, the design's drop
+/// shadow and top highlight (`Sidebar.dc.html:226`).
+fn workspace_radio(
+    space: &Space,
+    side: &str,
+    t: &tokens::Sidebar,
+    this: &mut Workspace,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let (id, hov) = (space.id, t.hov);
+    let element = SharedString::from(format!("{side}-{id}"));
+    let selector = if space.current {
+        format!("{side}-current")
+    } else {
+        element.to_string()
+    };
+    let focus = this.sidebar.keyed(&element, cx);
     div()
-        .id("workspace-current")
-        .debug_selector(|| "workspace-current".to_owned())
+        .id(element)
+        .debug_selector(move || selector)
         .role(Role::RadioButton)
-        .aria_label(name.clone())
-        .aria_toggled(Toggled::True)
-        .track_focus(focus)
+        .aria_label(space.name.clone())
+        .aria_toggled(Toggled::from(space.current))
+        .track_focus(&focus)
         .relative()
         .flex_none()
         .h(px(28.))
         .border_1()
         .border_color(transparent_black())
-        .bg(t.accent)
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(1.), t.sw_sh.into()).blur_radius(px(2.)),
-            BoxShadow::new(px(0.), px(1.), t.sw_hi.into()).inset(),
-        ])
+        .map(|radio| {
+            if space.current {
+                radio.bg(t.accent).shadow(vec![
+                    BoxShadow::new(px(0.), px(1.), t.sw_sh.into()).blur_radius(px(2.)),
+                    BoxShadow::new(px(0.), px(1.), t.sw_hi.into()).inset(),
+                ])
+            } else {
+                radio.cursor_pointer().hover(move |style| style.bg(hov))
+            }
+        })
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
-        .focus_visible(move |style| style.border_color(ring))
+        .focus_visible(|style| style.border_color(tokens::FOCUS_RING))
+        .on_click(cx.listener(move |this, _, window, cx| this.go_to_workspace(id, window, cx)))
 }
 
-/// The workspace switcher (`Sidebar.dc.html:105`): the workspaces as radios, the chosen one's
-/// name in a tip above while pointed at or focused, then Create a workspace, which opens
-/// Settings as the design's link does.
-fn workspaces(this: &Workspace, p: &theme::Palette, window: &Window) -> Div {
+/// The ink of a workspace's icon in the sidebar.
+fn workspace_ink(space: &Space, t: &tokens::Sidebar) -> Rgba {
+    if space.current { tokens::WHITE } else { t.mu }
+}
+
+/// The workspace switcher (`Sidebar.dc.html:105`): the workspaces as radios, each one's name in a
+/// tip above while pointed at or focused, then Create a workspace for those who may.
+fn workspaces(
+    this: &mut Workspace,
+    p: &theme::Palette,
+    window: &Window,
+    cx: &mut Context<Workspace>,
+) -> Div {
     let t = tokens::sidebar(p.mode);
-    let s = &this.sidebar;
-    let (pri, on_pri) = (t.pri, t.on_pri);
-    // 6 px above the radio, centred on it, as the design's tip at `bottom: 46px`.
-    let name_tip = div()
-        .absolute()
-        .left_0()
-        .right_0()
-        .bottom(px(34.))
-        .flex()
-        .justify_center()
-        .opacity(if s.workspace.is_focused(window) {
-            1.
-        } else {
-            0.
+    let radios: Vec<_> = (this.spaces().into_iter())
+        .map(|space| {
+            let group = SharedString::from(format!("space-{}", space.id));
+            let radio = workspace_radio(&space, "workspace", &t, this, cx);
+            let key = SharedString::from(format!("workspace-{}", space.id));
+            let focused = this.sidebar.keyed(&key, cx).is_focused(window);
+            // 6 px above the radio, centred on it, as the design's tip at `bottom: 46px`.
+            let name = div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(34.))
+                .flex()
+                .justify_center()
+                .opacity(if focused { 1. } else { 0. })
+                .group_hover(group.clone(), |style| style.opacity(1.))
+                .child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .px(px(9.))
+                        .py(px(4.))
+                        .rounded(px(7.))
+                        .bg(t.pri)
+                        .text_color(t.on_pri)
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(space.name.clone()),
+                );
+            radio
+                .group(group)
+                .flex_1()
+                .rounded(px(8.))
+                .child(ui::icon(space.side_icon(), 15., workspace_ink(&space, &t)))
+                .child(name)
         })
-        .group_hover("workspace-current", |style| style.opacity(1.))
-        .child(
-            div()
-                .flex_none()
-                .whitespace_nowrap()
-                .px(px(9.))
-                .py(px(4.))
-                .rounded(px(7.))
-                .bg(pri)
-                .text_color(on_pri)
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
-                .child(this.title.clone()),
-        );
-    let radio = workspace_radio(&this.title, &s.workspace, &t)
-        .group("workspace-current")
-        .flex_1()
-        .rounded(px(8.))
-        .child(ui::icon(Icon::Hammer, 15., tokens::WHITE))
-        .child(name_tip);
+        .collect();
     let (hov, ring) = (t.hov, tokens::FOCUS_RING);
-    let create = div()
-        .id("create-workspace")
-        .debug_selector(|| "create-workspace".to_owned())
-        .role(Role::Link)
-        .aria_label("Create a workspace")
-        .track_focus(&s.create_workspace)
-        .flex_none()
-        .size(px(28.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(transparent_black())
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .hover(move |style| style.bg(hov))
-        .focus_visible(move |style| style.border_color(ring))
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))
-        .child(ui::icon(Icon::PlusSmall, 13., t.mu));
+    let create = this.may_create_workspace().then(|| {
+        let create = div()
+            .id("create-workspace")
+            .debug_selector(|| "create-workspace".to_owned())
+            .role(Role::Button)
+            .aria_label("Create a workspace")
+            .track_focus(&this.sidebar.create_workspace)
+            .flex_none()
+            .size(px(28.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(transparent_black())
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(move |style| style.bg(hov))
+            .focus_visible(move |style| style.border_color(ring))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateWorkspace), cx))
+            .child(ui::icon(Icon::PlusSmall, 13., t.mu));
+        tip(create, "Create a workspace")
+    });
     div().px(px(12.)).pb(px(8.)).child(
         div()
             .id("workspaces")
@@ -1004,8 +1034,8 @@ fn workspaces(this: &Workspace, p: &theme::Palette, window: &Window) -> Div {
             .bg(t.sw_bg)
             .border_1()
             .border_color(t.sw_bd)
-            .child(radio)
-            .child(tip(create, "Create a workspace")),
+            .children(radios)
+            .children(create),
     )
 }
 
@@ -1020,19 +1050,11 @@ fn count(n: usize) -> String {
 
 /// The profile footer (`Sidebar.dc.html:112`): avatar with its presence dot, name and email,
 /// and ⋯. The whole row opens the account menu: Settings and Sign out.
-fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
-    let p = theme::palette(cx);
+fn account(this: &Workspace, p: &theme::Palette, cx: &mut Context<Workspace>) -> Div {
     let t = tokens::sidebar(p.mode);
-    let email = {
-        let model = this.engine.model();
-        model
-            .actor(None)
-            .and_then(|actor| model.member(actor.user))
-            .map(|me| SharedString::from(me.email.clone()))
-    };
-    let open = this.title_menu == Some(Menu::Account);
+    let open = this.title_menu.is_open(Menu::Account);
     let (hov, ring) = (t.hov, tokens::FOCUS_RING);
-    let avatar = profile_avatar(this, 30., &p);
+    let avatar = profile_avatar(this, 30., p);
     let label = account_label(this);
     // The 1 px focus border comes out of the design's 7 x 8 padding, so the row stays 44 px.
     let row = div()
@@ -1053,7 +1075,8 @@ fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
         .when(open, |row| row.bg(hov))
         .hover(move |style| style.bg(hov))
         .focus_visible(move |style| style.border_color(ring))
-        .on_click(cx.listener(|this, _, window, cx| toggle_account(this, window, cx)))
+        .aria_expanded(open)
+        .on_click(title_bar::opens(Menu::Account, cx))
         .child(avatar)
         .child(
             div()
@@ -1070,7 +1093,7 @@ fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
                         .text_color(t.tx)
                         .child(this.user_name.clone()),
                 )
-                .when_some(email, |who, email| {
+                .when_some(my_email(this), |who, email| {
                     who.child(
                         div()
                             .truncate()
@@ -1087,16 +1110,12 @@ fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
         .border_t_1()
         .border_color(t.bd)
         .p(px(8.))
-        .child(row)
-        .when(open, |footer| {
-            // 4 px above the row.
-            footer.child(
-                account_menu(&this.sidebar, p.mode)
-                    .left(px(8.))
-                    .right(px(8.))
-                    .bottom(px(56.)),
-            )
-        })
+        .child(
+            div()
+                .relative()
+                .child(row)
+                .when(open, |row| row.child(account_menu(this, p, cx))),
+        )
 }
 
 /// The signed-in person's avatar in the design's `av` and `avFg`, with the 9 px presence dot
@@ -1131,65 +1150,76 @@ fn account_label(this: &Workspace) -> String {
     format!("Account menu for {}{offline}", this.user_name)
 }
 
-/// Opens the account menu with focus on its first row, or closes it.
-fn toggle_account(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    this.toggle_title_menu(Menu::Account, cx);
-    if this.title_menu == Some(Menu::Account) {
-        this.sidebar.account_settings.focus(window, cx);
-    }
+/// The signed-in person's email, once their row is here.
+fn my_email(this: &Workspace) -> Option<SharedString> {
+    let model = this.engine.model();
+    let me = model.member(model.actor(None)?.user)?;
+    Some(me.email.clone().into())
 }
 
-/// The account menu, placed by the caller. The design does not draw it; it takes the title bar
-/// menus' look (UX-07 item 14). Opening it moves focus to its first row.
-fn account_menu(focus: &Focus, mode: theme::Mode) -> Stateful<Div> {
-    let t = tokens::title_bar(mode);
-    let ring = tokens::FOCUS_RING;
-    let reachable = |row: Stateful<Div>, handle: &FocusHandle| {
-        row.track_focus(handle)
-            .border_1()
-            .border_color(transparent_black())
-            .focus_visible(move |style| style.border_color(ring))
+/// The account menu over its button: who is signed in, then Settings, the theme and Sign out. The
+/// design does not draw it; it takes the title bar menus' look (UX-07 item 14).
+fn account_menu(this: &Workspace, p: &theme::Palette, cx: &Context<Workspace>) -> Div {
+    let page = tokens::page(p.mode);
+    let (theme_icon, theme_name) = match p.mode {
+        theme::Mode::Light => (Icon::Moon, "Dark theme"),
+        theme::Mode::Dark => (Icon::Sun, "Light theme"),
     };
-    div()
-        .id("account-menu")
-        .absolute()
-        .p(px(6.))
-        .rounded(px(14.))
-        .bg(t.pop)
-        .border_1()
-        .border_color(t.bd2)
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(16.), t.sh.into()).blur_radius(px(40.)),
-        ])
-        .occlude()
-        .role(Role::Menu)
-        .aria_label("Account")
+    let who = div()
         .flex()
-        .flex_col()
-        .child(reachable(
-            title_bar::menu_row(
-                "account-settings",
-                Icon::Settings,
-                "Settings",
-                t.tx,
-                t.tx.opacity(0.8),
-                &t,
-                OpenPeople,
-            ),
-            &focus.account_settings,
+        .items_center()
+        .gap(px(10.))
+        .px(px(8.))
+        .pt(px(8.))
+        .pb(px(4.))
+        .child(profile_avatar(this, 36., p))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(this.user_name.clone()),
+                )
+                .children(my_email(this).map(|email| {
+                    div()
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(page.mu)
+                        .child(email)
+                })),
+        );
+    let row = |at, what, key, action: Box<dyn gpui_kit::Action>| {
+        title_bar::menu_row(this, at, what, key, p, action, cx)
+    };
+    let panel = title_bar::surface("account-menu", "Account", 256., p, cx)
+        .child(who)
+        .child(title_bar::rule(p))
+        .child(row(
+            0,
+            ("account-settings", Icon::Settings, "Settings"),
+            "Ctrl+Shift+M",
+            Box::new(OpenPeople),
         ))
-        .child(reachable(
-            title_bar::menu_row(
-                "sign-out",
-                Icon::LogOut,
-                "Sign out",
-                t.danger,
-                t.danger.opacity(0.8),
-                &t,
-                LogOut,
-            ),
-            &focus.account_sign_out,
+        .child(row(
+            1,
+            ("account-theme", theme_icon, theme_name),
+            "Ctrl+Shift+L",
+            Box::new(ToggleTheme),
         ))
+        .child(title_bar::rule(p))
+        .child(row(
+            2,
+            ("sign-out", Icon::LogOut, "Sign out"),
+            "",
+            Box::new(LogOut),
+        ));
+    menu::over(panel)
 }
 
 /// The right edge: drag to resize, or focus it and use Left and Right.

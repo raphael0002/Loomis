@@ -498,49 +498,7 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
         Op::ArchiveAttachment { id, archived } => archive_attachment(rows, *id, *archived),
         // Only the issue goes: its comments, files and notifications go with the server's row.
         Op::PurgeIssue { id } => purge(rows, *id),
-        Op::CreateProject { .. }
-        | Op::CreateIssue { .. }
-        | Op::UpdateIssue { .. }
-        | Op::MoveIssue { .. }
-        | Op::SaveView { .. }
-        | Op::ArchiveView { .. }
-        | Op::InviteMember { .. }
-        | Op::SetMemberRole { .. }
-        | Op::ArchiveMember { .. }
-        | Op::SetProjectRole { .. }
-        | Op::CreateComment { .. }
-        | Op::EditComment { .. }
-        | Op::ArchiveComment { .. }
-        | Op::React { .. }
-        | Op::ReadNotifications { .. }
-        | Op::StartTimer { .. }
-        | Op::StopTimer { .. }
-        | Op::LogTime { .. }
-        | Op::UpdateTimeEntry { .. }
-        | Op::SetRate { .. }
-        | Op::ArchiveRate { .. }
-        | Op::SetBudget { .. }
-        | Op::SetFinanceAccess { .. }
-        | Op::AddExpense { .. }
-        | Op::UpdateExpense { .. }
-        | Op::SetBilling { .. }
-        | Op::SetCurrency { .. }
-        | Op::SetTimeZone { .. }
-        | Op::Reschedule { .. }
-        | Op::LinkTasks { .. }
-        | Op::UnlinkTasks { .. }
-        | Op::RestorePlan { .. }
-        | Op::LockDates { .. }
-        | Op::SetWorkWeek { .. }
-        | Op::SetDayOff { .. }
-        | Op::SubmitWeek { .. }
-        | Op::WithdrawWeek { .. }
-        | Op::DecideWeek { .. }
-        | Op::ConnectRepo { .. }
-        | Op::ArchiveRepo { .. }
-        | Op::ConnectWebhook { .. }
-        | Op::ArchiveWebhook { .. }
-        | Op::Unknown => {}
+        _ => {}
     }
 }
 

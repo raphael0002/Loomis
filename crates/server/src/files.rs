@@ -107,7 +107,7 @@ pub(crate) async fn upload(
     let mut tx = db::begin_read(&state.pool, query.workspace)
         .await
         .map_err(|error| internal(&error))?;
-    View::load(&mut tx, session.user)
+    View::load(&mut tx, session.user, Some(session.id))
         .await
         .map_err(|error| internal(&error))?
         .ok_or(StatusCode::FORBIDDEN)?;
@@ -145,7 +145,7 @@ pub(crate) async fn link(
     let mut tx = db::begin_read(&state.pool, workspace)
         .await
         .map_err(|error| internal(&error))?;
-    let view = View::load(&mut tx, session.user)
+    let view = View::load(&mut tx, session.user, Some(session.id))
         .await
         .map_err(|error| internal(&error))?
         .ok_or(StatusCode::FORBIDDEN)?;

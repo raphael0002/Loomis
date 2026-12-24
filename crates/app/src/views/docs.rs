@@ -27,7 +27,9 @@ use super::{
         picks::glyph,
         rise,
     },
+    team,
 };
+use crate::theme::wave::zone;
 use crate::{
     components::segmented::{self, Size},
     icons::Icon,
@@ -292,8 +294,10 @@ pub(super) fn render(
     let all = this.project_docs(project);
     let shown = this.shown_docs(project);
     let width = this.page_width(window) - 56.;
-    let header = header(this, project, all.len(), &p);
-    let toolbar = toolbar(this, may, window, &p, cx);
+    let header = zone("docs-header", &p, |p| {
+        header(this, project, all.len(), p, cx)
+    });
+    let toolbar = zone("docs-toolbar", &p, |p| toolbar(this, may, window, p, cx));
     let screen = this.docs.as_ref()?;
     let recent = !screen.grid && screen.query.is_empty() && !all.is_empty();
     let body = if all.is_empty() {
@@ -302,9 +306,11 @@ pub(super) fn render(
         let none = kit::nothing("No documents found", "Try a shorter search.", &page);
         kit::card(&page).child(none).into_any_element()
     } else if screen.grid {
-        rise("docs-grid-in", grid(&shown, (width, may), cx), 0).into_any_element()
+        let grid = zone("docs-grid", &p, |_| grid(&shown, (width, may), cx));
+        rise("docs-grid-in", grid, 0).into_any_element()
     } else {
-        let list = list(shown, (screen.sort, width, may), &p, cx);
+        let sort = screen.sort;
+        let list = zone("docs-list", &p, |p| list(shown, (sort, width, may), p, cx));
         rise("docs-list-in", list, 40).into_any_element()
     };
     let recent = recent.then(|| {
@@ -323,7 +329,6 @@ pub(super) fn render(
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(page.bg)
             .overflow_y_scroll()
             .track_scroll(&screen.walk.scroll)
             // Files dragged in from Explorer light the page up and upload where they land.
@@ -349,8 +354,15 @@ pub(super) fn render(
 }
 
 /// Breadcrumb, title and count, and the team.
-fn header(this: &Workspace, project: ProjectId, count: usize, p: &Palette) -> Div {
+fn header(
+    this: &mut Workspace,
+    project: ProjectId,
+    count: usize,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
     let page = tokens::page(p.mode);
+    let stack = team::stack(this, project, "docs-team", p, cx);
     let name = this
         .engine
         .model()
@@ -390,7 +402,7 @@ fn header(this: &Workspace, project: ProjectId, count: usize, p: &Palette) -> Di
                         .child(div().text_size(px(13.)).text_color(page.mu).child(count)),
                 ),
         )
-        .child(kit::team(this, project, "docs-team", p))
+        .child(stack)
 }
 
 /// The search, List or Grid, and Upload for those who may.
@@ -474,22 +486,23 @@ fn recently_added(
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    let page = tokens::page(p.mode);
-    let section = div()
-        .id("docs-recent")
-        .role(Role::Group)
-        .aria_label("Recently added")
-        .flex()
-        .flex_col()
-        .gap(px(10.))
-        .child(
-            div()
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(page.tx3)
-                .child("Recently added"),
-        )
-        .child(cards(docs, look, p, cx));
+    let section = zone("docs-recent", p, |p| {
+        div()
+            .id("docs-recent")
+            .role(Role::Group)
+            .aria_label("Recently added")
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tokens::page(p.mode).tx3)
+                    .child("Recently added"),
+            )
+            .child(cards(docs, look, p, cx))
+    });
     rise("docs-recent-in", section, 0).into_any_element()
 }
 

@@ -22,9 +22,10 @@ use protocol::{ActivityField, Assignee, BudgetKind, IssuePatch, Op, Set};
 use uuid::Uuid;
 
 use super::{
-    ArchiveIssue, Layout, ToggleDone, Workspace, github,
+    ArchiveIssue, Layout, ToggleDone, Workspace, github, mine,
     picker::{Choice, Picker, PickerEvent, Value},
     planning::{self, Options},
+    project_header::avatar_slots,
     sidebar::control,
     thread::{self, Thread},
     time,
@@ -68,8 +69,8 @@ pub(super) enum Aim {
     Filter,
     Grouping,
     Order,
-    /// A member's workspace role.
-    Member(UserId),
+    /// Whose tasks in a project the page shows, or Invite.
+    Team(ProjectId),
     /// A member's role in a project.
     ProjectMember(ProjectId, UserId),
     /// Reactions on a comment.
@@ -102,6 +103,10 @@ pub(super) enum Aim {
     DayHours,
     /// A new company day off, typed as its date and name.
     DayOff,
+    /// The hours a week I agreed to.
+    WeekHours,
+    /// When my day usually starts and ends.
+    UsualDay,
     /// A new expense's amount, category and note.
     Expense(ProjectId),
     /// How a project bills.
@@ -201,7 +206,6 @@ impl Workspace {
     pub(super) fn target(&self) -> Option<IssueId> {
         match &self.panel {
             Some(panel) if self.sheet_fits() => Some(panel.issue),
-            _ if self.screen_open() => None,
             _ => self.selection(),
         }
     }
@@ -213,7 +217,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.bar.drop_menu();
+        self.close_menus(window, cx);
+        // A task of My tasks opens in its project.
+        if self.showing(mine::Kind::MyIssues) {
+            return self.open_line(mine::Target::Issue(issue), window, cx);
+        }
         self.show_panel(issue, window, cx);
     }
 
@@ -436,12 +444,14 @@ impl Workspace {
                 | Aim::RepeatTemplate(_)
                 | Aim::RepeatDays(_)
                 | Aim::Sprint(..)
-                | Aim::Project(_) => true,
-                Aim::Member(_)
-                | Aim::Currency
+                | Aim::Project(_)
+                | Aim::Team(_) => true,
+                Aim::Currency
                 | Aim::TimeZone
                 | Aim::DayHours
                 | Aim::DayOff
+                | Aim::WeekHours
+                | Aim::UsualDay
                 | Aim::Restore => false,
             };
             drop(model);
@@ -457,7 +467,10 @@ impl Workspace {
 
     /// The panel follows the keyboard selection while it is open.
     pub(super) fn follow_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let (Some(_), Some(active)) = (&self.panel, self.selection()) {
+        // A sheet left open behind My tasks stays on its issue.
+        if self.sheet_fits()
+            && let (Some(_), Some(active)) = (&self.panel, self.selection())
+        {
             self.show_panel(active, window, cx);
         }
     }
@@ -587,7 +600,8 @@ impl Workspace {
     /// What S, P, A and the like change: the open issue, else the issues picked with X, else
     /// the selected one.
     pub(super) fn targets(&self) -> Vec<IssueId> {
-        let batch = self.panel.is_none() && self.layout == Layout::List;
+        let sheet = self.panel.is_some() && self.sheet_fits();
+        let batch = !sheet && self.shown_layout() == Some(Layout::List);
         if batch && !self.list.chosen.is_empty() {
             self.list.chosen.clone()
         } else {
@@ -630,6 +644,7 @@ impl Workspace {
             | Property::Type
             | Property::Parent => Aim::Issues(property, ids),
         };
+        let slots = avatar_slots(&self.engine.model());
         self.show_picker(aim, window, cx, |window, cx| {
             let Options {
                 title,
@@ -645,6 +660,9 @@ impl Workspace {
             if let Some(typed) = typed {
                 picker = picker.typed(typed);
             }
+            if property == Property::Assignee {
+                picker = picker.faces(slots);
+            }
             picker
         });
     }
@@ -657,7 +675,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         build: impl FnOnce(&mut Window, &mut Context<Picker>) -> Picker,
     ) {
-        self.bar.drop_menu();
+        self.close_menus(window, cx);
         // A picker replacing another sends focus back where the first one came from.
         let (back, at) = match self.picker.take() {
             Some(open) => (open.back, open.at),
@@ -672,8 +690,7 @@ impl Workspace {
                 PickerEvent::Picked(value) => this.picked(*value, window, cx),
                 PickerEvent::Typed(text) => this.typed(text, window, cx),
                 PickerEvent::ClickedAway => {
-                    this.picker = None;
-                    cx.notify();
+                    this.close_picker(window, cx);
                 }
             }
         })
@@ -688,8 +705,8 @@ impl Workspace {
     }
 
     /// The selected row or card, for the keys that work while neither has focus.
-    fn active_row(&self) -> Option<&FocusHandle> {
-        match self.layout {
+    pub(super) fn active_row(&self) -> Option<&FocusHandle> {
+        match self.shown_layout()? {
             Layout::List => self.list.active_focus(),
             Layout::Board => self.board.active_focus(),
         }
@@ -703,7 +720,7 @@ impl Workspace {
                 spots::held(&self.panel.as_ref()?.properties[*property as usize])
             }
             Aim::Filter | Aim::Grouping | Aim::Order => spots::named("filter"),
-            Aim::Dates(_) => spots::held(&self.reports.as_ref()?.foot[0]),
+            Aim::Dates(_) => self.reports.as_ref()?.dates_spot(),
             Aim::Project(id) if self.selected == Some(*id) => spots::named("project-name"),
             _ => None,
         };
@@ -735,9 +752,10 @@ impl Workspace {
             // The filter stays open so several options can be toggled in a row.
             Aim::Filter => return self.toggle_filter(value, cx),
             Aim::Grouping | Aim::Order => self.set_arrangement(value, cx),
-            &Aim::Member(user) => self.set_person_role(user, value, cx),
             Aim::TimeZone => self.set_time_zone(value, cx),
             Aim::DayHours => self.set_day_hours(value, cx),
+            Aim::WeekHours => self.set_week_hours(value, cx),
+            Aim::UsualDay => self.set_usual_day(value, cx),
             Aim::ProjectMember(project, user) => {
                 let (project, user) = (*project, *user);
                 self.set_person_project_role(project, user, value, cx);
@@ -806,6 +824,7 @@ impl Workspace {
                     return self.open_repeat_days(project, template, window, cx);
                 }
             }
+            Aim::Team(project) => return self.team_picked(*project, value, window, cx),
             Aim::Project(id) => return self.project_picked(Some(*id), value, window, cx),
             Aim::Restore => return self.project_picked(None, value, window, cx),
             Aim::Rate(..)
@@ -830,7 +849,7 @@ impl Workspace {
     }
 
     /// Moves `id` to its first done status, or back to work when it is done.
-    fn toggle_done_of(&mut self, id: IssueId, cx: &mut Context<Self>) {
+    pub(super) fn toggle_done_of(&mut self, id: IssueId, cx: &mut Context<Self>) {
         if let Some(op) = self.done_op(id, cx) {
             self.edit(vec![op], cx);
         }
@@ -913,6 +932,8 @@ impl Workspace {
             Aim::Rate(project, user) => self.typed_rate(project, user, text, cx),
             Aim::ChangeRate(id) => self.typed_rate_change(id, text, cx),
             Aim::DayOff => self.typed_day_off(text, cx),
+            Aim::WeekHours => self.typed_week_hours(text, cx),
+            Aim::UsualDay => self.typed_usual_day(text, cx),
             Aim::Currency => self.typed_currency(text, cx),
             Aim::MilestoneTarget(id) => {
                 if let Ok(day) = text.parse() {
@@ -1012,10 +1033,8 @@ impl Workspace {
                 ("Type", fixed(&names), Value::Type(issue.issue_type))
             }
             Property::Assignee => {
-                let mut members: Vec<_> = model
-                    .members()
-                    .filter(|m| m.status == domain::MembershipStatus::Active)
-                    .collect();
+                // Only people who may open the project can be given its tasks.
+                let mut members: Vec<_> = model.readers(model.project(issue.project)?).collect();
                 members.sort_by(|a, b| a.name.cmp(&b.name));
                 let mut choices = fixed(&[(Value::Assignee(None), "Nobody")]);
                 choices.extend(members.iter().map(|member| Choice {
@@ -1104,7 +1123,6 @@ impl Workspace {
             | Value::Type(_)
             | Value::Grouping(_)
             | Value::Order(_)
-            | Value::Role(_)
             | Value::ProjectRole(_)
             | Value::Reaction(_)
             | Value::Label(_)
@@ -1114,6 +1132,7 @@ impl Workspace {
             | Value::Due(_)
             | Value::Estimate(_)
             | Value::Minutes(_)
+            | Value::UsualDay(_)
             | Value::EntryBillable(_)
             | Value::RemoveEntry
             | Value::ClearBudget
@@ -1123,7 +1142,8 @@ impl Workspace {
             | Value::NewIssue
             | Value::Color(_)
             | Value::Health(_)
-            | Value::Project(_) => return None,
+            | Value::Project(_)
+            | Value::Invite => return None,
         };
         Some(op)
     }
@@ -1789,7 +1809,7 @@ impl Grid {
             .map(|label| (label.id, label.name.clone().into()))
             .collect();
         // As its card counts it (UX-06 D9).
-        let subs = super::board::sub_issues(model, issue.project, &categories)
+        let subs = super::board::sub_issues(model, Some(issue.project), &categories)
             .get(&issue.id)
             .copied()
             .unwrap_or_default();
@@ -2223,7 +2243,7 @@ impl Subtasks {
     fn of(model: &client::Model, issue: &protocol::IssueRow) -> Self {
         let categories: HashMap<_, _> = model.states().map(|s| (s.id, s.category)).collect();
         // Counted as the card counts them (`board::sub_issues`).
-        let (done, counted) = super::board::sub_issues(model, issue.project, &categories)
+        let (done, counted) = super::board::sub_issues(model, Some(issue.project), &categories)
             .get(&issue.id)
             .copied()
             .unwrap_or_default();

@@ -84,6 +84,7 @@ icons! {
     ToSprint => stroke "2", "M12 19V5M6 11l6-6l6 6";
     ArrowLeft => stroke "2.2", "M19 12H5M11 6l-6 6l6 6";
     Copy => stroke "1.8", "M9 9h11v11H9zM5 15H4V4h11v1";
+    Reset => stroke "1.8", "M20 11a8 8 0 0 0-14.5-4M4 4v4h4M4 13a8 8 0 0 0 14.5 4M20 20v-4h-4";
     List => stroke "1.8", "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01";
     Sort => stroke "1.8", "M7 4v16M3.5 16.5L7 20l3.5-3.5M17 20V4M13.5 7.5L17 4l3.5 3.5";
     ToBacklog => stroke "2", "M12 5v14M6 13l6 6l6-6";
@@ -134,25 +135,19 @@ icons! {
     MarkDone => stroke "2.4", "M5 12l5 5l9-10";
     PutAway => stroke "1.8", "M5 12l5 5l9-10";
     // The settings sections (`Settings.dc.html:127, 153, 226-233`).
-    NavGeneral => stroke "1.8", "M12 15a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM12 2v3M12 19v3M4.9 4.9L7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1";
+    NavPreferences => stroke "1.8", "M12 21a9 9 0 1 1 9-9c0 3-2.5 3.5-4 3.5h-2c-1.5 0-2 1.5-1.2 2.5s.2 3-1.8 3zM8 11h.01M11 7.5h.01M15.5 8.5h.01";
+    Suspend => stroke "1.8", "M8 5v14M16 5v14";
     NavMembers => stroke "1.8", "M9 11a4 4 0 1 0 0-8a4 4 0 1 0 0 8zM2 21c1-4 4-6 7-6s6 2 7 6M16 3.5a4 4 0 0 1 0 7.5M22 21c-.6-2.6-2-4.4-4-5.3";
     NavRoles => stroke "1.8", "M12 3l8 3v6c0 4.5-3.4 8.3-8 9c-4.6-.7-8-4.5-8-9V6z";
     NavRates => stroke "1.8", "M12 3v18M16 7.5C16 5.6 14.2 4.5 12 4.5S8 5.6 8 7.5S9.8 10.5 12 10.5S16 11.9 16 14S14.2 17.5 12 17.5S8 16.4 8 14.5";
-    NavIntegrations => stroke "1.8", "M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0zM12 16v5";
-    RatesLock => stroke "1.8", "M6 11V8a6 6 0 0 1 12 0v3M5 11h14v10H5z";
+    NavIntegrations => stroke "1.8", "M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4";
     GithubCard => stroke "1.8", "M6 3a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM6 9v12M18 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 15V9a3 3 0 0 0-3-3h-4M13 3l-3 3l3 3";
     // My tasks (`MyTasks.dc.html:95-155, 187`).
     Chat => stroke "1.8", "M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z";
-    ViewList => stroke "1.8", "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01";
-    ViewBoard => stroke "1.8", "M4 5h4.5v14H4zM10 5h4.5v9H10zM16 5h4v11h-4z";
     GroupLines => stroke "1.8", "M4 5h16M4 10h10M4 15h16M4 20h10";
     PlusThin => stroke "1.8", "M12 5v14M5 12h14";
     Cancel => stroke "1.8", "M6 6l12 12M18 6L6 18";
-    GripDots => stroke "2.6", "M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01";
     BulkStatus => stroke "1.8", "M12 21a9 9 0 1 0 0-18a9 9 0 1 0 0 18z";
-    BulkPriority => stroke "1.8", "M5 20v-4M12 20V10M19 20V4";
-    BulkAssign => stroke "1.8", "M12 12a4 4 0 1 0 0-8a4 4 0 1 0 0 8zM4 21c1-4 4-6 8-6s7 2 8 6";
-    BulkSprint => stroke "1.8", "M13 3L5 14h6l-1 7l8-11h-6z";
     // The list's pieces (`Main.dc.html:157-176`).
     Fold => stroke "2.2", "M6 9l6 6l6-6";
     Tick => stroke "3.4", "M5 12l5 5l9-10";
@@ -161,7 +156,9 @@ icons! {
     Plus => stroke "2.2", "M12 5v14M5 12h14";
     Outward => stroke "2", "M7 17L17 7M9 7h8v8";
     PlusSmall => stroke "2", "M12 5v14M5 12h14";
+    Trend => stroke "1.8", "M3 17l6-6l4 4l8-8M15 7h6v6";
     ArrowRight => stroke "2", "M5 12h14M13 6l6 6l-6 6";
+    Globe => stroke "1.9", "M12 21a9 9 0 1 0 0-18a9 9 0 1 0 0 18zM3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z";
     Hammer => stroke "1.9", "M15 12l-8.4 8.4a2 2 0 0 1-2.8-2.8L12.2 9.2M17.6 6.4l-3-3L11 7l3 3l1.5-1.5l3 3l2.5-2.5z";
     SidebarCollapse => stroke "1.8", "M4 5h16v14H4zM9 5v14M15 10l-2 2l2 2";
     SidebarExpand => stroke "1.8", "M4 5h16v14H4zM9 5v14M13 10l2 2l-2 2";

@@ -1,13 +1,14 @@
 //! Client write requests. The server validates, applies and acknowledges each one.
 use domain::{
-    AttachmentId, CommentId, CycleId, Day, ExpenseId, Filter, Grouping, Health, IssueId, IssueType,
-    LabelId, Layout, Link, LinkedMoves, MilestoneId, NotificationId, Order, PlanItem, Priority,
-    ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, SortKey, Span, TemplateId,
-    TimeEntryId, UserId, ViewId, Visibility, WebhookId, WorkflowStateId, WorkspaceRole,
+    AttachmentId, CommentId, CycleId, Day, ExpenseId, Filter, Grouping, Health, InvitationId,
+    IssueId, IssueType, LabelId, Layout, Link, LinkedMoves, MilestoneId, NotificationId, Order,
+    PlanItem, Priority, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights,
+    RoleId, SortKey, Span, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId,
+    WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Billing, BudgetKind, WebhookKind};
+use crate::{Billing, BudgetKind, Provider, WebhookKind};
 use uuid::Uuid;
 
 /// A credential on the wire: sent as a plain string, never printed by `Debug`, so a logged op
@@ -214,9 +215,13 @@ pub enum Op {
         minutes: u16,
         note: String,
         billable: bool,
+        /// When the work began, on `day` (milliseconds since 1970); none when nobody said.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started_ms: Option<i64>,
     },
-    /// Changes your entry's minutes or whether it is billed, or archives it (`archived: false` is
-    /// its Undo).
+    /// Changes your entry: its minutes, whether it is billed, its note, its day and when it began
+    /// (on that day; an entry that has a start moves with a new one). Or archives it
+    /// (`archived: false` is its Undo).
     UpdateTimeEntry {
         id: TimeEntryId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -225,6 +230,12 @@ pub enum Op {
         minutes: Option<u16>,
         #[serde(default)]
         archived: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        day: Option<Day>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started_ms: Option<Set<i64>>,
     },
     /// A member's cost rate (minor units per hour, workspace currency) from `from` on, by
     /// default or for one project. Finance admins only.
@@ -404,6 +415,66 @@ pub enum Op {
     SetDayOff {
         day: Day,
         name: Option<String>,
+    },
+    /// Changes a role, or with `copy_of` makes a custom one that starts as a copy of another.
+    SaveRole {
+        id: RoleId,
+        copy_of: Option<RoleId>,
+        name: String,
+        description: String,
+        rights: Rights,
+    },
+    AssignRole {
+        user: UserId,
+        role: RoleId,
+    },
+    /// Puts a member in someone's team, or in nobody's.
+    SetLead {
+        user: UserId,
+        lead: Option<UserId>,
+    },
+    /// Emails an invitation; its address becomes a member by signing in while it lasts.
+    Invite {
+        id: InvitationId,
+        email: String,
+        role: RoleId,
+        projects: Vec<ProjectId>,
+    },
+    /// Sends it again with a new link; the old one stops working.
+    ResendInvitation {
+        id: InvitationId,
+    },
+    /// `cancelled: false` is its Undo.
+    CancelInvitation {
+        id: InvitationId,
+        cancelled: bool,
+    },
+    /// Ends a member's sign-ins on every device.
+    SignOutMember {
+        user: UserId,
+    },
+    /// Your own name, everywhere you are a member, and your title and usual day in this
+    /// workspace: minutes from midnight, both or neither.
+    SetProfile {
+        name: String,
+        title: String,
+        starts: Option<u16>,
+        ends: Option<u16>,
+    },
+    /// The hours a member agreed to work a week, in minutes; whoever manages members.
+    SetWeekHours {
+        user: UserId,
+        minutes: u16,
+    },
+    /// Whoever runs the workspace only, like the next one.
+    RenameWorkspace {
+        name: String,
+    },
+    /// After how many days without use its people's sign-ins end (`domain::IDLE_DAYS`, or never),
+    /// and the sign-in methods that open it, the caller's own among them.
+    SetSecurity {
+        idle_days: Option<u16>,
+        providers: Vec<Provider>,
     },
     /// Posts a project's issue events to `url`; project managers only. `secret` signs the body
     /// and is never sent back.

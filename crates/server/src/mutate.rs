@@ -1,9 +1,9 @@
 //! Client mutations (ADR 0002): the domain decides who may do what; rows and `change_log` are
 //! written in one transaction; a mutation id is applied at most once.
 use domain::{
-    Action, Actor, DEFAULT_STATES, IssueId, IssueType, LinkedMoves, MembershipStatus, Priority,
-    ProjectId, ProjectRole, SortKey, Stamp, StatusCategory, Target, UserId, VIEWS_MAX, ViewId,
-    Visibility, WorkflowStateId, WorkspaceId, can, can_create_project, label_color, view_name,
+    Action, Actor, DEFAULT_STATES, IssueId, IssueType, LinkedMoves, Priority, ProjectId,
+    ProjectRole, SortKey, Stamp, StatusCategory, Target, UserId, VIEWS_MAX, ViewId, Visibility,
+    WorkflowStateId, WorkspaceId, can, can_create_project, label_color, view_name,
 };
 use protocol::{
     Assignee, Change, IssuePatch, IssueRow, Mutation, Op, ProjectMemberRow, ProjectRow, RejectCode,
@@ -40,6 +40,10 @@ pub(crate) use planning::NewAttachment;
 pub struct Applied {
     pub sync_id: i64,
     pub changes: Vec<Change>,
+    /// Sign-ins it ended, whose open connections must close.
+    pub signed_out: Vec<Uuid>,
+    /// The caller goes by another name now, which their other workspaces do not know yet.
+    pub renamed: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -72,50 +76,43 @@ const fn reject(code: RejectCode) -> MutationError {
     MutationError::Rejected(code)
 }
 
-/// Applies one client mutation as `user` in `workspace`.
+/// Applies one client mutation as `user` in `workspace`; `session` is the sign-in it came from,
+/// for the audit log.
 pub async fn apply(
     pool: &PgPool,
     workspace: WorkspaceId,
     user: UserId,
+    session: Option<Uuid>,
     mutation: Mutation,
 ) -> Result<Applied, MutationError> {
     let mut tx = db::begin_write(pool, workspace).await?;
     // Under the workspace lock, so a concurrent retry of the same id sees this one's commit.
-    let found = sqlx::query!(
-        r#"SELECT done.user_id AS "done_by?", done.sync_id AS "done_at?", m.role AS "role?",
-               m.can_view_financials AS "finance?", m.status AS "status?"
-           FROM (SELECT 1) AS one
-           LEFT JOIN mutations done ON done.id = $1
-           LEFT JOIN memberships m ON m.user_id = $2"#,
-        mutation.id,
-        user.as_uuid()
+    let done = sqlx::query!(
+        "SELECT user_id, sync_id FROM mutations WHERE id = $1",
+        mutation.id
     )
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
-    if let (Some(done_by), Some(sync_id)) = (found.done_by, found.done_at) {
-        return if done_by == user.as_uuid() {
+    if let Some(done) = done {
+        return if done.user_id == user.as_uuid() {
             Ok(Applied {
-                sync_id,
+                sync_id: done.sync_id,
                 changes: Vec::new(),
+                signed_out: Vec::new(),
+                renamed: false,
             })
         } else {
             Err(reject(RejectCode::Conflict))
         };
     }
-    let (Some(role), Some(finance), Some(status)) = (found.role, found.finance, found.status)
-    else {
-        return Err(reject(RejectCode::Forbidden));
-    };
-    let actor = active(user, &role, finance, &status)?;
-    let mut write = Write {
-        tx,
-        workspace,
-        actor,
-        changes: Vec::new(),
-    };
+    let mut write = Write::start(tx, workspace, user, session).await?;
     write.run(mutation.op).await?;
     let Write {
-        mut tx, changes, ..
+        mut tx,
+        changes,
+        signed_out,
+        renamed,
+        ..
     } = write;
     let sync_id = changes
         .last()
@@ -131,7 +128,12 @@ pub async fn apply(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(Applied { sync_id, changes })
+    Ok(Applied {
+        sync_id,
+        changes,
+        signed_out,
+        renamed,
+    })
 }
 
 /// Stores an uploaded file on an issue as `user`. The client mints the id, so a retry of the
@@ -142,21 +144,8 @@ pub(crate) async fn attach(
     user: UserId,
     file: NewAttachment,
 ) -> Result<Vec<Change>, MutationError> {
-    let mut tx = db::begin_write(pool, workspace).await?;
-    let found = sqlx::query!(
-        "SELECT role, can_view_financials, status FROM memberships WHERE user_id = $1",
-        user.as_uuid()
-    )
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(reject(RejectCode::Forbidden))?;
-    let actor = active(user, &found.role, found.can_view_financials, &found.status)?;
-    let mut write = Write {
-        tx,
-        workspace,
-        actor,
-        changes: Vec::new(),
-    };
+    let tx = db::begin_write(pool, workspace).await?;
+    let mut write = Write::start(tx, workspace, user, None).await?;
     write.attach(file).await?;
     let Write { tx, changes, .. } = write;
     tx.commit().await?;
@@ -174,40 +163,13 @@ pub async fn import(
     text: &str,
 ) -> Result<Imported, MutationError> {
     let issues = domain::import(format, text).map_err(|_| reject(RejectCode::Invalid))?;
-    let mut tx = db::begin_write(pool, workspace).await?;
-    let found = sqlx::query!(
-        "SELECT role, can_view_financials, status FROM memberships WHERE user_id = $1",
-        user.as_uuid()
-    )
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(reject(RejectCode::Forbidden))?;
-    let actor = active(user, &found.role, found.can_view_financials, &found.status)?;
-    let mut write = Write {
-        tx,
-        workspace,
-        actor,
-        changes: Vec::new(),
-    };
+    let tx = db::begin_write(pool, workspace).await?;
+    let mut write = Write::start(tx, workspace, user, None).await?;
+    write.quiet = true;
     let done = write.import_rows(project, format, &issues).await?;
     let Write { tx, .. } = write;
     tx.commit().await?;
     Ok(done)
-}
-
-/// Only active members write.
-fn active(user: UserId, role: &str, finance: bool, status: &str) -> Result<Actor, MutationError> {
-    let status = db::membership_status(status)?;
-    if status != MembershipStatus::Active {
-        return Err(reject(RejectCode::Forbidden));
-    }
-    Ok(Actor {
-        user,
-        workspace_role: db::workspace_role(role)?,
-        project_role: None,
-        can_view_financials: finance,
-        status,
-    })
 }
 
 struct NewIssue {
@@ -226,10 +188,37 @@ struct Write {
     tx: Tx,
     workspace: WorkspaceId,
     actor: Actor,
+    session: Option<Uuid>,
     changes: Vec<Change>,
+    signed_out: Vec<Uuid>,
+    renamed: bool,
+    /// An import brings old work in: no webhook or notification for each of its tasks.
+    quiet: bool,
 }
 
 impl Write {
+    /// Writes as `user`, who must be an active member, signed in a way the workspace allows.
+    async fn start(
+        mut tx: Tx,
+        workspace: WorkspaceId,
+        user: UserId,
+        session: Option<Uuid>,
+    ) -> Result<Self, MutationError> {
+        match db::acting(&mut tx, user, session).await? {
+            Some((actor, _)) => Ok(Self {
+                tx,
+                workspace,
+                actor,
+                session,
+                changes: Vec::new(),
+                signed_out: Vec::new(),
+                renamed: false,
+                quiet: false,
+            }),
+            None => Err(reject(RejectCode::Forbidden)),
+        }
+    }
+
     async fn run(&mut self, op: Op) -> Result<(), MutationError> {
         match op {
             Op::CreateProject { .. } => self.create_project_op(op).await,
@@ -240,42 +229,20 @@ impl Write {
                 state,
                 sort_key,
             } => self.move_issue(id, state, sort_key).await,
-            Op::SaveView {
-                id,
-                project,
-                name,
-                filter,
-                grouping,
-                order,
-                layout,
-            } => {
-                self.save_view(ViewRow {
-                    id,
-                    project,
-                    owner: self.actor.user,
-                    name,
-                    filter,
-                    grouping,
-                    order,
-                    layout,
-                    archived: false,
-                })
-                .await
-            }
-            Op::ArchiveView { id, archived } => self.archive_view(id, archived).await,
-            Op::InviteMember {
-                user,
-                email,
-                name,
-                role,
-            } => self.invite(user, &email, &name, role).await,
-            Op::SetMemberRole { user, role } => self.set_member_role(user, role).await,
-            Op::ArchiveMember { user, archived } => self.archive_member(user, archived).await,
-            Op::SetProjectRole {
-                project,
-                user,
-                role,
-            } => self.set_project_role(project, user, role).await,
+            Op::SaveView { .. } | Op::ArchiveView { .. } => self.view_op(op).await,
+            Op::InviteMember { .. }
+            | Op::SetMemberRole { .. }
+            | Op::ArchiveMember { .. }
+            | Op::SaveRole { .. }
+            | Op::AssignRole { .. }
+            | Op::SetLead { .. }
+            | Op::Invite { .. }
+            | Op::ResendInvitation { .. }
+            | Op::CancelInvitation { .. }
+            | Op::SetProjectRole { .. }
+            | Op::SetProfile { .. }
+            | Op::SetWeekHours { .. }
+            | Op::SignOutMember { .. } => self.people_op(op).await,
             Op::CreateComment { .. }
             | Op::EditComment { .. }
             | Op::ArchiveComment { .. }
@@ -309,6 +276,11 @@ impl Write {
             | Op::UpdateCycle { .. }
             | Op::CompleteCycle { .. } => self.cycle_op(op).await,
             Op::SetTimeZone { name } => self.set_time_zone(&name).await,
+            Op::RenameWorkspace { name } => self.rename_workspace(&name).await,
+            Op::SetSecurity {
+                idle_days,
+                providers,
+            } => self.set_security(idle_days, providers).await,
             Op::Reschedule { .. }
             | Op::LinkTasks { .. }
             | Op::UnlinkTasks { .. }
@@ -327,6 +299,35 @@ impl Write {
             | Op::ArchiveRecurring { .. } => self.template_op(op).await,
             Op::ConnectWebhook { .. } | Op::ArchiveWebhook { .. } => self.webhook_op(op).await,
             Op::Unknown => Err(reject(RejectCode::Invalid)),
+        }
+    }
+
+    async fn view_op(&mut self, op: Op) -> Result<(), MutationError> {
+        match op {
+            Op::SaveView {
+                id,
+                project,
+                name,
+                filter,
+                grouping,
+                order,
+                layout,
+            } => {
+                self.save_view(ViewRow {
+                    id,
+                    project,
+                    owner: self.actor.user,
+                    name,
+                    filter,
+                    grouping,
+                    order,
+                    layout,
+                    archived: false,
+                })
+                .await
+            }
+            Op::ArchiveView { id, archived } => self.archive_view(id, archived).await,
+            _ => Err(reject(RejectCode::Invalid)),
         }
     }
 
@@ -406,7 +407,9 @@ impl Write {
         )
         .await?;
         // A changed issue is an event for the project's webhooks, in this same transaction.
-        if let Row::Issue(issue) = &row {
+        if let Row::Issue(issue) = &row
+            && !self.quiet
+        {
             crate::webhooks::queue_issue(&mut self.tx, self.workspace, issue, "issue.changed")
                 .await?;
         }
@@ -458,27 +461,19 @@ impl Write {
         project: ProjectId,
         visibility: Visibility,
     ) -> Result<(), MutationError> {
-        let member = sqlx::query!(
-            r#"SELECT m.role, m.can_view_financials, m.status, pm.role AS "project_role?"
-               FROM memberships m
-               LEFT JOIN project_members pm ON pm.project_id = $2 AND pm.user_id = m.user_id
-               WHERE m.user_id = $1"#,
-            user.as_uuid(),
-            project.as_uuid()
+        let (assignee, _) = db::actor(&mut self.tx, user)
+            .await?
+            .ok_or(reject(RejectCode::Invalid))?;
+        let role = sqlx::query_scalar!(
+            "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
+            project.as_uuid(),
+            user.as_uuid()
         )
         .fetch_optional(&mut *self.tx)
-        .await?
-        .ok_or(reject(RejectCode::Invalid))?;
+        .await?;
         let assignee = Actor {
-            user,
-            workspace_role: db::workspace_role(&member.role)?,
-            project_role: member
-                .project_role
-                .as_deref()
-                .map(db::project_role)
-                .transpose()?,
-            can_view_financials: member.can_view_financials,
-            status: db::membership_status(&member.status)?,
+            project_role: role.as_deref().map(db::project_role).transpose()?,
+            ..assignee
         };
         if can(&assignee, Action::ViewProject, &visibility_only(visibility)) {
             Ok(())
@@ -511,17 +506,7 @@ impl Write {
         project: ProjectRow,
         states: &[WorkflowStateId],
     ) -> Result<(), MutationError> {
-        let members_may_create = sqlx::query_scalar!(
-            // Unset or not a JSON boolean = unset; the domain holds the default.
-            r#"SELECT CASE jsonb_typeof(settings->'members_can_create_projects')
-                      WHEN 'boolean' THEN (settings->>'members_can_create_projects')::boolean
-                   END AS "open?"
-               FROM workspaces WHERE id = $1"#,
-            self.workspace.as_uuid()
-        )
-        .fetch_one(&mut *self.tx)
-        .await?;
-        if !can_create_project(&self.actor, members_may_create) {
+        if !can_create_project(&self.actor) {
             return Err(reject(RejectCode::Forbidden));
         }
         let (id, user) = (project.id.as_uuid(), self.actor.user.as_uuid());
@@ -671,6 +656,12 @@ impl Write {
         }
         let (before, visibility) = self.editable(id).await?;
         let project = before.project;
+        if patch.due.is_some() || patch.start.is_some() {
+            let (actor, _) = self.in_project(project).await?;
+            if !can(&actor, Action::PlanTimeline, &visibility_only(visibility)) {
+                return Err(reject(RejectCode::Forbidden));
+            }
+        }
         let assignee = match patch.assignee {
             Some(Assignee::User(user)) => {
                 self.require_assignable(user, project, visibility).await?;

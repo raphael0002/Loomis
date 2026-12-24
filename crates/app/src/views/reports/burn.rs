@@ -9,6 +9,7 @@ use protocol::Series;
 
 use super::super::planning::date_text;
 use crate::{
+    components::charts,
     scale::px,
     theme,
     ui::{self, tokens::PageColors},
@@ -257,7 +258,9 @@ fn paint(
         }
     }
     for line in &plot.lines {
-        if let Ok(path) = polyline(line, bounds, PathBuilder::stroke(px(2.))).build() {
+        let mut path = charts::pen(2.25);
+        charts::trace(&mut path, line, None, |at| ui::plot_at(bounds, at));
+        if let Ok(path) = path.build() {
             window.paint_path(path, colour);
         }
     }
