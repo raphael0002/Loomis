@@ -28,6 +28,7 @@ use protocol::{CycleRow, Op};
 
 use super::{
     ArchiveSprint, OpenSprints, Workspace,
+    confirm::{self, Question},
     planning::{date_text, issue_key, today},
     project_header::avatar_slots,
     team,
@@ -99,7 +100,9 @@ pub(super) fn actions(
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     change::actions(root, cx)
         .on_action(cx.listener(|this, _: &OpenSprints, window, cx| this.open_sprints(window, cx)))
-        .on_action(cx.listener(|this, _: &ArchiveSprint, _, cx| this.archive_sprint(cx)))
+        .on_action(
+            cx.listener(|this, _: &ArchiveSprint, window, cx| this.archive_sprint(window, cx)),
+        )
 }
 
 /// One person's share of a sprint.
@@ -209,14 +212,23 @@ impl Workspace {
 
     /// Archives the sprint the open tab shows. Its tasks go back to the backlog; Undo brings all
     /// of it back.
-    fn archive_sprint(&mut self, cx: &mut Context<Self>) {
+    fn archive_sprint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((id, name)) = self.sprint_to("archive", cx) else {
             return;
         };
+        let question = Question {
+            title: format!("Archive {name}?"),
+            text: "Its tasks go back to the backlog.".to_owned(),
+            verb: "Archive sprint",
+            icon: Icon::Vault,
+        };
         let op = Op::ArchiveCycle { id, archived: true };
-        if let Some(step) = self.edit(vec![op], cx) {
-            self.show_undo(format!("Archived {name}."), step, cx);
-        }
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            if let Some(step) = this.edit(vec![op], cx) {
+                this.show_undo(format!("Archived {name}."), step, cx);
+            }
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     /// The running sprint's work left from the server's report, while it covers `current`.

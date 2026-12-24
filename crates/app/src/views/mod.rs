@@ -4,6 +4,7 @@ mod backlog;
 mod board;
 mod budget;
 mod commands;
+mod confirm;
 mod conversation;
 mod docs;
 mod github;
@@ -41,10 +42,7 @@ mod triage;
 mod view_bar;
 mod workspaces;
 
-use std::{
-    collections::VecDeque,
-    time::{Duration, Instant},
-};
+use std::{collections::VecDeque, time::Duration};
 
 use crate::scale::px;
 use client::{Connection, Engine, EngineError, Prefs, Status, Trouble};
@@ -63,7 +61,7 @@ use gpui_kit::{
 };
 use protocol::{InvitationState, MyWorkspace, Op, RejectCode};
 
-use crate::{motion, spots, theme, ui, ui::tokens};
+use crate::{icons::Icon, motion, spots, theme, ui, ui::tokens};
 use list::IssueList;
 use new_project::{NewProject, Submitted};
 
@@ -204,7 +202,6 @@ actions!(
 const CONTEXT: &str = "Workspace";
 /// The design's toast stays 2400 ms (`Main.dc.html:372`).
 const TOAST_FOR: Duration = Duration::from_millis(2400);
-const SIGN_OUT_CONFIRM: Duration = Duration::from_secs(8);
 
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys(commands::bindings(CONTEXT, thread::CONTEXT));
@@ -339,10 +336,8 @@ pub(crate) struct Workspace {
     /// At most `TOASTS` show at once: the design shows one, and a new one replaces it.
     toasts: VecDeque<Toast>,
     next_toast: u64,
-    /// The issue a first Shift+Delete asked to purge, and when.
-    purge_armed: Option<(IssueId, Instant)>,
-    /// When Sign out last warned that writes would be lost; a second press soon after goes on.
-    sign_out_armed: Option<Instant>,
+    /// The question open before something risky.
+    confirming: Option<confirm::Confirm>,
     /// This window, for the tray menu.
     window: AnyWindowHandle,
     /// Redraws the timer chip each time its minute turns; `None` while no timer runs.
@@ -459,8 +454,7 @@ impl Workspace {
             next_step: 0,
             toasts: VecDeque::new(),
             next_toast: 0,
-            purge_armed: None,
-            sign_out_armed: None,
+            confirming: None,
             window: window.window_handle(),
             timer_tick: None,
             tray_tooltip: None,
@@ -532,27 +526,27 @@ impl Workspace {
         self.close_work_menu(window, cx);
     }
 
-    /// Signs out. With writes still waiting for the server the first press warns, since signing
-    /// out deletes them with the cache; a second press within a few seconds goes on.
-    fn sign_out(&mut self, cx: &mut Context<Self>) {
-        let waiting = self.engine.model().waiting();
-        let armed = self
-            .sign_out_armed
-            .take()
-            .is_some_and(|at| at.elapsed() < SIGN_OUT_CONFIRM);
-        if waiting == 0 || armed {
-            return cx.emit(WorkspaceEvent::SignOut);
-        }
-        self.sign_out_armed = Some(Instant::now());
-        let changes = if waiting == 1 {
-            "1 change has".to_owned()
-        } else {
-            format!("{waiting} changes have")
+    /// Asks before signing out, which also deletes writes the server has not got yet.
+    fn ask_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = match self.engine.model().waiting() {
+            0 => "You need to sign in again to use Loomis on this computer.".to_owned(),
+            1 => "1 change has not reached the server yet. Signing out deletes it.".to_owned(),
+            waiting => {
+                format!(
+                    "{waiting} changes have not reached the server yet. Signing out deletes them."
+                )
+            }
         };
-        self.show_toast(
-            format!("{changes} not reached the server. Sign out again to discard them."),
-            cx,
-        );
+        let question = confirm::Question {
+            title: "Sign out of Loomis?".to_owned(),
+            text,
+            verb: "Sign out",
+            icon: Icon::LogOut,
+        };
+        let yes = |_: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            cx.emit(WorkspaceEvent::SignOut);
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     /// Writes are kept while offline; only a full outbox stops new ones.
@@ -1307,7 +1301,7 @@ impl Workspace {
     /// or view name, description edit, title edit, the X selection, panel, then the newest toast.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        if self.let_go(cx) {
+        if self.close_confirm(window, cx) || self.let_go(cx) {
             return;
         }
         if self.bar.menu_open() {
@@ -1738,7 +1732,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::create_workspace))
             .on_action(cx.listener(Self::create_issue))
             .on_action(cx.listener(Self::dismiss))
-            .on_action(cx.listener(|this, _: &LogOut, _, cx| this.sign_out(cx)))
+            .on_action(cx.listener(|this, _: &LogOut, window, cx| this.ask_sign_out(window, cx)))
             .capture_any_mouse_down(|event, _, _| spots::press(event.position))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 let pressed = event.pressed_button == Some(MouseButton::Left);
@@ -1810,6 +1804,7 @@ impl Render for Workspace {
                     .as_ref()
                     .map(|palette| palette_layer(palette.view())),
             )
+            .children(confirm::layer(self, window, cx))
             .children(self.toast_layer(&p, cx))
     }
 }
@@ -1898,10 +1893,11 @@ fn planning_actions(
         .on_action(cx.listener(move |this, _: &PickCycle, window, cx| cycle(this, window, cx)))
         .on_action(cx.listener(|this, _: &AttachFile, window, cx| this.attach(window, cx)))
         .on_action(cx.listener(|this, _: &ArchiveIssue, window, cx| {
-            this.archive_or_restore(window, cx);
+            let tasks = this.targets();
+            this.archive_or_restore(&tasks, window, cx);
         }))
         .on_action(cx.listener(|this, _: &ToggleDone, _, cx| this.toggle_done(cx)))
-        .on_action(cx.listener(|this, _: &PurgeIssue, _, cx| this.purge(cx)))
+        .on_action(cx.listener(|this, _: &PurgeIssue, window, cx| this.purge(window, cx)))
         .on_action(cx.listener(|this, _: &ToggleArchived, _, cx| this.toggle_show_archived(cx)))
 }
 
@@ -1957,7 +1953,7 @@ fn view_actions(
         .on_action(cx.listener(|this, _: &GroupBy, window, cx| this.open_grouping(window, cx)))
         .on_action(cx.listener(|this, _: &OrderBy, window, cx| this.open_order(window, cx)))
         .on_action(cx.listener(|this, _: &SaveView, window, cx| this.save_view(window, cx)))
-        .on_action(cx.listener(|this, _: &DeleteView, _, cx| this.delete_view(cx)))
+        .on_action(cx.listener(|this, _: &DeleteView, window, cx| this.delete_view(window, cx)))
         .on_action(cx.listener(Workspace::open_palette))
 }
 

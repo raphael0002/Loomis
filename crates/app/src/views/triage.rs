@@ -11,12 +11,13 @@ use uuid::Uuid;
 
 use super::{
     OpenRepeat, OpenTriage, SaveAsTemplate, SendToTriage, TriageAccept, TriageDecline, Workspace,
+    confirm::{self, Question},
     panel::Aim,
     picker::{Picker, Typed, Value},
     planning::{date_text, today},
     sidebar::control,
 };
-use crate::{theme, ui};
+use crate::{icons::Icon, theme, ui};
 
 pub(super) struct Triage {
     /// The screen itself, focused while no row can be, so its keys still work.
@@ -209,10 +210,20 @@ impl Workspace {
                 }
             }
             RowWhat::Repeat(id) => {
+                let question = Question {
+                    title: "Stop this repeat?".to_owned(),
+                    text: "It makes no new tasks. Those it made stay.".to_owned(),
+                    verb: "Stop repeat",
+                    icon: Icon::Suspend,
+                };
                 let op = Op::ArchiveRecurring { id, archived: true };
-                if let Some(step) = self.edit(vec![op], cx) {
-                    self.show_undo("Stopped a repeat.", step, cx);
-                }
+                let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                    if let Some(step) = this.edit(vec![op], cx) {
+                        this.show_undo("Stopped a repeat.", step, cx);
+                    }
+                };
+                focus.focus(window, cx);
+                return confirm::ask(question, yes, window, cx);
             }
         }
         focus.focus(window, cx);

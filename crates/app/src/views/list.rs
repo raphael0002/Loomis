@@ -1804,7 +1804,7 @@ pub(super) fn issue_menu(menu: PopupMenu, focus: FocusHandle) -> PopupMenu {
         .menu("Copy branch name", Box::new(CopyBranch))
         .menu("Pin or unpin", Box::new(TogglePin))
         .separator()
-        .menu("Archive or restore", Box::new(ArchiveIssue))
+        .menu("Delete or restore", Box::new(ArchiveIssue))
 }
 
 /// The issue menu on a row or card. A right-press first selects the issue with `select` and

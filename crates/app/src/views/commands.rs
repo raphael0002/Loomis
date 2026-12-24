@@ -86,7 +86,7 @@ pub(super) static COMMANDS: [Command; 126] = [
     command!("Set milestone", PickMilestone, ["shift-m"], scope: Free, listed: true),
     command!("Set sprint", PickCycle, ["shift-c"], scope: Free, listed: true),
     command!("Attach file", AttachFile, ["shift-a"], scope: Free, listed: true),
-    command!("Archive or restore task", ArchiveIssue, ["ctrl-delete"], scope: Free, listed: true),
+    command!("Delete or restore task", ArchiveIssue, ["ctrl-delete"], scope: Free, listed: true),
     command!("Delete task for good", PurgeIssue, ["shift-delete"], scope: Free, listed: true),
     command!("Mark done or reopen", ToggleDone, ["shift-d"], scope: Free, listed: true),
     command!("Show or hide archived tasks", ToggleArchived, ["alt-a"], scope: Free, listed: true),
@@ -320,13 +320,13 @@ pub(super) fn bindings(anywhere: &str, comment: &str) -> Vec<KeyBinding> {
             let context = match command.scope {
                 Scope::Anywhere => anywhere,
                 Scope::Comment => comment,
-                Scope::Free => "Workspace && !Input",
-                Scope::People => "People && !Input",
-                Scope::Inbox => "Inbox && !Input",
-                Scope::Budget => "Budget && !Input",
-                Scope::Insights => "(Insights || Reports) && !Input",
-                Scope::Github => "Github && !Input",
-                Scope::Triage => "Triage && !Input",
+                Scope::Free => "Workspace && !Input && !SettingsDialog",
+                Scope::People => "People && !Input && !SettingsDialog",
+                Scope::Inbox => "Inbox && !Input && !SettingsDialog",
+                Scope::Budget => "Budget && !Input && !SettingsDialog",
+                Scope::Insights => "(Insights || Reports) && !Input && !SettingsDialog",
+                Scope::Github => "Github && !Input && !SettingsDialog",
+                Scope::Triage => "Triage && !Input && !SettingsDialog",
             };
             command
                 .keys

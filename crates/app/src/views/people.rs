@@ -8,7 +8,7 @@ mod calendar;
 mod connections;
 mod general;
 mod invite;
-mod kit;
+pub(super) mod kit;
 mod link;
 mod members;
 mod profile;
@@ -33,13 +33,14 @@ use gpui_kit::{
     prelude::*,
     transparent_black,
 };
-use protocol::{ApiTokenRow, InviteLink, Op, SessionRow};
+use protocol::{InviteLink, Op, SessionRow};
 use uuid::Uuid;
 
 use super::workspaces::NameField;
 use super::{
     ArchivePerson, ChangeProjectRole, ChangeRole, CopyInvite, InvitePeople, OpenPeople,
     ToggleFinance, Workspace,
+    confirm::{self, Question},
     menu::{self, Menu, Side},
     panel::Aim,
     picker::{Choice, Picker, Value},
@@ -102,15 +103,10 @@ pub(super) struct People {
     /// What had the keyboard before a menu or dialog took it.
     back: Option<FocusHandle>,
     invite: Option<Invite>,
-    /// Who is about to be suspended.
-    suspending: Option<(UserId, kit::Ends)>,
     profile: Profile,
     log: Log,
     devices: Asked<Vec<SessionRow>>,
     link: Asked<InviteLink>,
-    tokens: Asked<Vec<ApiTokenRow>>,
-    /// The token whose next press on Revoke does it.
-    revoking: Option<Uuid>,
     connecting: Option<Connecting>,
     _find: Subscription,
 }
@@ -254,13 +250,10 @@ impl Workspace {
                 menu: Menu::new(),
                 back: None,
                 invite: None,
-                suspending: None,
                 profile: Profile::new(window, cx),
                 log: Log::new(window, cx),
                 devices: Asked::default(),
                 link: Asked::default(),
-                tokens: Asked::default(),
-                revoking: None,
                 connecting: None,
                 _find: typed,
             });
@@ -288,7 +281,6 @@ impl Workspace {
             allowed(&actor, Permission::ManageRoles),
         );
         match section {
-            // Everyone has API tokens of their own under Integrations.
             Section::Profile
             | Section::Preferences
             | Section::Shortcuts
@@ -359,7 +351,6 @@ impl Workspace {
         };
         let open = people.menu.close().is_some()
             || people.invite.take().is_some()
-            || people.suspending.take().is_some()
             || people.connecting.take().is_some();
         if open {
             if let Some(back) = people.back.take() {
@@ -384,10 +375,8 @@ impl Workspace {
                 Section::Members => people.link = Asked::default(),
                 Section::Security => people.devices = Asked::default(),
                 Section::AuditLog => people.log.found = Asked::default(),
-                Section::Integrations => people.tokens = Asked::default(),
                 _ => {}
             }
-            people.revoking = None;
             people.menu.close();
             people.scroll.set_offset(gpui_kit::Point::default());
             if let Some(at) = listed.position(|at| at == section) {
@@ -448,21 +437,53 @@ impl Workspace {
         project: ProjectId,
         user: UserId,
         value: Value,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Value::ProjectRole(role) = value else {
             return;
         };
-        if self.engine.model().project_role(project, user) != role {
-            self.edit(
-                vec![Op::SetProjectRole {
-                    project,
-                    user,
-                    role,
-                }],
-                cx,
-            );
+        if self.engine.model().project_role(project, user) == role {
+            return;
         }
+        let op = Op::SetProjectRole {
+            project,
+            user,
+            role,
+        };
+        if role.is_some() {
+            self.edit(vec![op], cx);
+        } else {
+            let place = (self.engine.model().project(project))
+                .map_or_else(String::new, |project| project.name.clone());
+            self.ask_out(user, &place, op, window, cx);
+        }
+    }
+
+    /// Asks before `op` takes `user` out of the project named `place`.
+    fn ask_out(
+        &mut self,
+        user: UserId,
+        place: &str,
+        op: Op,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self.person_name(user);
+        let done = format!("{name} left {place}");
+        let question = Question {
+            title: format!("Remove {name} from {place}?"),
+            text: "They can no longer open the project. Their tasks and time stay in it."
+                .to_owned(),
+            verb: "Remove",
+            icon: Icon::Suspend,
+        };
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            if let Some(step) = this.edit(vec![op], cx) {
+                this.show_undo(done, step, cx);
+            }
+        };
+        confirm::ask(question, yes, window, cx);
     }
 }
 
@@ -594,7 +615,6 @@ pub(super) fn render(
                     .children(foot),
             )
             .children(invite::render(this, &page, window, cx))
-            .children(members::suspend_dialog(this, &page, window, cx))
             .children(connections::dialog(this, &page, window, cx))
             .into_any_element(),
     )

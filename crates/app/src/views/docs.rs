@@ -19,6 +19,7 @@ use protocol::{AttachTo, Op};
 
 use super::{
     OpenDocs, Workspace,
+    confirm::{self, Question},
     planning::{date_text, size_text, today},
     project_header::avatar_slots,
     sprints::{
@@ -227,11 +228,21 @@ impl Workspace {
         Self::upload_paths(AttachTo::Project(project), files, cx);
     }
 
-    fn remove_doc(&mut self, id: AttachmentId, name: &str, cx: &mut Context<Self>) {
+    fn remove_doc(id: AttachmentId, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let question = Question {
+            title: format!("Delete {name}?"),
+            text: "It leaves the project’s documents for everyone.".to_owned(),
+            verb: "Delete",
+            icon: Icon::Trash,
+        };
+        let done = format!("Deleted {name}.");
         let op = Op::ArchiveAttachment { id, archived: true };
-        if let Some(step) = self.edit(vec![op], cx) {
-            self.show_undo(format!("Removed {name}."), step, cx);
-        }
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            if let Some(step) = this.edit(vec![op], cx) {
+                this.show_undo(done, step, cx);
+            }
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     /// Every document of the project, newest first.
@@ -567,10 +578,10 @@ fn remove(
     let (id, name) = (doc.id, doc.name.clone());
     kit::on_hover(
         div().flex_none().child(
-            glyph(selector.into(), "Remove".to_owned(), Icon::Trash, page).on_click(cx.listener(
-                move |this, _, _, cx| {
+            glyph(selector.into(), "Delete".to_owned(), Icon::Trash, page).on_click(cx.listener(
+                move |_, _, window, cx| {
                     cx.stop_propagation();
-                    this.remove_doc(id, &name, cx);
+                    Workspace::remove_doc(id, &name, window, cx);
                 },
             )),
         ),

@@ -3,7 +3,10 @@
 //! to the entry they are on.
 use std::time::Duration;
 
-use domain::{Day, TimeEntryId, day_clock_text, snapped_length, snapped_start, swept, total_text};
+use domain::{
+    Day, TimeEntryId, day_clock_text, duration_text, snapped_length, snapped_start, swept,
+    total_text,
+};
 use gpui_kit::{
     DispatchPhase, Div, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, Task, Window,
     canvas, div, point, prelude::*,
@@ -15,8 +18,13 @@ use super::{
     Calendar, MINUTE, SHORTEST,
 };
 use crate::{
+    icons::Icon,
     scale::{design, px},
-    views::{Workspace, planning::ms_at},
+    views::{
+        Workspace,
+        confirm::{self, Question},
+        planning::ms_at,
+    },
 };
 
 /// How far the pointer goes before a press is a drag.
@@ -535,10 +543,35 @@ impl Workspace {
     }
 
     /// Takes entry `id` off the sheet; Undo brings it back.
-    pub(super) fn delete_entry(&mut self, id: TimeEntryId, cx: &mut Context<Self>) {
-        if let Some(step) = self.edit(vec![archive_op(id)], cx) {
-            self.show_undo("Entry deleted", step, cx);
+    pub(in crate::views) fn delete_entry(
+        &mut self,
+        id: TimeEntryId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let minutes = self
+            .engine
+            .model()
+            .time_entry(id)
+            .map(|entry| entry.minutes);
+        let Some(minutes) = minutes else {
+            return;
+        };
+        if self.permitted(vec![archive_op(id)], cx).is_empty() {
+            return;
         }
+        let question = Question {
+            title: "Delete this entry?".to_owned(),
+            text: format!("{} leaves your timesheet.", duration_text(minutes.into())),
+            verb: "Delete",
+            icon: Icon::Trash,
+        };
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            if let Some(step) = this.edit(vec![archive_op(id)], cx) {
+                this.show_undo("Entry deleted", step, cx);
+            }
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     /// Up or Down on the page itself: the keys go to the calendar's first entry.
@@ -589,7 +622,7 @@ fn entry_op(
 }
 
 /// Takes entry `id` off the sheet.
-pub(super) fn archive_op(id: TimeEntryId) -> Op {
+pub(in crate::views) fn archive_op(id: TimeEntryId) -> Op {
     Op::UpdateTimeEntry {
         id,
         billable: None,

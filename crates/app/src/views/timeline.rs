@@ -19,7 +19,7 @@ use gpui_kit::{
     prelude::*,
     size, uniform_list,
 };
-use protocol::{IssuePatch, Op};
+use protocol::Op;
 
 use super::{
     OpenTimeline, Workspace,
@@ -566,16 +566,6 @@ impl Workspace {
         let said = if done { "reopened" } else { "marked done" };
         if let Some(step) = self.edit(vec![op], cx) {
             self.show_undo(format!("{title} {said}"), step, cx);
-        }
-    }
-
-    fn delete_line(&mut self, id: IssueId, title: &str, cx: &mut Context<Self>) {
-        let patch = IssuePatch {
-            archived: Some(true),
-            ..IssuePatch::default()
-        };
-        if let Some(step) = self.edit(vec![Op::UpdateIssue { id, patch }], cx) {
-            self.show_undo(format!("Deleted {title}"), step, cx);
         }
     }
 

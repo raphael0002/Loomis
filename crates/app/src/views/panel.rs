@@ -758,7 +758,7 @@ impl Workspace {
             Aim::UsualDay => self.set_usual_day(value, cx),
             Aim::ProjectMember(project, user) => {
                 let (project, user) = (*project, *user);
-                self.set_person_project_role(project, user, value, cx);
+                self.set_person_project_role(project, user, value, window, cx);
             }
             Aim::Comment(comment) => {
                 let comment = *comment;
@@ -773,7 +773,7 @@ impl Workspace {
             Aim::Entry(id) => {
                 let id = *id;
                 if value == Value::RemoveEntry {
-                    self.change_entry(id, None, cx);
+                    self.delete_entry(id, window, cx);
                 } else if let Value::EntryBillable(billable) = value {
                     self.bill_entries([id], billable, cx);
                 }

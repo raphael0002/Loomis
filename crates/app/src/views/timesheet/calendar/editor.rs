@@ -460,7 +460,7 @@ pub(super) fn popover(
             .text_color(page.bad_fg)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.close_timesheet_menu(window, cx);
-                this.delete_entry(id, cx);
+                this.delete_entry(id, window, cx);
             }))
             .child(ui::icon(Icon::Bin, 15., page.bad_fg))
             .child(ui::words("Delete"));

@@ -21,6 +21,7 @@ use uuid::Uuid;
 use super::{
     super::{
         Workspace,
+        confirm::{self, Question},
         conversation::initials,
         menu::{self, Mark, Side, Text},
         project_header::avatar_slots,
@@ -371,6 +372,31 @@ impl Workspace {
         others
             .any(|role| role.name.to_lowercase() == name.to_lowercase())
             .then_some("Another role has this name.")
+    }
+
+    /// Asks first when people have the role already: their rights change with it.
+    fn ask_save_role(&mut self, id: RoleId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.role_now(id) else {
+            return;
+        };
+        let same = (self.saved_role(id)).is_some_and(|saved| saved.rights == draft.rights);
+        let holders = self.role_holders(id);
+        let who = match holders.as_slice() {
+            _ if same || self.role_error(id, &draft).is_some() => return self.save_role(id, cx),
+            [] => return self.save_role(id, cx),
+            [(_, name)] => name.clone(),
+            all => format!("{} people", all.len()),
+        };
+        let question = Question {
+            title: format!("Update {}?", draft.name.trim()),
+            text: format!("What {who} can see and do changes straight away."),
+            verb: "Update role",
+            icon: Icon::NavRoles,
+        };
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            this.save_role(id, cx);
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     fn save_role(&mut self, id: RoleId, cx: &mut Context<Self>) {
@@ -899,7 +925,7 @@ fn give(
                     let pick = cx.listener(move |this, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();
                         this.close_people_popup(window, cx);
-                        this.give_role(user, id, cx);
+                        this.give_role(user, id, window, cx);
                     });
                     menu::item(format!("give-{at}"), Some(focus), text, false, page).on_click(pick)
                 })
@@ -940,8 +966,8 @@ pub(super) fn foot(
     let discard = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
         this.discard_role(id, window, cx);
     };
-    let save = move |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| {
-        this.save_role(id, cx);
+    let save = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+        this.ask_save_role(id, window, cx);
     };
     let discard = kit::button("role-discard", "Discard", page, discard, cx).child("Discard");
     let save = kit::primary("role-save", "Save role", page, save, cx).child("Save role");

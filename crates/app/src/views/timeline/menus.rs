@@ -297,8 +297,8 @@ fn rows(this: &Workspace, item: &Item, may: bool) -> Vec<Row> {
         });
         rows.push(copy.mark(Mark::Icon(Icon::Copy)));
         if may {
-            let delete = Row::new("Delete", move |this, _, cx| {
-                this.delete_line(issue, &title, cx);
+            let delete = Row::new("Delete", move |this, window, cx| {
+                this.archive_or_restore(&[issue], window, cx);
             });
             rows.push(delete.mark(Mark::Icon(Icon::Trash)).ruled().danger());
         }

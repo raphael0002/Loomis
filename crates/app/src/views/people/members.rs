@@ -15,6 +15,7 @@ use uuid::Uuid;
 use super::{
     super::{
         Workspace,
+        confirm::{self, Question},
         conversation::initials,
         menu::{self, Mark, Side, Text},
         project_header::avatar_slots,
@@ -378,8 +379,14 @@ impl Workspace {
         }
     }
 
-    /// Gives `user` the role `role`, with Undo.
-    pub(super) fn give_role(&mut self, user: UserId, role: RoleId, cx: &mut Context<Self>) {
+    /// Asks before giving `user` the role `role`, with Undo.
+    pub(super) fn give_role(
+        &mut self,
+        user: UserId,
+        role: RoleId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let named = {
             let model = self.engine.model();
             let changes = model
@@ -389,11 +396,21 @@ impl Workspace {
                 .zip(model.role(role))
                 .map(|(member, role)| (member.name.clone(), role.name.clone()))
         };
-        if let Some((name, role_name)) = named
-            && let Some(step) = self.edit(vec![Op::AssignRole { user, role }], cx)
-        {
-            self.show_undo(format!("{name} is now {role_name}"), step, cx);
-        }
+        let Some((name, role_name)) = named else {
+            return;
+        };
+        let question = Question {
+            title: format!("Change {name}’s role to {role_name}?"),
+            text: "What they can see and do changes straight away.".to_owned(),
+            verb: "Change role",
+            icon: Icon::NavRoles,
+        };
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            if let Some(step) = this.edit(vec![Op::AssignRole { user, role }], cx) {
+                this.show_undo(format!("{name} is now {role_name}"), step, cx);
+            }
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     /// The projects I may add `user` to or take them out of.
@@ -422,21 +439,26 @@ impl Workspace {
         seats
     }
 
-    fn toggle_seat(&mut self, user: UserId, seat: &Seat, cx: &mut Context<Self>) {
+    fn toggle_seat(
+        &mut self,
+        user: UserId,
+        seat: &Seat,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let role = seat.role.is_none().then_some(ProjectRole::Member);
         let op = Op::SetProjectRole {
             project: seat.project,
             user,
             role,
         };
+        if role.is_none() {
+            self.close_people_popup(window, cx);
+            return self.ask_out(user, &seat.name, op, window, cx);
+        }
         let name = self.person_name(user);
         if let Some(step) = self.edit(vec![op], cx) {
-            let done = if role.is_some() {
-                format!("{name} joined {}", seat.name)
-            } else {
-                format!("{name} left {}", seat.name)
-            };
-            self.show_undo(done, step, cx);
+            self.show_undo(format!("{name} joined {}", seat.name), step, cx);
         }
     }
 
@@ -560,18 +582,22 @@ impl Workspace {
     }
 
     fn ask_suspend(&mut self, user: UserId, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_focus(window, cx);
-        let ends = kit::Ends::new(cx);
-        // Cancel, so that Enter does not suspend by accident.
-        ends.first.focus(window, cx);
-        if let Some(people) = &mut self.people {
-            people.suspending = Some((user, ends));
-        }
-        cx.notify();
+        let question = Question {
+            title: format!("Suspend {}?", self.person_name(user)),
+            text: "They are signed out straight away and can’t sign in, and scripts that use \
+                   their API tokens stop for good. Their tasks and time stay. You can let them \
+                   back in later."
+                .to_owned(),
+            verb: "Suspend",
+            icon: Icon::Suspend,
+        };
+        let yes = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.suspend(user, window, cx);
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     fn suspend(&mut self, user: UserId, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_people_popup(window, cx);
         let name = self.person_name(user);
         let op = Op::ArchiveMember {
             user,
@@ -635,10 +661,21 @@ impl Workspace {
                 }
             }
             Act::SignOut(user) => {
-                if self.send(vec![Op::SignOutMember { user }], cx) {
-                    let name = self.person_name(user);
-                    self.show_toast(format!("{name} is signed out everywhere"), cx);
-                }
+                let name = self.person_name(user);
+                let question = Question {
+                    title: format!("Sign {name} out everywhere?"),
+                    text: "Every device they use has to sign in again. Scripts that use their \
+                           API tokens stop working for good."
+                        .to_owned(),
+                    verb: "Sign out",
+                    icon: Icon::LogOut,
+                };
+                let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                    if this.send(vec![Op::SignOutMember { user }], cx) {
+                        this.show_toast(format!("{name} is signed out everywhere"), cx);
+                    }
+                };
+                confirm::ask(question, yes, window, cx);
             }
             Act::Suspend(user) => self.ask_suspend(user, window, cx),
             Act::LetIn(user) => self.let_back_in(user, cx),
@@ -649,13 +686,24 @@ impl Workspace {
             }
             Act::CopyInvitation(id) => self.copy_invitation(id, cx),
             Act::Cancel(id) => {
+                let email = (self.engine.model().invitation(id))
+                    .map_or_else(String::new, |row| row.email.clone());
+                let question = Question {
+                    title: "Cancel this invitation?".to_owned(),
+                    text: format!("The link mailed to {email} stops working."),
+                    verb: "Cancel invitation",
+                    icon: Icon::Suspend,
+                };
                 let op = Op::CancelInvitation {
                     id,
                     cancelled: true,
                 };
-                if let Some(step) = self.edit(vec![op], cx) {
-                    self.show_undo("Invitation cancelled", step, cx);
-                }
+                let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                    if let Some(step) = this.edit(vec![op], cx) {
+                        this.show_undo("Invitation cancelled", step, cx);
+                    }
+                };
+                confirm::ask(question, yes, window, cx);
             }
         }
     }
@@ -986,7 +1034,7 @@ fn role_cell(
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.close_people_popup(window, cx);
-                            this.give_role(user, role, cx);
+                            this.give_role(user, role, window, cx);
                         }))
                 })
                 .collect();
@@ -1037,9 +1085,9 @@ fn projects_cell(
                     ..Text::default()
                 };
                 menu::item(format!("seat-{at}"), Some(focus), text, on, page).on_click(cx.listener(
-                    move |this, _, _, cx| {
+                    move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.toggle_seat(user, &seat, cx);
+                        this.toggle_seat(user, &seat, window, cx);
                     },
                 ))
             })
@@ -1174,67 +1222,6 @@ fn more_cell(
             .collect();
         menu::surface("more-menu", label, 220., page, WALK, cx).children(items)
     })
-}
-
-/// "Suspend Mina Tamang?"
-pub(super) fn suspend_dialog(
-    this: &Workspace,
-    page: &PageColors,
-    window: &Window,
-    cx: &mut Context<Workspace>,
-) -> Option<AnyElement> {
-    let (user, ends) = this.people.as_ref()?.suspending.as_ref()?;
-    let user = *user;
-    let title: SharedString = format!("Suspend {}?", this.person_name(user)).into();
-    let line = "They are signed out straight away and can’t sign in. Their tasks, time and \
-                messages stay. You can let them back in later.";
-    let cancel = kit::button("suspend-cancel", "Cancel", page, kit::close, cx)
-        .track_focus(&ends.first)
-        .child("Cancel");
-    let suspend = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
-        this.suspend(user, window, cx);
-    };
-    let suspend = kit::primary("suspend-confirm", "Suspend", page, suspend, cx)
-        .track_focus(&ends.last)
-        .border_color(tokens::DANGER_FILL)
-        .bg(tokens::DANGER_FILL)
-        .text_color(gpui_kit::white())
-        .child("Suspend");
-    let body = div()
-        .p(px(20.))
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .child(
-            div()
-                .text_size(px(16.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title.clone()),
-        )
-        .child(
-            div()
-                .mb(px(10.))
-                .text_size(px(13.5))
-                .line_height(px(21.))
-                .text_color(page.tx3)
-                .child(line),
-        )
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap(px(8.))
-                .child(cancel)
-                .child(suspend),
-        );
-    let dialog = kit::Dialog {
-        id: "suspend",
-        label: title,
-        width: 420.,
-        top: 0.24,
-        stays: false,
-    };
-    Some(dialog.show(ends, body, page, window, cx))
 }
 
 #[cfg(test)]

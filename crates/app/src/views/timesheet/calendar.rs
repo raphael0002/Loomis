@@ -33,6 +33,7 @@ use crate::{
 mod drag;
 mod editor;
 
+pub(super) use drag::archive_op;
 use drag::{Grab, Slot};
 
 /// Pixels a minute takes: 72 for an hour.

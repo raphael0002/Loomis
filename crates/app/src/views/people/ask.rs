@@ -82,7 +82,6 @@ impl Workspace {
             Section::AuditLog if people.log.found.wanted(online) => {
                 self.ask_log(Duration::ZERO, cx);
             }
-            Section::Integrations if people.tokens.wanted(online) => self.ask_tokens(cx),
             _ => {}
         }
     }
