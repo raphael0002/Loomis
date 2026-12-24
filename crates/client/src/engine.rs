@@ -440,7 +440,7 @@ impl Engine {
     }
 }
 
-/// Attachment calls outside the sync socket, on the engine's runtime.
+/// What calls outside the sync socket need, on the engine's runtime.
 struct Files {
     auth: Arc<Auth>,
     workspace: WorkspaceId,
@@ -458,22 +458,33 @@ impl Engine {
         name: String,
         bytes: Vec<u8>,
     ) -> oneshot::Receiver<Result<AttachmentId, AuthError>> {
-        let (done, result) = oneshot::channel();
-        let (auth, workspace, token) = self.files.call();
-        self.files.runtime.spawn(async move {
-            let uploaded = auth.upload(&token, workspace, to, &name, bytes).await;
-            // Nobody waiting means the window closed; the upload still counts.
-            let _ = done.send(uploaded);
-        });
-        result
+        self.ask(async move |auth, token, workspace| {
+            auth.upload(&token, workspace, to, &name, bytes).await
+        })
     }
 
     /// A browser link to the attachment, valid for a few minutes.
     pub fn attachment_link(&self, id: AttachmentId) -> oneshot::Receiver<Result<Url, AuthError>> {
+        self.ask(async move |auth, token, workspace| {
+            auth.attachment_link(&token, workspace, id).await
+        })
+    }
+
+    /// Runs one request outside the sync socket, with the newest access token. It goes on when
+    /// nobody waits for the answer any more: the window closed.
+    pub fn ask<T, F>(
+        &self,
+        request: impl FnOnce(Arc<Auth>, String, WorkspaceId) -> F,
+    ) -> oneshot::Receiver<Result<T, AuthError>>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T, AuthError>> + Send + 'static,
+    {
         let (done, result) = oneshot::channel();
         let (auth, workspace, token) = self.files.call();
+        let asked = request(auth, token, workspace);
         self.files.runtime.spawn(async move {
-            let _ = done.send(auth.attachment_link(&token, workspace, id).await);
+            let _ = done.send(asked.await);
         });
         result
     }
