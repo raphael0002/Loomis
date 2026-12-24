@@ -770,7 +770,7 @@ fn nav(
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let t = tokens::sidebar(p.mode);
-    let unread = this.engine.model().unread();
+    let unread = this.waiting_counts().to_me;
     let page = |id, name, label, glyph, current, focus: &FocusHandle| {
         nav_page(id, name, label, (glyph, current), focus, p)
     };

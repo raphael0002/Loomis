@@ -149,9 +149,8 @@ pub(super) fn render(
             })
     });
     let status = *this.engine.watch().borrow();
-    let model = this.engine.model();
-    let (waiting, unread) = (model.waiting(), model.unread());
-    drop(model);
+    let waiting = this.engine.model().waiting();
+    let unread = this.waiting_counts().to_me;
     let right = zone("bar-right", &p, |p| {
         let t = tokens::title_bar(p.mode);
         div()

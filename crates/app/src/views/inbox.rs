@@ -8,24 +8,28 @@ use std::{collections::HashMap, time::Duration};
 use crate::scale::px;
 use client::now_ms;
 use domain::{
-    CommentId, Day, DomainError, IssueId, NotificationId, READ_BATCH_MAX, UserId, comment_body,
-    toast_worthy,
+    CommentId, Day, DomainError, IssueId, MessageId, NotificationId, READ_BATCH_MAX, UserId,
+    comment_body, toast_worthy,
 };
 use gpui_kit::{
     AnyElement, ClickEvent, Div, Entity, FocusHandle, FontWeight, KeyboardButton,
     KeyboardClickEvent, ListAlignment, ListState, Pixels, Point, Role, SharedString, Stateful,
     Subscription, Task, Window,
-    component::input::{Input, InputEvent, InputState},
+    component::{
+        Sizable as _,
+        input::{InputEvent, InputState},
+    },
     div,
     prelude::*,
     transparent_black,
 };
-use protocol::{NotificationKind, NotificationRow, Op};
+use protocol::{ChatNoticeKind, ChatNoticeRow, NotificationKind, NotificationRow, Op};
 use uuid::Uuid;
 
 use super::{
     OpenInbox, ReadAll, ToggleRead, Workspace,
     board::summary,
+    chat,
     conversation::{
         self,
         details::{self, Details},
@@ -40,7 +44,7 @@ use crate::{icons::Icon, theme, ui, ui::tokens};
 /// The page's least width for the list, the conversation and the details side by side.
 const ROOMY: f32 = 980.;
 /// Under this the list stands over the conversation, not beside it.
-const STACKS: f32 = 560.;
+const STACKS: f32 = 640.;
 /// Long enough for the details to ease out.
 const LEAVES: Duration = Duration::from_millis(300);
 
@@ -126,7 +130,8 @@ pub(super) struct Inbox {
 #[derive(Clone)]
 struct Entry {
     id: NotificationId,
-    issue: IssueId,
+    /// `None` for one about a message in the chat.
+    issue: Option<IssueId>,
     kind: NotificationKind,
     read: bool,
     /// "Ada mentioned you on WEB-2 Fix login"
@@ -138,8 +143,10 @@ struct Entry {
     actor_id: Option<UserId>,
     /// The actor's avatar colours, by join order; set when the list groups the rows.
     slot: Option<usize>,
-    /// "WEB-2"
+    created_ms: i64,
+    /// "WEB-2", or nothing for a message.
     key: String,
+    /// The task's title, or where the message is: "in design".
     title: String,
     /// The mention's first line, or "Assigned you".
     preview: String,
@@ -156,7 +163,7 @@ impl Entry {
 pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
     root.on_action(cx.listener(|this, _: &OpenInbox, window, cx| this.open_inbox(window, cx)))
         .on_action(cx.listener(|this, _: &ToggleRead, window, cx| this.toggle_read(window, cx)))
-        .on_action(cx.listener(|this, _: &ReadAll, _, cx| this.read_all(cx)))
+        .on_action(cx.listener(|this, _: &ReadAll, _, cx| this.read_everything(cx)))
 }
 
 /// Who acted: a member's name, "A former member", or "An integration".
@@ -196,7 +203,7 @@ fn entry(model: &client::Model, row: &NotificationRow) -> Option<Entry> {
     };
     Some(Entry {
         id: row.id,
-        issue: row.issue,
+        issue: Some(row.issue),
         kind: row.kind,
         read: row.read,
         text,
@@ -205,8 +212,39 @@ fn entry(model: &client::Model, row: &NotificationRow) -> Option<Entry> {
         actor,
         actor_id: row.actor,
         slot: None,
+        created_ms: row.created_ms,
         key: format!("{key}-{}", issue.number),
         title: issue.title.clone(),
+        preview,
+    })
+}
+
+/// A mention in the chat, or an answer there; `None` while its message is unknown here.
+fn chat_entry(model: &client::Model, row: &ChatNoticeRow) -> Option<Entry> {
+    let place = chat::place_name(model, row.channel);
+    let actor =
+        (model.member(row.actor)).map_or_else(|| "A former member".to_owned(), |m| m.name.clone());
+    let text = match row.kind {
+        ChatNoticeKind::Mention => format!("{actor} mentioned you {place}"),
+        ChatNoticeKind::Reply => format!("{actor} replied {place}"),
+        ChatNoticeKind::Unknown => return None,
+    };
+    let message = model.message(row.message);
+    let preview = message.map_or_else(|| text.clone(), |message| chat::summary(model, message));
+    Some(Entry {
+        id: row.id,
+        issue: None,
+        kind: NotificationKind::Mention,
+        read: model.notice_read(row),
+        text,
+        when: ago(row.created_ms),
+        day: day_at(row.created_ms),
+        actor,
+        actor_id: Some(row.actor),
+        slot: None,
+        created_ms: row.created_ms,
+        key: String::new(),
+        title: place,
         preview,
     })
 }
@@ -289,6 +327,11 @@ impl Workspace {
                 _search: events,
             });
         }
+        self.ready_chat(window, cx);
+        if self.chat_shown() {
+            self.focus_chat(window, cx);
+            return cx.notify();
+        }
         match self.inbox_shown().first().map(|entry| entry.id) {
             Some(first) => self.focus_notification(first, window, cx),
             None => {
@@ -305,6 +348,7 @@ impl Workspace {
         if self.inbox.take().is_none() {
             return false;
         }
+        self.leave_chat();
         if self.panel.is_none() {
             self.engine.open_thread(None);
         }
@@ -315,11 +359,14 @@ impl Workspace {
     /// Every notification this client can describe, newest first.
     fn inbox_entries(&self) -> Vec<Entry> {
         let model = self.engine.model();
-        model
-            .inbox()
-            .into_iter()
+        let tasks = model.inbox().into_iter();
+        let chat = model.chat_notices().into_iter();
+        let mut entries: Vec<Entry> = tasks
             .filter_map(|row| entry(&model, row))
-            .collect()
+            .chain(chat.filter_map(|row| chat_entry(&model, row)))
+            .collect();
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.created_ms));
+        entries
     }
 
     /// Line `index` of the list: a day heading or a notification.
@@ -452,6 +499,30 @@ impl Workspace {
         })
     }
 
+    /// The message a mention or an answer in the chat is about.
+    fn noticed(&self, id: NotificationId) -> Option<(MessageId, bool)> {
+        let model = self.engine.model();
+        let row = model.chat_notices().into_iter().find(|row| row.id == id)?;
+        Some((row.message, model.notice_read(row)))
+    }
+
+    /// Shows the message a notice is about where it was written; true if `id` is such a notice.
+    fn open_notice(
+        &mut self,
+        id: NotificationId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((message, read)) = self.noticed(id) else {
+            return false;
+        };
+        if !read {
+            self.mark(&[id], true, cx);
+        }
+        self.go_to_message(message, window, cx);
+        true
+    }
+
     /// Enter or Open task: the issue opens in its project, and the notification counts as read.
     pub(super) fn open_notification(
         &mut self,
@@ -459,6 +530,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.open_notice(id, window, cx) {
+            return;
+        }
         let found = {
             let model = self.engine.model();
             model.notification(id).and_then(|row| {
@@ -614,6 +688,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.open_notice(id, window, cx) {
+            return;
+        }
         self.focus_notification(id, window, cx);
         if let Some(inbox) = &mut self.inbox {
             inbox.previewed = Some(id);
@@ -631,7 +708,8 @@ impl Workspace {
 
     /// `id` becomes unread if it was read, and read if it was not.
     pub(super) fn flip_read(&mut self, id: NotificationId, cx: &mut Context<Self>) {
-        let Some(read) = self.engine.model().notification(id).map(|row| row.read) else {
+        let task = self.engine.model().notification(id).map(|row| row.read);
+        let Some(read) = task.or_else(|| self.noticed(id).map(|(_, read)| read)) else {
             return;
         };
         if !self.mark(&[id], !read, cx) {
@@ -641,27 +719,12 @@ impl Workspace {
 
     /// U: the focused notification becomes unread again, or read.
     fn toggle_read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat_shown() {
+            return;
+        }
         match self.focused_notification(window) {
             Some(id) => self.flip_read(id, cx),
             None => self.show_toast("Pick a notification first: J and K move through them.", cx),
-        }
-    }
-
-    /// Shift+U: everything in the Inbox is read.
-    fn read_all(&mut self, cx: &mut Context<Self>) {
-        let unread: Vec<NotificationId> = self
-            .engine
-            .model()
-            .inbox()
-            .into_iter()
-            .filter(|row| !row.read)
-            .map(|row| row.id)
-            .collect();
-        // `Inbox.dc.html:302`: the same word with nothing left unread.
-        if unread.is_empty() || self.mark(&unread, true, cx) {
-            self.show_toast("All caught up", cx);
-        } else {
-            self.can_write(cx);
         }
     }
 
@@ -676,23 +739,40 @@ impl Workspace {
             let Some(text) = describe(&self.engine.model(), &row) else {
                 continue;
             };
-            let in_app = format!("{text}. G then I opens the Inbox.");
-            if window.is_window_active() {
-                self.show_toast(in_app, cx);
+            self.tell(text, window, cx);
+        }
+        while let Ok(row) = self.engine.rings().try_recv() {
+            // What is on the screen needs no telling.
+            if !toast_worthy(row.created_ms, now) || self.sees(&row, window) {
                 continue;
             }
-            // Off the UI thread: Windows may take a moment to show it.
-            let shown = cx
-                .background_executor()
-                .spawn(async move { desktop_toast(&text) });
-            cx.spawn(async move |this, cx| {
-                if !shown.await {
-                    // The window may be gone; nothing to tell then.
-                    let _ = this.update(cx, |this, cx| this.show_toast(in_app, cx));
-                }
-            })
-            .detach();
+            let text = {
+                let model = self.engine.model();
+                let author = model.member(row.author);
+                let author = author.map_or("Someone", |m| conversation::first_name(&m.name));
+                let place = chat::place_name(&model, row.channel);
+                format!("{author} {place}: {}", chat::summary(&model, &row))
+            };
+            self.tell(text, window, cx);
         }
+    }
+
+    fn tell(&mut self, text: String, window: &Window, cx: &mut Context<Self>) {
+        let in_app = format!("{text}. G then I opens the Inbox.");
+        if window.is_window_active() {
+            return self.show_toast(in_app, cx);
+        }
+        // Off the UI thread: Windows may take a moment to show it.
+        let shown = cx
+            .background_executor()
+            .spawn(async move { desktop_toast(&text) });
+        cx.spawn(async move |this, cx| {
+            if !shown.await {
+                // The window may be gone; nothing to tell then.
+                let _ = this.update(cx, |this, cx| this.show_toast(in_app, cx));
+            }
+        })
+        .detach();
     }
 }
 
@@ -720,6 +800,9 @@ pub(super) fn render(
 ) -> Option<AnyElement> {
     this.inbox.as_ref()?;
     let p = theme::palette(cx);
+    if this.chat_shown() {
+        return chat::render(this, &p, window, cx);
+    }
     let all = this.inbox_entries();
     let focused = this.focused_row(window);
     let inbox = this.inbox.as_mut()?;
@@ -734,8 +817,9 @@ pub(super) fn render(
         .or(first)
         .map(|entry| (entry.id, entry.issue));
     inbox.chosen = chosen.map(|(id, _)| id);
+    let task = chosen.and_then(|(id, issue)| Some((id, issue?)));
     // The panel keeps its own thread loaded; the Inbox asks for the chosen one's otherwise.
-    let ask = chosen
+    let ask = task
         .map(|(_, issue)| issue)
         .filter(|issue| inbox.watching != Some(*issue));
     if let Some(issue) = ask
@@ -744,51 +828,15 @@ pub(super) fn render(
         inbox.watching = Some(issue);
         this.watch_thread(issue, cx);
     }
-    let said = this.mention_said(window, cx);
-    let (shown, floating) = (this.details_open(window), this.details_float(window));
     let stacked = this.page_width(window) < STACKS;
-    let right = chosen.and_then(|(id, issue)| {
-        let (conversation, me) = {
-            let model = this.engine.model();
-            let me = model
-                .member(model.me())
-                .map_or_else(String::new, |m| m.name.clone());
-            (conversation::read(&model, issue, p.accent)?, me)
-        };
-        let reply = conversation::reply_to(&conversation, &me);
-        let inbox = this.inbox.as_mut()?;
-        if inbox.swap_drafts(issue, window, cx) {
-            this.mention = None;
-        }
-        if inbox.reply_to != reply {
-            inbox.composer.update(cx, |state, cx| {
-                state.set_placeholder(reply.clone(), window, cx);
-            });
-            inbox.reply_to = reply;
-        }
-        let (leaving, toggle, open, send, state, blank) = (
-            inbox.leaving.is_some(),
-            inbox.details_toggle.clone(),
-            inbox.open.clone(),
-            inbox.send.clone(),
-            inbox.composer.clone(),
-            inbox.blank,
-        );
-        let label = mention::label("Message", state.entity_id(), said.as_ref());
-        let look = (blank, stacked);
-        let footer = zone("inbox-composer", &p, |p| {
-            conversation::composer(&state, label, look, &send, window, p, cx)
-        });
-        let talk = conversation::pane(&conversation, id, (shown, &toggle), &open, footer, &p, cx);
-        let details = (shown || leaving)
-            .then(|| Details::read(this, issue, id, &conversation))
-            .flatten();
-        Some((
-            talk,
-            details::aside(this, details, (shown, floating), &p, cx),
-        ))
-    });
-    let list = list_pane(this, all, stacked, &p, window, cx)?;
+    let right = task.and_then(|task| conversation_of(this, task, stacked, &p, window, cx));
+    let said = chosen
+        .filter(|(_, issue)| issue.is_none())
+        .and_then(|(id, _)| all.iter().find(|entry| entry.id == id))
+        .map(|entry| (entry.id, entry.text.clone(), entry.preview.clone()));
+    // Over nothing, the list has the page to itself.
+    let alone = stacked && right.is_none();
+    let list = list_pane(this, all, (stacked, alone), &p, window, cx)?;
     let screen_focus = this.inbox.as_ref()?.focus.clone();
     Some(
         div()
@@ -806,26 +854,119 @@ pub(super) fn render(
             .overflow_hidden()
             .child(list)
             .map(|row| match right {
-                Some((talk, aside)) => row.child(talk).child(aside),
+                Some(panes) => row.children(panes),
+                None if alone => row,
                 None => row.child(zone("inbox-nothing", &p, |p| {
-                    nothing_chosen(&tokens::page(p.mode))
+                    let page = tokens::page(p.mode);
+                    match &said {
+                        Some(said) => said_in_chat(said, &page, cx),
+                        None => beside().child("Select a notification to read it."),
+                    }
+                    .text_color(page.mu)
                 })),
             })
             .into_any_element(),
     )
 }
 
-fn nothing_chosen(page: &tokens::PageColors) -> Div {
+/// The chosen task as a conversation, and its details beside it.
+fn conversation_of(
+    this: &mut Workspace,
+    (id, issue): (NotificationId, IssueId),
+    stacked: bool,
+    p: &theme::Palette,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<[AnyElement; 2]> {
+    let said = this.mention_said(window, cx);
+    let (shown, floating) = (this.details_open(window), this.details_float(window));
+    let (conversation, me) = {
+        let model = this.engine.model();
+        let me = model
+            .member(model.me())
+            .map_or_else(String::new, |m| m.name.clone());
+        (conversation::read(&model, issue, p.accent)?, me)
+    };
+    let reply = conversation::reply_to(&conversation, &me);
+    let inbox = this.inbox.as_mut()?;
+    if inbox.swap_drafts(issue, window, cx) {
+        this.mention = None;
+    }
+    if inbox.reply_to != reply {
+        inbox.composer.update(cx, |state, cx| {
+            state.set_placeholder(reply.clone(), window, cx);
+        });
+        inbox.reply_to = reply;
+    }
+    let (leaving, toggle, open, send, state, blank) = (
+        inbox.leaving.is_some(),
+        inbox.details_toggle.clone(),
+        inbox.open.clone(),
+        inbox.send.clone(),
+        inbox.composer.clone(),
+        inbox.blank,
+    );
+    let label = mention::label("Message", state.entity_id(), said.as_ref());
+    let look = (blank, stacked);
+    let footer = zone("inbox-composer", p, |p| {
+        conversation::composer(&state, label, look, &send, window, p, cx)
+    });
+    let talk = conversation::pane(&conversation, id, (shown, &toggle), &open, footer, p, cx);
+    let details = (shown || leaving)
+        .then(|| Details::read(this, issue, id, &conversation))
+        .flatten();
+    let aside = details::aside(this, details, (shown, floating), p, cx);
+    Some([talk.into_any_element(), aside.into_any_element()])
+}
+
+/// The room beside the list when no task is chosen.
+fn beside() -> Div {
     div()
         .flex_grow(999.)
         .flex_shrink(1.)
         .flex_basis(px(420.))
+        .p(px(24.))
         .flex()
+        .flex_col()
         .items_center()
         .justify_center()
+        .gap(px(6.))
         .text_size(px(13.))
-        .text_color(page.mu)
-        .child("Select a notification to read it.")
+}
+
+/// A notification about a message: who did what, what was said, and the way there.
+fn said_in_chat(
+    (id, title, text): &(NotificationId, String, String),
+    page: &tokens::PageColors,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let id = *id;
+    beside()
+        .child(
+            div()
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(page.tx)
+                .child(title.clone()),
+        )
+        .child(
+            div()
+                .max_w(px(420.))
+                .text_center()
+                .line_height(gpui_kit::relative(1.5))
+                .child(text.clone()),
+        )
+        .child(
+            ui::text_button("inbox-go-to-message", "Open conversation")
+                .debug_selector(|| "inbox-go-to-message".to_owned())
+                .outline()
+                .small()
+                .mt(px(8.))
+                .tooltip("Open conversation, Enter")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_notice(id, window, cx);
+                })),
+        )
 }
 
 /// One line of the list: a day heading, or a notification.
@@ -874,15 +1015,16 @@ fn grouped(shown: Vec<Entry>, slots: &HashMap<UserId, usize>, today: Day) -> Vec
 fn list_pane(
     this: &mut Workspace,
     all: Vec<Entry>,
-    stacked: bool,
+    (stacked, alone): (bool, bool),
     p: &theme::Palette,
     window: &Window,
     cx: &mut Context<Workspace>,
 ) -> Option<Div> {
     let page = tokens::page(p.mode);
-    let unread = all.iter().filter(|entry| !entry.read).count();
     let counts = Filter::ALL.map(|f| all.iter().filter(|e| f.keeps(e.kind)).count());
     let slots = project_header::avatar_slots(&this.engine.model());
+    let search = this.inbox.as_ref()?.search.clone();
+    let head = chat::head(this, &search, p, cx)?;
     let inbox = this.inbox.as_mut()?;
     let filter = inbox.filter;
     let shown: Vec<Entry> = all.into_iter().filter(|e| inbox.shows(e)).collect();
@@ -909,38 +1051,18 @@ fn list_pane(
     });
     inbox.stop = stop.and_then(|line| inbox.items[line].id());
     let scroll = inbox.scroll.clone();
-    let head = zone("inbox-head", p, |p| {
-        let page = tokens::page(p.mode);
-        div()
-            .pt(px(18.))
-            .px(px(16.))
-            .pb(px(12.))
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(header(unread, &page, p))
-            .child(search_field(&inbox.search, &page))
-            .child(filter_tabs(&inbox.tabs, filter, counts, p, cx))
+    let filters = zone("inbox-filters", p, |p| {
+        let tabs = filter_tabs(&inbox.tabs, filter, counts, p, cx);
+        div().px(px(16.)).pb(px(8.)).child(tabs)
     });
     Some(
-        div()
-            .map(|pane| {
-                if stacked {
-                    pane.flex_none().h(px(300.)).border_b_1()
-                } else {
-                    pane.flex_grow(1.)
-                        .flex_shrink(1.)
-                        .flex_basis(px(320.))
-                        .max_w(px(350.))
-                        .min_w_0()
-                        .h_full()
-                        .border_r_1()
-                }
+        chat::frame(false, &page)
+            .when(stacked, |pane| {
+                pane.w_full().h(px(386.)).border_r_0().border_b_1()
             })
-            .flex()
-            .flex_col()
-            .border_color(page.b1)
+            .when(alone, |pane| pane.h_full().border_b_0())
             .child(head)
+            .child(filters)
             .child(
                 div()
                     .id("inbox-rows")
@@ -982,31 +1104,6 @@ fn list_pane(
     )
 }
 
-/// The search field: a 14 px glass beside the text (`Inbox.dc.html:47-51`).
-fn search_field(search: &Entity<InputState>, page: &tokens::PageColors) -> Div {
-    div()
-        .debug_selector(|| "inbox-search".to_owned())
-        .h(px(34.))
-        .px(px(10.))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .rounded(px(9.))
-        .border_1()
-        .border_color(page.b2)
-        .bg(page.card)
-        .child(ui::icon(Icon::Search, 14., page.mu))
-        .child(
-            div().flex_1().min_w_0().child(
-                Input::new(search)
-                    .aria_label("Search inbox")
-                    .appearance(false)
-                    .p_0()
-                    .text_size(px(13.)),
-            ),
-        )
-}
-
 /// All, Mentions and Assigned, each with how many it holds.
 fn filter_tabs(
     focus: &[FocusHandle; 3],
@@ -1045,54 +1142,6 @@ fn filter_tabs(
         })
         .collect::<Vec<_>>();
     segmented::track("inbox-filter", "Filter", Size::Small, p.mode).children(tabs)
-}
-
-/// The Inbox's title, how many are new, and Mark all as read.
-fn header(unread: usize, page: &tokens::PageColors, p: &theme::Palette) -> Div {
-    let new = format!("{unread} new");
-    div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .child(
-            div()
-                .id("inbox-title")
-                .role(Role::Heading)
-                .aria_label("Inbox")
-                .text_size(px(20.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(page.tx)
-                .child("Inbox"),
-        )
-        .child(
-            div()
-                .id("inbox-new")
-                .role(Role::Label)
-                .aria_label(new.clone())
-                .h(px(20.))
-                .px(px(7.))
-                .rounded_full()
-                .bg(page.info_bg)
-                .text_color(page.info_fg)
-                .font_family(theme::MONO)
-                .font_features(theme::tabular())
-                .text_size(px(11.))
-                .font_weight(FontWeight::MEDIUM)
-                .flex()
-                .items_center()
-                .child(new),
-        )
-        .child(div().flex_1())
-        .child(
-            ui::icon_button(
-                "inbox-read-all",
-                "Mark all as read, Shift+U",
-                Icon::ReadAll,
-                p,
-            )
-            .rounded(px(8.))
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(ReadAll), cx)),
-        )
 }
 
 /// A day heading over its notifications.
@@ -1257,14 +1306,16 @@ fn lines(entry: &Entry, page: &tokens::PageColors) -> Div {
                 .items_baseline()
                 .gap(px(4.))
                 .min_w_0()
-                .child(
-                    div()
-                        .flex_none()
-                        .font_family(theme::MONO)
-                        .text_size(px(11.))
-                        .text_color(page.mu)
-                        .child(entry.key.clone()),
-                )
+                .when(!entry.key.is_empty(), |line| {
+                    line.child(
+                        div()
+                            .flex_none()
+                            .font_family(theme::MONO)
+                            .text_size(px(11.))
+                            .text_color(page.mu)
+                            .child(entry.key.clone()),
+                    )
+                })
                 .child(
                     div()
                         .min_w_0()
@@ -1277,6 +1328,8 @@ fn lines(entry: &Entry, page: &tokens::PageColors) -> Div {
         .child(
             div()
                 .min_w_0()
+                // Room for the dot.
+                .when(!entry.read, |line| line.pr(px(16.)))
                 .truncate()
                 .text_size(px(12.5))
                 .text_color(page.mu)
@@ -1391,7 +1444,7 @@ impl Workspace {
                 };
                 Some(Waiting {
                     id: entry.id,
-                    issue: entry.issue,
+                    issue: row.issue,
                     key: entry.key,
                     actor: row.actor,
                     name,

@@ -442,8 +442,11 @@ pub(in crate::views) fn close(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    if !this.close_confirm(window, cx) && !this.close_form(window, cx) {
-        this.close_people_popup(window, cx);
+    if !this.close_confirm(window, cx)
+        && !this.close_form(window, cx)
+        && !this.close_people_popup(window, cx)
+    {
+        this.close_chat_popup(window, cx);
     }
 }
 
