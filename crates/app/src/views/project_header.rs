@@ -10,8 +10,8 @@ use domain::{
     leaf_progress, nearest_percent, plan_at, progress_percent, progress_step, shown_health,
 };
 use gpui_kit::{
-    Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful,
-    component::{menu::DropdownMenu as _, tooltip::Tooltip},
+    AnyElement, Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful,
+    component::{button::Button, menu::DropdownMenu as _, tooltip::Tooltip},
     div,
     prelude::*,
 };
@@ -37,6 +37,14 @@ pub(super) fn render(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let invite = this.sidebar.keyed(&SharedString::from("invite"), cx);
+    frame()
+        .child(title(this, project, name, &invite, p))
+        .child(figures(this, project, p))
+        .child(toolbar(this, bar, wide, p, cx))
+}
+
+/// The top of a page of tasks: the title, the figures and the toolbar go in it.
+pub(super) fn frame() -> Div {
     div()
         .flex_none()
         .flex()
@@ -45,42 +53,16 @@ pub(super) fn render(
         .px(px(28.))
         .pt(px(22.))
         .pb(px(18.))
-        .child(title(this, project, name, &invite, p))
-        .child(figures(this, project, p))
-        .child(toolbar(this, bar, wide, p, cx))
 }
 
-/// Workspace › project, the name and its health, the people and Invite.
-fn title(
-    this: &Workspace,
-    project: ProjectId,
+/// Where the page sits, its name with what is `beside` it, and what is at the row's `end`.
+pub(super) fn heading(
+    above: SharedString,
     name: SharedString,
-    invite: &FocusHandle,
-    p: &Palette,
+    beside: Vec<AnyElement>,
+    end: Vec<AnyElement>,
+    page: &tokens::PageColors,
 ) -> Div {
-    let page = tokens::page(p.mode);
-    let model = this.engine.model();
-    let health = project_health(&model, project);
-    drop(model);
-    let stack = people_stack(this, project, p);
-    let menu = this.may_manage(project).then(|| {
-        let focus = this.focus.clone();
-        ui::icon_button_sized("project-menu", "Project menu", Icon::ChevronDown, 14., p)
-            .size(px(24.))
-            .debug_selector(|| "project-menu".to_owned())
-            .dropdown_menu(move |menu, _, _| project_menu(menu, focus.clone()))
-    });
-    let invite = ui::outlined("invite", "Invite people", invite, p)
-        .h(px(34.))
-        .rounded(px(10.))
-        .bg(page.card)
-        .border_color(page.b2)
-        .shadow(ui::resting(p))
-        .px(px(12.))
-        .gap(px(7.))
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))
-        .child(ui::icon(Icon::UserPlus, 15., p.text))
-        .child(ui::words("Invite"));
     div()
         .flex()
         .items_start()
@@ -99,7 +81,7 @@ fn title(
                         .gap(px(6.))
                         .text_size(px(13.))
                         .text_color(page.mu)
-                        .child(this.title.clone())
+                        .child(above)
                         .child(ui::icon(Icon::Chevron, 12., page.mu))
                         .child(div().text_color(page.tx2).child(name.clone())),
                 )
@@ -122,8 +104,7 @@ fn title(
                                 // The commands' popups open under it.
                                 .child(spots::name("project-name")),
                         )
-                        .children(menu)
-                        .children(health.map(|health| health_pill(health, p))),
+                        .children(beside),
                 ),
         )
         .child(
@@ -132,9 +113,61 @@ fn title(
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .child(stack)
-                .child(invite),
+                .children(end),
         )
+}
+
+/// The outlined button at the end of the title's row; the caller adds its icon and words.
+pub(super) fn end_button(
+    id: &'static str,
+    label: &'static str,
+    focus: &FocusHandle,
+    p: &Palette,
+) -> Button {
+    let page = tokens::page(p.mode);
+    ui::outlined(id, label, focus, p)
+        .h(px(34.))
+        .rounded(px(10.))
+        .bg(page.card)
+        .border_color(page.b2)
+        .shadow(ui::resting(p))
+        .px(px(12.))
+        .gap(px(7.))
+}
+
+/// Workspace › project, the name and its health, the people and Invite.
+fn title(
+    this: &Workspace,
+    project: ProjectId,
+    name: SharedString,
+    invite: &FocusHandle,
+    p: &Palette,
+) -> Div {
+    let page = tokens::page(p.mode);
+    let model = this.engine.model();
+    let health = project_health(&model, project);
+    drop(model);
+    let stack = people_stack(this, project, p);
+    let menu = this.may_manage(project).then(|| {
+        let focus = this.focus.clone();
+        ui::icon_button_sized("project-menu", "Project menu", Icon::ChevronDown, 14., p)
+            .size(px(24.))
+            .debug_selector(|| "project-menu".to_owned())
+            .dropdown_menu(move |menu, _, _| project_menu(menu, focus.clone()))
+    });
+    let invite = end_button("invite", "Invite people", invite, p)
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))
+        .child(ui::icon(Icon::UserPlus, 15., p.text))
+        .child(ui::words("Invite"));
+    let beside = menu.map(IntoElement::into_any_element).into_iter();
+    let health = health.map(|health| health_pill(health, p).into_any_element());
+    heading(
+        this.title.clone(),
+        name,
+        beside.chain(health).collect(),
+        vec![stack.into_any_element(), invite.into_any_element()],
+        &page,
+    )
 }
 
 /// The project's people, first four by join time, then "+N".
@@ -498,13 +531,9 @@ fn toolbar(
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
-    let tab = |layout: Layout, name: &'static str, focus: &FocusHandle| {
-        let id = SharedString::from(format!("layout-{name}"));
-        segmented::tab(id, name, this.layout == layout, focus, Size::Large, p.mode)
-            .min_w(px(92.))
-            .aria_keyshortcuts("Control+B")
+    let tab = |layout: Layout, focus: &FocusHandle| {
+        layout_tab(layout, this.layout == layout, focus, p)
             .on_click(cx.listener(move |this, _, window, cx| this.set_layout(layout, window, cx)))
-            .child(name)
     };
     // Timeline is a page of its own: the tab opens it.
     let timeline = segmented::tab(
@@ -519,16 +548,49 @@ fn toolbar(
     .on_click(cx.listener(|this, _, window, cx| this.open_timeline(window, cx)))
     .child("Timeline");
     let tabs = segmented::track("layout", "Layout", Size::Large, p.mode)
-        .child(tab(Layout::Board, "Board", &this.layout_tabs[1]))
-        .child(tab(Layout::List, "List", &this.layout_tabs[0]))
+        .child(tab(Layout::Board, &this.layout_tabs[1]))
+        .child(tab(Layout::List, &this.layout_tabs[0]))
         .child(timeline);
     let new_issue = this.list.can_create().then(|| {
-        ui::primary("new-issue", "New task", &this.list.new_issue, p)
+        new_task("new-issue", &this.list.new_issue, p)
             .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
-            .child(ui::icon(Icon::Plus, 14., p.on_primary))
-            .child(ui::words("New task"))
     });
     let row = div().flex().items_center().gap(px(10.)).child(tabs);
+    tool_rows(row, bar, new_issue, wide)
+}
+
+/// The Board or List tab.
+pub(super) fn layout_tab(
+    layout: Layout,
+    on: bool,
+    focus: &FocusHandle,
+    p: &Palette,
+) -> Stateful<Div> {
+    let name = match layout {
+        Layout::Board => "Board",
+        Layout::List => "List",
+    };
+    let id = SharedString::from(format!("layout-{name}"));
+    segmented::tab(id, name, on, focus, Size::Large, p.mode)
+        .min_w(px(92.))
+        .aria_keyshortcuts("Control+B")
+        .child(name)
+}
+
+/// The toolbar's main action.
+pub(super) fn new_task(id: &'static str, focus: &FocusHandle, p: &Palette) -> Button {
+    ui::primary(id, "New task", focus, p)
+        .child(ui::icon(Icon::Plus, 14., p.on_primary))
+        .child(ui::words("New task"))
+}
+
+/// The tabs' `row` with the view bar and New task after them, or the view bar under them.
+pub(super) fn tool_rows(
+    row: Div,
+    bar: impl IntoElement,
+    new_issue: Option<Button>,
+    wide: bool,
+) -> Div {
     if wide {
         return row
             .child(div().flex_1().min_w_0().child(bar))
