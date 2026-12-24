@@ -10,7 +10,8 @@ use protocol::{
 };
 use uuid::Uuid;
 
-use super::{Model, Rows, time::now_ms};
+use super::{Model, Rows};
+use crate::now_ms;
 
 impl Model {
     /// `project`'s live templates, by name.

@@ -1,5 +1,6 @@
 //! The Calendar tab: the week's timers on their hours (`Timesheet.dc.html:130-136, 274, 290-293`).
 //! Time typed by hand has no start, so it counts in its day's total only.
+use client::now_ms;
 use domain::{ENTRY_MAX_MINUTES, TimeEntryId, clock_text, total_text};
 use gpui_kit::{
     BoxShadow, Div, FontWeight, Rgba, Role, SharedString, Stateful, div, prelude::*, relative,
@@ -19,7 +20,7 @@ use crate::{
     scale::px,
     theme,
     ui::tokens,
-    views::{Workspace, menu, planning::date_text, thread::now_ms},
+    views::{Workspace, menu, planning::date_text},
 };
 
 /// Pixels a minute takes.
