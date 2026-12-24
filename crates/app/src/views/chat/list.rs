@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use super::{
-    Room, Tab, Who, Workspace, channel_title, head,
+    Room, Tab, Who, Workspace, channel_title, decisions, head,
     menus::{Act, Kind},
     online, online_name, place_name,
     talk::{client_pill, kind_icon},
@@ -293,25 +293,28 @@ fn channels(
     chat.shown = shown;
     let stop = tab_stop(chat, window);
     let open = chat.open;
-    parts
+    let decisions = decisions::entry(this, p, cx);
+    let sections = parts.into_iter().map(|(section, unfolded, rows)| {
+        let rows: Vec<AnyElement> = rows
+            .into_iter()
+            .map(|entry| {
+                let on = Some(entry.id) == open;
+                row(this, entry, on, stop == Some(entry.id), p, cx)
+            })
+            .collect();
+        let head = zone(("chat-section", section as usize), p, |p| {
+            section_head(section, unfolded, may_start, p, cx)
+        });
+        div()
+            .pb(px(10.))
+            .child(head)
+            .children(rows)
+            .into_any_element()
+    });
+    decisions
+        .map(IntoElement::into_any_element)
         .into_iter()
-        .map(|(section, unfolded, rows)| {
-            let rows: Vec<AnyElement> = rows
-                .into_iter()
-                .map(|entry| {
-                    let on = Some(entry.id) == open;
-                    row(this, entry, on, stop == Some(entry.id), p, cx)
-                })
-                .collect();
-            let head = zone(("chat-section", section as usize), p, |p| {
-                section_head(section, unfolded, may_start, p, cx)
-            });
-            div()
-                .pb(px(10.))
-                .child(head)
-                .children(rows)
-                .into_any_element()
-        })
+        .chain(sections)
         .collect()
 }
 

@@ -346,6 +346,26 @@ pub(super) fn pane(
     )
 }
 
+/// From the conversation back to the list, with room for one of them.
+pub(super) fn back(p: &Palette, cx: &mut Context<Workspace>) -> ui::Button {
+    tool(
+        "chat-back",
+        "Back to the list",
+        (Icon::ArrowLeft, 15.),
+        p,
+        |this, window, cx| {
+            if let Some(chat) = &mut this.chat {
+                chat.reading = false;
+            }
+            this.focus_chat(window, cx);
+            cx.notify();
+        },
+        cx,
+    )
+    .size(px(32.))
+    .ml(px(-12.))
+}
+
 fn header(
     title: &Title,
     room: Room,
@@ -369,26 +389,7 @@ fn header(
         .gap(px(12.))
         .border_b_1()
         .border_color(page.b1)
-        .when(room.single, |row| {
-            row.child(
-                tool(
-                    "chat-back",
-                    "Back to the list",
-                    (Icon::ArrowLeft, 15.),
-                    p,
-                    |this, window, cx| {
-                        if let Some(chat) = &mut this.chat {
-                            chat.reading = false;
-                        }
-                        this.focus_chat(window, cx);
-                        cx.notify();
-                    },
-                    cx,
-                )
-                .size(px(32.))
-                .ml(px(-12.)),
-            )
-        })
+        .when(room.single, |row| row.child(back(p, cx)))
         .children(
             title
                 .other

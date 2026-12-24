@@ -20,6 +20,9 @@ pub const CHAT_FILE_MAX_BYTES: usize = 50 * 1024 * 1024;
 pub const RECENT_MESSAGES: i64 = 30;
 /// Most messages in one page of older ones.
 pub const MESSAGE_PAGE: usize = 50;
+/// Most decisions the log holds: the last ones decided.
+// ponytail: page them, and search on the server, once a workspace has more.
+pub const DECISIONS_SHOWN: u16 = 500;
 /// How long a deleted message can still come back; then it is gone for good.
 pub const DELETED_MESSAGE_DAYS: i32 = 30;
 /// How long an uploaded file waits for its message.

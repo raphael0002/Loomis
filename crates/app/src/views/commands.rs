@@ -24,7 +24,8 @@ use super::{
     Undo, WithdrawWeek, ZoomIn, ZoomOut, ZoomReset,
     chat::{
         self, CopyMessageLink, MakeTask, MarkDecision, MessageMenu, NewChannel, NewMessage,
-        PinMessage, SaveMessage, SearchMessages, ShareMessage, ToggleDetails, WriteMessage,
+        OpenDecisions, PinMessage, SaveMessage, SearchMessages, ShareMessage, ToggleDetails,
+        WriteMessage,
     },
 };
 
@@ -77,7 +78,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 139] = [
+pub(super) static COMMANDS: [Command; 140] = [
     command!("Create task", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Import tasks", ImportTasks, ["alt-i"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
@@ -160,6 +161,7 @@ pub(super) static COMMANDS: [Command; 139] = [
     command!("Edit comment", EditComment, ["e"], scope: Comment, listed: false),
     command!("Delete comment", DeleteComment, ["shift-delete"], scope: Comment, listed: false),
     command!("Inbox", OpenInbox, ["g i"], scope: Free, listed: true),
+    command!("Decision log", OpenDecisions, ["g l"], scope: Free, listed: true),
     command!("Home", OpenHome, ["g h"], scope: Free, listed: true),
     command!("My tasks", OpenMyIssues, ["g m"], scope: Free, listed: true),
     command!("Timesheet", OpenTimesheet, ["g t"], scope: Free, listed: true),

@@ -2,8 +2,9 @@
 use std::collections::HashMap;
 
 use domain::{
-    AttachmentId, ChannelId, ChannelKind, DELETED_MESSAGE_DAYS, INBOX_MAX, IssueId, MESSAGE_PAGE,
-    MessageId, NotificationId, Notify, RECENT_MESSAGES, UNSENT_FILE_DAYS, UserId,
+    AttachmentId, ChannelId, ChannelKind, DECISIONS_SHOWN, DELETED_MESSAGE_DAYS, INBOX_MAX,
+    IssueId, MESSAGE_PAGE, MessageId, NotificationId, Notify, RECENT_MESSAGES, UNSENT_FILE_DAYS,
+    UserId,
 };
 use protocol::{
     ChannelMemberRow, ChannelNotifyRow, ChannelReadRow, ChannelRow, ChatNoticeKind, ChatNoticeRow,
@@ -22,9 +23,6 @@ const BUDGET: usize = 768 * 1024;
 /// Most messages with a mark, a file or a task sent when a channel is opened.
 // ponytail: the newest ones; page them too once a channel has more worth listing.
 const DETAILS_MAX: i64 = 200;
-/// Most decisions sent for the decision log.
-// ponytail: the last ones decided; page them, and search on the server, once a workspace has more.
-const DECISIONS_MAX: i64 = 500;
 /// Most messages asked for by id at once.
 const EXACTLY_MAX: usize = 50;
 /// The newest saved messages a snapshot holds.
@@ -430,7 +428,7 @@ async fn asked(
                  WHERE channel_id = ANY($1) AND deleted_at IS NULL AND decided_at IS NOT NULL \
                  ORDER BY decided_at DESC LIMIT $2",
                 &reach,
-                DECISIONS_MAX
+                i64::from(DECISIONS_SHOWN)
             )
             .fetch_all(&mut **tx)
             .await?;

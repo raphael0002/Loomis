@@ -40,6 +40,7 @@ use crate::{
 
 mod compose;
 mod create;
+mod decisions;
 mod list;
 mod menus;
 mod message;
@@ -69,6 +70,7 @@ actions!(
         MarkDecision,
         ShareMessage,
         CopyMessageLink,
+        OpenDecisions,
         EditLast
     ]
 );
@@ -159,6 +161,8 @@ pub(super) struct Chat {
     slots: HashMap<UserId, usize>,
     log: talk::Log,
     answers: talk::Log,
+    /// The decision log, while it stands in the conversation's place.
+    decisions: Option<decisions::DecisionLog>,
     /// The last message read when the channel was opened: "New" goes after it.
     new_after: i64,
     /// A message to bring into view once it is here.
@@ -356,6 +360,7 @@ impl Chat {
             slots: HashMap::new(),
             log: talk::Log::new(),
             answers: talk::Log::new(),
+            decisions: None,
             new_after: 0,
             seek: None,
             flash: None,
@@ -448,7 +453,11 @@ impl Workspace {
             self.chat = Some(chat);
         }
         if let Some(chat) = &self.chat {
-            self.engine.open_chat(chat.open, chat.thread);
+            if chat.decisions.is_some() {
+                self.engine.open_decisions();
+            } else {
+                self.engine.open_chat(chat.open, chat.thread);
+            }
         }
     }
 
@@ -524,6 +533,7 @@ impl Workspace {
         if chat.open == Some(channel) {
             return;
         }
+        chat.decisions = None;
         chat.open = Some(channel);
         chat.thread = None;
         chat.editing = None;
@@ -662,7 +672,9 @@ impl Workspace {
         if chat.open.is_some_and(gone) {
             chat.open = None;
         }
-        if chat.open.is_none() {
+        if chat.decisions.is_some() {
+            self.follow_decisions(version);
+        } else if chat.open.is_none() {
             let first = chat.listed.as_ref().and_then(|(_, listed)| listed.first());
             chat.reading &= first.is_some();
             if let Some(first) = first {
@@ -747,7 +759,11 @@ impl Workspace {
 
     /// The messages that page up and page down move through.
     pub(super) fn chat_log(&self) -> Option<gpui_kit::ListState> {
-        let chat = self.chat.as_ref().filter(|chat| chat.open.is_some())?;
+        let chat = self.chat.as_ref()?;
+        if let Some(log) = &chat.decisions {
+            return Some(log.scroll.clone());
+        }
+        chat.open?;
         Some(chat.log(Side::Log).scroll.clone())
     }
 
@@ -795,7 +811,7 @@ impl Workspace {
         if !self.chat_shown() {
             return false;
         }
-        if self.cancel_edit(window, cx) {
+        if self.cancel_edit(window, cx) || self.dismiss_decision_search(window, cx) {
             return true;
         }
         let room = self.room(window);
@@ -851,6 +867,14 @@ impl Workspace {
             return;
         };
         let on = chat.focused_message(window, cx);
+        let listed = (chat.shown.iter()).any(|id| {
+            let row = chat.places.get(&list::row_name(*id));
+            row.is_some_and(|row| row.is_focused(window))
+        });
+        if chat.decisions.is_some() && !listed && columns == 0 {
+            self.step_decision(rows, window, cx);
+            return;
+        }
         match (on, columns) {
             (Some(spot), 0) => self.step_message(spot, rows, window, cx),
             (Some((Side::Thread, _)), -1) | (None, 1) => {
@@ -943,6 +967,9 @@ pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> State
         this.open_message_menu(window, cx);
     }))
     .on_action(cx.listener(|this, _: &EditLast, window, cx| this.edit_last(window, cx)))
+    .on_action(cx.listener(|this, _: &OpenDecisions, window, cx| {
+        this.open_decision_log(window, cx);
+    }))
 }
 
 /// What the keys of a comment do on a message; the task sheet hears them everywhere else.
@@ -1023,19 +1050,28 @@ pub(super) fn head(
                         )
                     }),
             )
-            .child(search_field(search, activity, &page))
+            .child(search_field(
+                search,
+                "inbox-search",
+                if activity {
+                    "Search inbox"
+                } else {
+                    "Search messages"
+                },
+                &page,
+            ))
             .child(tab_row(&tabs, tab, counts, p, cx))
     }))
 }
 
-fn search_field(search: &Entity<InputState>, activity: bool, page: &PageColors) -> Div {
-    let label = if activity {
-        "Search inbox"
-    } else {
-        "Search messages"
-    };
+fn search_field(
+    search: &Entity<InputState>,
+    name: &'static str,
+    label: &'static str,
+    page: &PageColors,
+) -> Div {
     div()
-        .debug_selector(|| "inbox-search".to_owned())
+        .debug_selector(move || name.to_owned())
         .h(px(36.))
         .px(px(12.))
         .flex()
@@ -1131,8 +1167,10 @@ pub(super) fn render(
             window,
             cx,
         ),
-        Some(_) => None,
-        None => (!room.single).then(|| nothing_open(p)),
+        None if !room.single || reading => {
+            decisions::pane(this, room, p, cx).or_else(|| Some(nothing_open(p)))
+        }
+        _ => None,
     };
     let beside = !room.single || reading;
     let side = open.filter(|_| beside).and_then(|channel| match thread {
@@ -1195,6 +1233,12 @@ impl Workspace {
         if chat.tab == Tab::Activity {
             return;
         }
+        if self.search_decisions(window, cx) {
+            return;
+        }
+        let Some(chat) = &mut self.chat else {
+            return;
+        };
         chat.reading = false;
         chat.search
             .update(cx, |search, cx| search.focus(window, cx));
