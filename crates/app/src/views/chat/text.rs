@@ -10,6 +10,10 @@ use gpui_kit::{
 
 use crate::{scale::px, shell, theme, ui::tokens::PageColors};
 
+/// How much of a text gets a fill behind it, in bytes: placing one looks up every letter in it.
+// ponytail: a longer span shows without its fill; look up only its lines' ends if that is missed.
+const FILLED: usize = 1_000;
+
 /// How Loomis writes a link to a message; pasted into a message it opens that one.
 pub(super) const MESSAGE_LINK: &str = "loomis://message/";
 
@@ -188,9 +192,7 @@ pub(super) fn draw(id: impl Into<ElementId>, rich: &Rich, page: &PageColors, ope
     let text = StyledText::new(rich.text.clone())
         .with_highlights(styles)
         .with_font_family_overrides(mono);
-    let chips: Vec<_> = rich
-        .marks
-        .iter()
+    let chips: Vec<_> = filled(&rich.marks)
         .filter_map(|(range, mark)| {
             let fill = match mark {
                 Mark::Person { me: true } => page.warn_bg,
@@ -227,6 +229,19 @@ pub(super) fn draw(id: impl Into<ElementId>, rich: &Rich, page: &PageColors, ope
         }
     });
     div().relative().child(behind).child(text)
+}
+
+/// The marks short enough to get a fill, up to [`FILLED`] together.
+fn filled(marks: &[(Range<usize>, Mark)]) -> impl Iterator<Item = &(Range<usize>, Mark)> {
+    let mut left = FILLED;
+    marks.iter().filter(move |(range, mark)| {
+        let chip = !matches!(mark, Mark::Link(_) | Mark::Message(_));
+        let fits = chip && range.len() <= left;
+        if fits {
+            left -= range.len();
+        }
+        fits
+    })
 }
 
 /// Where `range` was laid out: a box for each line it is on.

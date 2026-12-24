@@ -96,26 +96,29 @@ fn date(ms: i64) -> String {
 /// The tasks on and in the messages of `channel` that are here, the newest first.
 fn tasks(model: &client::Model, channel: ChannelId) -> Vec<Task> {
     let mut found: Vec<IssueId> = Vec::new();
-    let mut add = |id: IssueId| {
-        if !found.contains(&id) && found.len() < LISTED {
-            found.push(id);
-        }
-    };
     for message in model.messages(channel).into_iter().rev() {
+        if found.len() >= LISTED {
+            break;
+        }
         if message.deleted {
             continue;
         }
-        message.card.into_iter().for_each(&mut add);
+        let mut named: Vec<IssueId> = message.card.into_iter().collect();
         // Reading every text is slow; a key has a dash in it.
         if message.text.contains('-') {
             let rich = message::rich(model, &message.text, &message.mentions);
-            for (_, mark) in rich.marks {
-                if let super::text::Mark::Task(id) = mark {
-                    add(id);
-                }
+            named.extend(rich.marks.into_iter().filter_map(|(_, mark)| match mark {
+                super::text::Mark::Task(id) => Some(id),
+                _ => None,
+            }));
+        }
+        for id in named {
+            if !found.contains(&id) {
+                found.push(id);
             }
         }
     }
+    found.truncate(LISTED);
     let row = |id: IssueId| {
         let issue = model.issue(id)?;
         let state = model.states().find(|state| state.id == issue.state);

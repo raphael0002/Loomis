@@ -147,11 +147,9 @@ pub(super) fn read(model: &client::Model, slots: &HashMap<UserId, usize>) -> Lis
     }
     let directs = model.directs().into_iter();
     listed.directs = directs.map(|(row, _)| entry(row)).collect();
-    let last = |entry: &&Entry| {
-        let messages = model.messages(entry.id);
-        messages.last().map_or(0, |message| message.created_ms)
-    };
-    let newest = listed.channels.iter().max_by_key(last);
+    let written = model.last_written();
+    let newest = listed.channels.iter();
+    let newest = newest.max_by_key(|entry| written.get(&entry.id).copied());
     listed.newest = newest.map(|entry| entry.id);
     listed
 }
@@ -507,7 +505,7 @@ fn badge(entry: &Entry, page: &PageColors) -> Div {
 }
 
 /// A message in a list: who wrote it where, when, and how it begins.
-struct Brief {
+pub(super) struct Brief {
     id: MessageId,
     who: Who,
     title: String,
@@ -666,6 +664,21 @@ fn holds(brief: &Brief, query: &str) -> bool {
             .any(|field| field.to_lowercase().contains(query))
 }
 
+/// The messages here that hold `query`, the newest first.
+fn messages_with(this: &Workspace, listed: &Listed, query: &str) -> Vec<Brief> {
+    let model = this.engine.model();
+    let all = Section::ALL.into_iter().flat_map(|s| listed.of(s));
+    let mut hits: Vec<_> = all
+        .flat_map(|entry| model.messages(entry.id))
+        .filter(|message| !message.deleted && message.text.to_lowercase().contains(query))
+        .map(|message| (std::cmp::Reverse(message.created_ms), message.id))
+        .collect();
+    hits.sort_unstable();
+    hits.truncate(FOUND);
+    let hits = hits.into_iter();
+    hits.filter_map(|(_, id)| brief(this, &model, id)).collect()
+}
+
 /// Channels, people and messages that hold `query`, the newest message first.
 fn found(
     this: &mut Workspace,
@@ -676,7 +689,7 @@ fn found(
 ) -> Vec<AnyElement> {
     let page = tokens::page(p.mode);
     let listed = this.chat.as_ref().and_then(|chat| chat.listed.as_ref());
-    let Some(listed) = listed.map(|(_, listed)| Rc::clone(listed)) else {
+    let Some((version, listed)) = listed.map(|(at, listed)| (*at, Rc::clone(listed))) else {
         return Vec::new();
     };
     let places: Vec<&Entry> = Section::ALL
@@ -684,18 +697,16 @@ fn found(
         .flat_map(|section| listed.of(section))
         .filter(|entry| entry.name.to_lowercase().contains(query))
         .collect();
-    let briefs: Vec<Brief> = {
-        let model = this.engine.model();
-        let all = Section::ALL.into_iter().flat_map(|s| listed.of(s));
-        let mut hits: Vec<_> = all
-            .flat_map(|entry| model.messages(entry.id))
-            .filter(|message| !message.deleted && message.text.to_lowercase().contains(query))
-            .map(|message| (std::cmp::Reverse(message.created_ms), message.id))
-            .collect();
-        hits.sort_unstable();
-        hits.truncate(FOUND);
-        let hits = hits.into_iter();
-        hits.filter_map(|(_, id)| brief(this, &model, id)).collect()
+    let known = this.chat.as_ref().and_then(|chat| chat.found.as_ref());
+    let known = known.filter(|(at, words, _)| *at == version && words == query);
+    let briefs = if let Some((_, _, briefs)) = known {
+        Rc::clone(briefs)
+    } else {
+        let briefs = Rc::new(messages_with(this, &listed, query));
+        if let Some(chat) = &mut this.chat {
+            chat.found = Some((version, query.to_owned(), Rc::clone(&briefs)));
+        }
+        briefs
     };
     let (open, stop) = {
         let Some(chat) = &mut this.chat else {

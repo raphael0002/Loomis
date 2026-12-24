@@ -157,6 +157,8 @@ pub(super) struct Chat {
     /// The channels on the screen, in order, for the arrows.
     shown: Vec<ChannelId>,
     slots: HashMap<UserId, usize>,
+    /// The messages a search found, and the model and the words it looked for.
+    found: Option<(u64, String, Rc<Vec<list::Brief>>)>,
     log: talk::Log,
     answers: talk::Log,
     /// The last message read when the channel was opened: "New" goes after it.
@@ -369,6 +371,7 @@ impl Chat {
             back: None,
             dialog: None,
             pictures: HashMap::new(),
+            found: None,
             typing: None,
             away: None,
             _window: seen,
