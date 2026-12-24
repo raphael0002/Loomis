@@ -185,3 +185,16 @@ pub enum InviteLinkChange {
     /// Another address in place of the one that is on, which stops working.
     Reset,
 }
+
+/// `GET /sessions`: one of the caller's own live sign-ins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRow {
+    pub id: Uuid,
+    /// Empty when the device gave no name.
+    pub device: String,
+    /// Milliseconds since 1970.
+    pub created_ms: i64,
+    pub last_used_ms: i64,
+    /// The one that asked.
+    pub current: bool,
+}

@@ -3,15 +3,19 @@
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::header,
+    http::{StatusCode, header},
     response::IntoResponse,
 };
 use domain::{INVITE_DAYS, Permission, UserId, WorkspaceId, allowed, csv_cell};
-use protocol::{AuditEntry, AuditPage, AuditQuery, InviteLink, InviteLinkChange, RejectCode};
+use protocol::{
+    AuditEntry, AuditPage, AuditQuery, InviteLink, InviteLinkChange, RejectCode, SessionRow,
+};
+use uuid::Uuid;
 
 use crate::{
     api::ApiError,
-    audit::{self, By, Kind},
+    audit::{self, Kind},
+    auth,
     db::{self, Tx},
     http::{AppState, Authenticated},
     invite, mail,
@@ -120,12 +124,8 @@ pub(crate) async fn audit_export(
     )
     .fetch_all(&mut *tx)
     .await?;
-    let by = By {
-        user: session.user,
-        session: Some(session.id),
-    };
     let what = "Exported the audit log";
-    audit::record(&mut tx, workspace, by, Kind::Private, what).await?;
+    audit::record(&mut tx, workspace, session.by(), Kind::Private, what).await?;
     tx.commit().await?;
     let mut csv = "time_utc,name,email,kind,what,device\r\n".to_owned();
     for entry in entries {
@@ -224,12 +224,29 @@ pub(crate) async fn change_invite_link(
             .await?;
         }
     }
-    let by = By {
-        user: session.user,
-        session: Some(session.id),
-    };
-    audit::record(&mut tx, workspace, by, Kind::Security, what).await?;
+    audit::record(&mut tx, workspace, session.by(), Kind::Security, what).await?;
     let link = link(&mut tx).await?;
     tx.commit().await?;
     Ok(Json(link))
+}
+
+pub(crate) async fn sessions(
+    State(state): State<AppState>,
+    session: Authenticated,
+) -> Result<Json<Vec<SessionRow>>, ApiError> {
+    Ok(Json(
+        auth::sessions(&state.pool, session.user, session.id).await?,
+    ))
+}
+
+pub(crate) async fn end_session(
+    State(state): State<AppState>,
+    session: Authenticated,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    if auth::end_session(&state.pool, &state.hub, session.by(), id).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::NotFound)
+    }
 }

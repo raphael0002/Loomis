@@ -1,0 +1,57 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, COALESCE(device_name, '') AS \"device!\", id = $2 AS \"current!\",\n                  (extract(epoch FROM created_at) * 1000)::bigint AS \"created_ms!\",\n                  (extract(epoch FROM last_used_at) * 1000)::bigint AS \"last_used_ms!\"\n           FROM sessions\n           WHERE user_id = $1 AND revoked_at IS NULL AND refresh_expires_at > now()\n           ORDER BY last_used_at DESC, id DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "device!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "current!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "created_ms!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "last_used_ms!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "3db07668f42f3f154d27234541e21e5e74718f94bc46530f9fa3b18bb2d50299"
+}

@@ -27,6 +27,7 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 
 use crate::{
+    audit::By,
     auth::{self, AuthError, OidcProvider},
     db,
     files::{self, Signer},
@@ -173,6 +174,8 @@ fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
             "/workspaces/{workspace}/audit",
             get(crate::settings::audit_page),
         )
+        .route("/sessions", get(crate::settings::sessions))
+        .route("/sessions/{id}", delete(crate::settings::end_session))
         .route(
             "/workspaces/{workspace}/invite-link",
             get(crate::settings::invite_link).put(crate::settings::change_invite_link),
@@ -541,6 +544,15 @@ async fn sync(
 pub(crate) struct Authenticated {
     pub(crate) id: Uuid,
     pub(crate) user: UserId,
+}
+
+impl Authenticated {
+    pub(crate) fn by(&self) -> By {
+        By {
+            user: self.user,
+            session: Some(self.id),
+        }
+    }
 }
 
 impl FromRequestParts<AppState> for Authenticated {

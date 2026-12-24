@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{NAME_MAX, UserId, WorkspaceId};
-use protocol::{Change, Me, MyWorkspace, Provider, Row, SignInRequest, Tokens};
+use protocol::{Change, Me, MyWorkspace, Provider, Row, SessionRow, SignInRequest, Tokens};
 use reqwest::Url;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -448,12 +448,8 @@ pub(crate) async fn sign_in(
         session: Some(session),
     };
     crate::invite::accept(pool, hub, by, &identity.email).await?;
-    for workspace in workspaces_of(pool, user).await? {
-        let mut tx = db::begin_write(pool, workspace).await?;
-        let what = format!("Signed in with {}", provider.kind.name());
-        audit::record(&mut tx, workspace, by, Kind::SignIn, &what).await?;
-        tx.commit().await?;
-    }
+    let what = format!("Signed in with {}", provider.kind.name());
+    note_everywhere(pool, by, Kind::SignIn, &what).await?;
     Ok(tokens)
 }
 
@@ -825,6 +821,61 @@ pub(crate) async fn sign_out(pool: &PgPool, hub: &Hub, session: Uuid) -> Result<
     .execute(pool)
     .await?;
     hub.revoke(session);
+    Ok(())
+}
+
+/// `user`'s live sign-ins, the last used first; `current` is the one asking.
+pub(crate) async fn sessions(
+    pool: &PgPool,
+    user: UserId,
+    current: Uuid,
+) -> Result<Vec<SessionRow>, DbError> {
+    Ok(sqlx::query_as!(
+        SessionRow,
+        r#"SELECT id, COALESCE(device_name, '') AS "device!", id = $2 AS "current!",
+                  (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
+                  (extract(epoch FROM last_used_at) * 1000)::bigint AS "last_used_ms!"
+           FROM sessions
+           WHERE user_id = $1 AND revoked_at IS NULL AND refresh_expires_at > now()
+           ORDER BY last_used_at DESC, id DESC"#,
+        user.as_uuid(),
+        current
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Ends `session`, one of the caller's own; false when it is not, or has ended already.
+pub(crate) async fn end_session(
+    pool: &PgPool,
+    hub: &Hub,
+    by: By,
+    session: Uuid,
+) -> Result<bool, AuthError> {
+    let ended = sqlx::query_scalar!(
+        "UPDATE sessions SET revoked_at = now() WHERE id = $1 AND user_id = $2 \
+         AND revoked_at IS NULL AND refresh_expires_at > now() RETURNING device_name",
+        session,
+        by.user.as_uuid()
+    )
+    .fetch_optional(pool)
+    .await?;
+    let Some(device) = ended else {
+        return Ok(false);
+    };
+    hub.revoke(session);
+    let device = (device.filter(|name| !name.is_empty())).unwrap_or("an unnamed device".into());
+    note_everywhere(pool, by, Kind::Security, &format!("Signed out of {device}")).await?;
+    Ok(true)
+}
+
+/// Adds an entry to the audit log of every workspace its person is in.
+async fn note_everywhere(pool: &PgPool, by: By, kind: Kind, what: &str) -> Result<(), AuthError> {
+    for workspace in workspaces_of(pool, by.user).await? {
+        let mut tx = db::begin_write(pool, workspace).await?;
+        audit::record(&mut tx, workspace, by, kind, what).await?;
+        tx.commit().await?;
+    }
     Ok(())
 }
 

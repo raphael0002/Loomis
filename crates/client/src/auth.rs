@@ -7,7 +7,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{AttachmentId, WorkspaceId};
 use protocol::{
     AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, InviteLink, InviteLinkChange, Me,
-    Provider, RefreshRequest, SignInRequest, Tokens,
+    Provider, RefreshRequest, SessionRow, SignInRequest, Tokens,
 };
 use reqwest::{StatusCode, Url, header::CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
@@ -299,6 +299,20 @@ impl Auth {
         let url = self.url(&format!("workspaces/{workspace}/audit/export"))?;
         let response = self.http.get(url).bearer_auth(access_token).send().await?;
         Ok(check(response)?.text().await?)
+    }
+
+    /// The caller's own live sign-ins, the last used first.
+    pub async fn sessions(&self, access_token: &str) -> Result<Vec<SessionRow>, AuthError> {
+        let url = self.url("sessions")?;
+        let response = self.http.get(url).bearer_auth(access_token).send().await?;
+        Ok(check(response)?.json().await?)
+    }
+
+    /// Signs one of the caller's own devices out.
+    pub async fn end_session(&self, access_token: &str, session: Uuid) -> Result<(), AuthError> {
+        let url = self.url(&format!("sessions/{session}"))?;
+        let request = self.http.delete(url).bearer_auth(access_token);
+        check(request.send().await?).map(drop)
     }
 
     /// The link where people of the company ask to join.
