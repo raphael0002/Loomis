@@ -92,7 +92,7 @@ impl Workspace {
 
     pub(super) fn ask_devices(&mut self, cx: &mut Context<Self>) {
         self.fetch(
-            |people| &mut people.devices,
+            |this| Some(&mut this.people.as_mut()?.devices),
             Duration::ZERO,
             async move |auth, token, _| auth.sessions(&token).await,
             cx,
