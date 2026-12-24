@@ -62,9 +62,10 @@ pub use import::{
     status_category,
 };
 pub use insights::{
-    Change, Dates, StageTime, WIP_LIMIT, burn_rate, change, cumulative_cost, cycle_hours,
-    days_tenths, median_between, parse_dates, percentile, plan_at, stage_shares, weekly_flow,
-    weekly_mean_tenths, weekly_medians, weekly_samples, weekly_throughput,
+    Change, Dates, Lasts, StageTime, WIP_LIMIT, axis_top, burn_rate, change, cumulative_cost,
+    cycle_hours, days_tenths, lasts_until, median_between, parse_dates, percentile, plan_at,
+    stage_shares, weekly_flow, weekly_gains, weekly_mean_tenths, weekly_medians, weekly_samples,
+    weekly_sums, weekly_throughput, weekly_totals,
 };
 pub use issue::{
     BulkMove, DEFAULT_STATES, DefaultState, IssueType, Lifecycle, Priority, REVIEW_STATE, Stamp,

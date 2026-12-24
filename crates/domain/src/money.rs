@@ -115,6 +115,18 @@ impl Money {
         self.with_symbol(&grouped((self.minor.unsigned_abs() + scale / 2) / scale))
     }
 
+    /// `$60k` for whole thousands, as a chart's axis says them; anything else is [`short`].
+    ///
+    /// [`short`]: Self::short
+    pub fn brief(&self) -> String {
+        let thousand = 1000 * 10_i64.pow(self.currency.exponent());
+        if self.minor == 0 || self.minor % thousand != 0 {
+            return self.short();
+        }
+        let units = u64::try_from(self.minor.unsigned_abs() / thousand.unsigned_abs());
+        self.with_symbol(&format!("{}k", grouped(units.unwrap_or(u64::MAX))))
+    }
+
     /// The amount to the last minor unit behind the currency's symbol: `$45.00`.
     pub fn exact(&self) -> String {
         let text = self.to_string();
