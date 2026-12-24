@@ -117,6 +117,7 @@ actions!(
         Project8,
         Project9,
         OpenPeople,
+        OpenRates,
         OpenWork,
         InvitePeople,
         ChangeRole,
@@ -302,6 +303,8 @@ pub(crate) struct Workspace {
     inbox: Option<inbox::Inbox>,
     /// Time & budget, shown instead of the issues while open.
     budget: Option<budget::Budget>,
+    /// The open rate, budget or expense form, over any page.
+    form: Option<people::forms::Form>,
     /// Insights, shown instead of the issues while open.
     insights: Option<insights::Screen>,
     /// Home or My tasks, shown instead of the issues while open.
@@ -436,6 +439,7 @@ impl Workspace {
             roles: people::Roles::default(),
             inbox: None,
             budget: None,
+            form: None,
             insights: None,
             mine: None,
             reports: None,
@@ -1230,7 +1234,7 @@ impl Workspace {
             return self.step_notification(rows, window, cx);
         }
         if self.budget.is_some() {
-            return self.step_rate(rows, window, cx);
+            return self.step_budget(rows, window, cx);
         }
         if self.insights.is_some() {
             return;
@@ -1326,7 +1330,10 @@ impl Workspace {
             self.focus.focus(window, cx);
             return;
         }
-        if self.close_people_popup(window, cx) || self.close_work_popup(window, cx) {
+        if self.close_form(window, cx)
+            || self.close_people_popup(window, cx)
+            || self.close_work_popup(window, cx)
+        {
             return;
         }
         if self.dialog.take().is_some()
@@ -1841,6 +1848,7 @@ impl Render for Workspace {
             .children(mentions)
             .children(self.dialog_layer())
             .children(sprints::change::layer(self, cx))
+            .children(people::forms::layer(self, window, cx))
             .children(self.picker.as_ref().map(|picker| picker.layer(window)))
             .children(
                 self.palette

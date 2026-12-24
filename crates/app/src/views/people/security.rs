@@ -176,14 +176,13 @@ pub(super) fn render(
     let row = this.engine.model().workspace().cloned();
     let rules = row.map(|row| {
         kit::zone("settings-security", p, |_, page| {
-            rules(this, &row, page, window, cx)
+            kit::part("Sign-in", rules(this, &row, page, window, cx))
         })
     });
-    kit::section("Security", line, None, p)
-        .children(rules)
-        .child(kit::zone("settings-devices", p, |_, page| {
-            kit::part("Where you’re signed in", devices(this, page, cx))
-        }))
+    let devices = kit::zone("settings-devices", p, |_, page| {
+        kit::part("Where you’re signed in", devices(this, page, cx))
+    });
+    kit::section("Security", line, None, p).child(kit::columns(rules, [devices]))
 }
 
 fn rules(

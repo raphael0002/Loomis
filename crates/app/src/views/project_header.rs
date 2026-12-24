@@ -295,7 +295,7 @@ fn figures(this: &Workspace, project: ProjectId, p: &Palette) -> Stateful<Div> {
     let mut figures = vec![progress, schedule(dates, elapsed, &milestones, p)];
     match this.money_figures(project) {
         Some(money) => figures.extend([budget(&money, elapsed, p), forecast(&money, p)]),
-        None => figures.push(hours(&this.budget_cards(project).0, p)),
+        None => figures.push(hours(&this.hours_card(project), p)),
     }
     ui::two_by_two(ui::strip("figures", p), figures)
 }

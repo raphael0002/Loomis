@@ -268,29 +268,27 @@ pub struct Cost {
     pub unrated_minutes: u32,
 }
 
-/// The rate in force for `entry` on its day: the project's own rate first, else the member's
+/// The rate of `user` in force on `project` on `day`: the project's own rate first, else their
 /// default.
-fn rate_in_force<'a>(project: ProjectId, entry: &Work, rates: &'a [Rate]) -> Option<&'a Rate> {
-    let in_force = |on: Option<ProjectId>| {
-        rates
-            .iter()
-            .filter(|r| r.user == entry.user && r.project == on && r.from <= entry.day)
-            .max_by_key(|r| r.from)
-    };
-    in_force(Some(project)).or_else(|| in_force(None))
+pub fn project_rate(project: ProjectId, user: UserId, day: Day, rates: &[Rate]) -> Option<&Rate> {
+    rates
+        .iter()
+        .filter(|r| r.user == user && r.project == Some(project) && r.from <= day)
+        .max_by_key(|r| r.from)
+        .or_else(|| default_rate(user, day, rates))
 }
 
 /// `entry`'s cost in minor units × 60, at the rate in force on its day; `None` when no rate
 /// applies.
 pub(crate) fn minute_units(project: ProjectId, entry: &Work, rates: &[Rate]) -> Option<i128> {
-    let per_hour = rate_in_force(project, entry, rates)?.per_hour;
+    let per_hour = project_rate(project, entry.user, entry.day, rates)?.per_hour;
     Some(i128::from(per_hour) * i128::from(entry.minutes))
 }
 
 /// What an hour of `entry` is invoiced at on its day, in minor units; `None` when no bill rate
 /// applies.
 pub fn bill_rate(project: ProjectId, entry: &Work, rates: &[Rate]) -> Option<i64> {
-    rate_in_force(project, entry, rates)?.bill
+    project_rate(project, entry.user, entry.day, rates)?.bill
 }
 
 /// `entry`'s billable value in minor units × 60, at the bill rate in force on its day; `None`
@@ -429,93 +427,47 @@ pub fn portfolio(projects: &[Spend]) -> Portfolio {
     total
 }
 
-/// A rate as typed: an hourly amount, the day it starts, and whether it is for this project
-/// only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RateInput {
-    pub per_hour: Money,
-    pub from: Day,
-    pub here: bool,
-}
-
-/// `75`, `75.50/h`, then optionally `from` and `today`, `yesterday` or `YYYY-MM-DD`, then
-/// optionally `here` (this project only). Starts `today` unless a day is given.
-pub fn parse_rate(text: &str, currency: Currency, today: Day) -> Result<RateInput, DomainError> {
-    parse_rate_on(text, currency, today, today)
-}
-
-/// As [`parse_rate`], but a rate naming no day starts `on`; `today` and `yesterday` still mean
-/// the real ones.
-pub fn parse_rate_on(
-    text: &str,
-    currency: Currency,
-    today: Day,
-    on: Day,
-) -> Result<RateInput, DomainError> {
-    let mut words = text.split_whitespace();
-    let amount = words.next().ok_or(DomainError::InvalidAmount)?;
-    let amount = amount
-        .strip_suffix("/h")
-        .or_else(|| amount.strip_suffix("/hr"))
-        .unwrap_or(amount);
-    let per_hour = parse_money(amount, currency)?;
-    if per_hour.minor() > RATE_MAX_MINOR {
-        return Err(DomainError::InvalidAmount);
-    }
-    let mut input = RateInput {
-        per_hour,
-        from: on,
-        here: false,
-    };
-    while let Some(word) = words.next() {
-        match word.to_ascii_lowercase().as_str() {
-            "from" => {
-                input.from = match words.next().map(str::to_ascii_lowercase).as_deref() {
-                    Some("today") => today,
-                    Some("yesterday") => today.plus(-1),
-                    Some(day) => day.parse().map_err(|_| DomainError::InvalidDate)?,
-                    None => return Err(DomainError::InvalidDate),
-                };
-            }
-            "here" => input.here = true,
-            _ => return Err(DomainError::InvalidAmount),
+/// A typed amount for a budget, a fee or an expense: [`parse_money`], but more than nothing.
+pub fn parse_spend(text: &str, currency: Currency) -> Result<Money, DomainError> {
+    parse_money(text, currency).and_then(|money| {
+        if money.minor() > 0 {
+            Ok(money)
+        } else {
+            Err(DomainError::InvalidAmount)
         }
+    })
+}
+
+/// What an hour of someone costs, as typed: nothing is a fine answer, over `RATE_MAX_MINOR` is not.
+pub fn parse_cost_rate(text: &str, currency: Currency) -> Result<Money, DomainError> {
+    parse_money(text, currency).and_then(|money| {
+        if money.minor() <= RATE_MAX_MINOR {
+            Ok(money)
+        } else {
+            Err(DomainError::InvalidAmount)
+        }
+    })
+}
+
+/// What an hour of someone is billed at, as typed. Nothing typed is no billed rate, so a billed
+/// rate of zero is refused: it would bill the hours at nothing without saying so.
+pub fn parse_bill_rate(text: &str, currency: Currency) -> Result<Option<Money>, DomainError> {
+    if text.trim().is_empty() {
+        return Ok(None);
     }
-    Ok(input)
+    parse_cost_rate(text, currency).and_then(|money| {
+        if money.minor() > 0 {
+            Ok(Some(money))
+        } else {
+            Err(DomainError::InvalidAmount)
+        }
+    })
 }
 
 /// Longest expense category, in characters.
 pub const EXPENSE_CATEGORY_MAX: usize = 40;
 /// Longest expense note, in characters.
 pub const EXPENSE_NOTE_MAX: usize = 200;
-
-/// An expense as typed: what it cost, its category and a note.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExpenseInput {
-    pub amount: Money,
-    pub category: String,
-    pub note: String,
-}
-
-/// `125.50 Software Adobe licence`: an amount, then an optional category word, then an optional
-/// note. The category is "Other" when only an amount is typed.
-pub fn parse_expense(text: &str, currency: Currency) -> Result<ExpenseInput, DomainError> {
-    let mut words = text.split_whitespace();
-    let amount = parse_money(words.next().ok_or(DomainError::InvalidAmount)?, currency)?;
-    if amount.minor() <= 0 {
-        return Err(DomainError::InvalidAmount);
-    }
-    let category = words.next().unwrap_or("Other").to_owned();
-    let note = words.collect::<Vec<_>>().join(" ");
-    if category.chars().count() > EXPENSE_CATEGORY_MAX || note.chars().count() > EXPENSE_NOTE_MAX {
-        return Err(DomainError::InvalidAmount);
-    }
-    Ok(ExpenseInput {
-        amount,
-        category,
-        note,
-    })
-}
 
 /// How a project charges for its work.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

@@ -196,9 +196,7 @@ impl Workspace {
             | Value::UsualDay(_)
             | Value::EntryBillable(_)
             | Value::RemoveEntry
-            | Value::ClearBudget
             | Value::Zone(_)
-            | Value::Billing(_)
             | Value::Template(_)
             | Value::NewIssue
             | Value::Color(_)
@@ -232,9 +230,7 @@ impl Workspace {
             | Value::UsualDay(_)
             | Value::EntryBillable(_)
             | Value::RemoveEntry
-            | Value::ClearBudget
             | Value::Zone(_)
-            | Value::Billing(_)
             | Value::Template(_)
             | Value::NewIssue
             | Value::Color(_)

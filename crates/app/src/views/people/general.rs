@@ -135,13 +135,13 @@ pub(super) fn general(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let line = "The name, calendar and defaults for the whole workspace.";
-    kit::section("General", line, None, p)
-        .child(kit::zone("settings-general", p, |_, page| {
-            workspace(this, page, window, cx)
-        }))
-        .child(kit::zone("settings-calendar", p, |_, page| {
-            calendar::section(this, page, cx)
-        }))
+    let about = kit::zone("settings-general", p, |_, page| {
+        kit::part("Workspace", workspace(this, page, window, cx))
+    });
+    let calendar = kit::zone("settings-calendar", p, |_, page| {
+        calendar::section(this, page, cx)
+    });
+    kit::section("General", line, None, p).child(kit::columns([about], [calendar]))
 }
 
 /// The workspace's name, time zone, currency and who starts projects. Each change is saved at
@@ -256,11 +256,11 @@ pub(super) fn preferences(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let line = "These only change the app for you, on this computer.";
-    kit::section("Preferences", line, None, p)
-        .child(kit::zone("settings-looks", p, |_, page| looks(page, cx)))
-        .child(kit::zone("settings-behavior", p, |_, page| {
-            behavior(this, page, window, cx)
-        }))
+    let looks = kit::zone("settings-looks", p, |_, page| looks(page, cx));
+    let behavior = kit::zone("settings-behavior", p, |_, page| {
+        behavior(this, page, window, cx)
+    });
+    kit::section("Preferences", line, None, p).child(kit::columns([looks], [behavior]))
 }
 
 fn looks(page: &PageColors, cx: &App) -> Div {

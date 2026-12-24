@@ -55,12 +55,8 @@ pub(super) enum Value {
     EntryBillable(bool),
     /// Takes a time entry away.
     RemoveEntry,
-    /// Takes a budget away.
-    ClearBudget,
     /// A time zone, by its place in the sorted list of names.
     Zone(u16),
-    /// How a project bills.
-    Billing(protocol::Billing),
     /// A template to make an issue from, or repeat.
     Template(TemplateId),
     /// Start a new issue with no template.

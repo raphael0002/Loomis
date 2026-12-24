@@ -118,5 +118,17 @@ impl FromStr for Day {
     }
 }
 
+/// A day as typed in a form: `today`, `yesterday` or `2026-12-31`.
+pub fn parse_day(text: &str, today: Day) -> Result<Day, DomainError> {
+    let text = text.trim();
+    if text.eq_ignore_ascii_case("today") {
+        Ok(today)
+    } else if text.eq_ignore_ascii_case("yesterday") {
+        Ok(today.plus(-1))
+    } else {
+        text.parse()
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -52,7 +52,7 @@ pub use cycles::{
     held_days, ideal_remaining, ideal_tenths, in_backlog, over_capacity, overlaps, phase,
     plan_target, rounded_percent, sprint_day, sprints_left, unfinished, velocity_tenths,
 };
-pub use day::Day;
+pub use day::{Day, parse_day};
 pub use error::DomainError;
 pub use gantt::{Edge, Scale, Span, violated, would_cycle};
 pub use github::{
@@ -89,10 +89,10 @@ pub use member::{
 };
 pub use money::{
     AMOUNT_MAX_MINOR, Billed, Billing, Burn, Cost, Currency, EXPENSE_CATEGORY_MAX,
-    EXPENSE_NOTE_MAX, Expense, ExpenseInput, Forecast, IssueWork, Money, Portfolio, Profit,
-    ProfitInput, RATE_MAX_MINOR, Rate, RateInput, Spend, Work, bill_rate, billable_value, burn,
-    default_rate, fee_revenue, forecast, grouped, labor_cost, nearest_percent, parse_expense,
-    parse_money, parse_rate, parse_rate_on, portfolio, profitability, rate_margin, spread,
+    EXPENSE_NOTE_MAX, Expense, Forecast, IssueWork, Money, Portfolio, Profit, ProfitInput,
+    RATE_MAX_MINOR, Rate, Spend, Work, bill_rate, billable_value, burn, default_rate, fee_revenue,
+    forecast, grouped, labor_cost, nearest_percent, parse_bill_rate, parse_cost_rate, parse_money,
+    parse_spend, portfolio, profitability, project_rate, rate_margin, spread,
 };
 pub use notification::{
     INBOX_MAX, READ_BATCH_MAX, TOAST_WINDOW_MS, notified_assignee, toast_worthy,
