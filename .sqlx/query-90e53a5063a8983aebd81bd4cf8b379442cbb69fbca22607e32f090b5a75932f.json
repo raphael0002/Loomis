@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT project_id, kind, amount, currency::text AS currency, thresholds,\n               false AS \"archived!\"\n           FROM budgets WHERE archived_at IS NULL AND ($1 OR kind = 'hours')",
+  "query": "SELECT project_id, kind, amount, currency::text AS currency, thresholds,\n               false AS \"archived!\"\n           FROM budgets WHERE archived_at IS NULL",
   "describe": {
     "columns": [
       {
@@ -61,9 +61,7 @@
       }
     ],
     "parameters": {
-      "Left": [
-        "Bool"
-      ]
+      "Left": []
     },
     "nullable": [
       false,
@@ -74,5 +72,5 @@
       null
     ]
   },
-  "hash": "39904237f8d90c852f3fe06ad06fdfcb9d1026d1c00add79f7efdfa74a01a2f5"
+  "hash": "90e53a5063a8983aebd81bd4cf8b379442cbb69fbca22607e32f090b5a75932f"
 }

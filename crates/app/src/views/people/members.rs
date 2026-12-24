@@ -1,7 +1,6 @@
 //! Settings' Members: the invite card, and everyone as a table with their role and finance access
 //! (`design/v3/source/Settings.dc.html:47-94`).
-use domain::{UserId, WorkspaceRole, can_manage_member, finance_denied};
-use uuid::Uuid;
+use domain::{UserId, WorkspaceRole, can_change_role, can_invite_as, finance_denied};
 
 use gpui_kit::{
     Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Toggled, Window,
@@ -10,7 +9,7 @@ use gpui_kit::{
 
 use super::{
     super::{Workspace, conversation::initials, menu, project_header::avatar_slots},
-    Person, primary, role_label,
+    Person, built_in, primary, role_label,
     sections::{head, heading_cell, table, table_head},
 };
 use crate::{
@@ -69,7 +68,7 @@ impl Workspace {
         OFFERED
             .iter()
             .map(|(role, ..)| *role)
-            .filter(|role| can_manage_member(&actor, Some(member.role), *role, person))
+            .filter(|role| can_change_role(&actor, &model.held(member), &built_in(*role), person))
             .collect()
     }
 
@@ -225,12 +224,10 @@ fn invite_card(this: &Workspace, p: &theme::Palette, cx: &mut Context<Workspace>
     };
     let edge = if invite.wrong { page.bad_fg } else { page.seg };
     let actor = this.engine.model().actor(None)?;
-    // As the server asks it: of someone new, not of the one who invites.
-    let newcomer = UserId::from_uuid(Uuid::now_v7());
     let roles = OFFERED
         .iter()
         .zip(&invite.roles)
-        .filter(|((role, ..), _)| can_manage_member(&actor, None, *role, newcomer))
+        .filter(|((role, ..), _)| can_invite_as(&actor, &built_in(*role)))
         .map(|(&(role, name, _), focus)| {
             let on = invite.role == role;
             let id = SharedString::from(format!("invite-as-{}", name.to_lowercase()));
@@ -515,10 +512,11 @@ fn finance_switch(
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let user = person.user;
-    let may =
-        this.engine.model().actor(None).is_some_and(|actor| {
-            finance_denied(&actor, person.role, user, !person.finance).is_none()
-        });
+    let may = {
+        let model = this.engine.model();
+        (model.actor(None).zip(model.member(user)))
+            .is_some_and(|(me, member)| finance_denied(&me, &model.held(member), user).is_none())
+    };
     switch(person.finance, page)
         .id(SharedString::from(format!("finance-{user}")))
         .debug_selector(move || format!("finance-{user}"))

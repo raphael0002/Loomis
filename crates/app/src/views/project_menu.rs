@@ -188,7 +188,7 @@ impl Workspace {
             let model = self.engine.model();
             let people: Vec<_> = model
                 .members()
-                .filter(|m| can_lead(m.role, m.status))
+                .filter(|m| can_lead(model.held(m).kind, m.status))
                 .map(|m| (m.name.clone(), m.user))
                 .collect();
             (model.project(id).and_then(|p| p.lead), people)

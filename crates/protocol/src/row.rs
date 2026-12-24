@@ -1,10 +1,11 @@
 //! Entity rows streamed to clients. Archive is a field: rows are never deleted.
 use domain::{
     Approval, AttachmentId, Calendar, CommentId, CycleId, Day, ExpenseId, Filter, GitLinkId,
-    Grouping, Health, IssueId, IssueType, LabelId, Layout, Link, LinkRule, LinkedMoves,
-    MembershipStatus, MilestoneId, NotificationId, Order, PlanItem, Priority, ProjectId,
-    ProjectRole, RateId, Reaction, RecurringId, RepoId, SortKey, StatusCategory, TemplateId,
-    TimeEntryId, UserId, ViewId, Visibility, WebhookId, WorkflowStateId, WorkspaceRole,
+    Grouping, Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkRule,
+    LinkedMoves, MembershipStatus, MilestoneId, NotificationId, Order, PlanItem, Priority,
+    ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights, RoleId, RoleKind,
+    SortKey, StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId,
+    WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -73,6 +74,10 @@ pub enum Row {
     Calendar(CalendarRow),
     /// An outgoing webhook; only project managers receive it, as it holds a secret URL.
     Webhook(WebhookRow),
+    /// A role and what it allows; every member.
+    Role(RoleRow),
+    /// Someone asked to join; only those who may invite receive it.
+    Invitation(InvitationRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -196,9 +201,46 @@ pub struct MemberRow {
     /// Invited and not signed in yet.
     #[serde(default)]
     pub invited: bool,
-    /// May see rates, costs and money budgets.
+    /// May see budgets and rates, from their role or from finance access.
     #[serde(default)]
     pub finance: bool,
+    /// Their role; `role` is what older apps take it for. Empty from an older server.
+    #[serde(default)]
+    pub role_id: Option<RoleId>,
+    /// Whose team they are in.
+    #[serde(default)]
+    pub lead: Option<UserId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleRow {
+    pub id: RoleId,
+    pub kind: RoleKind,
+    pub name: String,
+    pub description: String,
+    pub rights: Rights,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvitationRow {
+    pub id: InvitationId,
+    pub email: String,
+    pub role: RoleId,
+    pub projects: Vec<ProjectId>,
+    /// `None` when they asked for it through the invite link.
+    pub by: Option<UserId>,
+    pub expires_ms: i64,
+    pub state: InvitationState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InvitationState {
+    /// Neither accepted nor cancelled; it may have expired.
+    Waiting,
+    Accepted,
+    Cancelled,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

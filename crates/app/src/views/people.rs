@@ -11,8 +11,9 @@ use std::collections::HashMap;
 
 use crate::scale::px;
 use domain::{
-    FinanceDenied, MembershipStatus, ProjectId, ProjectRole, UserId, WorkspaceRole, can_invite,
-    can_manage_member, can_set_project_role, finance_denied, invite_email, invitee_name,
+    FinanceDenied, Held, MembershipStatus, ProjectId, ProjectRole, RoleKind, UserId, WorkspaceRole,
+    can_change_role, can_invite, can_manage_member, can_set_project_role, finance_denied,
+    invite_email, invitee_name,
 };
 use gpui_kit::{
     AnyElement, ClipboardItem, Div, Entity, FocusHandle, Focusable as _, FontWeight, Role,
@@ -160,6 +161,10 @@ const ROLES: [(WorkspaceRole, &str, &str); 4] = [
         "Only issues assigned to them",
     ),
 ];
+
+fn built_in(role: WorkspaceRole) -> Held {
+    Held::built_in(RoleKind::of(role))
+}
 
 const PROJECT_ROLES: [(Option<ProjectRole>, &str, &str); 4] = [
     (Some(ProjectRole::Lead), "Lead", "Manages the project"),
@@ -475,10 +480,11 @@ impl Workspace {
             return;
         };
         let current = member.role;
+        let held = model.held(member);
         let choices: Vec<Choice> = ROLES
             .iter()
             .filter(|(role, ..)| {
-                *role == current || can_manage_member(&actor, Some(current), *role, user)
+                *role == current || can_change_role(&actor, &held, &built_in(*role), user)
             })
             .map(|&(role, label, detail)| Choice {
                 label: label.into(),
@@ -520,11 +526,10 @@ impl Workspace {
             return;
         };
         let current = model.project_role(project, user);
+        let kind = model.held(member).kind;
         let choices: Vec<Choice> = PROJECT_ROLES
             .iter()
-            .filter(|(role, ..)| {
-                *role == current || can_set_project_role(&actor, member.role, *role)
-            })
+            .filter(|(role, ..)| *role == current || can_set_project_role(&actor, kind, *role))
             .map(|&(role, label, detail)| Choice {
                 label: label.into(),
                 value: Value::ProjectRole(role),
@@ -602,9 +607,9 @@ impl Workspace {
         let (Some(actor), Some(member)) = (model.actor(None), model.member(user)) else {
             return;
         };
-        let (name, role) = (member.name.clone(), member.role);
+        let name = member.name.clone();
         let archived = member.status == MembershipStatus::Archived;
-        let allowed = can_manage_member(&actor, Some(role), role, user);
+        let allowed = can_manage_member(&actor, &model.held(member), user);
         let own = user == actor.user;
         drop(model);
         if !allowed {
@@ -637,7 +642,7 @@ impl Workspace {
             return;
         };
         let (name, on) = (member.name.clone(), !member.finance);
-        let denied = finance_denied(&actor, member.role, user, on);
+        let denied = finance_denied(&actor, &model.held(member), user);
         drop(model);
         if let Some(denied) = denied {
             return self.show_toast(
@@ -650,7 +655,7 @@ impl Workspace {
                          remains."
                     }
                     FinanceDenied::Guest => "Guests never see money.",
-                    FinanceDenied::Owner => "Only owners change an owner's finance access.",
+                    FinanceDenied::Always => "Their role always has finance access.",
                 },
                 cx,
             );

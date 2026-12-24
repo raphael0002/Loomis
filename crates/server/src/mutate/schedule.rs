@@ -3,7 +3,7 @@
 //! lock, so two people linking at once cannot close a loop between them.
 use domain::{
     Action, Calendar, Day, IssueId, Link, MilestoneId, PlanItem, Planned, ProjectId, Schedule,
-    Span, can, can_set_time_zone, check_work_week, day_off_name, unfinished,
+    Span, can, can_run_workspace, check_work_week, day_off_name, unfinished,
 };
 use protocol::{IssuePatch, LinkState, MilestoneRow, Op, PlanDates, RejectCode, Row, Set};
 
@@ -420,7 +420,7 @@ impl Write {
         week: [bool; 7],
         day_minutes: u16,
     ) -> Result<(), MutationError> {
-        if !can_set_time_zone(&self.actor) {
+        if !can_run_workspace(&self.actor) {
             return Err(reject(RejectCode::Forbidden));
         }
         check_work_week(week, day_minutes).map_err(|_| reject(RejectCode::Invalid))?;
@@ -437,7 +437,7 @@ impl Write {
     }
 
     async fn set_day_off(&mut self, day: Day, name: Option<&str>) -> Result<(), MutationError> {
-        if !can_set_time_zone(&self.actor) {
+        if !can_run_workspace(&self.actor) {
             return Err(reject(RejectCode::Forbidden));
         }
         let day = day.checked().map_err(|_| reject(RejectCode::Invalid))?;

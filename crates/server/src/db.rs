@@ -3,17 +3,18 @@
 use std::time::Duration;
 
 use domain::{
-    AttachmentId, CommentId, CycleId, Day, Filter, GitLinkId, Grouping, Health, IssueId, IssueType,
-    LabelId, Layout, Link, LinkRule, LinkedMoves, MembershipStatus, MilestoneId, NotificationId,
-    Order, PlanItem, Priority, ProjectId, ProjectRole, Reaction, RecurringId, RepoId, SortKey,
+    Actor, AttachmentId, CommentId, CycleId, Day, Filter, GitLinkId, Grouping, Health,
+    InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkRule, LinkedMoves,
+    MembershipStatus, MilestoneId, NotificationId, Order, Permission, PlanItem, Priority,
+    ProjectId, ProjectRole, Reaction, RecurringId, RepoId, Rights, RoleId, RoleKind, SortKey,
     StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId,
     WorkspaceId, WorkspaceRole,
 };
 use protocol::{
     ActivityField, AttachmentRow, CalendarRow, CommentRow, CycleRow, DayOff, GitKind, GitLinkRow,
-    GitState, IssueRow, LinkState, MemberRow, MilestoneRow, NotificationKind, NotificationRow,
-    ProjectRow, RecurringRow, RepoRow, Row, TemplateRow, TimeEntryRow, TimeSource, ViewRow,
-    WebhookKind, encode_row,
+    GitState, InvitationRow, InvitationState, IssueRow, LinkState, MemberRow, MilestoneRow,
+    NotificationKind, NotificationRow, ProjectRow, RecurringRow, RepoRow, RoleRow, Row,
+    TemplateRow, TimeEntryRow, TimeSource, ViewRow, WebhookKind, encode_row,
 };
 use sqlx::{PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
 use uuid::Uuid;
@@ -241,6 +242,8 @@ pub(crate) async fn log_change(
         Row::MilestoneLink(_) => "milestone_link",
         Row::Calendar(_) => "calendar",
         Row::Webhook(_) => "webhook",
+        Row::Role(_) => "role",
+        Row::Invitation(_) => "invitation",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
     let sync_id = sqlx::query_scalar!(
@@ -260,12 +263,58 @@ pub(crate) async fn log_change(
 }
 
 /// `user`'s membership in the transaction's workspace as it streams; `None` for a non-member.
-/// Invited = no sign-in account yet.
 pub(crate) async fn member_row(tx: &mut Tx, user: UserId) -> Result<Option<MemberRow>, DbError> {
-    let Some(found) = sqlx::query!(
-        r#"SELECT u.name, u.email, m.role, m.status, m.can_view_financials,
+    Ok(member_rows(tx, Some(user)).await?.pop())
+}
+
+/// The members of the transaction's workspace as they stream, or `only` one. Invited = no
+/// sign-in account yet.
+pub(crate) async fn member_rows(
+    tx: &mut Tx,
+    only: Option<UserId>,
+) -> Result<Vec<MemberRow>, DbError> {
+    let found = sqlx::query!(
+        r#"SELECT m.user_id, u.name, u.email, m.role, m.status, m.can_view_financials, m.lead_id,
+               r.id AS role_id, r.kind, r.levels::text AS "levels!",
                NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS "invited!"
-           FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.user_id = $1"#,
+           FROM memberships m JOIN users u ON u.id = m.user_id
+           JOIN roles r ON r.workspace_id = m.workspace_id
+               AND (r.id = m.role_id OR (m.role_id IS NULL AND r.kind = m.role))
+           WHERE $1::uuid IS NULL OR m.user_id = $1 ORDER BY m.created_at"#,
+        only.map(UserId::as_uuid)
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    found
+        .into_iter()
+        .map(|member| {
+            let kind = role_kind(&member.kind)?;
+            let held = rights(&member.levels)?.held(kind, member.can_view_financials);
+            Ok(MemberRow {
+                user: UserId::from_uuid(member.user_id),
+                name: member.name,
+                role: workspace_role(&member.role)?,
+                status: membership_status(&member.status)?,
+                email: member.email,
+                invited: member.invited,
+                finance: held.has(Permission::SeeBudgets) && held.has(Permission::SeeRates),
+                role_id: Some(RoleId::from_uuid(member.role_id)),
+                lead: member.lead_id.map(UserId::from_uuid),
+            })
+        })
+        .collect()
+}
+
+/// `user` as they may act in the transaction's workspace, outside any project, with the id of
+/// their role; `None` for a non-member.
+pub(crate) async fn actor(tx: &mut Tx, user: UserId) -> Result<Option<(Actor, RoleId)>, DbError> {
+    let Some(found) = sqlx::query!(
+        r#"SELECT m.status, m.can_view_financials, r.id AS role_id, r.kind,
+               r.levels::text AS "levels!"
+           FROM memberships m
+           JOIN roles r ON r.workspace_id = m.workspace_id
+               AND (r.id = m.role_id OR (m.role_id IS NULL AND r.kind = m.role))
+           WHERE m.user_id = $1"#,
         user.as_uuid()
     )
     .fetch_optional(&mut **tx)
@@ -273,15 +322,87 @@ pub(crate) async fn member_row(tx: &mut Tx, user: UserId) -> Result<Option<Membe
     else {
         return Ok(None);
     };
-    Ok(Some(MemberRow {
+    let kind = role_kind(&found.kind)?;
+    let actor = Actor {
         user,
-        name: found.name,
-        role: workspace_role(&found.role)?,
+        kind,
+        rights: rights(&found.levels)?.held(kind, found.can_view_financials),
+        project_role: None,
         status: membership_status(&found.status)?,
-        email: found.email,
-        invited: found.invited,
-        finance: found.can_view_financials,
-    }))
+    };
+    Ok(Some((actor, RoleId::from_uuid(found.role_id))))
+}
+
+/// Whether `user` is in `lead`'s team.
+pub(crate) async fn leads(tx: &mut Tx, lead: UserId, user: UserId) -> Result<bool, DbError> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM memberships WHERE user_id = $1 AND lead_id = $2)
+               AS "leads!""#,
+        user.as_uuid(),
+        lead.as_uuid()
+    )
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+/// The roles of the transaction's workspace, or `only` one.
+pub(crate) async fn role_rows(tx: &mut Tx, only: Option<RoleId>) -> Result<Vec<RoleRow>, DbError> {
+    sqlx::query!(
+        r#"SELECT id, kind, name, description, levels::text AS "levels!" FROM roles
+           WHERE $1::uuid IS NULL OR id = $1 ORDER BY created_at, id"#,
+        only.map(RoleId::as_uuid)
+    )
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .map(|role| {
+        Ok(RoleRow {
+            id: RoleId::from_uuid(role.id),
+            kind: role_kind(&role.kind)?,
+            name: role.name,
+            description: role.description,
+            rights: rights(&role.levels)?,
+        })
+    })
+    .collect()
+}
+
+/// The invitations of the transaction's workspace that still wait, or `only` one in any state.
+pub(crate) async fn invitation_rows(
+    tx: &mut Tx,
+    only: Option<InvitationId>,
+) -> Result<Vec<InvitationRow>, DbError> {
+    let found = sqlx::query!(
+        r#"SELECT id, email, role_id, projects, invited_by,
+               (extract(epoch FROM expires_at) * 1000)::bigint AS "expires_ms!",
+               used_at IS NOT NULL AS "used!", cancelled_at IS NOT NULL AS "cancelled!"
+           FROM invitations
+           WHERE id = $1 OR ($1::uuid IS NULL AND used_at IS NULL AND cancelled_at IS NULL)
+           ORDER BY created_at, id"#,
+        only.map(InvitationId::as_uuid)
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(found
+        .into_iter()
+        .map(|invitation| InvitationRow {
+            id: InvitationId::from_uuid(invitation.id),
+            email: invitation.email,
+            role: RoleId::from_uuid(invitation.role_id),
+            projects: invitation
+                .projects
+                .into_iter()
+                .map(ProjectId::from_uuid)
+                .collect(),
+            by: invitation.invited_by.map(UserId::from_uuid),
+            expires_ms: invitation.expires_ms,
+            state: match (invitation.used, invitation.cancelled) {
+                (true, _) => InvitationState::Accepted,
+                (_, true) => InvitationState::Cancelled,
+                _ => InvitationState::Waiting,
+            },
+        })
+        .collect())
 }
 
 /// An `issues` row as selected by the sync paths (`type AS issue_type`, archived as a flag).
@@ -702,6 +823,39 @@ pub(crate) fn workspace_role(stored: &str) -> Result<WorkspaceRole, DbError> {
         "owner" => Ok(WorkspaceRole::Owner),
         _ => Err(DbError::Stored("workspace role")),
     }
+}
+
+pub(crate) fn role_kind(stored: &str) -> Result<RoleKind, DbError> {
+    match stored {
+        "owner" => Ok(RoleKind::Owner),
+        "admin" => Ok(RoleKind::Admin),
+        "team_lead" => Ok(RoleKind::TeamLead),
+        "member" => Ok(RoleKind::Member),
+        "guest" => Ok(RoleKind::Guest),
+        "custom" => Ok(RoleKind::Custom),
+        "custom_guest" => Ok(RoleKind::CustomGuest),
+        _ => Err(DbError::Stored("role kind")),
+    }
+}
+
+pub(crate) const fn role_kind_sql(kind: RoleKind) -> &'static str {
+    match kind {
+        RoleKind::Owner => "owner",
+        RoleKind::Admin => "admin",
+        RoleKind::TeamLead => "team_lead",
+        RoleKind::Member => "member",
+        RoleKind::Guest => "guest",
+        RoleKind::Custom => "custom",
+        RoleKind::CustomGuest => "custom_guest",
+    }
+}
+
+fn rights(stored: &str) -> Result<Rights, DbError> {
+    serde_json::from_str(stored).map_err(|_| DbError::Stored("role levels"))
+}
+
+pub(crate) fn rights_sql(rights: &Rights) -> Result<String, DbError> {
+    serde_json::to_string(rights).map_err(|_| DbError::Stored("role levels"))
 }
 
 pub(crate) fn project_role(stored: &str) -> Result<ProjectRole, DbError> {

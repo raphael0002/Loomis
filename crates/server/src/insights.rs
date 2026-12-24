@@ -37,7 +37,7 @@ pub(crate) async fn load(
 ) -> Result<ServerMessage, DbError> {
     let report = match project {
         Some(one) => match view.insights(one) {
-            Some(shows) => Some(report(tx, one, shows).await?),
+            Some(shows) => Some(report(tx, view, one, shows).await?),
             None => None,
         },
         None => match open_projects(tx, view).await?.as_slice() {
@@ -76,17 +76,22 @@ async fn open_projects(tx: &mut Tx, view: &View) -> Result<Vec<Uuid>, DbError> {
 }
 
 /// One project's report: the counts, its budgets and cycles, and what `shows` allows.
-async fn report(tx: &mut Tx, project: ProjectId, shows: Shows) -> Result<Report, DbError> {
+async fn report(
+    tx: &mut Tx,
+    view: &View,
+    project: ProjectId,
+    shows: Shows,
+) -> Result<Report, DbError> {
     let only = [project.as_uuid()];
     let mut report = counts(tx, &only).await?;
     let budgets = budgets(tx, project).await?;
-    report.hours.budget = budgets.hours;
+    report.hours.budget = budgets.hours.filter(|_| shows.budget);
     if shows.by_member || shows.money {
         let work = work(tx, &only).await?;
-        report.by_member = shows.by_member.then(|| by_member(&work));
+        report.by_member = shows.by_member.then(|| by_member(view, &work));
         if shows.money {
-            report.money =
-                Some(money_report(tx, project, &work, budgets.money, report.today).await?);
+            let budget = budgets.money.filter(|_| shows.budget);
+            report.money = Some(money_report(tx, project, &work, budget, report.today).await?);
         }
     }
     report.cycles = cycles(tx, project, report.today).await?;
@@ -290,9 +295,9 @@ fn running_minutes(work: &[Work]) -> Vec<(Day, i64)> {
         .collect()
 }
 
-fn by_member(work: &[Work]) -> Vec<(UserId, u64)> {
+fn by_member(view: &View, work: &[Work]) -> Vec<(UserId, u64)> {
     let mut minutes: HashMap<UserId, u64> = HashMap::new();
-    for w in work {
+    for w in work.iter().filter(|w| view.sees_time_of(w.user)) {
         *minutes.entry(w.user).or_default() += u64::from(w.minutes);
     }
     let mut members: Vec<(UserId, u64)> = minutes.into_iter().collect();

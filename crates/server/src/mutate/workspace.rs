@@ -1,5 +1,5 @@
 //! Workspace-wide settings anyone in it streams: the time zone its days are counted in.
-use domain::can_set_time_zone;
+use domain::can_run_workspace;
 use protocol::{RejectCode, Row, TimeZoneRow};
 
 use super::{MutationError, Write, reject};
@@ -10,7 +10,7 @@ const ZONE_MAX: usize = 64;
 impl Write {
     /// Sets the zone, which Postgres must know, and moves the nightly run to 00:05 in it.
     pub(super) async fn set_time_zone(&mut self, name: &str) -> Result<(), MutationError> {
-        if !can_set_time_zone(&self.actor) {
+        if !can_run_workspace(&self.actor) {
             return Err(reject(RejectCode::Forbidden));
         }
         if name.is_empty() || name.len() > ZONE_MAX {

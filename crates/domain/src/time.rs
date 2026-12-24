@@ -1,5 +1,7 @@
 //! Time tracking: timers, worklogs and the auto timer.
-use crate::{Actor, Day, DomainError, MembershipStatus, StatusCategory, UserId, WorkspaceRole};
+use crate::{
+    Actor, Day, DomainError, MembershipStatus, Permission, StatusCategory, UserId, reaches,
+};
 
 /// One entry holds at most a day.
 pub const ENTRY_MAX_MINUTES: u16 = 1440;
@@ -304,11 +306,10 @@ impl Approval {
     }
 }
 
-/// Who may decide a week: an active admin or owner, never the person whose week it is.
-pub fn can_approve_week(actor: &Actor, owner: UserId) -> bool {
-    actor.status == MembershipStatus::Active
-        && actor.workspace_role >= WorkspaceRole::Admin
-        && actor.user != owner
+/// Who may decide a week: whoever may approve that person's time, never the person whose week it
+/// is. `leads` is whether `actor` leads them.
+pub fn can_approve_week(actor: &Actor, owner: UserId, leads: bool) -> bool {
+    actor.user != owner && reaches(actor, Permission::ApproveTime, owner, leads)
 }
 
 /// Longest note on a week's approval.

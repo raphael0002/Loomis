@@ -2,50 +2,51 @@
 use std::collections::{HashMap, HashSet};
 
 use domain::{
-    Action, Actor, MembershipStatus, ProjectId, ProjectRole, Target, UserId, Visibility,
-    WorkspaceRole, can, can_approve_week, can_view_emails, can_view_members,
+    Action, Actor, Level, MembershipStatus, Permission, ProjectId, ProjectRole, Rights, RoleId,
+    RoleKind, Target, UserId, Visibility, allowed, can, can_approve_week, can_invite,
+    can_view_emails, can_view_members, reaches,
 };
-use protocol::{BudgetKind, Change, Row};
+use protocol::{Change, Row};
 
 use crate::db::{self, DbError, Tx};
 
 /// Which parts of a project's Insights a member gets beyond the counts and hours.
 #[derive(Clone, Copy)]
 pub(crate) struct Shows {
-    /// Cost against the money budget: finance members who see the project's money.
+    /// Costs: whoever sees rates and costs.
     pub(crate) money: bool,
-    /// Hours per member: those who manage the project.
+    /// The hours and money budgets.
+    pub(crate) budget: bool,
+    /// Hours per member, as far as `sees_time_of` goes: those who manage the project.
     pub(crate) by_member: bool,
 }
 
 pub(crate) struct View {
     actor: Actor,
+    role: RoleId,
+    /// The people in this member's team.
+    team: HashSet<UserId>,
     projects: HashMap<ProjectId, (Visibility, Option<ProjectRole>)>,
 }
 
 impl View {
     /// `None` when `user` is not an active member of the transaction's workspace.
     pub(crate) async fn load(tx: &mut Tx, user: UserId) -> Result<Option<Self>, DbError> {
-        let Some(member) = sqlx::query!(
-            "SELECT role, can_view_financials, status FROM memberships WHERE user_id = $1",
-            user.as_uuid()
-        )
-        .fetch_optional(&mut **tx)
-        .await?
-        else {
+        let Some((actor, role)) = db::actor(tx, user).await? else {
             return Ok(None);
         };
-        let status = db::membership_status(&member.status)?;
-        if status != MembershipStatus::Active {
+        if actor.status != MembershipStatus::Active {
             return Ok(None);
         }
-        let actor = Actor {
-            user,
-            workspace_role: db::workspace_role(&member.role)?,
-            project_role: None,
-            can_view_financials: member.can_view_financials,
-            status,
-        };
+        let team = sqlx::query_scalar!(
+            "SELECT user_id FROM memberships WHERE lead_id = $1",
+            user.as_uuid()
+        )
+        .fetch_all(&mut **tx)
+        .await?
+        .into_iter()
+        .map(UserId::from_uuid)
+        .collect();
         let rows = sqlx::query!(
             r#"SELECT p.id, p.visibility, pm.role AS "role?" FROM projects p
                LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $1"#,
@@ -61,7 +62,12 @@ impl View {
                 (db::visibility(&row.visibility)?, role),
             );
         }
-        Ok(Some(Self { actor, projects }))
+        Ok(Some(Self {
+            actor,
+            role,
+            team,
+            projects,
+        }))
     }
 
     pub(crate) const fn user(&self) -> UserId {
@@ -108,38 +114,44 @@ impl View {
             Row::Webhook(hook) => self.may(hook.project, Action::ManageProject),
             // Private to the person who logged it (finance views come with rates).
             Row::TimeEntry(entry) => {
-                entry.user == self.actor.user && self.sees_project(entry.project)
+                entry.user == self.actor.user
+                    && self.sees_time_of(entry.user)
+                    && self.sees_project(entry.project)
             }
             // Private to its person, and only while they can see the issue's project.
             Row::Notification(notification) => {
                 notification.user == self.actor.user && self.sees_project(notification.project)
             }
-            // Your own weeks; admins also see everyone's, to decide them.
+            // Your own weeks, and those you decide.
             Row::WeekApproval(week) => {
-                week.user == self.actor.user || can_approve_week(&self.actor, week.user)
+                week.user == self.actor.user
+                    || can_approve_week(&self.actor, week.user, self.team.contains(&week.user))
             }
-            // Money: finance members only, and per project only where they see it.
-            Row::Rate(rate) => self.finance() && rate.project.is_none_or(|p| self.sees_money(p)),
-            Row::Budget(budget) => match budget.kind {
-                BudgetKind::Hours => self.sees_project(budget.project),
-                BudgetKind::Money | BudgetKind::Unknown => self.sees_money(budget.project),
-            },
+            // Money, and per project only where they see it.
+            Row::Rate(rate) => self.rates() && rate.project.is_none_or(|p| self.sees_money(p)),
+            Row::Budget(budget) => self.may(budget.project, Action::ViewBudget),
             Row::ProjectCost(cost) => self.sees_money(cost.project),
             Row::Expense(expense) => self.sees_money(expense.project),
             Row::Billing(billing) => self.sees_money(billing.project),
             Row::ProjectProfit(profit) => self.sees_money(profit.project),
-            Row::Currency(_) => self.finance(),
-            Row::TimeZone(_) | Row::Calendar(_) => true,
+            Row::Currency(_) => self.rates() || self.budgets(),
+            Row::TimeZone(_) | Row::Calendar(_) | Row::Role(_) => true,
+            Row::Invitation(_) => can_invite(&self.actor),
             Row::Unknown => false,
         }
     }
 
-    /// Whether `changes` may alter what this member sees: a project, or their own membership or
+    /// Whether `changes` may alter what this member sees: a project, or their own role, team or
     /// project roles.
     pub(crate) fn outdated_by(&self, changes: &[Change]) -> bool {
         changes.iter().any(|change| match &change.row {
             Row::Project(_) => true,
-            Row::Member(member) => member.user == self.actor.user,
+            Row::Member(member) => {
+                member.user == self.actor.user
+                    || member.lead == Some(self.actor.user)
+                    || self.team.contains(&member.user)
+            }
+            Row::Role(role) => role.id == self.role,
             Row::ProjectMember(member) => member.user == self.actor.user,
             Row::State(_)
             | Row::Issue(_)
@@ -170,6 +182,7 @@ impl View {
             | Row::MilestoneLink(_)
             | Row::Calendar(_)
             | Row::Webhook(_)
+            | Row::Invitation(_)
             | Row::Unknown => false,
         })
     }
@@ -187,20 +200,41 @@ impl View {
         self.may(project, Action::ViewProject)
     }
 
-    /// Whether this member gets rates, costs and money budgets at all.
-    pub(crate) fn finance(&self) -> bool {
-        self.actor.can_view_financials && self.actor.workspace_role != WorkspaceRole::Guest
+    /// What this member may do beyond their projects: a client whose copy was made with other
+    /// access than this needs a new one.
+    pub(crate) fn access(&self) -> (RoleKind, Rights, HashSet<UserId>) {
+        (self.actor.kind, self.actor.rights, self.team.clone())
+    }
+
+    /// Whether this member sees rates and costs at all.
+    pub(crate) fn rates(&self) -> bool {
+        allowed(&self.actor, Permission::SeeRates)
+    }
+
+    /// Whether this member sees budgets at all.
+    pub(crate) fn budgets(&self) -> bool {
+        allowed(&self.actor, Permission::SeeBudgets)
+    }
+
+    /// Whether this member sees the time `user` logged.
+    pub(crate) fn sees_time_of(&self, user: UserId) -> bool {
+        reaches(
+            &self.actor,
+            Permission::SeeTime,
+            user,
+            self.team.contains(&user),
+        )
     }
 
     /// What `project`'s Insights show this member: `None` for nothing (guests only see issues
     /// given to them, so no project-wide figures).
     pub(crate) fn insights(&self, project: ProjectId) -> Option<Shows> {
-        (self.actor.workspace_role != WorkspaceRole::Guest && self.sees_project(project)).then(
-            || Shows {
-                money: self.finance() && self.sees_money(project),
-                by_member: self.may(project, Action::ManageProject),
-            },
-        )
+        (!self.actor.kind.guest() && self.sees_project(project)).then(|| Shows {
+            money: self.sees_money(project),
+            budget: self.may(project, Action::ViewBudget),
+            by_member: self.may(project, Action::ManageProject)
+                && self.actor.rights.level(Permission::SeeTime) >= Level::Team,
+        })
     }
 
     fn sees_money(&self, project: ProjectId) -> bool {

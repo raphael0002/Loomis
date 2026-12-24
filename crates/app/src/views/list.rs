@@ -1793,8 +1793,7 @@ fn no_project(model: &client::Model, p: &theme::Palette) -> Div {
     if model.projects().any(|project| !project.archived) {
         return page.child("Pick a project in the sidebar to see its tasks.");
     }
-    // The workspace's own setting stays on the server, which refuses with a reason.
-    if !can_create_project(&actor, None) {
+    if !can_create_project(&actor) {
         return page.child("No projects yet. Ask an admin to add you to one.");
     }
     let title = "Create your first project";

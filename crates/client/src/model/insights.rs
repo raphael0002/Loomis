@@ -81,7 +81,7 @@ pub(crate) fn touches(row: &Row, scope: InsightsOf) -> bool {
         // Who runs the project decides whose hours the report names.
         Row::ProjectMember(r) => covers(r.project),
         // A member's role reaches every project; the zone moves which day is today.
-        Row::Member(_) | Row::Rate(_) | Row::Currency(_) | Row::TimeZone(_) => true,
+        Row::Member(_) | Row::Role(_) | Row::Rate(_) | Row::Currency(_) | Row::TimeZone(_) => true,
         Row::View(_)
         | Row::Comment(_)
         | Row::Reaction(_)
@@ -98,6 +98,7 @@ pub(crate) fn touches(row: &Row, scope: InsightsOf) -> bool {
         | Row::MilestoneLink(_)
         | Row::Calendar(_)
         | Row::Webhook(_)
+        | Row::Invitation(_)
         | Row::Unknown => false,
     }
 }

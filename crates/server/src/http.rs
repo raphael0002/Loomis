@@ -302,7 +302,7 @@ async fn me(State(state): State<AppState>, session: Authenticated) -> Result<Jso
     Ok(Json(auth::me(&state.pool, session.user).await?))
 }
 
-/// Opens an invite link: marks the token opened and says how to join. The token grants nothing
+/// Opens an invite link: says how to join. The token grants nothing
 /// itself; signing in with the invited email does.
 async fn invite_link(State(state): State<AppState>, Path(token): Path<String>) -> Response {
     match opened_invite(&state, &token).await {
@@ -318,7 +318,7 @@ async fn invite_link(State(state): State<AppState>, Path(token): Path<String>) -
         Ok(None) => page(
             StatusCode::NOT_FOUND,
             "This invite link is not valid",
-            "It may have expired. Ask an admin in your workspace to send it again.",
+            "It may have expired, or been used or cancelled. Ask whoever invited you to send it again.",
         ),
         Err(error) => {
             tracing::warn!(%error, "invite link failed");
@@ -337,6 +337,10 @@ async fn opened_invite(
     state: &AppState,
     token: &str,
 ) -> Result<Option<(String, String)>, db::DbError> {
+    if let Some(found) = crate::invite::by_link(&state.pool, token).await? {
+        return Ok(Some(found));
+    }
+    // Links from before invitations were their own table.
     let hash = auth::hash_token(token);
     let found = sqlx::query!(
         r#"SELECT workspace_id, user_id, expires_at <= now() AS "expired!"

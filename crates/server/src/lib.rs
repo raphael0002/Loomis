@@ -1,6 +1,7 @@
 //! Loomis server: HTTP API, WebSocket sync, jobs and integrations.
 
 mod api;
+mod audit;
 mod auth;
 mod config;
 mod db;
@@ -9,6 +10,7 @@ mod github;
 mod history;
 mod http;
 mod insights;
+mod invite;
 mod jobs;
 mod limit;
 mod mail;

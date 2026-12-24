@@ -12,6 +12,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{
+    audit::{self, By, Kind},
     db::{self, DbError},
     sync::Hub,
 };
@@ -438,7 +439,24 @@ pub(crate) async fn sign_in(
         verify_id_token(&body.id_token, provider, &request.nonce, unix_now())?
     };
     let user = link_user(pool, hub, provider.kind, &identity).await?;
-    create_session(pool, user, &request.device_name).await
+    let (session, tokens) = create_session(pool, user, &request.device_name).await?;
+    let by = By {
+        user,
+        session: Some(session),
+    };
+    crate::invite::accept(pool, hub, by, &identity.email).await?;
+    let with = match provider.kind {
+        Provider::Google => "Google",
+        Provider::Microsoft => "Microsoft",
+        Provider::GitHub => "GitHub",
+    };
+    for workspace in workspaces_of(pool, user).await? {
+        let mut tx = db::begin_write(pool, workspace).await?;
+        let what = format!("Signed in with {with}");
+        audit::record(&mut tx, workspace, by, Kind::SignIn, &what).await?;
+        tx.commit().await?;
+    }
+    Ok(tokens)
 }
 
 #[derive(Deserialize)]
@@ -551,8 +569,17 @@ async fn link_user(
     }
     let user = sqlx::query_scalar!("SELECT id FROM users WHERE email = $1", identity.email)
         .fetch_optional(pool)
-        .await?
-        .ok_or(AuthError::NotInvited)?;
+        .await?;
+    let user = match user {
+        Some(user) => user,
+        None if crate::invite::waiting(pool, &identity.email)
+            .await?
+            .is_empty() =>
+        {
+            return Err(AuthError::NotInvited);
+        }
+        None => new_user(pool, &identity.email).await?,
+    };
     // Linking and the invitee's own name land together; `invited` follows from identities.
     let mut tx = pool.begin().await?;
     let first = sqlx::query_scalar!(
@@ -594,23 +621,23 @@ async fn link_user(
     Ok(UserId::from_uuid(owner))
 }
 
+/// The account of an invited person signing in for the first time.
+async fn new_user(pool: &PgPool, email: &str) -> Result<Uuid, AuthError> {
+    Ok(sqlx::query_scalar!(
+        "INSERT INTO users (id, email, name) VALUES ($1, $2, $3) \
+         ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id",
+        Uuid::now_v7(),
+        email,
+        domain::invitee_name("", email)
+    )
+    .fetch_one(pool)
+    .await?)
+}
+
 /// After an invited person's first sign-in, every workspace they belong to sees them as joined,
 /// under their own name.
 async fn announce_joined(pool: &PgPool, hub: &Hub, user: UserId) -> Result<(), AuthError> {
-    let mut tx = pool.begin().await?;
-    // RLS `self` policy: this user's own memberships, across workspaces.
-    sqlx::query("SELECT set_config('app.user_id', $1, true)")
-        .bind(user.to_string())
-        .execute(&mut *tx)
-        .await?;
-    let workspaces = sqlx::query_scalar!(
-        "SELECT workspace_id FROM memberships WHERE user_id = $1",
-        user.as_uuid()
-    )
-    .fetch_all(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    for workspace in workspaces.into_iter().map(WorkspaceId::from_uuid) {
+    for workspace in workspaces_of(pool, user).await? {
         let writer = hub.writer(workspace).await;
         let mut tx = db::begin_write(pool, workspace).await?;
         let Some(row) = db::member_row(&mut tx, user).await? else {
@@ -633,14 +660,37 @@ async fn announce_joined(pool: &PgPool, hub: &Hub, user: UserId) -> Result<(), A
     Ok(())
 }
 
-async fn create_session(pool: &PgPool, user: UserId, device: &str) -> Result<Tokens, AuthError> {
+/// The workspaces `user` is an active member of.
+async fn workspaces_of(pool: &PgPool, user: UserId) -> Result<Vec<WorkspaceId>, AuthError> {
+    let mut tx = pool.begin().await?;
+    // RLS `self` policy: this user's own memberships, across workspaces.
+    sqlx::query("SELECT set_config('app.user_id', $1, true)")
+        .bind(user.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let found = sqlx::query_scalar!(
+        "SELECT workspace_id FROM memberships WHERE user_id = $1 AND status = 'active'",
+        user.as_uuid()
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(found.into_iter().map(WorkspaceId::from_uuid).collect())
+}
+
+async fn create_session(
+    pool: &PgPool,
+    user: UserId,
+    device: &str,
+) -> Result<(Uuid, Tokens), AuthError> {
+    let id = Uuid::now_v7();
     let (access, refresh) = (new_token()?, new_token()?);
     sqlx::query!(
         "INSERT INTO sessions (id, user_id, access_hash, refresh_hash, access_expires_at, \
          refresh_expires_at, device_name) \
          VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5::int), \
          now() + make_interval(secs => $6::int), $7)",
-        Uuid::now_v7(),
+        id,
         user.as_uuid(),
         hash_token(&access),
         hash_token(&refresh),
@@ -650,7 +700,7 @@ async fn create_session(pool: &PgPool, user: UserId, device: &str) -> Result<Tok
     )
     .execute(pool)
     .await?;
-    Ok(tokens(user, access, refresh))
+    Ok((id, tokens(user, access, refresh)))
 }
 
 /// Swaps a refresh token for a new pair, twice if the first reply was lost

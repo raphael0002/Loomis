@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 /// Bump when the tables change or `Row` gains a kind or field this build stores. Older caches are
 /// dropped and refilled, so what an older build skipped as unknown is fetched again.
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 /// Another app instance may hold the write lock briefly.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -325,6 +325,8 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
         Row::State(state) => Some(("state", state.id.as_uuid())),
         Row::Issue(issue) => Some(("issue", issue.id.as_uuid())),
         Row::Member(member) => Some(("member", member.user.as_uuid())),
+        Row::Role(role) => Some(("role", role.id.as_uuid())),
+        Row::Invitation(row) => Some(("invitation", row.id.as_uuid())),
         Row::View(view) => Some(("view", view.id.as_uuid())),
         Row::ProjectMember(member) => {
             let pair = Sha256::new()

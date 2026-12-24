@@ -2,7 +2,7 @@
 //! rows and writes. Timer minutes come from the server clock only.
 use domain::{
     Action, Day, ENTRY_MAX_MINUTES, IssueId, NOTE_MAX, ProjectId, Target, TimeEntryId, UserId, can,
-    can_edit_entry, day_holds, elapsed_minutes, loggable,
+    can_edit_entry, can_track_time, day_holds, elapsed_minutes, loggable,
 };
 use protocol::{Op, RejectCode, Row, TimeEntryRow};
 
@@ -229,7 +229,7 @@ impl Write {
         }
     }
 
-    /// The issue's project, when the actor may log time on it (anyone who may edit it).
+    /// The issue's project, when the actor may log time on it (anyone who tracks time and may edit it).
     async fn may_log_on(&mut self, issue: IssueId) -> Result<ProjectId, MutationError> {
         let (project, assignee) = self.issue_owner(issue).await?;
         let (actor, visibility) = self.in_project(project).await?;
@@ -237,7 +237,7 @@ impl Write {
             visibility,
             assignee,
         };
-        if !can(&actor, Action::EditIssue, &target) {
+        if !can_track_time(&actor) || !can(&actor, Action::EditIssue, &target) {
             return Err(reject(RejectCode::Forbidden));
         }
         Ok(project)

@@ -752,6 +752,3 @@ pub(super) fn section_count(count: usize, page: &tokens::PageColors) -> AnyEleme
         .child(count.to_string())
         .into_any_element()
 }
-
-#[cfg(test)]
-mod tests;

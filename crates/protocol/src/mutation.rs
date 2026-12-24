@@ -1,9 +1,10 @@
 //! Client write requests. The server validates, applies and acknowledges each one.
 use domain::{
-    AttachmentId, CommentId, CycleId, Day, ExpenseId, Filter, Grouping, Health, IssueId, IssueType,
-    LabelId, Layout, Link, LinkedMoves, MilestoneId, NotificationId, Order, PlanItem, Priority,
-    ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, SortKey, Span, TemplateId,
-    TimeEntryId, UserId, ViewId, Visibility, WebhookId, WorkflowStateId, WorkspaceRole,
+    AttachmentId, CommentId, CycleId, Day, ExpenseId, Filter, Grouping, Health, InvitationId,
+    IssueId, IssueType, LabelId, Layout, Link, LinkedMoves, MilestoneId, NotificationId, Order,
+    PlanItem, Priority, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights,
+    RoleId, SortKey, Span, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId,
+    WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -404,6 +405,43 @@ pub enum Op {
     SetDayOff {
         day: Day,
         name: Option<String>,
+    },
+    /// Changes a role, or with `copy_of` makes a custom one that starts as a copy of another.
+    SaveRole {
+        id: RoleId,
+        copy_of: Option<RoleId>,
+        name: String,
+        description: String,
+        rights: Rights,
+    },
+    AssignRole {
+        user: UserId,
+        role: RoleId,
+    },
+    /// Puts a member in someone's team, or in nobody's.
+    SetLead {
+        user: UserId,
+        lead: Option<UserId>,
+    },
+    /// Emails an invitation; its address becomes a member by signing in while it lasts.
+    Invite {
+        id: InvitationId,
+        email: String,
+        role: RoleId,
+        projects: Vec<ProjectId>,
+    },
+    /// Sends it again with a new link; the old one stops working.
+    ResendInvitation {
+        id: InvitationId,
+    },
+    /// `cancelled: false` is its Undo.
+    CancelInvitation {
+        id: InvitationId,
+        cancelled: bool,
+    },
+    /// Ends a member's sign-ins on every device.
+    SignOutMember {
+        user: UserId,
     },
     /// Posts a project's issue events to `url`; project managers only. `secret` signs the body
     /// and is never sent back.

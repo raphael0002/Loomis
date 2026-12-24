@@ -46,7 +46,7 @@ use std::{
 use crate::scale::px;
 use client::{Connection, Engine, EngineError, Prefs, Status, Trouble};
 use domain::{
-    Action, Day, IssueId, Layout, PlanItem, ProjectId, Target, TemplateId, WorkspaceRole, can,
+    Action, Day, IssueId, Layout, Level, Permission, PlanItem, ProjectId, Target, TemplateId, can,
     loggable,
 };
 use gpui_kit::component::{
@@ -57,7 +57,7 @@ use gpui_kit::{
     AnyWindowHandle, App, ElementId, Entity, EventEmitter, FocusHandle, KeyBinding, MouseButton,
     MouseMoveEvent, Role, SharedString, Task, Window, actions, div, prelude::*,
 };
-use protocol::{Op, RejectCode};
+use protocol::{InvitationState, Op, RejectCode};
 
 use crate::{motion, spots, theme, ui, ui::tokens};
 use list::IssueList;
@@ -1316,6 +1316,13 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::SetMemberRole { .. }
         | Op::ArchiveMember { .. }
         | Op::SetProjectRole { .. }
+        | Op::SaveRole { .. }
+        | Op::AssignRole { .. }
+        | Op::SetLead { .. }
+        | Op::Invite { .. }
+        | Op::ResendInvitation { .. }
+        | Op::CancelInvitation { .. }
+        | Op::SignOutMember { .. }
         // The server checks these; the app offers them only to people who may use them.
         | Op::CreateLabel { .. }
         | Op::CreateMilestone { .. }
@@ -1381,7 +1388,7 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
     if can(&actor, Action::EditIssue, &target) {
         return None;
     }
-    Some(if actor.workspace_role == WorkspaceRole::Guest {
+    Some(if actor.rights.level(Permission::EditTasks) == Level::Own {
         "You can edit only issues assigned to you."
     } else {
         "You can view this project's issues but not edit them."
@@ -1414,9 +1421,15 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         Op::SaveView { id, .. } | Op::ArchiveView { id, .. } => model
             .view(*id)
             .is_some_and(|view| model.is_open(view.project)),
-        Op::SetMemberRole { user, .. } | Op::ArchiveMember { user, .. } => {
-            model.member(*user).is_some()
-        }
+        Op::SetMemberRole { user, .. }
+        | Op::ArchiveMember { user, .. }
+        | Op::AssignRole { user, .. }
+        | Op::SetFinanceAccess { user, .. }
+        | Op::SetLead { user, .. } => model.member(*user).is_some(),
+        Op::SaveRole { id, .. } => model.role(*id).is_some(),
+        Op::CancelInvitation { id, .. } => model
+            .invitation(*id)
+            .is_some_and(|row| row.state != InvitationState::Accepted),
         Op::SetProjectRole { project, user, .. } => {
             model.member(*user).is_some() && model.project(*project).is_some_and(|p| !p.archived)
         }
@@ -1431,7 +1444,6 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::SetProjectDates { project, .. }
         | Op::UpdateProject { id: project, .. } => model.is_open(*project),
         Op::ArchiveProject { id, .. } => model.project(*id).is_some(),
-        Op::SetFinanceAccess { user, .. } => model.member(*user).is_some(),
         Op::ArchiveCycle { id, .. } => model.cycle(*id).is_some(),
         Op::UpdateCycle { id, .. } | Op::CompleteCycle { id, .. } => {
             model.cycle(*id).is_some_and(|cycle| !cycle.archived)
@@ -1471,6 +1483,9 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::ConnectWebhook { .. }
         | Op::ArchiveWebhook { .. }
         | Op::InviteMember { .. }
+        | Op::Invite { .. }
+        | Op::ResendInvitation { .. }
+        | Op::SignOutMember { .. }
         | Op::CreateProject { .. }
         | Op::CreateIssue { .. }
         | Op::CreateComment { .. }

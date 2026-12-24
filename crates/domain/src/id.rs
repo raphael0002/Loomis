@@ -61,7 +61,9 @@ ids!(
     ExpenseId,
     TemplateId,
     RecurringId,
-    WebhookId
+    WebhookId,
+    RoleId,
+    InvitationId
 );
 
 #[cfg(test)]

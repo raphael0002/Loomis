@@ -1,16 +1,16 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT m.role, m.can_view_financials, m.status, pm.role AS \"project_role?\"\n               FROM memberships m\n               LEFT JOIN project_members pm ON pm.project_id = $2 AND pm.user_id = m.user_id\n               WHERE m.user_id = $1",
+  "query": "SELECT m.status, m.can_view_financials, r.id AS role_id, r.kind,\n               r.levels::text AS \"levels!\"\n           FROM memberships m\n           JOIN roles r ON r.workspace_id = m.workspace_id\n               AND (r.id = m.role_id OR (m.role_id IS NULL AND r.kind = m.role))\n           WHERE m.user_id = $1",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "role",
+        "name": "status",
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "memberships",
-            "name": "role"
+            "name": "status"
           }
         }
       },
@@ -27,30 +27,35 @@
       },
       {
         "ordinal": 2,
-        "name": "status",
-        "type_info": "Text",
+        "name": "role_id",
+        "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "memberships",
-            "name": "status"
+            "table": "roles",
+            "name": "id"
           }
         }
       },
       {
         "ordinal": 3,
-        "name": "project_role?",
+        "name": "kind",
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "project_members",
-            "name": "role"
+            "table": "roles",
+            "name": "kind"
           }
         }
+      },
+      {
+        "ordinal": 4,
+        "name": "levels!",
+        "type_info": "Text",
+        "origin": "Expression"
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid",
         "Uuid"
       ]
     },
@@ -58,8 +63,9 @@
       false,
       false,
       false,
-      true
+      false,
+      null
     ]
   },
-  "hash": "ca5e1dec8a2668e618d73273a51ef1ad65bf033a118841586c87f2ec8a41dae8"
+  "hash": "c8da2241dc4d8062d8aeb1f25f8535a43a6a563afea55422c980e301604fe93b"
 }

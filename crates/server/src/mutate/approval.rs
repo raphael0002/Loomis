@@ -115,8 +115,8 @@ impl Write {
         if note.chars().count() > APPROVAL_NOTE_MAX {
             return Err(reject(RejectCode::Invalid));
         }
-        let actor = self.actor;
-        if !can_approve_week(&actor, user) {
+        let leads = crate::db::leads(&mut self.tx, self.actor.user, user).await?;
+        if !can_approve_week(&self.actor, user, leads) {
             return Err(reject(RejectCode::Forbidden));
         }
         let monday = week_start(day);

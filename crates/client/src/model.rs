@@ -4,17 +4,17 @@
 use std::collections::{HashMap, HashSet};
 
 use domain::{
-    Action, Actor, AttachmentId, CommentId, CycleId, DEFAULT_STATES, Day, ExpenseId, GitLinkId,
-    IssueId, LabelId, LinkedMoves, MembershipStatus, MilestoneId, NotificationId, PlanItem,
-    ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, SortKey, Target, TemplateId,
-    TimeEntryId, UserId, VIEWS_MAX, ViewId, WebhookId, WorkflowStateId, can, project_role_for,
+    AttachmentId, CommentId, CycleId, DEFAULT_STATES, Day, ExpenseId, GitLinkId, InvitationId,
+    IssueId, LabelId, LinkedMoves, MilestoneId, NotificationId, PlanItem, ProjectId, ProjectRole,
+    RateId, Reaction, RecurringId, RepoId, RoleId, SortKey, TemplateId, TimeEntryId, UserId,
+    VIEWS_MAX, ViewId, WebhookId, WorkflowStateId,
 };
 use protocol::{
     Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, CalendarRow, Change, CommentRow,
-    CycleRow, DependencyRow, ExpenseRow, GitLinkRow, IssuePatch, IssueRow, LabelRow, MemberRow,
-    MilestoneLinkRow, MilestoneRow, Mutation, NotificationRow, Op, ProjectCostRow,
+    CycleRow, DependencyRow, ExpenseRow, GitLinkRow, InvitationRow, IssuePatch, IssueRow, LabelRow,
+    MemberRow, MilestoneLinkRow, MilestoneRow, Mutation, NotificationRow, Op, ProjectCostRow,
     ProjectMemberRow, ProjectPatch, ProjectProfitRow, ProjectRow, RateRow, RecurringRow, RepoRow,
-    Row, Set, StateRow, TemplateRow, TimeEntryRow, ViewRow, WebhookRow, WeekApprovalRow,
+    RoleRow, Row, Set, StateRow, TemplateRow, TimeEntryRow, ViewRow, WebhookRow, WeekApprovalRow,
 };
 use uuid::Uuid;
 
@@ -22,6 +22,7 @@ mod github;
 mod inbox;
 mod insights;
 mod money;
+mod people;
 mod planning;
 mod schedule;
 mod search;
@@ -40,6 +41,9 @@ struct Rows {
     states: HashMap<WorkflowStateId, StateRow>,
     issues: HashMap<IssueId, IssueRow>,
     members: HashMap<UserId, MemberRow>,
+    roles: HashMap<RoleId, RoleRow>,
+    /// Only for those who may invite.
+    invitations: HashMap<InvitationId, InvitationRow>,
     views: HashMap<ViewId, ViewRow>,
     /// Only current roles; a member who left a project has no entry.
     project_roles: HashMap<(ProjectId, UserId), ProjectRole>,
@@ -136,10 +140,9 @@ impl Rows {
                 None
             }
             Row::Issue(issue) => Some(Entity::Issue(keep(&mut self.issues, issue.id, issue))),
-            Row::Member(member) => {
-                Some(Entity::Member(keep(&mut self.members, member.user, member)))
+            Row::Member(_) | Row::Role(_) | Row::Invitation(_) | Row::ProjectMember(_) => {
+                self.put_person(row)
             }
-            Row::ProjectMember(member) => Some(set_project_role(&mut self.project_roles, &member)),
             Row::View(view) => Some(Entity::View(keep(&mut self.views, view.id, view))),
             Row::Comment(comment) => Some(Entity::Comment(keep(
                 &mut self.comments,
@@ -234,6 +237,8 @@ enum Entity {
     Issue(IssueId),
     View(ViewId),
     Member(UserId),
+    Role(RoleId),
+    Invitation(InvitationId),
     ProjectMember(ProjectId, UserId),
     Comment(CommentId),
     Reaction((CommentId, UserId, Reaction)),
@@ -277,7 +282,14 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         Op::InviteMember { user, .. }
         | Op::SetMemberRole { user, .. }
         | Op::ArchiveMember { user, .. }
+        | Op::AssignRole { user, .. }
+        | Op::SetLead { user, .. }
+        | Op::SignOutMember { user }
         | Op::SetFinanceAccess { user, .. } => Some(Entity::Member(*user)),
+        Op::SaveRole { id, .. } => Some(Entity::Role(*id)),
+        Op::Invite { id, .. } | Op::ResendInvitation { id } | Op::CancelInvitation { id, .. } => {
+            Some(Entity::Invitation(*id))
+        }
         Op::SetProjectRole { project, user, .. } => Some(Entity::ProjectMember(*project, *user)),
         Op::CreateComment { id, .. }
         | Op::EditComment { id, .. }
@@ -412,10 +424,6 @@ impl Model {
         })
     }
 
-    pub fn members(&self) -> impl Iterator<Item = &MemberRow> {
-        self.shown.members.values()
-    }
-
     pub fn project(&self, id: ProjectId) -> Option<&ProjectRow> {
         self.shown.projects.get(&id)
     }
@@ -468,13 +476,14 @@ impl Model {
                     archived: was.archived,
                 })
             }
-            Op::SetMemberRole { .. } | Op::ArchiveMember { .. } => self.member_inverse(op),
-            Op::SetProjectRole { project, user, .. } => Some(Op::SetProjectRole {
-                project: *project,
-                user: *user,
-                // The stored role, not the one the rules show: undo puts the row back as it was.
-                role: self.shown.project_roles.get(&(*project, *user)).copied(),
-            }),
+            Op::SetMemberRole { .. }
+            | Op::ArchiveMember { .. }
+            | Op::AssignRole { .. }
+            | Op::SetLead { .. }
+            | Op::SaveRole { .. }
+            | Op::Invite { .. }
+            | Op::CancelInvitation { .. }
+            | Op::SetProjectRole { .. } => self.people_inverse(op),
             Op::SetProjectDates { .. } | Op::UpdateProject { .. } | Op::ArchiveProject { .. } => {
                 self.project_inverse(op)
             }
@@ -490,9 +499,7 @@ impl Model {
                 id: *id,
                 archived: self.shown.attachments.get(id)?.archived,
             }),
-            Op::UpdateTimeEntry { .. } | Op::WithdrawWeek { .. } => {
-                self.time_inverse(op)
-            }
+            Op::UpdateTimeEntry { .. } | Op::WithdrawWeek { .. } => self.time_inverse(op),
             Op::CreateTemplate { .. }
             | Op::ArchiveTemplate { .. }
             | Op::CreateRecurring { .. }
@@ -524,6 +531,8 @@ impl Model {
             Op::CreateProject { .. }
             | Op::CreateIssue { .. }
             | Op::InviteMember { .. }
+            | Op::ResendInvitation { .. }
+            | Op::SignOutMember { .. }
             | Op::CreateComment { .. }
             | Op::CreateLabel { .. }
             | Op::CreateMilestone { .. }
@@ -582,10 +591,6 @@ impl Model {
             }),
             _ => None,
         }
-    }
-
-    pub fn member(&self, user: UserId) -> Option<&MemberRow> {
-        self.shown.members.get(&user)
     }
 
     /// `inverse` for a comment's text, its archived state or a reaction on it.
@@ -678,59 +683,6 @@ impl Model {
                 archived: self.project(*id)?.archived,
             }),
             _ => None,
-        }
-    }
-
-    /// `inverse` for a member's role or archived state.
-    fn member_inverse(&self, op: &Op) -> Option<Op> {
-        match op {
-            Op::SetMemberRole { user, .. } => Some(Op::SetMemberRole {
-                user: *user,
-                role: self.member(*user)?.role,
-            }),
-            Op::ArchiveMember { user, .. } => Some(Op::ArchiveMember {
-                user: *user,
-                archived: self.member(*user)?.status == MembershipStatus::Archived,
-            }),
-            _ => None,
-        }
-    }
-
-    /// The role `user` holds in `project`, as the rules allow it now: a guest never leads, even
-    /// before the server's demoted rows arrive.
-    pub fn project_role(&self, project: ProjectId, user: UserId) -> Option<ProjectRole> {
-        let role = self.shown.project_roles.get(&(project, user)).copied()?;
-        Some(match self.member(user) {
-            Some(member) => project_role_for(member.role, role),
-            None => role,
-        })
-    }
-
-    /// This user as the permission rules see them, in `project` if given; `None` before their
-    /// member row arrives.
-    pub fn actor(&self, project: Option<ProjectId>) -> Option<Actor> {
-        self.member(self.me).map(|me| self.acting(me, project))
-    }
-
-    /// The members who may open `project`.
-    pub fn readers(&self, project: &ProjectRow) -> impl Iterator<Item = &MemberRow> {
-        let target = Target {
-            visibility: project.visibility,
-            assignee: None,
-        };
-        self.members().filter(move |member| {
-            let actor = self.acting(member, Some(project.id));
-            can(&actor, Action::ViewProject, &target)
-        })
-    }
-
-    fn acting(&self, member: &MemberRow, project: Option<ProjectId>) -> Actor {
-        Actor {
-            user: member.user,
-            workspace_role: member.role,
-            project_role: project.and_then(|project| self.project_role(project, member.user)),
-            can_view_financials: member.finance,
-            status: member.status,
         }
     }
 
@@ -922,14 +874,10 @@ impl Model {
                 let confirmed = self.confirmed.views.get(&id).cloned();
                 restore(&mut self.shown.views, id, confirmed);
             }
-            Entity::Member(user) => {
-                let confirmed = self.confirmed.members.get(&user).cloned();
-                restore(&mut self.shown.members, user, confirmed);
-            }
-            Entity::ProjectMember(project, user) => {
-                let confirmed = self.confirmed.project_roles.get(&(project, user)).copied();
-                restore(&mut self.shown.project_roles, (project, user), confirmed);
-            }
+            Entity::Member(_)
+            | Entity::Role(_)
+            | Entity::Invitation(_)
+            | Entity::ProjectMember(..) => self.restore_person(entity),
             Entity::Comment(id) => {
                 let confirmed = self.confirmed.comments.get(&id).cloned();
                 restore(&mut self.shown.comments, id, confirmed);
@@ -1155,7 +1103,14 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         Op::InviteMember { .. }
         | Op::SetMemberRole { .. }
         | Op::ArchiveMember { .. }
-        | Op::SetProjectRole { .. } => apply_people_op(rows, op),
+        | Op::SaveRole { .. }
+        | Op::AssignRole { .. }
+        | Op::SetLead { .. }
+        | Op::Invite { .. }
+        | Op::ResendInvitation { .. }
+        | Op::CancelInvitation { .. }
+        | Op::SignOutMember { .. }
+        | Op::SetProjectRole { .. } => rows.apply_people_op(op),
         Op::CreateComment { .. }
         | Op::EditComment { .. }
         | Op::ArchiveComment { .. }
@@ -1281,106 +1236,6 @@ fn patch_issue(issue: &mut IssueRow, patch: &IssuePatch) {
     planning::apply_patch(issue, patch);
 }
 
-/// An invite never overwrites a member the server already confirmed.
-fn apply_people_op(rows: &mut Rows, op: &Op) {
-    match op {
-        Op::InviteMember {
-            user,
-            email,
-            name,
-            role,
-        } => {
-            rows.members.entry(*user).or_insert_with(|| MemberRow {
-                user: *user,
-                name: name.trim().to_owned(),
-                role: *role,
-                status: MembershipStatus::Active,
-                email: email.trim().to_lowercase(),
-                invited: true,
-                finance: false,
-            });
-        }
-        Op::SetMemberRole { user, role } => {
-            if let Some(member) = rows.members.get_mut(user) {
-                member.role = *role;
-            }
-        }
-        Op::ArchiveMember { user, archived } => {
-            if let Some(member) = rows.members.get_mut(user) {
-                member.status = if *archived {
-                    MembershipStatus::Archived
-                } else {
-                    MembershipStatus::Active
-                };
-            }
-        }
-        Op::SetProjectRole {
-            project,
-            user,
-            role,
-        } => restore(&mut rows.project_roles, (*project, *user), *role),
-        Op::CreateProject { .. }
-        | Op::CreateIssue { .. }
-        | Op::UpdateIssue { .. }
-        | Op::MoveIssue { .. }
-        | Op::SaveView { .. }
-        | Op::ArchiveView { .. }
-        | Op::CreateComment { .. }
-        | Op::EditComment { .. }
-        | Op::ArchiveComment { .. }
-        | Op::React { .. }
-        | Op::ReadNotifications { .. }
-        | Op::CreateLabel { .. }
-        | Op::CreateMilestone { .. }
-        | Op::SetMilestoneTarget { .. }
-        | Op::CreateCycle { .. }
-        | Op::ArchiveCycle { .. }
-        | Op::UpdateCycle { .. }
-        | Op::CompleteCycle { .. }
-        | Op::ArchiveAttachment { .. }
-        | Op::PurgeIssue { .. }
-        | Op::AddDependency { .. }
-        | Op::RemoveDependency { .. }
-        | Op::Reschedule { .. }
-        | Op::LinkTasks { .. }
-        | Op::UnlinkTasks { .. }
-        | Op::RestorePlan { .. }
-        | Op::LockDates { .. }
-        | Op::SetWorkWeek { .. }
-        | Op::SetDayOff { .. }
-        | Op::CreateTemplate { .. }
-        | Op::ArchiveTemplate { .. }
-        | Op::CreateIssueFromTemplate { .. }
-        | Op::TriageIssue { .. }
-        | Op::CreateRecurring { .. }
-        | Op::ArchiveRecurring { .. }
-        | Op::StartTimer { .. }
-        | Op::StopTimer { .. }
-        | Op::LogTime { .. }
-        | Op::UpdateTimeEntry { .. }
-        | Op::SetRate { .. }
-        | Op::ArchiveRate { .. }
-        | Op::SetBudget { .. }
-        | Op::SetFinanceAccess { .. }
-        | Op::AddExpense { .. }
-        | Op::UpdateExpense { .. }
-        | Op::SetBilling { .. }
-        | Op::SetProjectDates { .. }
-        | Op::UpdateProject { .. }
-        | Op::ArchiveProject { .. }
-        | Op::SetCurrency { .. }
-        | Op::SetTimeZone { .. }
-        | Op::SubmitWeek { .. }
-        | Op::WithdrawWeek { .. }
-        | Op::DecideWeek { .. }
-        | Op::ConnectRepo { .. }
-        | Op::ArchiveRepo { .. }
-        | Op::ConnectWebhook { .. }
-        | Op::ArchiveWebhook { .. }
-        | Op::Unknown => {}
-    }
-}
-
 /// A save replaces the whole view but leaves its archived state alone, as the server does.
 fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
     match op {
@@ -1421,6 +1276,13 @@ fn apply_view_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::InviteMember { .. }
         | Op::SetMemberRole { .. }
         | Op::ArchiveMember { .. }
+        | Op::SaveRole { .. }
+        | Op::AssignRole { .. }
+        | Op::SetLead { .. }
+        | Op::Invite { .. }
+        | Op::ResendInvitation { .. }
+        | Op::CancelInvitation { .. }
+        | Op::SignOutMember { .. }
         | Op::SetProjectRole { .. }
         | Op::CreateComment { .. }
         | Op::EditComment { .. }

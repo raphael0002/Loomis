@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT m.user_id, u.name, u.email, m.role, m.status, m.can_view_financials,\n               NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS \"invited!\"\n           FROM memberships m JOIN users u ON u.id = m.user_id ORDER BY m.created_at",
+  "query": "SELECT m.user_id, u.name, u.email, m.role, m.status, m.can_view_financials, m.lead_id,\n               r.id AS role_id, r.kind, r.levels::text AS \"levels!\",\n               NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS \"invited!\"\n           FROM memberships m JOIN users u ON u.id = m.user_id\n           JOIN roles r ON r.workspace_id = m.workspace_id\n               AND (r.id = m.role_id OR (m.role_id IS NULL AND r.kind = m.role))\n           WHERE $1::uuid IS NULL OR m.user_id = $1 ORDER BY m.created_at",
   "describe": {
     "columns": [
       {
@@ -71,13 +71,54 @@
       },
       {
         "ordinal": 6,
+        "name": "lead_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "memberships",
+            "name": "lead_id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "role_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "roles",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "roles",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "levels!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
         "name": "invited!",
         "type_info": "Bool",
         "origin": "Expression"
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Uuid"
+      ]
     },
     "nullable": [
       false,
@@ -86,8 +127,12 @@
       false,
       false,
       false,
+      true,
+      false,
+      false,
+      null,
       null
     ]
   },
-  "hash": "cef4d8696ee26b269590365830e1dc7962b6b09c36363d807384a0c3f7ee0de5"
+  "hash": "0af60cc001865140afd60b8fab8cc29f3e09b426d5ab498044e486004b4f3ff2"
 }

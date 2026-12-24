@@ -126,24 +126,23 @@ impl Write {
 
     /// Checks that `user` may lead, and gives them the Lead role in the project if they lack it.
     async fn make_lead(&mut self, project: ProjectId, user: UserId) -> Result<(), MutationError> {
-        let member = sqlx::query!(
-            r#"SELECT m.role, m.status, pm.role AS "project_role?" FROM memberships m
-               LEFT JOIN project_members pm ON pm.project_id = $2 AND pm.user_id = m.user_id
-               WHERE m.user_id = $1"#,
-            user.as_uuid(),
-            project.as_uuid()
-        )
-        .fetch_optional(&mut *self.tx)
-        .await?
-        .ok_or(reject(RejectCode::Invalid))?;
-        if !can_lead(
-            db::workspace_role(&member.role)?,
-            db::membership_status(&member.status)?,
-        ) {
+        let (member, role) = self
+            .member(user)
+            .await
+            .map_err(|_| reject(RejectCode::Invalid))?;
+        if !can_lead(role.kind, member.status) {
             return Err(reject(RejectCode::Invalid));
         }
-        let role = member.project_role.as_deref().map(db::project_role);
-        if role.transpose()? == Some(ProjectRole::Lead) {
+        let leads = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM project_members
+                              WHERE project_id = $1 AND user_id = $2 AND role = 'lead')
+                   AS "leads!""#,
+            project.as_uuid(),
+            user.as_uuid()
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        if leads {
             return Ok(());
         }
         self.set_project_role(project, user, Some(ProjectRole::Lead))

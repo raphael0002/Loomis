@@ -352,7 +352,7 @@ fn team(model: &client::Model, monday: Day) -> (bool, Vec<Person>) {
     let mut people: Vec<Person> = model
         .members()
         .filter(|m| m.status == domain::MembershipStatus::Active)
-        .filter(|m| can_approve_week(&actor, m.user))
+        .filter(|m| can_approve_week(&actor, m.user, model.leads(m.user)))
         .map(|m| {
             let status = model.week_approval(m.user, monday).map(|week| week.status);
             person(m.user, monday, status)
@@ -362,7 +362,9 @@ fn team(model: &client::Model, monday: Day) -> (bool, Vec<Person>) {
     let others = model
         .week_approvals()
         .into_iter()
-        .filter(|week| week.status.waits() && can_approve_week(&actor, week.user))
+        .filter(|week| {
+            week.status.waits() && can_approve_week(&actor, week.user, model.leads(week.user))
+        })
         .filter(|week| {
             !people
                 .iter()

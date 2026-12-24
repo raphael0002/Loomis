@@ -32,8 +32,9 @@ pub use mutation::{
 pub use row::{
     ActivityField, ActivityRow, AttachmentRow, Billing, BillingRow, BudgetKind, BudgetRow,
     CalendarRow, CommentRow, CurrencyRow, CycleRow, DayOff, DependencyRow, ExpenseRow, GitKind,
-    GitLinkRow, GitState, IssueRow, LabelRow, MemberRow, MilestoneLinkRow, MilestoneRow,
-    NotificationKind, NotificationRow, ProjectCostRow, ProjectMemberRow, ProjectProfitRow,
-    ProjectRow, PurgedRow, RateRow, ReactionRow, RecurringRow, RepoRow, Row, StateRow, TemplateRow,
-    TimeEntryRow, TimeSource, TimeZoneRow, ViewRow, WebhookKind, WebhookRow, WeekApprovalRow,
+    GitLinkRow, GitState, InvitationRow, InvitationState, IssueRow, LabelRow, MemberRow,
+    MilestoneLinkRow, MilestoneRow, NotificationKind, NotificationRow, ProjectCostRow,
+    ProjectMemberRow, ProjectProfitRow, ProjectRow, PurgedRow, RateRow, ReactionRow, RecurringRow,
+    RepoRow, RoleRow, Row, StateRow, TemplateRow, TimeEntryRow, TimeSource, TimeZoneRow, ViewRow,
+    WebhookKind, WebhookRow, WeekApprovalRow,
 };

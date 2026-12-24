@@ -2,7 +2,7 @@
 //! one is, and its days off. The timeline skips the other days.
 use std::rc::Rc;
 
-use domain::{Day, can_set_time_zone, check_work_week, day_off_name};
+use domain::{Day, can_run_workspace, check_work_week, day_off_name};
 use gpui_kit::{
     ClickEvent, Div, FontWeight, Role, SharedString, Stateful, Toggled, Window, div, prelude::*,
     transparent_black,
@@ -54,7 +54,7 @@ impl Workspace {
         self.engine
             .model()
             .actor(None)
-            .is_some_and(|actor| can_set_time_zone(&actor))
+            .is_some_and(|actor| can_run_workspace(&actor))
     }
 
     /// Saves a change to the calendar, with Undo.

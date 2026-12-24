@@ -258,7 +258,7 @@ async fn write(
         id: Uuid::now_v7(),
         op,
     };
-    apply(&state.pool, workspace, user, mutation)
+    apply(&state.pool, workspace, user, None, mutation)
         .await
         .map(|_| ())
         .map_err(rejection)

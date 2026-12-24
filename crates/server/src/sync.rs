@@ -394,7 +394,7 @@ impl Connection {
     /// snapshot. Whoever reloads the view must do both: the next one finds nothing changed.
     async fn refresh_view(&mut self, socket: &mut WebSocket) -> Result<Option<End>, SyncError> {
         let before = self.view.reach();
-        let finance = self.view.finance();
+        let access = self.view.access();
         if !self.reload_view().await? {
             return Ok(Some(End::Close(CLOSE_POLICY, "membership ended")));
         }
@@ -404,8 +404,8 @@ impl Connection {
         // What this client may learn about others changed with its access.
         let channel = self.hub.channel(self.workspace);
         self.retell(socket, &channel).await?;
-        // Money comes or goes whole with finance access: only a snapshot gets it right.
-        if finance != self.view.finance() || self.lost_or_found_history(&before, cursor).await? {
+        // Money, people and invitations come or go whole with a role: only a snapshot is right.
+        if access != self.view.access() || self.lost_or_found_history(&before, cursor).await? {
             return self.catch_up(socket, None).await;
         }
         Ok(None)
@@ -595,8 +595,19 @@ impl Connection {
         let id = mutation.id;
         // Held across commit and publish: publish order is commit order.
         let _write = channel.write.lock().await;
-        match mutate::apply(&self.pool, self.workspace, self.user, mutation).await {
+        match mutate::apply(
+            &self.pool,
+            self.workspace,
+            self.user,
+            Some(self.session),
+            mutation,
+        )
+        .await
+        {
             Ok(applied) => {
+                for session in applied.signed_out {
+                    self.hub.revoke(session);
+                }
                 if !applied.changes.is_empty() {
                     // No receivers means no one to tell.
                     channel.changes.send(applied.changes.into()).ok();
@@ -798,24 +809,14 @@ fn reach_of(view: &View) -> Vec<uuid::Uuid> {
 // ponytail: whole workspace in memory; stream with a cursor if one outgrows a few hundred MB.
 async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     let mut rows = Vec::new();
-    let members = sqlx::query!(
-        r#"SELECT m.user_id, u.name, u.email, m.role, m.status, m.can_view_financials,
-               NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS "invited!"
-           FROM memberships m JOIN users u ON u.id = m.user_id ORDER BY m.created_at"#
-    )
-    .fetch_all(&mut **tx)
-    .await?;
-    for member in members {
-        rows.push(Row::Member(protocol::MemberRow {
-            user: UserId::from_uuid(member.user_id),
-            name: member.name,
-            role: db::workspace_role(&member.role)?,
-            status: db::membership_status(&member.status)?,
-            email: member.email,
-            invited: member.invited,
-            finance: member.can_view_financials,
-        }));
-    }
+    // Roles first: a member's role is one of them.
+    rows.extend(db::role_rows(tx, None).await?.into_iter().map(Row::Role));
+    rows.extend(
+        db::member_rows(tx, None)
+            .await?
+            .into_iter()
+            .map(Row::Member),
+    );
     let projects = sqlx::query_as!(
         db::ProjectRecord,
         r#"SELECT id, key, name, color, lead_id, visibility, health,
@@ -876,7 +877,11 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     }
     rows.extend(planning(tx, view).await?);
     rows.extend(own(tx, view).await?);
-    rows.extend(money::rows(tx, view.finance()).await?);
+    if view.rates() || view.budgets() {
+        rows.extend(money::rows(tx, view.rates()).await?);
+    }
+    let invitations = db::invitation_rows(tx, None).await?;
+    rows.extend(invitations.into_iter().map(Row::Invitation));
     rows.push(Row::TimeZone(TimeZoneRow {
         name: db::time_zone(tx).await?,
     }));
@@ -1082,7 +1087,7 @@ async fn own(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
         // As the stream does: time in a project you no longer see stays on the server.
         rows.extend(view.shown(Row::TimeEntry(entry.try_into()?)));
     }
-    // Everyone's weeks go out; the view keeps your own, and every one for admins.
+    // Everyone's weeks go out; the view keeps your own and those you decide.
     let approvals = sqlx::query_as!(
         crate::mutate::ApprovalRecord,
         r#"SELECT user_id, week_start - DATE '1970-01-01' AS "week_start!", status, note, decided_by

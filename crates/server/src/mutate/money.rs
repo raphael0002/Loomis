@@ -2,7 +2,7 @@
 //! this checks them against stored rows, writes, and keeps project costs current.
 use domain::{
     AMOUNT_MAX_MINOR, Action, Currency, Day, ProjectId, RATE_MAX_MINOR, RateId, Target, UserId,
-    Visibility, can, can_set_finance,
+    Visibility, can,
 };
 use protocol::{BudgetKind, BudgetRow, Change, CurrencyRow, Op, RateRow, RejectCode, Row};
 use uuid::Uuid;
@@ -70,7 +70,7 @@ impl Write {
             return Err(reject(RejectCode::Invalid));
         }
         // A rate is for a member, and for a project of this workspace (RLS scopes both).
-        self.workspace_role(user).await?;
+        self.member(user).await?;
         if let Some(project) = project {
             let found = sqlx::query_scalar!(
                 r#"SELECT EXISTS (SELECT 1 FROM projects WHERE id = $1) AS "found!""#,
@@ -237,23 +237,6 @@ impl Write {
         let row = BudgetRow::try_from(record)?;
         self.log(project, Row::Budget(row), project.as_uuid(), "update")
             .await
-    }
-
-    async fn set_finance_access(&mut self, user: UserId, on: bool) -> Result<(), MutationError> {
-        // Writers of a workspace run one at a time (`begin_write`) and read the actor after the
-        // lock, so two admins taking each other's access cannot both succeed.
-        let role = self.workspace_role(user).await?;
-        if !can_set_finance(&self.actor, role, user, on) {
-            return Err(reject(RejectCode::Forbidden));
-        }
-        sqlx::query!(
-            "UPDATE memberships SET can_view_financials = $2 WHERE user_id = $1",
-            user.as_uuid(),
-            on
-        )
-        .execute(&mut *self.tx)
-        .await?;
-        self.log_member(user, "update").await
     }
 
     async fn set_currency(&mut self, code: &str) -> Result<(), MutationError> {
