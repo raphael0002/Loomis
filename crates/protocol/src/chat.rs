@@ -208,6 +208,8 @@ pub enum MessageScope {
     Thread { root: MessageId },
     /// A channel's pinned messages, decisions, and messages with a file or a task.
     Details { channel: ChannelId },
+    /// The messages marked as decisions in every channel the reader may read.
+    Decisions,
     /// These messages, wherever they are: what someone saved or was told about.
     Exactly { ids: Vec<MessageId> },
     #[serde(other)]

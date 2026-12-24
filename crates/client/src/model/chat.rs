@@ -43,6 +43,8 @@ pub(super) struct Chat {
     threads: HashMap<MessageId, Reach>,
     /// Channels whose pinned messages, decisions, files and tasks were loaded.
     detailed: HashSet<ChannelId>,
+    /// The decisions of every channel were loaded.
+    decisions: bool,
     /// When each person was last heard typing, and where.
     typing: HashMap<(ChannelId, UserId), (Option<MessageId>, i64)>,
     online: HashMap<UserId, Online>,
@@ -239,6 +241,19 @@ impl Model {
         });
         marked.reverse();
         marked
+    }
+
+    /// The messages marked as decisions in every channel, the last decided first. Those that are
+    /// here, until [`Model::has_decisions`].
+    pub fn decisions(&self) -> Vec<&MessageRow> {
+        let mut decided = self.listed_messages(|m| m.decided.is_some() && !m.deleted);
+        decided.sort_by_key(|m| Reverse(m.decided.map(|mark| mark.at_ms)));
+        decided
+    }
+
+    /// Whether the decision log came from the server.
+    pub const fn has_decisions(&self) -> bool {
+        self.chat.decisions
     }
 
     /// The files in a channel that are here, newest first, with their messages.
@@ -468,6 +483,7 @@ impl Model {
             || self.confirmed.saved.contains_key(&message.id)
             || message.mentions.contains(&self.me)
             || self.names_notice(message.id)
+            || self.chat.decisions && message.decided.is_some()
             || self.chat.detailed.contains(&message.channel)
                 && (message.pinned.is_some()
                     || message.decided.is_some()
@@ -543,6 +559,10 @@ impl Model {
             MessageScope::Thread { root } => extend(self.chat.threads.entry(*root), before, reach),
             MessageScope::Details { channel } => {
                 self.chat.detailed.insert(*channel);
+                true
+            }
+            MessageScope::Decisions => {
+                self.chat.decisions = true;
                 true
             }
             MessageScope::Exactly { .. } => true,

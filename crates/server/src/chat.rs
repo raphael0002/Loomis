@@ -22,6 +22,9 @@ const BUDGET: usize = 768 * 1024;
 /// Most messages with a mark, a file or a task sent when a channel is opened.
 // ponytail: the newest ones; page them too once a channel has more worth listing.
 const DETAILS_MAX: i64 = 200;
+/// Most decisions sent for the decision log.
+// ponytail: the last ones decided; page them, and search on the server, once a workspace has more.
+const DECISIONS_MAX: i64 = 500;
 /// Most messages asked for by id at once.
 const EXACTLY_MAX: usize = 50;
 /// The newest saved messages a snapshot holds.
@@ -325,12 +328,17 @@ pub(crate) async fn load(
     scope: MessageScope,
     before: Option<i64>,
 ) -> Result<Option<ServerMessage>, DbError> {
-    let Some((ids, most)) = asked(tx, &scope, before.unwrap_or(i64::MAX)).await? else {
+    let Some((ids, most)) = asked(tx, view, &scope, before.unwrap_or(i64::MAX)).await? else {
         return Ok(None);
     };
     // Every row, whatever was asked for: a channel or a message they cannot read has no messages.
-    let found = message_rows(tx, &ids).await?.into_iter();
+    let mut found = message_rows(tx, &ids).await?;
+    if scope == MessageScope::Decisions {
+        // Numbers only order one channel's messages.
+        found.sort_by_key(|message| message.decided.map(|mark| mark.at_ms));
+    }
     let found: Vec<Row> = found
+        .into_iter()
         .filter_map(|message| view.shown(Row::Message(message)))
         .collect();
     let mut rows = Vec::with_capacity(found.len());
@@ -361,6 +369,7 @@ pub(crate) async fn load(
 /// one more than that, which tells whether there are older ones.
 async fn asked(
     tx: &mut Tx,
+    view: &View,
     scope: &MessageScope,
     before: i64,
 ) -> Result<Option<(Vec<Uuid>, usize)>, DbError> {
@@ -408,6 +417,20 @@ async fn asked(
                    ORDER BY number DESC LIMIT $2"#,
                 channel.as_uuid(),
                 DETAILS_MAX
+            )
+            .fetch_all(&mut **tx)
+            .await?;
+            (ids, usize::MAX)
+        }
+        MessageScope::Decisions => {
+            let reach = view.channel_reach();
+            let reach: Vec<Uuid> = reach.into_iter().map(ChannelId::as_uuid).collect();
+            let ids = sqlx::query_scalar!(
+                "SELECT id FROM messages \
+                 WHERE channel_id = ANY($1) AND deleted_at IS NULL AND decided_at IS NOT NULL \
+                 ORDER BY decided_at DESC LIMIT $2",
+                &reach,
+                DECISIONS_MAX
             )
             .fetch_all(&mut **tx)
             .await?;

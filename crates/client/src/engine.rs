@@ -199,6 +199,8 @@ enum Command {
 struct OpenChat {
     channel: Option<ChannelId>,
     thread: Option<MessageId>,
+    /// The decision log.
+    decisions: bool,
 }
 
 impl OpenChat {
@@ -211,7 +213,10 @@ impl OpenChat {
             .filter(|&channel| model.lacks_messages(channel));
         let thread = self.thread.map(|root| MessageScope::Thread { root });
         let scopes = recent.map(channel).into_iter();
-        let scopes = scopes.chain(self.channel.map(details)).chain(thread);
+        let scopes = scopes
+            .chain(self.channel.map(details))
+            .chain(thread)
+            .chain(self.decisions.then_some(MessageScope::Decisions));
         let ask = |scope| ClientMessage::LoadMessages {
             scope,
             before: None,
@@ -427,7 +432,20 @@ impl Engine {
     /// Says which conversation and thread are on screen: the channel's pinned messages, decisions
     /// and files, and the thread's answers, then load and stay current, also after a reconnect.
     pub fn open_chat(&self, channel: Option<ChannelId>, thread: Option<MessageId>) {
-        self.tell(Command::Chat(OpenChat { channel, thread }));
+        self.tell(Command::Chat(OpenChat {
+            channel,
+            thread,
+            decisions: false,
+        }));
+    }
+
+    /// Says that the decision log is on screen, in place of a conversation: it loads, and stays
+    /// current until `open_chat`.
+    pub fn open_decisions(&self) {
+        self.tell(Command::Chat(OpenChat {
+            decisions: true,
+            ..OpenChat::default()
+        }));
     }
 
     /// Loads the next older messages of a channel or a thread, once at a time, while
