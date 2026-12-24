@@ -28,7 +28,9 @@ use super::{
     mine::Kind,
     panel::{PRIORITIES, Property, priority_label},
     picker::Value,
-    planning, project_header, scroll,
+    planning,
+    project_header::{self, Fit},
+    scroll,
     sidebar::control,
     view_bar::{self, ViewState, facets},
 };
@@ -1092,11 +1094,7 @@ impl IssueList {
         let priority = picker("priority", Property::Priority, priority_label(priority))
             .child(priority_text(("row-priority", index), priority, &p));
         let due = due_cell(index, due, &page);
-        let rest = if chosen {
-            page.row_sel
-        } else {
-            page.card.opacity(0.)
-        };
+        let rest = if chosen { page.row_sel } else { page.card };
         let hover = page.row_hov;
         control(id.as_uuid(), Role::ListItem, label, &focus, &p)
             .debug_selector({
@@ -1219,7 +1217,9 @@ fn table_row(
 
 /// The Project column's width.
 const PROJECT: f32 = 136.;
-/// The table's narrowest with that column: a narrower page scrolls it sideways.
+/// The table's narrowest, and with that column: a narrower page scrolls it sideways
+/// (`Main.dc.html:157`).
+const TABLE_MIN: f32 = 1040.;
 const SEVERAL_MIN: f32 = 1080.;
 
 /// The Project column: the project's dot and name.
@@ -1649,11 +1649,9 @@ pub(super) fn frame() -> Stateful<Div> {
 
 /// The width of the page beside the sidebar.
 pub(super) fn page_width(this: &Workspace, window: &Window) -> f32 {
-    f32::from(window.viewport_size().width) - if this.folded() { 68. } else { this.width }
+    crate::scale::design(window.viewport_size().width)
+        - if this.folded() { 68. } else { this.width }
 }
-
-/// From this width the toolbar is one row; narrower, the view bar goes under the tabs.
-pub(super) const ONE_ROW: f32 = 940.;
 
 pub(super) fn render(
     this: &mut Workspace,
@@ -1684,8 +1682,8 @@ pub(super) fn render(
     }
     this.ensure_search(window, cx);
     let bar = view_bar::render(this, cx);
-    let wide = page_width(this, window) >= ONE_ROW;
-    let header = project_header::render(this, project, name, bar, wide, &p, cx);
+    let fit = Fit::of(page_width(this, window), 780.);
+    let header = project_header::render(this, project, name, bar, fit, &p, cx);
     let filtered = !this.view.filter.is_empty();
     let searched = !this.view.query.trim().is_empty();
     let list = &this.list;
@@ -1725,7 +1723,12 @@ pub(super) fn table(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let page = tokens::page(p.mode);
-    let head = table_head(this, p, cx);
+    let head = theme::wave::zone("list-head", p, |p| {
+        div()
+            .flex_none()
+            .bg(tokens::page(p.mode).card)
+            .child(table_head(this, p, cx))
+    });
     this.list.settle_stop();
     let several = this.list.several();
     let scroll = this.list.scroll.clone();
@@ -1763,30 +1766,28 @@ pub(super) fn table(
         .border_1()
         .border_color(page.b1)
         .bg(page.card)
-        .overflow_hidden();
-    let card = if several {
-        let columns = div()
-            .min_w(px(SEVERAL_MIN))
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(head)
-            .child(rows);
-        let mut across = div()
-            .id("table-across")
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .overflow_x_scroll();
-        // The wheel goes down the rows, not sideways too.
-        across.style().restrict_scroll_to_axis = Some(true);
-        card.child(across.child(columns))
-    } else {
-        card.child(head).child(rows)
-    };
-    card.children(ui::corners(14., page.b1, p.surface))
+        .relative()
+        .overflow_hidden()
+        .children(theme::wave::ground(|mode| tokens::page(mode).card));
+    let columns = div()
+        .min_w(px(if several { SEVERAL_MIN } else { TABLE_MIN }))
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(head)
+        .child(rows);
+    let mut across = div()
+        .id("table-across")
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .overflow_x_scroll();
+    // The wheel goes down the rows, not sideways too.
+    across.style().restrict_scroll_to_axis = Some(true);
+    card.child(across.child(columns))
+        .children(ui::corners(14., page.b1, p.surface))
 }
 
 /// The issue menu, from a right-click or Shift+F10 on a row or card. Each item is the action

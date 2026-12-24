@@ -589,9 +589,10 @@ pub(super) fn frame(label: impl Into<SharedString>) -> Stateful<Div> {
         .gap(px(10.))
 }
 
-/// The toolbar's search field, 240 px wide.
+/// The toolbar's search field, 240 px wide where there is room.
 pub(super) fn search_field(search: &Entity<InputState>, page: &tokens::PageColors) -> Div {
-    div().debug_selector(|| "search-tasks".to_owned()).child(
+    let field = div().flex_1().min_w(px(100.)).max_w(px(240.));
+    field.debug_selector(|| "search-tasks".to_owned()).child(
         // Kit's own `h` sizes multi-line inputs only; the box takes its height from `Styled`.
         Styled::h(Input::new(search), px(36.))
             .aria_label("Search tasks")
@@ -601,7 +602,7 @@ pub(super) fn search_field(search: &Entity<InputState>, page: &tokens::PageColor
                     .size(px(15.))
                     .text_color(page.mu),
             )
-            .w(px(240.))
+            .w_full()
             .px(px(12.))
             .gap(px(8.))
             .rounded(px(10.))

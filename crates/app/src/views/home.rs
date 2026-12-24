@@ -318,12 +318,12 @@ pub(super) fn strip(
     figures: Vec<Stateful<Div>>,
     p: &theme::Palette,
 ) -> Stateful<Div> {
-    ui::strip(id, p)
+    let strip = ui::strip(id, p)
         .role(Role::Group)
         .aria_label(label)
         // Clipped boxes may shrink to nothing in the scrolling column; this one keeps its height.
-        .flex_none()
-        .children(figures)
+        .flex_none();
+    ui::two_by_two(strip, figures)
 }
 
 /// "1 task", "3 tasks".

@@ -17,7 +17,8 @@ use super::{
         list,
         panel::Property,
         planning::today,
-        project_header, view_bar,
+        project_header::{self, Fit},
+        view_bar,
     },
     menu::{self, Kind},
     work::{DAY_TARGET, Shown, Tab, stage_name},
@@ -236,7 +237,7 @@ fn figures(shown: &Shown, p: &theme::Palette) -> Vec<Stateful<Div>> {
 /// toolbar.
 fn toolbar(
     this: &Workspace,
-    wide: bool,
+    fit: Fit,
     p: &theme::Palette,
     window: &Window,
     cx: &mut Context<Workspace>,
@@ -283,12 +284,19 @@ fn toolbar(
     // The board has a column for what is done.
     let tabs = (work.layout == Layout::List).then_some(tabs);
     let by = match work.layout {
-        Layout::List => format!("Group: {}", work.by.name()),
-        Layout::Board => format!("Sort: {}", work.sort.name()),
+        Layout::List => ("Group: ", work.by.name()),
+        Layout::Board => ("Sort: ", work.sort.name()),
     };
     let focus = &work.buttons[Kind::Group.at()];
     let icon = SharedString::from(Icon::GroupLines.path());
-    let group = view_bar::menu_button("work-group", by, icon, focus, &page)
+    let named = format!("{}{}", by.0, by.1);
+    let shown = if fit == Fit::Tight {
+        by.1.to_owned()
+    } else {
+        named.clone()
+    };
+    let group = view_bar::menu_button("work-group", shown, icon, focus, &page)
+        .accessibility_label(named)
         .aria_expanded(work.menu.is_open(Kind::Group))
         .on_click(cx.listener(|this, _, window, cx| {
             this.toggle_work_menu(Kind::Group, window, cx);
@@ -302,7 +310,7 @@ fn toolbar(
                 .child(group)
                 .children(menu::render(this, Kind::Group, p, window, cx)),
         );
-    let new = project_header::new_task("work-new", &this.list.new_issue, p)
+    let new = project_header::new_task("work-new", &this.list.new_issue, fit, p)
         .on_click(cx.listener(|this, _, window, cx| this.open_compose(None, window, cx)));
     let row = div()
         .flex()
@@ -311,7 +319,7 @@ fn toolbar(
         .gap(px(10.))
         .child(layouts)
         .children(tabs);
-    Some(project_header::tool_rows(row, bar, Some(new), wide))
+    Some(project_header::tool_rows(row, bar, Some(new), fit))
 }
 
 /// The bar a new task is typed in, with its project, its date and, from a board column, its status
@@ -484,7 +492,7 @@ pub(super) fn render(
             )
         }))
         .child(zone("work-toolbar", p, |p| {
-            div().children(toolbar(this, width >= list::ONE_ROW, p, window, cx))
+            div().children(toolbar(this, Fit::of(width, 900.), p, window, cx))
         }));
     let compose = zone("work-compose", p, |p| {
         div().children(compose_bar(this, p, window, cx))

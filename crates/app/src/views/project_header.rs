@@ -31,7 +31,7 @@ pub(super) fn render(
     project: ProjectId,
     name: SharedString,
     bar: impl IntoElement,
-    wide: bool,
+    fit: Fit,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
@@ -42,7 +42,7 @@ pub(super) fn render(
         }))
         .child(zone("figures", p, |p| figures(this, project, p)))
         .child(zone("project-toolbar", p, |p| {
-            toolbar(this, bar, wide, p, cx)
+            toolbar(this, bar, fit, p, cx)
         }))
 }
 
@@ -94,6 +94,7 @@ pub(super) fn heading(
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(px(10.))
                         .child(
@@ -291,16 +292,12 @@ fn figures(this: &Workspace, project: ProjectId, p: &Palette) -> Stateful<Div> {
         p,
     );
     let elapsed = elapsed(dates);
-    let strip =
-        ui::strip("figures", p)
-            .child(progress)
-            .child(schedule(dates, elapsed, &milestones, p));
+    let mut figures = vec![progress, schedule(dates, elapsed, &milestones, p)];
     match this.money_figures(project) {
-        Some(money) => strip
-            .child(budget(&money, elapsed, p))
-            .child(forecast(&money, p)),
-        None => strip.child(hours(&this.budget_cards(project).0, p)),
+        Some(money) => figures.extend([budget(&money, elapsed, p), forecast(&money, p)]),
+        None => figures.push(hours(&this.budget_cards(project).0, p)),
     }
+    ui::two_by_two(ui::strip("figures", p), figures)
 }
 
 /// The share of the project's dates gone today, when it has both.
@@ -464,7 +461,7 @@ fn hours(card: &Card, p: &Palette) -> Stateful<Div> {
 fn toolbar(
     this: &Workspace,
     bar: impl IntoElement,
-    wide: bool,
+    fit: Fit,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
@@ -489,11 +486,11 @@ fn toolbar(
         .child(tab(Layout::List, &this.layout_tabs[0]))
         .child(timeline);
     let new_issue = this.list.can_create().then(|| {
-        new_task("new-issue", &this.list.new_issue, p)
+        new_task("new-issue", &this.list.new_issue, fit, p)
             .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
     });
     let row = div().flex().items_center().gap(px(10.)).child(tabs);
-    tool_rows(row, bar, new_issue, wide)
+    tool_rows(row, bar, new_issue, fit)
 }
 
 /// The Board or List tab.
@@ -514,11 +511,34 @@ pub(super) fn layout_tab(
         .child(name)
 }
 
+/// How the toolbar lies in the page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fit {
+    Row,
+    /// The tabs with New task, the view bar under them.
+    Two,
+    /// The tabs, then the view bar with New task as its icon.
+    Tight,
+}
+
+impl Fit {
+    /// In a page `width` wide, where the toolbar needs `row` to be one row.
+    pub(super) fn of(width: f32, row: f32) -> Self {
+        if width >= row {
+            Self::Row
+        } else if width >= 480. {
+            Self::Two
+        } else {
+            Self::Tight
+        }
+    }
+}
+
 /// The toolbar's main action.
-pub(super) fn new_task(id: &'static str, focus: &FocusHandle, p: &Palette) -> Button {
+pub(super) fn new_task(id: &'static str, focus: &FocusHandle, fit: Fit, p: &Palette) -> Button {
     ui::primary(id, "New task", focus, p)
         .child(ui::icon(Icon::Plus, 14., p.on_primary))
-        .child(ui::words("New task"))
+        .when(fit != Fit::Tight, |new| new.child(ui::words("New task")))
 }
 
 /// The tabs' `row` with the view bar and New task after them, or the view bar under them.
@@ -526,18 +546,22 @@ pub(super) fn tool_rows(
     row: Div,
     bar: impl IntoElement,
     new_issue: Option<Button>,
-    wide: bool,
+    fit: Fit,
 ) -> Div {
-    if wide {
-        return row
-            .child(div().flex_1().min_w_0().child(bar))
-            .children(new_issue);
+    let bar = div().flex_1().min_w_0().child(bar);
+    let two = div().flex().flex_col().gap(px(12.));
+    match fit {
+        Fit::Row => row.child(bar).children(new_issue),
+        Fit::Two => two
+            .child(div().flex().child(row.flex_1()).children(new_issue))
+            .child(bar),
+        Fit::Tight => two.child(row).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(bar)
+                .children(new_issue),
+        ),
     }
-    // Too narrow for one row: tabs and New task, then the view bar under them.
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(12.))
-        .child(row.flex_wrap().justify_between().children(new_issue))
-        .child(bar)
 }

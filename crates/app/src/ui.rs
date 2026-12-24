@@ -359,6 +359,11 @@ pub(crate) fn plot_at(bounds: Bounds<Pixels>, (x, y): (f32, f32)) -> Point<Pixel
 /// tile at a corner would show past the curve: these cover it with `outside`, what is behind the
 /// frame, and draw the frame's `edge` round the curve again. The frame clips what is beyond it.
 pub(crate) fn corners(radius: f32, edge: Rgba, outside: Rgba) -> [Div; 2] {
+    // While the theme changes, the page behind has no one colour to match.
+    let outside = match theme::wave::shade() {
+        Some(_) => outside.opacity(0.),
+        None => outside,
+    };
     let ring = |out: f32, width: f32, round: f32, ink: Rgba| {
         div()
             .absolute()
@@ -388,6 +393,28 @@ pub(crate) fn strip(id: &'static str, p: &Palette) -> Stateful<Div> {
         .bg(p.card)
         .flex()
         .flex_wrap()
+}
+
+/// `figures` in a [`strip`]: all in one row, two by two in a narrower page, then one by one.
+/// An odd number has no pairs to keep even, so those only wrap.
+pub(crate) fn two_by_two(strip: Stateful<Div>, figures: Vec<Stateful<Div>>) -> Stateful<Div> {
+    if figures.len() % 2 == 1 {
+        return strip.children(figures);
+    }
+    let mut figures = figures.into_iter();
+    strip.children(std::iter::from_fn(move || {
+        let first = figures.next()?;
+        Some(
+            div()
+                .flex_basis(px(400.))
+                .flex_grow(1.)
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .child(first)
+                .children(figures.next()),
+        )
+    }))
 }
 
 /// A 36 px `pri` button, 10 px round (`Main.dc.html:105`): the screen's one main action. The
