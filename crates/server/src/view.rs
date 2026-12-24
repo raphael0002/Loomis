@@ -243,6 +243,16 @@ impl View {
         )
     }
 
+    /// Whether this member opens the page of what `user` worked on.
+    pub(crate) fn sees_work_of(&self, user: UserId) -> bool {
+        reaches(
+            &self.actor,
+            Permission::SeePeople,
+            user,
+            self.team.contains(&user),
+        )
+    }
+
     /// What `project`'s Insights show this member: `None` for nothing (guests only see issues
     /// given to them, so no project-wide figures).
     pub(crate) fn insights(&self, project: ProjectId) -> Option<Shows> {

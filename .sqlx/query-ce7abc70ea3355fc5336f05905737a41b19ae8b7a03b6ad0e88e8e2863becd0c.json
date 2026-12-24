@@ -1,0 +1,56 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT i.assignee_id AS \"user!\",\n               (i.completed_at AT TIME ZONE w.time_zone)::date - DATE '1970-01-01' AS \"completed!\",\n               i.due_date - DATE '1970-01-01' AS due,\n               (extract(epoch FROM i.started_at) * 1000)::bigint AS started_ms,\n               (extract(epoch FROM i.completed_at) * 1000)::bigint AS completed_ms\n           FROM issues i JOIN workflow_states s ON s.id = i.state_id CROSS JOIN workspaces w\n           WHERE i.assignee_id IS NOT NULL AND i.archived_at IS NULL AND s.category = 'done'\n               AND (i.completed_at AT TIME ZONE w.time_zone)::date >= DATE '1970-01-01' + $1::int",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "assignee_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "completed!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "due",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "started_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "completed_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": [
+      true,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "ce7abc70ea3355fc5336f05905737a41b19ae8b7a03b6ad0e88e8e2863becd0c"
+}

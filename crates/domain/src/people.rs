@@ -236,7 +236,9 @@ pub fn planned_days(
             continue;
         };
         let start = task.start.unwrap_or(today).min(due).max(today);
-        let mut days: Vec<Day> = (start.days()..=due.days().max(today.days()))
+        // Two years of days at most: past that a day's part is nothing.
+        let last = due.max(today).min(today.plus(2 * 366));
+        let mut days: Vec<Day> = (start.days()..=last.days())
             .map(Day::from_days)
             .filter(|day| calendar.works(*day))
             .collect();
