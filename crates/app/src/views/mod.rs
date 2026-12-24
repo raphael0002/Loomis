@@ -1596,6 +1596,7 @@ impl Render for Workspace {
         self.drawn = Some(*self.engine.watch().borrow());
         planning::follow_zone(self.engine.model().time_zone());
         spots::redraw();
+        theme::wave::begin(window, cx);
         self.fit_sidebar(window);
         let p = theme::palette(cx);
         // Every way of moving (clicks, keys, the palette) ends in a render: note the place here.
@@ -1664,6 +1665,7 @@ impl Render for Workspace {
                         .flex()
                         .flex_col()
                         .bg(p.surface)
+                        .children(theme::wave::ground(|mode| tokens::page(mode).bg))
                         .child(spots::name("page"))
                         .when(!self.folded(), |main| {
                             main.border_l_1().border_color(p.border)
@@ -1685,7 +1687,6 @@ impl Render for Workspace {
                     .map(|palette| palette_layer(palette.view())),
             )
             .children(self.toast_layer(&p, cx))
-            .children(theme::wave::layer(cx))
     }
 }
 

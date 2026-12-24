@@ -32,6 +32,7 @@ use super::{
     project_header::avatar_slots,
     team,
 };
+use crate::theme::wave::zone;
 use crate::{
     components::segmented::{self, Size},
     icons::Icon,
@@ -425,30 +426,15 @@ pub(super) fn render(
     let strip = (sprints.current.as_ref())
         .zip(burn.as_ref())
         .map(|(sprint, burn)| {
-            let figures = figures(sprint, burn, day, &p);
-            kit::figures("sprints-stats", "Sprint progress", figures, &p)
+            zone("sprints-stats", &p, |p| {
+                let figures = figures(sprint, burn, day, p);
+                kit::figures("sprints-stats", "Sprint progress", figures, p)
+            })
         });
     let body = match tab {
         Tab::Active => match (&sprints.current, &burn) {
             (Some(sprint), Some(burn)) => {
-                let chart = burndown::card(this, burn, window, &p, cx);
-                let load = team_load(this, sprint, &sprints, &p, cx);
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(16.))
-                    .child(pair(
-                        width,
-                        ("sprints-in-burndown", chart),
-                        ("sprints-in-load", load),
-                    ))
-                    .child(motion::rise_over(
-                        "sprints-in-tasks",
-                        tasks::card(this, sprint, project, &p, cx),
-                        0,
-                        300,
-                    ))
-                    .into_any_element()
+                active(this, project, (sprint, burn), &sprints, window, &p, cx)
             }
             _ => empty("No sprint is running.", &page),
         },
@@ -457,15 +443,14 @@ pub(super) fn render(
             |sprint| upcoming(sprint, sprints.velocity, day, &p, cx),
         ),
         Tab::Done if sprints.ended.is_empty() => empty("No sprint has ended yet.", &page),
-        Tab::Done => pair(
-            width,
-            ("sprints-in-past", past(&sprints.ended, &p)),
-            ("sprints-in-velocity", velocity(&sprints.ended, &page)),
-        )
-        .into_any_element(),
+        Tab::Done => ended(&sprints.ended, width, &p),
     };
-    let header = header(this, project, &sprints, &p, cx);
-    let toolbar = toolbar(this, &sprints, project, window, &p, cx);
+    let header = zone("sprints-header", &p, |p| {
+        header(this, project, &sprints, p, cx)
+    });
+    let toolbar = zone("sprints-toolbar", &p, |p| {
+        toolbar(this, &sprints, project, window, p, cx)
+    });
     let bar = (tab == Tab::Active)
         .then(|| {
             let listed = this.sprint_shown(sprints.current.as_ref());
@@ -487,7 +472,14 @@ pub(super) fn render(
                 .flex_col()
                 .gap(px(18.))
                 .child(header)
-                .children(goal(sprints.headline(), &page))
+                .children(
+                    sprints
+                        .headline()
+                        .filter(|sprint| !sprint.goal.is_empty())
+                        .map(|sprint| {
+                            zone("sprints-goal", &p, |p| goal(sprint, &tokens::page(p.mode)))
+                        }),
+                )
                 .children(strip.map(|strip| rise("sprints-in-stats", strip, 0)))
                 .child(toolbar)
                 .child(body),
@@ -502,10 +494,55 @@ pub(super) fn render(
         .flex_1()
         .min_w_0()
         .h_full()
-        .bg(page.bg)
         .child(scroll)
         .children(bar);
     Some(tasks::keys(picks::keys(root, cx), cx).into_any_element())
+}
+
+/// The Active tab: the work left and the team's load, over the sprint's tasks.
+fn active(
+    this: &mut Workspace,
+    project: ProjectId,
+    (sprint, burn): (&Sprint, &Burn),
+    sprints: &Sprints,
+    window: &mut Window,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let chart = zone("sprints-burndown", p, |p| {
+        burndown::card(this, burn, window, p, cx)
+    });
+    let load = zone("sprints-load", p, |p| {
+        team_load(this, sprint, sprints, p, cx)
+    });
+    let tasks = zone("sprints-tasks", p, |p| {
+        tasks::card(this, sprint, project, p, cx)
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(16.))
+        .child(pair(
+            this.page_width(window),
+            ("sprints-in-burndown", chart),
+            ("sprints-in-load", load),
+        ))
+        .child(motion::rise_over("sprints-in-tasks", tasks, 0, 300))
+        .into_any_element()
+}
+
+/// The Completed tab: the sprints that ended, and what each got done.
+fn ended(ended: &[Sprint], width: f32, p: &Palette) -> AnyElement {
+    let list = zone("sprints-past", p, |p| past(ended, p));
+    let velocity = zone("sprints-velocity", p, |p| {
+        velocity(ended, &tokens::page(p.mode))
+    });
+    pair(
+        width,
+        ("sprints-in-past", list),
+        ("sprints-in-velocity", velocity),
+    )
+    .into_any_element()
 }
 
 /// Two cards side by side, 1.9 to 1 with the second at least 300 wide; one under the other on a
@@ -536,19 +573,16 @@ fn pair(
 }
 
 /// "Goal: ship sign-in", close under the header, for a sprint that has one.
-fn goal(sprint: Option<&Sprint>, page: &tokens::PageColors) -> Option<Stateful<Div>> {
-    let goal = &sprint.filter(|sprint| !sprint.goal.is_empty())?.goal;
-    let text = SharedString::from(format!("Goal: {goal}"));
-    Some(
-        div()
-            .id("sprints-goal")
-            .role(Role::Label)
-            .aria_label(text.clone())
-            .mt(px(-8.))
-            .text_size(px(13.5))
-            .text_color(page.tx3)
-            .child(text),
-    )
+fn goal(sprint: &Sprint, page: &tokens::PageColors) -> Stateful<Div> {
+    let text = SharedString::from(format!("Goal: {}", sprint.goal));
+    div()
+        .id("sprints-goal")
+        .role(Role::Label)
+        .aria_label(text.clone())
+        .mt(px(-8.))
+        .text_size(px(13.5))
+        .text_color(page.tx3)
+        .child(text)
 }
 
 /// Breadcrumb, the sprint's name, phase and dates, the team, and Complete sprint while one runs.

@@ -2,6 +2,7 @@
 //! the one in focus. Enter opens the issue and marks it read, U toggles read, Shift+U marks
 //! everything read. New ones also toast.
 use crate::components::segmented::{self, Size};
+use crate::theme::wave::zone;
 use std::{collections::HashMap, time::Duration};
 
 use crate::scale::px;
@@ -327,7 +328,10 @@ impl Workspace {
             return div().into_any_element();
         };
         match inbox.items.get(index).cloned() {
-            Some(Item::Group(name)) => group_label(name, &tokens::page(p.mode)),
+            Some(Item::Group(name)) => zone(("inbox-group", index), &p, |p| {
+                div().child(group_label(name, &tokens::page(p.mode)))
+            })
+            .into_any_element(),
             Some(Item::Row(entry)) => {
                 let chosen = inbox.chosen == Some(entry.id);
                 let focus = inbox
@@ -337,10 +341,11 @@ impl Workspace {
                     .clone()
                     .tab_stop(inbox.stop == Some(entry.id));
                 // The design's 2 px under each row: the list measures an item without its margin.
-                div()
-                    .pb(px(2.))
-                    .child(row(&entry, index, chosen, &focus, &p, cx))
-                    .into_any_element()
+                zone(("inbox-row", index), &p, |p| {
+                    let row = row(&entry, index, chosen, &focus, p, cx);
+                    div().pb(px(2.)).child(row)
+                })
+                .into_any_element()
             }
             None => div().into_any_element(),
         }
@@ -714,7 +719,6 @@ pub(super) fn render(
 ) -> Option<AnyElement> {
     this.inbox.as_ref()?;
     let p = theme::palette(cx);
-    let page = tokens::page(p.mode);
     let all = this.inbox_entries();
     let focused = this.focused_row(window);
     let inbox = this.inbox.as_mut()?;
@@ -771,7 +775,9 @@ pub(super) fn render(
         );
         let label = mention::label("Message", state.entity_id(), said.as_ref());
         let look = (blank, stacked);
-        let footer = conversation::composer(&state, label, look, &send, window, &p, cx);
+        let footer = zone("inbox-composer", &p, |p| {
+            conversation::composer(&state, label, look, &send, window, p, cx)
+        });
         let talk = conversation::pane(&conversation, id, (shown, &toggle), &open, footer, &p, cx);
         let details = (shown || leaving)
             .then(|| Details::read(this, issue, id, &conversation))
@@ -795,13 +801,14 @@ pub(super) fn render(
             .h_full()
             .flex()
             .when(stacked, Styled::flex_col)
-            .bg(page.bg)
             .relative()
             .overflow_hidden()
             .child(list)
             .map(|row| match right {
                 Some((talk, aside)) => row.child(talk).child(aside),
-                None => row.child(nothing_chosen(&page)),
+                None => row.child(zone("inbox-nothing", &p, |p| {
+                    nothing_chosen(&tokens::page(p.mode))
+                })),
             })
             .into_any_element(),
     )
@@ -900,9 +907,20 @@ fn list_pane(
         inbox.items[line].id().is_some()
     });
     inbox.stop = stop.and_then(|line| inbox.items[line].id());
-    let tabs = filter_tabs(&inbox.tabs, filter, counts, p, cx);
-    let search = inbox.search.clone();
     let scroll = inbox.scroll.clone();
+    let head = zone("inbox-head", p, |p| {
+        let page = tokens::page(p.mode);
+        div()
+            .pt(px(18.))
+            .px(px(16.))
+            .pb(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(header(unread, &page, p))
+            .child(search_field(&inbox.search, &page))
+            .child(filter_tabs(&inbox.tabs, filter, counts, p, cx))
+    });
     Some(
         div()
             .map(|pane| {
@@ -921,18 +939,7 @@ fn list_pane(
             .flex()
             .flex_col()
             .border_color(page.b1)
-            .child(
-                div()
-                    .pt(px(18.))
-                    .px(px(16.))
-                    .pb(px(12.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.))
-                    .child(header(unread, &page, p))
-                    .child(search_field(&search, &page))
-                    .child(tabs),
-            )
+            .child(head)
             .child(
                 div()
                     .id("inbox-rows")

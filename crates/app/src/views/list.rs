@@ -1414,8 +1414,7 @@ pub(super) fn render(
         .flex_col()
         .min_h_0()
         // Short windows: the header scrolls away and the board or list keeps its height.
-        .overflow_y_scroll()
-        .bg(p.surface);
+        .overflow_y_scroll();
     let project = this.selected.and_then(|id| {
         this.engine
             .model()

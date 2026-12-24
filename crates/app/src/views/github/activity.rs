@@ -23,6 +23,7 @@ use super::{
     },
     Screen,
 };
+use crate::theme::wave::zone;
 use crate::{
     components::segmented::{self, Size},
     icons::Icon,
@@ -241,26 +242,33 @@ pub(super) fn render(
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Option<Lists> {
-    let page = tokens::page(p.mode);
     let all = links(this, project);
-    let strip = strip(&all, p);
+    let strip = zone("git-summary", p, |p| strip(&all, p));
     let counts = [
         all.iter().filter(|link| link.open_pull()).count(),
         all.iter().filter(|link| link.standing_branch()).count(),
     ];
-    let toolbar = toolbar(this, project, counts, window, p, cx);
+    let toolbar = zone("git-toolbar", p, |p| {
+        toolbar(this, project, counts, window, p, cx)
+    });
     let screen = this.github.as_ref()?;
     let list = match screen.tab {
         Tab::Pulls => {
             let connected = !this.engine.model().repos(project).is_empty();
             let groups = pulls(&all, screen);
-            Some(pull_list(this, groups, (connected, may), p, cx))
+            Some(zone("git-pulls", p, |p| {
+                pull_list(this, groups, (connected, may), p, cx)
+            }))
         }
         Tab::Branches => {
             let rows = all.into_iter().filter(Link::standing_branch).collect();
-            Some(branch_table(rows, &page, cx))
+            Some(zone("git-branches", p, |p| {
+                branch_table(rows, &tokens::page(p.mode), cx)
+            }))
         }
-        Tab::Activity => Some(activity_list(all, &page, cx)),
+        Tab::Activity => Some(zone("git-activity", p, |p| {
+            activity_list(all, &tokens::page(p.mode), cx)
+        })),
         Tab::Settings => None,
     };
     Some(Lists {

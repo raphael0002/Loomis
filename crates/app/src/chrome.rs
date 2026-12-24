@@ -3,6 +3,7 @@
 //! drag on empty space moves the window, a double click maximizes it, and hovering Maximize
 //! offers the Snap layouts.
 use crate::scale::px;
+use crate::theme::wave::zone;
 use gpui_kit::{
     AnyElement, Div, ElementId, FontWeight, IntoElement, Role, Stateful, Window, WindowControlArea,
     div, prelude::*,
@@ -36,6 +37,7 @@ pub(crate) fn bar(
         .flex()
         .items_center()
         .bg(p.bar)
+        .children(theme::wave::ground(|mode| Palette::new(mode).bar))
         .border_b_1()
         .border_color(p.border)
         .text_size(px(13.))
@@ -59,7 +61,7 @@ pub(crate) fn bar(
         }))
         .child(div().flex_1())
         .child(right)
-        .child(captions(window, p))
+        .child(zone("captions", p, |p| captions(window, p)))
 }
 
 /// The bar before sign-in: the mark and the app's name, then the theme switch and the caption
@@ -69,20 +71,24 @@ pub(crate) fn plain(window: &Window, p: &Palette) -> Stateful<Div> {
         theme::Mode::Light => ("Switch to dark theme", Icon::Moon),
         theme::Mode::Dark => ("Switch to light theme", Icon::Sun),
     };
-    let right = div().mr(px(2.)).child(
-        button("theme", label, icon, p)
-            .tab_index(0)
-            .relative()
-            .child(spots::name(theme::wave::BUTTON))
-            .on_click(|_, window, cx| theme::wave::toggle(window, cx)),
-    );
-    let left = div()
-        .ml(px(14.))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .child(theme::logo(px(20.), p))
-        .child(div().font_weight(FontWeight::SEMIBOLD).child("Loomis"));
+    let right = zone("bar-right", p, |p| {
+        div().mr(px(2.)).child(
+            button("theme", label, icon, p)
+                .tab_index(0)
+                .relative()
+                .child(spots::name(theme::wave::BUTTON))
+                .on_click(|_, window, cx| theme::wave::toggle(window, cx)),
+        )
+    });
+    let left = zone("bar-left", p, |p| {
+        div()
+            .ml(px(14.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(theme::logo(px(20.), p))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Loomis"))
+    });
     bar(left, None, right, window, p)
 }
 

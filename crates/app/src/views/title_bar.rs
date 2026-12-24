@@ -5,6 +5,7 @@
 pub(super) const HEIGHT: f32 = 40.;
 
 use crate::scale::px;
+use crate::theme::wave::{ground, zone};
 use client::Connection;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, FocusHandle, FontWeight, IntoElement, MouseDownEvent, Rgba,
@@ -113,38 +114,44 @@ pub(super) fn render(
     // smallest, which has no room for the field.
     let width = crate::scale::design(window.viewport_size().width);
     let smallest = width <= 460.;
-    let left = div()
-        .flex()
-        .items_center()
-        .ml(px(8.))
-        .child(switcher(this, &t, &p, cx))
-        .when(!smallest, |left| {
-            left.child(div().w(px(1.)).h(px(16.)).mx(px(6.)).bg(t.bd2))
-                .child(arrow(
-                    "back",
-                    "Back, Alt+Left",
-                    Icon::Back,
-                    this.history.can_go_back().then_some(&f.back),
-                    &t,
-                ))
-                .child(arrow(
-                    "forward",
-                    "Forward, Alt+Right",
-                    Icon::Forward,
-                    this.history.can_go_forward().then_some(&f.forward),
-                    &t,
-                ))
-        });
+    let left = zone("bar-left", &p, |p| {
+        let t = tokens::title_bar(p.mode);
+        div()
+            .flex()
+            .items_center()
+            .ml(px(8.))
+            .child(switcher(this, &t, p, cx))
+            .when(!smallest, |left| {
+                left.child(div().w(px(1.)).h(px(16.)).mx(px(6.)).bg(t.bd2))
+                    .child(arrow(
+                        "back",
+                        "Back, Alt+Left",
+                        Icon::Back,
+                        this.history.can_go_back().then_some(&f.back),
+                        &t,
+                    ))
+                    .child(arrow(
+                        "forward",
+                        "Forward, Alt+Right",
+                        Icon::Forward,
+                        this.history.can_go_forward().then_some(&f.forward),
+                        &t,
+                    ))
+            })
+    });
     let status = *this.engine.watch().borrow();
     let model = this.engine.model();
     let (waiting, unread) = (model.waiting(), model.unread());
     drop(model);
-    let right = div()
-        .flex()
-        .items_center()
-        .child(sync(this, (status, waiting), (&t, &p), cx))
-        .child(theme_switch(&f.theme, p.mode, &t))
-        .child(bell(unread, &f.bell, &t));
+    let right = zone("bar-right", &p, |p| {
+        let t = tokens::title_bar(p.mode);
+        div()
+            .flex()
+            .items_center()
+            .child(sync(this, (status, waiting), (&t, p), cx))
+            .child(theme_switch(&f.theme, p.mode, &t))
+            .child(bell(unread, &f.bell, &t))
+    });
     div()
         .id("title-bar")
         .relative()
@@ -154,6 +161,7 @@ pub(super) fn render(
         .flex()
         .items_center()
         .bg(t.bar)
+        .children(ground(|mode| tokens::title_bar(mode).bar))
         .border_b_1()
         .border_color(t.bd)
         .text_size(px(13.))
@@ -167,11 +175,15 @@ pub(super) fn render(
         )
         .child(left)
         .when(!smallest, |bar| {
-            bar.child(search(this, (&t, &p), width, cx))
+            bar.child(zone("bar-search", &p, |p| {
+                search(this, (&tokens::title_bar(p.mode), p), width, cx)
+            }))
         })
         .child(div().flex_1())
         .child(right)
-        .child(captions(window, &t))
+        .child(zone("captions", &p, |p| {
+            captions(window, &tokens::title_bar(p.mode))
+        }))
 }
 
 /// The workspace's name and mark; opens the workspace menu.
@@ -179,7 +191,7 @@ fn switcher(this: &Workspace, t: &Tokens, p: &Palette, cx: &mut Context<Workspac
     let (name, focus) = (this.title.clone(), &this.title_focus.switcher);
     let open = this.title_menu.is_open(Menu::Workspace);
     let (hov, open_bg) = (t.hov, if open { t.open } else { t.bar.opacity(0.) });
-    let (mark_ink, mark_fill) = mark_colours(p.mode, t);
+    let (mark_ink, mark_fill) = mark_colours(p.mode);
     let button = focusable(div().id("workspace-switcher"), focus)
         .debug_selector(|| "workspace-switcher".to_owned())
         .role(Role::Button)
@@ -219,12 +231,10 @@ fn switcher(this: &Workspace, t: &Tokens, p: &Palette, cx: &mut Context<Workspac
     })
 }
 
-/// The mark's ink and fill: the design's white or near-black on the text colour.
-fn mark_colours(mode: Mode, t: &Tokens) -> (Rgba, Rgba) {
-    match mode {
-        Mode::Light => (tokens::WHITE, t.tx),
-        Mode::Dark => (tokens::INK_DARK, t.tx),
-    }
+/// The mark's ink and fill: the design's white or near-black on the text colour, as a main button.
+fn mark_colours(mode: Mode) -> (Rgba, Rgba) {
+    let page = tokens::page(mode);
+    (page.onpri, page.pri)
 }
 
 /// The box of an open title bar menu; a press anywhere else closes it.
@@ -259,7 +269,7 @@ pub(super) fn rule(p: &Palette) -> Div {
 /// the workspace the client holds and only actions whose screens exist (GAPS W1 to W3).
 fn workspace_menu(this: &Workspace, p: &Palette, cx: &Context<Workspace>) -> Stateful<Div> {
     let (name, page) = (this.title.clone(), tokens::page(p.mode));
-    let (mark_ink, mark_fill) = mark_colours(p.mode, &tokens::title_bar(p.mode));
+    let (mark_ink, mark_fill) = mark_colours(p.mode);
     let mark = |side: f32, round: f32, glyph: f32| {
         div()
             .size(px(side))

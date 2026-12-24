@@ -2,6 +2,7 @@
 //! figures (progress, schedule, hours and, for finance members, money), then Board · List and
 //! New issue. Figures come from `domain` and the same model reads as Time & budget.
 use crate::components::segmented::{self, Size};
+use crate::theme::wave::zone;
 use std::collections::HashMap;
 
 use crate::scale::px;
@@ -41,9 +42,13 @@ pub(super) fn render(
         .px(px(28.))
         .pt(px(22.))
         .pb(px(18.))
-        .child(title(this, project, name, &invite, p, cx))
-        .child(figures(this, project, p))
-        .child(toolbar(this, bar, wide, p, cx))
+        .child(zone("project-title", p, |p| {
+            title(this, project, name, &invite, p, cx)
+        }))
+        .child(zone("figures", p, |p| figures(this, project, p)))
+        .child(zone("project-toolbar", p, |p| {
+            toolbar(this, bar, wide, p, cx)
+        }))
 }
 
 /// Workspace › project, the name and its health, the people and Invite.

@@ -22,6 +22,7 @@ use super::{
     },
     Person, avatar,
 };
+use crate::theme::wave::zone;
 use crate::{
     components::priority,
     icons::Icon,
@@ -153,7 +154,7 @@ pub(in crate::views) fn aside(
 ) -> impl IntoElement + use<> {
     let page = tokens::page(p.mode);
     let panel = details.map(|details| {
-        panel(this, details, floating, p, cx).when(floating, |panel| {
+        zone("inbox-aside", p, |p| panel(this, details, floating, p, cx)).when(floating, |panel| {
             panel
                 .occlude()
                 .shadow(vec![

@@ -6,6 +6,7 @@ mod waiting;
 use std::collections::HashMap;
 
 use crate::scale::px;
+use crate::theme::wave::zone;
 use domain::{
     Day, FocusRange, HomeCounts, IssueId, Money, ProjectId, Standing, WEEK_TARGET_MINUTES,
     WeekHours, WorkflowStateId, home_counts, logged_text, nearest_percent, next_milestone,
@@ -1089,21 +1090,25 @@ pub(super) fn render(
     let home = screen.home.as_mut()?;
     home.listed.extend(tasks.open);
 
-    let strip = strip(
-        "home-week",
-        "Your week",
-        figures(&hours, tasks.counts, budget, p),
-        p,
-    );
-    let next = up_next((tasks.rows, tasks.tabs, subs), home, fit, p, window, cx);
+    let strip = zone("home-week", p, |p| {
+        let figures = figures(&hours, tasks.counts, budget, p);
+        strip("home-week", "Your week", figures, p)
+    });
+    let next = zone("home-next", p, |p| {
+        up_next((tasks.rows, tasks.tabs, subs), home, fit, p, window, cx)
+    });
     let reply = home.reply.as_ref().map(|reply| (reply, said.as_ref()));
-    let waiting = waiting::render(waiting, &slots, reply, p, window, cx);
-    let chart = hours::render(&hours, home.hover_day, &home.days, p, window, cx);
+    let waiting = zone("home-waiting", p, |p| {
+        waiting::render(waiting, &slots, reply, p, window, cx)
+    });
+    let chart = zone("home-hours", p, |p| {
+        hours::render(&hours, home.hover_day, &home.days, p, window, cx)
+    });
     let stack = || div().min_w_0().flex().flex_col().gap(px(16.));
     let left = stack()
         .child(motion::rise_over("home-in-next", next, 0, 300))
         .when(!project_rows.is_empty(), |stack| {
-            let card = projects_card(project_rows, fit, p);
+            let card = zone("home-projects", p, |p| projects_card(project_rows, fit, p));
             stack.child(motion::rise_over("home-in-projects", card, 60, 300))
         });
     let right = stack()
@@ -1128,7 +1133,7 @@ pub(super) fn render(
     Some(
         page_column("mine-page", fit)
             .track_scroll(&scroll)
-            .child(header(&me, p, cx))
+            .child(zone("home-header", p, |p| header(&me, p, cx)))
             .child(motion::rise_over("home-in-strip", strip, 0, 300))
             .child(columns)
             .into_any_element(),

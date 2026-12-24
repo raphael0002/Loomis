@@ -24,6 +24,7 @@ use super::{
     planning::{chat_clock_at, day_at, day_heading, today},
     project_header::avatar_slots,
 };
+use crate::theme::wave::zone;
 use crate::{
     icons::Icon,
     motion,
@@ -279,7 +280,13 @@ pub(super) fn pane(
         conversation
             .lines
             .iter()
-            .map(|line| line_element(line, &page, p))
+            .enumerate()
+            .map(|(at, line)| {
+                zone(("inbox-line", at), p, |p| {
+                    div().child(line_element(line, &tokens::page(p.mode), p))
+                })
+                .into_any_element()
+            })
             .collect()
     };
     div()
@@ -296,7 +303,9 @@ pub(super) fn pane(
         .min_h_0()
         .flex()
         .flex_col()
-        .child(header(conversation, notification, details, open, p, cx))
+        .child(zone("inbox-talk", p, |p| {
+            header(conversation, notification, details, open, p, cx)
+        }))
         .child(
             div()
                 .id("inbox-log")

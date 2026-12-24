@@ -26,6 +26,7 @@ use super::{
     },
     Target as Line,
 };
+use crate::theme::wave::{shade, shaded};
 use crate::{
     components::priority::bar_colours, icons::Icon, scale::px, spots, theme, theme::StatusLook, ui,
     ui::tokens,
@@ -654,41 +655,45 @@ pub(in crate::views) fn lines(
 ) -> AnyElement {
     let (count, height) = (ids.len(), px(ROW));
     let workspace = cx.entity();
+    // The rows are drawn after the card they are in, in its colours.
+    let light = shade();
     canvas(
         move |bounds, window, cx| {
             let seen = window.content_mask().bounds;
             let (from, to) = (seen.top() - height * SPARE, seen.bottom() + height * SPARE);
-            let mut rows = workspace.update(cx, |this, cx| {
-                let focused = this
-                    .mine
-                    .as_mut()
-                    .and_then(|screen| screen.follow(&ids, bounds, height, window, cx));
-                let near = |at: usize| {
-                    at == 0
-                        || at + 1 == count
-                        || focused.is_some_and(|focused| focused.abs_diff(at) <= 1)
-                        || (from..to).contains(&(bounds.top() + height * at))
-                };
-                let drawn = ids.iter().enumerate().filter(|(at, _)| near(*at));
-                let drawn: Vec<(usize, IssueId)> = drawn.map(|(at, id)| (at, *id)).collect();
-                let tasks = tasks_of(this, drawn.iter().map(|(_, id)| *id), &subs);
-                let p = theme::palette(cx);
-                let mut rows = Vec::with_capacity(tasks.len());
-                for task in &tasks {
-                    let at = drawn.iter().find(|(_, id)| *id == task.id);
-                    let (Some((at, _)), Some(screen)) = (at, &mut this.mine) else {
-                        continue;
+            let mut rows = shaded(light, || {
+                workspace.update(cx, |this, cx| {
+                    let focused = this
+                        .mine
+                        .as_mut()
+                        .and_then(|screen| screen.follow(&ids, bounds, height, window, cx));
+                    let near = |at: usize| {
+                        at == 0
+                            || at + 1 == count
+                            || focused.is_some_and(|focused| focused.abs_diff(at) <= 1)
+                            || (from..to).contains(&(bounds.top() + height * at))
                     };
-                    let focus = screen.row_focus(Line::Issue(task.id), cx);
-                    let marks = screen.work.as_ref().map(|work| Marks {
-                        chosen: work.chosen.contains(&task.id),
-                        dragged: work.dragged == Some(task.id),
-                    });
-                    let look = (fit, marks, round && at + 1 == count);
-                    let top = bounds.top() + height * *at;
-                    rows.push((top, row(task, &focus, look, &p, window, cx)));
-                }
-                rows
+                    let drawn = ids.iter().enumerate().filter(|(at, _)| near(*at));
+                    let drawn: Vec<(usize, IssueId)> = drawn.map(|(at, id)| (at, *id)).collect();
+                    let tasks = tasks_of(this, drawn.iter().map(|(_, id)| *id), &subs);
+                    let p = theme::palette(cx);
+                    let mut rows = Vec::with_capacity(tasks.len());
+                    for task in &tasks {
+                        let at = drawn.iter().find(|(_, id)| *id == task.id);
+                        let (Some((at, _)), Some(screen)) = (at, &mut this.mine) else {
+                            continue;
+                        };
+                        let focus = screen.row_focus(Line::Issue(task.id), cx);
+                        let marks = screen.work.as_ref().map(|work| Marks {
+                            chosen: work.chosen.contains(&task.id),
+                            dragged: work.dragged == Some(task.id),
+                        });
+                        let look = (fit, marks, round && at + 1 == count);
+                        let top = bounds.top() + height * *at;
+                        rows.push((top, row(task, &focus, look, &p, window, cx)));
+                    }
+                    rows
+                })
             });
             for (top, row) in &mut rows {
                 let space = size(bounds.size.width.into(), height.into());

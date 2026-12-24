@@ -4,6 +4,7 @@
 use std::f32::consts::FRAC_PI_2;
 
 use crate::scale::px;
+use crate::theme::wave::zone;
 use domain::{Currency, Money, Portfolio, ProjectId, Spend, grouped, nearest_percent, portfolio};
 use gpui_kit::{
     AnyElement, BoxShadow, ClickEvent, Div, FocusHandle, FontWeight, MouseDownEvent, Rgba, Role,
@@ -390,7 +391,6 @@ pub(super) fn render(
 ) -> Option<AnyElement> {
     this.reports.as_ref()?;
     let p = theme::palette(cx);
-    let page = tokens::page(p.mode);
     let report = this.report();
     let team = this.team();
     let open = this.open_report(today());
@@ -407,10 +407,14 @@ pub(super) fn render(
     let seg = screen
         .seg
         .or_else(|| screen.legend.iter().position(|row| row.is_focused(window)));
-    let header = header(workspace, &team, &report, &page, &p);
-    let toolbar = toolbar(&report, screen, &p, cx);
-    let table = table(&report, open, screen, &p, cx);
-    let donut = donut(&report, screen.measure, (seg, &screen.legend), &p, cx);
+    let header = zone("reports-header", &p, |p| {
+        header(workspace, &team, &report, &tokens::page(p.mode), p)
+    });
+    let toolbar = zone("reports-toolbar", &p, |p| toolbar(&report, screen, p, cx));
+    let table = zone("reports-table", &p, |p| table(&report, open, screen, p, cx));
+    let donut = zone("reports-donut", &p, |p| {
+        donut(&report, screen.measure, (seg, &screen.legend), p, cx)
+    });
     // `.g2`: 1.9 to 1, one column once the page is under 900 px.
     let columns = div()
         .flex()
@@ -443,7 +447,6 @@ pub(super) fn render(
             .h_full()
             .overflow_y_scroll()
             .track_scroll(&screen.scroll)
-            .bg(page.bg)
             .child(
                 div()
                     .pt(px(22.))
@@ -455,7 +458,7 @@ pub(super) fn render(
                     .child(header)
                     .child(motion::rise_over(
                         "reports-totals-in",
-                        totals(&report, &p),
+                        zone("reports-totals", &p, |p| totals(&report, p)),
                         0,
                         300,
                     ))

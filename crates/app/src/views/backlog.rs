@@ -35,6 +35,7 @@ use super::{
     },
     team,
 };
+use crate::theme::wave::zone;
 use crate::{
     components::segmented::{self, Size},
     icons::Icon,
@@ -554,7 +555,6 @@ pub(super) fn render(
 ) -> Option<AnyElement> {
     this.backlog.as_ref()?;
     let p = theme::palette(cx);
-    let page = tokens::page(p.mode);
     let project = this.selected?;
     let width = this.page_width(window);
     let (may_plan, may_start) = this.may_plan(project);
@@ -565,12 +565,10 @@ pub(super) fn render(
     let people = screen.people.clone();
     let planned = target.as_ref().map_or(&[][..], |target| &target.items[..]);
     let counts = type_counts(planned, &backlog);
-    let strip = kit::figures(
-        "backlog-health",
-        "Backlog health",
-        health(planned, &backlog, target.as_ref(), &p),
-        &p,
-    );
+    let strip = zone("backlog-health", &p, |p| {
+        let figures = health(planned, &backlog, target.as_ref(), p);
+        kit::figures("backlog-health", "Backlog health", figures, p)
+    });
     let summary = format!(
         "{} \u{b7} {}",
         count(counts[0]),
@@ -601,20 +599,26 @@ pub(super) fn render(
     );
     // Not `backlog_order`, which would read every issue again.
     let listed = [&backlog_rows.0[..], &sprint_rows.0[..]].concat();
-    let toolbar = toolbar(this, counts, window, &p, cx);
-    let header = header(this, project, summary, &p, cx);
-    let left = rest_card(this, backlog_rows, rest, (may_plan, window), &p, cx);
-    let right = match &target {
+    let toolbar = zone("backlog-toolbar", &p, |p| {
+        toolbar(this, counts, window, p, cx)
+    });
+    let header = zone("backlog-header", &p, |p| {
+        header(this, project, summary, p, cx)
+    });
+    let left = zone("backlog-rest", &p, |p| {
+        rest_card(this, backlog_rows, rest, (may_plan, window), p, cx)
+    });
+    let right = zone("backlog-sprint", &p, |p| match &target {
         Some(target) => sprint_card(
             this,
             target,
             sprint_rows,
             (capacity, may_start, from_sprint == Some(false)),
-            &p,
+            p,
             cx,
         ),
-        None => no_sprint(this, may_start, &p, cx),
-    };
+        None => no_sprint(this, may_start, p, cx),
+    });
     let bar = picks::bulk_bar(this, &listed, &p, cx);
     let screen = this.backlog.as_ref()?;
     let scroll = div()
@@ -645,7 +649,6 @@ pub(super) fn render(
         .flex_1()
         .min_w_0()
         .h_full()
-        .bg(page.bg)
         .on_action(cx.listener(|this, _: &ChooseAll, _, cx| this.pick_backlog(cx)))
         .child(scroll)
         .children(bar);

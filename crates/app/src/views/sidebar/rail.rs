@@ -1,5 +1,6 @@
 //! The collapsed sidebar: a 68 px rail of icons, each named in a tooltip.
 use crate::scale::px;
+use crate::theme::wave::{ground, zone};
 use crate::ui::tokens;
 use gpui_kit::{
     Div, ElementId, FocusHandle, Role, SharedString, Stateful, Window, div, prelude::*,
@@ -32,90 +33,94 @@ fn button(
     focus: &FocusHandle,
     p: &Palette,
 ) -> Stateful<Div> {
-    let (fill, ring) = (
-        if current {
-            tokens::sidebar(p.mode).act
-        } else {
-            tokens::sidebar(p.mode).hov
-        },
-        crate::ui::tokens::FOCUS_RING,
-    );
-    let control = div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
-        .role(Role::Button)
-        .aria_label(label)
-        .when(current, |control| control.aria_description("Current page"))
-        .track_focus(focus)
-        .relative()
-        .flex_none()
-        .w(px(40.))
-        .h(px(36.))
-        .rounded(px(9.))
-        .border_1()
-        .border_color(gpui_kit::transparent_black())
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .when(current, |b| b.bg(tokens::sidebar(p.mode).act))
-        .child(ui::hover_fill(
-            (ElementId::from(id), "fill"),
-            9.,
-            fill.opacity(0.),
-            fill,
-        ))
-        .focus_visible(move |style| style.border_color(ring))
-        .child(ui::icon(
-            glyph,
-            16.,
+    zone(id, p, |p| {
+        let (fill, ring) = (
             if current {
-                tokens::sidebar(p.mode).tx
+                tokens::sidebar(p.mode).act
             } else {
-                tokens::sidebar(p.mode).mu
+                tokens::sidebar(p.mode).hov
             },
-        ));
-    let name = label.split(',').next().unwrap_or(label);
-    tip(control, name.to_owned())
-}
-
-/// The primary Create task button.
-fn create_button(focus: &FocusHandle, p: &Palette) -> Stateful<Div> {
-    let ring = crate::ui::tokens::FOCUS_RING;
-    tip(
-        div()
-            .id("rail-create")
-            .debug_selector(|| "rail-create".to_owned())
+            crate::ui::tokens::FOCUS_RING,
+        );
+        let control = div()
+            .id(id)
+            .debug_selector(move || id.to_owned())
             .role(Role::Button)
-            .aria_label("Create task, C")
+            .aria_label(label)
+            .when(current, |control| control.aria_description("Current page"))
             .track_focus(focus)
+            .relative()
             .flex_none()
             .w(px(40.))
             .h(px(36.))
-            .mb(px(10.))
             .rounded(px(9.))
             .border_1()
             .border_color(gpui_kit::transparent_black())
-            .relative()
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .focus_visible(move |style| style.border_color(ring))
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
+            .when(current, |b| b.bg(tokens::sidebar(p.mode).act))
             .child(ui::hover_fill(
-                "rail-create-fill",
+                (ElementId::from(id), "fill"),
                 9.,
-                tokens::sidebar(p.mode).pri,
-                crate::motion::lerp_color(
-                    tokens::sidebar(p.mode).pri,
-                    tokens::sidebar(p.mode).on_pri,
-                    0.12,
-                ),
+                fill.opacity(0.),
+                fill,
             ))
-            .child(ui::icon(Icon::Plus, 16., tokens::sidebar(p.mode).on_pri)),
-        "Create task",
-    )
+            .focus_visible(move |style| style.border_color(ring))
+            .child(ui::icon(
+                glyph,
+                16.,
+                if current {
+                    tokens::sidebar(p.mode).tx
+                } else {
+                    tokens::sidebar(p.mode).mu
+                },
+            ));
+        let name = label.split(',').next().unwrap_or(label);
+        tip(control, name.to_owned())
+    })
+}
+
+/// The primary Create task button.
+fn create_button(focus: &FocusHandle, p: &Palette) -> Stateful<Div> {
+    zone("rail-create", p, |p| {
+        let ring = crate::ui::tokens::FOCUS_RING;
+        tip(
+            div()
+                .id("rail-create")
+                .debug_selector(|| "rail-create".to_owned())
+                .role(Role::Button)
+                .aria_label("Create task, C")
+                .track_focus(focus)
+                .flex_none()
+                .w(px(40.))
+                .h(px(36.))
+                .mb(px(10.))
+                .rounded(px(9.))
+                .border_1()
+                .border_color(gpui_kit::transparent_black())
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .focus_visible(move |style| style.border_color(ring))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
+                .child(ui::hover_fill(
+                    "rail-create-fill",
+                    9.,
+                    tokens::sidebar(p.mode).pri,
+                    crate::motion::lerp_color(
+                        tokens::sidebar(p.mode).pri,
+                        tokens::sidebar(p.mode).on_pri,
+                        0.12,
+                    ),
+                ))
+                .child(ui::icon(Icon::Plus, 16., tokens::sidebar(p.mode).on_pri)),
+            "Create task",
+        )
+    })
 }
 
 /// The bordered button that opens the full sidebar.
@@ -387,7 +392,7 @@ pub(super) fn render(
     let create = this.sidebar.keyed(&"rail-create".into(), cx);
     let pages = pages(this, &p, window, cx);
     let shortcuts = shortcuts(this, &p, window, cx);
-    let timer = timer(this, &p, cx);
+    let timer = zone("rail-timer", &p, |p| timer(this, p, cx));
     div()
         .id("rail")
         .role(Role::Navigation)
@@ -404,8 +409,9 @@ pub(super) fn render(
         .pt(px(14.))
         .pb(px(10.))
         .bg(tokens::sidebar(p.mode).bg)
+        .children(ground(|mode| tokens::sidebar(mode).bg))
         .text_color(tokens::sidebar(p.mode).tx)
-        .child(expand_button(&expand, &p))
+        .child(zone("rail-expand", &p, |p| expand_button(&expand, p)))
         .child(create_button(&create, &p))
         .child(pages)
         .child(
@@ -433,9 +439,9 @@ pub(super) fn render(
             |focus, at, _| focus.rail_scroll.scroll_to_item(at),
             cx,
         ))
-        .child(workspaces(this, &p, cx))
+        .child(zone("rail-workspaces", &p, |p| workspaces(this, p, cx)))
         .child(timer)
-        .child(account(this, &p, cx))
+        .child(zone("rail-account", &p, |p| account(this, p, cx)))
 }
 
 /// The workspace switcher as a column (`Sidebar.dc.html:136`): 32 × 28 radios, each named in a

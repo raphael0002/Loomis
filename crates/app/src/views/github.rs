@@ -11,6 +11,7 @@ pub(in crate::views) use connect::Connect;
 use std::collections::HashMap;
 
 use crate::scale::px;
+use crate::theme::wave::zone;
 use domain::{Action, GitLinkId, ProjectId, RepoId, Target, branch_name, can, repo_name};
 use gpui_kit::{
     AnyElement, ClipboardItem, Div, Entity, FocusHandle, FontWeight, Role, SharedString, Stateful,
@@ -572,7 +573,6 @@ pub(super) fn render(
 ) -> Option<AnyElement> {
     this.github.as_ref()?;
     let p = theme::palette(cx);
-    let page = tokens::page(p.mode);
     let project = this.selected?;
     let may = this.may_connect(project);
     let (key, name, repos) = {
@@ -603,7 +603,13 @@ pub(super) fn render(
     let known = |id: &RepoId| repos.iter().any(|repo| repo.id == *id);
     screen.rows.retain(|id, _| known(id));
     screen.repo = screen.repo.filter(known);
-    let header = header([this.title.clone(), name.into()], repos.len(), &page);
+    let header = zone("github-header", &p, |p| {
+        header(
+            [this.title.clone(), name.into()],
+            repos.len(),
+            &tokens::page(p.mode),
+        )
+    });
     let lists = activity::render(this, project, may, window, &p, cx)?;
     let body = match lists.list {
         Some(list) => rise("git-list-in", list, 0).into_any_element(),
@@ -622,7 +628,6 @@ pub(super) fn render(
             .h_full()
             .overflow_y_scroll()
             .track_scroll(&screen.walk.scroll)
-            .bg(page.bg)
             .child(
                 div()
                     .pt(px(22.))

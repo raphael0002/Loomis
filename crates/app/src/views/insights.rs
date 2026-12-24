@@ -6,6 +6,7 @@
 use std::cmp::Ordering;
 
 use crate::scale::px;
+use crate::theme::wave::zone;
 use client::{Insights as Loaded, InsightsOf};
 use domain::{
     Action, Day, ProjectId, Target, can, change, days_tenths, median_between, parse_dates,
@@ -702,7 +703,6 @@ pub(super) fn render(
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     let p = theme::palette(cx);
-    let page = tokens::page(p.mode);
     let board = this.insights_board()?;
     let workspace = this.title.clone();
     let screen = this.insights.as_ref()?;
@@ -710,7 +710,9 @@ pub(super) fn render(
     let scroll = screen.scroll.clone();
     let (weeks, metric, hov, project) = (screen.weeks, screen.metric, screen.hov, screen.project);
     let names = (workspace, board.name.as_deref());
-    let head = header(screen, names, &board.projects, &p, cx);
+    let head = zone("insights-header", &p, |p| {
+        header(screen, names, &board.projects, p, cx)
+    });
     let mut column = div()
         .pt(px(22.))
         .px(px(28.))
@@ -726,13 +728,17 @@ pub(super) fn render(
         column = column
             .child(motion::rise_in(
                 "insights-strip-in",
-                strip(&ready.measures, metric, &screen.tiles, &p, cx),
+                zone("insights-strip", &p, |p| {
+                    strip(&ready.measures, metric, &screen.tiles, p, cx)
+                }),
                 0,
             ))
             .children(shown.map(|m| {
                 motion::rise_in(
                     "insights-weekly-in",
-                    weekly_card(m, (weeks, Part::Week.at(hov)), board.today, &p, cx),
+                    zone("insights-weekly", &p, |p| {
+                        weekly_card(m, (weeks, Part::Week.at(hov)), board.today, p, cx)
+                    }),
                     0,
                 )
             }))
@@ -746,15 +752,15 @@ pub(super) fn render(
         } else {
             "Insights are for project members."
         };
-        column = column.child(
+        column = column.child(zone("insights-state", &p, |p| {
             div()
                 .id("insights-state")
                 .role(Role::Label)
                 .aria_label(text)
                 .text_size(px(13.))
-                .text_color(page.mu)
-                .child(text),
-        );
+                .text_color(tokens::page(p.mode).mu)
+                .child(text)
+        }));
     }
     Some(
         div()
@@ -769,7 +775,6 @@ pub(super) fn render(
             .h_full()
             .overflow_y_scroll()
             .track_scroll(&scroll)
-            .bg(page.bg)
             .child(column)
             .into_any_element(),
     )
@@ -1166,12 +1171,16 @@ fn flow_row(
     pair(
         motion::rise_in(
             "insights-flow-in",
-            charts::flow_card(&ready.flow, weeks, Part::Flow.at(hov), p, cx),
+            zone("insights-flow", p, |p| {
+                charts::flow_card(&ready.flow, weeks, Part::Flow.at(hov), p, cx)
+            }),
             0,
         ),
         motion::rise_in(
             "insights-finish-in",
-            charts::finish_card(&ready.done, weeks, Part::Dot.at(hov), p, cx),
+            zone("insights-finish", p, |p| {
+                charts::finish_card(&ready.done, weeks, Part::Dot.at(hov), p, cx)
+            }),
             40,
         ),
     )
@@ -1184,12 +1193,16 @@ fn stages_row(ready: &Ready, one: bool, p: &theme::Palette) -> Div {
     pair(
         motion::rise_in(
             "insights-stages-in",
-            stages::stages_card(&ready.stages, median, p),
+            zone("insights-stages", p, |p| {
+                stages::stages_card(&ready.stages, median, p)
+            }),
             70,
         ),
         motion::rise_in(
             "insights-people-in",
-            stages::people_card(&ready.people, one, p),
+            zone("insights-people", p, |p| {
+                stages::people_card(&ready.people, one, p)
+            }),
             100,
         ),
     )

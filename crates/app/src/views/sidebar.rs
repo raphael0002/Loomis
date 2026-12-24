@@ -2,6 +2,7 @@
 //! projects as a tree (each opens to its pages and milestones), the timer card, the workspace
 //! switcher and the account. Ctrl+\ collapses it to a 68 px rail; the left edge then peeks the
 //! whole sidebar over the content. Its right edge drags between `MIN_WIDTH` and `MAX_WIDTH`.
+use crate::theme::wave::{ground, zone};
 use crate::ui::tokens;
 use std::{
     collections::{HashMap, HashSet},
@@ -610,21 +611,20 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .gap(px(14.))
         .px(px(10.))
         .pb(px(BODY_END))
-        .child(nav(this, *mine, &p, window, cx))
-        .child(tree::render(this, &all, counts, &p, window, cx));
+        .child(zone("sidebar-nav", &p, |p| nav(this, *mine, p, window, cx)))
+        .child(zone("sidebar-tree", &p, |p| {
+            tree::render(this, &all, counts, p, window, cx)
+        }));
     // The design's body ends with the timer card (gap 14 above, padding 12 below), then the
     // workspace switcher. Here the card stays put while the list above it scrolls.
     let bottom = div()
         .flex_none()
         .flex()
         .flex_col()
-        .child(
-            div()
-                .pt(px(2.))
-                .pb(px(12.))
-                .child(super::time::chip(this, &p, window, cx)),
-        )
-        .child(workspaces(this, &p, window));
+        .child(div().pt(px(2.)).pb(px(12.)).child(zone("timer", &p, |p| {
+            div().child(super::time::chip(this, p, window, cx))
+        })))
+        .child(zone("workspaces", &p, |p| workspaces(this, p, window)));
     div()
         .id("sidebar")
         .debug_selector(|| "sidebar".to_owned())
@@ -647,12 +647,13 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .flex()
         .flex_col()
         .bg(tokens::sidebar(p.mode).bg)
+        .children(ground(|mode| tokens::sidebar(mode).bg))
         .text_size(px(13.5))
         .text_color(tokens::sidebar(p.mode).tx)
-        .child(top(this, &p))
+        .child(zone("sidebar-top", &p, |p| top(this, p)))
         .child(body)
         .child(bottom)
-        .child(account(this, cx))
+        .child(zone("account", &p, |p| account(this, p, cx)))
         .child(resize_edge(&this.sidebar.splitter, cx))
 }
 
@@ -734,26 +735,28 @@ fn nav_page(
     focus: &FocusHandle,
     p: &theme::Palette,
 ) -> Stateful<Div> {
-    row(id, Role::Button, label, focus, current, p)
-        .debug_selector(move || id.to_owned())
-        .gap(px(10.))
-        .px(px(10.))
-        .text_color(if current {
-            tokens::sidebar(p.mode).tx
-        } else {
-            tokens::sidebar(p.mode).tx2
-        })
-        .when(current, |row| row.font_weight(FontWeight::MEDIUM))
-        .child(ui::icon(
-            glyph,
-            16.,
-            if current {
+    zone(id, p, |p| {
+        row(id, Role::Button, label, focus, current, p)
+            .debug_selector(move || id.to_owned())
+            .gap(px(10.))
+            .px(px(10.))
+            .text_color(if current {
                 tokens::sidebar(p.mode).tx
             } else {
-                tokens::sidebar(p.mode).mu
-            },
-        ))
-        .child(div().flex_1().child(name))
+                tokens::sidebar(p.mode).tx2
+            })
+            .when(current, |row| row.font_weight(FontWeight::MEDIUM))
+            .child(ui::icon(
+                glyph,
+                16.,
+                if current {
+                    tokens::sidebar(p.mode).tx
+                } else {
+                    tokens::sidebar(p.mode).mu
+                },
+            ))
+            .child(div().flex_1().child(name))
+    })
 }
 
 /// The main pages, in the design's order: Home, Inbox, My tasks, Timesheet, Reports, Insights
@@ -1016,12 +1019,11 @@ fn count(n: usize) -> String {
 
 /// The profile footer (`Sidebar.dc.html:112`): avatar with its presence dot, name and email,
 /// and ⋯. The whole row opens the account menu: Settings and Sign out.
-fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
-    let p = theme::palette(cx);
+fn account(this: &Workspace, p: &theme::Palette, cx: &mut Context<Workspace>) -> Div {
     let t = tokens::sidebar(p.mode);
     let open = this.title_menu.is_open(Menu::Account);
     let (hov, ring) = (t.hov, tokens::FOCUS_RING);
-    let avatar = profile_avatar(this, 30., &p);
+    let avatar = profile_avatar(this, 30., p);
     let label = account_label(this);
     // The 1 px focus border comes out of the design's 7 x 8 padding, so the row stays 44 px.
     let row = div()
@@ -1081,7 +1083,7 @@ fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
             div()
                 .relative()
                 .child(row)
-                .when(open, |row| row.child(account_menu(this, &p, cx))),
+                .when(open, |row| row.child(account_menu(this, p, cx))),
         )
 }
 

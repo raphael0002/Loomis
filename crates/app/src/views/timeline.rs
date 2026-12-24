@@ -26,6 +26,7 @@ use super::{
     planning::today,
     sprints::{kit, menu::Menus},
 };
+use crate::theme::wave::zone;
 use crate::{
     scale::{design, px},
     theme::{self, Palette},
@@ -655,7 +656,6 @@ pub(super) fn render(
     this.timeline.as_ref()?;
     let project = this.selected?;
     let p = theme::palette(cx);
-    let page = tokens::page(p.mode);
     let plan = this.timeline_plan(project)?;
     let view = this.timeline_view(&plan, window)?;
     let links = Rc::new(chart::links(this, &plan, &view, &p));
@@ -663,7 +663,9 @@ pub(super) fn render(
     screen.links = links;
     let focus = screen.focus.clone();
     let critical = screen.show.contains(&Show::Critical);
-    let head = head::render(this, project, &plan, window, &p, cx);
+    let head = zone("timeline-head", &p, |p| {
+        head::render(this, project, &plan, window, p, cx)
+    });
     let grid = grid(this, &plan, view, &p, cx)?;
     let menu = menus::bar_menu(this, &plan, &p, cx);
     let settings = settings::render(this, &p, cx);
@@ -686,20 +688,19 @@ pub(super) fn render(
             .h_full()
             .flex()
             .flex_col()
-            .bg(page.bg)
             .overflow_hidden()
             .child(head)
             .child(grid)
-            .child(
+            .child(zone("timeline-help", &p, |p| {
                 div()
                     .flex_none()
                     .px(px(28.))
                     .pt(px(10.))
                     .pb(px(16.))
                     .text_size(px(12.5))
-                    .text_color(page.mu)
-                    .child(help),
-            )
+                    .text_color(tokens::page(p.mode).mu)
+                    .child(help)
+            }))
             .children(menu)
             .children(settings)
             .into_any_element(),
@@ -774,6 +775,7 @@ fn grid(
             .flex_col()
             .border_t_1()
             .border_color(page.b1)
+            .bg(page.bg)
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 this.scroll_chart(event, cx);
             }))
