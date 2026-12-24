@@ -100,6 +100,13 @@ pub(crate) fn touches(row: &Row, scope: InsightsOf) -> bool {
         | Row::Webhook(_)
         | Row::Invitation(_)
         | Row::Workspace(_)
+        | Row::Channel(_)
+        | Row::ChannelMember(_)
+        | Row::ChannelRead(_)
+        | Row::ChannelNotify(_)
+        | Row::Message(_)
+        | Row::SavedMessage(_)
+        | Row::ChatNotice(_)
         | Row::Unknown => false,
     }
 }

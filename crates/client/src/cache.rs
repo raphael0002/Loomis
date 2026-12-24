@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 /// Bump when the tables change or `Row` gains a kind or field this build stores. Older caches are
 /// dropped and refilled, so what an older build skipped as unknown is fetched again.
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 /// Another app instance may hold the write lock briefly.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -171,7 +171,11 @@ impl Cache {
     }
 
     /// Writes `changes` and moves the cursor forward to `up_to`, all or nothing.
-    pub(crate) fn apply(&mut self, changes: &[Change], up_to: i64) -> Result<(), CacheError> {
+    pub(crate) fn apply<'a>(
+        &mut self,
+        changes: impl IntoIterator<Item = &'a Change>,
+        up_to: i64,
+    ) -> Result<(), CacheError> {
         let tx = self.conn.transaction()?;
         for change in changes {
             upsert(&tx, &change.row)?;
@@ -329,13 +333,8 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
         Row::Invitation(row) => Some(("invitation", row.id.as_uuid())),
         Row::View(view) => Some(("view", view.id.as_uuid())),
         Row::ProjectMember(member) => {
-            let pair = Sha256::new()
-                .chain_update(member.project.as_uuid().as_bytes())
-                .chain_update(member.user.as_uuid().as_bytes())
-                .finalize();
-            let mut id = [0; 16];
-            id.copy_from_slice(&pair[..16]);
-            Some(("project_member", Uuid::from_bytes(id)))
+            let id = pair(member.project.as_uuid(), member.user.as_uuid());
+            Some(("project_member", id))
         }
         // Threads load when an issue is opened, never from the cache.
         Row::Comment(_) | Row::Reaction(_) | Row::Purged(_) | Row::Unknown => None,
@@ -359,13 +358,8 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
         Row::Template(template) => Some(("template", template.id.as_uuid())),
         Row::Webhook(hook) => Some(("webhook", hook.id.as_uuid())),
         Row::Dependency(edge) => {
-            let pair = Sha256::new()
-                .chain_update(edge.blocker.as_uuid().as_bytes())
-                .chain_update(edge.blocked.as_uuid().as_bytes())
-                .finalize();
-            let mut id = [0; 16];
-            id.copy_from_slice(&pair[..16]);
-            Some(("dependency", Uuid::from_bytes(id)))
+            let id = pair(edge.blocker.as_uuid(), edge.blocked.as_uuid());
+            Some(("dependency", id))
         }
         Row::MilestoneLink(row) => {
             let mut pair = Sha256::new();
@@ -393,12 +387,36 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
             id.copy_from_slice(&pair[..16]);
             Some(("week_approval", Uuid::from_bytes(id)))
         }
+        Row::Channel(channel) => Some(("channel", channel.id.as_uuid())),
+        Row::ChannelMember(row) => {
+            let id = pair(row.channel.as_uuid(), row.user.as_uuid());
+            Some(("channel_member", id))
+        }
+        Row::ChannelRead(row) => {
+            let id = pair(row.channel.as_uuid(), row.user.as_uuid());
+            Some(("channel_read", id))
+        }
+        Row::ChannelNotify(row) => Some(("channel_notify", row.channel.as_uuid())),
+        Row::Message(message) => Some(("message", message.id.as_uuid())),
+        Row::SavedMessage(saved) => Some(("saved_message", saved.message.as_uuid())),
+        Row::ChatNotice(notice) => Some(("chat_notice", notice.id.as_uuid())),
         // One per workspace, and each workspace has its own cache.
         Row::Currency(_) => Some(("currency", Uuid::nil())),
         Row::TimeZone(_) => Some(("time_zone", Uuid::nil())),
         Row::Calendar(_) => Some(("calendar", Uuid::nil())),
         Row::Workspace(_) => Some(("workspace", Uuid::nil())),
     }
+}
+
+/// One id for a row that has two.
+fn pair(first: Uuid, second: Uuid) -> Uuid {
+    let hash = Sha256::new()
+        .chain_update(first.as_bytes())
+        .chain_update(second.as_bytes())
+        .finalize();
+    let mut id = [0; 16];
+    id.copy_from_slice(&hash[..16]);
+    Uuid::from_bytes(id)
 }
 
 fn enqueue(conn: &Connection, mutation: &Mutation) -> Result<(), CacheError> {

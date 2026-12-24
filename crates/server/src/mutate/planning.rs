@@ -420,6 +420,7 @@ impl Write {
                 (project, Some(issue), assignee, Action::Comment)
             }
             protocol::AttachTo::Project(project) => (project, None, None, Action::EditIssue),
+            protocol::AttachTo::Channel(_) => return Err(reject(RejectCode::Invalid)),
         };
         let (actor, visibility) = self.in_project(project).await?;
         let target = Target {

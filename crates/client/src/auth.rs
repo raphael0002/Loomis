@@ -424,7 +424,7 @@ impl Auth {
 }
 
 /// The media type a file name suggests; the server stores it only as a download hint.
-fn mime_for(name: &str) -> &'static str {
+pub(crate) fn mime_for(name: &str) -> &'static str {
     let extension = name
         .rsplit_once('.')
         .map(|(_, extension)| extension.to_ascii_lowercase());

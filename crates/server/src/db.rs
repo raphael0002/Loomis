@@ -282,6 +282,13 @@ pub(crate) async fn log_change(
         Row::Role(_) => "role",
         Row::Invitation(_) => "invitation",
         Row::Workspace(_) => "workspace",
+        Row::Channel(_) => "channel",
+        Row::ChannelMember(_) => "channel_member",
+        Row::ChannelRead(_) => "channel_read",
+        Row::ChannelNotify(_) => "channel_notify",
+        Row::Message(_) => "message",
+        Row::SavedMessage(_) => "saved_message",
+        Row::ChatNotice(_) => "chat_notice",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
     let sync_id = sqlx::query_scalar!(

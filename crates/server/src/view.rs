@@ -142,7 +142,14 @@ impl View {
             Row::Currency(_) => self.rates() || self.budgets(),
             Row::TimeZone(_) | Row::Calendar(_) | Row::Role(_) | Row::Workspace(_) => true,
             Row::Invitation(_) => can_invite(&self.actor),
-            Row::Unknown => false,
+            Row::Channel(_)
+            | Row::ChannelMember(_)
+            | Row::ChannelRead(_)
+            | Row::ChannelNotify(_)
+            | Row::Message(_)
+            | Row::SavedMessage(_)
+            | Row::ChatNotice(_)
+            | Row::Unknown => false,
         }
     }
 
@@ -188,6 +195,13 @@ impl View {
             | Row::Calendar(_)
             | Row::Webhook(_)
             | Row::Invitation(_)
+            | Row::Channel(_)
+            | Row::ChannelMember(_)
+            | Row::ChannelRead(_)
+            | Row::ChannelNotify(_)
+            | Row::Message(_)
+            | Row::SavedMessage(_)
+            | Row::ChatNotice(_)
             | Row::Unknown => false,
         })
     }

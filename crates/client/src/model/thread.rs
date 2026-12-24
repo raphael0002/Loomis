@@ -189,6 +189,7 @@ impl Model {
                 .get(&comment.issue)
                 .is_some_and(|h| !h.has_older() || comment.created_ms >= h.since_ms),
             Row::Reaction(reaction) => self.histories.contains_key(&reaction.issue),
+            Row::Message(message) => self.keeps_message(message),
             _ => true,
         }
     }

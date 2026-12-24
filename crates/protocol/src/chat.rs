@@ -1,0 +1,216 @@
+//! Chat on the wire: channels, their people, messages, and what is only live.
+use domain::{
+    AttachmentId, ChannelId, ChannelKind, IssueId, MessageId, NotificationId, Notify, UserId,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelRow {
+    pub id: ChannelId,
+    pub kind: ChannelKind,
+    /// Empty for a direct channel, which goes by the other person.
+    pub name: String,
+    #[serde(default)]
+    pub topic: String,
+    pub creator: Option<UserId>,
+    /// Server time, milliseconds since 1970.
+    pub created_ms: i64,
+    #[serde(default)]
+    pub archived: bool,
+}
+
+/// Someone in a channel; everyone who reads the channel gets it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelMemberRow {
+    pub channel: ChannelId,
+    pub user: UserId,
+    #[serde(default)]
+    pub removed: bool,
+}
+
+/// How far someone has read; only they get it, and in a direct channel the other person too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelReadRow {
+    pub channel: ChannelId,
+    pub user: UserId,
+    /// The number of the last message they read; 0 for none.
+    pub up_to: i64,
+}
+
+/// What someone hears about a channel; only they get it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelNotifyRow {
+    pub channel: ChannelId,
+    pub user: UserId,
+    pub notify: Notify,
+}
+
+/// A message with everything on it, so one row always shows it as it is now. A deleted one keeps
+/// its place and its answers and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageRow {
+    pub id: MessageId,
+    pub channel: ChannelId,
+    pub author: UserId,
+    /// The server's number, which orders a channel's messages and answers; 0 until it has one.
+    pub number: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// The message this one answers, itself not an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<MessageId>,
+    /// Server time, milliseconds since 1970.
+    pub created_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
+    /// The people it mentions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<UserId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<MessageFile>,
+    /// The task whose card it shows; someone who cannot see that task has no row for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<IssueId>,
+    /// The message it passes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<SharedMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<Mark>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided: Option<Mark>,
+    /// In the order they first came.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<MessageReaction>,
+    /// How many answers it has, who wrote them (the first few people) and when the last one came.
+    #[serde(default, skip_serializing_if = "zero")]
+    pub replies: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repliers: Vec<UserId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reply_ms: Option<i64>,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+const fn zero(count: &u32) -> bool {
+    *count == 0
+}
+
+impl MessageRow {
+    /// Takes away everything a deleted message no longer shows.
+    #[must_use]
+    pub fn emptied(self) -> Self {
+        Self {
+            text: String::new(),
+            edited_ms: None,
+            deleted: true,
+            mentions: Vec::new(),
+            files: Vec::new(),
+            card: None,
+            shared: None,
+            pinned: None,
+            decided: None,
+            reactions: Vec::new(),
+            ..self
+        }
+    }
+}
+
+/// A file on a message (metadata only; bytes come through a signed link).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageFile {
+    pub id: AttachmentId,
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+}
+
+/// Who pinned a message or marked it as a decision, and when.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mark {
+    pub by: UserId,
+    pub at_ms: i64,
+}
+
+/// Everyone who answered a message with one emoji.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageReaction {
+    /// One of `domain::MESSAGE_EMOJI`.
+    pub emoji: String,
+    pub users: Vec<UserId>,
+}
+
+/// A message passed on into another channel, as it reads now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedMessage {
+    pub id: MessageId,
+    pub channel: ChannelId,
+    pub author: UserId,
+    pub text: String,
+}
+
+/// A message someone keeps for later; only they get it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedMessageRow {
+    pub message: MessageId,
+    pub channel: ChannelId,
+    pub user: UserId,
+    /// Server time, milliseconds since 1970.
+    pub saved_ms: i64,
+    #[serde(default)]
+    pub removed: bool,
+}
+
+/// Why a message is in someone's Activity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChatNoticeKind {
+    Mention,
+    /// It answers their message.
+    Reply,
+    /// A kind from a newer server.
+    #[serde(other)]
+    Unknown,
+}
+
+/// An Activity entry about a message: read and unread through `Op::ReadNotifications`, like the
+/// ones about tasks. Its own row, as older apps know only entries that name a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatNoticeRow {
+    pub id: NotificationId,
+    /// Who it is for; only they get it.
+    pub user: UserId,
+    pub kind: ChatNoticeKind,
+    pub channel: ChannelId,
+    pub message: MessageId,
+    /// The message's number: read once the channel was read up to it.
+    pub number: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<MessageId>,
+    pub actor: UserId,
+    /// Server time, milliseconds since 1970.
+    pub created_ms: i64,
+    pub read: bool,
+}
+
+/// Which messages a client asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "t")]
+pub enum MessageScope {
+    /// A channel's own messages, without answers.
+    Channel { channel: ChannelId },
+    /// The answers to a message.
+    Thread { root: MessageId },
+    /// A channel's pinned messages, decisions, and messages with a file or a task.
+    Details { channel: ChannelId },
+    /// These messages, wherever they are: what someone saved or was told about.
+    Exactly { ids: Vec<MessageId> },
+    #[serde(other)]
+    Unknown,
+}
+
+#[cfg(test)]
+mod tests;

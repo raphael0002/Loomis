@@ -508,8 +508,11 @@ impl Connection {
                 self.look_at(channel, viewing).await?;
                 Ok(None)
             }
+            ClientMessage::LoadMessages { .. }
+            | ClientMessage::Typing { .. }
+            | ClientMessage::Here { .. }
             // From newer clients.
-            ClientMessage::Unknown => Ok(None),
+            | ClientMessage::Unknown => Ok(None),
         }
     }
 

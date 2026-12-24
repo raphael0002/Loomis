@@ -298,7 +298,21 @@ impl Write {
             | Op::CreateRecurring { .. }
             | Op::ArchiveRecurring { .. } => self.template_op(op).await,
             Op::ConnectWebhook { .. } | Op::ArchiveWebhook { .. } => self.webhook_op(op).await,
-            Op::Unknown => Err(reject(RejectCode::Invalid)),
+            Op::CreateChannel { .. }
+            | Op::UpdateChannel { .. }
+            | Op::OpenDirect { .. }
+            | Op::SetChannelMember { .. }
+            | Op::ReadChannel { .. }
+            | Op::SetChannelNotify { .. }
+            | Op::PostMessage { .. }
+            | Op::EditMessage { .. }
+            | Op::DeleteMessage { .. }
+            | Op::PinMessage { .. }
+            | Op::DecideMessage { .. }
+            | Op::SetMessageCard { .. }
+            | Op::ReactToMessage { .. }
+            | Op::SaveMessage { .. }
+            | Op::Unknown => Err(reject(RejectCode::Invalid)),
         }
     }
 
