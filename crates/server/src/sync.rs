@@ -646,8 +646,8 @@ impl Connection {
         .await
     }
 
-    /// Brings the client's picture of who is online and looks at what up to date, after it caught up or
-    /// missed moves.
+    /// Brings the client's picture of who is online and who looks at what up to date, after it
+    /// caught up or missed moves.
     async fn retell(&mut self, socket: &mut WebSocket, channel: &Channel) -> Result<(), SyncError> {
         let current = channel.presence.current();
         let gone: Vec<UserId> = self

@@ -1,5 +1,5 @@
-//! Who is online, who is typing and who has which issue open, per workspace. In memory only: never written to PostgreSQL, gone
-//! when the server restarts, rebuilt as clients reconnect.
+//! Who is online, who is typing and who has which issue open, per workspace. In memory only: never
+//! written to PostgreSQL, gone when the server restarts, rebuilt as clients reconnect.
 use std::{
     collections::HashMap,
     sync::{Mutex, PoisonError},
