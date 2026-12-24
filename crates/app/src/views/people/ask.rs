@@ -1,12 +1,12 @@
-//! What Settings asks the server for when a page needs it, as it is not in the sync: the audit
-//! log, one's own devices and the invite link.
+//! What Settings and People ask the server for when a page needs it, as it is not in the sync:
+//! the audit log, one's own devices, the invite link and what people worked on.
 use std::{sync::Arc, time::Duration};
 
 use client::{Auth, AuthError, Connection};
 use domain::WorkspaceId;
 use gpui_kit::{Div, Role, SharedString, Task, div, prelude::*};
 
-use super::{super::Workspace, People, Section, kit};
+use super::{super::Workspace, Section, kit};
 use crate::{scale::px, ui::tokens::PageColors};
 
 /// An answer, and the request for it that is still out.
@@ -48,7 +48,7 @@ impl<T> Asked<T> {
     }
 
     /// Whether nobody asked yet, or the server is back since.
-    fn wanted(&self, online: bool) -> bool {
+    pub(super) fn wanted(&self, online: bool) -> bool {
         self.asking.is_none()
             && match self.got {
                 Got::Nothing => true,
@@ -58,8 +58,8 @@ impl<T> Asked<T> {
     }
 }
 
-/// Where an answer is kept.
-pub(super) type Slot<T> = fn(&mut People) -> &mut Asked<T>;
+/// Where an answer is kept, while its page is open.
+pub(super) type Slot<T> = fn(&mut Workspace) -> Option<&mut Asked<T>>;
 
 impl Workspace {
     /// Whether the server can be asked. The sample workspace brings its own answers.
@@ -100,10 +100,9 @@ impl Workspace {
         F: Future<Output = Result<T, AuthError>> + Send + 'static,
     {
         let online = self.online();
-        let Some(people) = &mut self.people else {
+        let Some(asked) = slot(self) else {
             return;
         };
-        let asked = slot(people);
         if !online {
             asked.got = Got::Offline;
             asked.asking = None;
@@ -122,8 +121,7 @@ impl Workspace {
             };
             // The window may be gone, and nobody waits for the answer then.
             let _ = this.update(cx, |this, cx| {
-                if let Some(people) = &mut this.people {
-                    let asked = slot(people);
+                if let Some(asked) = slot(this) {
                     asked.got = got;
                     asked.asking = None;
                     cx.notify();

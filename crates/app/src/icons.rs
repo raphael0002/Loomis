@@ -162,6 +162,7 @@ icons! {
     Hammer => stroke "1.9", "M15 12l-8.4 8.4a2 2 0 0 1-2.8-2.8L12.2 9.2M17.6 6.4l-3-3L11 7l3 3l1.5-1.5l3 3l2.5-2.5z";
     SidebarCollapse => stroke "1.8", "M4 5h16v14H4zM9 5v14M15 10l-2 2l2 2";
     SidebarExpand => stroke "1.8", "M4 5h16v14H4zM9 5v14M13 10l2 2l-2 2";
+    Eye => stroke "1.8", "M2.5 12c2-4.2 5.5-6.5 9.5-6.5s7.5 2.3 9.5 6.5c-2 4.2-5.5 6.5-9.5 6.5S4.5 16.2 2.5 12zM12 15a3 3 0 1 0 0-6a3 3 0 1 0 0 6z";
     Home => stroke "1.8", "M4 11l8-7l8 7v9h-5v-6H9v6H4z";
     Inbox => stroke "1.8", "M3 13h5l2 3h4l2-3h5M5 5h14l2 8v6H3v-6z";
     Tasks => stroke "1.8", "M9 11l2 2l4-4M5 4h14v16H5z";

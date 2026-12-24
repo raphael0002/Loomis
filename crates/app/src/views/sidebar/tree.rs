@@ -175,7 +175,7 @@ pub(super) fn render(
                 .flex_col()
                 .gap(px(1.))
                 .children(items),
-            |focus| &focus.tree,
+            |this| this.sidebar.tree.clone(),
             Focus::show_row,
             cx,
         ))

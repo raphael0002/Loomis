@@ -85,6 +85,7 @@ impl Workspace {
         let pages = [
             sheet.map(|panel| &panel.scroll),
             self.people.as_ref().map(|page| &page.scroll),
+            self.work.as_ref().map(|page| &page.scroll),
             self.insights.as_ref().map(|page| &page.scroll),
             self.mine
                 .as_ref()

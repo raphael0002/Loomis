@@ -145,7 +145,7 @@ impl Workspace {
 
     pub(super) fn ask_tokens(&mut self, cx: &mut Context<Self>) {
         self.fetch(
-            |people| &mut people.tokens,
+            |this| Some(&mut this.people.as_mut()?.tokens),
             Duration::ZERO,
             async move |auth, token, workspace| auth.api_tokens(&token, workspace).await,
             cx,

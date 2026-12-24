@@ -31,7 +31,7 @@ impl Workspace {
 
     pub(super) fn ask_link(&mut self, cx: &mut Context<Self>) {
         self.fetch(
-            |people| &mut people.link,
+            |this| Some(&mut this.people.as_mut()?.link),
             Duration::ZERO,
             async move |auth, token, workspace| auth.invite_link(&token, workspace).await,
             cx,

@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT i.estimate_points::int AS \"points!\", sum(t.minutes)::bigint AS \"minutes!\"\n           FROM issues i JOIN workflow_states s ON s.id = i.state_id\n           JOIN time_entries t ON t.issue_id = i.id AND t.archived_at IS NULL\n           CROSS JOIN workspaces w\n           WHERE i.archived_at IS NULL AND s.category = 'done' AND i.estimate_points > 0\n               AND (i.completed_at AT TIME ZONE w.time_zone)::date > DATE '1970-01-01' + $1::int\n           GROUP BY i.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "points!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "minutes!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "49fc74f4ea64ebb8e689f7c20cc5fbd15da8e79e8a5e76cdd05847ae7f9378b1"
+}

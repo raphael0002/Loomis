@@ -113,7 +113,7 @@ pub enum AuditKind {
     Member,
     /// Asked for, it finds the sign-ins too.
     Security,
-    /// Someone took private data out.
+    /// Someone took private data out, or opened it.
     Private,
     SignIn,
     /// A kind from a newer server.

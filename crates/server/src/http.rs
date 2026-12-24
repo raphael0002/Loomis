@@ -152,7 +152,7 @@ pub async fn serve(
     }
 }
 
-/// The routes of the public API and of the app's Settings, under the per-client limit.
+/// The routes of the public API, of the app's Settings and of its People page, under the per-client limit.
 fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
     Router::new()
         .route(
@@ -175,6 +175,18 @@ fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
         .route(
             "/workspaces/{workspace}/audit",
             get(crate::settings::audit_page),
+        )
+        .route(
+            "/workspaces/{workspace}/people",
+            get(crate::people::everyone),
+        )
+        .route(
+            "/workspaces/{workspace}/people/export",
+            get(crate::people::export),
+        )
+        .route(
+            "/workspaces/{workspace}/people/{user}",
+            get(crate::people::person),
         )
         .route("/workspaces", post(crate::settings::create_workspace))
         .route("/sessions", get(crate::settings::sessions))

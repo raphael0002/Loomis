@@ -1,6 +1,6 @@
 //! Back and forward through the places the window has shown, like a browser: the title bar's
 //! arrows, Alt+← and Alt+→, and the mouse's side buttons.
-use domain::ProjectId;
+use domain::{ProjectId, UserId};
 use gpui_kit::{Div, MouseButton, NavigationDirection, Stateful, Window, prelude::*};
 
 use super::{GoBack, GoForward, ToggleTheme, Workspace, ZoomIn, ZoomOut, ZoomReset, mine::Kind};
@@ -35,6 +35,8 @@ pub(super) enum Place {
     MyIssues,
     Inbox,
     People,
+    /// Everyone's work, or one person's.
+    Work(Option<UserId>),
     /// One project's, or everything's.
     Insights(Option<ProjectId>),
     Budget(ProjectId),
@@ -109,6 +111,8 @@ impl Workspace {
             Place::Inbox
         } else if self.people.is_some() {
             Place::People
+        } else if let Some(work) = &self.work {
+            Place::Work(work.person())
         } else if let Some(screen) = &self.mine {
             match screen.kind() {
                 Kind::Home => Place::Home,
@@ -154,7 +158,8 @@ impl Workspace {
             | Place::Home
             | Place::MyIssues
             | Place::Inbox
-            | Place::People => false,
+            | Place::People
+            | Place::Work(_) => false,
         });
     }
 
@@ -172,6 +177,7 @@ impl Workspace {
             Place::MyIssues => self.open_mine(Kind::MyIssues, window, cx),
             Place::Inbox => self.open_inbox(window, cx),
             Place::People => self.open_people(window, cx),
+            Place::Work(person) => self.open_work(person, window, cx),
             Place::Insights(project) => {
                 self.open_insights(window, cx);
                 self.pick_insights_project(project, window, cx);
@@ -192,6 +198,7 @@ impl Workspace {
     pub(super) fn close_screens(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menus(window, cx);
         self.close_people(window, cx);
+        self.close_work(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
         self.close_insights(window, cx);

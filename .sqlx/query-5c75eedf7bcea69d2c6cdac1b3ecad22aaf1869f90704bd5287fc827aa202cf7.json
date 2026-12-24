@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT i.assignee_id AS \"user!\", count(*) AS \"tasks!\"\n           FROM issues i JOIN workflow_states s ON s.id = i.state_id\n           JOIN projects p ON p.id = i.project_id\n           WHERE i.assignee_id IS NOT NULL AND i.archived_at IS NULL AND p.archived_at IS NULL\n               AND s.category = 'in_progress'\n           GROUP BY i.assignee_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "assignee_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "tasks!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      true,
+      null
+    ]
+  },
+  "hash": "5c75eedf7bcea69d2c6cdac1b3ecad22aaf1869f90704bd5287fc827aa202cf7"
+}
