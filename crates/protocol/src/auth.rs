@@ -162,3 +162,26 @@ pub struct AuditEntry {
     /// Empty when it was not done from a named device.
     pub device: String,
 }
+
+/// `GET /workspaces/{id}/invite-link`: the page where people of the company ask to join.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteLink {
+    /// `None` while it is off or has run out.
+    pub url: Option<String>,
+    /// Whose addresses may use it; `None` when the owner's is at a public mail service, and then
+    /// it cannot be turned on.
+    pub domain: Option<String>,
+    /// Milliseconds since 1970.
+    pub expires_ms: Option<i64>,
+}
+
+/// `PUT /workspaces/{id}/invite-link`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InviteLinkChange {
+    /// Works for another `domain::INVITE_DAYS` days; one that is on keeps its address.
+    On,
+    Off,
+    /// Another address in place of the one that is on, which stops working.
+    Reset,
+}

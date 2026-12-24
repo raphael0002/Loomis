@@ -6,14 +6,15 @@ use axum::{
     http::header,
     response::IntoResponse,
 };
-use domain::{Permission, UserId, WorkspaceId, allowed, csv_cell};
-use protocol::{AuditEntry, AuditPage, AuditQuery};
+use domain::{INVITE_DAYS, Permission, UserId, WorkspaceId, allowed, csv_cell};
+use protocol::{AuditEntry, AuditPage, AuditQuery, InviteLink, InviteLinkChange, RejectCode};
 
 use crate::{
     api::ApiError,
     audit::{self, By, Kind},
     db::{self, Tx},
     http::{AppState, Authenticated},
+    invite, mail,
 };
 
 const AUDIT_PAGE: usize = 50;
@@ -148,4 +149,87 @@ pub(crate) async fn audit_export(
         (header::CACHE_CONTROL, "private, no-store"),
     ];
     Ok((headers, csv))
+}
+
+async fn link(tx: &mut Tx) -> Result<InviteLink, ApiError> {
+    let domain = invite::link_domain(tx).await?;
+    let on = sqlx::query!(
+        r#"SELECT invite_code AS "code!",
+                  (extract(epoch FROM invite_code_expires_at) * 1000)::bigint AS "expires_ms!"
+           FROM workspaces WHERE invite_code IS NOT NULL AND invite_code_expires_at > now()"#
+    )
+    .fetch_optional(&mut **tx)
+    .await?
+    .filter(|_| domain.is_some());
+    Ok(InviteLink {
+        domain,
+        expires_ms: on.as_ref().map(|on| on.expires_ms),
+        url: on.map(|on| mail::join_link(&on.code)),
+    })
+}
+
+pub(crate) async fn invite_link(
+    State(state): State<AppState>,
+    session: Authenticated,
+    Path(workspace): Path<WorkspaceId>,
+) -> Result<Json<InviteLink>, ApiError> {
+    let mut tx = db::begin_read(&state.pool, workspace).await?;
+    check(&mut tx, &session, Permission::ManageMembers).await?;
+    let link = link(&mut tx).await?;
+    tx.commit().await?;
+    Ok(Json(link))
+}
+
+pub(crate) async fn change_invite_link(
+    State(state): State<AppState>,
+    session: Authenticated,
+    Path(workspace): Path<WorkspaceId>,
+    Json(change): Json<InviteLinkChange>,
+) -> Result<Json<InviteLink>, ApiError> {
+    let mut tx = db::begin_write(&state.pool, workspace).await?;
+    check(&mut tx, &session, Permission::ManageMembers).await?;
+    let was = link(&mut tx).await?;
+    if was.domain.is_none() && change != InviteLinkChange::Off {
+        return Err(ApiError::Invalid("domain: the owner's address is public"));
+    }
+    let what = match change {
+        InviteLinkChange::On => "Turned on the invite link",
+        InviteLinkChange::Off => "Turned off the invite link",
+        InviteLinkChange::Reset => "Reset the invite link",
+    };
+    match (change, was.url.is_some()) {
+        // Someone turned it off meanwhile: resetting must not turn it on again.
+        (InviteLinkChange::Reset, false) => return Err(ApiError::Rejected(RejectCode::Conflict)),
+        (InviteLinkChange::Off, _) => {
+            sqlx::query!(
+                "UPDATE workspaces SET invite_code = NULL, invite_code_expires_at = NULL \
+                 WHERE id = $1",
+                workspace.as_uuid()
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+        (_, on) => {
+            let keep = on && change == InviteLinkChange::On;
+            sqlx::query!(
+                "UPDATE workspaces SET invite_code = CASE WHEN $1 THEN invite_code ELSE $2 END, \
+                     invite_code_expires_at = now() + make_interval(days => $3::int) \
+                 WHERE id = $4",
+                keep,
+                invite::new_token()?,
+                INVITE_DAYS,
+                workspace.as_uuid()
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    let by = By {
+        user: session.user,
+        session: Some(session.id),
+    };
+    audit::record(&mut tx, workspace, by, Kind::Security, what).await?;
+    let link = link(&mut tx).await?;
+    tx.commit().await?;
+    Ok(Json(link))
 }

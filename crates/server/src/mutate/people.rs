@@ -15,6 +15,7 @@ use super::{MutationError, Write, reject, visibility_only};
 use crate::{
     audit::{self, Kind},
     db::{self, DbError},
+    invite::{self, Invitation},
 };
 
 impl Write {
@@ -283,48 +284,20 @@ impl Write {
                 return Err(reject(RejectCode::Forbidden));
             }
         }
-        let known = sqlx::query_scalar!(
-            r#"SELECT EXISTS (SELECT 1 FROM memberships m JOIN users u ON u.id = m.user_id
-                              WHERE u.email = $1) AS "known!""#,
-            email
-        )
-        .fetch_one(&mut *self.tx)
-        .await?;
-        if known {
-            return Err(reject(RejectCode::Conflict));
-        }
-        // One that ran out makes room for the new one.
-        let lapsed = sqlx::query_scalar!(
-            "UPDATE invitations SET cancelled_at = now() WHERE email = $1 AND used_at IS NULL \
-             AND cancelled_at IS NULL AND expires_at <= now() RETURNING id",
-            email
-        )
-        .fetch_all(&mut *self.tx)
-        .await?;
-        for id in lapsed {
-            self.log_invitation(InvitationId::from_uuid(id)).await?;
-        }
-        let token = new_token()?;
-        let projects: Vec<Uuid> = projects.iter().map(|id| id.as_uuid()).collect();
-        sqlx::query!(
-            "INSERT INTO invitations (id, workspace_id, email, role_id, projects, invited_by, \
-                 token_hash, expires_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(days => $8::int))",
-            id.as_uuid(),
-            self.workspace.as_uuid(),
-            email,
-            role.id.as_uuid(),
-            &projects,
-            self.actor.user.as_uuid(),
-            crate::auth::hash_token(&token),
-            INVITE_DAYS
-        )
-        .execute(&mut *self.tx)
-        .await?;
-        self.mail_invitation(&email, &token).await?;
+        let new = Invitation {
+            id,
+            email: &email,
+            role: role.id,
+            projects,
+            by: Some(self.actor.user),
+        };
+        let changed = invite::create(&mut self.tx, self.workspace, &new).await?;
         let what = format!("Invited {email} as {}", role.name);
         self.audit(Kind::Member, &what).await?;
-        self.log_invitation(id).await
+        for id in changed {
+            self.log_invitation(id).await?;
+        }
+        Ok(())
     }
 
     /// The address of invitation `id`, if nobody accepted it yet and the actor may act on it.
@@ -345,7 +318,7 @@ impl Write {
 
     async fn resend(&mut self, id: InvitationId) -> Result<(), MutationError> {
         let email = self.waiting(id).await?;
-        let token = new_token()?;
+        let token = invite::new_token()?;
         let renewed = sqlx::query!(
             "UPDATE invitations SET token_hash = $2, \
                  expires_at = now() + make_interval(days => $3::int) \
@@ -359,7 +332,8 @@ impl Write {
         if renewed.rows_affected() == 0 {
             return Err(reject(RejectCode::Conflict));
         }
-        self.mail_invitation(&email, &token).await?;
+        let by = Some(self.actor.user);
+        invite::mail(&mut self.tx, self.workspace, by, &email, &token).await?;
         self.audit(Kind::Member, &format!("Invited {email} again"))
             .await?;
         self.log_invitation(id).await
@@ -378,26 +352,6 @@ impl Write {
         self.audit(Kind::Member, &format!("{done} the invitation for {email}"))
             .await?;
         self.log_invitation(id).await
-    }
-
-    /// Queues the invitation's email in its transaction: one that cannot be mailed is not made.
-    async fn mail_invitation(&mut self, email: &str, token: &str) -> Result<(), MutationError> {
-        let named = sqlx::query!(
-            "SELECT w.name AS workspace, u.name AS inviter FROM workspaces w, users u \
-             WHERE w.id = $1 AND u.id = $2",
-            self.workspace.as_uuid(),
-            self.actor.user.as_uuid()
-        )
-        .fetch_one(&mut *self.tx)
-        .await?;
-        let link = crate::mail::invite_link(token);
-        let message = crate::mail::invite_message(&crate::mail::Invite {
-            workspace: &named.workspace,
-            inviter: &named.inviter,
-            email,
-            link: &link,
-        });
-        Ok(crate::mail::queue(&mut self.tx, self.workspace, email, message).await?)
     }
 
     /// Suspending ends access on every device and keeps everything they did; `suspended: false`
@@ -627,8 +581,4 @@ fn held(role: &RoleRow) -> Held {
 
 fn minutes_sql(minutes: u16) -> Result<i16, MutationError> {
     i16::try_from(minutes).map_err(|_| reject(RejectCode::Invalid))
-}
-
-fn new_token() -> Result<String, MutationError> {
-    crate::auth::new_token().map_err(|_| MutationError::Db(DbError::Stored("invite token")))
 }

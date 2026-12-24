@@ -16,13 +16,15 @@ pub(crate) struct By {
 }
 
 /// Adds an entry in the transaction of what it tells about, so neither happens without the other.
+/// `by` is `None` when nobody signed in did it.
 pub(crate) async fn record(
     tx: &mut Tx,
     workspace: WorkspaceId,
-    by: By,
+    by: impl Into<Option<By>>,
     kind: Kind,
     what: &str,
 ) -> Result<(), DbError> {
+    let by = by.into();
     let what: String = what.chars().take(WHAT_MAX).collect();
     sqlx::query!(
         r#"INSERT INTO audit_log (id, workspace_id, actor_id, kind, what, device)
@@ -30,10 +32,10 @@ pub(crate) async fn record(
                    COALESCE((SELECT left(device_name, 100) FROM sessions WHERE id = $6), ''))"#,
         Uuid::now_v7(),
         workspace.as_uuid(),
-        by.user.as_uuid(),
+        by.map(|by| by.user.as_uuid()),
         kind.name(),
         what,
-        by.session
+        by.and_then(|by| by.session)
     )
     .execute(&mut **tx)
     .await?;

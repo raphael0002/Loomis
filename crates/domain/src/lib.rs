@@ -72,7 +72,7 @@ pub use issue::{
 };
 pub use member::{
     INVITE_DAYS, JOB_TITLE_MAX, NAME_MAX, WEEK_MINUTES_MAX, company_domain, invite_email,
-    invitee_name, job_title, member_name, valid_usual_day,
+    invitee_name, job_title, may_ask_to_join, member_name, valid_usual_day,
 };
 pub use money::{
     AMOUNT_MAX_MINOR, Billed, Billing, Burn, Cost, Currency, EXPENSE_CATEGORY_MAX,

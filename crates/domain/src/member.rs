@@ -54,6 +54,12 @@ pub fn company_domain(email: &str) -> Option<&str> {
     (!domain.is_empty() && !PUBLIC_MAIL.contains(&domain)).then_some(domain)
 }
 
+/// Whether `email` is an address of the company that `owner`'s is of, so its person may ask for
+/// an invitation through the invite link.
+pub fn may_ask_to_join(email: &str, owner: &str) -> bool {
+    company_domain(owner).is_some_and(|domain| company_domain(email) == Some(domain))
+}
+
 /// The given name, else the email's part before `@`; at most `NAME_MAX` characters.
 pub fn invitee_name(name: &str, email: &str) -> String {
     let name = match name.trim() {

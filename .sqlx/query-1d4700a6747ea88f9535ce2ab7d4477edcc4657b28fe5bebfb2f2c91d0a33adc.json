@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT w.name AS workspace, u.name AS inviter FROM workspaces w, users u WHERE w.id = $1 AND u.id = $2",
+  "query": "SELECT w.name AS workspace, (SELECT name FROM users WHERE id = $2) AS inviter\n           FROM workspaces w WHERE w.id = $1",
   "describe": {
     "columns": [
       {
@@ -18,12 +18,7 @@
         "ordinal": 1,
         "name": "inviter",
         "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "users",
-            "name": "name"
-          }
-        }
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -34,8 +29,8 @@
     },
     "nullable": [
       false,
-      false
+      null
     ]
   },
-  "hash": "229831d580d7a36ddda4f4b97f6b387bb9a4c946ad75fc527b3cbaa5f1e564ce"
+  "hash": "1d4700a6747ea88f9535ce2ab7d4477edcc4657b28fe5bebfb2f2c91d0a33adc"
 }

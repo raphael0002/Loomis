@@ -6,8 +6,8 @@ use std::{collections::HashMap, io, time::Duration};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{AttachmentId, WorkspaceId};
 use protocol::{
-    AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, Me, Provider, RefreshRequest,
-    SignInRequest, Tokens,
+    AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, InviteLink, InviteLinkChange, Me,
+    Provider, RefreshRequest, SignInRequest, Tokens,
 };
 use reqwest::{StatusCode, Url, header::CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
@@ -299,6 +299,29 @@ impl Auth {
         let url = self.url(&format!("workspaces/{workspace}/audit/export"))?;
         let response = self.http.get(url).bearer_auth(access_token).send().await?;
         Ok(check(response)?.text().await?)
+    }
+
+    /// The link where people of the company ask to join.
+    pub async fn invite_link(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+    ) -> Result<InviteLink, AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/invite-link"))?;
+        let response = self.http.get(url).bearer_auth(access_token).send().await?;
+        Ok(check(response)?.json().await?)
+    }
+
+    /// Turns the invite link on or off, or gives it another address.
+    pub async fn change_invite_link(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        change: InviteLinkChange,
+    ) -> Result<InviteLink, AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/invite-link"))?;
+        let request = self.http.put(url).bearer_auth(access_token).json(&change);
+        Ok(check(request.send().await?)?.json().await?)
     }
 
     async fn post<T: DeserializeOwned>(
