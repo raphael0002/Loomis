@@ -174,6 +174,7 @@ fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
             "/workspaces/{workspace}/audit",
             get(crate::settings::audit_page),
         )
+        .route("/workspaces", post(crate::settings::create_workspace))
         .route("/sessions", get(crate::settings::sessions))
         .route("/sessions/{id}", delete(crate::settings::end_session))
         .route(

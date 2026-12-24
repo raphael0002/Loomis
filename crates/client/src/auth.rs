@@ -7,7 +7,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{AttachmentId, WorkspaceId};
 use protocol::{
     AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, InviteLink, InviteLinkChange, Me,
-    Provider, RefreshRequest, SessionRow, SignInRequest, Tokens,
+    MyWorkspace, NewWorkspace, Provider, RefreshRequest, SessionRow, SignInRequest, Tokens,
 };
 use reqwest::{StatusCode, Url, header::CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
@@ -299,6 +299,19 @@ impl Auth {
         let url = self.url(&format!("workspaces/{workspace}/audit/export"))?;
         let response = self.http.get(url).bearer_auth(access_token).send().await?;
         Ok(check(response)?.text().await?)
+    }
+
+    /// Makes a workspace called `name`, owned by the caller. The server answers 403 when
+    /// `domain::can_create_workspace` says no.
+    pub async fn create_workspace(
+        &self,
+        access_token: &str,
+        name: &str,
+    ) -> Result<MyWorkspace, AuthError> {
+        let url = self.url("workspaces")?;
+        let request = self.http.post(url).bearer_auth(access_token);
+        let new = NewWorkspace { name: name.into() };
+        Ok(check(request.json(&new).send().await?)?.json().await?)
     }
 
     /// The caller's own live sign-ins, the last used first.

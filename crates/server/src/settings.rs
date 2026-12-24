@@ -6,9 +6,13 @@ use axum::{
     http::{StatusCode, header},
     response::IntoResponse,
 };
-use domain::{INVITE_DAYS, Permission, UserId, WorkspaceId, allowed, csv_cell};
+use domain::{
+    INVITE_DAYS, Permission, UserId, WorkspaceId, WorkspaceRole, allowed, can_create_workspace,
+    csv_cell, workspace_name, workspace_slug,
+};
 use protocol::{
-    AuditEntry, AuditPage, AuditQuery, InviteLink, InviteLinkChange, RejectCode, SessionRow,
+    AuditEntry, AuditPage, AuditQuery, InviteLink, InviteLinkChange, MyWorkspace, NewWorkspace,
+    RejectCode, SessionRow,
 };
 use uuid::Uuid;
 
@@ -16,7 +20,7 @@ use crate::{
     api::ApiError,
     audit::{self, Kind},
     auth,
-    db::{self, Tx},
+    db::{self, DbError, Tx},
     http::{AppState, Authenticated},
     invite, mail,
 };
@@ -249,4 +253,32 @@ pub(crate) async fn end_session(
     } else {
         Err(ApiError::NotFound)
     }
+}
+
+pub(crate) async fn create_workspace(
+    State(state): State<AppState>,
+    session: Authenticated,
+    Json(new): Json<NewWorkspace>,
+) -> Result<Json<MyWorkspace>, ApiError> {
+    let name = workspace_name(&new.name).map_err(|_| ApiError::Invalid("name"))?;
+    let id = WorkspaceId::from_uuid(Uuid::now_v7());
+    let mut tx = db::begin_write(&state.pool, id).await?;
+    if !can_create_workspace(&db::roles_everywhere(&mut tx, session.user).await?) {
+        return Err(ApiError::Forbidden);
+    }
+    let mut slug = workspace_slug(name);
+    if !db::create_workspace(&mut tx, id, name, &slug, session.user).await? {
+        // Another workspace has it: a tag from the id's random end sets this one apart.
+        slug = format!("{slug}-{:06x}", id.as_uuid().as_u128() & 0xff_ffff);
+        if !db::create_workspace(&mut tx, id, name, &slug, session.user).await? {
+            return Err(DbError::Conflict.into());
+        }
+    }
+    tx.commit().await?;
+    Ok(Json(MyWorkspace {
+        id,
+        name: name.to_owned(),
+        slug,
+        role: WorkspaceRole::Owner,
+    }))
 }

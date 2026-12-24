@@ -116,15 +116,6 @@ pub async fn bootstrap(
     let name: String = local_part.chars().take(MAX_NAME).collect();
     let workspace = WorkspaceId::from_uuid(Uuid::now_v7());
     let mut tx = begin_write(pool, workspace).await?;
-    sqlx::query!(
-        "INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3)",
-        workspace.as_uuid(),
-        workspace_name,
-        slug
-    )
-    .execute(&mut *tx)
-    .await?;
-    crate::jobs::schedule_nightly(&mut tx, workspace).await?;
     // The same person may own several workspaces: an existing user is reused, not duplicated.
     let user = sqlx::query_scalar!(
         "INSERT INTO users (id, email, name) VALUES ($1, $2, $3) \
@@ -136,31 +127,77 @@ pub async fn bootstrap(
     .fetch_one(&mut *tx)
     .await?;
     let user = UserId::from_uuid(user);
+    if !create_workspace(&mut tx, workspace, workspace_name, slug, user).await? {
+        return Err(DbError::Conflict);
+    }
+    tx.commit().await?;
+    Ok((workspace, user))
+}
+
+/// Makes the transaction's workspace, with `owner` in it; false when `slug` is taken.
+pub(crate) async fn create_workspace(
+    tx: &mut Tx,
+    workspace: WorkspaceId,
+    name: &str,
+    slug: &str,
+    owner: UserId,
+) -> Result<bool, DbError> {
+    let made = sqlx::query!(
+        "INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3) \
+         ON CONFLICT (slug) DO NOTHING",
+        workspace.as_uuid(),
+        name,
+        slug
+    )
+    .execute(&mut **tx)
+    .await?;
+    if made.rows_affected() == 0 {
+        return Ok(false);
+    }
+    crate::jobs::schedule_nightly(tx, workspace).await?;
     sqlx::query!(
         "INSERT INTO memberships (workspace_id, user_id, role, can_view_financials) \
          VALUES ($1, $2, 'owner', true)",
         workspace.as_uuid(),
+        owner.as_uuid()
+    )
+    .execute(&mut **tx)
+    .await?;
+    let row = member_row(tx, owner)
+        .await?
+        .ok_or(DbError::Stored("owner"))?;
+    let (row, entity) = (Row::Member(row), owner.as_uuid());
+    log_change(tx, workspace, None, Some(owner), &row, entity, "insert").await?;
+    Ok(true)
+}
+
+/// `user`'s roles in the workspaces they are active in. Holds their account until the transaction
+/// ends, so of two workspaces they make at once the second is counted with the first.
+pub(crate) async fn roles_everywhere(
+    tx: &mut Tx,
+    user: UserId,
+) -> Result<Vec<WorkspaceRole>, DbError> {
+    sqlx::query!(
+        "SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE",
         user.as_uuid()
     )
-    .execute(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
-    let row = Row::Member(
-        member_row(&mut tx, user)
-            .await?
-            .ok_or(DbError::Stored("owner"))?,
-    );
-    log_change(
-        &mut tx,
-        workspace,
-        None,
-        Some(user),
-        &row,
-        user.as_uuid(),
-        "insert",
+    let see_as = "SELECT set_config('app.user_id', $1, true)";
+    // RLS `self` policy: this user's own memberships, across workspaces.
+    sqlx::query(see_as)
+        .bind(user.to_string())
+        .execute(&mut **tx)
+        .await?;
+    let roles = sqlx::query_scalar!(
+        "SELECT role FROM memberships WHERE user_id = $1 AND status = 'active'",
+        user.as_uuid()
     )
+    .fetch_all(&mut **tx)
     .await?;
-    tx.commit().await?;
-    Ok((workspace, user))
+    // The rest of the transaction sees its own workspace only.
+    sqlx::query(see_as).bind("").execute(&mut **tx).await?;
+    roles.iter().map(|role| workspace_role(role)).collect()
 }
 
 /// Scopes RLS to `workspace` and serializes its writers, so `sync_id` order is commit order.

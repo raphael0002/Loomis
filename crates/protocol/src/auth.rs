@@ -198,3 +198,9 @@ pub struct SessionRow {
     /// The one that asked.
     pub current: bool,
 }
+
+/// `POST /workspaces`: a new workspace, owned by the caller. The answer is its `MyWorkspace`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewWorkspace {
+    pub name: String,
+}

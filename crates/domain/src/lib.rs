@@ -120,5 +120,6 @@ pub use view::{
     priority_rank, view_name,
 };
 pub use workspace::{
-    IDLE_DAYS, WORKSPACE_NAME_MAX, can_keep_only, opens_with, valid_idle_days, workspace_name,
+    IDLE_DAYS, WORKSPACE_NAME_MAX, WORKSPACES_OWNED_MAX, can_create_workspace, can_keep_only,
+    opens_with, valid_idle_days, workspace_name, workspace_slug,
 };
