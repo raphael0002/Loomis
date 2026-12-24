@@ -278,7 +278,7 @@ impl Workspace {
                 self.show_toast("Text copied", cx);
             }
             Act::Edit => self.edit_message(spot, window, cx),
-            Act::Delete => self.ask_to_delete(id, window, cx),
+            Act::Delete => self.ask_to_delete(spot, window, cx),
         }
     }
 
@@ -289,7 +289,7 @@ impl Workspace {
         }
     }
 
-    fn ask_to_delete(&mut self, id: MessageId, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_to_delete(&mut self, (side, id): Spot, window: &mut Window, cx: &mut Context<Self>) {
         let answered = {
             let model = self.engine.model();
             model.message(id).is_some_and(|message| message.replies > 0)
@@ -310,7 +310,7 @@ impl Workspace {
             if let Some(step) = this.edit(vec![op], cx) {
                 this.show_undo("Message deleted", step, cx);
                 // Its row leaves the page and would take the keyboard with it.
-                this.write_message(Side::Log, window, cx);
+                this.write_message(side, window, cx);
             }
         };
         confirm::ask(question, yes, window, cx);
@@ -403,7 +403,7 @@ impl Workspace {
     fn ask_task_project(&mut self, id: MessageId, window: &mut Window, cx: &mut Context<Self>) {
         let projects = task_projects(&self.engine.model());
         if let [(only, _)] = projects.as_slice() {
-            return self.make_task(id, *only, cx);
+            return self.ask_to_make_task(id, *only, window, cx);
         }
         let now = self.selected.map(Value::Project);
         let choices = projects
@@ -415,9 +415,46 @@ impl Workspace {
         });
     }
 
+    /// Makes the task, asking first when message `id` is not for everyone: the project's people
+    /// will read what it says.
+    pub(super) fn ask_to_make_task(
+        &mut self,
+        id: MessageId,
+        project: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let from = {
+            let model = self.engine.model();
+            let channel = model.message(id).map(|message| message.channel);
+            let channel = channel.and_then(|channel| model.channel(channel));
+            let closed = channel.filter(|row| row.kind != ChannelKind::Public);
+            let project = model.project(project).map(|project| project.name.clone());
+            closed
+                .map(|row| super::place_name(&model, row.id))
+                .zip(project)
+        };
+        let Some((place, name)) = from else {
+            return self.make_task(id, project, cx);
+        };
+        let question = Question {
+            title: format!("Make a task in {name}?"),
+            text: format!(
+                "This was written {place}, which not everyone can read. The task shows what it \
+                 says to everyone in {name}."
+            ),
+            verb: "Make task",
+            icon: Icon::OpenTask,
+        };
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            this.make_task(id, project, cx);
+        };
+        confirm::ask(question, yes, window, cx);
+    }
+
     /// A task named by the first line of message `id`, with all it says as its description; its
     /// card goes on the message.
-    pub(super) fn make_task(&mut self, id: MessageId, project: ProjectId, cx: &mut Context<Self>) {
+    fn make_task(&mut self, id: MessageId, project: ProjectId, cx: &mut Context<Self>) {
         let made = {
             let model = self.engine.model();
             let mut states: Vec<_> = model.states().filter(|s| s.project == project).collect();
