@@ -552,6 +552,11 @@ impl Workspace {
             cx.emit(WorkspaceEvent::NeedsAuth);
         }
         self.connection = connection;
+        let model = self.engine.model();
+        if let Some(me) = model.member(model.me()) {
+            self.user_name = me.name.clone().into();
+        }
+        drop(model);
         self.timer_changed(cx);
         if self.drawn != Some(status) {
             cx.notify();
@@ -1600,6 +1605,9 @@ fn refusals(refused: &[client::Rejection], name: impl Fn(&Op) -> Option<String>)
                 RejectCode::Conflict,
             ) => {
                 "The sprint changed meanwhile, or another one has those days. The change was undone."
+            }
+            (Op::SetSecurity { .. }, RejectCode::Invalid) => {
+                "You signed in that way yourself, so it stays on."
             }
             (_, code) => refusal(code),
         };
