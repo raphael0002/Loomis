@@ -4,21 +4,22 @@ use std::rc::Rc;
 
 use domain::{Day, can_run_workspace, check_work_week, day_off_name};
 use gpui_kit::{
-    ClickEvent, Div, FontWeight, Role, SharedString, Stateful, Toggled, Window, div, prelude::*,
-    transparent_black,
+    Div, FontWeight, Role, Stateful, Toggled, Window, div, prelude::*, transparent_black,
 };
 use protocol::{CalendarRow, Op};
 
-use super::super::{
-    Workspace,
-    panel::Aim,
-    picker::{Picker, Typed, Value},
-    planning::{LONG_MONTHS, WEEKDAYS, plain, today, weekday},
+use super::{
+    super::{
+        Workspace,
+        panel::Aim,
+        picker::{Picker, Typed, Value},
+        planning::{LONG_MONTHS, WEEKDAYS, plain, today, weekday},
+    },
+    kit,
 };
 use crate::{
     icons::Icon,
     scale::px,
-    spots,
     ui::{self, tokens},
 };
 
@@ -133,73 +134,6 @@ impl Workspace {
     }
 }
 
-/// A setting's name and what it does; its control follows at the end (`.srw`).
-fn row(name: SharedString, line: SharedString, first: bool, page: &tokens::PageColors) -> Div {
-    div()
-        .min_h(px(62.))
-        .px(px(16.))
-        .py(px(11.))
-        .when(!first, |row| row.border_t_1().border_color(page.b1))
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_x(px(20.))
-        .gap_y(px(8.))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(220.))
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .text_size(px(13.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(name),
-                )
-                .child(div().text_size(px(12.5)).text_color(page.mu).child(line)),
-        )
-}
-
-/// An outlined button (`.bt`, `Settings.dc.html:122`).
-fn button(
-    id: impl Into<SharedString>,
-    label: String,
-    page: &tokens::PageColors,
-    press: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
-    cx: &mut Context<Workspace>,
-) -> Stateful<Div> {
-    let (id, hov) = (id.into(), page.hov);
-    div()
-        .id(id.clone())
-        .debug_selector(move || id.to_string())
-        .role(Role::Button)
-        .aria_label(label)
-        .tab_index(0)
-        .relative()
-        .h(px(36.))
-        .px(px(12.))
-        .rounded(px(10.))
-        .border_1()
-        .border_color(page.b2)
-        .bg(page.card)
-        .flex()
-        .items_center()
-        .gap(px(7.))
-        .whitespace_nowrap()
-        .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .hover(move |button| button.bg(hov))
-        .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
-        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-            spots::click(event);
-            press(this, window, cx);
-        }))
-        .child(spots::spot(None))
-}
-
 /// The seven days; people who may not change them see which are on.
 fn week(
     days: [bool; 7],
@@ -245,44 +179,23 @@ pub(super) fn section(
     let calendar = this.engine.model().calendar().clone();
     let may = this.may_set_calendar();
     let length = hours(calendar.day_minutes);
-    let days = row(
-        "Working days".into(),
-        "The timeline and planned work skip the other days".into(),
-        true,
-        page,
-    )
-    .child(
+    let line = "The timeline and planned work skip the other days";
+    let days = kit::setting("Working days", line, true, page).child(
         div()
             .flex()
             .gap(px(4.))
             .children(week(calendar.week, may, page, cx)),
     );
-    let day = row(
-        "Hours in a day".into(),
-        "Used for capacity and planned work".into(),
-        false,
-        page,
-    );
+    let name = "Hours in a day";
+    let day = kit::setting(name, "Used for capacity and planned work", false, page);
     let day = if may {
-        let label = format!("Hours in a day: {length}. Change");
-        day.child(
-            button("day-hours", label, page, Workspace::open_day_hours, cx)
-                .h(px(34.))
-                .min_w(px(132.))
-                .justify_between()
-                .child(length)
-                .child(ui::icon(Icon::ChevronDown, 12., page.mu)),
-        )
+        let press = Workspace::open_day_hours;
+        day.child(kit::select("day-hours", name, length, page, press, cx))
     } else {
-        day.child(div().text_size(px(13.)).child(length))
+        day.child(kit::plain(length, page))
     };
     let off = calendar.days_off.into_iter().enumerate().map(|(at, off)| {
-        let line = row(
-            off.name.clone().into(),
-            full_date(off.day).into(),
-            false,
-            page,
-        );
+        let line = kit::setting(off.name.clone(), full_date(off.day), false, page);
         line.when(may, |line| {
             let label = format!("Remove {}", off.name);
             let id = format!("remove-day-off-{at}");
@@ -293,45 +206,23 @@ pub(super) fn section(
                 };
                 this.change_calendar(op, format!("{} removed", off.name), cx);
             };
-            line.child(button(id, label, page, remove, cx).child("Remove"))
+            line.child(kit::button(id, label, page, remove, cx).child("Remove"))
         })
     });
     let off: Vec<Div> = off.collect();
-    div()
-        .pt(px(2.))
-        .child(
-            div()
-                .id("company-calendar")
-                .role(Role::Heading)
-                .aria_label("Company calendar")
-                .mb(px(10.))
-                .text_size(px(14.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("Company calendar"),
-        )
-        .child(
-            div()
-                .rounded(px(14.))
-                .border_1()
-                .border_color(page.b1)
-                .bg(page.card)
-                .child(days)
-                .child(day)
-                .children(off)
-                .when(may, |card| {
-                    let label = "Add a day off".to_owned();
-                    let add = button("add-day-off", label, page, Workspace::open_day_off, cx)
-                        .child(ui::icon(Icon::PlusThin, 15., page.tx))
-                        .child("Add a day off");
-                    card.child(
-                        div()
-                            .px(px(12.))
-                            .py(px(10.))
-                            .border_t_1()
-                            .border_color(page.b1)
-                            .flex()
-                            .child(add),
-                    )
-                }),
-        )
+    let add = may.then(|| {
+        let press = Workspace::open_day_off;
+        let add = kit::button("add-day-off", "Add a day off", page, press, cx)
+            .child(ui::icon(Icon::PlusThin, 15., page.tx))
+            .child("Add a day off");
+        div()
+            .px(px(12.))
+            .py(px(10.))
+            .border_t_1()
+            .border_color(page.b1)
+            .flex()
+            .child(add)
+    });
+    let card = kit::card(page).child(days).child(day);
+    kit::part("Company calendar", card.children(off).children(add))
 }

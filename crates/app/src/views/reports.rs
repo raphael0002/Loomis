@@ -123,6 +123,8 @@ struct Report {
     currency: Option<Currency>,
     /// Logged minutes with no rate on their day, so left out of the cost.
     unrated: u32,
+    /// Whether this user sees budgets.
+    budgets: bool,
 }
 
 /// "409 h": whole hours, to the nearest (`Reports.dc.html:202`).
@@ -224,6 +226,7 @@ impl Workspace {
             total,
             currency,
             unrated,
+            budgets: model.budgets(),
         }
     }
 
@@ -734,20 +737,23 @@ fn totals(report: &Report, p: &theme::Palette) -> Stateful<Div> {
             p,
         ))
         .children(cost)
-        .child(ui::stat(
-            "Budget used",
-            used,
-            (of, page.mu),
-            ui::meter(&[(share, page.tx2)], p),
-            p,
-        ))
-        .child(ui::stat(
-            "Over budget",
-            projects(over.len()),
-            over_detail,
-            ui::meter(&[(over_share, tokens::MARK_LATE)], p),
-            p,
-        ))
+        .when(report.budgets, |strip| {
+            strip
+                .child(ui::stat(
+                    "Budget used",
+                    used,
+                    (of, page.mu),
+                    ui::meter(&[(share, page.tx2)], p),
+                    p,
+                ))
+                .child(ui::stat(
+                    "Over budget",
+                    projects(over.len()),
+                    over_detail,
+                    ui::meter(&[(over_share, tokens::MARK_LATE)], p),
+                    p,
+                ))
+        })
 }
 
 /// `border: 1px solid b1; border-radius: 14px; background: card`.

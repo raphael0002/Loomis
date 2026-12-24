@@ -68,8 +68,6 @@ pub(super) enum Aim {
     Filter,
     Grouping,
     Order,
-    /// A member's workspace role.
-    Member(UserId),
     /// A member's role in a project.
     ProjectMember(ProjectId, UserId),
     /// Reactions on a comment.
@@ -437,12 +435,7 @@ impl Workspace {
                 | Aim::RepeatDays(_)
                 | Aim::Sprint(..)
                 | Aim::Project(_) => true,
-                Aim::Member(_)
-                | Aim::Currency
-                | Aim::TimeZone
-                | Aim::DayHours
-                | Aim::DayOff
-                | Aim::Restore => false,
+                Aim::Currency | Aim::TimeZone | Aim::DayHours | Aim::DayOff | Aim::Restore => false,
             };
             drop(model);
             if stale {
@@ -735,7 +728,6 @@ impl Workspace {
             // The filter stays open so several options can be toggled in a row.
             Aim::Filter => return self.toggle_filter(value, cx),
             Aim::Grouping | Aim::Order => self.set_arrangement(value, cx),
-            &Aim::Member(user) => self.set_person_role(user, value, cx),
             Aim::TimeZone => self.set_time_zone(value, cx),
             Aim::DayHours => self.set_day_hours(value, cx),
             Aim::ProjectMember(project, user) => {
@@ -1012,10 +1004,8 @@ impl Workspace {
                 ("Type", fixed(&names), Value::Type(issue.issue_type))
             }
             Property::Assignee => {
-                let mut members: Vec<_> = model
-                    .members()
-                    .filter(|m| m.status == domain::MembershipStatus::Active)
-                    .collect();
+                // Only people who may open the project can be given its tasks.
+                let mut members: Vec<_> = model.readers(model.project(issue.project)?).collect();
                 members.sort_by(|a, b| a.name.cmp(&b.name));
                 let mut choices = fixed(&[(Value::Assignee(None), "Nobody")]);
                 choices.extend(members.iter().map(|member| Choice {
@@ -1104,7 +1094,6 @@ impl Workspace {
             | Value::Type(_)
             | Value::Grouping(_)
             | Value::Order(_)
-            | Value::Role(_)
             | Value::ProjectRole(_)
             | Value::Reaction(_)
             | Value::Label(_)

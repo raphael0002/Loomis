@@ -3,7 +3,7 @@
 use crate::scale::px;
 use domain::{
     CycleId, Day, Grouping, Health, IssueId, IssueType, LabelId, MilestoneId, Order, Priority,
-    ProjectId, ProjectRole, Reaction, TemplateId, UserId, WorkflowStateId, WorkspaceRole,
+    ProjectId, ProjectRole, Reaction, TemplateId, UserId, WorkflowStateId,
 };
 use gpui_kit::{
     ElementId, Entity, EventEmitter, Role, ScrollHandle, SharedString, Subscription, Toggled,
@@ -36,7 +36,6 @@ pub(super) enum Value {
     Type(IssueType),
     Grouping(Grouping),
     Order(Order),
-    Role(WorkspaceRole),
     ProjectRole(Option<ProjectRole>),
     Reaction(Reaction),
     Label(LabelId),

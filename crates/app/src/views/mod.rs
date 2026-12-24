@@ -213,6 +213,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // The description would otherwise indent on Tab and trap the keyboard in the dialog.
         KeyBinding::new("tab", FocusNext, Some("NewIssue > Input")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("NewIssue > Input")),
+        KeyBinding::new("tab", FocusNext, Some("SettingsDialog > Input")),
+        KeyBinding::new("shift-tab", FocusPrevious, Some("SettingsDialog > Input")),
         KeyBinding::new("up", picker::Up, Some("Picker > Input")),
         KeyBinding::new("down", picker::Down, Some("Picker > Input")),
         KeyBinding::new("up", mention::Up, Some("Mention > Input")),
@@ -277,6 +279,8 @@ pub(crate) struct Workspace {
     narrow: bool,
     /// The People screen, shown instead of the issues while open.
     people: Option<people::People>,
+    /// Settings' Roles, with the changes not saved yet.
+    roles: people::Roles,
     /// The Inbox, shown instead of the issues while open.
     inbox: Option<inbox::Inbox>,
     /// Time & budget, shown instead of the issues while open.
@@ -383,6 +387,7 @@ impl Workspace {
             .min();
         let connection = engine.watch().borrow().connection;
         planning::follow_zone(engine.model().time_zone());
+        Self::follow_prefs(&prefs, cx);
         Self {
             engine,
             title,
@@ -409,6 +414,7 @@ impl Workspace {
             peek: false,
             narrow: false,
             people: None,
+            roles: people::Roles::default(),
             inbox: None,
             budget: None,
             insights: None,
@@ -840,8 +846,9 @@ impl Workspace {
                 .collect();
             let slots = project_header::avatar_slots(&model);
             let mut people: Vec<_> = model
-                .members()
-                .filter(|m| m.status == domain::MembershipStatus::Active)
+                .project(project)
+                .into_iter()
+                .flat_map(|project| model.readers(project))
                 .map(|member| new_issue::Person {
                     user: member.user,
                     name: member.name.clone().into(),
@@ -1237,8 +1244,8 @@ impl Workspace {
             self.focus.focus(window, cx);
             return;
         }
-        if self.close_invite() {
-            return self.focus_first_person(window, cx);
+        if self.close_people_popup(window, cx) {
+            return;
         }
         if self.dialog.take().is_some()
             || self.issue_dialog.take().is_some()

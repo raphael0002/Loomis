@@ -177,7 +177,6 @@ impl Workspace {
             Value::Type(kind) => toggle(&mut view.filter.types, kind),
             Value::Grouping(_)
             | Value::Order(_)
-            | Value::Role(_)
             | Value::ProjectRole(_)
             | Value::Reaction(_)
             | Value::Label(_)
@@ -213,7 +212,6 @@ impl Workspace {
             | Value::Priority(_)
             | Value::Assignee(_)
             | Value::Type(_)
-            | Value::Role(_)
             | Value::ProjectRole(_)
             | Value::Reaction(_)
             | Value::Label(_)

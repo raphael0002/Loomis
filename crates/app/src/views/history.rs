@@ -217,6 +217,10 @@ impl Workspace {
             .try_global::<crate::scale::Zoom>()
             .map_or(1., |zoom| zoom.0);
         let zoom = step.map_or(1., |step| crate::scale::zoomed(now, step));
+        self.set_zoom(zoom, window, cx);
+    }
+
+    pub(super) fn set_zoom(&mut self, zoom: f32, window: &mut Window, cx: &mut Context<Self>) {
         cx.set_global(crate::scale::Zoom(zoom));
         if let Err(error) = self.prefs.set_zoom(f64::from(zoom)) {
             self.show_toast(format!("Loomis could not keep the zoom: {error}"), cx);

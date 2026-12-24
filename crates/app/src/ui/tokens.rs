@@ -56,6 +56,8 @@ pub(crate) struct TitleBar {
 /// The bulk bar's button edges, the same in both themes (`rgba(127,127,127,.35)`,
 /// `Main.dc.html:150`).
 pub(crate) const BULK_EDGE: Rgba = argb(0x7F7F7F59);
+/// The button that confirms something drastic, white on red in both modes.
+pub(crate) const DANGER_FILL: Rgba = argb(0xDC2626FF);
 /// Sync dot colours, the same in both modes.
 pub(crate) const SYNC_OK: Rgba = argb(0x22C55EFF);
 /// The subtasks bar, the same in both themes (`Main.dc.html:245`).
@@ -595,20 +597,6 @@ pub(crate) const fn person(slot: usize) -> Rgba {
         argb(0xEC4899FF),
         argb(0xF59E0BFF),
     ][slot % 4]
-}
-
-/// The initials on a [`disc`].
-pub(crate) const ON_DISC: Rgba = argb(0x0A0A0BFF);
-
-/// The full-strength avatar of Settings' members (`MEMBERS`, `Settings.dc.html:219`).
-pub(crate) const fn disc(slot: usize, page: &PageColors) -> Rgba {
-    match slot % 5 {
-        0 => page.acc,
-        1 => argb(0x3CCBBEFF),
-        2 => argb(0xF27BA0FF),
-        3 => page.warn_fg,
-        _ => argb(0x60A5FAFF),
-    }
 }
 
 /// Insights' flow bands, bottom up: finished, in progress or review, to do (`CC`,

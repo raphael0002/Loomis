@@ -42,6 +42,57 @@ pub(crate) struct Forced(pub(crate) Mode);
 
 impl Global for Forced {}
 
+/// What the theme goes by, as Settings offers it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Look {
+    Light,
+    Dark,
+    Computer,
+}
+
+impl Look {
+    pub(crate) const ALL: [Self; 3] = [Self::Light, Self::Dark, Self::Computer];
+
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+            Self::Computer => "Match my computer",
+        }
+    }
+
+    pub(crate) const fn modes(self) -> &'static [Mode] {
+        match self {
+            Self::Light => &[Mode::Light],
+            Self::Dark => &[Mode::Dark],
+            Self::Computer => &[Mode::Light, Mode::Dark],
+        }
+    }
+}
+
+pub(crate) fn look(cx: &App) -> Look {
+    match cx.try_global::<Forced>() {
+        Some(Forced(Mode::Light)) => Look::Light,
+        Some(Forced(Mode::Dark)) => Look::Dark,
+        None => Look::Computer,
+    }
+}
+
+/// Changes to `look`, in a wave when the colours change by it.
+pub(crate) fn choose(look: Look, window: &mut Window, cx: &mut App) {
+    match look.modes() {
+        [mode] if palette(cx).mode == *mode => cx.set_global(Forced(*mode)),
+        [_] => wave::toggle(window, cx),
+        _ => {
+            if cx.has_global::<Forced>() {
+                cx.remove_global::<Forced>();
+            }
+            sync(window, cx);
+        }
+    }
+    window.refresh();
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Palette {
     pub(crate) mode: Mode,

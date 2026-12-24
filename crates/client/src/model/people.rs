@@ -73,7 +73,7 @@ impl Rows {
                     status: MembershipStatus::Active,
                     email: email.trim().to_lowercase(),
                     invited: true,
-                    finance: false,
+                    finance: finance(&RoleKind::of(*role).rights()),
                     role_id: None,
                     lead: None,
                 });
