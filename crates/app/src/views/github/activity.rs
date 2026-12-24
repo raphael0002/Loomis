@@ -1,6 +1,6 @@
 //! The GitHub page's lists (`GitHub.dc.html:102-117`): the pull requests still open, the branches
 //! that stand, and all that happened, for every link that names one of the project's tasks.
-use std::time::{SystemTime, UNIX_EPOCH};
+use client::now_ms;
 
 use domain::{Day, GitLinkId, HookHealth, IssueId, ProjectId, RepoId, weekly_throughput};
 use gpui_kit::{
@@ -157,14 +157,6 @@ pub(super) fn health(repo: &RepoRow, links: usize) -> Vec<(String, bool)> {
         .chain(failed)
         .chain(silent.then(|| ("Nothing received yet".to_owned(), false)))
         .collect()
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| {
-            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
-        })
 }
 
 /// The project's links, newest first.

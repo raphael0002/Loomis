@@ -5,6 +5,7 @@ use crate::components::segmented::{self, Size};
 use std::collections::HashMap;
 
 use crate::scale::px;
+use client::now_ms;
 use domain::{
     CommentId, Day, DomainError, IssueId, NotificationId, READ_BATCH_MAX, UserId, comment_body,
     toast_worthy,
@@ -27,7 +28,7 @@ use super::{
     conversation, mention,
     planning::{date_text, day_at, today},
     project_header, scroll,
-    thread::{NOT_IN_PROJECT, ago, now_ms},
+    thread::{NOT_IN_PROJECT, ago},
 };
 use crate::{icons::Icon, theme, ui, ui::tokens};
 

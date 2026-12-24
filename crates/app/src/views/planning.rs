@@ -108,7 +108,7 @@ fn zoned(at: jiff::Timestamp) -> jiff::ZonedDateTime {
 
 /// Now in the workspace's time zone; this computer's before the first sync.
 pub(super) fn now() -> jiff::ZonedDateTime {
-    zoned(jiff::Timestamp::now())
+    zoned(jiff::Timestamp::from_millisecond(client::now_ms()).unwrap_or_default())
 }
 
 /// "09:05": the workspace's wall clock at `ms` (since 1970); empty if it can't be read.
@@ -161,7 +161,7 @@ pub(super) fn day_at(ms: i64) -> Day {
 
 /// Today in the workspace's time zone; this computer's before the first sync.
 pub(super) fn today() -> Day {
-    day_at(super::thread::now_ms())
+    day_at(client::now_ms())
 }
 
 /// `day` as people say it: "today", "tomorrow", or "Jan 15".

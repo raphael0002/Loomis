@@ -4,7 +4,7 @@
 use std::{collections::HashMap, time::Duration};
 
 use crate::scale::px;
-use client::TimerCarry;
+use client::{TimerCarry, now_ms};
 use domain::{
     Action, AutoTimer, Day, IssueId, Target, TimeEntryId, Worklog, auto_timer, can, clock_text,
     duration_text, elapsed_minutes, logged_text, parse_worklog, parse_worklog_on, paused_seconds,
@@ -25,7 +25,6 @@ use super::{
     picker::{Picker, Typed, Value},
     planning::{date_text, issue_key, plain, today},
     sidebar::control,
-    thread::now_ms,
 };
 use crate::{icons::Icon, motion, theme, tray, ui, ui::tokens};
 

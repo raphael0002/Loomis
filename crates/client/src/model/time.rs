@@ -1,11 +1,11 @@
 //! Your time entries as the UI reads them, and the optimistic effect of timer and worklog
 //! writes. The server's clock decides the minutes; these show the local guess until it answers.
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use domain::{Approval, Day, IssueId, TimeEntryId, UserId, elapsed_minutes, week_start};
 use protocol::{Op, TimeEntryRow, TimeSource, WeekApprovalRow};
 
 use super::{Model, Rows};
+use crate::now_ms;
 
 impl Model {
     /// Your timer, if one runs.
@@ -114,15 +114,6 @@ impl Model {
         entries.sort_by_key(|e| std::cmp::Reverse((e.day, e.id)));
         entries
     }
-}
-
-/// The local clock, in ms since 1970.
-pub(crate) fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| {
-            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
-        })
 }
 
 /// Stops a running entry at `now`; under a minute it logs nothing, as on the server.

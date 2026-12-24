@@ -1,11 +1,11 @@
 //! Pins: Shift+P pins the selected issue (or, with none selected, the open saved view) to its
 //! project; Ctrl+K lists the selected project's pins while its field is empty. Pins live in this
 //! device's `Prefs`, never on the server.
-use client::PinTarget;
+use client::{PinTarget, now_ms};
 use domain::ProjectId;
 use gpui_kit::{SharedString, prelude::*};
 
-use super::{Workspace, thread::now_ms};
+use super::Workspace;
 
 /// Seconds since 1970, the clock pins are ordered by.
 fn now() -> i64 {

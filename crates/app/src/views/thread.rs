@@ -1,13 +1,10 @@
 //! The open issue's thread under its description: what happened and what people said, oldest
 //! first, then a composer. Comments are list items: R replies, Shift+R reacts, E edits and
 //! Shift+Delete deletes the focused one; M writes a new one from anywhere.
-use std::{
-    collections::HashMap,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::collections::HashMap;
 
 use crate::scale::px;
-use client::Connection;
+use client::{Connection, now_ms};
 use domain::{
     Action, CommentId, IssueId, IssueType, Priority, REACTIONS, Reaction, Target, UserId, can,
     can_delete_comment, can_edit_comment, comment_body,
@@ -665,15 +662,6 @@ pub(super) fn view(
         may_comment: may_comment(model, issue),
         composing,
     }
-}
-
-/// Milliseconds since 1970, the clock the server stamps rows with.
-pub(super) fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| {
-            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
-        })
 }
 
 /// "3m ago"; a comment still being sent has no server time yet.
