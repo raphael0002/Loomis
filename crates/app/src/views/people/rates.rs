@@ -4,8 +4,11 @@ use domain::{
     Action, Currency, Day, MembershipStatus, Money, ProjectId, UserId, default_rate, rate_margin,
 };
 use gpui_kit::{
-    AnyElement, Div, FontWeight, Role, SharedString, Window, component::input::Input, div,
-    prelude::*, relative,
+    AnyElement, Div, Entity, Focusable as _, FontWeight, Role, SharedString, Window,
+    component::input::{Input, InputState},
+    div,
+    prelude::*,
+    relative,
 };
 use protocol::{Billing, BudgetKind};
 
@@ -212,8 +215,8 @@ fn part_head(name: &'static str, line: &'static str, end: Option<Div>, page: &Pa
 
 /// A table's row; `open` is what its press and its button do, with the button's name.
 fn row<F>(
-    id: String,
-    label: String,
+    id: &str,
+    label: &str,
     open: Option<(&'static str, F)>,
     page: &PageColors,
     cells: impl IntoIterator<Item = Div>,
@@ -224,13 +227,10 @@ where
 {
     let hov = page.row_hov;
     let line = div()
-        .id(SharedString::from(id.clone()))
-        .debug_selector({
-            let id = id.clone();
-            move || id
-        })
+        .id(SharedString::from(id.to_owned()))
+        .debug_selector(|| id.to_owned())
         .role(Role::ListItem)
-        .aria_label(label.clone())
+        .aria_label(label.to_owned())
         .min_h(px(58.))
         .px(px(16.))
         .py(px(8.))
@@ -286,6 +286,28 @@ fn first_cell(
     )
 }
 
+fn find_field(
+    find: &Entity<InputState>,
+    page: &PageColors,
+    window: &Window,
+    cx: &Context<Workspace>,
+) -> Div {
+    let ring = find.focus_handle(cx).is_focused(window);
+    kit::field_box(page)
+        .debug_selector(|| "rates-find".to_owned())
+        .w(px(220.))
+        .when(ring, |field| field.border_color(tokens::FOCUS_RING))
+        .child(ui::icon(Icon::Search, 14., page.mu))
+        .child(
+            Input::new(find)
+                .aria_label("Find a person")
+                .appearance(false)
+                .px_0()
+                .py_0()
+                .text_size(px(13.)),
+        )
+}
+
 /// Everyone's default rate, each opening its form for those who may set it.
 fn rates_part(
     this: &Workspace,
@@ -297,28 +319,12 @@ fn rates_part(
     let may = this.may_rates();
     let slots = avatar_slots(&this.engine.model());
     let lines = rate_lines(this, currency);
-    let many = lines.len() > MANY;
     let find = this.people.as_ref().map(|people| people.find.clone());
-    let find = find.filter(|_| many);
+    let find = find.filter(|_| lines.len() > MANY);
     let query = find.as_ref().map_or_else(String::new, |find| {
         find.read(cx).value().trim().to_lowercase()
     });
-    let field = find.map(|find| {
-        let ring = gpui_kit::Focusable::focus_handle(&find, cx).is_focused(window);
-        kit::field_box(page)
-            .debug_selector(|| "rates-find".to_owned())
-            .w(px(220.))
-            .when(ring, |field| field.border_color(tokens::FOCUS_RING))
-            .child(ui::icon(Icon::Search, 14., page.mu))
-            .child(
-                Input::new(&find)
-                    .aria_label("Find a person")
-                    .appearance(false)
-                    .px_0()
-                    .py_0()
-                    .text_size(px(13.)),
-            )
-    });
+    let field = find.map(|find| find_field(&find, page, window, cx));
     let mut rows = Vec::with_capacity(lines.len());
     for line in lines
         .into_iter()
@@ -370,8 +376,8 @@ fn rates_part(
         };
         let open = may.then_some((name, open));
         rows.push(row(
-            format!("rate-row-{user}"),
-            label,
+            &format!("rate-row-{user}"),
+            &label,
             open,
             page,
             cells,
@@ -573,8 +579,8 @@ fn budgets_part(
         };
         let open = may.then_some(("Edit", open));
         rows.push(row(
-            format!("budget-row-{project}"),
-            label,
+            &format!("budget-row-{project}"),
+            &label,
             open,
             page,
             cells,

@@ -6,7 +6,9 @@ use domain::{
     Currency, Day, MembershipStatus, Money, ProjectId, RateId, UserId, default_rate,
     parse_bill_rate, parse_cost_rate, parse_day, project_rate, rate_margin,
 };
-use gpui_kit::{AnyElement, App, Div, FontWeight, Role, SharedString, Window, div, prelude::*};
+use gpui_kit::{
+    AnyElement, App, Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*,
+};
 use protocol::{Op, RateRow};
 use uuid::Uuid;
 
@@ -361,6 +363,100 @@ fn effect(this: &Workspace, form: &Form, rate: &Rate, cx: &App) -> Option<Shared
     Some(text.into())
 }
 
+/// One of the rates so far, with its Edit and Remove.
+fn earlier(
+    at: usize,
+    row: RateRow,
+    place: &str,
+    exact: &dyn Fn(i64) -> String,
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let from = date_text(row.from, today());
+    let billed = row.bill_minor.map_or_else(
+        || "not billed".to_owned(),
+        |bill| format!("billed at {}", exact(bill)),
+    );
+    let amounts = format!("{} an hour, {billed}", exact(row.cost_minor));
+    let removed = format!("{} an hour from {from}", exact(row.cost_minor));
+    let (id, name) = (row.id, format!("{amounts}, {place}, from {from}"));
+    let change = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+        this.load_rate(&row, window, cx);
+    };
+    let remove = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+        this.remove_form_rate(id, removed.clone(), window, cx);
+    };
+    let text = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(1.))
+        .child(div().text_size(px(13.)).child(amounts))
+        .child(
+            div()
+                .truncate()
+                .text_size(px(12.5))
+                .text_color(page.mu)
+                .child(format!("{place}, from {from}")),
+        );
+    let edit = format!("form-rate-edit-{at}");
+    let edit = kit::button(edit, format!("Edit {name}"), page, change, cx)
+        .h(px(30.))
+        .rounded(px(8.))
+        .child("Edit");
+    let bin = format!("form-rate-remove-{at}");
+    let bin = remove_button(bin, format!("Remove {name}"), page, remove, cx)
+        .size(px(30.))
+        .px_0()
+        .rounded(px(8.))
+        .child(ui::icon(Icon::Bin, 15., page.bad_fg));
+    div()
+        .id(("form-rate", at))
+        .role(Role::ListItem)
+        .aria_label(name)
+        .min_h(px(50.))
+        .pl(px(12.))
+        .pr(px(8.))
+        .py(px(6.))
+        .when(at > 0, |line| line.border_t_1().border_color(page.b1))
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .child(text)
+        .child(edit)
+        .child(bin)
+}
+
+/// What was just removed, with its Undo.
+fn removed(said: &str, step: u64, page: &PageColors, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    let said = format!("Removed {said}.");
+    let undo = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+        this.take_back(step, cx);
+        if let Some(rate) = this.rate_form() {
+            rate.removed = None;
+        }
+        if let Some(form) = &this.form {
+            form.focus(Name::Cost, window, cx);
+        }
+        cx.notify();
+    };
+    div()
+        .id("form-removed")
+        .role(Role::Status)
+        .aria_label(said.clone())
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(hint(said, page.tx3).flex_1().min_w_0())
+        .child(
+            kit::button("form-removed-undo", "Undo", page, undo, cx)
+                .h(px(30.))
+                .rounded(px(8.))
+                .child("Undo"),
+        )
+}
+
 /// Their rates so far, newest first, each to change or remove.
 fn history(
     this: &Workspace,
@@ -394,90 +490,10 @@ fn history(
         |minor| currency.map_or_else(String::new, |currency| Money::new(minor, currency).exact());
     let mut list = Vec::with_capacity(rows.len());
     for (at, (row, place)) in rows.into_iter().enumerate() {
-        let from = date_text(row.from, today());
-        let billed = row.bill_minor.map_or_else(
-            || "not billed".to_owned(),
-            |bill| format!("billed at {}", exact(bill)),
-        );
-        let amounts = format!("{} an hour, {billed}", exact(row.cost_minor));
-        let removed = format!("{} an hour from {from}", exact(row.cost_minor));
-        let (id, name) = (row.id, format!("{amounts}, {place}, from {from}"));
-        let change = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
-            this.load_rate(&row, window, cx);
-        };
-        let remove = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
-            this.remove_form_rate(id, removed.clone(), window, cx);
-        };
-        let text = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(1.))
-            .child(div().text_size(px(13.)).child(amounts))
-            .child(
-                div()
-                    .truncate()
-                    .text_size(px(12.5))
-                    .text_color(page.mu)
-                    .child(format!("{place}, from {from}")),
-            );
-        let edit = format!("form-rate-edit-{at}");
-        let edit = kit::button(edit, format!("Edit {name}"), page, change, cx)
-            .h(px(30.))
-            .rounded(px(8.))
-            .child("Edit");
-        let bin = format!("form-rate-remove-{at}");
-        let bin = remove_button(bin, format!("Remove {name}"), page, remove, cx)
-            .size(px(30.))
-            .px_0()
-            .rounded(px(8.))
-            .child(ui::icon(Icon::Bin, 15., page.bad_fg));
-        list.push(
-            div()
-                .id(("form-rate", at))
-                .role(Role::ListItem)
-                .aria_label(name)
-                .min_h(px(50.))
-                .pl(px(12.))
-                .pr(px(8.))
-                .py(px(6.))
-                .when(at > 0, |line| line.border_t_1().border_color(page.b1))
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .child(text)
-                .child(edit)
-                .child(bin),
-        );
+        list.push(earlier(at, row, &place, &exact, page, cx));
     }
-    let gone = rate.removed.as_ref().map(|(said, step)| {
-        let (step, said) = (*step, format!("Removed {said}."));
-        let undo = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
-            this.take_back(step, cx);
-            if let Some(rate) = this.rate_form() {
-                rate.removed = None;
-            }
-            if let Some(form) = &this.form {
-                form.focus(Name::Cost, window, cx);
-            }
-            cx.notify();
-        };
-        div()
-            .id("form-removed")
-            .role(Role::Status)
-            .aria_label(said.clone())
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(hint(said, page.tx3).flex_1().min_w_0())
-            .child(
-                kit::button("form-removed-undo", "Undo", page, undo, cx)
-                    .h(px(30.))
-                    .rounded(px(8.))
-                    .child("Undo"),
-            )
-    });
+    let gone = rate.removed.as_ref();
+    let gone = gone.map(|(said, step)| removed(said, *step, page, cx));
     Some(
         div()
             .flex()

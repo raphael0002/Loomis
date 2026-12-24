@@ -145,6 +145,14 @@ struct Rated {
     rate: Option<(RateId, domain::Rate)>,
 }
 
+/// What this person may change here.
+#[derive(Clone, Copy)]
+struct May {
+    budget: bool,
+    spend: bool,
+    rates: bool,
+}
+
 struct Shown {
     project: ProjectId,
     name: String,
@@ -157,9 +165,7 @@ struct Shown {
     split: Option<Split>,
     /// Why the weeks are not there.
     missing: &'static str,
-    may_budget: bool,
-    may_spend: bool,
-    may_rates: bool,
+    may: May,
 }
 
 impl Workspace {
@@ -196,9 +202,11 @@ impl Workspace {
             report,
             split,
             missing,
-            may_budget: self.may_on(project, Action::ManageBudget),
-            may_spend: self.may_on(project, Action::ManageCosts),
-            may_rates: self.may_rates(),
+            may: May {
+                budget: self.may_on(project, Action::ManageBudget),
+                spend: self.may_on(project, Action::ManageCosts),
+                rates: self.may_rates(),
+            },
         })
     }
 
@@ -433,7 +441,7 @@ fn header(
             .child(ui::icon(Icon::ExportMain, 14., page.tx))
             .child(ui::words("Export"))
     });
-    let edit = shown.may_budget.then(|| {
+    let edit = shown.may.budget.then(|| {
         ui::primary("budget-edit", "Edit budget", &stops.edit, p)
             .on_click(cx.listener(|this, _, window, cx| this.edit_budget(Start::Hours, window, cx)))
             .child(ui::words("Edit budget"))
@@ -609,7 +617,7 @@ fn needs_budget(shown: &Shown) -> bool {
         .hours
         .budget
         .or(money.and_then(|money| money.spent.budget));
-    shown.may_budget && set.is_none()
+    shown.may.budget && set.is_none()
 }
 
 /// What to do first in a project without a budget.
@@ -741,30 +749,15 @@ fn weeks_card(
         Some(currency) => Money::new(amount, currency).short(),
         None => reports::hours(amount),
     };
-    let tabs = currency.map(|_| {
-        let both = [
-            (Measure::Hours, "Hours", "budget-tab-hours"),
-            (Measure::Cost, "Cost", "budget-tab-cost"),
-        ];
-        let tabs = both.into_iter().zip(&stops.tabs);
-        let tabs = tabs.map(|((to, name, id), focus)| {
-            segmented::tab(id.into(), name, to == measure, focus, Size::Small, p.mode)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(budget) = &mut this.budget {
-                        budget.measure = to;
-                    }
-                    cx.notify();
-                }))
-                .child(name)
-        });
-        segmented::track("budget-measure", "Measure", Size::Small, p.mode)
-            .children(tabs.collect::<Vec<_>>())
-    });
-    let sub = "Running total, week by week";
+    let tabs = currency.map(|_| measure_tabs(measure, stops, p, cx));
     let shell = card("budget-weeks-card", title, &page)
         .h_full()
         .font_features(theme::tabular())
-        .child(card_head((title, sub), div().children(tabs), &page));
+        .child(card_head(
+            (title, "Running total, week by week"),
+            div().children(tabs),
+            &page,
+        ));
     let Some(report) = &shown.report else {
         return shell.child(note(shown.missing, &page));
     };
@@ -787,7 +780,6 @@ fn weeks_card(
         points: weeks.actual.iter().map(|amount| point(*amount)).collect(),
         quiet: false,
     }];
-    let steps = weeks.days.len();
     if let Some(plan) = &weeks.plan {
         drawn.push(Line {
             name: "Plan".into(),
@@ -800,20 +792,83 @@ fn weeks_card(
         drawn.push(Line {
             name: "Budget".into(),
             ink: tokens::MARK_LATE,
-            points: vec![point(budget); steps],
+            points: vec![point(budget); weeks.days.len()],
             quiet: true,
         });
     }
     let now = weeks.actual.len().saturating_sub(1);
     let planned = weeks.plan.as_ref().and_then(|plan| plan.get(now)).copied();
-    let legend = [
+    let legend_of = [
         Some((name, ink, used)),
         planned.map(|amount| ("Plan by today", page.mu2, amount)),
         weeks
             .budget
             .map(|amount| ("Budget", tokens::MARK_LATE, amount)),
     ];
-    let legend = legend.into_iter().flatten().map(|(name, ink, amount)| {
+    let legend = legend(legend_of.into_iter().flatten(), &text, &page);
+    let area = Area {
+        id: "budget-weeks-chart",
+        label: format!("{title}, week by week"),
+        play: format!("{}-{title}", shown.project),
+        plot: 240.,
+        look: Look::Filled(48.),
+        grid,
+        steps: dates(&weeks.days, now, thin, report.today),
+        lines: drawn,
+        over: None,
+        thin: false,
+    };
+    let outlook = outlook(daily, (used, budget), shown.dates.1, report.today, &text);
+    shell
+        .child(legend)
+        .child(area.render(&page, window, cx))
+        .children(outlook.map(|(said, late)| outlook_line(said, late, &page)))
+}
+
+fn outlook_line(said: String, late: bool, page: &PageColors) -> Stateful<Div> {
+    div()
+        .id("budget-outlook")
+        .role(Role::Status)
+        .aria_label(said.clone())
+        .text_size(px(13.))
+        .line_height(px(19.))
+        .text_color(if late { page.bad_fg } else { page.tx3 })
+        .child(said)
+}
+
+/// Hours or Cost over the chart.
+fn measure_tabs(
+    measure: Measure,
+    stops: &Stops,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let both = [
+        (Measure::Hours, "Hours", "budget-tab-hours"),
+        (Measure::Cost, "Cost", "budget-tab-cost"),
+    ];
+    let tabs = both.into_iter().zip(&stops.tabs);
+    let tabs = tabs.map(|((to, name, id), focus)| {
+        segmented::tab(id.into(), name, to == measure, focus, Size::Small, p.mode)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(budget) = &mut this.budget {
+                    budget.measure = to;
+                }
+                cx.notify();
+            }))
+            .child(name)
+    });
+    segmented::track("budget-measure", "Measure", Size::Small, p.mode)
+        .children(tabs.collect::<Vec<_>>())
+}
+
+/// Each line of the chart by name, with what it says today.
+fn legend(
+    entries: impl Iterator<Item = (&'static str, Rgba, i64)>,
+    text: &dyn Fn(i64) -> String,
+    page: &PageColors,
+) -> Div {
+    let entries = entries.map(|(name, ink, amount)| {
         div()
             .flex()
             .items_center()
@@ -828,55 +883,37 @@ fn weeks_card(
                     .child(text(amount)),
             )
     });
-    let legend = div()
+    div()
         .flex()
         .flex_wrap()
         .gap_x(px(18.))
         .gap_y(px(4.))
         .text_size(px(12.5))
-        .children(legend.collect::<Vec<_>>());
-    let every = steps.div_ceil(if thin { DATES / 2 } else { DATES }).max(1);
-    let days = weeks.days.iter().enumerate().map(|(at, day)| {
-        // Under the chart a date needs no year: it runs over weeks, not years.
-        let short = date_text(*day, *day);
-        let day = date_text(*day, report.today);
-        let long = match at.cmp(&now) {
-            std::cmp::Ordering::Less => format!("Up to {day}"),
-            std::cmp::Ordering::Equal => format!("Today, {day}"),
-            std::cmp::Ordering::Greater => format!("Plan for {day}"),
-        };
-        let written = (steps - 1 - at).is_multiple_of(every);
-        Step {
-            short: if written { short } else { String::new() },
-            long,
-        }
-    });
-    let area = Area {
-        id: "budget-weeks-chart",
-        label: format!("{title}, week by week"),
-        play: format!("{}-{title}", shown.project),
-        plot: 240.,
-        look: Look::Filled(48.),
-        grid,
-        steps: days.collect(),
-        lines: drawn,
-        over: None,
-        thin: false,
-    };
-    let outlook = outlook(daily, (used, budget), shown.dates.1, report.today, &text);
-    shell
-        .child(legend)
-        .child(area.render(&page, window, cx))
-        .children(outlook.map(|(said, late)| {
-            div()
-                .id("budget-outlook")
-                .role(Role::Status)
-                .aria_label(said.clone())
-                .text_size(px(13.))
-                .line_height(px(19.))
-                .text_color(if late { page.bad_fg } else { page.tx3 })
-                .child(said)
-        }))
+        .children(entries.collect::<Vec<_>>())
+}
+
+/// The chart's steps; `now` is today's, and fewer dates are written on a `thin` page.
+fn dates(days: &[Day], now: usize, thin: bool, today: Day) -> Vec<Step> {
+    let count = days.len();
+    let every = count.div_ceil(if thin { DATES / 2 } else { DATES }).max(1);
+    days.iter()
+        .enumerate()
+        .map(|(at, day)| {
+            // Under the chart a date needs no year: it runs over weeks, not years.
+            let short = date_text(*day, *day);
+            let day = date_text(*day, today);
+            let long = match at.cmp(&now) {
+                std::cmp::Ordering::Less => format!("Up to {day}"),
+                std::cmp::Ordering::Equal => format!("Today, {day}"),
+                std::cmp::Ordering::Greater => format!("Plan for {day}"),
+            };
+            let written = (count - 1 - at).is_multiple_of(every);
+            Step {
+                short: if written { short } else { String::new() },
+                long,
+            }
+        })
+        .collect()
 }
 
 /// How long the budget lasts at the pace of the last four weeks, and whether that is a problem.
@@ -970,7 +1007,7 @@ fn billing_card(
         ),
     };
     let label = format!("How it bills: {name}");
-    let edit = shown.may_budget.then(|| {
+    let edit = shown.may.budget.then(|| {
         small("budget-billing-edit", "Edit billing", &stops.billing, p).on_click(
             cx.listener(|this, _, window, cx| this.edit_budget(Start::Billing, window, cx)),
         )
@@ -1112,7 +1149,7 @@ fn expenses_card(
     } else {
         format!("{} in all, counted in the profit", exact(total))
     };
-    let add = shown.may_spend.then(|| {
+    let add = shown.may.spend.then(|| {
         small("budget-expense-add", "Add expense", &stops.expense, p)
             .on_click(cx.listener(|this, _, window, cx| this.add_expense(window, cx)))
     });
@@ -1121,7 +1158,7 @@ fn expenses_card(
         .font_features(theme::tabular())
         .child(card_head(("Expenses", sub), div().children(add), &page));
     if count == 0 {
-        let line = if shown.may_spend {
+        let line = if shown.may.spend {
             "Add software, travel or anything else it pays for."
         } else {
             "Admins and the project lead add what this project pays for."
@@ -1158,11 +1195,11 @@ fn expenses_card(
             .child(medium(expense.category.clone()))
             .children(pill);
         let id: ExpenseId = expense.id;
-        let focus = shown.may_spend.then_some(focus);
+        let focus = shown.may.spend.then_some(focus);
         let row = list_row(format!("expense-{id}").into(), label, focus, &page)
             .child(two_lines(name, more, &page))
             .child(div().flex_none().child(amount));
-        let row = if shown.may_spend {
+        let row = if shown.may.spend {
             row.on_click(cx.listener(move |this, _, window, cx| {
                 this.open_expense(id, window, cx);
             }))
@@ -1218,7 +1255,7 @@ fn rates_card(
             &page,
         ));
     if finance.rates.is_empty() {
-        let line = if shown.may_rates {
+        let line = if shown.may.rates {
             "Set what an hour of each person costs, and Loomis works out the money."
         } else {
             "Admins with finance access set what an hour of each person costs."
@@ -1252,7 +1289,7 @@ fn rates_card(
             None => (
                 "Time logged here isn\u{2019}t priced".to_owned(),
                 "No rate".to_owned(),
-                if shown.may_rates { "Set a rate" } else { "" }.to_owned(),
+                if shown.may.rates { "Set a rate" } else { "" }.to_owned(),
             ),
         };
         let label = format!("{}, {figure}, {under}, {more}", person.name);
@@ -1261,7 +1298,7 @@ fn rates_card(
         let row = list_row(
             selector.into(),
             label,
-            focus.as_ref().filter(|_| shown.may_rates),
+            focus.as_ref().filter(|_| shown.may.rates),
             &page,
         )
         .child(initials(&person.name, person.slot, 28., 10.5, p))
@@ -1276,7 +1313,7 @@ fn rates_card(
                 .child(figure)
                 .child(div().text_size(px(12.5)).text_color(page.mu).child(under)),
         );
-        let row = if shown.may_rates {
+        let row = if shown.may.rates {
             row.when(focus.is_none(), |row| {
                 row.role(Role::Button).tab_index(0).cursor_pointer()
             })
