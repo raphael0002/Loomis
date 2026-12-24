@@ -69,8 +69,6 @@ fn current_page(this: &Workspace) -> Option<Page> {
         Some(Page::Backlog)
     } else if this.timeline.is_some() {
         Some(Page::Timeline)
-    } else if this.reports.is_some() {
-        Some(Page::Reports)
     } else if this.screen_open() {
         None
     } else {
