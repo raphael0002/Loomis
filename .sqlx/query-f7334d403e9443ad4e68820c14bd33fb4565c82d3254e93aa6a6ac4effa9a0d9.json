@@ -1,0 +1,43 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH back AS (\n               SELECT DISTINCT a.issue_id\n               FROM activity a\n               JOIN workflow_states was ON was.id::text = a.old_value AND was.category = 'done'\n               JOIN workflow_states now ON now.id::text = a.new_value\n                   AND now.category NOT IN ('done', 'canceled')\n               CROSS JOIN workspaces w\n               WHERE a.field = 'state' AND a.created_at >= DATE '1970-01-01' + $1::int - 1\n                   AND (a.created_at AT TIME ZONE w.time_zone)::date\n                   BETWEEN DATE '1970-01-01' + $1::int AND DATE '1970-01-01' + $2::int)\n           SELECT i.assignee_id AS \"user!\", count(b.issue_id) AS \"back!\", count(*) AS \"all!\"\n           FROM issues i JOIN workflow_states s ON s.id = i.state_id JOIN projects p ON p.id = i.project_id CROSS JOIN workspaces w\n           LEFT JOIN back b ON b.issue_id = i.id\n           WHERE i.assignee_id IS NOT NULL AND i.archived_at IS NULL AND p.archived_at IS NULL\n               AND (b.issue_id IS NOT NULL\n                    OR (s.category = 'done' AND (i.completed_at AT TIME ZONE w.time_zone)::date\n                        BETWEEN DATE '1970-01-01' + $1::int AND DATE '1970-01-01' + $2::int))\n           GROUP BY i.assignee_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "assignee_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "back!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "all!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "f7334d403e9443ad4e68820c14bd33fb4565c82d3254e93aa6a6ac4effa9a0d9"
+}

@@ -1041,7 +1041,7 @@ fn log(
         rows.push(event_row(this, at, event, width, page, cx).into_any_element());
     }
     let more = report.more_log.then(|| {
-        let text = "Older ones aren’t shown. Choose a shorter period to see its whole log.";
+        let text = "Older ones aren’t shown.";
         foot("worker-log-more", text.to_owned(), page)
     });
     kit::card(page)

@@ -34,7 +34,7 @@ pub use mutation::{
 };
 pub use people::{
     PeopleQuery, PeopleReport, PersonReport, PersonWork, UsualRanges, WorkEvent, WorkEventKind,
-    WorkedTask,
+    WorkedTask, opened_page,
 };
 pub use row::{
     ActivityField, ActivityRow, AttachmentRow, Billing, BillingRow, BudgetKind, BudgetRow,

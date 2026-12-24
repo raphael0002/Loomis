@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT i.id, i.project_id, i.number, i.title, i.state_id,\n               COALESCE(mine.minutes, 0)::bigint AS \"minutes!\",\n               (i.completed_at AT TIME ZONE w.time_zone)::date - DATE '1970-01-01' AS completed,\n               i.due_date - DATE '1970-01-01' AS due\n           FROM issues i JOIN workflow_states s ON s.id = i.state_id CROSS JOIN workspaces w\n           LEFT JOIN (SELECT issue_id, sum(minutes) AS minutes FROM time_entries\n                      WHERE user_id = $1 AND archived_at IS NULL AND minutes > 0\n                          AND work_date BETWEEN DATE '1970-01-01' + $2::int\n                              AND DATE '1970-01-01' + $3::int\n                      GROUP BY issue_id) mine ON mine.issue_id = i.id\n           WHERE mine.minutes IS NOT NULL\n               OR (i.assignee_id = $1 AND i.archived_at IS NULL\n                   AND (s.category = 'in_progress'\n                        OR (s.category = 'done' AND (i.completed_at AT TIME ZONE w.time_zone)::date\n                            BETWEEN DATE '1970-01-01' + $2::int AND DATE '1970-01-01' + $3::int)))\n           ORDER BY s.category = 'in_progress' DESC, i.completed_at DESC NULLS LAST, i.id DESC",
+  "query": "SELECT i.id, i.project_id, i.number, i.title, i.state_id,\n               COALESCE(mine.minutes, 0)::bigint AS \"minutes!\",\n               (i.completed_at AT TIME ZONE w.time_zone)::date - DATE '1970-01-01' AS completed,\n               i.due_date - DATE '1970-01-01' AS due\n           FROM issues i JOIN workflow_states s ON s.id = i.state_id\n           JOIN projects p ON p.id = i.project_id CROSS JOIN workspaces w\n           LEFT JOIN (SELECT issue_id, sum(minutes) AS minutes FROM time_entries\n                      WHERE user_id = $1 AND archived_at IS NULL AND minutes > 0\n                          AND work_date BETWEEN DATE '1970-01-01' + $2::int\n                              AND DATE '1970-01-01' + $3::int\n                      GROUP BY issue_id) mine ON mine.issue_id = i.id\n           WHERE mine.minutes IS NOT NULL\n               OR (i.assignee_id = $1 AND i.archived_at IS NULL AND p.archived_at IS NULL\n                   AND (s.category = 'in_progress'\n                        OR (s.category = 'done' AND (i.completed_at AT TIME ZONE w.time_zone)::date\n                            BETWEEN DATE '1970-01-01' + $2::int AND DATE '1970-01-01' + $3::int)))\n           ORDER BY s.category = 'in_progress' DESC, i.completed_at DESC NULLS LAST, i.id DESC",
   "describe": {
     "columns": [
       {
@@ -95,5 +95,5 @@
       null
     ]
   },
-  "hash": "b9c34f8cdf7ff0720dc9b1656381610e0f40dedf4cda6ebde9c3fe9a114c43d6"
+  "hash": "7a05d77c85d14ddf9899eca34028ddce887d76bb1b571067eff5d425ef0b2acb"
 }

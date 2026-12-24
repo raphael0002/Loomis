@@ -156,7 +156,7 @@ impl Workspace {
         let one = one.map(|user| self.sample_person(user, weeks));
         let views = person.map_or_else(
             || "Opened People".to_owned(),
-            |user| format!("Opened {}'s page", super::Named::of(self, user).name),
+            |user| self.opened_page_of(user),
         );
         let seen = self.sample_people();
         if let Some(work) = &mut self.work {

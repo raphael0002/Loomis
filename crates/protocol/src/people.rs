@@ -70,6 +70,11 @@ pub struct PeopleReport {
     pub usual: UsualRanges,
 }
 
+/// What the audit log says of an opening of someone's page; the address tells namesakes apart.
+pub fn opened_page(name: &str, email: &str) -> String {
+    format!("Opened {name}'s page ({email})")
+}
+
 /// One person's page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersonReport {

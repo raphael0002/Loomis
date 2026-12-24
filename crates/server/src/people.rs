@@ -16,7 +16,7 @@ use domain::{
 };
 use protocol::{
     MemberRow, PeopleQuery, PeopleReport, PersonReport, PersonWork, UsualRanges, WorkEvent,
-    WorkEventKind, WorkedTask,
+    WorkEventKind, WorkedTask, opened_page,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -101,6 +101,7 @@ async fn report(
 ) -> Result<(PeopleReport, HashMap<UserId, String>), ApiError> {
     let (mut tx, view) = open(pool, session, workspace, query, true).await?;
     let mut team = Team::load(&mut tx, query.weeks).await?;
+    let usual = team.usual(&view);
     team.members.retain(|member| view.sees_work_of(member.user));
     if team.members.is_empty() {
         return Err(ApiError::Forbidden);
@@ -114,7 +115,7 @@ async fn report(
     let (mut people, mut quiet) = (Vec::new(), Vec::new());
     for member in &members {
         match team.work.remove(&member.user) {
-            Some(work) if !idle(&work) => people.push(work),
+            Some(work) if !idle(&work) || awaits(&work) => people.push(work),
             _ => quiet.push(member.user),
         }
     }
@@ -122,7 +123,7 @@ async fn report(
         today: team.today,
         people,
         quiet,
-        usual: team.usual,
+        usual,
     };
     let names = members.into_iter().map(|m| (m.user, m.name)).collect();
     Ok((report, names))
@@ -143,8 +144,9 @@ pub(crate) async fn person(
     let mut team = Team::load(&mut tx, query.weeks).await?;
     let work = team.work.remove(&user).ok_or(ApiError::NotFound)?;
     if other {
-        let name = team.members.iter().find(|member| member.user == user);
-        let what = format!("Opened {}'s page", name.map_or("", |m| m.name.as_str()));
+        let member = team.members.iter().find(|member| member.user == user);
+        let (name, email) = member.map_or(("", ""), |m| (&m.name, &m.email));
+        let what = opened_page(name, email);
         audit::record(&mut tx, workspace, session.by(), Kind::Private, &what).await?;
     }
     let report = page(&mut tx, &view, &team, work, query.weeks).await?;
@@ -175,7 +177,12 @@ async fn open(
     Ok((tx, view))
 }
 
-/// Whether the period and the days ahead hold nothing of a person's.
+/// Whether a person has open tasks to come, though nothing in the period.
+fn awaits(work: &PersonWork) -> bool {
+    work.unplanned > 0 || work.plan.iter().any(|day| day.minutes.unwrap_or(0) > 0)
+}
+
+/// Whether the period holds nothing of a person's.
 fn idle(work: &PersonWork) -> bool {
     work.minutes() == 0 && work.done.finished == 0 && work.doing == 0 && work.reopened == 0
 }
@@ -186,7 +193,6 @@ struct Team {
     week: Calendar,
     members: Vec<MemberRow>,
     work: HashMap<UserId, PersonWork>,
-    usual: UsualRanges,
 }
 
 impl Team {
@@ -237,33 +243,40 @@ impl Team {
             })
             .collect();
         Ok(Self {
-            usual: usual(&work),
             today,
             week,
             members,
             work,
         })
     }
-}
 
-fn usual(people: &HashMap<UserId, PersonWork>) -> UsualRanges {
-    let active = || people.values().filter(|work| !idle(work));
-    let range = |figure: fn(&PersonWork) -> Option<u32>| {
-        usual_range(&active().filter_map(figure).collect::<Vec<_>>())
-    };
-    UsualRanges {
-        hours: range(|work| {
-            let weeks = u16::try_from(work.weeks.len()).ok()?;
-            percent_of(
-                work.minutes(),
-                domain::agreed_minutes(work.week_minutes, weeks),
-            )
-        }),
-        finished: range(|work| Some(work.done.finished)),
-        on_time: range(|work| work.done.on_time_percent()),
-        to_finish: range(|work| work.done.hours),
-        reopened: range(|work| percent_of(work.reopened, work.reopened_of)),
-        doing: range(|work| Some(work.doing)),
+    /// Where the middle half of everyone active lies, unless that gives away someone `view` may
+    /// not open.
+    fn usual(&self, view: &View) -> UsualRanges {
+        let range = |figure: fn(&PersonWork) -> Option<u32>| {
+            let active = self.work.values().filter(|work| !idle(work));
+            let (seen, mut values): (Vec<_>, Vec<_>) = active
+                .filter_map(|work| Some((work.user, figure(work)?)))
+                .partition(|(user, _)| view.sees_work_of(*user));
+            let hidden = values.len();
+            values.extend(seen);
+            let values: Vec<u32> = values.into_iter().map(|(_, value)| value).collect();
+            usual_range(&values, hidden)
+        };
+        UsualRanges {
+            hours: range(|work| {
+                let weeks = u16::try_from(work.weeks.len()).ok()?;
+                percent_of(
+                    work.minutes(),
+                    domain::agreed_minutes(work.week_minutes, weeks),
+                )
+            }),
+            finished: range(|work| Some(work.done.finished)),
+            on_time: range(|work| work.done.on_time_percent()),
+            to_finish: range(|work| work.done.hours),
+            reopened: range(|work| percent_of(work.reopened, work.reopened_of)),
+            doing: range(|work| Some(work.doing)),
+        }
     }
 }
 
@@ -310,8 +323,10 @@ async fn finished(tx: &mut Tx, today: Day) -> Result<HashMap<Uuid, Vec<FinishedT
                i.due_date - DATE '1970-01-01' AS due,
                (extract(epoch FROM i.started_at) * 1000)::bigint AS started_ms,
                (extract(epoch FROM i.completed_at) * 1000)::bigint AS completed_ms
-           FROM issues i JOIN workflow_states s ON s.id = i.state_id CROSS JOIN workspaces w
-           WHERE i.assignee_id IS NOT NULL AND i.archived_at IS NULL AND s.category = 'done'
+           FROM issues i JOIN workflow_states s ON s.id = i.state_id
+           JOIN projects p ON p.id = i.project_id CROSS JOIN workspaces w
+           WHERE i.assignee_id IS NOT NULL AND i.archived_at IS NULL AND p.archived_at IS NULL
+             AND s.category = 'done'
                AND (i.completed_at AT TIME ZONE w.time_zone)::date >= DATE '1970-01-01' + $1::int"#,
         period_start(today, READ_WEEKS).days()
     )
@@ -343,12 +358,13 @@ async fn reopened(
                JOIN workflow_states now ON now.id::text = a.new_value
                    AND now.category NOT IN ('done', 'canceled')
                CROSS JOIN workspaces w
-               WHERE a.field = 'state' AND (a.created_at AT TIME ZONE w.time_zone)::date
+               WHERE a.field = 'state' AND a.created_at >= DATE '1970-01-01' + $1::int - 1
+                   AND (a.created_at AT TIME ZONE w.time_zone)::date
                    BETWEEN DATE '1970-01-01' + $1::int AND DATE '1970-01-01' + $2::int)
            SELECT i.assignee_id AS "user!", count(b.issue_id) AS "back!", count(*) AS "all!"
-           FROM issues i JOIN workflow_states s ON s.id = i.state_id CROSS JOIN workspaces w
+           FROM issues i JOIN workflow_states s ON s.id = i.state_id JOIN projects p ON p.id = i.project_id CROSS JOIN workspaces w
            LEFT JOIN back b ON b.issue_id = i.id
-           WHERE i.assignee_id IS NOT NULL AND i.archived_at IS NULL
+           WHERE i.assignee_id IS NOT NULL AND i.archived_at IS NULL AND p.archived_at IS NULL
                AND (b.issue_id IS NOT NULL
                     OR (s.category = 'done' AND (i.completed_at AT TIME ZONE w.time_zone)::date
                         BETWEEN DATE '1970-01-01' + $1::int AND DATE '1970-01-01' + $2::int))
@@ -499,7 +515,7 @@ async fn page(
         more_tasks,
         log,
         more_log,
-        usual: team.usual,
+        usual: team.usual(view),
         work,
     })
 }
@@ -518,14 +534,15 @@ async fn worked_tasks(
                COALESCE(mine.minutes, 0)::bigint AS "minutes!",
                (i.completed_at AT TIME ZONE w.time_zone)::date - DATE '1970-01-01' AS completed,
                i.due_date - DATE '1970-01-01' AS due
-           FROM issues i JOIN workflow_states s ON s.id = i.state_id CROSS JOIN workspaces w
+           FROM issues i JOIN workflow_states s ON s.id = i.state_id
+           JOIN projects p ON p.id = i.project_id CROSS JOIN workspaces w
            LEFT JOIN (SELECT issue_id, sum(minutes) AS minutes FROM time_entries
                       WHERE user_id = $1 AND archived_at IS NULL AND minutes > 0
                           AND work_date BETWEEN DATE '1970-01-01' + $2::int
                               AND DATE '1970-01-01' + $3::int
                       GROUP BY issue_id) mine ON mine.issue_id = i.id
            WHERE mine.minutes IS NOT NULL
-               OR (i.assignee_id = $1 AND i.archived_at IS NULL
+               OR (i.assignee_id = $1 AND i.archived_at IS NULL AND p.archived_at IS NULL
                    AND (s.category = 'in_progress'
                         OR (s.category = 'done' AND (i.completed_at AT TIME ZONE w.time_zone)::date
                             BETWEEN DATE '1970-01-01' + $2::int AND DATE '1970-01-01' + $3::int)))
@@ -574,6 +591,7 @@ async fn events(
                    t.minutes, NULL AS state
                FROM time_entries t
                WHERE t.user_id = $1 AND t.archived_at IS NULL AND t.minutes > 0
+                   AND COALESCE(t.ended_at, t.created_at) >= DATE '1970-01-01' + $3::int - 1
                UNION ALL
                SELECT a.created_at, a.issue_id,
                    CASE WHEN a.field = 'created' THEN 'created'
@@ -588,6 +606,7 @@ async fn events(
                LEFT JOIN workflow_states was ON was.id::text = a.old_value
                LEFT JOIN workflow_states now ON now.id::text = a.new_value
                WHERE a.actor_id = $1 AND a.actor_kind = 'user'
+                   AND a.created_at >= DATE '1970-01-01' + $3::int - 1
                    AND (a.field = 'created' OR (a.field = 'state' AND now.id IS NOT NULL))
            ) e
            JOIN issues i ON i.id = e.issue_id CROSS JOIN workspaces w

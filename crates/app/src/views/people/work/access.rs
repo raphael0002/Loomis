@@ -2,12 +2,12 @@
 //! sheet).
 use std::time::Duration;
 
-use domain::{Level, Permission};
+use domain::{Level, Permission, UserId};
 use gpui_kit::{
     AnyElement, BoxShadow, Div, FontWeight, Role, SharedString, Stateful, Window, anchored,
     deferred, div, point, prelude::*,
 };
-use protocol::{AuditEntry, AuditKind, AuditQuery};
+use protocol::{AuditEntry, AuditKind, AuditQuery, opened_page};
 
 use super::{
     super::{
@@ -44,13 +44,17 @@ impl Workspace {
         cx.notify();
     }
 
+    /// How the audit log names an opening of `user`'s page.
+    pub(super) fn opened_page_of(&self, user: UserId) -> String {
+        let model = self.engine.model();
+        let member = model.member(user);
+        member.map_or_else(String::new, |m| opened_page(&m.name, &m.email))
+    }
+
     /// Asks the audit log who opened this page.
     pub(super) fn ask_views(&mut self, cx: &mut Context<Self>) {
         let person = self.work.as_ref().and_then(|work| work.person);
-        let about = person.map_or_else(
-            || "People".to_owned(),
-            |user| format!("Opened {}'s page", Named::of(self, user).name),
-        );
+        let about = person.map_or_else(|| "People".to_owned(), |user| self.opened_page_of(user));
         self.fetch(
             |this| Some(&mut this.work.as_mut()?.views),
             Duration::ZERO,
@@ -348,7 +352,11 @@ fn views(this: &Workspace, page: &PageColors, cx: &mut Context<Workspace>) -> Op
                 .flex_col()
                 .gap(px(4.))
                 .text_size(px(13.))
-                .child("Nobody else opened it yet.")
+                .child(if work.person.is_some() {
+                    "Nobody else opened this page yet. Openings of the People table, which shows the totals, are listed there."
+                } else {
+                    "Nobody else opened it yet."
+                })
                 .child(note),
         ));
     }

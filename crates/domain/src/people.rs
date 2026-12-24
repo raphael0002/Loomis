@@ -63,9 +63,10 @@ pub struct UsualRange {
     pub high: u32,
 }
 
-/// `None` with too few people for a range that names nobody.
-pub fn usual_range(values: &[u32]) -> Option<UsualRange> {
-    if values.len() < USUAL_MIN {
+/// `None` with too few people for a range that names nobody. `hidden` of the values belong to
+/// people the reader may not open: a few of them among known ones would show their very figures.
+pub fn usual_range(values: &[u32], hidden: usize) -> Option<UsualRange> {
+    if values.len() < USUAL_MIN || (1..USUAL_MIN).contains(&hidden) {
         return None;
     }
     Some(UsualRange {

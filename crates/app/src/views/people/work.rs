@@ -217,7 +217,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(work) = self.work.as_ref().filter(|work| work.person.is_none()) {
+        let open = |work: &&Screen| work.person.is_none() && work.access.is_none();
+        if let Some(work) = self.work.as_ref().filter(open) {
             menu::step(&work.rows, rows > 0, window, cx);
         }
     }
