@@ -50,10 +50,10 @@ pub(super) struct LogBar {
 /// One task a menu offers.
 #[derive(Clone)]
 pub(super) struct Choice {
-    issue: IssueId,
-    title: String,
-    detail: String,
-    colour: String,
+    pub(super) issue: IssueId,
+    pub(super) title: String,
+    pub(super) detail: String,
+    pub(super) colour: String,
 }
 
 impl LogBar {
@@ -137,6 +137,12 @@ impl Workspace {
             .collect()
     }
 
+    /// The task the log bar logs on: the one picked, or the week's first.
+    pub(super) fn log_task(&self) -> Option<Choice> {
+        let picked = self.timesheet.as_ref()?.log.task.clone();
+        picked.or_else(|| self.task_choices(false).into_iter().next())
+    }
+
     /// The menu's pick: the log bar's task, or a new row.
     fn pick_task(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         let adding = self
@@ -173,7 +179,7 @@ impl Workspace {
         if self.week_locked() {
             return self.show_toast("This week is locked", cx);
         }
-        if !self.add_time(issue, day, minutes, note, cx) {
+        if self.add_time(issue, day, minutes, note, None, cx).is_none() {
             return;
         }
         self.show_toast(

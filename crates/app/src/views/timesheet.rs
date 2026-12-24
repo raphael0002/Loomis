@@ -1,5 +1,5 @@
 //! Timesheet (G then T): your week (`Timesheet.dc.html`). Week is a grid you type hours into,
-//! Calendar the timers on their hours, Team approvals the weeks an admin decides.
+//! Calendar its entries on their hours, Team approvals the weeks an admin decides.
 use std::collections::HashMap;
 
 use domain::{
@@ -57,8 +57,9 @@ enum Open {
     Day,
     /// Add a task, under the grid.
     Add,
-    /// An entry of the calendar.
+    /// An entry of the calendar, and one being logged there.
     Entry(TimeEntryId),
+    New,
 }
 
 pub(super) struct Screen {
@@ -81,6 +82,7 @@ pub(super) struct Screen {
     choices: Vec<Choice>,
     log: log_bar::LogBar,
     grid: grid::Grid,
+    calendar: calendar::Calendar,
     /// The calendar's entries.
     entries: HashMap<TimeEntryId, FocusHandle>,
     /// Approve and Send back, per submitted week.
@@ -120,6 +122,7 @@ impl Workspace {
                 choices: Vec::new(),
                 log: log_bar::LogBar::new(window, cx),
                 grid: grid::Grid::new(window, cx),
+                calendar: calendar::Calendar::new(window, cx),
                 entries: HashMap::new(),
                 decisions: HashMap::new(),
             };
@@ -149,6 +152,7 @@ impl Workspace {
                 None => this_week,
             };
             screen.grid.clear();
+            screen.calendar.leave();
             if screen.monday == this_week {
                 // This week's button and Next go away or go still: the keys stay here.
                 screen.focus.focus(window, cx);
@@ -169,6 +173,7 @@ impl Workspace {
         self.save_cell(cx);
         if let Some(screen) = self.timesheet.as_mut() {
             screen.tab = tab;
+            screen.calendar.leave();
             cx.notify();
         }
     }
@@ -195,6 +200,7 @@ impl Workspace {
             Some(Open::Day) => Some(&screen.log.day_button),
             Some(Open::Add) => Some(&screen.grid.add),
             Some(Open::Entry(id)) => screen.entries.get(&id),
+            Some(Open::New) => None,
         };
         button.unwrap_or(&screen.focus).focus(window, cx);
         cx.notify();
@@ -219,11 +225,12 @@ impl Workspace {
         let choices = match kind {
             Open::Task => self.task_choices(false),
             Open::Add => self.task_choices(true),
-            Open::Day | Open::Entry(_) => Vec::new(),
+            Open::Day | Open::Entry(_) | Open::New => Vec::new(),
         };
         let rows = match kind {
             Open::Day => 7,
-            Open::Entry(_) => 4,
+            // The calendar opens its own.
+            Open::Entry(_) | Open::New => return,
             Open::Task | Open::Add if choices.is_empty() => {
                 return self.show_toast(
                     "No other task is assigned to you. Shift+T logs time on any task.",
@@ -310,7 +317,7 @@ pub(super) fn render(
     let workspace = this.title.clone();
     let picker_closed = this.picker.is_none();
     let screen = this.timesheet.as_mut()?;
-    screen.sync(&sheet, cx);
+    screen.sync(&sheet, window, cx);
     if picker_closed && window.focused(cx).is_none() {
         screen.focus.focus(window, cx);
     }
@@ -319,7 +326,7 @@ pub(super) fn render(
     let editable = !sheet.locked() && screen.tab != Tab::Approvals;
     let body = match screen.tab {
         Tab::Week => grid::render(&sheet, screen, &p, cx),
-        Tab::Calendar => calendar::render(&sheet, screen, &p, cx),
+        Tab::Calendar => calendar::render(&sheet, screen, window, &p, cx),
         Tab::Approvals => approvals::render(&sheet, screen, &p, cx),
     };
     let hint = match screen.tab {
@@ -328,8 +335,8 @@ pub(super) fn render(
         }
         Tab::Calendar if sheet.locked() => Some("This week is locked."),
         Tab::Calendar => Some(
-            "Pick an entry to change it. Time typed by hand has no start, so it counts in its \
-             day's total only.",
+            "Drag an entry to move it, or its lower edge to change its length. Press or drag on \
+             empty hours to log time there.",
         ),
         Tab::Approvals => None,
     };
@@ -387,7 +394,7 @@ pub(super) fn render(
 
 impl Screen {
     /// Focus handles for what `sheet` shows, keeping those of what is still there.
-    fn sync(&mut self, sheet: &Sheet, cx: &mut Context<Workspace>) {
+    fn sync(&mut self, sheet: &Sheet, window: &Window, cx: &mut Context<Workspace>) {
         let mut stop = || cx.focus_handle().tab_stop(true);
         self.grid.sync(&sheet.tasks, &mut stop);
         self.entries
@@ -401,6 +408,9 @@ impl Screen {
             self.decisions
                 .entry((person.user, person.monday))
                 .or_insert_with(|| std::array::from_fn(|_| stop()));
+        }
+        if self.tab == Tab::Calendar {
+            self.calendar.sync(sheet, window);
         }
         if self.tab == Tab::Approvals && !sheet.approver {
             self.tab = Tab::Week;

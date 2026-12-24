@@ -206,7 +206,9 @@ impl Workspace {
             new,
         } = retime(&had, total);
         if new > 0 {
-            return self.add_time(issue, day, new, String::new(), cx);
+            return self
+                .add_time(issue, day, new, String::new(), None, cx)
+                .is_some();
         }
         let ops: Vec<Op> = entries
             .iter()
@@ -225,19 +227,21 @@ impl Workspace {
         ops.is_empty() || self.send(ops, cx)
     }
 
-    /// Logs `minutes` of your time on `issue` on `day`; false, saying why, when it could not. It is
-    /// billable unless all of that week's time on the task is marked as not.
+    /// Logs `minutes` of your time on `issue` on `day`, from `started_ms` when that is known; `None`,
+    /// saying why, when it could not. It is billable unless all of that week's time on the task is
+    /// marked as not.
     pub(super) fn add_time(
         &mut self,
         issue: IssueId,
         day: Day,
         minutes: u16,
         note: String,
+        started_ms: Option<i64>,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Option<TimeEntryId> {
         if !self.may(issue, domain::Action::EditIssue) {
             self.show_toast("You can view this task but not log time on it.", cx);
-            return false;
+            return None;
         }
         let billable = {
             let model = self.engine.model();
@@ -247,16 +251,17 @@ impl Workspace {
                 .peekable();
             week.peek().is_none() || week.any(|e| e.billable)
         };
+        let id = TimeEntryId::from_uuid(Uuid::now_v7());
         let op = Op::LogTime {
-            id: TimeEntryId::from_uuid(Uuid::now_v7()),
+            id,
             issue,
             day,
             minutes,
             note,
             billable,
-            started_ms: None,
+            started_ms,
         };
-        self.send(vec![op], cx)
+        self.send(vec![op], cx).then_some(id)
     }
 
     /// Enter and Down go to the next row's cell of the same day, Up to the row above; past the

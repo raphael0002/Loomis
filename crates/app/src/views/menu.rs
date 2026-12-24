@@ -39,6 +39,11 @@ impl<K: Copy + PartialEq> Menu<K> {
         self.open == Some(kind)
     }
 
+    /// The menu that is open, if any.
+    pub(super) fn kind(&self) -> Option<K> {
+        self.open
+    }
+
     pub(super) fn rows(&self) -> &[FocusHandle] {
         &self.rows
     }
@@ -69,6 +74,12 @@ impl<K: Copy + PartialEq> Menu<K> {
     /// Notes the press outside, at `at`, that is closing the menu.
     pub(super) fn pressed_outside(&mut self, at: Point<Pixels>) {
         self.closed_at = self.open.map(|kind| (kind, at));
+    }
+
+    /// The menu that the press going down at `at` just closed.
+    pub(super) fn closed_by(&mut self, at: Point<Pixels>) -> Option<K> {
+        let (kind, closed) = self.closed_at.take()?;
+        (closed == at).then_some(kind)
     }
 
     /// The menu that `event`, a click on a button, just closed as a press outside.
