@@ -259,17 +259,21 @@ impl Workspace {
 }
 
 /// A card for each service: what it does or which projects post there, and the way to add one.
-pub(super) fn cards(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Vec<Div> {
+pub(super) fn cards(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<Div> {
     let projects = this.connectable();
     if projects.is_empty() {
-        return Vec::new();
+        return None;
     }
     let card = |service: Service| {
         kit::zone(service.id(), p, |_, page| {
             service_card(this, service, &projects, page, cx)
         })
     };
-    Service::ALL.map(card).into()
+    let cards = div().flex().flex_col().gap(px(12.));
+    Some(kit::part(
+        "Chat apps",
+        cards.children(Service::ALL.map(card)),
+    ))
 }
 
 fn service_card(

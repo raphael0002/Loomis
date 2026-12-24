@@ -98,6 +98,8 @@ impl Workspace {
                     domain: Some("example.com".to_owned()),
                     expires_ms: Some(now_ms() + 7 * 24 * HOUR_MS),
                 });
+            }
+            if people.devices.here().is_none() {
                 people.devices.got = Got::Here(devices());
             }
         }

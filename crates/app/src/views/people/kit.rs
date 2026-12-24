@@ -83,23 +83,24 @@ pub(super) fn columns(
     left: impl IntoIterator<Item = Div>,
     right: impl IntoIterator<Item = Div>,
 ) -> Div {
-    let column = || {
-        div()
+    let column = |parts: Vec<Div>| {
+        let column = div()
             .flex_grow(1.)
             .flex_shrink(1.)
             .flex_basis(px(540.))
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(20.))
+            .gap(px(20.));
+        (!parts.is_empty()).then(|| column.children(parts))
     };
     div()
         .flex()
         .flex_wrap()
         .items_start()
         .gap(px(20.))
-        .child(column().children(left))
-        .child(column().children(right))
+        .children(column(left.into_iter().collect()))
+        .children(column(right.into_iter().collect()))
 }
 
 /// A titled part of a section.

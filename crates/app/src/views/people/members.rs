@@ -41,6 +41,9 @@ const PROJECTS: f32 = 150.;
 const FINANCE: f32 = 100.;
 const LAST: f32 = 128.;
 const MORE: f32 = 44.;
+/// What the table needs, with the columns only managers see and without; in less room a person's
+/// values stand under their name.
+const WIDE: [f32; 2] = [820., 560.];
 
 const PICK_FIRST: &str = "Pick someone first: J and K move through the list.";
 
@@ -790,6 +793,7 @@ pub(super) fn render(
                 .children(invite_link),
         );
     }
+    let wide = this.section_width(window) >= WIDE[usize::from(!manages)];
     let rows: Vec<AnyElement> = shown
         .iter()
         .filter_map(|line| {
@@ -797,7 +801,7 @@ pub(super) fn render(
                 Who::Member(user) => slots.get(&user).copied(),
                 Who::Invitation(_) => None,
             };
-            row(this, line, (slot, manages), p, window, cx)
+            row(this, line, (slot, manages, wide), p, window, cx)
         })
         .collect();
     let last = match listed {
@@ -805,16 +809,21 @@ pub(super) fn render(
         Listed::Invited => "Expires",
         Listed::Suspended => "Status",
     };
-    let head = kit::table_head(&page)
-        .child(kit::wide().child("Person"))
-        .child(kit::column(ROLE).child("Role"))
-        .when(manages, |head| {
-            head.child(kit::column(PROJECTS).child("Projects"))
-                .child(kit::column(FINANCE).child("Finance"))
-        })
-        .child(kit::column(LAST).child(last))
-        .child(kit::column(MORE));
-    let width = if manages { 820. } else { 560. };
+    let head = kit::table_head(&page).child(kit::wide().child("Person"));
+    let head = head.when(wide, |head| {
+        head.child(kit::column(ROLE).child("Role"))
+            .when(manages, |head| {
+                head.child(kit::column(PROJECTS).child("Projects"))
+                    .child(kit::column(FINANCE).child("Finance"))
+            })
+            .child(kit::column(LAST).child(last))
+            .child(kit::column(MORE))
+    });
+    let width = if wide {
+        WIDE[usize::from(!manages)]
+    } else {
+        0.
+    };
     let table = kit::table("people", "Members", width, head, rows, &page);
     Some(section.child(table).children(invite_link))
 }
@@ -895,7 +904,7 @@ fn toolbar(
 fn row(
     this: &Workspace,
     line: &Line,
-    (slot, manages): (Option<usize>, bool),
+    (slot, manages, wide): (Option<usize>, bool, bool),
     p: &theme::Palette,
     window: &Window,
     cx: &mut Context<Workspace>,
@@ -911,10 +920,7 @@ fn row(
             .aria_label(line.label())
             .track_focus(focus)
             .child(spots::spot(Some(focus)))
-            .size_full()
             .px(px(15.))
-            .flex()
-            .items_center()
             .text_size(px(13.5))
             .border_1()
             .border_color(transparent_black())
@@ -925,25 +931,62 @@ fn row(
                 if matches!(event, ClickEvent::Keyboard(_)) {
                     this.pick_role(window, cx);
                 }
-            }))
-            .child(kit::wide().child(person(line, slot, p)))
-            .child(kit::column(ROLE).child(role_cell(this, line, page, window, cx)))
-            .when(manages, |row| {
-                row.child(kit::column(PROJECTS).child(projects_cell(this, line, page, window, cx)))
-                    .child(kit::column(FINANCE).children(finance_cell(this, line, page, cx)))
-            })
-            .child(kit::column(LAST).child(last_cell(this, line, page, window, cx)))
-            .child(
-                kit::column(MORE)
-                    .justify_end()
-                    .child(more_cell(this, line, page, window, cx)),
-            );
+            }));
+        let who = kit::wide().child(person(line, slot, p));
+        let role = role_cell(this, line, page, window, cx);
+        let projects = manages.then(|| projects_cell(this, line, page, window, cx));
+        let finance = manages
+            .then(|| finance_cell(this, line, page, cx))
+            .flatten();
+        let last = last_cell(this, line, page, window, cx);
+        let more = kit::column(MORE)
+            .justify_end()
+            .child(more_cell(this, line, page, window, cx));
         // The rule is its own box, as the row's border is its focus ring.
-        div()
-            .h(px(60.))
-            .border_t_1()
-            .border_color(page.b1)
-            .child(inner)
+        let ruled = div().border_t_1().border_color(page.b1);
+        if wide {
+            let cells = inner
+                .size_full()
+                .flex()
+                .items_center()
+                .child(who)
+                .child(kit::column(ROLE).child(role))
+                .when(manages, |row| {
+                    row.child(kit::column(PROJECTS).children(projects))
+                        .child(kit::column(FINANCE).children(finance))
+                })
+                .child(kit::column(LAST).child(last))
+                .child(more);
+            return ruled.h(px(60.)).child(cells);
+        }
+        let finance = finance.map(|switch| {
+            let name = div().text_color(page.mu).child("Finance");
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(name)
+                .child(switch)
+        });
+        // In line with the name, past the face.
+        let values = div()
+            .pt(px(6.))
+            .pl(px(45.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(24.))
+            .gap_y(px(4.))
+            .child(role)
+            .children(projects)
+            .children(finance)
+            .child(last);
+        ruled.child(
+            inner
+                .py(px(10.))
+                .child(div().flex().items_center().child(who).child(more))
+                .child(values),
+        )
     });
     Some(row.into_any_element())
 }

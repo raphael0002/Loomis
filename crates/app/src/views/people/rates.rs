@@ -125,14 +125,7 @@ pub(super) fn render(
     } else {
         "What each project may use."
     };
-    let width = this.page_width(window);
-    // The list of sections stands beside the page, or over it on a narrow one.
-    let room = if width <= 760. {
-        width - 32.
-    } else {
-        width - 290.
-    };
-    let wide = room >= WIDE;
+    let wide = this.section_width(window) >= WIDE;
     kit::section("Rates and budgets", line, None, p)
         .children(currency.map(|currency| {
             kit::zone("settings-money", p, |_, page| {

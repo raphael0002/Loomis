@@ -20,8 +20,8 @@ const VAULT: Option<&str> = if cfg!(windows) {
 };
 
 /// `flex: 1 1 440px; max-width: 660px; min-height: 640px` (`SignIn.dc.html:139`), with the film
-/// at second `at`.
-pub(super) fn panel(p: &theme::Palette, at: f32) -> Div {
+/// at second `at`. Under the form, in a narrow window, it takes the whole width.
+pub(super) fn panel(p: &theme::Palette, at: f32, beside: bool) -> Div {
     let page = tokens::page(p.mode);
     let fill = match p.mode {
         theme::Mode::Light => p.well,
@@ -33,11 +33,9 @@ pub(super) fn panel(p: &theme::Palette, at: f32) -> Div {
         .flex_grow(1.)
         .flex_shrink(1.)
         .flex_basis(px(440.))
-        .max_w(px(660.))
         .min_h(px(640.))
-        .mt(px(16.))
-        .mr(px(16.))
-        .mb(px(16.))
+        .m(px(16.))
+        .when(beside, |panel| panel.max_w(px(660.)).ml_0())
         .rounded(px(18.))
         .border_1()
         .border_color(page.b1)

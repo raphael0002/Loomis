@@ -972,8 +972,7 @@ impl Shell {
 
     /// What the film may do now: nothing where the panel wraps under the form.
     fn play(&self, window: &Window, cx: &Context<Self>) -> film::Play {
-        let wide = crate::scale::design(window.viewport_size().width);
-        if cx.reduce_motion() || wide < 960. {
+        if cx.reduce_motion() || !beside(window) {
             film::Play::Still
         } else if !window.is_window_active() {
             film::Play::Held
@@ -1017,6 +1016,11 @@ impl Shell {
                 |form, t| form.opacity(t).relative().top(px(8. * (1. - t))),
             )
     }
+}
+
+/// Whether the form (480 px) and the panel (440 px and its margin) fit side by side.
+fn beside(window: &Window) -> bool {
+    crate::scale::design(window.viewport_size().width) >= 936.
 }
 
 fn provider_name(provider: Provider) -> &'static str {
@@ -1087,7 +1091,7 @@ impl Render for Shell {
                     })),
             )
             .child(theme::wave::zone("showcase", &p, |p| {
-                showcase::panel(p, film)
+                showcase::panel(p, film, beside(window))
             }));
         div()
             .size_full()

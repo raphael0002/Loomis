@@ -342,6 +342,8 @@ fn picture(mode: Mode, first: bool, last: bool) -> Div {
         .child(bar(28., page.b4));
     div()
         .flex_1()
+        .min_w_0()
+        .overflow_hidden()
         .h_full()
         .bg(page.bg)
         .when(first, |pane| pane.rounded_l(px(7.)))

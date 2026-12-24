@@ -536,6 +536,9 @@ fn with_menu(
     div().relative().child(button).children(panel)
 }
 
+/// The design's page puts its sections in a row on top from here down.
+const NARROW: f32 = 760.;
+
 /// A menu's rows, scrolling when there are many.
 fn menu_rows(id: &'static str, rows: impl IntoIterator<Item = Stateful<Div>>) -> Stateful<Div> {
     div()
@@ -543,6 +546,18 @@ fn menu_rows(id: &'static str, rows: impl IntoIterator<Item = Stateful<Div>>) ->
         .max_h(px(430.))
         .overflow_y_scroll()
         .children(rows)
+}
+
+impl Workspace {
+    /// The room for a section: the list of sections stands beside it, or over it on a narrow page.
+    fn section_width(&self, window: &Window) -> f32 {
+        let width = self.page_width(window);
+        if width <= NARROW {
+            width - 32.
+        } else {
+            width - 292.
+        }
+    }
 }
 
 /// Settings in place of the issues, when open: its sections on the left, the picked one on the
@@ -578,8 +593,7 @@ pub(super) fn render(
         Section::Rates => rates::render(this, &p, window, cx),
         Section::Integrations => sections::integrations(this, &p, cx),
     };
-    // The design's page puts its sections in a row on top from here down.
-    let narrow = this.page_width(window) <= 760.;
+    let narrow = this.page_width(window) <= NARROW;
     let nav = nav(this, section, &sections, narrow, &p, cx)?;
     let foot = roles::foot(this, &page, cx);
     let (side, top, bottom) = if narrow {
