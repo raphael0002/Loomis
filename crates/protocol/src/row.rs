@@ -392,7 +392,8 @@ pub struct TimeEntryRow {
     pub user: UserId,
     /// The local day the work counts for.
     pub day: Day,
-    /// Server time, milliseconds since 1970; a timer's start and stop.
+    /// Milliseconds since 1970: a timer's start and stop on the server's clock, or when work
+    /// logged by hand began, if anyone said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -68,6 +68,9 @@ impl Workspace {
             billable: None,
             minutes: Some(minutes),
             archived: None,
+            note: None,
+            day: None,
+            started_ms: None,
         };
         if self.edit(vec![op], cx).is_some() {
             self.show_toast(format!("Now {}", total_text(minutes.into())), cx);
@@ -80,6 +83,9 @@ impl Workspace {
             billable: None,
             minutes: None,
             archived: Some(true),
+            note: None,
+            day: None,
+            started_ms: None,
         };
         if let Some(step) = self.edit(vec![op], cx) {
             self.show_undo("Entry deleted", step, cx);

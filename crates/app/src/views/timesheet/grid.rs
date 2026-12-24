@@ -217,6 +217,9 @@ impl Workspace {
                 billable: None,
                 minutes: (minutes > 0).then_some(minutes),
                 archived: (minutes == 0).then_some(true),
+                note: None,
+                day: None,
+                started_ms: None,
             })
             .collect();
         ops.is_empty() || self.send(ops, cx)
@@ -251,6 +254,7 @@ impl Workspace {
             minutes,
             note,
             billable,
+            started_ms: None,
         };
         self.send(vec![op], cx)
     }
@@ -376,6 +380,9 @@ impl Workspace {
                     billable: None,
                     minutes: None,
                     archived: Some(true),
+                    note: None,
+                    day: None,
+                    started_ms: None,
                 })
                 .collect();
             (key, ops)

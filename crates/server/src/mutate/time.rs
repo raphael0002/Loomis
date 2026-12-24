@@ -2,9 +2,9 @@
 //! rows and writes. Timer minutes come from the server clock only.
 use domain::{
     Action, Day, ENTRY_MAX_MINUTES, IssueId, NOTE_MAX, ProjectId, Target, TimeEntryId, UserId, can,
-    can_edit_entry, day_holds, elapsed_minutes, loggable,
+    can_edit_entry, day_holds, elapsed_minutes, loggable, start_fits,
 };
-use protocol::{Op, RejectCode, Row, TimeEntryRow};
+use protocol::{Op, RejectCode, Row, Set, TimeEntryRow};
 
 use super::{MutationError, Write, reject};
 use crate::db::TimeEntryRecord;
@@ -16,6 +16,29 @@ struct Stored {
     minutes: i32,
     day: Day,
     archived: bool,
+    timer: bool,
+    has_start: bool,
+}
+
+/// Time logged by hand, as asked for.
+struct NewEntry {
+    id: TimeEntryId,
+    issue: IssueId,
+    day: Day,
+    minutes: u16,
+    note: String,
+    billable: bool,
+    started_ms: Option<i64>,
+}
+
+/// What an owner changes of an entry; `None` leaves a field as it is.
+struct EntryChange {
+    billable: Option<bool>,
+    minutes: Option<u16>,
+    archived: Option<bool>,
+    note: Option<String>,
+    day: Option<Day>,
+    started_ms: Option<Set<i64>>,
 }
 
 impl Write {
@@ -30,18 +53,37 @@ impl Write {
                 minutes,
                 note,
                 billable,
+                started_ms,
             } => {
-                self.log_time(id, issue, day, minutes, &note, billable)
-                    .await
+                self.log_time(NewEntry {
+                    id,
+                    issue,
+                    day,
+                    minutes,
+                    note,
+                    billable,
+                    started_ms,
+                })
+                .await
             }
             Op::UpdateTimeEntry {
                 id,
                 billable,
                 minutes,
                 archived,
+                note,
+                day,
+                started_ms,
             } => {
-                self.update_time_entry(id, billable, minutes, archived)
-                    .await
+                let change = EntryChange {
+                    billable,
+                    minutes,
+                    archived,
+                    note,
+                    day,
+                    started_ms,
+                };
+                self.update_time_entry(id, change).await
             }
             _ => Err(reject(RejectCode::Invalid)),
         }
@@ -125,18 +167,22 @@ impl Write {
         self.entry_changed(record, minutes.is_some()).await
     }
 
-    async fn log_time(
-        &mut self,
-        id: TimeEntryId,
-        issue: IssueId,
-        day: Day,
-        minutes: u16,
-        note: &str,
-        billable: bool,
-    ) -> Result<(), MutationError> {
+    async fn log_time(&mut self, entry: NewEntry) -> Result<(), MutationError> {
+        let NewEntry {
+            id,
+            issue,
+            day,
+            minutes,
+            note,
+            billable,
+            started_ms,
+        } = entry;
         self.day_must_be_near(day).await?;
         if !(1..=ENTRY_MAX_MINUTES).contains(&minutes) || note.chars().count() > NOTE_MAX {
             return Err(reject(RejectCode::Invalid));
+        }
+        if let Some(start) = started_ms {
+            self.start_must_fit(start, day, minutes, false).await?;
         }
         self.week_must_be_open(day).await?;
         let project = self.may_log_on(issue).await?;
@@ -144,8 +190,9 @@ impl Write {
         let record = sqlx::query_as!(
             TimeEntryRecord,
             r#"INSERT INTO time_entries (id, workspace_id, project_id, issue_id, user_id, work_date,
-                   minutes, billable, note, source)
-               VALUES ($1, $2, $3, $4, $5, DATE '1970-01-01' + $6::integer, $7, $8, $9, 'manual')
+                   minutes, billable, note, source, started_at)
+               VALUES ($1, $2, $3, $4, $5, DATE '1970-01-01' + $6::integer, $7, $8, $9, 'manual',
+                   TIMESTAMPTZ 'epoch' + $10::bigint * INTERVAL '1 millisecond')
                RETURNING id, issue_id, project_id, user_id,
                    work_date - DATE '1970-01-01' AS "day!",
                    (extract(epoch FROM started_at) * 1000)::bigint AS started_ms,
@@ -159,44 +206,79 @@ impl Write {
             day.days(),
             i32::from(minutes),
             billable,
-            note.trim()
+            note.trim(),
+            started_ms
         )
         .fetch_one(&mut *self.tx)
         .await?;
         self.entry_changed(record, true).await
     }
 
-    /// The owner changes an entry's minutes or whether it is billed, or archives it
-    /// (`Some(false)` restores it).
+    /// The owner changes an entry, or archives it (`archived: Some(false)` restores it).
     async fn update_time_entry(
         &mut self,
         id: TimeEntryId,
-        billable: Option<bool>,
-        minutes: Option<u16>,
-        archived: Option<bool>,
+        change: EntryChange,
     ) -> Result<(), MutationError> {
+        let EntryChange {
+            billable,
+            minutes,
+            archived,
+            note,
+            day,
+            started_ms,
+        } = change;
         let stored = self.own_entry(id).await?;
         // Time in a project the actor can no longer see is out of reach, as the project is.
         self.in_project(stored.project).await?;
         self.week_must_be_open(stored.day).await?;
         // A running timer is stopped, never edited; a timer that logged nothing has nothing to
         // bring back.
+        let moved = day.filter(|day| *day != stored.day);
+        let start = started_ms.map(Set::into_option);
         let refused = stored.running
             || minutes.is_some_and(|m| !(1..=ENTRY_MAX_MINUTES).contains(&m))
-            || archived == Some(false) && minutes.is_none() && stored.minutes == 0;
+            || archived == Some(false) && minutes.is_none() && stored.minutes == 0
+            || note.as_ref().is_some_and(|n| n.chars().count() > NOTE_MAX)
+            // A timer always knows when it began, and a start is on its entry's day.
+            || start == Some(None) && stored.timer
+            || moved.is_some() && start.is_none() && stored.has_start;
         if refused {
             return Err(reject(RejectCode::Invalid));
         }
+        let length = match minutes {
+            Some(minutes) => minutes,
+            None => u16::try_from(stored.minutes).unwrap_or(ENTRY_MAX_MINUTES),
+        };
+        if let Some(day) = moved {
+            self.day_must_be_near(day).await?;
+            self.week_must_be_open(day).await?;
+        }
+        if let Some(start) = start.flatten() {
+            self.start_must_fit(start, day.unwrap_or(stored.day), length, stored.timer)
+                .await?;
+        }
         // Bringing back removed time is never refused, so Undo loses none.
-        if let Some(minutes) = minutes.filter(|_| !archived.unwrap_or(stored.archived)) {
-            self.day_must_hold(id, stored.day, minutes.into()).await?;
+        if (minutes.is_some() || moved.is_some()) && !archived.unwrap_or(stored.archived) {
+            self.day_must_hold(id, day.unwrap_or(stored.day), length.into())
+                .await?;
         }
         let record = sqlx::query_as!(
             TimeEntryRecord,
             r#"UPDATE time_entries
                SET minutes = COALESCE($2, minutes), billable = COALESCE($4, billable),
                    archived_at = CASE WHEN $3::boolean IS NULL THEN archived_at
-                                      WHEN $3 THEN COALESCE(archived_at, now()) END
+                                      WHEN $3 THEN COALESCE(archived_at, now()) END,
+                   note = COALESCE($5, note),
+                   work_date = COALESCE(DATE '1970-01-01' + $6::integer, work_date),
+                   -- A timer's stop moves with its start.
+                   ended_at = CASE WHEN $7::boolean AND started_at IS NOT NULL
+                                   THEN ended_at + (TIMESTAMPTZ 'epoch'
+                                       + $8::bigint * INTERVAL '1 millisecond' - started_at)
+                                   ELSE ended_at END,
+                   started_at = CASE WHEN $7
+                                     THEN TIMESTAMPTZ 'epoch' + $8 * INTERVAL '1 millisecond'
+                                     ELSE started_at END
                WHERE id = $1
                RETURNING id, issue_id, project_id, user_id,
                    work_date - DATE '1970-01-01' AS "day!",
@@ -206,7 +288,11 @@ impl Write {
             id.as_uuid(),
             minutes.map(i32::from),
             archived,
-            billable
+            billable,
+            note.as_deref().map(str::trim),
+            day.map(Day::days),
+            start.is_some(),
+            start.flatten()
         )
         .fetch_one(&mut *self.tx)
         .await?;
@@ -223,6 +309,39 @@ impl Write {
         .fetch_one(&mut *self.tx)
         .await?;
         if loggable(day, Day::from_days(today)) {
+            Ok(())
+        } else {
+            Err(reject(RejectCode::Invalid))
+        }
+    }
+
+    /// Refuses a start that is not on `day` in the workspace's zone, or leaves `minutes` no room
+    /// before midnight.
+    async fn start_must_fit(
+        &mut self,
+        started_ms: i64,
+        day: Day,
+        minutes: u16,
+        timer: bool,
+    ) -> Result<(), MutationError> {
+        // No zone is more than a day from UTC, and a start further off may be past what the
+        // database can hold.
+        if (Day::from_ms(started_ms).days().saturating_sub(day.days())).abs() > 1 {
+            return Err(reject(RejectCode::Invalid));
+        }
+        let local = sqlx::query!(
+            r#"SELECT local::date - DATE '1970-01-01' AS "day!",
+                   (extract(hour FROM local) * 60 + extract(minute FROM local))::integer AS "minute!"
+               FROM (SELECT (TIMESTAMPTZ 'epoch' + $2::bigint * INTERVAL '1 millisecond')
+                         AT TIME ZONE time_zone AS local
+                     FROM workspaces WHERE id = $1) at_work"#,
+            self.workspace.as_uuid(),
+            started_ms
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        let fits = u16::try_from(local.minute).is_ok_and(|at| start_fits(at, minutes, timer));
+        if local.day == day.days() && fits {
             Ok(())
         } else {
             Err(reject(RejectCode::Invalid))
@@ -246,7 +365,8 @@ impl Write {
     /// Locks the actor's own entry; someone else's does not exist for them.
     async fn own_entry(&mut self, id: TimeEntryId) -> Result<Stored, MutationError> {
         let found = sqlx::query!(
-            r#"SELECT user_id, project_id, minutes,
+            r#"SELECT user_id, project_id, minutes, source = 'timer' AS "timer!",
+                   started_at IS NOT NULL AS "has_start!",
                    work_date - DATE '1970-01-01' AS "day!",
                    (source = 'timer' AND ended_at IS NULL AND archived_at IS NULL) AS "running!",
                    archived_at IS NOT NULL AS "archived!"
@@ -265,6 +385,8 @@ impl Write {
             minutes: found.minutes,
             day: Day::from_days(found.day),
             archived: found.archived,
+            timer: found.timer,
+            has_start: found.has_start,
         })
     }
 

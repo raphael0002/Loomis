@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE time_entries\n               SET minutes = COALESCE($2, minutes), billable = COALESCE($4, billable),\n                   archived_at = CASE WHEN $3::boolean IS NULL THEN archived_at\n                                      WHEN $3 THEN COALESCE(archived_at, now()) END\n               WHERE id = $1\n               RETURNING id, issue_id, project_id, user_id,\n                   work_date - DATE '1970-01-01' AS \"day!\",\n                   (extract(epoch FROM started_at) * 1000)::bigint AS started_ms,\n                   (extract(epoch FROM ended_at) * 1000)::bigint AS ended_ms,\n                   minutes, billable, note, source, archived_at IS NOT NULL AS \"archived!\"",
+  "query": "INSERT INTO time_entries (id, workspace_id, project_id, issue_id, user_id, work_date,\n                   minutes, billable, note, source, started_at)\n               VALUES ($1, $2, $3, $4, $5, DATE '1970-01-01' + $6::integer, $7, $8, $9, 'manual',\n                   TIMESTAMPTZ 'epoch' + $10::bigint * INTERVAL '1 millisecond')\n               RETURNING id, issue_id, project_id, user_id,\n                   work_date - DATE '1970-01-01' AS \"day!\",\n                   (extract(epoch FROM started_at) * 1000)::bigint AS started_ms,\n                   (extract(epoch FROM ended_at) * 1000)::bigint AS ended_ms,\n                   minutes, billable, note, source, archived_at IS NOT NULL AS \"archived!\"",
   "describe": {
     "columns": [
       {
@@ -119,9 +119,15 @@
     "parameters": {
       "Left": [
         "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int4",
         "Int4",
         "Bool",
-        "Bool"
+        "Text",
+        "Int8"
       ]
     },
     "nullable": [
@@ -139,5 +145,5 @@
       null
     ]
   },
-  "hash": "3da323389638e1f2a1309e946e205b16bc4b9ff3a4ddb4da7f414cc75c394921"
+  "hash": "55c7beb379cfee5b1dbd3c2811b7b49700057773d394e2a074138e7c71b43fea"
 }
