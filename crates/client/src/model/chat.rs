@@ -37,7 +37,8 @@ struct Reach {
 #[derive(Debug, Default)]
 pub(super) struct Chat {
     channels: HashMap<ChannelId, Reach>,
-    /// The number each channel's messages in the cache start at.
+    /// The number each channel's messages in the cache start at. Only a snapshot, the cache or the
+    /// newest page tells: a streamed message may be an old one that changed, whatever its number.
     stored: HashMap<ChannelId, i64>,
     threads: HashMap<MessageId, Reach>,
     /// Channels whose pinned messages, decisions, files and tasks were loaded.
@@ -269,11 +270,11 @@ impl Model {
     }
 
     /// Whether opening a channel should ask for its newest messages: a channel this person is not
-    /// in comes without them.
+    /// in comes without them, and what streamed since says nothing about what came before.
     pub(crate) fn lacks_messages(&self, channel: ChannelId) -> bool {
         let reach = self.chat.channels.get(&channel);
         let recent = usize::try_from(RECENT_MESSAGES).unwrap_or(usize::MAX);
-        reach.is_none_or(|reach| reach.older) && self.messages(channel).len() < recent
+        reach.is_none_or(|reach| reach.older && self.messages(channel).len() < recent)
     }
 
     fn reach(&self, scope: &MessageScope) -> Option<Reach> {
@@ -498,7 +499,7 @@ impl Model {
         match row {
             Row::Message(message) => {
                 let from = self.chat.stored.get(&message.channel);
-                message.thread.is_none() && from.is_none_or(|&from| message.number >= from)
+                message.thread.is_none() && from.is_some_and(|&from| message.number >= from)
             }
             _ => true,
         }
@@ -507,10 +508,13 @@ impl Model {
     /// Before a streamed message is put with the rows: its author is done typing.
     pub(super) fn take_message(&mut self, message: &MessageRow) {
         self.chat.typing.remove(&(message.channel, message.author));
-        if message.thread.is_none() {
-            let stored = self.chat.stored.entry(message.channel);
-            stored.or_insert(message.number);
-        }
+    }
+
+    /// Whether this page is a channel's newest, for which the cache has nothing yet: it goes there
+    /// too, before [`Model::load_messages`] takes it.
+    pub(crate) fn starts_cache(&self, scope: &MessageScope, before: Option<i64>) -> bool {
+        matches!(scope, MessageScope::Channel { channel }
+            if before.is_none() && !self.chat.stored.contains_key(channel))
     }
 
     /// Takes a page of messages, keeping this person's pending writes on top. An older page joins
@@ -531,6 +535,9 @@ impl Model {
         };
         let joins = match scope {
             MessageScope::Channel { channel } => {
+                if before.is_none() {
+                    self.chat.stored.entry(*channel).or_insert(reach.from);
+                }
                 extend(self.chat.channels.entry(*channel), before, reach)
             }
             MessageScope::Thread { root } => extend(self.chat.threads.entry(*root), before, reach),
@@ -566,6 +573,16 @@ impl Model {
         }
         reach.asked = true;
         Some(reach.from)
+    }
+
+    /// The channels this person is in whose newest messages never came, as they joined since the
+    /// last snapshot: what is unread there is counted from them.
+    pub(crate) fn missing_channels(&self, asked: &HashSet<ChannelId>) -> Vec<ChannelId> {
+        let live = self.confirmed.channels.values().filter(|c| !c.archived);
+        live.map(|channel| channel.id)
+            .filter(|&id| self.confirmed.channel_members.contains(&(id, self.me)))
+            .filter(|id| !self.chat.channels.contains_key(id) && !asked.contains(id))
+            .collect()
     }
 
     /// Messages the Saved list and Activity name that are not here, to ask the server for.

@@ -315,6 +315,7 @@ impl Engine {
             away: false,
             typed: None,
             asked: HashSet::new(),
+            paged: HashSet::new(),
             look: false,
             insights: Watch::default(),
             greeted: HashSet::new(),
@@ -711,6 +712,8 @@ struct SyncTask {
     typed: Option<(ChannelId, Option<MessageId>, Instant)>,
     /// Messages asked for by id on this connection.
     asked: HashSet<MessageId>,
+    /// Channels whose newest messages were asked for on this connection, unopened.
+    paged: HashSet<ChannelId>,
     /// The rows may name messages that are not here.
     look: bool,
     /// Writes the greeting of this connection already sent.
@@ -915,6 +918,7 @@ impl SyncTask {
         }
         (self.typed, self.look) = (None, false);
         self.asked.clear();
+        self.paged.clear();
         self.insights.asked = false;
         self.insights.stale = false;
         if let Some(scope) = self.insights.scope {
@@ -1170,9 +1174,18 @@ impl SyncTask {
         Ok(())
     }
 
-    /// Asks for the messages Saved and Activity name, a page at a time, each once.
+    /// Asks for the newest messages of channels that lack them, and for those Saved and Activity
+    /// name, a page at a time, each once.
     async fn ask_missing(&mut self, socket: &mut Socket) -> Result<(), Unsent> {
         self.look = false;
+        // The open one is asked for as it opens.
+        self.paged.extend(self.chat.channel);
+        let channels = self.shared.read().missing_channels(&self.paged);
+        self.paged.extend(&channels);
+        for channel in channels {
+            let (scope, before) = (MessageScope::Channel { channel }, None);
+            send(socket, ClientMessage::LoadMessages { scope, before }).await?;
+        }
         let ids = self.shared.read().missing_messages(&self.asked);
         if ids.is_empty() {
             return Ok(());
@@ -1242,6 +1255,7 @@ impl SyncTask {
                 self.saved(replaced)?;
                 self.shared.model().replace(rows, up_to);
                 self.asked.clear();
+                self.paged.clear();
                 self.look = true;
                 self.shared.changed();
                 return Ok(Received::Snapshot);
@@ -1283,7 +1297,7 @@ impl SyncTask {
             ServerMessage::Presence { user, viewing } => self.shared.model().see(user, viewing),
             message @ (ServerMessage::Messages { .. }
             | ServerMessage::Typing { .. }
-            | ServerMessage::Online { .. }) => self.receive_chat(message),
+            | ServerMessage::Online { .. }) => self.receive_chat(message)?,
             ServerMessage::Unknown => return Ok(Received::Other),
         }
         self.shared.changed();
@@ -1291,8 +1305,7 @@ impl SyncTask {
     }
 
     /// `receive` for what chat asked for and what is only live.
-    fn receive_chat(&mut self, message: ServerMessage) {
-        let mut model = self.shared.model();
+    fn receive_chat(&mut self, message: ServerMessage) -> Result<(), CacheError> {
         match message {
             ServerMessage::Messages {
                 scope,
@@ -1300,17 +1313,35 @@ impl SyncTask {
                 rows,
                 older,
             } => {
-                self.look = matches!(scope, MessageScope::Exactly { .. });
+                self.look |= matches!(scope, MessageScope::Exactly { .. });
+                if self.shared.read().starts_cache(&scope, before) {
+                    let page: Vec<Change> = rows.iter().cloned().map(paged).collect();
+                    let kept = self.cache.apply(&page, 0);
+                    self.saved(kept)?;
+                }
+                let mut model = self.shared.model();
                 model.load_messages(&scope, before, rows, older);
             }
             ServerMessage::Typing {
                 channel,
                 thread,
                 user,
-            } => model.hear_typing(channel, thread, user, crate::now_ms()),
-            ServerMessage::Online { user, online } => model.see_online(user, online),
+            } => {
+                let now = crate::now_ms();
+                self.shared.model().hear_typing(channel, thread, user, now);
+            }
+            ServerMessage::Online { user, online } => self.shared.model().see_online(user, online),
             _ => {}
         }
+        Ok(())
+    }
+}
+
+/// A loaded message as the cache takes it: no change of its own, so it moves no cursor.
+const fn paged(message: MessageRow) -> Change {
+    Change {
+        sync_id: 0,
+        row: Row::Message(message),
     }
 }
 
