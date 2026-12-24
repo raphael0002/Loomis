@@ -10,6 +10,7 @@ use gpui_kit::{
 use super::{NextIssue, PageDown, PageEnd, PageStart, PageUp, PreviousIssue, Workspace};
 use crate::{
     icons::Icon,
+    motion,
     scale::px,
     ui::{
         self,
@@ -296,7 +297,7 @@ pub(super) enum Side {
 }
 
 /// `panel` 6 px under a button `height` px tall. Goes in the button's `relative()` wrapper.
-pub(super) fn under(height: f32, side: Side, panel: impl IntoElement) -> Div {
+pub(super) fn under(height: f32, side: Side, panel: impl IntoElement + 'static) -> Div {
     let (place, anchor) = match side {
         Side::Left => (div().left_0(), Anchor::TopLeft),
         Side::Right => (div().right_0(), Anchor::TopRight),
@@ -305,7 +306,17 @@ pub(super) fn under(height: f32, side: Side, panel: impl IntoElement) -> Div {
         anchored()
             .anchor(anchor)
             .snap_to_window_with_margin(px(8.))
-            .child(panel),
+            .child(motion::pop_in("menu-in", panel)),
+    ))
+}
+
+/// `panel` 6 px over the top left of a button. Goes in the button's `relative()` wrapper.
+pub(super) fn over(panel: impl IntoElement + 'static) -> Div {
+    div().absolute().left_0().top(px(-6.)).child(deferred(
+        anchored()
+            .anchor(Anchor::BottomLeft)
+            .snap_to_window_with_margin(px(8.))
+            .child(motion::pop_in("menu-in", panel)),
     ))
 }
 
@@ -355,7 +366,7 @@ pub(super) fn place(
                     anchored()
                         .anchor(anchor)
                         .snap_to_window_with_margin(px(8.))
-                        .child(panel),
+                        .child(motion::pop_in("menu-in", panel)),
                 )
                 .with_priority(1),
             ),

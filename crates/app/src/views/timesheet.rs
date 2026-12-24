@@ -23,7 +23,7 @@ use crate::{
     icons::Icon,
     motion,
     scale::px,
-    theme,
+    theme::{self, wave::zone},
     ui::{self, tokens},
 };
 
@@ -324,11 +324,11 @@ pub(super) fn render(
     let screen = this.timesheet.as_ref()?;
     screen.grid.follow_focus(&sheet, window, cx);
     let editable = !sheet.locked() && screen.tab != Tab::Approvals;
-    let body = match screen.tab {
-        Tab::Week => grid::render(&sheet, screen, &p, cx),
-        Tab::Calendar => calendar::render(&sheet, screen, window, &p, cx),
-        Tab::Approvals => approvals::render(&sheet, screen, &p, cx),
-    };
+    let body = zone("sheet-body", &p, |p| match screen.tab {
+        Tab::Week => grid::render(&sheet, screen, p, cx),
+        Tab::Calendar => calendar::render(&sheet, screen, window, p, cx),
+        Tab::Approvals => approvals::render(&sheet, screen, p, cx),
+    });
     let hint = match screen.tab {
         Tab::Week => {
             Some("Type 1:30, 1.5 or 90m. Enter moves down, and each day fills towards 8 hours.")
@@ -340,7 +340,11 @@ pub(super) fn render(
         ),
         Tab::Approvals => None,
     };
-    let log = editable.then(|| log_bar::render(&sheet, screen, window, &p, cx));
+    let log = editable.then(|| {
+        zone("sheet-log", &p, |p| {
+            log_bar::render(&sheet, screen, window, p, cx)
+        })
+    });
     let rise = |id: &'static str, child: Stateful<Div>, delay| {
         div().child(motion::rise_over(id, child, delay, 300))
     };
@@ -351,9 +355,17 @@ pub(super) fn render(
         .flex()
         .flex_col()
         .gap(px(18.))
-        .child(header(workspace, &sheet, screen, &p, cx))
-        .child(rise("sheet-figures-in", figures(&sheet, &p), 0))
-        .child(toolbar(&sheet, screen, editable, &p, cx))
+        .child(zone("sheet-header", &p, |p| {
+            header(workspace, &sheet, screen, p, cx)
+        }))
+        .child(rise(
+            "sheet-figures-in",
+            zone("sheet-figures", &p, |p| figures(&sheet, p)),
+            0,
+        ))
+        .child(zone("sheet-toolbar", &p, |p| {
+            toolbar(&sheet, screen, editable, p, cx)
+        }))
         .children(log.map(|log| rise("sheet-log-in", log, 0)))
         .child(rise("sheet-body-in", body, 30))
         .children(hint.map(|hint| {
@@ -364,7 +376,11 @@ pub(super) fn render(
                 .child(hint)
         }))
         .when(screen.tab != Tab::Approvals, |column| {
-            column.child(rise("sheet-projects-in", by_project(&sheet, &p), 60))
+            column.child(rise(
+                "sheet-projects-in",
+                zone("sheet-projects", &p, |p| by_project(&sheet, p)),
+                60,
+            ))
         });
     Some(
         div()
@@ -386,7 +402,6 @@ pub(super) fn render(
             .h_full()
             .overflow_y_scroll()
             .track_scroll(&screen.scroll)
-            .bg(page.bg)
             .child(content)
             .into_any_element(),
     )

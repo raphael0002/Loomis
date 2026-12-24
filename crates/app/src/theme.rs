@@ -237,9 +237,12 @@ pub(crate) const fn rgba(color: u32, alpha: f32) -> Rgba {
 
 /// The current palette; dark until the first window has synced.
 pub(crate) fn palette(cx: &App) -> Palette {
-    cx.try_global::<Palette>()
-        .copied()
-        .unwrap_or_else(|| Palette::new(Mode::Dark))
+    match cx.try_global::<Palette>() {
+        // While the theme changes, the mix for the place being drawn.
+        Some(p) if wave::shade().is_some() => Palette::new(p.mode),
+        Some(p) => *p,
+        None => Palette::new(Mode::Dark),
+    }
 }
 
 /// Picks the mode for `window` (forced, else its appearance), installs the palette and points the

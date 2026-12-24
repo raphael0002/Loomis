@@ -425,19 +425,17 @@ pub(super) fn render(
     let (section, focus) = (people.section, people.focus.clone());
     let scroll = people.scroll.clone();
     let body = match section {
-        Section::Preferences => general::preferences(this, p.mode, window, cx),
+        Section::Preferences => general::preferences(this, &p, window, cx),
         Section::Shortcuts => sections::shortcuts(&p),
-        Section::General => {
-            general::general(this, &page, window, cx).child(calendar::section(this, &page, cx))
-        }
+        Section::General => general::general(this, &p, window, cx),
         Section::Members => members::render(this, &p, window, cx)?,
         Section::Roles => roles::render(this, &p, window, cx),
         Section::Rates => sections::rates(this, &p),
-        Section::Integrations => sections::integrations(this, &page, cx),
+        Section::Integrations => sections::integrations(this, &p, cx),
     };
     // The design's page puts its sections in a row on top from here down.
     let narrow = this.page_width(window) <= 760.;
-    let nav = nav(this, section, finance, narrow, &page, cx)?;
+    let nav = nav(this, section, finance, narrow, &p, cx)?;
     let foot = roles::foot(this, &page, cx);
     let (side, top, bottom) = if narrow {
         (16., 20., 40.)
@@ -456,7 +454,6 @@ pub(super) fn render(
             .h_full()
             .flex()
             .when(narrow, Styled::flex_col)
-            .bg(page.bg)
             .text_color(page.tx)
             .child(nav)
             .child(
@@ -502,16 +499,19 @@ fn nav(
     section: Section,
     finance: bool,
     narrow: bool,
-    page: &PageColors,
+    p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
+    let page = tokens::page(p.mode);
     let people = this.people.as_ref()?;
     let tabs = &people.tabs;
     let mut item = |at: Section| {
         let (id, name, icon) = at.look();
-        section_item(id, (name, icon), at == section, page)
-            .track_focus(&tabs[at as usize])
-            .on_click(cx.listener(move |this, _, window, cx| this.show_section(at, window, cx)))
+        kit::zone(("settings-tab", at as usize), p, |_, page| {
+            section_item(id, (name, icon), at == section, page)
+        })
+        .track_focus(&tabs[at as usize])
+        .on_click(cx.listener(move |this, _, window, cx| this.show_section(at, window, cx)))
     };
     let shown = |at: &Section| at.listed(finance);
     let list = div()

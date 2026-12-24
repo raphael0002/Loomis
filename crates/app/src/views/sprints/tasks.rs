@@ -116,7 +116,7 @@ impl Workspace {
         };
         let mine = |task: &&Task| {
             let who = task.who.as_ref().map(|person| person.user);
-            (screen.who.is_none() || screen.who == who)
+            (screen.who.is_empty() || who.is_some_and(|who| screen.who.contains(&who)))
                 && (screen.query.is_empty()
                     || format!("{} {}", task.key, task.title)
                         .to_lowercase()

@@ -113,7 +113,19 @@ fn margin_cell(margin: Option<i32>, page: &tokens::PageColors) -> Div {
 
 /// Default rates, for people with finance access (`Settings.dc.html:123-147`).
 pub(super) fn rates(this: &Workspace, p: &theme::Palette) -> Div {
-    let page = tokens::page(p.mode);
+    let line = "Only owners, admins and people with finance access see this page.";
+    let note = "Margin is the billed rate minus the cost rate, divided by the billed rate. A \
+                project can set its own rates.";
+    kit::section("Rates", line, None, p)
+        .child(kit::zone("settings-rates", p, |p, page| {
+            rates_table(this, p, page)
+        }))
+        .child(kit::zone("settings-rates-note", p, |_, page| {
+            div().text_size(px(12.5)).text_color(page.mu).child(note)
+        }))
+}
+
+fn rates_table(this: &Workspace, p: &theme::Palette, page: &tokens::PageColors) -> Div {
     let slots = avatar_slots(&this.engine.model());
     let rows = rate_lines(this).into_iter().enumerate().map(|(at, line)| {
         let margin = line
@@ -152,23 +164,18 @@ pub(super) fn rates(this: &Workspace, p: &theme::Palette) -> Div {
             )
             .child(kit::column(MONEY).child(line.cost))
             .child(kit::column(MONEY).child(line.bill))
-            .child(margin_cell(line.margin, &page))
+            .child(margin_cell(line.margin, page))
             .child(kit::column(FROM).text_color(page.tx3).child(line.from))
             .into_any_element()
     });
     let rows: Vec<AnyElement> = rows.collect();
-    let head = kit::table_head(&page)
+    let head = kit::table_head(page)
         .child(kit::wide().child("Person"))
         .child(kit::column(MONEY).child("Cost an hour"))
         .child(kit::column(MONEY).child("Billed an hour"))
         .child(kit::column(MARGIN).child("Margin"))
         .child(kit::column(FROM).child("Applies from"));
-    let line = "Only owners, admins and people with finance access see this page.";
-    let note = "Margin is the billed rate minus the cost rate, divided by the billed rate. A \
-                project can set its own rates.";
-    kit::section("Rates", line, None, &page)
-        .child(kit::table("rates", "Rates", 720., head, rows, &page))
-        .child(div().text_size(px(12.5)).text_color(page.mu).child(note))
+    kit::table("rates", "Rates", 720., head, rows, page)
 }
 
 /// "Connected to the acme organization · 4 repositories", from the repositories' own names.
@@ -252,13 +259,20 @@ fn repo_tile(
         .child(div().text_size(px(12.)).text_color(page.tx3).child(project))
 }
 
-/// GitHub: its repositories, each opening its project's GitHub page, and what it does to tasks
-/// (`Settings.dc.html:149-184`).
 pub(super) fn integrations(
     this: &Workspace,
-    page: &tokens::PageColors,
+    p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
+    let line = "Connect the tools your team already uses.";
+    kit::section("Integrations", line, None, p).child(kit::zone("settings-github", p, |_, page| {
+        github(this, page, cx)
+    }))
+}
+
+/// GitHub: its repositories, each opening its project's GitHub page, and what it does to tasks
+/// (`Settings.dc.html:149-184`).
+fn github(this: &Workspace, page: &tokens::PageColors, cx: &mut Context<Workspace>) -> Div {
     let repos: Vec<_> = {
         let model = this.engine.model();
         let mut repos: Vec<_> = model
@@ -334,13 +348,10 @@ pub(super) fn integrations(
             .gap(px(8.))
             .children(tiles)
     });
-    let line = "Connect the tools your team already uses.";
-    kit::section("Integrations", line, None, page).child(
-        kit::card(page)
-            .child(head)
-            .children(tiles)
-            .children(automations(page)),
-    )
+    kit::card(page)
+        .child(head)
+        .children(tiles)
+        .children(automations(page))
 }
 
 /// What GitHub does to tasks. Loomis has these always on, so there is nothing to switch.
@@ -409,17 +420,18 @@ fn shortcut(
 
 /// Every command Ctrl+K lists, with the keys that run it.
 pub(super) fn shortcuts(p: &theme::Palette) -> Div {
-    let page = tokens::page(p.mode);
     let parts = commands::by_heading().into_iter().map(|(heading, listed)| {
-        let rows = listed.into_iter().enumerate();
-        let rows = rows.map(|(at, command)| shortcut(at, command, &page, p));
-        let list = div()
-            .id(SharedString::from(format!("shortcuts-{heading}")))
-            .role(Role::List)
-            .aria_label(heading)
-            .children(rows);
-        kit::part(heading, kit::card(&page).child(list))
+        kit::zone(heading, p, |p, page| {
+            let rows = listed.into_iter().enumerate();
+            let rows = rows.map(|(at, command)| shortcut(at, command, page, p));
+            let list = div()
+                .id(SharedString::from(format!("shortcuts-{heading}")))
+                .role(Role::List)
+                .aria_label(heading)
+                .children(rows);
+            kit::part(heading, kit::card(page).child(list))
+        })
     });
     let line = "The main keys. Ctrl+K runs any of these by name.";
-    kit::section("Shortcuts", line, None, &page).children(parts)
+    kit::section("Shortcuts", line, None, p).children(parts)
 }

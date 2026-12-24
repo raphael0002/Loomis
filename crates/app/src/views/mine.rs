@@ -331,7 +331,10 @@ pub(super) fn render(
         .flex_1()
         .min_w_0()
         .h_full()
-        .bg(tokens::page(p.mode).bg)
+        // Home's parts change theme one by one, over the page's own fill.
+        .when(kind == Kind::MyIssues, |region| {
+            region.bg(tokens::page(p.mode).bg)
+        })
         .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
             if !this.leave_home_field(window, cx) && !this.leave_work(window, cx) {
                 cx.propagate();

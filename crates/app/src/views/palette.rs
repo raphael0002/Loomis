@@ -39,7 +39,7 @@ pub(super) struct Row {
 pub(super) enum PaletteEvent {
     Query(String),
     Chosen(Item),
-    /// A click outside: the palette closes and focus stays where the click put it.
+    /// A click outside: the palette closes and focus goes back where it was.
     ClickedAway,
 }
 
@@ -235,11 +235,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.bar.drop_menu();
         if self.dialog.is_some() || self.completing() {
             return;
         }
-        self.title_menu = None;
+        self.close_menus(window, cx);
         if let Some(shown) = &self.palette {
             let query = shown.view.read(cx).query.clone();
             query.update(cx, |query, cx| query.focus(window, cx));
@@ -289,8 +288,7 @@ impl Workspace {
                 self.run(*item, window, cx);
             }
             PaletteEvent::ClickedAway => {
-                self.palette = None;
-                cx.notify();
+                self.close_palette(window, cx);
             }
         }
     }

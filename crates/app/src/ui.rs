@@ -181,7 +181,7 @@ pub(crate) fn outlined(
     focus: &FocusHandle,
     p: &Palette,
 ) -> Button {
-    Button::new(id)
+    let button = Button::new(id)
         .debug_selector(move || id.to_owned())
         .outline()
         .accessibility_label(label)
@@ -190,7 +190,17 @@ pub(crate) fn outlined(
         .h(px(36.))
         .rounded(px(9.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(p.text)
+        .text_color(p.text);
+    in_step(button, p.surface)
+}
+
+/// The kit fills its buttons from one theme for the whole window: while that changes, this one
+/// takes the `fill` that goes with its own text.
+fn in_step(button: Button, fill: Rgba) -> Button {
+    match theme::wave::shade() {
+        Some(_) => button.bg(fill),
+        None => button,
+    }
 }
 
 /// A thin track with coloured parts and, optionally, a marker (today on the schedule). Each
@@ -388,7 +398,7 @@ pub(crate) fn primary(
     focus: &FocusHandle,
     p: &Palette,
 ) -> Button {
-    Button::new(id)
+    let button = Button::new(id)
         .debug_selector(move || id.to_owned())
         .primary()
         .accessibility_label(label)
@@ -398,7 +408,8 @@ pub(crate) fn primary(
         .px(px(14.))
         .rounded(px(10.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(p.on_primary)
+        .text_color(p.on_primary);
+    in_step(button, p.primary)
 }
 
 /// A 34 px button, 9 px round (`Main.dc.html:269, 296-297`): `pri` when `main`, else outlined.
@@ -418,7 +429,7 @@ pub(crate) fn sheet_button(
         .rounded(px(9.))
         .font_weight(FontWeight::MEDIUM);
     if main {
-        button.primary().text_color(p.on_primary)
+        in_step(button.primary().text_color(p.on_primary), p.primary)
     } else {
         button.outline()
     }

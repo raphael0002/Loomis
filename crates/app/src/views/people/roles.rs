@@ -420,15 +420,19 @@ pub(super) fn render(
         }
     }
     let line = "Pick a role to see what it allows. Changes apply as soon as you save.";
-    let section = kit::section("Roles", line, None, &page);
+    let section = kit::section("Roles", line, None, p);
     let shown = this.roles.shown;
     let Some((id, role)) = shown.and_then(|id| Some((id, this.role_now(id)?))) else {
         let text = "Roles appear here once this device has caught up with the server.";
         let empty = kit::nothing("No roles yet", text, &page);
         return section.child(kit::card(&page).child(empty));
     };
-    let list = list(this, &listed, id, &page, window, cx);
-    let card = card(this, id, &role, p, window, cx);
+    let list = kit::zone("settings-roles", p, |_, page| {
+        list(this, &listed, id, page, window, cx)
+    });
+    let card = kit::zone("settings-role", p, |p, _| {
+        card(this, id, &role, p, window, cx)
+    });
     let narrow = this.page_width(window) <= 860.;
     let body = div().flex().gap(px(16.));
     let body = if narrow {

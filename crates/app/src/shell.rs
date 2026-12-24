@@ -773,6 +773,7 @@ impl Shell {
                         .debug_selector(|| "change-server".to_owned())
                         .accessibility_label("Change server")
                         .ghost()
+                        .text_color(p.text)
                         .small()
                         .flex_none()
                         .on_click(cx.listener(|this, _, window, cx| this.edit_server(window, cx))),
@@ -989,6 +990,8 @@ impl Render for Shell {
         if let Screen::Ready { workspace, .. } = &self.screen {
             return workspace.clone().into_any_element();
         }
+        crate::spots::redraw();
+        theme::wave::begin(window, cx);
         let p = theme::palette(cx);
         // The form and the panel share a wide window; in a narrow one the panel wraps under it.
         let body = div()
@@ -1005,15 +1008,17 @@ impl Render for Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(self.form(cx)),
+                    .child(theme::wave::zone("sign-in-form", &p, |_| {
+                        div().child(self.form(cx))
+                    })),
             )
-            .child(showcase::panel(&p));
-        crate::spots::redraw();
+            .child(theme::wave::zone("showcase", &p, showcase::panel));
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(p.surface)
+            .children(theme::wave::ground(|mode| tokens::page(mode).bg))
             .text_color(p.text)
             .text_size(px(13.5))
             // Geist's own line, which the design's `normal` is; GPUI's default is 1.618.
@@ -1038,7 +1043,6 @@ impl Render for Shell {
                     .overflow_y_scroll()
                     .child(body),
             )
-            .children(theme::wave::layer(cx))
             .into_any_element()
     }
 }

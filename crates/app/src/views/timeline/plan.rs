@@ -135,6 +135,8 @@ pub(super) struct Query<'a> {
     pub(super) closed: &'a HashSet<GroupKey>,
     /// Trimmed and in lower case.
     pub(super) text: &'a str,
+    /// Only tasks someone in it works on; empty for all.
+    pub(super) who: &'a [UserId],
     /// Where a drag would put things.
     pub(super) moved: &'a [(PlanItem, Span)],
     pub(super) today: Day,
@@ -391,6 +393,8 @@ impl Maker<'_> {
         let show = self.query.show;
         (!show.contains(&Show::HideDone) || !item.done)
             && (!show.contains(&Show::OnlyMine) || item.people.contains(&self.model.me()))
+            && (self.query.who.is_empty()
+                || item.people.iter().any(|user| self.query.who.contains(user)))
             && matches_query(self.query.text, prefix, issue)
     }
 

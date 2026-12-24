@@ -1,5 +1,6 @@
 //! The collapsed sidebar: a 68 px rail of icons, each named in a tooltip.
 use crate::scale::px;
+use crate::theme::wave::{ground, zone};
 use crate::ui::tokens;
 use gpui_kit::{
     Div, ElementId, FocusHandle, Role, SharedString, Stateful, Window, div, prelude::*,
@@ -7,7 +8,11 @@ use gpui_kit::{
 
 use domain::{clock_text, seconds_clock_text};
 
-use super::{Workspace, page_stops, projects, tip, title_bar::Menu, walked};
+use super::{
+    Workspace, page_stops, projects, tip,
+    title_bar::{self, Menu},
+    walked,
+};
 use crate::{
     icons::Icon,
     theme::{self, Palette},
@@ -28,90 +33,94 @@ fn button(
     focus: &FocusHandle,
     p: &Palette,
 ) -> Stateful<Div> {
-    let (fill, ring) = (
-        if current {
-            tokens::sidebar(p.mode).act
-        } else {
-            tokens::sidebar(p.mode).hov
-        },
-        crate::ui::tokens::FOCUS_RING,
-    );
-    let control = div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
-        .role(Role::Button)
-        .aria_label(label)
-        .when(current, |control| control.aria_description("Current page"))
-        .track_focus(focus)
-        .relative()
-        .flex_none()
-        .w(px(40.))
-        .h(px(36.))
-        .rounded(px(9.))
-        .border_1()
-        .border_color(gpui_kit::transparent_black())
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .when(current, |b| b.bg(tokens::sidebar(p.mode).act))
-        .child(ui::hover_fill(
-            (ElementId::from(id), "fill"),
-            9.,
-            fill.opacity(0.),
-            fill,
-        ))
-        .focus_visible(move |style| style.border_color(ring))
-        .child(ui::icon(
-            glyph,
-            16.,
+    zone(id, p, |p| {
+        let (fill, ring) = (
             if current {
-                tokens::sidebar(p.mode).tx
+                tokens::sidebar(p.mode).act
             } else {
-                tokens::sidebar(p.mode).mu
+                tokens::sidebar(p.mode).hov
             },
-        ));
-    let name = label.split(',').next().unwrap_or(label);
-    tip(control, name.to_owned())
-}
-
-/// The primary Create task button.
-fn create_button(focus: &FocusHandle, p: &Palette) -> Stateful<Div> {
-    let ring = crate::ui::tokens::FOCUS_RING;
-    tip(
-        div()
-            .id("rail-create")
-            .debug_selector(|| "rail-create".to_owned())
+            crate::ui::tokens::FOCUS_RING,
+        );
+        let control = div()
+            .id(id)
+            .debug_selector(move || id.to_owned())
             .role(Role::Button)
-            .aria_label("Create task, C")
+            .aria_label(label)
+            .when(current, |control| control.aria_description("Current page"))
             .track_focus(focus)
+            .relative()
             .flex_none()
             .w(px(40.))
             .h(px(36.))
-            .mb(px(10.))
             .rounded(px(9.))
             .border_1()
             .border_color(gpui_kit::transparent_black())
-            .relative()
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .focus_visible(move |style| style.border_color(ring))
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
+            .when(current, |b| b.bg(tokens::sidebar(p.mode).act))
             .child(ui::hover_fill(
-                "rail-create-fill",
+                (ElementId::from(id), "fill"),
                 9.,
-                tokens::sidebar(p.mode).pri,
-                crate::motion::lerp_color(
-                    tokens::sidebar(p.mode).pri,
-                    tokens::sidebar(p.mode).on_pri,
-                    0.12,
-                ),
+                fill.opacity(0.),
+                fill,
             ))
-            .child(ui::icon(Icon::Plus, 16., tokens::sidebar(p.mode).on_pri)),
-        "Create task",
-    )
+            .focus_visible(move |style| style.border_color(ring))
+            .child(ui::icon(
+                glyph,
+                16.,
+                if current {
+                    tokens::sidebar(p.mode).tx
+                } else {
+                    tokens::sidebar(p.mode).mu
+                },
+            ));
+        let name = label.split(',').next().unwrap_or(label);
+        tip(control, name.to_owned())
+    })
+}
+
+/// The primary Create task button.
+fn create_button(focus: &FocusHandle, p: &Palette) -> Stateful<Div> {
+    zone("rail-create", p, |p| {
+        let ring = crate::ui::tokens::FOCUS_RING;
+        tip(
+            div()
+                .id("rail-create")
+                .debug_selector(|| "rail-create".to_owned())
+                .role(Role::Button)
+                .aria_label("Create task, C")
+                .track_focus(focus)
+                .flex_none()
+                .w(px(40.))
+                .h(px(36.))
+                .mb(px(10.))
+                .rounded(px(9.))
+                .border_1()
+                .border_color(gpui_kit::transparent_black())
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .focus_visible(move |style| style.border_color(ring))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
+                .child(ui::hover_fill(
+                    "rail-create-fill",
+                    9.,
+                    tokens::sidebar(p.mode).pri,
+                    crate::motion::lerp_color(
+                        tokens::sidebar(p.mode).pri,
+                        tokens::sidebar(p.mode).on_pri,
+                        0.12,
+                    ),
+                ))
+                .child(ui::icon(Icon::Plus, 16., tokens::sidebar(p.mode).on_pri)),
+            "Create task",
+        )
+    })
 }
 
 /// The bordered button that opens the full sidebar.
@@ -383,7 +392,7 @@ pub(super) fn render(
     let create = this.sidebar.keyed(&"rail-create".into(), cx);
     let pages = pages(this, &p, window, cx);
     let shortcuts = shortcuts(this, &p, window, cx);
-    let timer = timer(this, &p, cx);
+    let timer = zone("rail-timer", &p, |p| timer(this, p, cx));
     div()
         .id("rail")
         .role(Role::Navigation)
@@ -400,8 +409,9 @@ pub(super) fn render(
         .pt(px(14.))
         .pb(px(10.))
         .bg(tokens::sidebar(p.mode).bg)
+        .children(ground(|mode| tokens::sidebar(mode).bg))
         .text_color(tokens::sidebar(p.mode).tx)
-        .child(expand_button(&expand, &p))
+        .child(zone("rail-expand", &p, |p| expand_button(&expand, p)))
         .child(create_button(&create, &p))
         .child(pages)
         .child(
@@ -429,9 +439,9 @@ pub(super) fn render(
             |focus, at, _| focus.rail_scroll.scroll_to_item(at),
             cx,
         ))
-        .child(workspaces(this, &p, cx))
+        .child(zone("rail-workspaces", &p, |p| workspaces(this, p, cx)))
         .child(timer)
-        .child(account(this, &p, cx))
+        .child(zone("rail-account", &p, |p| account(this, p, cx)))
 }
 
 /// The workspace switcher as a column (`Sidebar.dc.html:136`): 32 × 28 radios, each named in a
@@ -465,7 +475,8 @@ fn workspaces(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) ->
 
 /// The 32 px avatar that opens the account menu, as the full sidebar's profile row does.
 fn account(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Div {
-    let open = this.title_menu == Some(Menu::Account);
+    // A peek draws the whole sidebar too, and the menu once: there.
+    let open = this.title_menu.is_open(Menu::Account) && !this.peek;
     let ring = tokens::FOCUS_RING;
     let button = div()
         .id("rail-account")
@@ -478,19 +489,12 @@ fn account(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Div {
         .border_color(gpui_kit::transparent_black())
         .cursor_pointer()
         .focus_visible(move |style| style.border_color(ring))
-        .on_click(cx.listener(|this, _, window, cx| super::toggle_account(this, window, cx)))
+        .aria_expanded(open)
+        .on_click(title_bar::opens(Menu::Account, cx))
         .child(super::profile_avatar(this, 32., p));
     div()
         .relative()
         .flex_none()
         .child(tip(button, this.user_name.clone()))
-        .when(open, |wrap| {
-            // Opens beside the rail, its foot level with the avatar's top.
-            wrap.child(
-                super::account_menu(&this.sidebar, p.mode)
-                    .left_0()
-                    .bottom(px(40.))
-                    .w(px(220.)),
-            )
-        })
+        .when(open, |wrap| wrap.child(super::account_menu(this, p, cx)))
 }

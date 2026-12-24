@@ -2,7 +2,9 @@
 //! computer only.
 use client::Prefs;
 use domain::{Level, Permission, RoleKind, can_run_workspace, can_save_role};
-use gpui_kit::{ClickEvent, Div, FontWeight, Role, Stateful, Toggled, Window, div, prelude::*};
+use gpui_kit::{
+    App, ClickEvent, Div, FontWeight, Role, Stateful, Toggled, Window, div, prelude::*,
+};
 use protocol::Op;
 
 use super::{
@@ -10,11 +12,11 @@ use super::{
         ChangeCurrency, ChangeTimeZone, Workspace,
         menu::{self, Side, Text},
     },
-    Open, WALK, kit, with_menu,
+    Open, WALK, calendar, kit, with_menu,
 };
 use crate::{
     scale::{ZOOMS, Zoom, px},
-    theme::{self, Forced, Look, Mode},
+    theme::{self, Forced, Look, Mode, Palette, wave},
     ui::tokens::{self, FOCUS_RING, PageColors},
 };
 
@@ -126,9 +128,25 @@ impl Workspace {
     }
 }
 
+pub(super) fn general(
+    this: &Workspace,
+    p: &Palette,
+    window: &Window,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let line = "The name, calendar and defaults for the whole workspace.";
+    kit::section("General", line, None, p)
+        .child(kit::zone("settings-general", p, |_, page| {
+            workspace(this, page, window, cx)
+        }))
+        .child(kit::zone("settings-calendar", p, |_, page| {
+            calendar::section(this, page, cx)
+        }))
+}
+
 /// The workspace's name, time zone, currency and who starts projects. Each change is saved at
 /// once, so there is no Save.
-pub(super) fn general(
+fn workspace(
     this: &Workspace,
     page: &PageColors,
     window: &Window,
@@ -175,14 +193,11 @@ pub(super) fn general(
         let id = "settings-currency";
         row.child(kit::select(id, "Currency", code, page, change, cx))
     });
-    let line = "The name, calendar and defaults for the whole workspace.";
-    kit::section("General", line, None, page).child(
-        kit::card(page)
-            .child(name)
-            .child(zone_row)
-            .children(currency)
-            .child(makers(this, page, window, cx)),
-    )
+    kit::card(page)
+        .child(name)
+        .child(zone_row)
+        .children(currency)
+        .child(makers(this, page, window, cx))
 }
 
 fn makers(
@@ -232,15 +247,23 @@ fn makers(
 /// How the app looks and behaves on this computer.
 pub(super) fn preferences(
     this: &Workspace,
-    mode: Mode,
+    p: &Palette,
     window: &Window,
     cx: &mut Context<Workspace>,
 ) -> Div {
-    let page = tokens::page(mode);
+    let line = "These only change the app for you, on this computer.";
+    kit::section("Preferences", line, None, p)
+        .child(kit::zone("settings-looks", p, |_, page| looks(page, cx)))
+        .child(kit::zone("settings-behavior", p, |_, page| {
+            behavior(this, page, window, cx)
+        }))
+}
+
+fn looks(page: &PageColors, cx: &App) -> Div {
     let now = theme::look(cx);
     let looks: Vec<_> = Look::ALL
         .into_iter()
-        .map(|look| look_card(look, look == now, &page))
+        .map(|look| look_card(look, look == now, page))
         .collect();
     let looks = div()
         .id("looks")
@@ -250,9 +273,18 @@ pub(super) fn preferences(
         .flex_wrap()
         .gap(px(12.))
         .children(looks);
+    kit::part("Appearance", looks)
+}
+
+fn behavior(
+    this: &Workspace,
+    page: &PageColors,
+    window: &Window,
+    cx: &mut Context<Workspace>,
+) -> Div {
     let line = "Ctrl with + or \u{2212} changes it anywhere";
-    let size = kit::setting("Interface size", line, true, &page);
-    let size = size.child(zoom(this, &page, window, cx));
+    let size = kit::setting("Interface size", line, true, page);
+    let size = size.child(zoom(this, page, window, cx));
     let (name, line) = (
         "Timer follows your tasks",
         "Moving your task to In progress starts the timer; moving it on stops it",
@@ -261,28 +293,26 @@ pub(super) fn preferences(
     let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| {
         this.toggle_auto_timer(cx);
     };
-    let timer = kit::setting(name, line, false, &page);
-    let timer = timer.child(kit::switch("auto-timer", name, on, &page, press, cx));
+    let timer = kit::setting(name, line, false, page);
+    let timer = timer.child(kit::switch("auto-timer", name, on, page, press, cx));
     let (name, line) = ("Reduce motion", "Pages and menus appear without moving");
     let on = cx.reduce_motion();
     let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| {
         this.toggle_reduce_motion(cx);
     };
-    let motion = kit::setting(name, line, false, &page);
-    let motion = motion.child(kit::switch("reduce-motion", name, on, &page, press, cx));
-    let line = "These only change the app for you, on this computer.";
-    kit::section("Preferences", line, None, &page)
-        .child(kit::part("Appearance", looks))
-        .child(kit::part(
-            "Behavior",
-            kit::card(&page).child(size).child(motion).child(timer),
-        ))
+    let motion = kit::setting(name, line, false, page);
+    let motion = motion.child(kit::switch("reduce-motion", name, on, page, press, cx));
+    kit::part(
+        "Behavior",
+        kit::card(page).child(size).child(motion).child(timer),
+    )
 }
 
 /// The app in small, in one mode.
 /// `first` and `last` round its own corners: the frame's mask is square.
 fn picture(mode: Mode, first: bool, last: bool) -> Div {
-    let page = tokens::page(mode);
+    // The picture keeps its own mode while the app around it changes.
+    let page = wave::shaded(None, || tokens::page(mode));
     let bar = |width: f32, colour| div().h(px(5.)).w(px(width)).rounded(px(3.)).bg(colour);
     let side = div()
         .w(px(34.))

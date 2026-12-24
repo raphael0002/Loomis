@@ -25,6 +25,7 @@ use super::{
     ArchiveIssue, Layout, ToggleDone, Workspace, github,
     picker::{Choice, Picker, PickerEvent, Value},
     planning::{self, Options},
+    project_header::avatar_slots,
     sidebar::control,
     thread::{self, Thread},
     time,
@@ -68,6 +69,8 @@ pub(super) enum Aim {
     Filter,
     Grouping,
     Order,
+    /// Whose tasks in a project the page shows, or Invite.
+    Team(ProjectId),
     /// A member's role in a project.
     ProjectMember(ProjectId, UserId),
     /// Reactions on a comment.
@@ -211,7 +214,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.bar.drop_menu();
+        self.close_menus(window, cx);
         self.show_panel(issue, window, cx);
     }
 
@@ -434,7 +437,8 @@ impl Workspace {
                 | Aim::RepeatTemplate(_)
                 | Aim::RepeatDays(_)
                 | Aim::Sprint(..)
-                | Aim::Project(_) => true,
+                | Aim::Project(_)
+                | Aim::Team(_) => true,
                 Aim::Currency | Aim::TimeZone | Aim::DayHours | Aim::DayOff | Aim::Restore => false,
             };
             drop(model);
@@ -623,6 +627,7 @@ impl Workspace {
             | Property::Type
             | Property::Parent => Aim::Issues(property, ids),
         };
+        let slots = avatar_slots(&self.engine.model());
         self.show_picker(aim, window, cx, |window, cx| {
             let Options {
                 title,
@@ -638,6 +643,9 @@ impl Workspace {
             if let Some(typed) = typed {
                 picker = picker.typed(typed);
             }
+            if property == Property::Assignee {
+                picker = picker.faces(slots);
+            }
             picker
         });
     }
@@ -650,7 +658,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         build: impl FnOnce(&mut Window, &mut Context<Picker>) -> Picker,
     ) {
-        self.bar.drop_menu();
+        self.close_menus(window, cx);
         // A picker replacing another sends focus back where the first one came from.
         let (back, at) = match self.picker.take() {
             Some(open) => (open.back, open.at),
@@ -665,8 +673,7 @@ impl Workspace {
                 PickerEvent::Picked(value) => this.picked(*value, window, cx),
                 PickerEvent::Typed(text) => this.typed(text, window, cx),
                 PickerEvent::ClickedAway => {
-                    this.picker = None;
-                    cx.notify();
+                    this.close_picker(window, cx);
                 }
             }
         })
@@ -798,6 +805,7 @@ impl Workspace {
                     return self.open_repeat_days(project, template, window, cx);
                 }
             }
+            Aim::Team(project) => return self.team_picked(*project, value, window, cx),
             Aim::Project(id) => return self.project_picked(Some(*id), value, window, cx),
             Aim::Restore => return self.project_picked(None, value, window, cx),
             Aim::Rate(..)
@@ -822,7 +830,7 @@ impl Workspace {
     }
 
     /// Moves `id` to its first done status, or back to work when it is done.
-    fn toggle_done_of(&mut self, id: IssueId, cx: &mut Context<Self>) {
+    pub(super) fn toggle_done_of(&mut self, id: IssueId, cx: &mut Context<Self>) {
         if let Some(op) = self.done_op(id, cx) {
             self.edit(vec![op], cx);
         }
@@ -1112,7 +1120,8 @@ impl Workspace {
             | Value::NewIssue
             | Value::Color(_)
             | Value::Health(_)
-            | Value::Project(_) => return None,
+            | Value::Project(_)
+            | Value::Invite => return None,
         };
         Some(op)
     }

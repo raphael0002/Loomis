@@ -30,7 +30,9 @@ use super::{
     ArchiveSprint, OpenSprints, Workspace,
     planning::{date_text, issue_key, today},
     project_header::avatar_slots,
+    team,
 };
+use crate::theme::wave::zone;
 use crate::{
     components::segmented::{self, Size},
     icons::Icon,
@@ -77,7 +79,7 @@ pub(super) struct Screen {
     query: String,
     _search: Subscription,
     /// Narrows the tasks to one person's.
-    who: Option<UserId>,
+    pub(super) who: Vec<UserId>,
     /// The status groups folded away, by their place on the page.
     folded: [bool; 4],
     /// The task the pointer last lifted.
@@ -181,7 +183,7 @@ impl Workspace {
                 search,
                 query: String::new(),
                 _search: events,
-                who: None,
+                who: Vec::new(),
                 folded: [false; 4],
                 drag: None,
                 everyone: cx.focus_handle().tab_stop(true),
@@ -257,7 +259,7 @@ impl Workspace {
     /// Shows only `who`'s tasks, or everyone's.
     fn show_sprint_person(&mut self, who: Option<UserId>, cx: &mut Context<Self>) {
         if let Some(screen) = &mut self.sprints {
-            screen.who = who;
+            screen.who = who.into_iter().collect();
             cx.notify();
         }
     }
@@ -424,30 +426,15 @@ pub(super) fn render(
     let strip = (sprints.current.as_ref())
         .zip(burn.as_ref())
         .map(|(sprint, burn)| {
-            let figures = figures(sprint, burn, day, &p);
-            kit::figures("sprints-stats", "Sprint progress", figures, &p)
+            zone("sprints-stats", &p, |p| {
+                let figures = figures(sprint, burn, day, p);
+                kit::figures("sprints-stats", "Sprint progress", figures, p)
+            })
         });
     let body = match tab {
         Tab::Active => match (&sprints.current, &burn) {
             (Some(sprint), Some(burn)) => {
-                let chart = burndown::card(this, burn, window, &p, cx);
-                let load = team_load(this, sprint, &sprints, &p, cx);
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(16.))
-                    .child(pair(
-                        width,
-                        ("sprints-in-burndown", chart),
-                        ("sprints-in-load", load),
-                    ))
-                    .child(motion::rise_over(
-                        "sprints-in-tasks",
-                        tasks::card(this, sprint, project, &p, cx),
-                        0,
-                        300,
-                    ))
-                    .into_any_element()
+                active(this, project, (sprint, burn), &sprints, window, &p, cx)
             }
             _ => empty("No sprint is running.", &page),
         },
@@ -456,15 +443,14 @@ pub(super) fn render(
             |sprint| upcoming(sprint, sprints.velocity, day, &p, cx),
         ),
         Tab::Done if sprints.ended.is_empty() => empty("No sprint has ended yet.", &page),
-        Tab::Done => pair(
-            width,
-            ("sprints-in-past", past(&sprints.ended, &p)),
-            ("sprints-in-velocity", velocity(&sprints.ended, &page)),
-        )
-        .into_any_element(),
+        Tab::Done => ended(&sprints.ended, width, &p),
     };
-    let header = header(this, project, &sprints, &p, cx);
-    let toolbar = toolbar(this, &sprints, project, window, &p, cx);
+    let header = zone("sprints-header", &p, |p| {
+        header(this, project, &sprints, p, cx)
+    });
+    let toolbar = zone("sprints-toolbar", &p, |p| {
+        toolbar(this, &sprints, project, window, p, cx)
+    });
     let bar = (tab == Tab::Active)
         .then(|| {
             let listed = this.sprint_shown(sprints.current.as_ref());
@@ -486,7 +472,14 @@ pub(super) fn render(
                 .flex_col()
                 .gap(px(18.))
                 .child(header)
-                .children(goal(sprints.headline(), &page))
+                .children(
+                    sprints
+                        .headline()
+                        .filter(|sprint| !sprint.goal.is_empty())
+                        .map(|sprint| {
+                            zone("sprints-goal", &p, |p| goal(sprint, &tokens::page(p.mode)))
+                        }),
+                )
                 .children(strip.map(|strip| rise("sprints-in-stats", strip, 0)))
                 .child(toolbar)
                 .child(body),
@@ -501,10 +494,55 @@ pub(super) fn render(
         .flex_1()
         .min_w_0()
         .h_full()
-        .bg(page.bg)
         .child(scroll)
         .children(bar);
     Some(tasks::keys(picks::keys(root, cx), cx).into_any_element())
+}
+
+/// The Active tab: the work left and the team's load, over the sprint's tasks.
+fn active(
+    this: &mut Workspace,
+    project: ProjectId,
+    (sprint, burn): (&Sprint, &Burn),
+    sprints: &Sprints,
+    window: &mut Window,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let chart = zone("sprints-burndown", p, |p| {
+        burndown::card(this, burn, window, p, cx)
+    });
+    let load = zone("sprints-load", p, |p| {
+        team_load(this, sprint, sprints, p, cx)
+    });
+    let tasks = zone("sprints-tasks", p, |p| {
+        tasks::card(this, sprint, project, p, cx)
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(16.))
+        .child(pair(
+            this.page_width(window),
+            ("sprints-in-burndown", chart),
+            ("sprints-in-load", load),
+        ))
+        .child(motion::rise_over("sprints-in-tasks", tasks, 0, 300))
+        .into_any_element()
+}
+
+/// The Completed tab: the sprints that ended, and what each got done.
+fn ended(ended: &[Sprint], width: f32, p: &Palette) -> AnyElement {
+    let list = zone("sprints-past", p, |p| past(ended, p));
+    let velocity = zone("sprints-velocity", p, |p| {
+        velocity(ended, &tokens::page(p.mode))
+    });
+    pair(
+        width,
+        ("sprints-in-past", list),
+        ("sprints-in-velocity", velocity),
+    )
+    .into_any_element()
 }
 
 /// Two cards side by side, 1.9 to 1 with the second at least 300 wide; one under the other on a
@@ -535,30 +573,28 @@ fn pair(
 }
 
 /// "Goal: ship sign-in", close under the header, for a sprint that has one.
-fn goal(sprint: Option<&Sprint>, page: &tokens::PageColors) -> Option<Stateful<Div>> {
-    let goal = &sprint.filter(|sprint| !sprint.goal.is_empty())?.goal;
-    let text = SharedString::from(format!("Goal: {goal}"));
-    Some(
-        div()
-            .id("sprints-goal")
-            .role(Role::Label)
-            .aria_label(text.clone())
-            .mt(px(-8.))
-            .text_size(px(13.5))
-            .text_color(page.tx3)
-            .child(text),
-    )
+fn goal(sprint: &Sprint, page: &tokens::PageColors) -> Stateful<Div> {
+    let text = SharedString::from(format!("Goal: {}", sprint.goal));
+    div()
+        .id("sprints-goal")
+        .role(Role::Label)
+        .aria_label(text.clone())
+        .mt(px(-8.))
+        .text_size(px(13.5))
+        .text_color(page.tx3)
+        .child(text)
 }
 
 /// Breadcrumb, the sprint's name, phase and dates, the team, and Complete sprint while one runs.
 fn header(
-    this: &Workspace,
+    this: &mut Workspace,
     project: ProjectId,
     sprints: &Sprints,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
     let page = tokens::page(p.mode);
+    let stack = team::stack(this, project, "sprints-team", p, cx);
     let running = sprints.current.is_some();
     let complete = running.then(|| change::complete_button(this, project, p, cx));
     let complete = complete.flatten();
@@ -605,7 +641,7 @@ fn header(
                 .flex_wrap()
                 .items_center()
                 .gap(px(10.))
-                .child(kit::team(this, project, "sprints-team", p))
+                .child(stack)
                 .children(complete),
         )
 }
@@ -749,13 +785,15 @@ fn everyone(
     let page = tokens::page(p.mode);
     let people: Vec<Person> = sprint.load.iter().map(|row| row.person.clone()).collect();
     let (who, focus) = this.sprints.as_ref().map_or_else(
-        || (None, cx.focus_handle()),
-        |screen| (screen.who, screen.everyone.clone()),
+        || (Vec::new(), cx.focus_handle()),
+        |screen| (screen.who.clone(), screen.everyone.clone()),
     );
-    let name = people
-        .iter()
-        .find(|person| Some(person.user) == who)
-        .map_or_else(|| "Everyone".to_owned(), Person::first_name);
+    let name = match who[..] {
+        [] => "Everyone".to_owned(),
+        [one] => (people.iter().find(|person| person.user == one))
+            .map_or_else(|| "1 person".to_owned(), Person::first_name),
+        _ => format!("{} people", who.len()),
+    };
     let look = Look {
         title: "Show tasks for".into(),
         width: 210.,
@@ -769,13 +807,13 @@ fn everyone(
         |_| {
             let everyone = Row::new("Everyone", |this, _, cx| this.show_sprint_person(None, cx))
                 .mark(Mark::Icon(Icon::User))
-                .on(who.is_none());
+                .on(who.is_empty());
             let people = people.into_iter().map(|person| {
                 let user = person.user;
                 Row::new(person.name.clone(), move |this, _, cx| {
                     this.show_sprint_person(Some(user), cx);
                 })
-                .on(who == Some(user))
+                .on(who.contains(&user))
                 .mark(Mark::Face(person))
             });
             std::iter::once(everyone).chain(people).collect()
@@ -935,7 +973,7 @@ fn team_load(
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
-    let who = this.sprints.as_ref().and_then(|screen| screen.who);
+    let who = (this.sprints.as_ref()).map_or(&[][..], |screen| &screen.who);
     let note = sprints.velocity.map(|tenths| {
         let over = match sprints.ended.len() {
             1 => "in the last sprint",
@@ -948,7 +986,7 @@ fn team_load(
         .load
         .iter()
         .enumerate()
-        .map(|(at, row)| person_load(at, row, who == Some(row.person.user), p, cx))
+        .map(|(at, row)| person_load(at, row, who.contains(&row.person.user), p, cx))
         .collect();
     let nobody = people.is_empty().then(|| {
         div()

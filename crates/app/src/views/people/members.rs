@@ -720,7 +720,7 @@ pub(super) fn render(
             .child("Invite people")
             .into_any_element()
     });
-    let section = kit::section("Members", line, invite, &page).child(toolbar(
+    let section = kit::section("Members", line, invite, p).child(toolbar(
         this,
         (listed, counts),
         manages,
@@ -840,53 +840,52 @@ fn row(
     window: &Window,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
-    let page = tokens::page(p.mode);
     let id = line.who.id();
     let focus = this.people.as_ref()?.rows.get(&id)?;
-    let hov = page.row_hov;
-    let inner = div()
-        .id(SharedString::from(format!("member-{id}")))
-        .debug_selector(move || format!("member-{id}"))
-        .role(Role::ListItem)
-        .aria_label(line.label())
-        .track_focus(focus)
-        .child(spots::spot(Some(focus)))
-        .size_full()
-        .px(px(15.))
-        .flex()
-        .items_center()
-        .text_size(px(13.5))
-        .border_1()
-        .border_color(transparent_black())
-        .hover(move |row| row.bg(hov))
-        .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
-        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-            this.focus_line(id, window, cx);
-            if matches!(event, ClickEvent::Keyboard(_)) {
-                this.pick_role(window, cx);
-            }
-        }))
-        .child(kit::wide().child(person(line, slot, p)))
-        .child(kit::column(ROLE).child(role_cell(this, line, &page, window, cx)))
-        .when(manages, |row| {
-            row.child(kit::column(PROJECTS).child(projects_cell(this, line, &page, window, cx)))
-                .child(kit::column(FINANCE).children(finance_cell(this, line, &page, cx)))
-        })
-        .child(kit::column(LAST).child(last_cell(this, line, &page, window, cx)))
-        .child(
-            kit::column(MORE)
-                .justify_end()
-                .child(more_cell(this, line, &page, window, cx)),
-        );
-    // The rule is its own box, as the row's border is its focus ring.
-    Some(
+    let row = kit::zone(id, p, |p, page| {
+        let hov = page.row_hov;
+        let inner = div()
+            .id(SharedString::from(format!("member-{id}")))
+            .debug_selector(move || format!("member-{id}"))
+            .role(Role::ListItem)
+            .aria_label(line.label())
+            .track_focus(focus)
+            .child(spots::spot(Some(focus)))
+            .size_full()
+            .px(px(15.))
+            .flex()
+            .items_center()
+            .text_size(px(13.5))
+            .border_1()
+            .border_color(transparent_black())
+            .hover(move |row| row.bg(hov))
+            .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.focus_line(id, window, cx);
+                if matches!(event, ClickEvent::Keyboard(_)) {
+                    this.pick_role(window, cx);
+                }
+            }))
+            .child(kit::wide().child(person(line, slot, p)))
+            .child(kit::column(ROLE).child(role_cell(this, line, page, window, cx)))
+            .when(manages, |row| {
+                row.child(kit::column(PROJECTS).child(projects_cell(this, line, page, window, cx)))
+                    .child(kit::column(FINANCE).children(finance_cell(this, line, page, cx)))
+            })
+            .child(kit::column(LAST).child(last_cell(this, line, page, window, cx)))
+            .child(
+                kit::column(MORE)
+                    .justify_end()
+                    .child(more_cell(this, line, page, window, cx)),
+            );
+        // The rule is its own box, as the row's border is its focus ring.
         div()
             .h(px(60.))
             .border_t_1()
             .border_color(page.b1)
             .child(inner)
-            .into_any_element(),
-    )
+    });
+    Some(row.into_any_element())
 }
 
 /// The avatar, or the dashed ring of someone who has not joined, with two lines of text.
