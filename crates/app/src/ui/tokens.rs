@@ -45,12 +45,8 @@ pub(crate) struct TitleBar {
     /// Popover surface and the soft panel inside it.
     pub(crate) pop: Rgba,
     pub(crate) soft: Rgba,
-    /// Shadow colour of the popover (`0 16px 40px`).
-    pub(crate) sh: Rgba,
-    /// Hovered menu row, open trigger, and the red of the Log out row.
-    pub(crate) item: Rgba,
+    /// The button of an open menu.
     pub(crate) open: Rgba,
-    pub(crate) danger: Rgba,
 }
 
 /// The bulk bar's button edges, the same in both themes (`rgba(127,127,127,.35)`,
@@ -97,10 +93,7 @@ pub(crate) const fn title_bar(mode: Mode) -> TitleBar {
             kbd: argb(0xF4F4F5FF),
             pop: argb(0xFFFFFFFF),
             soft: argb(0xF7F7F8FF),
-            sh: rgba(0x101014, 0.14),
-            item: argb(0xF4F4F5FF),
             open: argb(0xECECEEFF),
-            danger: argb(0xB91C1CFF),
         },
         Mode::Dark => TitleBar {
             bar: argb(0x0D0D10FF),
@@ -118,10 +111,7 @@ pub(crate) const fn title_bar(mode: Mode) -> TitleBar {
             kbd: argb(0x222228FF),
             pop: argb(0x141418FF),
             soft: argb(0x1B1B20FF),
-            sh: rgba(0x000000, 0.55),
-            item: argb(0x1F1F25FF),
             open: argb(0x1F1F25FF),
-            danger: argb(0xFCA5A5FF),
         },
     }
 }

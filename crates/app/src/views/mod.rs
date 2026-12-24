@@ -54,8 +54,8 @@ use gpui_kit::component::{
     button::{ButtonCustomVariant, ButtonVariants as _},
 };
 use gpui_kit::{
-    AnyWindowHandle, App, ElementId, Entity, EventEmitter, FocusHandle, KeyBinding, MouseButton,
-    MouseMoveEvent, Role, SharedString, Task, Window, actions, div, prelude::*,
+    AnyWindowHandle, App, ClickEvent, ElementId, Entity, EventEmitter, FocusHandle, KeyBinding,
+    MouseButton, MouseMoveEvent, Role, SharedString, Task, Window, actions, div, prelude::*,
 };
 use protocol::{Op, RejectCode};
 
@@ -99,9 +99,6 @@ actions!(
         SaveView,
         DeleteView,
         OpenPalette,
-        ToggleSync,
-        ToggleWorkspaceMenu,
-        ToggleSearchMenu,
         LogOut,
         ToggleSidebar,
         TogglePin,
@@ -307,8 +304,8 @@ pub(crate) struct Workspace {
     /// The places behind and ahead of this one, for Back and Forward.
     history: history::History,
     title_focus: title_bar::Focus,
-    /// The title bar popover open now: sync status or the workspace menu.
-    title_menu: Option<title_bar::Menu>,
+    /// The title bar's menus and the sidebar's account menu.
+    title_menu: menu::Menu<title_bar::Menu>,
     /// Newest last; Ctrl+Z takes back the newest.
     undo: VecDeque<Step>,
     next_step: u64,
@@ -424,7 +421,7 @@ impl Workspace {
             timeline: None,
             history: history::History::default(),
             title_focus: title_bar::Focus::new(cx),
-            title_menu: None,
+            title_menu: menu::Menu::new(),
             undo: VecDeque::new(),
             next_step: 0,
             toasts: VecDeque::new(),
@@ -445,20 +442,46 @@ impl Workspace {
         &self.engine
     }
 
-    /// Opens `menu`, or closes it when open; only one title bar popover is open at a time.
-    fn toggle_title_menu(&mut self, menu: title_bar::Menu, cx: &mut Context<Self>) {
-        self.title_menu = if self.title_menu == Some(menu) {
-            None
-        } else {
-            Some(menu)
-        };
+    /// The button of `menu`: opens it on its first row, or closes it, unless this same press
+    /// already closed it.
+    fn press_title_menu(
+        &mut self,
+        menu: title_bar::Menu,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.title_menu.just_closed(event) == Some(menu) {
+            return;
+        }
+        if self.title_menu.is_open(menu) {
+            self.close_title_menu(window, cx);
+            return;
+        }
+        self.close_menus(window, cx);
+        self.title_menu.open(menu, menu.rows(), 0, window, cx);
         cx.notify();
     }
 
-    /// Closes the title bar's menus and signs out (the Log out row of the workspace menu).
-    fn log_out(&mut self, cx: &mut Context<Self>) {
-        self.title_menu = None;
-        self.sign_out(cx);
+    /// True if one of the title bar's menus was open; focus goes back to its button.
+    fn close_title_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.title_menu.close() else {
+            return false;
+        };
+        title_bar::button_of(self, menu).focus(window, cx);
+        cx.notify();
+        true
+    }
+
+    /// Something else opens over the page: whatever menu is open closes first.
+    fn close_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.bar.drop_menu();
+        self.close_title_menu(window, cx);
+        self.close_insights_menu(window, cx);
+        self.close_reports_menu(window, cx);
+        self.close_timesheet_menu(window, cx);
+        self.close_page_menu(window, cx);
+        self.close_work_menu(window, cx);
     }
 
     /// Signs out. With writes still waiting for the server the first press warns, since signing
@@ -788,6 +811,7 @@ impl Workspace {
         if !self.can_write(cx) {
             return;
         }
+        self.close_menus(window, cx);
         let taken = self.engine.model().projects().count();
         let dialog = cx.new(|cx| NewProject::new(taken, window, cx));
         cx.subscribe_in(&dialog, window, |this, _, Submitted(op), window, cx| {
@@ -933,6 +957,7 @@ impl Workspace {
             self.show_toast("Create a project first: press Ctrl+Shift+N.", cx);
             return;
         };
+        self.close_menus(window, cx);
         self.close_people(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
@@ -1219,14 +1244,8 @@ impl Workspace {
         {
             return;
         }
-        if let Some(menu) = self.title_menu.take() {
-            // Back to the button that opened it, as the account menu took focus.
-            if menu == title_bar::Menu::Account {
-                self.sidebar.account.focus(window, cx);
-            }
-            return;
-        }
-        if self.close_palette(window, cx)
+        if self.close_title_menu(window, cx)
+            || self.close_palette(window, cx)
             || self.close_picker(window, cx)
             || self.close_completing(window, cx)
         {
@@ -1592,16 +1611,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::create_project))
             .on_action(cx.listener(Self::create_issue))
             .on_action(cx.listener(Self::dismiss))
-            .on_action(cx.listener(|this, _: &ToggleSync, _, cx| {
-                this.toggle_title_menu(title_bar::Menu::Sync, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleWorkspaceMenu, _, cx| {
-                this.toggle_title_menu(title_bar::Menu::Workspace, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleSearchMenu, _, cx| {
-                this.toggle_title_menu(title_bar::Menu::Search, cx);
-            }))
-            .on_action(cx.listener(|this, _: &LogOut, _, cx| this.log_out(cx)))
+            .on_action(cx.listener(|this, _: &LogOut, _, cx| this.sign_out(cx)))
             .capture_any_mouse_down(|event, _, _| spots::press(event.position))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 let pressed = event.pressed_button == Some(MouseButton::Left);

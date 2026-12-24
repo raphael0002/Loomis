@@ -235,11 +235,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.bar.drop_menu();
         if self.dialog.is_some() || self.completing() {
             return;
         }
-        self.title_menu = None;
+        self.close_menus(window, cx);
         if let Some(shown) = &self.palette {
             let query = shown.view.read(cx).query.clone();
             query.update(cx, |query, cx| query.focus(window, cx));
@@ -289,8 +288,7 @@ impl Workspace {
                 self.run(*item, window, cx);
             }
             PaletteEvent::ClickedAway => {
-                self.palette = None;
-                cx.notify();
+                self.close_palette(window, cx);
             }
         }
     }

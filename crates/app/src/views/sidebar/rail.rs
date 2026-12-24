@@ -7,7 +7,11 @@ use gpui_kit::{
 
 use domain::{clock_text, seconds_clock_text};
 
-use super::{Workspace, page_stops, projects, tip, title_bar::Menu, walked};
+use super::{
+    Workspace, page_stops, projects, tip,
+    title_bar::{self, Menu},
+    walked,
+};
 use crate::{
     icons::Icon,
     theme::{self, Palette},
@@ -465,7 +469,8 @@ fn workspaces(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) ->
 
 /// The 32 px avatar that opens the account menu, as the full sidebar's profile row does.
 fn account(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Div {
-    let open = this.title_menu == Some(Menu::Account);
+    // A peek draws the whole sidebar too, and the menu once: there.
+    let open = this.title_menu.is_open(Menu::Account) && !this.peek;
     let ring = tokens::FOCUS_RING;
     let button = div()
         .id("rail-account")
@@ -478,19 +483,12 @@ fn account(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Div {
         .border_color(gpui_kit::transparent_black())
         .cursor_pointer()
         .focus_visible(move |style| style.border_color(ring))
-        .on_click(cx.listener(|this, _, window, cx| super::toggle_account(this, window, cx)))
+        .aria_expanded(open)
+        .on_click(title_bar::opens(Menu::Account, cx))
         .child(super::profile_avatar(this, 32., p));
     div()
         .relative()
         .flex_none()
         .child(tip(button, this.user_name.clone()))
-        .when(open, |wrap| {
-            // Opens beside the rail, its foot level with the avatar's top.
-            wrap.child(
-                super::account_menu(&this.sidebar, p.mode)
-                    .left_0()
-                    .bottom(px(40.))
-                    .w(px(220.)),
-            )
-        })
+        .when(open, |wrap| wrap.child(super::account_menu(this, p, cx)))
 }

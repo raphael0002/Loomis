@@ -365,6 +365,12 @@ impl Render for NewIssue {
                     .on_action(cx.listener(|this, _: &SubmitIssue, window, cx| {
                         this.submit(window, cx);
                     }))
+                    // A title already typed is not thrown away by a stray press.
+                    .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                        if this.blank {
+                            window.dispatch_action(Box::new(Dismiss), cx);
+                        }
+                    }))
                     .w_full()
                     .max_w(px(480.))
                     .rounded(px(16.))

@@ -19,7 +19,7 @@ use gpui_kit::{
 
 use super::{
     ColumnLeft, ColumnRight, CreateIssue, LogOut, OpenHome, OpenInbox, OpenInsights, OpenMyIssues,
-    OpenPeople, OpenReports, OpenTimesheet, ToggleSidebar, Workspace,
+    OpenPeople, OpenReports, OpenTimesheet, ToggleSidebar, ToggleTheme, Workspace, menu,
     mine::Kind,
     title_bar::{self, Menu},
 };
@@ -70,10 +70,8 @@ pub(super) struct Focus {
     /// The workspace switcher's radio and its Create a workspace link.
     workspace: FocusHandle,
     create_workspace: FocusHandle,
-    /// The profile row, and the account menu's rows while it is open.
+    /// The profile row, which opens the account menu.
     pub(super) account: FocusHandle,
-    account_settings: FocusHandle,
-    account_sign_out: FocusHandle,
     /// The timer card's Start or Stop, Pause or Resume, and Timesheet buttons.
     pub(super) timer: FocusHandle,
     pub(super) timer_pause: FocusHandle,
@@ -111,8 +109,6 @@ impl Focus {
             workspace: stop(),
             create_workspace: stop(),
             account: stop(),
-            account_settings: stop(),
-            account_sign_out: stop(),
             timer: stop(),
             timer_pause: stop(),
             timer_timesheet: stop(),
@@ -1023,14 +1019,7 @@ fn count(n: usize) -> String {
 fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
     let p = theme::palette(cx);
     let t = tokens::sidebar(p.mode);
-    let email = {
-        let model = this.engine.model();
-        model
-            .actor(None)
-            .and_then(|actor| model.member(actor.user))
-            .map(|me| SharedString::from(me.email.clone()))
-    };
-    let open = this.title_menu == Some(Menu::Account);
+    let open = this.title_menu.is_open(Menu::Account);
     let (hov, ring) = (t.hov, tokens::FOCUS_RING);
     let avatar = profile_avatar(this, 30., &p);
     let label = account_label(this);
@@ -1053,7 +1042,8 @@ fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
         .when(open, |row| row.bg(hov))
         .hover(move |style| style.bg(hov))
         .focus_visible(move |style| style.border_color(ring))
-        .on_click(cx.listener(|this, _, window, cx| toggle_account(this, window, cx)))
+        .aria_expanded(open)
+        .on_click(title_bar::opens(Menu::Account, cx))
         .child(avatar)
         .child(
             div()
@@ -1070,7 +1060,7 @@ fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
                         .text_color(t.tx)
                         .child(this.user_name.clone()),
                 )
-                .when_some(email, |who, email| {
+                .when_some(my_email(this), |who, email| {
                     who.child(
                         div()
                             .truncate()
@@ -1087,16 +1077,12 @@ fn account(this: &Workspace, cx: &mut Context<Workspace>) -> Div {
         .border_t_1()
         .border_color(t.bd)
         .p(px(8.))
-        .child(row)
-        .when(open, |footer| {
-            // 4 px above the row.
-            footer.child(
-                account_menu(&this.sidebar, p.mode)
-                    .left(px(8.))
-                    .right(px(8.))
-                    .bottom(px(56.)),
-            )
-        })
+        .child(
+            div()
+                .relative()
+                .child(row)
+                .when(open, |row| row.child(account_menu(this, &p, cx))),
+        )
 }
 
 /// The signed-in person's avatar in the design's `av` and `avFg`, with the 9 px presence dot
@@ -1131,65 +1117,76 @@ fn account_label(this: &Workspace) -> String {
     format!("Account menu for {}{offline}", this.user_name)
 }
 
-/// Opens the account menu with focus on its first row, or closes it.
-fn toggle_account(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    this.toggle_title_menu(Menu::Account, cx);
-    if this.title_menu == Some(Menu::Account) {
-        this.sidebar.account_settings.focus(window, cx);
-    }
+/// The signed-in person's email, once their row is here.
+fn my_email(this: &Workspace) -> Option<SharedString> {
+    let model = this.engine.model();
+    let me = model.member(model.actor(None)?.user)?;
+    Some(me.email.clone().into())
 }
 
-/// The account menu, placed by the caller. The design does not draw it; it takes the title bar
-/// menus' look (UX-07 item 14). Opening it moves focus to its first row.
-fn account_menu(focus: &Focus, mode: theme::Mode) -> Stateful<Div> {
-    let t = tokens::title_bar(mode);
-    let ring = tokens::FOCUS_RING;
-    let reachable = |row: Stateful<Div>, handle: &FocusHandle| {
-        row.track_focus(handle)
-            .border_1()
-            .border_color(transparent_black())
-            .focus_visible(move |style| style.border_color(ring))
+/// The account menu over its button: who is signed in, then Settings, the theme and Sign out. The
+/// design does not draw it; it takes the title bar menus' look (UX-07 item 14).
+fn account_menu(this: &Workspace, p: &theme::Palette, cx: &Context<Workspace>) -> Div {
+    let page = tokens::page(p.mode);
+    let (theme_icon, theme_name) = match p.mode {
+        theme::Mode::Light => (Icon::Moon, "Dark theme"),
+        theme::Mode::Dark => (Icon::Sun, "Light theme"),
     };
-    div()
-        .id("account-menu")
-        .absolute()
-        .p(px(6.))
-        .rounded(px(14.))
-        .bg(t.pop)
-        .border_1()
-        .border_color(t.bd2)
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(16.), t.sh.into()).blur_radius(px(40.)),
-        ])
-        .occlude()
-        .role(Role::Menu)
-        .aria_label("Account")
+    let who = div()
         .flex()
-        .flex_col()
-        .child(reachable(
-            title_bar::menu_row(
-                "account-settings",
-                Icon::Settings,
-                "Settings",
-                t.tx,
-                t.tx.opacity(0.8),
-                &t,
-                OpenPeople,
-            ),
-            &focus.account_settings,
+        .items_center()
+        .gap(px(10.))
+        .px(px(8.))
+        .pt(px(8.))
+        .pb(px(4.))
+        .child(profile_avatar(this, 36., p))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(this.user_name.clone()),
+                )
+                .children(my_email(this).map(|email| {
+                    div()
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(page.mu)
+                        .child(email)
+                })),
+        );
+    let row = |at, what, key, action: Box<dyn gpui_kit::Action>| {
+        title_bar::menu_row(this, at, what, key, p, action, cx)
+    };
+    let panel = title_bar::surface("account-menu", "Account", 256., p, cx)
+        .child(who)
+        .child(title_bar::rule(p))
+        .child(row(
+            0,
+            ("account-settings", Icon::Settings, "Settings"),
+            "Ctrl+Shift+M",
+            Box::new(OpenPeople),
         ))
-        .child(reachable(
-            title_bar::menu_row(
-                "sign-out",
-                Icon::LogOut,
-                "Sign out",
-                t.danger,
-                t.danger.opacity(0.8),
-                &t,
-                LogOut,
-            ),
-            &focus.account_sign_out,
+        .child(row(
+            1,
+            ("account-theme", theme_icon, theme_name),
+            "Ctrl+Shift+L",
+            Box::new(ToggleTheme),
         ))
+        .child(title_bar::rule(p))
+        .child(row(
+            2,
+            ("sign-out", Icon::LogOut, "Sign out"),
+            "",
+            Box::new(LogOut),
+        ));
+    menu::over(panel)
 }
 
 /// The right edge: drag to resize, or focus it and use Left and Right.

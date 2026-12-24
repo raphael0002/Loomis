@@ -213,7 +213,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.bar.drop_menu();
+        self.close_menus(window, cx);
         self.show_panel(issue, window, cx);
     }
 
@@ -657,7 +657,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         build: impl FnOnce(&mut Window, &mut Context<Picker>) -> Picker,
     ) {
-        self.bar.drop_menu();
+        self.close_menus(window, cx);
         // A picker replacing another sends focus back where the first one came from.
         let (back, at) = match self.picker.take() {
             Some(open) => (open.back, open.at),
@@ -672,8 +672,7 @@ impl Workspace {
                 PickerEvent::Picked(value) => this.picked(*value, window, cx),
                 PickerEvent::Typed(text) => this.typed(text, window, cx),
                 PickerEvent::ClickedAway => {
-                    this.picker = None;
-                    cx.notify();
+                    this.close_picker(window, cx);
                 }
             }
         })

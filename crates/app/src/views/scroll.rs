@@ -118,7 +118,7 @@ impl Workspace {
         if self.dialog.is_some()
             || self.issue_dialog.is_some()
             || self.completing()
-            || self.title_menu.is_some()
+            || self.title_menu.any_open()
         {
             return;
         }

@@ -92,7 +92,7 @@ pub(super) enum PickerEvent {
     Picked(Value),
     /// The typed-text option: the query as typed.
     Typed(String),
-    /// A click outside: the picker closes and focus stays where the click put it.
+    /// A click outside: the picker closes and focus goes back where it was.
     ClickedAway,
 }
 

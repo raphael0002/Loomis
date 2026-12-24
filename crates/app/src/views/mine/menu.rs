@@ -146,7 +146,11 @@ impl Workspace {
     }
 
     /// True if a menu was open; focus goes back to its button.
-    pub(super) fn close_work_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(in crate::views) fn close_work_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(work) = self.work_mut() else {
             return false;
         };

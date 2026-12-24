@@ -7,18 +7,19 @@ pub(super) const HEIGHT: f32 = 40.;
 use crate::scale::px;
 use client::Connection;
 use gpui_kit::{
-    AnyElement, BoxShadow, Div, FocusHandle, FontWeight, IntoElement, Rgba, Role, SharedString,
-    Stateful, Window, WindowControlArea, div, prelude::*, relative,
+    AnyElement, App, ClickEvent, Div, FocusHandle, FontWeight, IntoElement, MouseDownEvent, Rgba,
+    Role, Stateful, Window, WindowControlArea, div, prelude::*,
 };
 
 use super::{
-    Dismiss, GoBack, GoForward, LogOut, OpenHome, OpenInbox, OpenPeople, OpenReports, OpenTimeline,
-    OpenTimesheet, ToggleSearchMenu, ToggleSync, ToggleTheme, ToggleWorkspaceMenu, Workspace,
+    GoBack, GoForward, LogOut, OpenHome, OpenInbox, OpenPeople, OpenReports, OpenTimeline,
+    OpenTimesheet, ToggleTheme, Workspace,
+    menu::{self, Side},
 };
 use crate::{
     icons::Icon,
     spots,
-    theme::{self, Mode},
+    theme::{self, Mode, Palette},
     ui::{
         self,
         tokens::{self, CLOSE_HOVER, SYNC_BUSY, SYNC_OFF, SYNC_OK, TitleBar as Tokens, UNREAD},
@@ -26,7 +27,7 @@ use crate::{
 };
 
 /// The popovers the title bar and the sidebar's profile footer open; at most one is open at a
-/// time. Esc or choosing a row closes it.
+/// time. Esc, a press outside, its own button or choosing a row closes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Menu {
     Sync,
@@ -35,12 +36,43 @@ pub(super) enum Menu {
     Account,
 }
 
+impl Menu {
+    /// How many rows the arrows walk; the sync popover has none.
+    pub(super) const fn rows(self) -> usize {
+        match self {
+            Self::Sync => 0,
+            Self::Workspace => 2,
+            Self::Search => 5,
+            Self::Account => 3,
+        }
+    }
+}
+
+/// The button that opens `menu`.
+pub(super) const fn button_of(this: &Workspace, menu: Menu) -> &FocusHandle {
+    match menu {
+        Menu::Sync => &this.title_focus.sync,
+        Menu::Workspace => &this.title_focus.switcher,
+        Menu::Search => &this.title_focus.search,
+        Menu::Account => &this.sidebar.account,
+    }
+}
+
+/// The click of the button that opens `menu`.
+pub(super) fn opens(
+    menu: Menu,
+    cx: &Context<Workspace>,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    cx.listener(move |this, event, window, cx| this.press_title_menu(menu, event, window, cx))
+}
+
 /// Tab reaches every title bar control; Enter or Space presses it.
 pub(super) struct Focus {
     switcher: FocusHandle,
     back: FocusHandle,
     forward: FocusHandle,
     search: FocusHandle,
+    sync: FocusHandle,
     theme: FocusHandle,
     bell: FocusHandle,
 }
@@ -53,6 +85,7 @@ impl Focus {
             back: stop(),
             forward: stop(),
             search: stop(),
+            sync: stop(),
             theme: stop(),
             bell: stop(),
         }
@@ -84,13 +117,7 @@ pub(super) fn render(
         .flex()
         .items_center()
         .ml(px(8.))
-        .child(switcher(
-            this.title.clone(),
-            &f.switcher,
-            &t,
-            p.mode,
-            this.title_menu == Some(Menu::Workspace),
-        ))
+        .child(switcher(this, &t, &p, cx))
         .when(!smallest, |left| {
             left.child(div().w(px(1.)).h(px(16.)).mx(px(6.)).bg(t.bd2))
                 .child(arrow(
@@ -115,7 +142,7 @@ pub(super) fn render(
     let right = div()
         .flex()
         .items_center()
-        .child(sync(this, (status, waiting), &t, cx))
+        .child(sync(this, (status, waiting), (&t, &p), cx))
         .child(theme_switch(&f.theme, p.mode, &t))
         .child(bell(unread, &f.bell, &t));
     div()
@@ -140,8 +167,7 @@ pub(super) fn render(
         )
         .child(left)
         .when(!smallest, |bar| {
-            let open = this.title_menu == Some(Menu::Search);
-            bar.child(search(&f.search, &t, open, width))
+            bar.child(search(this, (&t, &p), width, cx))
         })
         .child(div().flex_1())
         .child(right)
@@ -149,16 +175,13 @@ pub(super) fn render(
 }
 
 /// The workspace's name and mark; opens the workspace menu.
-fn switcher(
-    name: SharedString,
-    focus: &FocusHandle,
-    t: &Tokens,
-    mode: Mode,
-    open: bool,
-) -> impl IntoElement {
+fn switcher(this: &Workspace, t: &Tokens, p: &Palette, cx: &mut Context<Workspace>) -> Div {
+    let (name, focus) = (this.title.clone(), &this.title_focus.switcher);
+    let open = this.title_menu.is_open(Menu::Workspace);
     let (hov, open_bg) = (t.hov, if open { t.open } else { t.bar.opacity(0.) });
-    let (mark_ink, mark_fill) = mark_colours(mode, t);
+    let (mark_ink, mark_fill) = mark_colours(p.mode, t);
     let button = focusable(div().id("workspace-switcher"), focus)
+        .debug_selector(|| "workspace-switcher".to_owned())
         .role(Role::Button)
         .aria_label(format!("{name} settings"))
         .occlude()
@@ -172,7 +195,8 @@ fn switcher(
         .bg(open_bg)
         .cursor_pointer()
         .hover(move |style| style.bg(hov))
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleWorkspaceMenu), cx))
+        .aria_expanded(open)
+        .on_click(opens(Menu::Workspace, cx))
         .child(
             div()
                 .size(px(20.))
@@ -187,13 +211,12 @@ fn switcher(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
                 .whitespace_nowrap()
-                .child(name.clone()),
+                .child(name),
         )
         .child(ui::icon(Icon::UpDown, 12., t.mu2));
-    div()
-        .relative()
-        .child(button)
-        .when(open, |wrap| wrap.child(workspace_menu(name, t, mode)))
+    div().relative().child(button).when(open, |wrap| {
+        wrap.child(menu::under(30., Side::Left, workspace_menu(this, p, cx)))
+    })
 }
 
 /// The mark's ink and fill: the design's white or near-black on the text colour.
@@ -204,29 +227,50 @@ fn mark_colours(mode: Mode, t: &Tokens) -> (Rgba, Rgba) {
     }
 }
 
+/// The box of an open title bar menu; a press anywhere else closes it.
+pub(super) fn surface(
+    id: &'static str,
+    label: &'static str,
+    width: f32,
+    p: &Palette,
+    cx: &Context<Workspace>,
+) -> Stateful<Div> {
+    let walk: menu::Step = |this, forward, window, cx| this.title_menu.step(forward, window, cx);
+    menu::surface(id, label, width, &tokens::page(p.mode), walk, cx)
+        .rounded(px(14.))
+        .p(px(6.))
+        .text_size(px(13.))
+        .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+            this.title_menu.pressed_outside(event.position);
+            this.close_title_menu(window, cx);
+        }))
+}
+
+/// The hairline between a menu's parts.
+pub(super) fn rule(p: &Palette) -> Div {
+    div()
+        .h(px(1.))
+        .mx(px(4.))
+        .my(px(6.))
+        .bg(tokens::page(p.mode).b1)
+}
+
 /// The workspace menu: the workspace with its switch list, then account actions. It lists only
 /// the workspace the client holds and only actions whose screens exist (GAPS W1 to W3).
-fn workspace_menu(name: SharedString, t: &Tokens, mode: Mode) -> impl IntoElement {
-    let (mark_ink, mark_fill) = mark_colours(mode, t);
-    div()
-        .id("workspace-menu")
-        .absolute()
-        .left(px(0.))
-        .top(px(36.))
-        .w(px(300.))
-        .p(px(6.))
-        .rounded(px(14.))
-        .bg(t.pop)
-        .border_1()
-        .border_color(t.bd2)
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(16.), t.sh.into()).blur_radius(px(40.)),
-        ])
-        .occlude()
-        .role(Role::Menu)
-        .aria_label("Workspace")
-        .flex()
-        .flex_col()
+fn workspace_menu(this: &Workspace, p: &Palette, cx: &Context<Workspace>) -> Stateful<Div> {
+    let (name, page) = (this.title.clone(), tokens::page(p.mode));
+    let (mark_ink, mark_fill) = mark_colours(p.mode, &tokens::title_bar(p.mode));
+    let mark = |side: f32, round: f32, glyph: f32| {
+        div()
+            .size(px(side))
+            .rounded(px(round))
+            .bg(mark_fill)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(ui::icon(Icon::WorkspaceMark, glyph, mark_ink))
+    };
+    surface("workspace-menu", "Workspace", 300., p, cx)
         .child(
             div()
                 .flex()
@@ -234,34 +278,19 @@ fn workspace_menu(name: SharedString, t: &Tokens, mode: Mode) -> impl IntoElemen
                 .gap(px(10.))
                 .px(px(8.))
                 .pt(px(8.))
-                .pb(px(10.))
-                .child(
-                    div()
-                        .size(px(34.))
-                        .rounded(px(10.))
-                        .bg(mark_fill)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(ui::icon(Icon::WorkspaceMark, 17., mark_ink)),
-                )
+                .pb(px(4.))
+                .child(mark(34., 10., 17.))
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(name.clone()),
                 ),
         )
-        .child(div().h(px(1.)).mx(px(4.)).mt(px(2.)).mb(px(6.)).bg(t.bd))
-        .child(
-            div()
-                .px(px(8.))
-                .pt(px(2.))
-                .pb(px(6.))
-                .text_size(px(11.5))
-                .text_color(t.mu)
-                .child("Switch workspace"),
-        )
+        .child(rule(p))
+        .child(menu::title("Switch workspace", &page).pt(px(2.)))
         .child(
             div()
                 .id("menu-workspace-current")
@@ -273,74 +302,63 @@ fn workspace_menu(name: SharedString, t: &Tokens, mode: Mode) -> impl IntoElemen
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .text_color(t.tx)
-                .child(
-                    div()
-                        .size(px(22.))
-                        .rounded(px(6.))
-                        .bg(mark_fill)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(ui::icon(Icon::WorkspaceMark, 12., mark_ink)),
-                )
-                .child(div().flex_1().child(name))
-                .child(ui::icon(Icon::Check, 14., t.tx)),
+                .child(mark(22., 6., 12.))
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .child(ui::icon(Icon::Check, 14., page.tx)),
         )
-        .child(div().h(px(1.)).mx(px(4.)).my(px(6.)).bg(t.bd))
+        .child(rule(p))
         .child(menu_row(
-            "menu-invite",
-            Icon::Invite,
-            "Invite people",
-            t.tx,
-            t.tx.opacity(0.8),
-            t,
-            OpenPeople,
+            this,
+            0,
+            ("menu-invite", Icon::Invite, "Invite people"),
+            "Ctrl+Shift+M",
+            p,
+            Box::new(OpenPeople),
+            cx,
         ))
         .child(menu_row(
-            "menu-log-out",
-            Icon::LogOut,
-            "Log out",
-            t.danger,
-            t.danger.opacity(0.8),
-            t,
-            LogOut,
+            this,
+            1,
+            ("menu-log-out", Icon::LogOut, "Log out"),
+            "",
+            p,
+            Box::new(LogOut),
+            cx,
         ))
 }
 
-/// A menu row: 34 px, the icon in `icon_fg`, the row lights with the menu's item tint. A click
-/// closes the menu, then runs `action`.
+/// The open menu's row `at`: its icon, name and key. A click closes the menu, then runs `action`.
 pub(super) fn menu_row(
-    id: &'static str,
-    icon: Icon,
-    label: &'static str,
-    fg: Rgba,
-    icon_fg: Rgba,
-    t: &Tokens,
-    action: impl gpui_kit::Action,
+    this: &Workspace,
+    at: usize,
+    (id, icon, label): (&'static str, Icon, &'static str),
+    key: &'static str,
+    p: &Palette,
+    action: Box<dyn gpui_kit::Action>,
+    cx: &Context<Workspace>,
 ) -> Stateful<Div> {
-    let hov = t.item;
-    div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
-        .role(Role::MenuItem)
-        .aria_label(label)
-        .occlude()
-        .h(px(34.))
-        .px(px(8.))
-        .rounded(px(8.))
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .text_color(fg)
-        .cursor_pointer()
-        .hover(move |style| style.bg(hov))
-        .on_click(move |_, window, cx| {
-            window.dispatch_action(Box::new(Dismiss), cx);
+    let page = tokens::page(p.mode);
+    let (ink, quiet) = if icon == Icon::LogOut {
+        (page.bad_fg, page.bad_fg)
+    } else {
+        (page.tx, page.mu)
+    };
+    let focus = this.title_menu.rows().get(at);
+    menu::row(id, move || id.to_owned(), label, focus, &page)
+        .text_color(ink)
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.close_title_menu(window, cx);
             window.dispatch_action(action.boxed_clone(), cx);
-        })
-        .child(ui::icon(icon, 16., icon_fg))
-        .child(div().flex_1().child(label))
+        }))
+        .child(ui::icon(icon, 16., quiet))
+        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(page.mu)
+                .child(key),
+        )
 }
 
 fn arrow(
@@ -390,8 +408,23 @@ fn arrow(
 
 /// The field in the middle, centred: `min(460px, 36%)` wide, 30 px tall. In a narrow bar it moves
 /// beside the sync state, and shrinks to its icon under 720 px. Its click opens the jump list; Ctrl+K opens the command palette, which reaches anything.
-fn search(focus: &FocusHandle, t: &Tokens, open: bool, bar: f32) -> impl IntoElement {
+fn search(
+    this: &Workspace,
+    (t, p): (&Tokens, &Palette),
+    bar: f32,
+    cx: &mut Context<Workspace>,
+) -> Div {
     let (beside, icon_only) = (bar <= 900., bar <= 720.);
+    let (focus, open) = (
+        &this.title_focus.search,
+        this.title_menu.is_open(Menu::Search),
+    );
+    // The jump list is as wide as the field; under the lone icon, wide enough to read.
+    let (side, width) = match (beside, icon_only) {
+        (_, true) => (Side::Right, 300.),
+        (true, _) => (Side::Left, (bar - 500.).min(300.)),
+        _ => (Side::Left, (bar * 0.36).min(460.)),
+    };
     let (field, border, hover_border, mu, kbd, tx2) = (t.field, t.bd2, t.bd3, t.mu, t.kbd, t.tx2);
     div()
         .absolute()
@@ -406,8 +439,7 @@ fn search(focus: &FocusHandle, t: &Tokens, open: bool, bar: f32) -> impl IntoEle
                 .relative()
                 .map(|field| match (beside, icon_only) {
                     (_, true) => field.w(px(30.)),
-                    (true, _) => field.w(px((bar - 500.).min(300.))),
-                    _ => field.w(relative(0.36)).max_w(px(460.)),
+                    _ => field.w(px(width)),
                 })
                 .child(
                     focusable(div().id("search"), focus)
@@ -429,9 +461,8 @@ fn search(focus: &FocusHandle, t: &Tokens, open: bool, bar: f32) -> impl IntoEle
                         .text_size(px(12.5))
                         .cursor_pointer()
                         .hover(move |style| style.border_color(hover_border))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(ToggleSearchMenu), cx);
-                        })
+                        .aria_expanded(open)
+                        .on_click(opens(Menu::Search, cx))
                         .child(ui::icon(Icon::Search, 14., mu))
                         .when(!icon_only, |field| {
                             field
@@ -453,85 +484,53 @@ fn search(focus: &FocusHandle, t: &Tokens, open: bool, bar: f32) -> impl IntoEle
                         }),
                 )
                 .when(open, |wrap| {
-                    wrap.child(search_menu(t).when(icon_only, |menu| menu.left_auto().w(px(300.))))
+                    wrap.child(menu::under(30., side, search_menu(this, width, p, cx)))
                 }),
         )
 }
 
 /// The jump list under the search field: the places the design lists. Its project and count
 /// rows are not built yet (GAPS J1 to J3).
-fn search_menu(t: &Tokens) -> Stateful<Div> {
-    div()
-        .id("search-menu")
-        .absolute()
-        .left_0()
-        .right_0()
-        .top(px(36.))
-        .p(px(6.))
-        .rounded(px(12.))
-        .bg(t.pop)
-        .border_1()
-        .border_color(t.bd2)
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(16.), t.sh.into()).blur_radius(px(40.)),
-        ])
-        .occlude()
-        .role(Role::Menu)
-        .aria_label("Jump to")
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .px(px(8.))
-                .py(px(6.))
-                .text_size(px(11.5))
-                .text_color(t.mu)
-                .child("Jump to"),
-        )
-        .child(menu_row(
-            "jump-timeline",
-            Icon::Timeline,
-            "Timeline",
-            t.tx,
-            t.mu,
-            t,
-            OpenTimeline,
+fn search_menu(
+    this: &Workspace,
+    width: f32,
+    p: &Palette,
+    cx: &Context<Workspace>,
+) -> Stateful<Div> {
+    let row = |at, what, key, action: Box<dyn gpui_kit::Action>| {
+        menu_row(this, at, what, key, p, action, cx)
+    };
+    surface("search-menu", "Jump to", width, p, cx)
+        .child(menu::title("Jump to", &tokens::page(p.mode)))
+        .child(row(
+            0,
+            ("jump-timeline", Icon::Timeline, "Timeline"),
+            "G then A",
+            Box::new(OpenTimeline),
         ))
-        .child(menu_row(
-            "jump-home",
-            Icon::Home,
-            "Home",
-            t.tx,
-            t.mu,
-            t,
-            OpenHome,
+        .child(row(
+            1,
+            ("jump-home", Icon::Home, "Home"),
+            "G then H",
+            Box::new(OpenHome),
         ))
-        .child(menu_row(
-            "jump-inbox",
-            Icon::Inbox,
-            "Inbox",
-            t.tx,
-            t.mu,
-            t,
-            OpenInbox,
+        .child(row(
+            2,
+            ("jump-inbox", Icon::Inbox, "Inbox"),
+            "G then I",
+            Box::new(OpenInbox),
         ))
-        .child(menu_row(
-            "jump-timesheet",
-            Icon::Clock,
-            "Timesheet",
-            t.tx,
-            t.mu,
-            t,
-            OpenTimesheet,
+        .child(row(
+            3,
+            ("jump-timesheet", Icon::Clock, "Timesheet"),
+            "G then T",
+            Box::new(OpenTimesheet),
         ))
-        .child(menu_row(
-            "jump-reports",
-            Icon::Reports,
-            "Reports",
-            t.tx,
-            t.mu,
-            t,
-            OpenReports,
+        .child(row(
+            4,
+            ("jump-reports", Icon::Reports, "Reports"),
+            "G then R",
+            Box::new(OpenReports),
         ))
 }
 
@@ -560,7 +559,7 @@ fn key_chip(key: &'static str, fill: Rgba, border: Rgba, ink: Rgba) -> impl Into
 fn sync(
     this: &Workspace,
     (status, waiting): (client::Status, usize),
-    t: &Tokens,
+    (t, p): (&Tokens, &Palette),
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
     let connection = status.connection;
@@ -593,8 +592,9 @@ fn sync(
     };
     let (hov, tx2) = (t.hov, t.tx2);
     let (connection_label, pending) = (connection_name(connection), waiting.to_string());
-    let button = div()
-        .id("sync-state")
+    let open = this.title_menu.is_open(Menu::Sync);
+    let button = focusable(div().id("sync-state"), &this.title_focus.sync)
+        .debug_selector(|| "sync-state".to_owned())
         .role(Role::Status)
         .aria_label(label)
         .occlude()
@@ -607,7 +607,8 @@ fn sync(
         .cursor_pointer()
         .text_color(tx2)
         .hover(move |style| style.bg(hov))
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSync), cx))
+        .aria_expanded(open)
+        .on_click(opens(Menu::Sync, cx))
         .child(ui::icon(Icon::Cloud, 17., tx2))
         .child(
             div()
@@ -620,14 +621,12 @@ fn sync(
                 .border_2()
                 .border_color(t.bar),
         );
-    let open = this.title_menu == Some(Menu::Sync);
     let retry = (connection == Connection::Offline).then(|| super::sync_now("sync-now", cx));
     let server = this.engine.server().to_owned();
     div().relative().child(button).when(open, |wrap| {
-        wrap.child(
-            sync_popover(label, detail, dot, (connection_label, server, pending), t)
-                .children(retry),
-        )
+        let table = (connection_label, server, pending);
+        let shown = sync_popover((label, detail, dot), table, p, cx).children(retry);
+        wrap.child(menu::under(30., Side::Right, shown))
     })
 }
 
@@ -644,32 +643,20 @@ fn connection_name(connection: Connection) -> &'static str {
 /// The popover under the cloud: 280 px, 14 px padding, 14 px radius; a status header and a soft
 /// table of pending changes, the connection and the server.
 fn sync_popover(
-    title: &'static str,
-    detail: String,
-    dot: Rgba,
+    (title, detail, dot): (&'static str, String, Rgba),
     (connection, server, pending): (&'static str, String, String),
-    t: &Tokens,
-) -> Div {
-    let (bd2, mu, tx, soft, pop) = (t.bd2, t.mu, t.tx, t.soft, t.pop);
-    div()
-        .absolute()
-        .right(px(-40.))
-        .top(px(36.))
-        .w(px(280.))
+    p: &Palette,
+    cx: &Context<Workspace>,
+) -> Stateful<Div> {
+    let (page, soft) = (tokens::page(p.mode), tokens::title_bar(p.mode).soft);
+    let mu = page.mu;
+    surface("sync-popover", "Sync", 280., p, cx)
+        .role(Role::Dialog)
         .p(px(14.))
-        .rounded(px(14.))
-        .bg(pop)
-        .border_1()
-        .border_color(bd2)
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(16.), t.sh.into()).blur_radius(px(40.)),
-        ])
-        .occlude()
         .flex()
         .flex_col()
         .gap(px(12.))
-        .text_color(tx)
-        .text_size(px(13.))
+        .text_color(page.tx)
         .child(
             div()
                 .flex()
@@ -717,9 +704,12 @@ fn table_row(label: &'static str, value: String, muted: Rgba, mono: bool) -> imp
     div()
         .flex()
         .justify_between()
-        .child(div().text_color(muted).child(label))
+        .gap(px(12.))
+        .child(div().flex_none().text_color(muted).child(label))
         .child(
             div()
+                .min_w_0()
+                .truncate()
                 .when(mono, |value_cell| value_cell.font_family(theme::MONO))
                 .child(value),
         )
