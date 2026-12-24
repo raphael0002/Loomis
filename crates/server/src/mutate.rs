@@ -165,6 +165,7 @@ pub async fn import(
     let issues = domain::import(format, text).map_err(|_| reject(RejectCode::Invalid))?;
     let tx = db::begin_write(pool, workspace).await?;
     let mut write = Write::start(tx, workspace, user, None).await?;
+    write.quiet = true;
     let done = write.import_rows(project, format, &issues).await?;
     let Write { tx, .. } = write;
     tx.commit().await?;
@@ -191,6 +192,8 @@ struct Write {
     changes: Vec<Change>,
     signed_out: Vec<Uuid>,
     renamed: bool,
+    /// An import brings old work in: no webhook or notification for each of its tasks.
+    quiet: bool,
 }
 
 impl Write {
@@ -210,6 +213,7 @@ impl Write {
                 changes: Vec::new(),
                 signed_out: Vec::new(),
                 renamed: false,
+                quiet: false,
             }),
             None => Err(reject(RejectCode::Forbidden)),
         }
@@ -403,7 +407,9 @@ impl Write {
         )
         .await?;
         // A changed issue is an event for the project's webhooks, in this same transaction.
-        if let Row::Issue(issue) = &row {
+        if let Row::Issue(issue) = &row
+            && !self.quiet
+        {
             crate::webhooks::queue_issue(&mut self.tx, self.workspace, issue, "issue.changed")
                 .await?;
         }

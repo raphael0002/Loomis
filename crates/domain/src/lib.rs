@@ -25,6 +25,7 @@ mod sort_key;
 mod time;
 mod timeline;
 mod view;
+mod webhook;
 mod workspace;
 
 pub use access::{
@@ -119,6 +120,7 @@ pub use view::{
     FILTER_MAX, Facets, Filter, Grouping, Layout, Order, Ranked, VIEW_NAME_MAX, VIEWS_MAX,
     priority_rank, view_name,
 };
+pub use webhook::{HOOK_URL_MAX, hook_url};
 pub use workspace::{
     IDLE_DAYS, WORKSPACE_NAME_MAX, WORKSPACES_OWNED_MAX, can_create_workspace, can_keep_only,
     opens_with, valid_idle_days, workspace_name, workspace_slug,

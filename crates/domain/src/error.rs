@@ -63,4 +63,6 @@ pub enum DomainError {
     InvalidAmount,
     #[error("not an issue export")]
     InvalidExport,
+    #[error("not an https address")]
+    InvalidUrl,
 }

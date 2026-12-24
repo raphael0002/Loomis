@@ -8,7 +8,10 @@ use domain::WorkspaceId;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::db::{self, DbError, Tx};
+use crate::{
+    db::{self, DbError, Tx},
+    webhooks::HookReach,
+};
 
 mod replay;
 
@@ -33,17 +36,23 @@ pub(crate) async fn work(pool: PgPool) -> Infallible {
 
 /// Runs every job due now, one at a time; returns how many ran, failed ones included.
 pub async fn run_due_jobs(pool: &PgPool) -> Result<u32, DbError> {
-    run_due_jobs_with(pool, crate::mail::Mailer::from_env()).await
+    run_due_jobs_with(pool, crate::mail::Mailer::from_env(), HookReach::Public).await
 }
 
-/// `run_due_jobs` with the mailer given: tests read what was "sent" from a folder.
-pub async fn run_due_jobs_with(pool: &PgPool, mailer: crate::mail::Mailer) -> Result<u32, DbError> {
+/// `run_due_jobs` with the mailer and the webhooks' reach given: tests read what was "sent" from
+/// a folder, and receive webhooks on their own computer.
+pub async fn run_due_jobs_with(
+    pool: &PgPool,
+    mailer: crate::mail::Mailer,
+    reach: HookReach,
+) -> Result<u32, DbError> {
     let mut ran = 0;
     while let Some(job) = claim(pool).await? {
         let outcome = match job.kind.as_str() {
             "nightly" => nightly(pool, WorkspaceId::from_uuid(job.workspace_id)).await,
             "webhooks" => {
-                crate::webhooks::deliver(pool, WorkspaceId::from_uuid(job.workspace_id)).await
+                let workspace = WorkspaceId::from_uuid(job.workspace_id);
+                crate::webhooks::deliver(pool, workspace, reach).await
             }
             "mail" => {
                 crate::mail::deliver(pool, WorkspaceId::from_uuid(job.workspace_id), &mailer).await
