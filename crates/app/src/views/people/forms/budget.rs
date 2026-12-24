@@ -157,7 +157,6 @@ impl Workspace {
         let (project, billing) = (budget.project, budget.billing);
         let text = |name| form.text(name, cx);
         let (hours, money, fee) = (text(Name::Hours), text(Name::Money), text(Name::Fee));
-        let has_money = form.fields.iter().any(|field| field.name == Name::Money);
         let mut wrong = Wrong::new();
         let mut ops = Vec::new();
         let name = {
@@ -183,7 +182,9 @@ impl Workspace {
                     });
                 }
             };
+            // What was left alone stays as others have made it since.
             match typed(&hours, &|text| parse_hours(text).ok().map(i64::from)) {
+                Ok(_) if !form.typed(Name::Hours, cx) => {}
                 Ok(amount) => set(BudgetKind::Hours, amount),
                 Err(()) => wrong.push((
                     Name::Hours,
@@ -191,14 +192,16 @@ impl Workspace {
                 )),
             }
             match typed(&money, &spend) {
-                Ok(amount) if has_money => set(BudgetKind::Money, amount),
+                Ok(amount) if form.typed(Name::Money, cx) => set(BudgetKind::Money, amount),
                 Ok(_) => {}
                 Err(()) => wrong.push((
                     Name::Money,
                     "Type an amount over 0, like 5,000, or leave it empty.",
                 )),
             }
-            if let Some(billing) = billing.filter(|billing| *billing != Billing::Unknown) {
+            let rebilled = form.changed || form.typed(Name::Fee, cx);
+            let billing = billing.filter(|billing| rebilled && *billing != Billing::Unknown);
+            if let Some(billing) = billing {
                 let fee_minor = (billing == Billing::FixedFee)
                     .then(|| spend(&fee))
                     .flatten();
@@ -228,22 +231,31 @@ impl Workspace {
         }
         let clears = |op: &Op| matches!(op, Op::SetBudget { amount: None, .. });
         if ops.iter().any(clears) {
-            let question = Question {
-                title: format!("Remove a budget of {name}?"),
-                text: "A field is empty, so nothing is measured against that budget any more."
-                    .to_owned(),
-                verb: "Remove",
-                icon: Icon::Trash,
-            };
-            let yes = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                if this.send_budget(ops, &name, cx) {
-                    this.close_form(window, cx);
-                }
-            };
-            confirm::ask(question, yes, window, cx);
+            Self::ask_to_clear(ops, name, window, cx);
             return Ok(false);
         }
         Ok(self.send_budget(ops, &name, cx))
+    }
+
+    fn ask_to_clear(ops: Vec<Op>, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let question = Question {
+            title: format!("Remove a budget of {name}?"),
+            text: "A field is empty, so nothing is measured against that budget any more."
+                .to_owned(),
+            verb: "Remove",
+            icon: Icon::Trash,
+        };
+        let yes = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            // The form leaves with the right to it.
+            let may = |form: &Form| matches!(&form.kind, Kind::Budget(open) if open.may(this));
+            if !this.form.as_ref().is_some_and(may) {
+                return;
+            }
+            if this.send_budget(ops, &name, cx) {
+                this.close_form(window, cx);
+            }
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     fn send_budget(&mut self, ops: Vec<Op>, name: &str, cx: &mut Context<Self>) -> bool {

@@ -38,6 +38,9 @@ use crate::{
 pub(in crate::views) const RATE_GONE: &str =
     "The hours it covered count at the rate before it, or at none.";
 
+/// Why a rate stays.
+pub(in crate::views) const RATES_WHY: &str = "Only admins with finance access remove rates.";
+
 /// What can be typed in a form.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Name {
@@ -79,6 +82,12 @@ struct Field {
     /// Why it cannot be saved, and the text that is about.
     error: Option<(SharedString, SharedString)>,
     _typed: Subscription,
+}
+
+impl Field {
+    fn typed(&self, cx: &App) -> bool {
+        self.input.read(cx).value().as_ref() != self.was.as_str()
+    }
 }
 
 enum Kind {
@@ -165,15 +174,27 @@ impl Form {
     fn fill(&mut self, name: Name, text: String, window: &mut Window, cx: &mut Context<Workspace>) {
         if let Some(field) = self.field(name) {
             field.was.clone_from(&text);
+        }
+        self.put(name, text, window, cx);
+    }
+
+    /// Puts `text` in a field as if it was typed.
+    fn put(&mut self, name: Name, text: String, window: &mut Window, cx: &mut Context<Workspace>) {
+        if let Some(field) = self.field(name) {
             field.error = None;
             let input = field.input.clone();
             input.update(cx, |input, cx| input.set_value(text, window, cx));
         }
     }
 
-    fn typed_in(&self, cx: &App) -> bool {
+    /// Whether a field says something else than it was filled with.
+    fn typed(&self, name: Name, cx: &App) -> bool {
         let mut fields = self.fields.iter();
-        fields.any(|field| field.input.read(cx).value().as_ref() != field.was.as_str())
+        fields.any(|field| field.name == name && field.typed(cx))
+    }
+
+    fn typed_in(&self, cx: &App) -> bool {
+        self.fields.iter().any(|field| field.typed(cx))
     }
 
     /// Whether closing it would lose something.

@@ -19,8 +19,8 @@ use super::{
         menu::{Mark, Text},
         planning::{date_text, today},
     },
-    Choice, Form, Frame, Kind, Name, Pop, RATE_GONE, Wrong, choice, field, frame, hint, kit, label,
-    pair, remove_button, typed_amount, unit,
+    Choice, Form, Frame, Kind, Name, Pop, RATE_GONE, RATES_WHY, Wrong, choice, field, frame, hint,
+    kit, label, pair, remove_button, typed_amount, unit,
 };
 use crate::{
     icons::Icon,
@@ -154,6 +154,10 @@ impl Workspace {
         if !typed {
             self.fill_rate(window, cx);
         }
+        if let Some(rate) = self.rate_form() {
+            // That was about another person or place.
+            rate.removed = None;
+        }
         if let Some(form) = &mut self.form {
             form.changed = true;
             form.focus(Name::Cost, window, cx);
@@ -186,6 +190,9 @@ impl Workspace {
             icon: Icon::Trash,
         };
         let yes = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if !this.may_rates() {
+                return this.show_toast(RATES_WHY, cx);
+            }
             let op = Op::ArchiveRate { id, archived: true };
             let Some(step) = this.edit(vec![op], cx) else {
                 return;

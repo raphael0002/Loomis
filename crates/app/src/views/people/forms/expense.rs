@@ -102,8 +102,8 @@ impl Workspace {
         let Some(project) = self.engine.model().expense(id).map(|row| row.project) else {
             return;
         };
+        let why = "Only admins and project leads with finance access remove expenses.";
         if !self.may_on(project, Action::ManageCosts) {
-            let why = "Only admins and project leads with finance access remove expenses.";
             return self.show_toast(why, cx);
         }
         let question = Question {
@@ -113,6 +113,11 @@ impl Workspace {
             icon: Icon::Trash,
         };
         let yes = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            // The right may have gone while the question stood.
+            if !this.may_on(project, Action::ManageCosts) {
+                return this.show_toast(why, cx);
+            }
+            this.close_form(window, cx);
             if let Some(step) = this.edit(vec![put_away(id)], cx) {
                 this.show_undo("Expense removed.", step, cx);
             }
@@ -131,7 +136,7 @@ impl Workspace {
         };
         let (project, id, billable) = (expense.project, expense.id, expense.billable);
         let text = |name| form.text(name, cx);
-        let (category, note) = (text(Name::Category), text(Name::Note));
+        let (mut category, mut note) = (text(Name::Category), text(Name::Note));
         let Some(currency) = self.engine.model().currency() else {
             return Ok(false);
         };
@@ -152,10 +157,22 @@ impl Workspace {
         if note.chars().count() > EXPENSE_NOTE_MAX {
             wrong.push((Name::Note, "Use 200 letters or fewer."));
         }
-        let (true, Ok(amount), Ok(day)) = (wrong.is_empty(), amount, day) else {
+        let (true, Ok(mut amount), Ok(day)) = (wrong.is_empty(), amount, day) else {
             return Err(wrong);
         };
         let was = id.and_then(|id| self.engine.model().expense(id).cloned());
+        if let Some(row) = &was {
+            // What was left alone stays as others have made it since.
+            if !form.typed(Name::Amount, cx) {
+                amount = Money::new(row.amount_minor, currency);
+            }
+            if !form.typed(Name::Category, cx) {
+                category.clone_from(&row.category);
+            }
+            if !form.typed(Name::Note, cx) {
+                note.clone_from(&row.note);
+            }
+        }
         let same = was.as_ref().is_some_and(|row| {
             (row.amount_minor, row.day, row.billable) == (amount.minor(), day, billable)
                 && (&row.category, &row.note) == (&category, &note)
@@ -254,8 +271,7 @@ fn offered(
         let label = SharedString::from(name.clone());
         let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
             if let Some(form) = &mut this.form {
-                form.fill(Name::Category, name.clone(), window, cx);
-                form.changed = true;
+                form.put(Name::Category, name.clone(), window, cx);
                 form.focus(Name::Day, window, cx);
             }
             cx.notify();
@@ -362,7 +378,6 @@ pub(super) fn render(
         .child(billable);
     let remove = expense.id.map(|id| {
         let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
-            this.close_form(window, cx);
             this.remove_expense(id, window, cx);
         };
         remove_button("form-remove", "Remove expense", page, press, cx)

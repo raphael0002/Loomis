@@ -27,6 +27,10 @@ mod page;
 
 pub(super) use page::{Gauge, render};
 
+/// Why the currency stays.
+const IN_USE: &str =
+    "The currency changes only while no rate or money budget uses it. Remove those first.";
+
 /// What the chart follows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Measure {
@@ -243,7 +247,7 @@ impl Workspace {
             return;
         };
         if !self.may_rates() {
-            return self.show_toast("Only admins with finance access remove rates.", cx);
+            return self.show_toast(forms::RATES_WHY, cx);
         }
         let name = {
             let model = self.engine.model();
@@ -259,6 +263,9 @@ impl Workspace {
         };
         let yes = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             let op = Op::ArchiveRate { id, archived: true };
+            if !this.may_rates() {
+                return this.show_toast(forms::RATES_WHY, cx);
+            }
             if let Some(step) = this.edit(vec![op], cx) {
                 this.show_undo(format!("Removed a rate for {name}."), step, cx);
             }
@@ -437,11 +444,7 @@ impl Workspace {
             return self.show_toast("Type a three-letter currency code such as EUR.", cx);
         }
         if self.engine.model().currency_in_use() {
-            return self.show_toast(
-                "The currency changes only while no rate or money budget uses it. Remove those \
-                 first.",
-                cx,
-            );
+            return self.show_toast(IN_USE, cx);
         }
         let question = Question {
             title: format!("Change the currency to {code}?"),
@@ -450,6 +453,12 @@ impl Workspace {
             icon: Icon::Dollar,
         };
         let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            if !this.may_rates() {
+                return this.show_toast("Only admins with finance access change the currency.", cx);
+            }
+            if this.engine.model().currency_in_use() {
+                return this.show_toast(IN_USE, cx);
+            }
             let toast = format!("Amounts are now in {code}.");
             if this.send(vec![Op::SetCurrency { code }], cx) {
                 this.show_toast(toast, cx);
