@@ -99,6 +99,7 @@ pub(crate) fn touches(row: &Row, scope: InsightsOf) -> bool {
         | Row::Calendar(_)
         | Row::Webhook(_)
         | Row::Invitation(_)
+        | Row::Workspace(_)
         | Row::Unknown => false,
     }
 }

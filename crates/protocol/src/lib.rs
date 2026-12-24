@@ -12,8 +12,9 @@ mod mutation;
 mod row;
 
 pub use auth::{
-    AttachTo, AttachmentLink, AuthConfig, Me, MyWorkspace, Provider, RefreshRequest, SignInRequest,
-    Tokens,
+    AttachTo, AttachmentLink, AuditEntry, AuditKind, AuditPage, AuditQuery, AuthConfig, InviteLink,
+    InviteLinkChange, Me, MyWorkspace, NewWorkspace, Provider, RefreshRequest, SessionRow,
+    SignInRequest, Tokens,
 };
 pub use codec::{
     MAX_DEPTH, MAX_FRAME, ProtocolError, decode, decode_mutation, decode_row, encode,
@@ -36,5 +37,5 @@ pub use row::{
     MilestoneLinkRow, MilestoneRow, NotificationKind, NotificationRow, ProjectCostRow,
     ProjectMemberRow, ProjectProfitRow, ProjectRow, PurgedRow, RateRow, ReactionRow, RecurringRow,
     RepoRow, RoleRow, Row, StateRow, TemplateRow, TimeEntryRow, TimeSource, TimeZoneRow, ViewRow,
-    WebhookKind, WebhookRow, WeekApprovalRow,
+    WebhookKind, WebhookRow, WeekApprovalRow, WorkspaceRow, usual_week,
 };

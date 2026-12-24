@@ -18,6 +18,7 @@ mod money;
 mod mutate;
 mod presence;
 mod recurring;
+mod settings;
 mod sync;
 mod view;
 mod webhooks;

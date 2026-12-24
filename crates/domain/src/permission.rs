@@ -141,6 +141,11 @@ pub fn can_manage_member(actor: &Actor, current: &Held, target: UserId) -> bool 
     can_invite(actor) && target != actor.user && current.below(actor)
 }
 
+/// Setting the hours a week `target` agreed to, one's own too.
+pub fn can_set_week_hours(actor: &Actor, current: &Held, target: UserId) -> bool {
+    can_invite(actor) && (target == actor.user || can_manage_member(actor, current, target))
+}
+
 /// Giving `target` another role.
 pub fn can_change_role(actor: &Actor, current: &Held, new: &Held, target: UserId) -> bool {
     allowed(actor, Permission::ManageRoles)

@@ -4,7 +4,9 @@ use domain::{
     Action, Actor, Held, INVITE_DAYS, InvitationId, MembershipStatus, Permission, ProjectId,
     ProjectRole, Rights, RoleId, RoleKind, Target, UserId, can, project_role_for,
 };
-use protocol::{InvitationRow, InvitationState, MemberRow, Op, ProjectRow, RoleRow, Row};
+use protocol::{
+    InvitationRow, InvitationState, MemberRow, Op, ProjectRow, RoleRow, Row, usual_week,
+};
 
 use super::{Entity, Model, Rows, keep, restore, restore_map, set_project_role};
 
@@ -57,8 +59,25 @@ impl Rows {
         }
     }
 
-    pub(super) fn apply_people_op(&mut self, op: &Op) {
+    pub(super) fn apply_people_op(&mut self, me: UserId, op: &Op) {
         match op {
+            Op::SetProfile {
+                name,
+                title,
+                starts,
+                ends,
+            } => {
+                if let Some(member) = self.members.get_mut(&me) {
+                    name.trim().clone_into(&mut member.name);
+                    title.trim().clone_into(&mut member.title);
+                    (member.starts, member.ends) = (*starts, *ends);
+                }
+            }
+            Op::SetWeekHours { user, minutes } => {
+                if let Some(member) = self.members.get_mut(user) {
+                    member.week_minutes = *minutes;
+                }
+            }
             Op::InviteMember {
                 user,
                 email,
@@ -76,6 +95,10 @@ impl Rows {
                     finance: finance(&RoleKind::of(*role).rights()),
                     role_id: None,
                     lead: None,
+                    title: String::new(),
+                    starts: None,
+                    ends: None,
+                    week_minutes: usual_week(),
                 });
             }
             Op::SetMemberRole { user, role } => {
@@ -303,7 +326,7 @@ impl Model {
         }
     }
 
-    /// `inverse` for a member's role, team or archived state, a role and an invitation.
+    /// `inverse` for a member's role, team, profile or archived state, a role and an invitation.
     pub(super) fn people_inverse(&self, op: &Op) -> Option<Op> {
         match op {
             Op::SetMemberRole { user, .. } => Some(Op::SetMemberRole {
@@ -313,6 +336,19 @@ impl Model {
             Op::AssignRole { user, .. } => Some(Op::AssignRole {
                 user: *user,
                 role: self.role_of(self.member(*user)?)?.id,
+            }),
+            Op::SetProfile { .. } => {
+                let was = self.member(self.me)?;
+                Some(Op::SetProfile {
+                    name: was.name.clone(),
+                    title: was.title.clone(),
+                    starts: was.starts,
+                    ends: was.ends,
+                })
+            }
+            Op::SetWeekHours { user, .. } => Some(Op::SetWeekHours {
+                user: *user,
+                minutes: self.member(*user)?.week_minutes,
             }),
             Op::SetLead { user, .. } => Some(Op::SetLead {
                 user: *user,

@@ -1,9 +1,9 @@
 //! Client mutations (ADR 0002): the domain decides who may do what; rows and `change_log` are
 //! written in one transaction; a mutation id is applied at most once.
 use domain::{
-    Action, Actor, DEFAULT_STATES, IssueId, IssueType, LinkedMoves, MembershipStatus, Priority,
-    ProjectId, ProjectRole, SortKey, Stamp, StatusCategory, Target, UserId, VIEWS_MAX, ViewId,
-    Visibility, WorkflowStateId, WorkspaceId, can, can_create_project, label_color, view_name,
+    Action, Actor, DEFAULT_STATES, IssueId, IssueType, LinkedMoves, Priority, ProjectId,
+    ProjectRole, SortKey, Stamp, StatusCategory, Target, UserId, VIEWS_MAX, ViewId, Visibility,
+    WorkflowStateId, WorkspaceId, can, can_create_project, label_color, view_name,
 };
 use protocol::{
     Assignee, Change, IssuePatch, IssueRow, Mutation, Op, ProjectMemberRow, ProjectRow, RejectCode,
@@ -42,6 +42,8 @@ pub struct Applied {
     pub changes: Vec<Change>,
     /// Sign-ins it ended, whose open connections must close.
     pub signed_out: Vec<Uuid>,
+    /// The caller goes by another name now, which their other workspaces do not know yet.
+    pub renamed: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -97,6 +99,7 @@ pub async fn apply(
                 sync_id: done.sync_id,
                 changes: Vec::new(),
                 signed_out: Vec::new(),
+                renamed: false,
             })
         } else {
             Err(reject(RejectCode::Conflict))
@@ -108,6 +111,7 @@ pub async fn apply(
         mut tx,
         changes,
         signed_out,
+        renamed,
         ..
     } = write;
     let sync_id = changes
@@ -128,6 +132,7 @@ pub async fn apply(
         sync_id,
         changes,
         signed_out,
+        renamed,
     })
 }
 
@@ -185,26 +190,28 @@ struct Write {
     session: Option<Uuid>,
     changes: Vec<Change>,
     signed_out: Vec<Uuid>,
+    renamed: bool,
 }
 
 impl Write {
-    /// Writes as `user`, who must be an active member.
+    /// Writes as `user`, who must be an active member, signed in a way the workspace allows.
     async fn start(
         mut tx: Tx,
         workspace: WorkspaceId,
         user: UserId,
         session: Option<Uuid>,
     ) -> Result<Self, MutationError> {
-        match db::actor(&mut tx, user).await? {
-            Some((actor, _)) if actor.status == MembershipStatus::Active => Ok(Self {
+        match db::acting(&mut tx, user, session).await? {
+            Some((actor, _)) => Ok(Self {
                 tx,
                 workspace,
                 actor,
                 session,
                 changes: Vec::new(),
                 signed_out: Vec::new(),
+                renamed: false,
             }),
-            _ => Err(reject(RejectCode::Forbidden)),
+            None => Err(reject(RejectCode::Forbidden)),
         }
     }
 
@@ -218,29 +225,7 @@ impl Write {
                 state,
                 sort_key,
             } => self.move_issue(id, state, sort_key).await,
-            Op::SaveView {
-                id,
-                project,
-                name,
-                filter,
-                grouping,
-                order,
-                layout,
-            } => {
-                self.save_view(ViewRow {
-                    id,
-                    project,
-                    owner: self.actor.user,
-                    name,
-                    filter,
-                    grouping,
-                    order,
-                    layout,
-                    archived: false,
-                })
-                .await
-            }
-            Op::ArchiveView { id, archived } => self.archive_view(id, archived).await,
+            Op::SaveView { .. } | Op::ArchiveView { .. } => self.view_op(op).await,
             Op::InviteMember { .. }
             | Op::SetMemberRole { .. }
             | Op::ArchiveMember { .. }
@@ -251,6 +236,8 @@ impl Write {
             | Op::ResendInvitation { .. }
             | Op::CancelInvitation { .. }
             | Op::SetProjectRole { .. }
+            | Op::SetProfile { .. }
+            | Op::SetWeekHours { .. }
             | Op::SignOutMember { .. } => self.people_op(op).await,
             Op::CreateComment { .. }
             | Op::EditComment { .. }
@@ -285,6 +272,11 @@ impl Write {
             | Op::UpdateCycle { .. }
             | Op::CompleteCycle { .. } => self.cycle_op(op).await,
             Op::SetTimeZone { name } => self.set_time_zone(&name).await,
+            Op::RenameWorkspace { name } => self.rename_workspace(&name).await,
+            Op::SetSecurity {
+                idle_days,
+                providers,
+            } => self.set_security(idle_days, providers).await,
             Op::Reschedule { .. }
             | Op::LinkTasks { .. }
             | Op::UnlinkTasks { .. }
@@ -303,6 +295,35 @@ impl Write {
             | Op::ArchiveRecurring { .. } => self.template_op(op).await,
             Op::ConnectWebhook { .. } | Op::ArchiveWebhook { .. } => self.webhook_op(op).await,
             Op::Unknown => Err(reject(RejectCode::Invalid)),
+        }
+    }
+
+    async fn view_op(&mut self, op: Op) -> Result<(), MutationError> {
+        match op {
+            Op::SaveView {
+                id,
+                project,
+                name,
+                filter,
+                grouping,
+                order,
+                layout,
+            } => {
+                self.save_view(ViewRow {
+                    id,
+                    project,
+                    owner: self.actor.user,
+                    name,
+                    filter,
+                    grouping,
+                    order,
+                    layout,
+                    archived: false,
+                })
+                .await
+            }
+            Op::ArchiveView { id, archived } => self.archive_view(id, archived).await,
+            _ => Err(reject(RejectCode::Invalid)),
         }
     }
 

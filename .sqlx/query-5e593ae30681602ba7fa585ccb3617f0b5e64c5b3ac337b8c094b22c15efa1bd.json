@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT lower(u.email) AS \"email!\" FROM memberships m JOIN users u ON u.id = m.user_id\n           WHERE m.role = 'owner' AND m.status = 'active' ORDER BY m.created_at, u.id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "email!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "5e593ae30681602ba7fa585ccb3617f0b5e64c5b3ac337b8c094b22c15efa1bd"
+}

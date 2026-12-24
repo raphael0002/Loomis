@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT invite_code AS \"code!\",\n                  (extract(epoch FROM invite_code_expires_at) * 1000)::bigint AS \"expires_ms!\"\n           FROM workspaces WHERE invite_code IS NOT NULL AND invite_code_expires_at > now()",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "code!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "invite_code"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "expires_ms!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      true,
+      null
+    ]
+  },
+  "hash": "620e9c3c8c3b969bd0db8e00986106a8af5b055a61f30ea6fbe7a2004d351ccd"
+}

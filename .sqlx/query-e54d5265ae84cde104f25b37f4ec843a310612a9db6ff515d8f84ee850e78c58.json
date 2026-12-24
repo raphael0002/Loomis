@@ -1,16 +1,15 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3)",
+  "query": "UPDATE users SET name = $2 WHERE id = $1 AND name <> $2",
   "describe": {
     "columns": [],
     "parameters": {
       "Left": [
         "Uuid",
-        "Text",
         "Text"
       ]
     },
     "nullable": []
   },
-  "hash": "373919cc038cffb1610daf552044874d6f90aea90b9dc387b043888134d63597"
+  "hash": "e54d5265ae84cde104f25b37f4ec843a310612a9db6ff515d8f84ee850e78c58"
 }

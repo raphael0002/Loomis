@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT m.user_id, u.name, u.email, m.role, m.status, m.can_view_financials, m.lead_id,\n               r.id AS role_id, r.kind, r.levels::text AS \"levels!\",\n               NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS \"invited!\"\n           FROM memberships m JOIN users u ON u.id = m.user_id\n           JOIN roles r ON r.workspace_id = m.workspace_id\n               AND (r.id = m.role_id OR (m.role_id IS NULL AND r.kind = m.role))\n           WHERE $1::uuid IS NULL OR m.user_id = $1 ORDER BY m.created_at",
+  "query": "SELECT m.user_id, u.name, u.email, m.role, m.status, m.can_view_financials, m.lead_id,\n               m.title, m.starts_minute, m.ends_minute, m.week_minutes,\n               r.id AS role_id, r.kind, r.levels::text AS \"levels!\",\n               NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS \"invited!\"\n           FROM memberships m JOIN users u ON u.id = m.user_id\n           JOIN roles r ON r.workspace_id = m.workspace_id\n               AND (r.id = m.role_id OR (m.role_id IS NULL AND r.kind = m.role))\n           WHERE $1::uuid IS NULL OR m.user_id = $1 ORDER BY m.created_at",
   "describe": {
     "columns": [
       {
@@ -82,6 +82,50 @@
       },
       {
         "ordinal": 7,
+        "name": "title",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "memberships",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "starts_minute",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "memberships",
+            "name": "starts_minute"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "ends_minute",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "memberships",
+            "name": "ends_minute"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "week_minutes",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "memberships",
+            "name": "week_minutes"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
         "name": "role_id",
         "type_info": "Uuid",
         "origin": {
@@ -92,7 +136,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 12,
         "name": "kind",
         "type_info": "Text",
         "origin": {
@@ -103,13 +147,13 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 13,
         "name": "levels!",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 10,
+        "ordinal": 14,
         "name": "invited!",
         "type_info": "Bool",
         "origin": "Expression"
@@ -129,10 +173,14 @@
       false,
       true,
       false,
+      true,
+      true,
+      false,
+      false,
       false,
       null,
       null
     ]
   },
-  "hash": "0af60cc001865140afd60b8fab8cc29f3e09b426d5ab498044e486004b4f3ff2"
+  "hash": "4357231bdccb04687b9c234240f77ade9b03fadc7874f5858b425adc368af5b5"
 }

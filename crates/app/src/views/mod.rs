@@ -1346,6 +1346,10 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::ResendInvitation { .. }
         | Op::CancelInvitation { .. }
         | Op::SignOutMember { .. }
+        | Op::SetProfile { .. }
+        | Op::SetWeekHours { .. }
+        | Op::RenameWorkspace { .. }
+        | Op::SetSecurity { .. }
         // The server checks these; the app offers them only to people who may use them.
         | Op::CreateLabel { .. }
         | Op::CreateMilestone { .. }
@@ -1448,6 +1452,7 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::ArchiveMember { user, .. }
         | Op::AssignRole { user, .. }
         | Op::SetFinanceAccess { user, .. }
+        | Op::SetWeekHours { user, .. }
         | Op::SetLead { user, .. } => model.member(*user).is_some(),
         Op::SaveRole { id, .. } => model.role(*id).is_some(),
         Op::CancelInvitation { id, .. } => model
@@ -1509,6 +1514,9 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::Invite { .. }
         | Op::ResendInvitation { .. }
         | Op::SignOutMember { .. }
+        | Op::SetProfile { .. }
+        | Op::RenameWorkspace { .. }
+        | Op::SetSecurity { .. }
         | Op::CreateProject { .. }
         | Op::CreateIssue { .. }
         | Op::CreateComment { .. }

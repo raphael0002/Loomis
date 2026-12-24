@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT EXISTS (SELECT 1 FROM memberships m JOIN users u ON u.id = m.user_id\n                              WHERE u.email = $1) AS \"known!\"",
+  "query": "SELECT EXISTS (SELECT 1 FROM memberships m JOIN users u ON u.id = m.user_id\n                          WHERE u.email = $1) AS \"known!\"",
   "describe": {
     "columns": [
       {
@@ -19,5 +19,5 @@
       null
     ]
   },
-  "hash": "327c7775f5f800c3b4dfcd0d8016892c2fbe1d35e11fe53b6799112796dca8ea"
+  "hash": "face352cdd27d40cc6ee9d9b51b9a8f50deedb0393b879a09dcb0b5b2fbfa9a1"
 }

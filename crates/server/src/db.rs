@@ -13,8 +13,8 @@ use domain::{
 use protocol::{
     ActivityField, AttachmentRow, CalendarRow, CommentRow, CycleRow, DayOff, GitKind, GitLinkRow,
     GitState, InvitationRow, InvitationState, IssueRow, LinkState, MemberRow, MilestoneRow,
-    NotificationKind, NotificationRow, ProjectRow, RecurringRow, RepoRow, RoleRow, Row,
-    TemplateRow, TimeEntryRow, TimeSource, ViewRow, WebhookKind, encode_row,
+    NotificationKind, NotificationRow, ProjectRow, Provider, RecurringRow, RepoRow, RoleRow, Row,
+    TemplateRow, TimeEntryRow, TimeSource, ViewRow, WebhookKind, WorkspaceRow, encode_row,
 };
 use sqlx::{PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
 use uuid::Uuid;
@@ -116,15 +116,6 @@ pub async fn bootstrap(
     let name: String = local_part.chars().take(MAX_NAME).collect();
     let workspace = WorkspaceId::from_uuid(Uuid::now_v7());
     let mut tx = begin_write(pool, workspace).await?;
-    sqlx::query!(
-        "INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3)",
-        workspace.as_uuid(),
-        workspace_name,
-        slug
-    )
-    .execute(&mut *tx)
-    .await?;
-    crate::jobs::schedule_nightly(&mut tx, workspace).await?;
     // The same person may own several workspaces: an existing user is reused, not duplicated.
     let user = sqlx::query_scalar!(
         "INSERT INTO users (id, email, name) VALUES ($1, $2, $3) \
@@ -136,31 +127,77 @@ pub async fn bootstrap(
     .fetch_one(&mut *tx)
     .await?;
     let user = UserId::from_uuid(user);
+    if !create_workspace(&mut tx, workspace, workspace_name, slug, user).await? {
+        return Err(DbError::Conflict);
+    }
+    tx.commit().await?;
+    Ok((workspace, user))
+}
+
+/// Makes the transaction's workspace, with `owner` in it; false when `slug` is taken.
+pub(crate) async fn create_workspace(
+    tx: &mut Tx,
+    workspace: WorkspaceId,
+    name: &str,
+    slug: &str,
+    owner: UserId,
+) -> Result<bool, DbError> {
+    let made = sqlx::query!(
+        "INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3) \
+         ON CONFLICT (slug) DO NOTHING",
+        workspace.as_uuid(),
+        name,
+        slug
+    )
+    .execute(&mut **tx)
+    .await?;
+    if made.rows_affected() == 0 {
+        return Ok(false);
+    }
+    crate::jobs::schedule_nightly(tx, workspace).await?;
     sqlx::query!(
         "INSERT INTO memberships (workspace_id, user_id, role, can_view_financials) \
          VALUES ($1, $2, 'owner', true)",
         workspace.as_uuid(),
+        owner.as_uuid()
+    )
+    .execute(&mut **tx)
+    .await?;
+    let row = member_row(tx, owner)
+        .await?
+        .ok_or(DbError::Stored("owner"))?;
+    let (row, entity) = (Row::Member(row), owner.as_uuid());
+    log_change(tx, workspace, None, Some(owner), &row, entity, "insert").await?;
+    Ok(true)
+}
+
+/// `user`'s roles in the workspaces they are active in. Holds their account until the transaction
+/// ends, so of two workspaces they make at once the second is counted with the first.
+pub(crate) async fn roles_everywhere(
+    tx: &mut Tx,
+    user: UserId,
+) -> Result<Vec<WorkspaceRole>, DbError> {
+    sqlx::query!(
+        "SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE",
         user.as_uuid()
     )
-    .execute(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
-    let row = Row::Member(
-        member_row(&mut tx, user)
-            .await?
-            .ok_or(DbError::Stored("owner"))?,
-    );
-    log_change(
-        &mut tx,
-        workspace,
-        None,
-        Some(user),
-        &row,
-        user.as_uuid(),
-        "insert",
+    let see_as = "SELECT set_config('app.user_id', $1, true)";
+    // RLS `self` policy: this user's own memberships, across workspaces.
+    sqlx::query(see_as)
+        .bind(user.to_string())
+        .execute(&mut **tx)
+        .await?;
+    let roles = sqlx::query_scalar!(
+        "SELECT role FROM memberships WHERE user_id = $1 AND status = 'active'",
+        user.as_uuid()
     )
+    .fetch_all(&mut **tx)
     .await?;
-    tx.commit().await?;
-    Ok((workspace, user))
+    // The rest of the transaction sees its own workspace only.
+    sqlx::query(see_as).bind("").execute(&mut **tx).await?;
+    roles.iter().map(|role| workspace_role(role)).collect()
 }
 
 /// Scopes RLS to `workspace` and serializes its writers, so `sync_id` order is commit order.
@@ -244,6 +281,7 @@ pub(crate) async fn log_change(
         Row::Webhook(_) => "webhook",
         Row::Role(_) => "role",
         Row::Invitation(_) => "invitation",
+        Row::Workspace(_) => "workspace",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
     let sync_id = sqlx::query_scalar!(
@@ -275,6 +313,7 @@ pub(crate) async fn member_rows(
 ) -> Result<Vec<MemberRow>, DbError> {
     let found = sqlx::query!(
         r#"SELECT m.user_id, u.name, u.email, m.role, m.status, m.can_view_financials, m.lead_id,
+               m.title, m.starts_minute, m.ends_minute, m.week_minutes,
                r.id AS role_id, r.kind, r.levels::text AS "levels!",
                NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS "invited!"
            FROM memberships m JOIN users u ON u.id = m.user_id
@@ -300,6 +339,10 @@ pub(crate) async fn member_rows(
                 finance: held.has(Permission::SeeBudgets) && held.has(Permission::SeeRates),
                 role_id: Some(RoleId::from_uuid(member.role_id)),
                 lead: member.lead_id.map(UserId::from_uuid),
+                title: member.title,
+                starts: member.starts_minute.map(minutes).transpose()?,
+                ends: member.ends_minute.map(minutes).transpose()?,
+                week_minutes: minutes(member.week_minutes)?,
             })
         })
         .collect()
@@ -331,6 +374,69 @@ pub(crate) async fn actor(tx: &mut Tx, user: UserId) -> Result<Option<(Actor, Ro
         status: membership_status(&found.status)?,
     };
     Ok(Some((actor, RoleId::from_uuid(found.role_id))))
+}
+
+fn minutes(stored: i16) -> Result<u16, DbError> {
+    u16::try_from(stored).map_err(|_| DbError::Stored("minutes"))
+}
+
+/// `user` as they act from the sign-in `session` (an API token has none), with the id of their
+/// role; `None` for anyone who is not an active member, or who signed in with a method this
+/// workspace does not allow.
+pub(crate) async fn acting(
+    tx: &mut Tx,
+    user: UserId,
+    session: Option<Uuid>,
+) -> Result<Option<(Actor, RoleId)>, DbError> {
+    let member = actor(tx, user)
+        .await?
+        .filter(|(actor, _)| actor.status == MembershipStatus::Active);
+    let (Some(_), Some(session)) = (&member, session) else {
+        return Ok(member);
+    };
+    let opens = sqlx::query!(
+        "SELECT w.providers, s.provider FROM workspaces w, sessions s WHERE s.id = $1",
+        session
+    )
+    .fetch_optional(&mut **tx)
+    .await?
+    .is_some_and(|found| domain::opens_with(&found.providers, found.provider.as_ref()));
+    Ok(member.filter(|_| opens))
+}
+
+/// The workspace as it streams; row-level security leaves only the transaction's.
+pub(crate) async fn workspace_row(tx: &mut Tx) -> Result<WorkspaceRow, DbError> {
+    let found = sqlx::query!("SELECT name, idle_days, providers FROM workspaces")
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok(WorkspaceRow {
+        name: found.name,
+        idle_days: found
+            .idle_days
+            .map(u16::try_from)
+            .transpose()
+            .map_err(|_| DbError::Stored("idle days"))?,
+        providers: (found.providers.iter())
+            .map(|stored| provider(stored))
+            .collect::<Result<_, _>>()?,
+    })
+}
+
+pub(crate) fn provider(stored: &str) -> Result<Provider, DbError> {
+    match stored {
+        "google" => Ok(Provider::Google),
+        "microsoft" => Ok(Provider::Microsoft),
+        "github" => Ok(Provider::GitHub),
+        _ => Err(DbError::Stored("sign-in method")),
+    }
+}
+
+pub(crate) const fn provider_sql(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Google => "google",
+        Provider::Microsoft => "microsoft",
+        Provider::GitHub => "github",
+    }
 }
 
 /// Whether `user` is in `lead`'s team.
