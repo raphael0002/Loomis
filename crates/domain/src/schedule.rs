@@ -304,7 +304,8 @@ impl<K: Copy + Eq + Hash> Schedule<K> {
                 }
             }
             if start != task.span.start {
-                let span = calendar.place(&task, start);
+                // The probe, not the task: work planned on days off only got its length there.
+                let span = calendar.place(&probe, start);
                 now.insert(key, Planned { span, ..task });
                 followed.insert(key);
                 changed.push((key, span));
