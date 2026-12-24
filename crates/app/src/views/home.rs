@@ -1,16 +1,17 @@
 //! Home, the Dashboard (`design/v3/source/Dashboard.dc.html`): the week's figures, Up next,
-//! Projects, Waiting on you and Hours this week. `mine.rs` owns the screen and its focus.
-mod hours;
+//! Waiting on you, the team's trend, my hours and the projects. `mine.rs` owns the screen and its focus.
+pub(super) mod hours;
+mod trend;
 mod waiting;
 
-use std::collections::HashMap;
+use std::{cmp::Ordering, collections::HashMap};
 
 use crate::scale::px;
 use crate::theme::wave::zone;
 use domain::{
     Day, FocusRange, HomeCounts, IssueId, Money, ProjectId, Standing, WEEK_TARGET_MINUTES,
     WeekHours, WorkflowStateId, home_counts, logged_text, nearest_percent, next_milestone,
-    standing, week_hours,
+    standing, timesheet, week_hours, weekly_sums,
 };
 use gpui_kit::{
     AnyElement, BoxShadow, Div, Entity, FocusHandle, Focusable, FontWeight, Rgba, Role,
@@ -38,7 +39,10 @@ use super::{
     team,
 };
 use crate::{
-    components::segmented::{self, Size},
+    components::{
+        charts::{THIN, trend as sparks},
+        segmented::{self, Size},
+    },
     icons::Icon,
     motion, theme, ui,
     ui::tokens,
@@ -66,9 +70,9 @@ pub(super) struct Home {
     /// The Up next tab, and the three tab stops.
     range: FocusRange,
     tabs: [FocusHandle; 3],
-    /// Hours this week: the day under the pointer and each day's tab stop.
-    hover_day: Option<usize>,
-    days: [FocusHandle; 7],
+    /// What the team's trend shows, and its three tab stops.
+    measure: trend::Measure,
+    measures: [FocusHandle; 3],
     /// Up next's field, "Add a task for today".
     add: Entity<InputState>,
     /// The reply being written in Waiting on you.
@@ -91,6 +95,8 @@ struct ProjectLine {
     budgets: bool,
     /// "$17,400 of $25,000", or hours when the money stays hidden.
     spent: Option<String>,
+    /// Tasks finished in each of the last eight weeks, once its report is in.
+    finished: Option<Vec<u32>>,
     /// Its first members, each with their name and role in words.
     team: Vec<(Person, SharedString)>,
     /// "Beta · Dec 18", "No upcoming dates" or "No dates set".
@@ -108,6 +114,8 @@ impl ProjectLine {
                     .map_or_else(|| "no budget".to_owned(), |p| format!("{p}% of budget")),
             );
         }
+        let week = self.finished.as_ref().and_then(|weeks| weeks.last());
+        parts.extend(week.map(|n| format!("{} finished this week", tasks_text(*n))));
         parts.push(self.next.clone());
         parts.join(", ")
     }
@@ -167,6 +175,15 @@ fn title(text: &'static str, page: &tokens::PageColors) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(page.tx)
         .child(text)
+}
+
+/// What a card's title means, under it.
+fn subtitle(text: impl Into<SharedString>, page: &tokens::PageColors) -> Div {
+    div()
+        .text_size(px(12.5))
+        .line_height(px(17.))
+        .text_color(page.mu)
+        .child(text.into())
 }
 
 /// A card's top line: 13 14 `below` 16 around a 30 px row, the title first and the rest at its end.
@@ -344,11 +361,42 @@ pub(super) fn overdue_note(overdue: u32, page: &tokens::PageColors) -> (String, 
     }
 }
 
-/// Hours, what is due and, when a budget is set, budget used (`Dashboard.dc.html:105-109, 323`).
+/// The team's tasks this week against the week before, where the server tells them.
+fn team_finished(trend: &trend::Trend, thin: bool, p: &theme::Palette) -> Option<Stateful<Div>> {
+    let page = tokens::page(p.mode);
+    let waits = |why: &str| ("\u{2013}".to_owned(), (why.to_owned(), page.mu), None);
+    let (value, detail, spark) = match trend {
+        trend::Trend::Hidden => return None,
+        trend::Trend::Loading => waits("Loading"),
+        trend::Trend::Offline => waits("Offline"),
+        trend::Trend::Ready(team) => {
+            let now = team.tasks.last().copied().unwrap_or(0);
+            let was = team.tasks.iter().rev().nth(1).copied().unwrap_or(0);
+            let detail = match now.cmp(&was) {
+                Ordering::Greater => (format!("+{} on last week", now - was), page.ok_fg),
+                Ordering::Less => (format!("\u{2212}{} on last week", was - now), page.mu),
+                Ordering::Equal => ("Same as last week".to_owned(), page.mu),
+            };
+            let weeks: Vec<i64> = team.tasks.iter().map(|n| (*n).into()).collect();
+            let spark = spark("home-spark-team", &weeks, tokens::MARK_DONE, thin);
+            (tasks_text(now), detail, spark)
+        }
+    };
+    Some(ui::stat_trend("Team finished", value, detail, spark, p))
+}
+
+/// A strip figure's small trend; a phone's width has no room for it.
+fn spark(id: &str, weeks: &[i64], ink: Rgba, thin: bool) -> Option<AnyElement> {
+    sparks::trend(id.to_owned(), weeks, 34., ink).filter(|_| !thin)
+}
+
+/// Hours, what is due, budget used when one is set, and what the team finished
+/// (`Dashboard.dc.html:105-109, 323`).
 fn figures(
-    hours: &WeekHours,
+    (hours, logged_weeks): (&WeekHours, &[i64]),
     counts: HomeCounts,
     budget: Option<BudgetUsed>,
+    (trend, thin): (&trend::Trend, bool),
     p: &theme::Palette,
 ) -> Vec<Stateful<Div>> {
     let page = tokens::page(p.mode);
@@ -358,15 +406,14 @@ fn figures(
         nearest_percent(hours.total.into(), WEEK_TARGET_MINUTES.into()),
         WEEK_TARGET_MINUTES / 60
     );
-    let share = ui::share(hours.total.into(), WEEK_TARGET_MINUTES.into());
     let late = ui::share(counts.overdue.into(), 6);
     let soon = ui::share(coming.into(), 6);
     let mut cells = vec![
-        ui::stat(
+        ui::stat_trend(
             "Logged this week",
             logged_text(hours.total),
             (logged, page.mu),
-            ui::meter(&[(share, page.acc)], p),
+            spark("home-spark-logged", logged_weeks, page.acc, thin),
             p,
         ),
         ui::stat(
@@ -378,14 +425,17 @@ fn figures(
         ),
     ];
     cells.extend(budget.map(|budget| {
-        ui::stat(
-            "Budget used",
-            budget.spent,
-            (format!("{}% of {}", budget.percent, budget.of), page.mu),
-            ui::meter(&[(budget.share, page.tx2)], p),
-            p,
-        )
+        let detail = (format!("{}% of {}", budget.percent, budget.of), page.mu);
+        if let Some(money) = trend.team().and_then(|team| team.money.as_ref()) {
+            let ink = tokens::money_series(p.mode);
+            let spark = spark("home-spark-budget", &money.weekly, ink, thin);
+            ui::stat_trend("Budget used", budget.spent, detail, spark, p)
+        } else {
+            let track = ui::meter(&[(budget.share, page.tx2)], p);
+            ui::stat("Budget used", budget.spent, detail, track, p)
+        }
     }));
+    cells.extend(team_finished(trend, thin, p));
     cells
 }
 
@@ -637,14 +687,15 @@ fn up_next(
         )
 }
 
-/// The table's columns as shares of its width; Team and Next milestone leave a narrow page
-/// (`Dashboard.dc.html:123`).
-const COLUMNS: [(&str, f32); 5] = [
-    ("Project", 27.),
-    ("Health", 15.),
-    ("Budget", 25.),
-    ("Team", 13.),
-    ("Next milestone", 20.),
+/// The table's columns as shares of its width; the last three leave a narrow page
+/// (`Dashboard.dc.html:168`).
+const COLUMNS: [(&str, f32); 6] = [
+    ("Project", 21.),
+    ("Health", 12.),
+    ("Budget", 21.),
+    ("Finished a week", 15.),
+    ("Team", 12.),
+    ("Next milestone", 19.),
 ];
 
 /// Column `at`, as wide as its share of those shown: 10 px at its sides, 16 at the table's, one of
@@ -692,7 +743,7 @@ fn projects_card(rows: Vec<AnyElement>, fit: Fit, p: &theme::Palette) -> Statefu
                         .take(shown)
                         .map(|(at, (name, _))| {
                             column(at, fit)
-                                .when(at == 4, Styled::justify_end)
+                                .when(at == 5, Styled::justify_end)
                                 .child(*name)
                         }),
                 ),
@@ -752,7 +803,7 @@ fn budget_cell(line: &ProjectLine, page: &tokens::PageColors) -> Option<Div> {
                 div()
                     .flex_1()
                     .min_w(px(40.))
-                    .h(px(5.))
+                    .h(px(6.))
                     .rounded(px(3.))
                     .bg(page.track)
                     .child(
@@ -773,6 +824,29 @@ fn budget_cell(line: &ProjectLine, page: &tokens::PageColors) -> Option<Div> {
                     .text_color(ink)
                     .tooltip(move |window, cx| Tooltip::new(spent.clone()).build(window, cx))
                     .child(format!("{percent}%")),
+            ),
+    )
+}
+
+/// The Finished a week cell: eight weeks as a small line, then this week's.
+fn finished_cell(line: &ProjectLine, p: &theme::Palette) -> Option<Div> {
+    let weeks = line.finished.as_ref()?;
+    let now = weeks.last()?;
+    let ink = tokens::series(theme::hex(&line.colour, p.accent), p.mode);
+    let values: Vec<i64> = weeks.iter().map(|n| (*n).into()).collect();
+    let spark = sparks::trend(format!("home-spark-{}", line.id), &values, 26., ink);
+    Some(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(div().w(px(76.)).h(px(26.)).children(spark))
+            .child(
+                div()
+                    .font_features(theme::tabular())
+                    .text_size(px(12.5))
+                    .text_color(tokens::page(p.mode).tx2)
+                    .child(now.to_string()),
             ),
     )
 }
@@ -803,7 +877,7 @@ fn faces(line: &ProjectLine, p: &theme::Palette, cx: &mut Context<Workspace>) ->
     )
 }
 
-/// One project: name, health, budget used, team and next milestone. Enter or a click opens it.
+/// One project: name, health, budget used, trend, team and next milestone. Enter or a click opens it.
 fn project_row(
     line: &ProjectLine,
     focus: &FocusHandle,
@@ -840,7 +914,7 @@ fn project_row(
                         .flex_none()
                         .size(px(8.))
                         .rounded_full()
-                        .bg(theme::hex(&line.colour, p.accent)),
+                        .bg(tokens::series(theme::hex(&line.colour, p.accent), p.mode)),
                 )
                 .child(
                     div()
@@ -854,17 +928,19 @@ fn project_row(
         .child(column(1, fit).children(line.standing.map(|standing| pill(standing, &page))))
         .child(column(2, fit).children(budget_cell(line, &page)))
         .when(fit.full, |row| {
-            row.child(column(3, fit).child(faces(line, p, cx))).child(
-                column(4, fit).justify_end().text_color(page.tx3).child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .child(line.next.clone()),
-                ),
-            )
+            row.child(column(3, fit).children(finished_cell(line, p)))
+                .child(column(4, fit).child(faces(line, p, cx)))
+                .child(
+                    column(5, fit).justify_end().text_color(page.tx3).child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(line.next.clone()),
+                    ),
+                )
         });
     div()
-        .h(px(46.))
+        .h(px(52.))
         .when(!last, |row| row.border_b_1().border_color(page.line))
         .child(row)
         .into_any_element()
@@ -881,8 +957,8 @@ impl Home {
         Self {
             range: FocusRange::default(),
             tabs: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
-            hover_day: None,
-            days: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            measure: trend::Measure::default(),
+            measures: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             add,
             reply: None,
             listed: HashMap::new(),
@@ -892,11 +968,11 @@ impl Home {
 }
 
 impl Workspace {
-    fn home(&self) -> Option<&Home> {
+    pub(super) fn home(&self) -> Option<&Home> {
         self.mine.as_ref()?.home.as_ref()
     }
 
-    fn home_mut(&mut self) -> Option<&mut Home> {
+    pub(super) fn home_mut(&mut self) -> Option<&mut Home> {
         self.mine.as_mut()?.home.as_mut()
     }
 
@@ -1015,6 +1091,7 @@ impl Workspace {
                     budget,
                     budgets: model.budgets(),
                     spent,
+                    finished: trend::finished(&model, project.id),
                     team: team.take(team::FACES).map(team::named).collect(),
                     next: next_text(&model, project.id, today),
                 }
@@ -1028,8 +1105,8 @@ impl Workspace {
         order(&tasks, &self.project_lines())
     }
 
-    /// My name and this week's hours.
-    fn home_week(&self) -> (String, WeekHours) {
+    /// My name, this week's hours, and the minutes of each of the last eight weeks.
+    fn home_week(&self) -> (String, WeekHours, Vec<i64>) {
         let model = self.engine.model();
         let me = model
             .member(model.me())
@@ -1038,7 +1115,36 @@ impl Workspace {
             .my_entries()
             .map(|e| (e.day, e.minutes, e.billable))
             .collect();
-        (me, week_hours(&entries, today()))
+        let week = week_hours(&entries, today());
+        let days: Vec<(Day, u32)> = entries.iter().map(|e| (e.0, e.1.into())).collect();
+        let weeks = weekly_sums(&days, week.monday.plus(6), trend::WEEKS);
+        (me, week, weeks.into_iter().map(i64::from).collect())
+    }
+
+    /// My hours in the week from `monday`, by project, the one with the most first.
+    pub(super) fn hours_by_project(&self, monday: Day, p: &theme::Palette) -> Vec<hours::Spent> {
+        let model = self.engine.model();
+        let entries: Vec<(ProjectId, Day, u16, bool)> = model
+            .my_entries()
+            .map(|e| (e.project, e.day, e.minutes, e.billable))
+            .collect();
+        let mut rows = timesheet(&entries, monday);
+        rows.sort_by_key(|row| std::cmp::Reverse(row.total));
+        rows.into_iter()
+            .map(|row| {
+                let project = model.project(row.key);
+                hours::Spent {
+                    name: project.map_or_else(
+                        || SharedString::from("A project you left"),
+                        |project| project.name.clone().into(),
+                    ),
+                    ink: project.map_or(tokens::page(p.mode).mu2, |project| {
+                        tokens::series(theme::hex(&project.color, p.accent), p.mode)
+                    }),
+                    days: row.days,
+                }
+            })
+            .collect()
     }
 }
 
@@ -1055,7 +1161,12 @@ fn next_text(model: &client::Model, project: ProjectId, today: Day) -> String {
     let milestones = model.milestones(project);
     let targets: Vec<Option<Day>> = milestones.iter().map(|m| m.target).collect();
     match next_milestone(&targets, today).and_then(|at| Some((milestones.get(at)?, targets[at]?))) {
-        Some((milestone, day)) => format!("{} · {}", milestone.name, date_text(day, today)),
+        Some((milestone, day)) => {
+            // The next one within a year needs no year.
+            let near = (0..365).contains(&(day.days() - today.days()));
+            let day = date_text(day, if near { day } else { today });
+            format!("{} · {day}", milestone.name)
+        }
         None if targets.iter().any(Option::is_some) => "No upcoming dates".to_owned(),
         None => "No dates set".to_owned(),
     }
@@ -1071,7 +1182,10 @@ pub(super) fn render(
     let fit = fit(this, window);
     let tasks = this.home_tasks()?;
     let projects = this.project_lines();
-    let (me, hours) = this.home_week();
+    let (me, hours, weeks) = this.home_week();
+    let narrow = this.page_width(window) <= THIN;
+    let trend = this.team_trend();
+    let spent = this.hours_by_project(hours.monday, p);
     let budget = this.budget_used();
     let replying = this.home()?.reply.as_ref().map(|reply| reply.to);
     let waiting = this.waiting(waiting::LISTED, replying);
@@ -1094,7 +1208,7 @@ pub(super) fn render(
     home.listed.extend(tasks.open);
 
     let strip = zone("home-week", p, |p| {
-        let figures = figures(&hours, tasks.counts, budget, p);
+        let figures = figures((&hours, &weeks), tasks.counts, budget, (&trend, narrow), p);
         strip("home-week", "Your week", figures, p)
     });
     let next = zone("home-next", p, |p| {
@@ -1104,43 +1218,67 @@ pub(super) fn render(
     let waiting = zone("home-waiting", p, |p| {
         waiting::render(waiting, &slots, reply, p, window, cx)
     });
-    let chart = zone("home-hours", p, |p| {
-        hours::render(&hours, home.hover_day, &home.days, p, window, cx)
+    let team = (!matches!(trend, trend::Trend::Hidden)).then(|| {
+        zone("home-trend", p, |p| {
+            let picked = (home.measure, &home.measures);
+            trend::render(&trend, picked, narrow, p, window, cx)
+        })
     });
-    let stack = || div().min_w_0().flex().flex_col().gap(px(16.));
-    let left = stack()
-        .child(motion::rise_over("home-in-next", next, 0, 300))
-        .when(!project_rows.is_empty(), |stack| {
-            let card = zone("home-projects", p, |p| projects_card(project_rows, fit, p));
-            stack.child(motion::rise_over("home-in-projects", card, 60, 300))
-        });
-    let right = stack()
-        .child(motion::rise_over("home-in-waiting", waiting, 30, 300))
-        .child(motion::rise_over("home-in-hours", chart, 90, 300));
-    let columns = if fit.wide {
-        div()
-            .flex()
-            .items_start()
-            .gap(px(16.))
-            .child(left.flex_grow(1.9).flex_shrink(1.).flex_basis(px(0.)))
-            .child(
-                right
-                    .flex_grow(1.)
-                    .flex_shrink(1.)
-                    .flex_basis(px(0.))
-                    .min_w(px(300.)),
-            )
-    } else {
-        stack().child(left).child(right)
+    let week = zone("home-hours", p, |p| {
+        hours::render(&hours, &spent, p, window, cx)
+    });
+    let next = motion::rise_over("home-in-next", next, 0, 300);
+    let waiting = motion::rise_over("home-in-waiting", waiting, 30, 300);
+    // Side by side, the shorter of the two cards stretches to the other.
+    let week = motion::rise_over("home-in-hours", week, 90, 300).map_element(Styled::h_full);
+    let trends = match team {
+        Some(team) => {
+            let team =
+                motion::rise_over("home-in-trend", team, 60, 300).map_element(Styled::h_full);
+            pair(team, week, fit.wide)
+        }
+        None => div().child(week),
     };
+    let projects = (!project_rows.is_empty()).then(|| {
+        let card = zone("home-projects", p, |p| projects_card(project_rows, fit, p));
+        motion::rise_over("home-in-projects", card, 120, 300)
+    });
     Some(
         page_column("mine-page", fit)
             .track_scroll(&scroll)
             .child(zone("home-header", p, |p| header(&me, p, cx)))
             .child(motion::rise_over("home-in-strip", strip, 0, 300))
-            .child(columns)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .child(pair(next, waiting, fit.wide).items_start())
+                    .child(trends)
+                    .children(projects),
+            )
             .into_any_element(),
     )
+}
+
+/// Two cards beside each other, the first almost twice as wide, or one over the other (`.g2`).
+pub(super) fn pair(main: impl IntoElement, side: impl IntoElement, wide: bool) -> Div {
+    let both = div().w_full().flex().gap(px(16.));
+    if !wide {
+        return both
+            .flex_col()
+            .child(div().w_full().child(main))
+            .child(div().w_full().child(side));
+    }
+    let part = |grow| {
+        div()
+            .min_w_0()
+            .flex_grow(grow)
+            .flex_shrink(1.)
+            .flex_basis(px(0.))
+    };
+    both.child(part(1.9).child(main))
+        .child(part(1.).min_w(px(300.)).child(side))
 }
 
 /// The scrolling column a page's cards stack in (`.pg`): 22 28 40, or 16 16 32 when narrow.

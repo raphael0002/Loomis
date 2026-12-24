@@ -669,6 +669,7 @@ pub(crate) fn scrim(panel: impl IntoElement) -> Div {
         .flex_col()
         .items_center()
         .pt(px(96.))
+        .px(px(16.))
         .bg(hsla(0., 0., 0., 0.5))
         .occlude()
         .child(panel)
@@ -686,6 +687,7 @@ pub(crate) fn dialog(
         .role(Role::Dialog)
         .aria_label(title)
         .w(px(width))
+        .max_w_full()
         .p(px(20.))
         .flex()
         .flex_col()
@@ -836,11 +838,32 @@ pub(crate) fn breadcrumb(
 pub(crate) fn stat(
     name: impl Into<SharedString>,
     value: String,
-    (detail, ink): (String, Rgba),
+    detail: (String, Rgba),
     track: Div,
     p: &Palette,
 ) -> Stateful<Div> {
-    let (name, page) = (name.into(), tokens::page(p.mode));
+    stat_cell(name.into(), value, detail, None, p).child(track)
+}
+
+/// The same cell with where its figure came from beside it, in the place of the bar.
+pub(crate) fn stat_trend(
+    name: impl Into<SharedString>,
+    value: String,
+    detail: (String, Rgba),
+    trend: Option<AnyElement>,
+    p: &Palette,
+) -> Stateful<Div> {
+    stat_cell(name.into(), value, detail, trend, p)
+}
+
+fn stat_cell(
+    name: SharedString,
+    value: String,
+    (detail, ink): (String, Rgba),
+    trend: Option<AnyElement>,
+    p: &Palette,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
     div()
         .id(name.clone())
         .role(Role::Group)
@@ -862,15 +885,26 @@ pub(crate) fn stat(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_baseline()
                 .justify_between()
-                .gap(px(8.))
-                .h(px(17.))
+                .gap_x(px(8.))
+                .gap_y(px(1.))
+                .min_h(px(17.))
+                .line_height(px(17.))
                 .text_color(page.mu)
-                .child(div().flex_none().text_size(px(12.5)).child(name))
+                // Too narrow for both, the detail goes on a line of its own.
                 .child(
                     div()
-                        .min_w_0()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_size(px(12.5))
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w_full()
                         .truncate()
                         .text_size(px(12.))
                         .text_color(ink)
@@ -879,12 +913,31 @@ pub(crate) fn stat(
         )
         .child(
             div()
-                .truncate()
-                .text_size(px(20.))
-                .line_height(px(26.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(page.tx)
-                .child(value),
+                .flex()
+                .items_end()
+                .justify_between()
+                .gap(px(10.))
+                .h(px(26.))
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w_full()
+                        .truncate()
+                        .text_size(px(20.))
+                        .line_height(px(26.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(page.tx)
+                        .child(value),
+                )
+                .children(trend.map(|trend| {
+                    // Taller than its row on purpose: it reaches into the cell's padding.
+                    div()
+                        .flex_basis(px(112.))
+                        .flex_shrink(1.)
+                        .min_w(px(40.))
+                        .h(px(34.))
+                        .mb(px(-13.))
+                        .child(trend)
+                })),
         )
-        .child(track)
 }

@@ -156,6 +156,7 @@ icons! {
     Plus => stroke "2.2", "M12 5v14M5 12h14";
     Outward => stroke "2", "M7 17L17 7M9 7h8v8";
     PlusSmall => stroke "2", "M12 5v14M5 12h14";
+    Trend => stroke "1.8", "M3 17l6-6l4 4l8-8M15 7h6v6";
     ArrowRight => stroke "2", "M5 12h14M13 6l6 6l-6 6";
     Globe => stroke "1.9", "M12 21a9 9 0 1 0 0-18a9 9 0 1 0 0 18zM3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z";
     Hammer => stroke "1.9", "M15 12l-8.4 8.4a2 2 0 0 1-2.8-2.8L12.2 9.2M17.6 6.4l-3-3L11 7l3 3l1.5-1.5l3 3l2.5-2.5z";

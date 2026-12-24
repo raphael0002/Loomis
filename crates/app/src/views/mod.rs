@@ -259,6 +259,8 @@ impl EventEmitter<WorkspaceEvent> for Workspace {}
 )]
 pub(crate) struct Workspace {
     engine: Engine,
+    /// The server reports the open page draws from.
+    watched: Vec<client::InsightsOf>,
     title: SharedString,
     user_name: SharedString,
     focus: FocusHandle,
@@ -406,6 +408,7 @@ impl Workspace {
         Self::follow_prefs(&prefs, cx);
         Self {
             engine,
+            watched: Vec::new(),
             title,
             user_name,
             focus,
@@ -1690,6 +1693,7 @@ impl Render for Workspace {
         // Read before the model: a change that lands in between is drawn again, never missed.
         self.drawn = Some(*self.engine.watch().borrow());
         planning::follow_zone(self.engine.model().time_zone());
+        self.follow_insights(cx);
         spots::redraw();
         theme::wave::begin(window, cx);
         self.fit_sidebar(window);

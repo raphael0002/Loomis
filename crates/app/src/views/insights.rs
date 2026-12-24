@@ -1,20 +1,21 @@
 //! Insights (Ctrl+Shift+I): how work moves through every project, or the picked one
 //! (`Insights.dc.html`).
-//! A strip of measures, each with its weekly chart, over the last 4 or 8 weeks; then its
-//! tasks by status and how long each took. D sets the project's dates. The server works the
-//! figures out and `domain` the weekly measures; this file lays them out.
+//! A strip of measures, each with its trend and its weekly chart, over the last 4 or 8 weeks;
+//! then its tasks by status and how long each took, and where the time goes. D sets the
+//! project's dates. The server works the figures out and `domain` the weekly measures; this
+//! file lays them out.
 use std::cmp::Ordering;
 
 use crate::scale::px;
 use crate::theme::wave::zone;
 use client::{Insights as Loaded, InsightsOf};
 use domain::{
-    Action, Day, ProjectId, Target, can, change, days_tenths, median_between, parse_dates,
-    percentile, weekly_flow, weekly_medians, weekly_samples,
+    Action, Day, ProjectId, Target, axis_top, can, change, days_tenths, median_between,
+    parse_dates, percentile, weekly_flow, weekly_medians, weekly_samples,
 };
 use gpui_kit::{
-    AnyElement, ClickEvent, Div, FocusHandle, FontWeight, MouseDownEvent, PathBuilder, Rgba, Role,
-    ScrollHandle, SharedString, Stateful, Window, canvas, div, point, prelude::*, relative,
+    AnyElement, App, ClickEvent, Div, FocusHandle, FontWeight, MouseDownEvent, Rgba, Role,
+    ScrollHandle, SharedString, Stateful, Window, div, prelude::*,
 };
 use protocol::{Op, Report};
 
@@ -26,12 +27,19 @@ use super::{
     planning::{date_text, day_text, today},
 };
 use crate::{
+    components::charts::{
+        THIN,
+        area::{self, Area, Look, Step},
+        card::{card, card_head, row},
+        legend, trend,
+    },
     icons::Icon,
     motion, theme,
     ui::{self, tokens},
 };
 
 mod charts;
+mod split;
 mod stages;
 
 /// The picker's first row: every project this person reads.
@@ -150,24 +158,6 @@ fn days_text(tenths: u32) -> String {
     }
 }
 
-/// The charts whose parts answer to the pointer.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Part {
-    /// A bar of the weekly chart, by its place among the shown weeks.
-    Week,
-    /// A week of the tasks by status.
-    Flow,
-    /// A finished task.
-    Dot,
-}
-
-impl Part {
-    /// The place under the pointer, if it is in this chart.
-    fn at(self, hov: Option<(Self, usize)>) -> Option<usize> {
-        hov.and_then(|(part, at)| (part == self).then_some(at))
-    }
-}
-
 /// A toolbar menu, by the place of its button.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -195,8 +185,6 @@ pub(super) struct Screen {
     /// 4 or 8.
     weeks: u16,
     metric: Metric,
-    /// What is under the pointer in a chart.
-    hov: Option<(Part, usize)>,
     menu: Menu<Kind>,
     /// Project, period and Export.
     buttons: [FocusHandle; 3],
@@ -237,8 +225,8 @@ struct Measure {
     change: Option<(String, bool)>,
     /// Eight weeks, oldest first, in tenths.
     weekly: Vec<Option<u32>>,
-    /// Over the shown weeks, as the dashed line says it ("Average 4.9"), and its tenths.
-    reference: Option<(String, u32)>,
+    /// Over the shown weeks: the dashed line's name and its tenths.
+    reference: Option<(&'static str, u32)>,
 }
 
 /// What the page draws from the report.
@@ -250,18 +238,24 @@ struct Ready {
     done: Vec<(Day, u32)>,
     stages: stages::Stages,
     people: Vec<stages::Person>,
+    split: split::Split,
 }
 
 impl Ready {
+    /// `manages`: this person manages the picked project, so its people show.
     fn new(
         (project, report): (Option<ProjectId>, &Report),
         weeks: u16,
+        manages: bool,
         model: &client::Model,
     ) -> Self {
+        let measures = measures(report, weeks);
+        let stages = stages::stages(report, model);
         let flow: Vec<_> = report.flow.iter().map(|d| (d.day, d.counts)).collect();
         let since = report.today.plus(1 - 7 * i32::from(weeks));
         Self {
-            measures: measures(report, weeks),
+            split: split::split(project, manages, report, model),
+            measures,
             flow: weekly_flow(&flow, &report.throughput, report.today, weeks),
             done: report
                 .cycle
@@ -269,7 +263,7 @@ impl Ready {
                 .filter(|task| (since..=report.today).contains(&task.completed))
                 .map(|task| (task.completed, task.hours))
                 .collect(),
-            stages: stages::stages(report, model),
+            stages,
             people: stages::people(project, model),
         }
     }
@@ -287,7 +281,7 @@ struct Board {
 }
 
 /// The first day of each of the eight weeks, the last ending `today`.
-fn week_starts(today: Day) -> Vec<Day> {
+pub(super) fn week_starts(today: Day) -> Vec<Day> {
     (0..i32::from(WEEKS))
         .map(|w| today.plus(1 - 7 * (i32::from(WEEKS) - w)))
         .collect()
@@ -306,7 +300,7 @@ fn finished(report: &Report, weeks: u16) -> Measure {
         value: format!("{} a week", tenths_text(now / u32::from(WEEKS / 2))),
         change: trend(before, now, ("Up {}%", "Down {}%"), true),
         weekly,
-        reference: Some((format!("Average {}", tenths_text(shown_mean)), shown_mean)),
+        reference: Some(("Average", shown_mean)),
     }
 }
 
@@ -333,10 +327,8 @@ fn time_to_finish(report: &Report, weeks: u16) -> Measure {
             .zip(span(split, today))
             .and_then(|(before, now)| trend(before, now, ("{}% slower", "{}% faster"), false)),
         weekly,
-        reference: span(today.plus(1 - 7 * i32::from(weeks)), today).map(|h| {
-            let tenths = days_tenths(h);
-            (format!("Median {}", tenths_text(tenths)), tenths)
-        }),
+        reference: span(today.plus(1 - 7 * i32::from(weeks)), today)
+            .map(|h| ("Median", days_tenths(h))),
     }
 }
 
@@ -367,7 +359,7 @@ fn in_progress(report: &Report, weeks: u16) -> Measure {
             Ordering::Greater => (format!("{} more", now - before), false),
         }),
         weekly,
-        reference: mean.map(|m| (format!("Average {}", tenths_text(m)), m)),
+        reference: mean.map(|m| ("Average", m)),
     }
 }
 
@@ -386,15 +378,45 @@ impl Workspace {
         self.insights.as_ref().map(|screen| scope(screen.project))
     }
 
-    /// Keeps the report of `project`, or of all of them, loaded; the demo reads its own.
-    pub(super) fn watch_insights(&mut self, project: Option<ProjectId>, cx: &mut Context<Self>) {
-        let scope = scope(project);
+    /// The reports the open page draws from.
+    fn insights_wanted(&self) -> Vec<InsightsOf> {
+        if let Some(scope) = self.insights_of() {
+            return vec![scope];
+        }
+        // The demo's reports know no sprints.
+        let sprints = self.sprints.is_some() && cfg!(not(feature = "demo"));
+        if sprints || self.backlog.is_some() {
+            return self.selected.map(InsightsOf::Project).into_iter().collect();
+        }
+        if self.reports.is_none() && self.home().is_none() {
+            return Vec::new();
+        }
+        let model = self.engine.model();
+        let mut projects: Vec<_> = model
+            .projects()
+            .filter(|p| !p.archived)
+            .map(|p| p.id)
+            .collect();
+        projects.sort_unstable();
+        let projects = projects.into_iter().map(InsightsOf::Project);
+        std::iter::once(InsightsOf::Workspace)
+            .chain(projects)
+            .collect()
+    }
+
+    /// Keeps those reports loaded and no others; the demo reads its own.
+    pub(super) fn follow_insights(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.insights_wanted();
+        if wanted == self.watched {
+            return;
+        }
+        self.watched.clone_from(&wanted);
         #[cfg(not(feature = "demo"))]
-        self.engine.open_insights(Some(scope));
+        self.engine.open_insights(wanted);
         #[cfg(feature = "demo")]
         if let Err(error) = self
             .engine
-            .open_seeded_insights(scope, include_str!("../../assets/demo/insights.json"))
+            .open_seeded_insights(wanted, include_str!("../../assets/demo/insights.json"))
         {
             self.show_toast(error.to_string(), cx);
         }
@@ -425,12 +447,10 @@ impl Workspace {
                 project: None,
                 weeks: WEEKS,
                 metric: Metric::Finished,
-                hov: None,
                 menu: Menu::new(),
                 buttons: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
                 tiles: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
             });
-            self.watch_insights(None, cx);
         }
         if let Some(screen) = &self.insights {
             screen.focus.focus(window, cx);
@@ -443,7 +463,6 @@ impl Workspace {
         if self.insights.take().is_none() {
             return false;
         }
-        self.engine.open_insights(None);
         self.focus.focus(window, cx);
         true
     }
@@ -516,8 +535,6 @@ impl Workspace {
             && screen.project != project
         {
             screen.project = project;
-            screen.hov = None;
-            self.watch_insights(project, cx);
         }
         cx.notify();
     }
@@ -526,7 +543,6 @@ impl Workspace {
         self.close_insights_menu(window, cx);
         if let Some(screen) = &mut self.insights {
             screen.weeks = weeks;
-            screen.hov = None;
         }
         cx.notify();
     }
@@ -534,22 +550,7 @@ impl Workspace {
     fn pick_metric(&mut self, metric: Metric, cx: &mut Context<Self>) {
         if let Some(screen) = &mut self.insights {
             screen.metric = metric;
-            screen.hov = None;
             cx.notify();
-        }
-    }
-
-    fn hover_chart(&mut self, part: Part, at: usize, inside: bool, cx: &mut Context<Self>) {
-        if let Some(screen) = &mut self.insights {
-            let hov = if inside {
-                Some((part, at))
-            } else {
-                screen.hov.filter(|hov| *hov != (part, at))
-            };
-            if hov != screen.hov {
-                screen.hov = hov;
-                cx.notify();
-            }
         }
     }
 
@@ -671,6 +672,7 @@ impl Workspace {
         let screen = self.insights.as_ref()?;
         let project = screen.project;
         let projects = self.insights_projects();
+        let manages = project.is_some_and(|project| self.may_set_dates(project));
         let model = self.engine.model();
         let row = match project {
             Some(id) => Some(model.project(id)?),
@@ -692,23 +694,24 @@ impl Workspace {
             Loaded::Hidden => return Some(board),
         };
         board.today = report.today;
-        board.ready = Some(Ready::new((project, report), screen.weeks, &model));
+        board.ready = Some(Ready::new((project, report), screen.weeks, manages, &model));
         Some(board)
     }
 }
 
 pub(super) fn render(
     this: &mut Workspace,
-    _: &mut Window,
+    window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     let p = theme::palette(cx);
     let board = this.insights_board()?;
+    let width = this.page_width(window);
     let workspace = this.title.clone();
     let screen = this.insights.as_ref()?;
     let focus = screen.focus.clone();
     let scroll = screen.scroll.clone();
-    let (weeks, metric, hov, project) = (screen.weeks, screen.metric, screen.hov, screen.project);
+    let (weeks, metric, project) = (screen.weeks, screen.metric, screen.project);
     let names = (workspace, board.name.as_deref());
     let head = zone("insights-header", &p, |p| {
         header(screen, names, &board.projects, p, cx)
@@ -726,26 +729,41 @@ pub(super) fn render(
         let starts = week_starts(board.today);
         let shown_weeks = (&starts[usize::from(WEEKS - weeks)..], board.today);
         column = column
-            .child(motion::rise_in(
+            .child(motion::rise_over(
                 "insights-strip-in",
                 zone("insights-strip", &p, |p| {
-                    strip(&ready.measures, metric, &screen.tiles, p, cx)
+                    strip(
+                        &ready.measures,
+                        metric,
+                        (&screen.tiles, width <= THIN),
+                        p,
+                        cx,
+                    )
                 }),
                 0,
+                300,
             ))
             .children(shown.map(|m| {
-                motion::rise_in(
-                    "insights-weekly-in",
-                    zone("insights-weekly", &p, |p| {
-                        weekly_card(m, (weeks, Part::Week.at(hov)), board.today, p, cx)
-                    }),
-                    0,
-                )
+                let weekly = zone("insights-weekly", &p, |p| {
+                    weekly_card(m, shown_weeks, width <= THIN, p, window, cx)
+                });
+                motion::rise_over("insights-weekly-in", weekly, 0, 300)
             }))
             .when(project.is_some(), |column| {
-                column.child(flow_row(&ready, shown_weeks, hov, &p, cx))
-            })
-            .child(stages_row(&ready, project.is_some(), &p));
+                let flow = zone("insights-flow", &p, |p| {
+                    charts::flow_card(&ready.flow, shown_weeks, p, window, cx)
+                });
+                let finish = zone("insights-finish", &p, |p| {
+                    charts::finish_card(&ready.done, shown_weeks, p, window, cx)
+                });
+                let cells = [
+                    motion::rise_over("insights-flow-in", flow, 0, 300).into_any_element(),
+                    motion::rise_over("insights-finish-in", finish, 40, 300).into_any_element(),
+                ];
+                column.child(row([1., 1.], width, cells))
+            });
+        let place = (project, width);
+        column = column.child(where_row(&ready, place, &p, window, cx));
     } else {
         let text = if board.loading {
             "Working out the figures…"
@@ -778,6 +796,33 @@ pub(super) fn render(
             .child(column)
             .into_any_element(),
     )
+}
+
+/// Where tasks spend their time, who has how much in progress, and where the logged time went.
+fn where_row(
+    ready: &Ready,
+    (project, width): (Option<ProjectId>, f32),
+    p: &theme::Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let hours: Vec<u32> = ready.done.iter().map(|(_, hours)| *hours).collect();
+    let median = percentile(&hours, 50).map(days_tenths);
+    let stages = zone("insights-stages", p, |p| {
+        stages::stages_card(&ready.stages, median, p)
+    });
+    let people = zone("insights-people", p, |p| {
+        stages::people_card(&ready.people, project.is_some(), p)
+    });
+    let split = zone("insights-split", p, |p| {
+        split::split_card(&ready.split, project, p, window, cx)
+    });
+    let cells = [
+        motion::rise_over("insights-stages-in", stages, 70, 300).into_any_element(),
+        motion::rise_over("insights-people-in", people, 100, 300).into_any_element(),
+        motion::rise_over("insights-split-in", split, 130, 300).into_any_element(),
+    ];
+    row([1., 1., 1.], width, cells)
 }
 
 /// Workspace › Insights over the title and what it covers.
@@ -985,11 +1030,44 @@ fn menu_panel(
     menu::under(36., menu::Side::Right, panel)
 }
 
-/// The measures as tabs, the picked one raised with an accent edge (`Insights.dc.html:107-111`).
+/// A measure's value with its trend beside it.
+fn tile_value(value: String, spark: Option<AnyElement>, page: &tokens::PageColors) -> Div {
+    div()
+        .flex()
+        .items_end()
+        .justify_between()
+        .gap(px(10.))
+        .h(px(26.))
+        .child(
+            div()
+                .flex_none()
+                .max_w_full()
+                .truncate()
+                .text_size(px(20.))
+                .line_height(px(26.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .font_features(theme::tabular())
+                .text_color(page.tx)
+                .child(value),
+        )
+        .children(spark.map(|spark| {
+            // Taller than its row on purpose: it reaches into the tile's padding.
+            div()
+                .flex_basis(px(112.))
+                .flex_shrink(1.)
+                .min_w(px(40.))
+                .h(px(34.))
+                .mb(px(-8.))
+                .child(spark)
+        }))
+}
+
+/// The measures as tabs, the picked one raised with an accent edge; one under the other on a
+/// `thin` page (`Insights.dc.html:107-111`).
 fn strip(
     measures: &[Measure],
     metric: Metric,
-    focus: &[FocusHandle; 3],
+    (focus, thin): (&[FocusHandle; 3], bool),
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
@@ -1001,9 +1079,9 @@ fn strip(
         .map(|(at, (m, focus))| {
             let on = m.metric == metric;
             let kind = m.metric;
-            let top = m.weekly.iter().flatten().copied().max().unwrap_or(0).max(1);
-            let last = m.weekly.last().copied().flatten().unwrap_or(0);
-            let meter = ui::frac(i64::from(last) * 100, i64::from(top) * 114);
+            let known: Vec<i64> = m.weekly.iter().flatten().map(|n| i64::from(*n)).collect();
+            let ink = if on { page.acc } else { page.mu2 };
+            let spark = trend::trend(format!("insights-spark-{}", kind.key()), &known, 34., ink);
             let (change, good) = m.change.clone().unwrap_or_default();
             let label = if change.is_empty() {
                 format!("{}, {}", kind.name(), m.value)
@@ -1018,18 +1096,24 @@ fn strip(
                 .aria_selected(on)
                 .track_focus(focus)
                 .relative()
-                .flex_1()
-                .min_w_0()
-                .pt(px(13.))
+                .when(!thin, |tile| tile.flex_1().min_w_0())
+                .pt(px(12.))
                 .px(px(16.))
-                .pb(px(15.))
+                .pb(px(14.))
                 .flex()
                 .flex_col()
                 .gap(px(8.))
                 .cursor_pointer()
                 .bg(if on { page.card } else { page.thead })
                 .hover(move |tile| tile.bg(page.row_hov_card))
-                .when(at > 0, |tile| tile.border_l_1().border_color(page.b1))
+                .when(at > 0, |tile| {
+                    let tile = tile.border_color(page.b1);
+                    if thin {
+                        tile.border_t_1()
+                    } else {
+                        tile.border_l_1()
+                    }
+                })
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_metric(kind, cx)))
                 .when(on, |tile| {
                     tile.child(
@@ -1063,22 +1147,14 @@ fn strip(
                                 .child(change),
                         ),
                 )
-                .child(
-                    div()
-                        .text_size(px(20.))
-                        .line_height(px(26.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .font_features(theme::tabular())
-                        .text_color(page.tx)
-                        .child(m.value.clone()),
-                )
-                .child(meter_bar(meter, on, &page))
+                .child(tile_value(m.value.clone(), spark, &page))
         });
     div()
         .id("insights-measures")
         .role(Role::TabList)
         .aria_label("Pick a measure")
         .flex()
+        .when(thin, Styled::flex_col)
         .rounded(px(14.))
         .border_1()
         .border_color(page.b1)
@@ -1088,196 +1164,7 @@ fn strip(
         .children(ui::corners(14., page.b1, p.surface))
 }
 
-/// The meter under a measure: this week against the top of its scale.
-fn meter_bar(fraction: f32, on: bool, page: &tokens::PageColors) -> Div {
-    div()
-        .h(px(5.))
-        .rounded(px(3.))
-        .bg(page.track)
-        .overflow_hidden()
-        .child(
-            div()
-                .h_full()
-                .rounded(px(3.))
-                .w(relative(fraction))
-                .bg(if on { page.acc } else { page.b4 }),
-        )
-}
-
-/// Bars rise to this height at the top of the scale (`Insights.dc.html:292`).
-const BAR_MAX: f32 = 203.;
-/// The week label and its gap under the bars.
-const UNDER: f32 = 23.;
-
-/// A dashed level line across its box.
-fn dashed(colour: Rgba) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, (), window, _| {
-            let mut dash = PathBuilder::stroke(px(1.5)).dash_array(&[px(4.), px(3.)]);
-            let y = bounds.origin.y + bounds.size.height / 2.;
-            dash.move_to(point(bounds.origin.x, y));
-            dash.line_to(point(bounds.origin.x + bounds.size.width, y));
-            if let Ok(path) = dash.build() {
-                window.paint_path(path, colour);
-            }
-        },
-    )
-    .size_full()
-}
-
-/// The dashed average or median across the bars, its label above its left end.
-fn reference_line(text: String, bottom: f32, page: &tokens::PageColors) -> Div {
-    div()
-        .absolute()
-        .left_0()
-        .right_0()
-        .bottom(px(bottom))
-        .h(px(1.5))
-        .child(dashed(page.mu2))
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .bottom(px(4.))
-                .px(px(6.))
-                .rounded(px(5.))
-                .bg(page.card)
-                .text_size(px(11.5))
-                .line_height(px(17.))
-                .text_color(page.mu)
-                .child(text),
-        )
-}
-
-/// Two cards side by side, or one under the other on a narrow page.
-fn pair(left: impl IntoElement, right: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .gap(px(16.))
-        .child(half_page().child(left))
-        .child(half_page().child(right))
-}
-
-/// The tasks by status, and how long each finished one took.
-fn flow_row(
-    ready: &Ready,
-    weeks: (&[Day], Day),
-    hov: Option<(Part, usize)>,
-    p: &theme::Palette,
-    cx: &mut Context<Workspace>,
-) -> Div {
-    pair(
-        motion::rise_in(
-            "insights-flow-in",
-            zone("insights-flow", p, |p| {
-                charts::flow_card(&ready.flow, weeks, Part::Flow.at(hov), p, cx)
-            }),
-            0,
-        ),
-        motion::rise_in(
-            "insights-finish-in",
-            zone("insights-finish", p, |p| {
-                charts::finish_card(&ready.done, weeks, Part::Dot.at(hov), p, cx)
-            }),
-            40,
-        ),
-    )
-}
-
-/// Where the time went between start and done, and who has work in progress; `one` project or all.
-fn stages_row(ready: &Ready, one: bool, p: &theme::Palette) -> Div {
-    let hours: Vec<u32> = ready.done.iter().map(|(_, hours)| *hours).collect();
-    let median = percentile(&hours, 50).map(days_tenths);
-    pair(
-        motion::rise_in(
-            "insights-stages-in",
-            zone("insights-stages", p, |p| {
-                stages::stages_card(&ready.stages, median, p)
-            }),
-            70,
-        ),
-        motion::rise_in(
-            "insights-people-in",
-            zone("insights-people", p, |p| {
-                stages::people_card(&ready.people, one, p)
-            }),
-            100,
-        ),
-    )
-}
-
-/// One of two charts side by side, as tall as the other; a grid of one, so its card fills it.
-fn half_page() -> Div {
-    div()
-        .flex_1()
-        .min_w(px(charts::HALF_PAGE))
-        .grid()
-        .grid_cols(1)
-}
-
-/// A chart's card.
-fn card(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    page: &tokens::PageColors,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
-        .role(Role::Group)
-        .aria_label(label)
-        .rounded(px(14.))
-        .border_1()
-        .border_color(page.b1)
-        .bg(page.card)
-        .pt(px(13.))
-        .px(px(16.))
-        .pb(px(14.))
-        .flex()
-        .flex_col()
-        .gap(px(14.))
-}
-
-/// A chart's title and what it counts, and at the right what its pointer or latest week says.
-fn card_head(
-    (title, sub): (&'static str, impl Into<SharedString>),
-    right: Div,
-    page: &tokens::PageColors,
-) -> Div {
-    div()
-        .min_h(px(30.))
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_x(px(12.))
-        .gap_y(px(8.))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(140.))
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(page.tx)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(page.mu)
-                        .child(sub.into()),
-                ),
-        )
-        .child(right)
-}
-
-/// The hovered or latest week and its value.
+/// A week and its value.
 fn week_value(label: String, value: String, page: &tokens::PageColors) -> Div {
     div()
         .flex()
@@ -1294,110 +1181,78 @@ fn week_value(label: String, value: String, page: &tokens::PageColors) -> Div {
         )
 }
 
-/// The picked measure week by week, the last four in the accent, with its dashed reference
-/// (`Insights.dc.html:113-118`).
+/// The picked measure week by week, with its average or median dashed
+/// (`Insights.dc.html:113-121`).
 fn weekly_card(
     m: &Measure,
-    (weeks, hov): (u16, Option<usize>),
-    today: Day,
+    (starts, today): (&[Day], Day),
+    thin: bool,
     p: &theme::Palette,
-    cx: &mut Context<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
     let (title, sub) = m.metric.chart();
-    let skip = usize::from(WEEKS - weeks);
-    let starts = week_starts(today);
-    let top = i64::from(m.weekly.iter().flatten().copied().max().unwrap_or(0).max(1)) * 114;
-    let height = |tenths: u32| ui::frac(i64::from(tenths) * 100, top) * BAR_MAX;
-    let shown = hov.unwrap_or(usize::from(weeks) - 1);
-    let head_label = if hov.is_some() {
-        format!("Week of {}", date_text(starts[skip + shown], today))
-    } else {
-        "This week".to_owned()
+    let weekly = &m.weekly[m.weekly.len() - starts.len()..];
+    let known = weekly.iter().flatten().copied().max().unwrap_or(0);
+    let top = axis_top(known.div_ceil(10).into());
+    let scale = i64::try_from(top).unwrap_or(i64::MAX).saturating_mul(10);
+    let point = |tenths: u32| {
+        (
+            ui::share(tenths.into(), scale),
+            m.metric.value_text(Some(tenths)),
+        )
     };
-    let head_value = m.metric.value_text(m.weekly[skip + shown]);
-    let bars = (skip..usize::from(WEEKS)).enumerate().map(|(at, w)| {
-        let value = m.weekly[w];
-        let label = date_text(starts[w], today);
-        let dim = hov.is_some_and(|h| h != at);
-        div()
-            .id(("insights-week", at))
-            .role(Role::Image)
-            .aria_label(SharedString::from(format!(
-                "Week of {label}, {}",
-                m.metric.value_text(value)
-            )))
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_end()
-            .gap(px(9.))
-            .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
-                this.hover_chart(Part::Week, at, *inside, cx);
-            }))
-            .child(
-                div()
-                    .w_full()
-                    .h(px(height(value.unwrap_or(0)).max(3.)))
-                    .rounded_t(px(8.))
-                    .rounded_b(px(4.))
-                    .bg(if w >= 4 { page.acc } else { page.b4 })
-                    .opacity(if dim { 0.5 } else { 1. }),
-            )
-            .child(
-                div()
-                    .h(px(14.))
-                    .text_size(px(11.5))
-                    .text_color(if at == shown { page.tx } else { page.mu })
-                    .child(label),
-            )
-    });
-    let reference = m
-        .reference
-        .clone()
-        .map(|(text, tenths)| reference_line(text, height(tenths) + UNDER, &page));
-    let legend = div()
-        .flex()
-        .flex_wrap()
-        .gap_x(px(16.))
-        .gap_y(px(6.))
-        .text_size(px(12.))
-        .text_color(page.mu)
-        .child(swatch(page.acc, "Last 4 weeks"))
-        .when(weeks == WEEKS, |row| {
-            row.child(swatch(page.b4, "The 4 weeks before"))
+    let mut lines = vec![area::Line {
+        name: m.metric.name().into(),
+        ink: page.acc,
+        points: weekly.iter().map(|n| n.map(point)).collect(),
+        quiet: false,
+    }];
+    let mut names = vec![("Each week", page.acc, false)];
+    if let Some((name, tenths)) = m.reference {
+        let value = ui::share(tenths.into(), scale);
+        lines.push(area::Line {
+            name: name.into(),
+            ink: page.mu2,
+            points: vec![Some((value, tenths_text(tenths))); starts.len()],
+            quiet: true,
         });
+        names.push((name, page.mu2, true));
+    }
+    let chart = Area {
+        id: "insights-weeks",
+        label: format!("{title}, week by week"),
+        play: format!("{}-{}", m.metric.key(), starts.len()),
+        plot: 224.,
+        look: Look::Filled(34.),
+        grid: area::grid(top, |n| n.to_string()),
+        steps: starts
+            .iter()
+            .map(|day| {
+                let day = date_text(*day, today);
+                Step {
+                    long: format!("Week of {day}"),
+                    short: day,
+                }
+            })
+            .collect(),
+        lines,
+        over: None,
+        thin,
+    };
+    let now = m.metric.value_text(weekly.last().copied().flatten());
     card(
         "insights-weekly",
         format!("{} by week", m.metric.name()),
         &page,
     )
+    .h_full()
     .child(card_head(
         (title, sub),
-        week_value(head_label, head_value, &page),
+        week_value("This week".to_owned(), now, &page),
         &page,
     ))
-    .child(
-        div()
-            .relative()
-            .h(px(226.))
-            .flex()
-            .items_end()
-            .gap(px(10.))
-            .children(bars)
-            .children(reference),
-    )
-    .child(legend)
-}
-
-fn swatch(colour: Rgba, text: &'static str) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .child(div().size(px(9.)).rounded(px(3.)).bg(colour))
-        .child(text)
+    .child(chart.render(&page, window, cx))
+    .child(legend(&names, &page))
 }

@@ -2,7 +2,7 @@
 //! that stand, and all that happened, for every link that names one of the project's tasks.
 use client::now_ms;
 
-use domain::{Day, GitLinkId, HookHealth, IssueId, ProjectId, RepoId, weekly_throughput};
+use domain::{Day, GitLinkId, HookHealth, IssueId, ProjectId, RepoId};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ClipboardItem, Div, FontWeight, Role, SharedString, Stateful,
     Window, div, prelude::*, relative, transparent_black,
@@ -14,7 +14,7 @@ use super::{
         Workspace,
         planning::{date_text, today},
         sprints::{
-            kit::{self, Figure},
+            kit,
             lines::{Line, Rows, lines},
             menu::{self, Look, Row},
             mono,
@@ -22,9 +22,11 @@ use super::{
         },
     },
     Screen,
+    charts::Seen,
 };
 use crate::theme::wave::zone;
 use crate::{
+    components::charts::trend::trend,
     components::segmented::{self, Size},
     icons::Icon,
     scale::px,
@@ -60,18 +62,18 @@ const GROUPS: [&str; 2] = ["Open", "Drafts"];
 
 /// One link as a row shows it.
 #[derive(Clone)]
-struct Link {
-    id: GitLinkId,
-    kind: GitKind,
-    repo: RepoId,
+pub(super) struct Link {
+    pub(super) id: GitLinkId,
+    pub(super) kind: GitKind,
+    pub(super) repo: RepoId,
     /// The pull request's number, the branch or the commit's hash.
-    external: String,
+    pub(super) external: String,
     title: String,
-    state: GitState,
+    pub(super) state: GitState,
     url: String,
     issue: IssueId,
     issue_key: String,
-    updated_ms: i64,
+    pub(super) updated_ms: i64,
 }
 
 impl Link {
@@ -232,6 +234,8 @@ pub(super) struct Lists {
     pub(super) strip: Stateful<Div>,
     pub(super) toolbar: Div,
     pub(super) list: Option<Stateful<Div>>,
+    /// What the charts under the pull requests draw.
+    pub(super) seen: Seen,
 }
 
 pub(super) fn render(
@@ -243,7 +247,8 @@ pub(super) fn render(
     cx: &mut Context<Workspace>,
 ) -> Option<Lists> {
     let all = links(this, project);
-    let strip = zone("git-summary", p, |p| strip(&all, p));
+    let seen = Seen::of(&all);
+    let strip = zone("git-summary", p, |p| strip(&all, &seen, p));
     let counts = [
         all.iter().filter(|link| link.open_pull()).count(),
         all.iter().filter(|link| link.standing_branch()).count(),
@@ -275,26 +280,22 @@ pub(super) fn render(
         strip,
         toolbar,
         list,
+        seen,
     })
 }
 
 /// Open pull requests, and those merged in the last seven days against the seven before
 /// (`GitHub.dc.html:323`).
-fn strip(all: &[Link], p: &Palette) -> Stateful<Div> {
+fn strip(all: &[Link], seen: &Seen, p: &Palette) -> Stateful<Div> {
     let page = tokens::page(p.mode);
     let open = all.iter().filter(|link| link.open_pull()).count();
     let drafts = all
         .iter()
         .filter(|link| link.open_pull() && link.state == GitState::Draft)
         .count();
-    let merged: Vec<Day> = all
-        .iter()
-        .filter(|link| link.kind == GitKind::Pull && link.state == GitState::Merged)
-        .map(|link| Day::from_ms(link.updated_ms))
-        .collect();
-    let weeks = weekly_throughput(&merged, today(), 2);
+    let weeks = seen.merged_weekly();
     let (before, now) = match weeks[..] {
-        [before, now] => (before, now),
+        [.., before, now] => (before, now),
         _ => (0, 0),
     };
     let (meta, meta_ink) = match now.cmp(&before) {
@@ -303,38 +304,36 @@ fn strip(all: &[Link], p: &Palette) -> Stateful<Div> {
         std::cmp::Ordering::Equal => ("Same as last week".to_owned(), page.mu),
     };
     let open_share = i64::try_from(open).unwrap_or(i64::MAX);
-    kit::figures(
-        "git-summary",
-        "Code review at a glance",
-        [
-            Figure {
-                name: "Open".into(),
-                meta: if drafts == 1 {
-                    "1 draft".to_owned()
-                } else {
-                    format!("{drafts} drafts")
-                },
-                meta_ink: page.mu,
-                value: if open == 1 {
-                    "1 pull request".to_owned()
-                } else {
-                    format!("{open} pull requests")
-                },
-                // The bars fill at the design's 6 open and 10 merged.
-                parts: vec![(ui::share(open_share, 6), page.b4)],
-                mark: None,
-            },
-            Figure {
-                name: "Merged this week".into(),
-                meta,
-                meta_ink,
-                value: now.to_string(),
-                parts: vec![(ui::share(now.into(), 10), tokens::MARK_DONE)],
-                mark: None,
-            },
-        ],
-        p,
-    )
+    let drafts = if drafts == 1 {
+        "1 draft".to_owned()
+    } else {
+        format!("{drafts} drafts")
+    };
+    let pulls = if open == 1 {
+        "1 pull request".to_owned()
+    } else {
+        format!("{open} pull requests")
+    };
+    // The bar fills at the design's 6 open.
+    let track = ui::meter_marked(&[(ui::share(open_share, 6), page.b4)], &[], p);
+    let weekly: Vec<i64> = weeks.iter().map(|n| i64::from(*n)).collect();
+    let trend = trend(
+        "git-merged-trend".to_owned(),
+        &weekly,
+        34.,
+        tokens::MARK_DONE,
+    );
+    ui::strip("git-summary", p)
+        .role(Role::Group)
+        .aria_label("Code review at a glance")
+        .child(ui::stat("Open", pulls, (drafts, page.mu), track, p))
+        .child(ui::stat_trend(
+            "Merged this week",
+            now.to_string(),
+            (meta, meta_ink),
+            trend,
+            p,
+        ))
 }
 
 /// The tabs, and on Pull requests the search and the repository.
@@ -388,7 +387,12 @@ fn toolbar(
         .flex_wrap()
         .items_center()
         .gap(px(10.))
-        .child(segmented::track("git-tabs", "GitHub", Size::Large, p.mode).children(tabs))
+        .child(
+            segmented::track("git-tabs", "GitHub", Size::Large, p.mode)
+                .max_w_full()
+                .flex_wrap()
+                .children(tabs),
+        )
         .child(div().flex_1());
     if tab != Tab::Pulls {
         return bar;

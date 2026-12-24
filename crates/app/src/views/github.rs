@@ -4,6 +4,7 @@
 //! lists the branches, pull requests and commits that name the issue; Shift+B copies a branch
 //! name for it. GitHub does the linking: this file only shows it.
 mod activity;
+mod charts;
 mod connect;
 
 pub(in crate::views) use connect::Connect;
@@ -610,12 +611,16 @@ pub(super) fn render(
             &tokens::page(p.mode),
         )
     });
+    let connected = !repos.is_empty();
+    let width = this.page_width(window);
     let lists = activity::render(this, project, may, window, &p, cx)?;
     let body = match lists.list {
         Some(list) => rise("git-list-in", list, 0).into_any_element(),
         None => settings(this, &key, repos, (may, window), cx)?.into_any_element(),
     };
     let screen = this.github.as_ref()?;
+    let charts = (connected && screen.tab == activity::Tab::Pulls)
+        .then(|| charts::render(&lists.seen, width, &p, window, cx));
     Some(
         div()
             .id("github")
@@ -639,7 +644,8 @@ pub(super) fn render(
                     .child(header)
                     .child(rise("git-summary-in", lists.strip, 0))
                     .child(lists.toolbar)
-                    .child(body),
+                    .child(body)
+                    .children(charts),
             )
             .into_any_element(),
     )
