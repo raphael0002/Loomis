@@ -1,31 +1,38 @@
-//! My tasks' state and what changes it: tabs, search, grouping, selection, the compose bar and
-//! drops (`design/v3/source/MyTasks.dc.html:215-319`). `page.rs` draws it.
-use std::collections::{HashMap, HashSet};
+//! My tasks' state and what changes it: tabs, search, grouping, sorting, the compose bar and
+//! drops. `page.rs` draws it with the project page's own board and table, which work on
+//! [`Workspace`]'s `board` and `list`: while My tasks is open those two are its own, and the
+//! project's wait in [`Work`].
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+    mem,
+};
 
 use domain::{
-    BulkMove, Day, DueGroup, IssueId, Priority, ProjectId, StatusCategory, WEEK_TARGET_MINUTES,
-    WorkflowStateId, Workload,
+    Day, DueGroup, IssueId, Layout, Priority, ProjectId, StatusCategory, WEEK_TARGET_MINUTES,
+    WorkflowStateId, Workload, priority_rank,
 };
 use gpui_kit::{
-    Entity, FocusHandle, Focusable, ScrollHandle, Subscription, Window,
+    App, Entity, FocusHandle, Focusable, SharedString, Subscription, Window,
     component::input::{InputEvent, InputState},
     prelude::*,
 };
-use protocol::{IssuePatch, Op, Set};
+use protocol::{IssuePatch, IssueRow, Op, Set};
 
 use super::{
     super::{
         Workspace,
-        list::move_target,
+        board::Board,
+        list::{Group, GroupKey, Heading, IssueList},
         menu::Menu,
         panel::{Property, priority_label},
         picker::Value,
         planning::{date_text, issue_key, today},
         refused,
     },
-    Target,
+    Kind as Screen,
     menu::Kind,
-    task::{Mine, mine, statuses},
+    task::{Mine, mine},
 };
 use crate::theme::StatusLook;
 
@@ -35,7 +42,7 @@ pub(super) enum Tab {
     Done,
 }
 
-/// What the groups go by.
+/// What the list's groups go by. The board's columns are always the statuses.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum By {
     Due,
@@ -57,64 +64,55 @@ impl By {
     }
 }
 
-/// The four looks a status takes, by [`StatusLook::slot`].
-pub(super) const STAGES: [&str; 4] = ["To do", "In progress", "In review", "Done"];
-const DONE: usize = 3;
+/// The order inside a group or column. Nobody drags it: sort keys belong to one project.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sort {
+    Due,
+    Priority,
+    Newest,
+}
+
+impl Sort {
+    pub(super) const ALL: [Self; 3] = [Self::Due, Self::Priority, Self::Newest];
+
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Self::Due => "Due date",
+            Self::Priority => "Priority",
+            Self::Newest => "Newest",
+        }
+    }
+}
+
+const fn look(category: StatusCategory, review: bool) -> StatusLook {
+    StatusLook { category, review }
+}
+
+/// What a status is in any project, in workflow order: the board's columns.
+pub(super) const STAGES: [(StatusLook, &str); 6] = [
+    (look(StatusCategory::Backlog, false), "Backlog"),
+    (look(StatusCategory::Todo, false), "To do"),
+    (look(StatusCategory::InProgress, false), "In progress"),
+    (look(StatusCategory::InProgress, true), "In review"),
+    (look(StatusCategory::Done, false), "Done"),
+    (look(StatusCategory::Canceled, false), "Canceled"),
+];
+
+pub(super) fn stage_name(stage: StatusLook) -> &'static str {
+    let named = STAGES.iter().find(|(look, _)| *look == stage);
+    named.map_or("", |(_, name)| name)
+}
 
 /// A day's share of the week Home measures against.
 pub(super) const DAY_TARGET: u32 = WEEK_TARGET_MINUTES / 5;
-
-/// Which group: its place in a drop, a fold and the + button.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Key {
-    Due(DueGroup),
-    Stage(usize),
-    Project(ProjectId),
-    Priority(Priority),
-    Finished,
-}
-
-impl Key {
-    /// Whether tasks can be dropped here. A task's project never changes, and nothing is made
-    /// overdue or finished by a drop.
-    pub(super) fn takes(self) -> bool {
-        !matches!(
-            self,
-            Self::Due(DueGroup::Overdue) | Self::Project(_) | Self::Finished
-        )
-    }
-
-    /// Whether the board keeps the column with nothing in it (`MyTasks.dc.html:304`).
-    fn stays(self) -> bool {
-        !matches!(
-            self,
-            Self::Due(DueGroup::Overdue | DueGroup::Undated)
-                | Self::Priority(Priority::Urgent | Priority::None)
-                | Self::Finished
-        )
-    }
-}
-
-/// What a group's heading draws before its name.
-pub(super) enum Mark {
-    None,
-    Stage(usize),
-    /// A project's colour, as stored.
-    Dot(String),
-}
-
-pub(super) struct Group {
-    pub(super) key: Key,
-    pub(super) name: String,
-    pub(super) mark: Mark,
-    pub(super) ids: Vec<IssueId>,
-}
 
 /// The bar New task opens: the task being typed, and where and when it goes.
 pub(super) struct Compose {
     pub(super) field: Entity<InputState>,
     pub(super) project: ProjectId,
     pub(super) due: Option<Day>,
+    /// The board column whose + opened it; without one a task starts where its project's do.
+    pub(super) stage: Option<StatusLook>,
     _events: Subscription,
 }
 
@@ -124,17 +122,17 @@ pub(in crate::views) struct Work {
     pub(super) tabs: [FocusHandle; 2],
     pub(super) search: Entity<InputState>,
     pub(super) by: By,
-    pub(super) board: bool,
+    pub(super) sort: Sort,
+    pub(super) layout: Layout,
     /// List and Board.
-    pub(super) views: [FocusHandle; 2],
-    pub(super) chosen: HashSet<IssueId>,
-    /// The board's own scroll, sideways.
-    pub(super) across: ScrollHandle,
-    pub(super) folded: HashSet<Key>,
-    /// How many cards a board column shows, once it was asked for more than the first ones.
-    pub(super) longer: HashMap<Key, usize>,
-    /// The task being dragged, drawn faint where it was.
-    pub(super) dragged: Option<IssueId>,
+    pub(super) layouts: [FocusHandle; 2],
+    /// The project's board and list while this page is open.
+    aside: (Board, IssueList),
+    shown: Shown,
+    /// What `shown` was read for: the model's version, the layout and the view.
+    read: Option<(u64, Layout, View)>,
+    /// Bumped when the view changes, so the board and list start at the top again.
+    rev: u64,
     pub(super) compose: Option<Compose>,
     pub(super) menu: Menu<Kind>,
     /// The buttons that open the menus, by [`Kind::at`].
@@ -142,9 +140,20 @@ pub(in crate::views) struct Work {
     _events: Subscription,
 }
 
+/// What the page is narrowed, grouped and sorted by, on which day.
+#[derive(Clone, PartialEq, Eq)]
+struct View {
+    tab: Tab,
+    by: By,
+    sort: Sort,
+    query: String,
+    today: Day,
+}
+
 /// What the page shows, read from the model in one go.
+#[derive(Default)]
 pub(super) struct Shown {
-    pub(super) groups: Vec<Group>,
+    groups: Vec<Group>,
     /// Under Assigned and Done, whatever the search.
     pub(super) counts: [usize; 2],
     pub(super) load: Workload,
@@ -156,7 +165,7 @@ pub(super) struct Shown {
 
 impl Work {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search my tasks"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search tasks"));
         let events = cx.subscribe(&search, |_, _, event, cx| match event {
             InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
             InputEvent::PressEnter { .. } => {}
@@ -166,13 +175,13 @@ impl Work {
             tabs: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             search,
             by: By::Due,
-            board: false,
-            views: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
-            chosen: HashSet::new(),
-            across: ScrollHandle::new(),
-            folded: HashSet::new(),
-            longer: HashMap::new(),
-            dragged: None,
+            sort: Sort::Due,
+            layout: Layout::List,
+            layouts: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            aside: (Board::new(), IssueList::new(cx)),
+            shown: Shown::default(),
+            read: None,
+            rev: 0,
             compose: None,
             menu: Menu::new(),
             buttons: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -180,28 +189,68 @@ impl Work {
         }
     }
 
-    /// The rows J and K walk: all of the board's, the unfolded ones of the list's.
-    pub(super) fn order(&self, groups: &[Group]) -> Vec<Target> {
-        groups
-            .iter()
-            .filter(|group| self.board || !self.folded.contains(&group.key))
-            .flat_map(|group| group.ids.iter().copied().map(Target::Issue))
-            .collect()
+    pub(super) const fn shown(&self) -> &Shown {
+        &self.shown
+    }
+
+    /// Whether the list has nothing under this tab and search.
+    pub(super) const fn is_empty(&self) -> bool {
+        self.shown.groups.is_empty()
     }
 }
 
+/// A task's place in its group or column: what [`Sort`] goes by, then the earliest due, then its
+/// key. Finished work goes newest first instead of by a date that no longer matters.
+type Rank<'a> = (
+    u8,
+    bool,
+    Option<Day>,
+    Reverse<Option<IssueId>>,
+    &'a str,
+    u32,
+);
+
+fn rank<'a>(sort: Sort, open: bool, issue: &IssueRow, project: &'a str) -> Rank<'a> {
+    if sort == Sort::Newest || (sort == Sort::Due && !open) {
+        return (0, false, None, Reverse(Some(issue.id)), "", 0);
+    }
+    let first = if sort == Sort::Priority {
+        priority_rank(issue.priority)
+    } else {
+        0
+    };
+    let due = issue.due;
+    (
+        first,
+        due.is_none(),
+        due,
+        Reverse(None),
+        project,
+        issue.number,
+    )
+}
+
 /// The key a task falls under.
-fn key_of(task: &Mine, by: By, today: Day) -> Key {
+fn key_of(task: &Mine, by: By, today: Day) -> GroupKey {
     match by {
-        By::Due => Key::Due(DueGroup::of(task.issue.due, today)),
-        By::Status => Key::Stage(StatusLook::of(task.state).slot()),
-        By::Project => Key::Project(task.project.id),
-        By::Priority => Key::Priority(task.issue.priority),
+        By::Due => GroupKey::Due(DueGroup::of(task.issue.due, today)),
+        By::Status => GroupKey::Stage(StatusLook::of(task.state)),
+        By::Project => GroupKey::Project(task.project.id),
+        By::Priority => GroupKey::Priority(task.issue.priority),
+    }
+}
+
+fn heading(name: impl Into<SharedString>) -> Heading {
+    Heading {
+        name: name.into(),
+        icon: None,
+        colour: None,
+        description: None,
     }
 }
 
 /// Every group there can be, in order, before any task is in it.
-fn headings(by: By, tasks: &[&Mine]) -> Vec<(Key, String, Mark)> {
+fn headings(by: By, tasks: &[&Mine]) -> Vec<(GroupKey, Heading)> {
     match by {
         By::Due => DueGroup::ALL
             .map(|group| {
@@ -212,12 +261,18 @@ fn headings(by: By, tasks: &[&Mine]) -> Vec<(Key, String, Mark)> {
                     DueGroup::Later => "Later",
                     DueGroup::Undated => "No date",
                 };
-                (Key::Due(group), name.to_owned(), Mark::None)
+                (GroupKey::Due(group), heading(name))
             })
             .into(),
-        By::Status => (0..DONE)
-            .map(|at| (Key::Stage(at), STAGES[at].to_owned(), Mark::Stage(at)))
-            .collect(),
+        By::Status => STAGES
+            .map(|(stage, name)| {
+                let heading = Heading {
+                    icon: Some(stage),
+                    ..heading(name)
+                };
+                (GroupKey::Stage(stage), heading)
+            })
+            .into(),
         By::Project => {
             let mut projects: Vec<_> = tasks.iter().map(|task| task.project).collect();
             projects.sort_by(|a, b| a.name.cmp(&b.name).then(a.key.cmp(&b.key)));
@@ -225,8 +280,11 @@ fn headings(by: By, tasks: &[&Mine]) -> Vec<(Key, String, Mark)> {
             projects
                 .into_iter()
                 .map(|project| {
-                    let mark = Mark::Dot(project.color.clone());
-                    (Key::Project(project.id), project.name.clone(), mark)
+                    let heading = Heading {
+                        colour: Some(project.color.clone().into()),
+                        ..heading(project.name.clone())
+                    };
+                    (GroupKey::Project(project.id), heading)
                 })
                 .collect()
         }
@@ -237,68 +295,78 @@ fn headings(by: By, tasks: &[&Mine]) -> Vec<(Key, String, Mark)> {
             Priority::Low,
             Priority::None,
         ]
-        .map(|level| {
-            let name = priority_label(level).to_owned();
-            (Key::Priority(level), name, Mark::None)
-        })
+        .map(|level| (GroupKey::Priority(level), heading(priority_label(level))))
         .into(),
     }
 }
 
-/// `tasks` in their groups, earliest due first in each; groups with none go, but for the board's
-/// standing columns.
-fn grouped(mut tasks: Vec<&Mine>, by: By, board: bool, today: Day) -> Vec<Group> {
-    tasks.sort_by_key(|task| {
-        let due = task.issue.due;
-        (due.is_none(), due, &task.project.key, task.issue.number)
-    });
-    let mut under: HashMap<Key, Vec<IssueId>> = HashMap::new();
+/// `tasks` in their groups, sorted in each. The board keeps its empty columns; the list has no
+/// empty groups.
+fn grouped(mut tasks: Vec<&Mine>, view: &View, layout: Layout) -> Vec<Group> {
+    tasks.sort_by_cached_key(|task| rank(view.sort, task.is_open(), task.issue, &task.project.key));
+    let ids = |tasks: &[&Mine]| tasks.iter().map(|task| task.issue.id).collect();
+    if layout == Layout::List && view.tab == Tab::Done {
+        if tasks.is_empty() {
+            return Vec::new();
+        }
+        return vec![Group {
+            key: GroupKey::Finished,
+            heading: heading("Finished"),
+            ids: ids(&tasks),
+        }];
+    }
+    let by = match layout {
+        Layout::Board => By::Status,
+        Layout::List => view.by,
+    };
+    let mut under: HashMap<GroupKey, Vec<&Mine>> = HashMap::new();
     for task in &tasks {
-        let ids = under.entry(key_of(task, by, today)).or_default();
-        ids.push(task.issue.id);
+        let key = key_of(task, by, view.today);
+        under.entry(key).or_default().push(task);
     }
     headings(by, &tasks)
         .into_iter()
-        .filter_map(|(key, name, mark)| {
-            let ids = under.remove(&key).unwrap_or_default();
-            (!ids.is_empty() || (board && key.stays())).then_some(Group {
-                key,
-                name,
-                mark,
-                ids,
-            })
+        .map(|(key, heading)| Group {
+            key,
+            heading,
+            ids: ids(&under.remove(&key).unwrap_or_default()),
         })
+        .filter(|group| layout == Layout::Board || !group.ids.is_empty())
         .collect()
 }
 
-/// The status in `project` that stands for a stage; `None` when it has none.
-fn stage_state(model: &client::Model, project: ProjectId, stage: usize) -> Option<WorkflowStateId> {
-    match stage {
-        0 => domain::start_state(&statuses(model, project)),
-        2 => move_target(model, project, BulkMove::Review),
-        DONE => move_target(model, project, BulkMove::Done),
-        _ => model
-            .states()
-            .filter(|state| state.project == project && StatusLook::of(state).slot() == 1)
-            .min_by(|a, b| a.sort_key.cmp(&b.sort_key))
-            .map(|state| state.id),
-    }
+/// The status in `project` that stands for `stage`; `None` when it has none.
+fn stage_state(
+    model: &client::Model,
+    project: ProjectId,
+    stage: StatusLook,
+) -> Option<WorkflowStateId> {
+    model
+        .states()
+        .filter(|state| state.project == project && StatusLook::of(state) == stage)
+        .min_by(|a, b| a.sort_key.cmp(&b.sort_key))
+        .map(|state| state.id)
 }
 
+/// Why a task did not move to a status its project does not have.
+const NO_STATUS: &str = "This project has no such status.";
+
 /// What putting `keys` in the group `key` says: "WEB-1 moved to In review".
-fn moved_text(keys: &[String], key: Key, today: Day) -> String {
+fn moved_text(keys: &[String], key: GroupKey, today: Day) -> String {
     let who = match keys {
         [key] => key.clone(),
         keys => format!("{} tasks", keys.len()),
     };
     match key {
-        Key::Due(group) => match group.date(today) {
+        GroupKey::Due(group) => match group.date(today) {
             Some(day) => format!("{who} due {}", date_text(day, today)),
             None => format!("Due date removed from {who}"),
         },
-        Key::Stage(stage) => format!("{who} moved to {}", STAGES[stage]),
-        Key::Priority(level) => format!("{who} set to {}", priority_label(level).to_lowercase()),
-        Key::Project(_) | Key::Finished => who,
+        GroupKey::Stage(stage) => format!("{who} moved to {}", stage_name(stage)),
+        GroupKey::Priority(level) => {
+            format!("{who} set to {}", priority_label(level).to_lowercase())
+        }
+        _ => who,
     }
 }
 
@@ -311,16 +379,67 @@ impl Workspace {
         self.mine.as_mut()?.work.as_mut()
     }
 
-    pub(super) fn work_shown(&self, cx: &Context<Self>) -> Option<Shown> {
-        let work = self.work()?;
-        let today = today();
+    /// How My tasks is laid out, while it is open.
+    pub(in crate::views) fn work_layout(&self) -> Option<Layout> {
+        self.work().map(|work| work.layout)
+    }
+
+    /// Trades the board and list on screen with the ones My tasks keeps aside; run once as it
+    /// opens and once as it closes. Nothing on any other page.
+    pub(super) fn trade_views(&mut self) {
+        if let Some(work) = self.mine.as_mut().and_then(|mine| mine.work.as_mut()) {
+            mem::swap(&mut self.board, &mut work.aside.0);
+            mem::swap(&mut self.list, &mut work.aside.1);
+        }
+    }
+
+    /// Reads the page again when the model, the view or the day changed, and hands its groups to
+    /// the board or list on screen.
+    pub(super) fn refresh_work(&mut self, cx: &App) {
+        // Before the model, so a write in between is read next time.
+        let version = self.engine.watch().borrow().version;
+        let Some(work) = self.work() else {
+            return;
+        };
+        let layout = work.layout;
+        let view = View {
+            tab: work.tab,
+            by: work.by,
+            sort: work.sort,
+            query: work.search.read(cx).value().trim().to_lowercase(),
+            today: today(),
+        };
+        let now = (version, layout, view);
+        let read = (work.read.as_ref() != Some(&now)).then(|| self.read_work(&now.2, layout));
+        let Some(work) = self.mine.as_mut().and_then(|mine| mine.work.as_mut()) else {
+            return;
+        };
+        let built = |rev| (version, None, rev, now.2.today);
+        let built = if let Some(shown) = read {
+            work.shown = shown;
+            if work.read.as_ref().is_none_or(|(.., was)| *was != now.2) {
+                work.rev += 1;
+            }
+            let built = built(work.rev);
+            work.read = Some(now);
+            built
+        } else {
+            built(work.rev)
+        };
+        match layout {
+            Layout::List => self.list.show(&self.engine, built, &work.shown.groups),
+            Layout::Board => self.board.show(&self.engine, built, &work.shown.groups),
+        }
+    }
+
+    fn read_work(&self, view: &View, layout: Layout) -> Shown {
         let model = self.engine.model();
         let all = mine(&model);
         let (mut load, mut projects) = (Workload::default(), HashSet::new());
         for task in all.iter().filter(|task| task.is_open()) {
-            let review = StatusLook::of(task.state).slot() == 2;
+            let review = StatusLook::of(task.state).review;
             let (due, points) = (task.issue.due, task.issue.estimate);
-            load.add(task.state.category, review, due, points, today);
+            load.add(task.state.category, review, due, points, view.today);
             projects.insert(task.project.id);
         }
         let under = |tab: Tab, task: &Mine| match tab {
@@ -329,50 +448,29 @@ impl Workspace {
         };
         let counts = [Tab::Assigned, Tab::Done]
             .map(|tab| all.iter().filter(|task| under(tab, task)).count());
-        let query = work.search.read(cx).value().trim().to_lowercase();
-        let mut found: Vec<&Mine> = all
+        let found: Vec<&Mine> = all
             .iter()
-            .filter(|task| under(work.tab, task))
+            // The board has a column for finished work, so it needs no tabs.
+            .filter(|task| layout == Layout::Board || under(view.tab, task))
             .filter(|task| {
-                query.is_empty() || {
+                view.query.is_empty() || {
                     let key = issue_key(&model, task.issue);
                     let text = format!("{key} {} {}", task.issue.title, task.project.name);
-                    text.to_lowercase().contains(&query)
+                    text.to_lowercase().contains(&view.query)
                 }
             })
             .collect();
-        let groups = match work.tab {
-            Tab::Assigned => grouped(found, work.by, work.board, today),
-            Tab::Done if found.is_empty() => Vec::new(),
-            Tab::Done => {
-                // The newest first.
-                found.sort_by_key(|task| std::cmp::Reverse(task.issue.id));
-                vec![Group {
-                    key: Key::Finished,
-                    name: "Finished".to_owned(),
-                    mark: Mark::None,
-                    ids: found.iter().map(|task| task.issue.id).collect(),
-                }]
-            }
-        };
-        Some(Shown {
-            groups,
+        Shown {
+            groups: grouped(found, view, layout),
             counts,
             load,
             projects: projects.len(),
             logged: model
                 .my_entries()
-                .filter(|entry| entry.day == today)
+                .filter(|entry| entry.day == view.today)
                 .map(|entry| u32::from(entry.minutes))
                 .sum(),
-        })
-    }
-
-    /// The order J and K walk My tasks in.
-    pub(super) fn work_order(&self, cx: &Context<Self>) -> Vec<Target> {
-        self.work()
-            .zip(self.work_shown(cx))
-            .map_or_else(Vec::new, |(work, shown)| work.order(&shown.groups))
+        }
     }
 
     /// Esc on My tasks closes one thing: an open menu, the search's focus, the compose bar, the
@@ -381,12 +479,12 @@ impl Workspace {
         if self.close_work_menu(window, cx) {
             return true;
         }
-        let Some(work) = self.work_mut() else {
+        let Some(work) = self.mine.as_mut().and_then(|mine| mine.work.as_mut()) else {
             return false;
         };
         let left = work.search.read(cx).focus_handle(cx).is_focused(window)
             || work.compose.take().is_some()
-            || !std::mem::take(&mut work.chosen).is_empty();
+            || !mem::take(&mut self.list.chosen).is_empty();
         if left {
             self.focus_mine(window, cx);
             cx.notify();
@@ -397,107 +495,49 @@ impl Workspace {
     pub(super) fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if let Some(work) = self.work_mut() {
             work.tab = tab;
-            work.chosen.clear();
+            self.list.chosen.clear();
         }
         cx.notify();
     }
 
-    pub(super) fn show_board(&mut self, board: bool, cx: &mut Context<Self>) {
-        if let Some(work) = self.work_mut() {
-            work.board = board;
+    /// List or Board, with the selected task carried over where the other one shows it.
+    pub(super) fn show_layout(
+        &mut self,
+        layout: Layout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = self.selection();
+        match self.work_mut() {
+            Some(work) if work.layout != layout => work.layout = layout,
+            _ => return,
         }
-        cx.notify();
-    }
-
-    /// Folds or unfolds one group of the list.
-    pub(super) fn fold(&mut self, key: Key, cx: &mut Context<Self>) {
-        if let Some(work) = self.work_mut()
-            && !work.folded.remove(&key)
-        {
-            work.folded.insert(key);
-        }
-        cx.notify();
-    }
-
-    /// Folds every group, or unfolds them when all are folded.
-    pub(super) fn fold_work(&mut self, cx: &mut Context<Self>) {
-        let keys: Option<Vec<Key>> = self
-            .work_shown(cx)
-            .map(|shown| shown.groups.iter().map(|group| group.key).collect());
-        if let (Some(keys), Some(work)) = (keys, self.work_mut()) {
-            if keys.iter().all(|key| work.folded.contains(key)) {
-                work.folded.clear();
-            } else {
-                work.folded.extend(keys);
+        // Built now, so the selected task can be scrolled to and focused.
+        self.refresh_work(cx);
+        self.focus_mine(window, cx);
+        if let Some(id) = selected {
+            match layout {
+                Layout::List => {
+                    self.list.go_to(id, window, cx);
+                }
+                Layout::Board => self.board.focus_card(id, window, cx),
             }
         }
         cx.notify();
     }
 
-    /// Ticks or unticks a row.
-    pub(super) fn choose(&mut self, id: IssueId, cx: &mut Context<Self>) {
-        if let Some(work) = self.work_mut()
-            && !work.chosen.remove(&id)
-        {
-            work.chosen.insert(id);
-        }
-        cx.notify();
-    }
-
-    /// Ticks every task on the page: not those in a folded group, nor those a board column still
-    /// has behind "Show more". The columns keep that length, so no ticked card is hidden later.
-    pub(super) fn choose_all_work(&mut self, cx: &mut Context<Self>) {
-        let Some(shown) = self.work_shown(cx) else {
-            return;
-        };
-        let Some(work) = self.work() else {
-            return;
-        };
-        let mut chosen = HashSet::new();
-        let mut longer = work.longer.clone();
-        for group in &shown.groups {
-            let drawn = if work.board {
-                let drawn = self.cards_of(group);
-                longer.insert(group.key, drawn);
-                drawn
-            } else if work.folded.contains(&group.key) {
-                0
-            } else {
-                group.ids.len()
-            };
-            chosen.extend(group.ids.iter().copied().take(drawn));
-        }
-        if let Some(work) = self.work_mut() {
-            work.chosen = chosen;
-            work.longer = longer;
-        }
-        cx.notify();
-    }
-
-    pub(super) fn clear_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(work) = self.work_mut() {
-            work.chosen.clear();
-        }
-        self.focus_mine(window, cx);
-        cx.notify();
-    }
-
-    /// The tasks a key or the bulk bar changes: those ticked, in the page's order, else the
-    /// focused row's.
-    pub(super) fn aimed(&self, window: &Window, cx: &Context<Self>) -> Vec<IssueId> {
-        match self.work().filter(|work| !work.chosen.is_empty()) {
-            Some(work) => self
-                .work_order(cx)
-                .into_iter()
-                .filter_map(Target::issue)
-                .filter(|id| work.chosen.contains(id))
-                .collect(),
-            None => self.focused_task(window).into_iter().collect(),
+    /// The tasks a key or the bulk bar changes: on My tasks those ticked, else the selected one;
+    /// on Home the focused row's.
+    pub(super) fn aimed(&self, window: &Window) -> Vec<IssueId> {
+        if self.showing(Screen::MyIssues) {
+            self.targets()
+        } else {
+            self.focused_task(window).into_iter().collect()
         }
     }
 
     /// Opens the picker for `property` on `ids`. Tasks of several projects share dates,
-    /// priorities, estimates and the four stages, but not people, labels or sprints.
+    /// priorities, estimates and what a status is in any project, but not people, labels or sprints.
     pub(super) fn change(
         &mut self,
         ids: Vec<IssueId>,
@@ -523,16 +563,19 @@ impl Workspace {
         }
     }
 
-    /// What puts `id` in the group `key`: `Ok(None)` when it is there already, an error when its
-    /// project has no such status.
-    fn put_op(&self, id: IssueId, key: Key, today: Day) -> Result<Option<Op>, &'static str> {
+    /// What puts `id` in the group `key`: `Ok(None)` when it is there already or the group takes
+    /// none, an error when its project has no such status.
+    fn put_op(&self, id: IssueId, key: GroupKey, today: Day) -> Result<Option<Op>, &'static str> {
+        if !key.takes() {
+            return Ok(None);
+        }
         let value = {
             let model = self.engine.model();
             let Some(issue) = model.issue(id) else {
                 return Ok(None);
             };
             match key {
-                Key::Due(group) => {
+                GroupKey::Due(group) => {
                     let patch = IssuePatch {
                         due: Some(group.date(today).map_or(Set::Clear, Set::To)),
                         ..IssuePatch::default()
@@ -540,25 +583,30 @@ impl Workspace {
                     let moves = DueGroup::of(issue.due, today) != group;
                     return Ok(moves.then_some(Op::UpdateIssue { id, patch }));
                 }
-                Key::Stage(stage) => {
-                    let there = model.states().any(|state| {
-                        state.id == issue.state && StatusLook::of(state).slot() == stage
-                    });
+                GroupKey::Stage(stage) => {
+                    let there = model
+                        .states()
+                        .any(|state| state.id == issue.state && StatusLook::of(state) == stage);
                     if there {
                         return Ok(None);
                     }
                     let to = stage_state(&model, issue.project, stage);
-                    Value::State(to.ok_or("This project has no such status.")?)
+                    Value::State(to.ok_or(NO_STATUS)?)
                 }
-                Key::Priority(level) => Value::Priority(level),
-                Key::Project(_) | Key::Finished => return Ok(None),
+                GroupKey::Priority(level) => Value::Priority(level),
+                _ => return Ok(None),
             }
         };
         Ok(self.pick_op(id, value))
     }
 
-    /// Puts `ids` in the group `key`: a drop, or the bulk bar's status. Undo takes it back.
-    pub(super) fn put_in(&mut self, ids: &[IssueId], key: Key, cx: &mut Context<Self>) {
+    /// Puts `ids` in the group `key`: a drop, a key, or the bulk bar's status. Undo takes it back.
+    pub(in crate::views) fn put_in(
+        &mut self,
+        ids: &[IssueId],
+        key: GroupKey,
+        cx: &mut Context<Self>,
+    ) {
         let today = today();
         let (mut ops, mut keys, mut lacking) = (Vec::new(), Vec::new(), None);
         let mut without = 0;
@@ -593,33 +641,93 @@ impl Workspace {
         }
     }
 
-    /// New task or a group's +: the bar opens on Assigned with the project and date given, else
-    /// the project last open.
-    pub(super) fn open_compose(
+    /// Where in `column` of the board `id` would land: the page keeps its own order.
+    pub(in crate::views) fn landing(&self, id: IssueId, column: usize) -> Option<usize> {
+        let sort = self.work()?.sort;
+        let (GroupKey::Stage(stage), cards) = self.board.cards_in(column)? else {
+            return None;
+        };
+        if let Some(at) = cards.iter().position(|card| *card == id) {
+            return Some(at);
+        }
+        let open = !matches!(
+            stage.category,
+            StatusCategory::Done | StatusCategory::Canceled
+        );
+        let model = self.engine.model();
+        let place = |id: &IssueId| {
+            let issue = model.issue(*id)?;
+            let project = model.project(issue.project)?;
+            Some(rank(sort, open, issue, &project.key))
+        };
+        let moving = place(&id)?;
+        Some(cards.partition_point(|card| place(card).is_some_and(|there| there < moving)))
+    }
+
+    /// Ctrl+arrows on the board: the selected card goes to the next column its project has a
+    /// status for. Up and down say why the card stays.
+    pub(in crate::views) fn move_mine(
         &mut self,
-        project: Option<ProjectId>,
-        due: Option<Day>,
+        columns: isize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let offered = self.task_projects();
-        let project = project
-            .filter(|project| offered.iter().any(|(id, ..)| id == project))
-            .or_else(|| self.task_project());
+        let Some(work) = self.work().filter(|work| work.layout == Layout::Board) else {
+            return;
+        };
+        let Some(id) = self.board.active() else {
+            return;
+        };
+        if columns == 0 {
+            let by = work.sort.name().to_lowercase();
+            return self.show_toast(format!("My tasks sorts its cards by {by}."), cx);
+        }
+        let next = {
+            let model = self.engine.model();
+            let project = model.issue(id).map(|issue| issue.project);
+            self.board.beside(columns, |key| {
+                matches!((key, project), (GroupKey::Stage(stage), Some(project))
+                    if stage_state(&model, project, stage).is_some())
+            })
+        };
+        if let Some((id, key)) = next {
+            self.put_in(&[id], key, cx);
+            self.board.focus_card(id, window, cx);
+        }
+    }
+
+    /// A board column's +: the bar opens for a task in that status.
+    pub(in crate::views) fn compose_in(
+        &mut self,
+        stage: StatusLook,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_compose(Some(stage), window, cx);
+    }
+
+    /// New task or a column's +: the bar opens on Assigned, for the project last open and due
+    /// today.
+    pub(super) fn open_compose(
+        &mut self,
+        stage: Option<StatusLook>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project = self.task_project();
         let Some(project) = project else {
             return self.no_task_project(cx);
         };
-        let Some(work) = self.work_mut() else {
+        let Some(work) = self.mine.as_mut().and_then(|mine| mine.work.as_mut()) else {
             return;
         };
-        if work.tab != Tab::Assigned {
-            work.tab = Tab::Assigned;
-            work.chosen.clear();
+        // The new task shows up among the open ones.
+        if mem::replace(&mut work.tab, Tab::Assigned) != Tab::Assigned {
+            self.list.chosen.clear();
         }
         // What was typed stays when only the place changes.
         if let Some(compose) = &mut work.compose {
-            compose.project = project;
-            compose.due = due;
+            compose.stage = stage;
         } else {
             let field = cx.new(|cx| InputState::new(window, cx).placeholder("What needs doing?"));
             let events =
@@ -631,7 +739,8 @@ impl Workspace {
             work.compose = Some(Compose {
                 field,
                 project,
-                due,
+                due: Some(today()),
+                stage,
                 _events: events,
             });
         }
@@ -650,14 +759,19 @@ impl Workspace {
 
     /// Enter or Add task: the task is made, and the bar waits for the next one.
     pub(super) fn send_compose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((field, project, due)) = self.work().and_then(|work| {
+        let Some((field, project, due, stage)) = self.work().and_then(|work| {
             let compose = work.compose.as_ref()?;
-            Some((compose.field.clone(), compose.project, compose.due))
+            let field = compose.field.clone();
+            Some((field, compose.project, compose.due, compose.stage))
         }) else {
             return;
         };
+        let start = stage.map(|stage| stage_state(&self.engine.model(), project, stage));
+        if start == Some(None) {
+            return self.show_toast(NO_STATUS, cx);
+        }
         let typed = field.read(cx).value();
-        if let Some(title) = self.add_task(&typed, project, due, cx) {
+        if let Some(title) = self.add_task(&typed, (project, start.flatten()), due, cx) {
             field.update(cx, |state, cx| state.set_value("", window, cx));
             self.show_toast(format!("“{title}” added"), cx);
         }

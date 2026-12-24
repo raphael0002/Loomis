@@ -357,10 +357,10 @@ impl AssetSource for Assets {
 
 /// How a workflow state draws: its category's glyph and colour, with the "In review" state set
 /// apart as the design does (`Main.dc.html:330`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct StatusLook {
     pub(crate) category: StatusCategory,
-    review: bool,
+    pub(crate) review: bool,
 }
 
 impl StatusLook {

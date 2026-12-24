@@ -143,16 +143,9 @@ icons! {
     GithubCard => stroke "1.8", "M6 3a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM6 9v12M18 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 15V9a3 3 0 0 0-3-3h-4M13 3l-3 3l3 3";
     // My tasks (`MyTasks.dc.html:95-155, 187`).
     Chat => stroke "1.8", "M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z";
-    ViewList => stroke "1.8", "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01";
-    ViewBoard => stroke "1.8", "M4 5h4.5v14H4zM10 5h4.5v9H10zM16 5h4v11h-4z";
     GroupLines => stroke "1.8", "M4 5h16M4 10h10M4 15h16M4 20h10";
     PlusThin => stroke "1.8", "M12 5v14M5 12h14";
     Cancel => stroke "1.8", "M6 6l12 12M18 6L6 18";
-    GripDots => stroke "2.6", "M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01";
-    BulkStatus => stroke "1.8", "M12 21a9 9 0 1 0 0-18a9 9 0 1 0 0 18z";
-    BulkPriority => stroke "1.8", "M5 20v-4M12 20V10M19 20V4";
-    BulkAssign => stroke "1.8", "M12 12a4 4 0 1 0 0-8a4 4 0 1 0 0 8zM4 21c1-4 4-6 8-6s7 2 8 6";
-    BulkSprint => stroke "1.8", "M13 3L5 14h6l-1 7l8-11h-6z";
     // The list's pieces (`Main.dc.html:157-176`).
     Fold => stroke "2.2", "M6 9l6 6l6-6";
     Tick => stroke "3.4", "M5 12l5 5l9-10";

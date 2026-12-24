@@ -1,8 +1,7 @@
 //! Home (G then H) and My tasks (G then M): this person's tasks across every project. Home picks
-//! out what needs them now and shows how each project is coming along (`home.rs`); My tasks lists
-//! or boards everything of theirs (`mine/`). J/K move, Enter opens the task in its project, Esc
-//! closes.
-mod board;
+//! out what needs them now and shows how each project is coming along (`home.rs`); My tasks shows
+//! everything of theirs on the project page's own board and table (`mine/`). J/K move, Enter opens
+//! the task in its project, Esc closes.
 pub(super) mod menu;
 mod page;
 pub(super) mod task;
@@ -51,15 +50,6 @@ pub(super) enum Target {
     Project(ProjectId),
 }
 
-impl Target {
-    fn issue(self) -> Option<IssueId> {
-        match self {
-            Self::Issue(id) => Some(id),
-            Self::Project(_) => None,
-        }
-    }
-}
-
 /// Opening either screen from anywhere.
 pub(super) fn actions(
     root: Stateful<gpui_kit::Div>,
@@ -87,6 +77,7 @@ impl Workspace {
         if self.mine.as_ref().map(|screen| screen.kind) != Some(kind) {
             self.close_picker(window, cx);
             self.close_reply(cx);
+            self.trade_views();
             self.mine = Some(Screen {
                 kind,
                 focus: cx.focus_handle(),
@@ -97,6 +88,7 @@ impl Workspace {
                 home: (kind == Kind::Home).then(|| Home::new(window, cx)),
                 work: (kind == Kind::MyIssues).then(|| Work::new(window, cx)),
             });
+            self.trade_views();
         }
         // Pressed again while open, the focused row stays.
         if let Some(screen) = &self.mine
@@ -114,16 +106,15 @@ impl Workspace {
 
     /// Whether tasks are selected on the page, so its bulk bar floats over the foot.
     pub(super) fn choosing_tasks(&self) -> bool {
-        let listed = self.layout == Layout::List && !self.screen_open();
-        self.work().is_some_and(|work| !work.chosen.is_empty())
-            || self.picking()
-            || (listed && !self.list.chosen.is_empty())
+        let listed = self.shown_layout() == Some(Layout::List);
+        self.picking() || (listed && !self.list.chosen.is_empty())
     }
 
     /// True if Home or My tasks was open; the issues come back.
     pub(super) fn close_mine(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // A reply's thread goes with it.
         self.close_reply(cx);
+        self.trade_views();
         if self.mine.take().is_none() {
             return false;
         }
@@ -147,13 +138,9 @@ impl Workspace {
             .map(|(target, _)| *target)
     }
 
-    /// J/K and ↑/↓ on Home or My tasks, through every group in order.
+    /// J/K and ↑/↓ on Home, through every row in order.
     pub(super) fn step_mine(&mut self, rows: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let order = if self.showing(Kind::Home) {
-            self.home_order()
-        } else {
-            self.work_order(cx)
-        };
+        let order = self.home_order();
         let at = self
             .focused_line(window)
             .and_then(|target| order.iter().position(|t| *t == target));
@@ -166,7 +153,6 @@ impl Workspace {
         let Some(target) = order.get(next).copied() else {
             return;
         };
-        self.reveal_card(target, cx);
         if let Some(screen) = &mut self.mine {
             screen
                 .rows
@@ -268,8 +254,7 @@ impl Screen {
         Some(at)
     }
 
-    /// Scrolls the page, and the board sideways, to the row or card at `place` when the keys have
-    /// just moved to it.
+    /// Scrolls the page to the row at `place` when the keys have just moved to it.
     fn reveal(
         &mut self,
         id: IssueId,
@@ -291,15 +276,7 @@ impl Screen {
         };
         let view = self.scroll.bounds();
         let down = by(place.top(), place.bottom(), view.top(), view.bottom());
-        let board = self.work.as_ref().filter(|work| work.board);
-        let side = board.map_or(px(0.), |work| {
-            let view = work.across.bounds();
-            let side = by(place.left(), place.right(), view.left(), view.right());
-            let offset = work.across.offset();
-            work.across.set_offset(point(offset.x + side, offset.y));
-            side
-        });
-        if down != px(0.) || side != px(0.) {
+        if down != px(0.) {
             let offset = self.scroll.offset();
             self.scroll.set_offset(point(offset.x, offset.y + down));
             // This frame is laid out already, and a notify while drawing is dropped.

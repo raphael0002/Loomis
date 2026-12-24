@@ -1,5 +1,7 @@
 //! Board view: one column per workflow state, cards in `sort_key` order. Cards move by drag or
-//! by Ctrl+arrows; either way one `MoveIssue` with one new sort key is written.
+//! by Ctrl+arrows; either way one `MoveIssue` with one new sort key is written. My tasks shows
+//! the same board of every project's tasks: its columns are what a status is in any project, and
+//! its cards keep the page's own order.
 use crate::components::priority::bars as priority_bars;
 use std::{collections::HashMap, ops::Range};
 
@@ -14,7 +16,10 @@ use gpui_kit::{
 use protocol::{GitKind, IssueRow, Op};
 
 use super::{
-    Workspace, planning,
+    Workspace,
+    list::{Built, Group, GroupKey, Projects, Tag},
+    mine::Kind,
+    planning,
     sidebar::control,
     view_bar::{self, ViewState, facets},
 };
@@ -43,6 +48,8 @@ struct Card {
     id: IssueId,
     label: SharedString,
     number: SharedString,
+    /// Its project, on a page that shows several.
+    project: Option<Tag>,
     title: SharedString,
     /// The first line of its description, when it has one.
     summary: Option<SharedString>,
@@ -60,7 +67,7 @@ struct Card {
 
 /// What a card reads besides its issue.
 struct Lookup {
-    key: String,
+    projects: Projects,
     names: HashMap<UserId, SharedString>,
     slots: HashMap<UserId, usize>,
     category: HashMap<WorkflowStateId, StatusCategory>,
@@ -68,22 +75,36 @@ struct Lookup {
     today: Day,
 }
 
+impl Lookup {
+    /// For one project, or for all of them.
+    fn new(
+        model: &client::Model,
+        projects: Projects,
+        project: Option<ProjectId>,
+        today: Day,
+    ) -> Self {
+        let category = model
+            .states()
+            .filter(|s| project.is_none_or(|project| s.project == project))
+            .map(|s| (s.id, s.category))
+            .collect();
+        Self {
+            projects,
+            names: model
+                .members()
+                .map(|m| (m.user, m.name.clone().into()))
+                .collect(),
+            slots: super::project_header::avatar_slots(model),
+            subs: sub_issues(model, project, &category),
+            category,
+            today,
+        }
+    }
+}
+
 /// One issue's card.
 fn card_of(issue: &IssueRow, lookup: &Lookup, pulls: usize) -> Card {
-    let key = &lookup.key;
-    // Number 0 means the server has not confirmed the issue yet.
-    let (number, label) = if issue.number == 0 {
-        (format!("{key}-…"), format!("{} (saving)", issue.title))
-    } else {
-        let number = format!("{key}-{}", issue.number);
-        let label = format!("{number} {}", issue.title);
-        (number, label)
-    };
-    let label = if issue.archived {
-        format!("{label}, archived")
-    } else {
-        label
-    };
+    let (number, label, project) = lookup.projects.name(issue);
     let category = lookup.category.get(&issue.state).copied();
     let closed = matches!(
         category,
@@ -103,8 +124,9 @@ fn card_of(issue: &IssueRow, lookup: &Lookup, pulls: usize) -> Card {
     let subs = lookup.subs.get(&issue.id).copied().unwrap_or_default();
     Card {
         id: issue.id,
-        label: label.into(),
-        number: number.into(),
+        label,
+        number,
+        project,
         title: issue.title.clone().into(),
         summary: summary(&issue.description_md),
         priority: issue.priority,
@@ -116,16 +138,17 @@ fn card_of(issue: &IssueRow, lookup: &Lookup, pulls: usize) -> Card {
     }
 }
 
-/// Sub-issues done and counted, by parent.
+/// Sub-issues done and counted, by parent, in one project or in all.
 pub(super) fn sub_issues(
     model: &client::Model,
-    project: ProjectId,
+    project: Option<ProjectId>,
     category: &HashMap<WorkflowStateId, StatusCategory>,
 ) -> HashMap<IssueId, (u32, u32)> {
     let mut subs: HashMap<IssueId, (u32, u32)> = HashMap::new();
     for child in model
         .issues()
-        .filter(|i| i.project == project && !i.archived && !i.triage)
+        .filter(|i| project.is_none_or(|project| i.project == project))
+        .filter(|i| !i.archived && !i.triage)
     {
         if let (Some(parent), Some(&c)) = (child.parent, category.get(&child.state)) {
             let (done, counted) = domain::progress_step(c);
@@ -147,9 +170,10 @@ pub(super) fn summary(markdown: &str) -> Option<SharedString> {
 }
 
 struct Column {
-    state: WorkflowStateId,
+    /// Its workflow state, or on My tasks what a status is in any project.
+    key: GroupKey,
     name: SharedString,
-    look: theme::StatusLook,
+    look: Option<theme::StatusLook>,
     cards: Vec<Entry>,
 }
 
@@ -224,24 +248,23 @@ impl Render for DraggedCard {
 }
 
 pub(super) struct Board {
-    /// (model version, project) the columns were built for.
-    built: Option<(u64, ProjectId, u64, Day)>,
+    built: Option<Built>,
     columns: Vec<Column>,
     lookup: Option<Lookup>,
-    /// Kept by state across rebuilds, so a column keeps its scroll position.
-    scrolls: HashMap<WorkflowStateId, UniformListScrollHandle>,
+    /// Kept by column across rebuilds, so each keeps its scroll position.
+    scrolls: HashMap<GroupKey, UniformListScrollHandle>,
     cards: HashMap<IssueId, FocusHandle>,
     active: Option<IssueId>,
     /// First card on the board: the Tab stop while none is active.
     first: Option<IssueId>,
     /// While a card is dragged over a column: that column and the slot it would land in.
-    hover: Option<(WorkflowStateId, usize)>,
+    hover: Option<(GroupKey, usize)>,
     /// The gap before `hover`, so the cards between them slide instead of jumping.
-    was: Option<(WorkflowStateId, usize)>,
+    was: Option<(GroupKey, usize)>,
     dragging: Option<IssueId>,
     /// While a held card is near a column's top or bottom edge: that column and the way it
     /// scrolls (-1 up, 1 down); the task that scrolls it lives as long as this is set.
-    edge: Option<(WorkflowStateId, f32)>,
+    edge: Option<(GroupKey, f32)>,
     autoscroll: Option<gpui_kit::Task<()>>,
 }
 
@@ -280,7 +303,7 @@ impl Board {
     /// leaves the edge or the drag ends.
     fn scroll_near_edge(
         &mut self,
-        state: WorkflowStateId,
+        key: GroupKey,
         position: gpui_kit::Point<gpui_kit::Pixels>,
         bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
         cx: &mut Context<Workspace>,
@@ -299,7 +322,7 @@ impl Board {
             self.autoscroll = None;
             return;
         }
-        self.edge = Some((state, way));
+        self.edge = Some((key, way));
         if self.autoscroll.is_some() {
             return;
         }
@@ -310,10 +333,10 @@ impl Board {
                     .await;
                 let going = this.update(cx, |this, cx| {
                     let board = &mut this.board;
-                    let Some((state, way)) = board.edge.filter(|_| cx.has_active_drag()) else {
+                    let Some((key, way)) = board.edge.filter(|_| cx.has_active_drag()) else {
                         return false;
                     };
-                    if let Some(scroll) = board.scrolls.get(&state) {
+                    if let Some(scroll) = board.scrolls.get(&key) {
                         let handle = scroll.0.borrow().base_handle.clone();
                         let (now, max) = (handle.offset(), handle.max_offset());
                         let y = (f32::from(now.y) - way * EDGE_STEP).clamp(-f32::from(max.y), 0.);
@@ -343,11 +366,10 @@ impl Board {
     ) {
         let version = engine.watch().borrow().version;
         let today = planning::today();
-        if self.built == Some((version, project, view.rev, today)) {
+        let built = (version, Some(project), view.rev, today);
+        if self.built == Some(built) {
             return;
         }
-        self.built = Some((version, project, view.rev, today));
-        let before = self.active.and_then(|id| self.position(id));
         let model = engine.model();
         let query = view.query.trim().to_lowercase();
         let mut states: Vec<_> = model.states().filter(|s| s.project == project).collect();
@@ -367,24 +389,13 @@ impl Board {
         // The board keeps the hand-made order whatever the view's order: dragging sets it.
         // Equal keys (two clients appending at once) fall back to the id, so every window agrees.
         issues.sort_by(|a, b| (&a.sort_key, a.id).cmp(&(&b.sort_key, b.id)));
-        let category: HashMap<_, _> = states.iter().map(|s| (s.id, s.category)).collect();
-        let lookup = Lookup {
-            key: key.to_owned(),
-            names: model
-                .members()
-                .map(|m| (m.user, m.name.clone().into()))
-                .collect(),
-            slots: super::project_header::avatar_slots(&model),
-            subs: sub_issues(&model, project, &category),
-            category,
-            today,
-        };
-        self.columns = states
+        let lookup = Lookup::new(&model, Projects::One(key.to_owned()), Some(project), today);
+        let mut columns: Vec<Column> = states
             .iter()
             .map(|state| Column {
-                state: state.id,
+                key: GroupKey::State(state.id),
                 name: state.name.clone().into(),
-                look: theme::StatusLook::of(state),
+                look: Some(theme::StatusLook::of(state)),
                 cards: Vec::new(),
             })
             .collect();
@@ -397,12 +408,45 @@ impl Board {
             let Some(&column) = column_of.get(&issue.state) else {
                 continue;
             };
-            self.columns[column].cards.push(Entry {
+            columns[column].cards.push(Entry {
                 id: issue.id,
                 sort_key: issue.sort_key.clone(),
             });
         }
         drop(model);
+        self.fill(built, columns, lookup);
+    }
+
+    /// My tasks: a column for each of `groups`, of any project's issues, as read for `built`.
+    pub(super) fn show(&mut self, engine: &Engine, built: Built, groups: &[Group]) {
+        if self.built == Some(built) {
+            return;
+        }
+        let model = engine.model();
+        let lookup = Lookup::new(&model, Projects::all(&model), None, built.3);
+        let entry = |id: &IssueId| {
+            Some(Entry {
+                id: *id,
+                sort_key: model.issue(*id)?.sort_key.clone(),
+            })
+        };
+        let columns = groups
+            .iter()
+            .map(|group| Column {
+                key: group.key,
+                name: group.heading.name.clone(),
+                look: group.heading.icon,
+                cards: group.ids.iter().filter_map(entry).collect(),
+            })
+            .collect();
+        drop(model);
+        self.fill(built, columns, lookup);
+    }
+
+    fn fill(&mut self, built: Built, columns: Vec<Column>, lookup: Lookup) {
+        let before = self.active.and_then(|id| self.position(id));
+        self.built = Some(built);
+        self.columns = columns;
         self.lookup = Some(lookup);
         let shown: std::collections::HashSet<_> = self
             .columns
@@ -411,7 +455,7 @@ impl Board {
             .collect();
         self.cards.retain(|id, _| shown.contains(id));
         for column in &self.columns {
-            self.scrolls.entry(column.state).or_default();
+            self.scrolls.entry(column.key).or_default();
         }
         self.first = self
             .columns
@@ -445,7 +489,7 @@ impl Board {
         if let Some(scroll) = self
             .columns
             .get(column)
-            .and_then(|c| self.scrolls.get(&c.state))
+            .and_then(|c| self.scrolls.get(&c.key))
         {
             scroll.scroll_to_item(row, ScrollStrategy::Nearest);
         }
@@ -525,6 +569,9 @@ impl Board {
     /// The write that moves `id` into column `to` at `slot`; `None` when nothing changes.
     fn move_to(&self, id: IssueId, to: usize, slot: usize) -> Option<Op> {
         let column = self.columns.get(to)?;
+        let GroupKey::State(state) = column.key else {
+            return None;
+        };
         let keys: Vec<_> = column
             .cards
             .iter()
@@ -533,7 +580,7 @@ impl Board {
         let sort_key = place(&keys, id, slot)?;
         Some(Op::MoveIssue {
             id,
-            state: column.state,
+            state,
             sort_key,
         })
     }
@@ -558,32 +605,60 @@ impl Board {
         Some((id, op))
     }
 
-    /// Tracks the slot under a dragged card; redraws only when it changes.
+    /// The nearest column `way` of the selected card's that `fits`, with the card.
+    pub(super) fn beside(
+        &self,
+        way: isize,
+        fits: impl Fn(GroupKey) -> bool,
+    ) -> Option<(IssueId, GroupKey)> {
+        let id = self.active?;
+        let (mut at, _) = self.position(id)?;
+        loop {
+            at = at.checked_add_signed(way)?;
+            let key = self.columns.get(at)?.key;
+            if fits(key) {
+                return Some((id, key));
+            }
+        }
+    }
+
+    /// The issues of `column` in order, with what the column stands for.
+    pub(super) fn cards_in(&self, column: usize) -> Option<(GroupKey, Vec<IssueId>)> {
+        let column = self.columns.get(column)?;
+        Some((
+            column.key,
+            column.cards.iter().map(|card| card.id).collect(),
+        ))
+    }
+
+    /// Tracks the slot under a dragged card; redraws only when it changes. On a page that keeps
+    /// its own order the card `lands` in the same slot wherever it is held.
     fn drag_over(
         &mut self,
         column: usize,
         event: &DragMoveEvent<DraggedCard>,
+        lands: Option<usize>,
         cx: &mut Context<Workspace>,
     ) {
-        let Some(state) = self.columns.get(column).map(|c| c.state) else {
+        let Some(key) = self.columns.get(column).map(|c| c.key) else {
             return;
         };
         self.dragging = Some(event.drag(cx).id);
         let position = event.event.position;
-        let hovered_here = self.hover.is_some_and(|(hovered, _)| hovered == state);
+        let hovered_here = self.hover.is_some_and(|(hovered, _)| hovered == key);
         if !event.bounds.contains(&position) && !hovered_here {
             // Every column hears every move; only the one under the pointer, or the one that
             // just lost it, has anything to do.
             return;
         }
         let mut hover = None;
-        if !event.bounds.contains(&position) && self.edge.is_some_and(|(at, _)| at == state) {
+        if !event.bounds.contains(&position) && self.edge.is_some_and(|(at, _)| at == key) {
             self.edge = None;
             self.autoscroll = None;
         }
         if event.bounds.contains(&position) {
-            self.scroll_near_edge(state, position, event.bounds, cx);
-            let scrolled = self.scrolls.get(&state).map_or(0., |scroll| {
+            self.scroll_near_edge(key, position, event.bounds, cx);
+            let scrolled = self.scrolls.get(&key).map_or(0., |scroll| {
                 crate::scale::design(scroll.0.borrow().base_handle.offset().y)
             });
             let y = crate::scale::design(position.y - event.bounds.top()) - HEAD - scrolled;
@@ -595,10 +670,11 @@ impl Board {
             )]
             let raw = (y / SLOT + 0.5).floor().max(0.) as usize;
             let slot = match self.hover {
-                Some((hovered, gap)) if hovered == state && raw > gap => raw - 1,
+                Some((hovered, gap)) if hovered == key && raw > gap => raw - 1,
                 _ => raw,
             };
-            hover = Some((state, slot.min(self.columns[column].cards.len())));
+            let slot = lands.unwrap_or(slot);
+            hover = Some((key, slot.min(self.columns[column].cards.len())));
         }
         if hover != self.hover {
             self.was = self.hover;
@@ -626,8 +702,8 @@ impl Board {
     ) -> Vec<AnyElement> {
         let p = theme::palette(cx);
         let gap = self.gap(column);
-        let was = self.was.and_then(|(state, slot)| {
-            (Some(state) == self.columns.get(column).map(|c| c.state)).then_some(slot)
+        let was = self.was.and_then(|(key, slot)| {
+            (Some(key) == self.columns.get(column).map(|c| c.key)).then_some(slot)
         });
         let dragging = self.dragging.filter(|_| cx.has_active_drag());
         range
@@ -689,9 +765,9 @@ impl Board {
 
     /// The hover slot in `column`, while a drag is on.
     fn gap(&self, column: usize) -> Option<usize> {
-        let state = self.columns.get(column)?.state;
+        let key = self.columns.get(column)?.key;
         self.hover
-            .filter(|(hovered, _)| *hovered == state)
+            .filter(|(hovered, _)| *hovered == key)
             .map(|(_, slot)| slot)
     }
 
@@ -746,10 +822,10 @@ impl Board {
         // Enter on a focused card arrives here too, as a keyboard click.
         .on_click(cx.listener({
             let focus = focus.clone();
-            move |this, _, window, cx| {
+            move |this, event, window, cx| {
                 this.board.active = Some(id);
                 focus.focus(window, cx);
-                this.open_panel(id, window, cx);
+                this.press_task(id, event, window, cx);
             }
         }))
         .on_drag(dragged, |card, _, _, cx| cx.new(|_| card.clone()))
@@ -800,6 +876,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.showing(Kind::MyIssues) {
+            return self.move_mine(columns, window, cx);
+        }
         let Some((id, op)) = self.board.keyboard_move(rows, columns) else {
             return;
         };
@@ -822,6 +901,11 @@ impl Workspace {
         let Some(slot) = slot else {
             return;
         };
+        let key = self.board.columns.get(column).map(|column| column.key);
+        if let Some(key @ GroupKey::Stage(_)) = key {
+            self.put_in(&[card.id], key, cx);
+            return self.board.focus_card(card.id, window, cx);
+        }
         // The card must still be live and in the project on screen (the user may have switched
         // projects mid-drag): its column is one of this project's states.
         let shown = self
@@ -884,11 +968,7 @@ fn column(
     let name = column.name.clone();
     let page = tokens::page(p.mode);
     let over = board.gap(index).is_some();
-    let scroll = board
-        .scrolls
-        .get(&column.state)
-        .cloned()
-        .unwrap_or_default();
+    let scroll = board.scrolls.get(&column.key).cloned().unwrap_or_default();
     let body = div()
         .id(("column-body", index))
         .debug_selector(|| format!("column-{name}"))
@@ -916,8 +996,13 @@ fn column(
     div()
         .id(("column", index))
         // The whole column takes the drop (`Main.dc.html:111`), its head included.
-        .on_drag_move::<DraggedCard>(cx.listener(move |this, event, _, cx| {
-            this.board.drag_over(index, event, cx);
+        .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DraggedCard>, _, cx| {
+            let lands = event
+                .bounds
+                .contains(&event.event.position)
+                .then(|| this.landing(event.drag(cx).id, index))
+                .flatten();
+            this.board.drag_over(index, event, lands, cx);
         }))
         .on_drop::<DraggedCard>(cx.listener(move |this, card, window, cx| {
             this.drop_card(card, index, window, cx);
@@ -947,8 +1032,12 @@ fn column_head(
 ) -> Div {
     let column = &this.board.columns[index];
     let page = tokens::page(p.mode);
-    let state = column.state;
-    let add = this.list.can_create().then(|| {
+    let key = column.key;
+    let adds = match key {
+        GroupKey::Stage(_) => this.task_project().is_some(),
+        _ => this.list.can_create(),
+    };
+    let add = adds.then(|| {
         let label = format!("Add a task to {}", column.name);
         div()
             .id(("column-add", index))
@@ -964,8 +1053,12 @@ fn column_head(
             .justify_center()
             .text_color(page.mu)
             .hover(move |button| button.bg(page.hov).text_color(page.tx))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_new_issue("", Some(state), window, cx);
+            .on_click(cx.listener(move |this, _, window, cx| match key {
+                GroupKey::State(state) => {
+                    this.open_new_issue("", Some(state), window, cx);
+                }
+                GroupKey::Stage(stage) => this.compose_in(stage, window, cx),
+                _ => {}
             }))
             .child(
                 svg()
@@ -983,11 +1076,11 @@ fn column_head(
         .flex()
         .items_center()
         .gap(px(8.))
-        .child(theme::status_icon(
-            ("column-status", index),
-            column.look,
-            cx,
-        ))
+        .children(
+            column
+                .look
+                .map(|look| theme::status_icon(("column-status", index), look, cx)),
+        )
         .child(
             div()
                 .text_size(px(13.5))
@@ -1007,8 +1100,8 @@ fn column_head(
         .children(add)
 }
 
-/// The card's upper part: ID and priority, title, description, then the due date and how much
-/// is done (`Main.dc.html:121-129`).
+/// The card's upper part: ID, project where cards come from several, and priority, title,
+/// description, then the due date and how much is done (`Main.dc.html:121-129`).
 fn card_body(card: &Card, row: usize, p: &theme::Palette) -> Div {
     let page = tokens::page(p.mode);
     div()
@@ -1029,12 +1122,19 @@ fn card_body(card: &Card, row: usize, p: &theme::Palette) -> Div {
                 .gap(px(6.))
                 .child(
                     div()
+                        .flex_none()
                         .font_family(theme::MONO)
                         .font_features(theme::tabular())
                         .text_size(px(11.))
                         .text_color(page.mu)
                         .child(card.number.clone()),
                 )
+                .children(card.project.clone().map(|tag| {
+                    tag.chip(p)
+                        .ml(px(2.))
+                        .text_size(px(11.5))
+                        .text_color(page.tx3)
+                }))
                 .when(card.archived, |line| line.child(planning::archived_tag(p)))
                 .child(div().flex_1())
                 .children(priority_bars(("priority", row), card.priority, p.mode)),

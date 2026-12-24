@@ -22,7 +22,7 @@ use protocol::{ActivityField, Assignee, BudgetKind, IssuePatch, Op, Set};
 use uuid::Uuid;
 
 use super::{
-    ArchiveIssue, Layout, ToggleDone, Workspace, github,
+    ArchiveIssue, Layout, ToggleDone, Workspace, github, mine,
     picker::{Choice, Picker, PickerEvent, Value},
     planning::{self, Options},
     sidebar::control,
@@ -201,7 +201,6 @@ impl Workspace {
     pub(super) fn target(&self) -> Option<IssueId> {
         match &self.panel {
             Some(panel) if self.sheet_fits() => Some(panel.issue),
-            _ if self.screen_open() => None,
             _ => self.selection(),
         }
     }
@@ -213,6 +212,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A task of My tasks opens in its project.
+        if self.showing(mine::Kind::MyIssues) {
+            return self.open_line(mine::Target::Issue(issue), window, cx);
+        }
         self.bar.drop_menu();
         self.show_panel(issue, window, cx);
     }
@@ -457,7 +460,10 @@ impl Workspace {
 
     /// The panel follows the keyboard selection while it is open.
     pub(super) fn follow_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let (Some(_), Some(active)) = (&self.panel, self.selection()) {
+        // A sheet left open behind My tasks stays on its issue.
+        if self.sheet_fits()
+            && let (Some(_), Some(active)) = (&self.panel, self.selection())
+        {
             self.show_panel(active, window, cx);
         }
     }
@@ -587,7 +593,8 @@ impl Workspace {
     /// What S, P, A and the like change: the open issue, else the issues picked with X, else
     /// the selected one.
     pub(super) fn targets(&self) -> Vec<IssueId> {
-        let batch = self.panel.is_none() && self.layout == Layout::List;
+        let sheet = self.panel.is_some() && self.sheet_fits();
+        let batch = !sheet && self.shown_layout() == Some(Layout::List);
         if batch && !self.list.chosen.is_empty() {
             self.list.chosen.clone()
         } else {
@@ -688,8 +695,8 @@ impl Workspace {
     }
 
     /// The selected row or card, for the keys that work while neither has focus.
-    fn active_row(&self) -> Option<&FocusHandle> {
-        match self.layout {
+    pub(super) fn active_row(&self) -> Option<&FocusHandle> {
+        match self.shown_layout()? {
             Layout::List => self.list.active_focus(),
             Layout::Board => self.board.active_focus(),
         }
@@ -1789,7 +1796,7 @@ impl Grid {
             .map(|label| (label.id, label.name.clone().into()))
             .collect();
         // As its card counts it (UX-06 D9).
-        let subs = super::board::sub_issues(model, issue.project, &categories)
+        let subs = super::board::sub_issues(model, Some(issue.project), &categories)
             .get(&issue.id)
             .copied()
             .unwrap_or_default();
@@ -2223,7 +2230,7 @@ impl Subtasks {
     fn of(model: &client::Model, issue: &protocol::IssueRow) -> Self {
         let categories: HashMap<_, _> = model.states().map(|s| (s.id, s.category)).collect();
         // Counted as the card counts them (`board::sub_issues`).
-        let (done, counted) = super::board::sub_issues(model, issue.project, &categories)
+        let (done, counted) = super::board::sub_issues(model, Some(issue.project), &categories)
             .get(&issue.id)
             .copied()
             .unwrap_or_default();
