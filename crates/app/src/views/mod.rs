@@ -1277,6 +1277,7 @@ impl Workspace {
             // The sheet lies over the page.
             || (self.sheet_fits() && self.panel_shown() && self.close_panel(window, cx))
             || self.close_people(window, cx)
+            || self.leave_details(window, cx)
             || self.close_inbox(window, cx)
             || self.close_budget(window, cx)
             || self.close_insights(window, cx)

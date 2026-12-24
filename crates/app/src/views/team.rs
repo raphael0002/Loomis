@@ -29,7 +29,7 @@ use crate::{
 /// Faces shown before "+N".
 pub(super) const FACES: usize = 4;
 
-const fn role_name(role: ProjectRole) -> &'static str {
+pub(super) const fn role_name(role: ProjectRole) -> &'static str {
     match role {
         ProjectRole::Lead => "Lead",
         ProjectRole::Member => "Member",

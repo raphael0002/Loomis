@@ -2,7 +2,7 @@
 //! the one in focus. Enter opens the issue and marks it read, U toggles read, Shift+U marks
 //! everything read. New ones also toast.
 use crate::components::segmented::{self, Size};
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use crate::scale::px;
 use client::now_ms;
@@ -12,8 +12,8 @@ use domain::{
 };
 use gpui_kit::{
     AnyElement, ClickEvent, Div, Entity, FocusHandle, FontWeight, KeyboardButton,
-    KeyboardClickEvent, ListAlignment, ListState, Role, SharedString, Stateful, Subscription,
-    Window,
+    KeyboardClickEvent, ListAlignment, ListState, Pixels, Point, Role, SharedString, Stateful,
+    Subscription, Task, Window,
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
@@ -25,12 +25,23 @@ use uuid::Uuid;
 use super::{
     OpenInbox, ReadAll, ToggleRead, Workspace,
     board::summary,
-    conversation, mention,
+    conversation::{
+        self,
+        details::{self, Details},
+    },
+    mention, menu,
     planning::{date_text, day_at, today},
     project_header, scroll,
     thread::{NOT_IN_PROJECT, ago},
 };
 use crate::{icons::Icon, theme, ui, ui::tokens};
+
+/// The page's least width for the list, the conversation and the details side by side.
+const ROOMY: f32 = 980.;
+/// Under this the list stands over the conversation, not beside it.
+const STACKS: f32 = 560.;
+/// Long enough for the details to ease out.
+const LEAVES: Duration = Duration::from_millis(300);
 
 /// A notification's height with the 2 px under it.
 pub(super) const ROW: f32 = 77.;
@@ -73,9 +84,16 @@ pub(super) struct Inbox {
     previewed: Option<NotificationId>,
     tabs: [FocusHandle; 3],
     open: FocusHandle,
-    /// The Details toggle, and whether the aside shows (`Inbox.dc.html:87`).
+    /// The Details toggle, and whether the aside shows (`Inbox.dc.html:87`): until someone says,
+    /// it does where it has room beside the conversation.
     details_toggle: FocusHandle,
-    details: bool,
+    details: Option<bool>,
+    /// The aside is easing out, so it is still drawn.
+    leaving: Option<Task<()>>,
+    /// Where the press beside the floating aside went down that closed it: on the toggle, that
+    /// same press must not open it again.
+    closed_at: Option<Point<Pixels>>,
+    pub(super) links: details::Links,
     /// The issue whose thread was last asked for, so it is asked for once.
     watching: Option<IssueId>,
     /// The composer under the conversation, whether it holds only spaces, and who its
@@ -248,7 +266,10 @@ impl Workspace {
                 tabs: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
                 open: cx.focus_handle().tab_stop(true),
                 details_toggle: cx.focus_handle().tab_stop(true),
-                details: true,
+                details: None,
+                leaving: None,
+                closed_at: None,
+                links: HashMap::new(),
                 watching: None,
                 composer,
                 blank: true,
@@ -513,12 +534,71 @@ impl Workspace {
         self.engine.model().notification(id).map(|row| row.issue)
     }
 
+    /// Whether the aside lies over the conversation, for want of room beside it.
+    fn details_float(&self, window: &Window) -> bool {
+        self.page_width(window) < ROOMY
+    }
+
+    fn details_open(&self, window: &Window) -> bool {
+        let asked = self.inbox.as_ref().and_then(|inbox| inbox.details);
+        asked.unwrap_or_else(|| !self.details_float(window))
+    }
+
     /// The Details toggle: the aside beside the conversation comes and goes.
-    pub(super) fn toggle_inbox_details(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_inbox_details(
+        &mut self,
+        event: &ClickEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self.details_open(window);
+        let closed = (self.inbox.as_mut()).and_then(|inbox| inbox.closed_at.take());
+        if !menu::same_press(closed, event) {
+            self.show_details(!open, cx);
+        }
+    }
+
+    fn show_details(&mut self, open: bool, cx: &mut Context<Self>) {
+        let leaving = (!open && !cx.reduce_motion()).then(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(LEAVES).await;
+                this.update(cx, |this, cx| {
+                    if let Some(inbox) = &mut this.inbox {
+                        inbox.leaving = None;
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
         if let Some(inbox) = &mut self.inbox {
-            inbox.details = !inbox.details;
+            inbox.details = Some(open);
+            inbox.leaving = leaving;
         }
         cx.notify();
+    }
+
+    /// A press beside the floating aside closes it, unless a picker it opened takes the press.
+    pub(super) fn press_beside_details(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.picker.is_some() {
+            return;
+        }
+        if let Some(inbox) = &mut self.inbox {
+            inbox.closed_at = Some(at);
+        }
+        self.show_details(false, cx);
+    }
+
+    /// Esc: true if the aside lay over the conversation; focus goes back to its toggle.
+    pub(super) fn leave_details(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.inbox.is_none() || !self.details_float(window) || !self.details_open(window) {
+            return false;
+        }
+        self.show_details(false, cx);
+        if let Some(inbox) = &self.inbox {
+            inbox.details_toggle.focus(window, cx);
+        }
+        true
     }
 
     /// A click or Space on a row: it is chosen, shown beside the list, and read.
@@ -544,7 +624,7 @@ impl Workspace {
     }
 
     /// `id` becomes unread if it was read, and read if it was not.
-    fn flip_read(&mut self, id: NotificationId, cx: &mut Context<Self>) {
+    pub(super) fn flip_read(&mut self, id: NotificationId, cx: &mut Context<Self>) {
         let Some(read) = self.engine.model().notification(id).map(|row| row.read) else {
             return;
         };
@@ -660,6 +740,8 @@ pub(super) fn render(
         this.watch_thread(issue, cx);
     }
     let said = this.mention_said(window, cx);
+    let (shown, floating) = (this.details_open(window), this.details_float(window));
+    let stacked = this.page_width(window) < STACKS;
     let right = chosen.and_then(|(id, issue)| {
         let (conversation, me) = {
             let model = this.engine.model();
@@ -679,8 +761,8 @@ pub(super) fn render(
             });
             inbox.reply_to = reply;
         }
-        let (details, toggle, open, send, state, blank) = (
-            inbox.details,
+        let (leaving, toggle, open, send, state, blank) = (
+            inbox.leaving.is_some(),
             inbox.details_toggle.clone(),
             inbox.open.clone(),
             inbox.send.clone(),
@@ -688,14 +770,18 @@ pub(super) fn render(
             inbox.blank,
         );
         let label = mention::label("Message", state.entity_id(), said.as_ref());
-        let footer = conversation::composer(&state, label, blank, &send, window, &p, cx);
-        let talk = conversation::pane(&conversation, id, (details, &toggle), &open, footer, &p, cx);
+        let look = (blank, stacked);
+        let footer = conversation::composer(&state, label, look, &send, window, &p, cx);
+        let talk = conversation::pane(&conversation, id, (shown, &toggle), &open, footer, &p, cx);
+        let details = (shown || leaving)
+            .then(|| Details::read(this, issue, id, &conversation))
+            .flatten();
         Some((
             talk,
-            details.then(|| conversation::aside(&conversation, &p)),
+            details::aside(this, details, (shown, floating), &p, cx),
         ))
     });
-    let list = list_pane(this, all, &p, window, cx)?;
+    let list = list_pane(this, all, stacked, &p, window, cx)?;
     let screen_focus = this.inbox.as_ref()?.focus.clone();
     Some(
         div()
@@ -708,25 +794,30 @@ pub(super) fn render(
             .min_w_0()
             .h_full()
             .flex()
+            .when(stacked, Styled::flex_col)
             .bg(page.bg)
+            .relative()
+            .overflow_hidden()
             .child(list)
             .map(|row| match right {
-                Some((talk, aside)) => row.child(talk).children(aside),
-                None => row.child(
-                    div()
-                        .flex_grow(999.)
-                        .flex_shrink(1.)
-                        .flex_basis(px(420.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(13.))
-                        .text_color(page.mu)
-                        .child("Select a notification to read it."),
-                ),
+                Some((talk, aside)) => row.child(talk).child(aside),
+                None => row.child(nothing_chosen(&page)),
             })
             .into_any_element(),
     )
+}
+
+fn nothing_chosen(page: &tokens::PageColors) -> Div {
+    div()
+        .flex_grow(999.)
+        .flex_shrink(1.)
+        .flex_basis(px(420.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(13.))
+        .text_color(page.mu)
+        .child("Select a notification to read it.")
 }
 
 /// One line of the list: a day heading, or a notification.
@@ -775,6 +866,7 @@ fn grouped(shown: Vec<Entry>, slots: &HashMap<UserId, usize>, today: Day) -> Vec
 fn list_pane(
     this: &mut Workspace,
     all: Vec<Entry>,
+    stacked: bool,
     p: &theme::Palette,
     window: &Window,
     cx: &mut Context<Workspace>,
@@ -813,15 +905,21 @@ fn list_pane(
     let scroll = inbox.scroll.clone();
     Some(
         div()
-            .flex_grow(1.)
-            .flex_shrink(1.)
-            .flex_basis(px(320.))
-            .max_w(px(350.))
-            .min_w_0()
-            .h_full()
+            .map(|pane| {
+                if stacked {
+                    pane.flex_none().h(px(300.)).border_b_1()
+                } else {
+                    pane.flex_grow(1.)
+                        .flex_shrink(1.)
+                        .flex_basis(px(320.))
+                        .max_w(px(350.))
+                        .min_w_0()
+                        .h_full()
+                        .border_r_1()
+                }
+            })
             .flex()
             .flex_col()
-            .border_r_1()
             .border_color(page.b1)
             .child(
                 div()

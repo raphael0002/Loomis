@@ -838,7 +838,7 @@ impl Workspace {
     }
 
     /// Moves `id` to its first done status, or back to work when it is done.
-    fn toggle_done_of(&mut self, id: IssueId, cx: &mut Context<Self>) {
+    pub(super) fn toggle_done_of(&mut self, id: IssueId, cx: &mut Context<Self>) {
         if let Some(op) = self.done_op(id, cx) {
             self.edit(vec![op], cx);
         }

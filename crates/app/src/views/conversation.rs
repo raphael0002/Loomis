@@ -1,7 +1,9 @@
 //! The Inbox's right side: the chosen notification's task as a conversation, its comments and
 //! status and assignee changes in time order, and its details in an aside
 //! (`Inbox.dc.html:79-165`).
-use domain::{Day, IssueId, NotificationId, Priority, UserId, logged_text};
+use std::collections::HashMap;
+
+use domain::{IssueId, NotificationId, UserId};
 use gpui_kit::{
     AnyElement, BoxShadow, Div, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle, Rgba,
     Role, SharedString, Stateful, StyledText, Toggled, Window,
@@ -19,18 +21,18 @@ use protocol::{ActivityField, ActivityRow, CommentRow};
 
 use super::{
     Workspace,
-    panel::priority_label,
-    planning::{chat_clock_at, date_text, day_at, day_heading, today},
+    planning::{chat_clock_at, day_at, day_heading, today},
     project_header::avatar_slots,
 };
 use crate::{
-    components::priority,
     icons::Icon,
     motion,
     scale::px,
     theme::{self, StatusLook},
     ui::{self, tokens},
 };
+
+pub(super) mod details;
 
 /// Someone in the conversation, in their join-order avatar colours.
 #[derive(Clone, PartialEq, Eq)]
@@ -83,9 +85,6 @@ pub(super) struct Conversation {
     look: Option<StatusLook>,
     status: String,
     assignee: Option<Person>,
-    due: Option<Day>,
-    priority: Priority,
-    logged: u32,
     people: Vec<Person>,
     lines: Vec<Line>,
     /// Whether the thread has loaded: until then the log stays empty rather than say so.
@@ -111,6 +110,15 @@ fn first_name(name: &str) -> &str {
     name.split_whitespace().next().unwrap_or(name)
 }
 
+fn person(model: &client::Model, slots: &HashMap<UserId, usize>, user: UserId) -> Person {
+    Person {
+        name: model
+            .member(user)
+            .map_or_else(|| "Former member".to_owned(), |m| m.name.clone()),
+        slot: slots.get(&user).copied(),
+    }
+}
+
 /// Reads `issue`'s conversation from `model`; `None` while the issue is unknown here.
 pub(super) fn read(model: &client::Model, issue: IssueId, accent: Rgba) -> Option<Conversation> {
     let row = model.issue(issue)?;
@@ -118,12 +126,7 @@ pub(super) fn read(model: &client::Model, issue: IssueId, accent: Rgba) -> Optio
     let state = model.states().find(|s| s.id == row.state);
     let slots = avatar_slots(model);
     let me = model.me();
-    let person = |user: UserId| Person {
-        name: model
-            .member(user)
-            .map_or_else(|| "Former member".to_owned(), |m| m.name.clone()),
-        slot: slots.get(&user).copied(),
-    };
+    let person = |user: UserId| person(model, &slots, user);
     let comments: Vec<&CommentRow> = model
         .comments(issue)
         .into_iter()
@@ -197,9 +200,6 @@ pub(super) fn read(model: &client::Model, issue: IssueId, accent: Rgba) -> Optio
         look: state.map(StatusLook::of),
         status: state.map_or_else(|| "No status".to_owned(), |s| s.name.clone()),
         assignee,
-        due: row.due,
-        priority: row.priority,
-        logged: row.logged_minutes,
         people,
         lines,
         loaded: model.history(issue).is_some(),
@@ -293,7 +293,7 @@ pub(super) fn pane(
         .flex_shrink(1.)
         .flex_basis(px(420.))
         .min_w_0()
-        .h_full()
+        .min_h_0()
         .flex()
         .flex_col()
         .child(header(conversation, notification, details, open, p, cx))
@@ -361,7 +361,9 @@ fn header(
                 .hover(move |button| button.bg(page.hov))
                 .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
                 .tooltip(|window, cx| Tooltip::new("Task details").build(window, cx))
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_inbox_details(cx)))
+                .on_click(cx.listener(|this, event, window, cx| {
+                    this.toggle_inbox_details(event, window, cx);
+                }))
                 .child(ui::icon(Icon::TaskDetails, 15., page.tx2)),
         )
         .child(
@@ -654,127 +656,7 @@ pub(super) fn initials(
         .child(theme::initials(name))
 }
 
-/// The task's details beside the conversation (`Inbox.dc.html:140-165`).
-pub(super) fn aside(conversation: &Conversation, p: &theme::Palette) -> Stateful<Div> {
-    let page = tokens::page(p.mode);
-    let status = conversation.look.map(|look| {
-        let (fill, ink) = page.status_pills[look.slot()];
-        div()
-            .h(px(24.))
-            .px(px(9.))
-            .rounded_full()
-            .bg(fill)
-            .text_color(ink)
-            .text_size(px(12.))
-            .font_weight(FontWeight::MEDIUM)
-            .flex()
-            .items_center()
-            .child(conversation.status.clone())
-    });
-    let assignee = conversation.assignee.as_ref().map_or_else(
-        || div().text_color(page.mu).child("Unassigned"),
-        |who| person_row(who, p),
-    );
-    let due = conversation
-        .due
-        .map_or_else(|| "No date".to_owned(), |due| date_text(due, today()));
-    let flag = priority::flag("inbox-flag", conversation.priority, 14., p.mode);
-    div()
-        .id("inbox-aside")
-        .role(Role::Complementary)
-        .aria_label("Task details")
-        .flex_none()
-        .w(px(272.))
-        .h_full()
-        .overflow_y_scroll()
-        .border_l_1()
-        .border_color(page.b1)
-        .bg(page.soft)
-        .py(px(18.))
-        .px(px(16.))
-        .flex()
-        .flex_col()
-        .gap(px(18.))
-        .child(
-            div()
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(page.tx)
-                .child("Details"),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .text_size(px(13.))
-                .text_color(page.tx)
-                .child(term("Status", div().flex().children(status), &page))
-                .child(term("Assignee", assignee, &page))
-                .child(term("Due", div().child(due), &page))
-                .child(term(
-                    "Priority",
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(7.))
-                        .children(flag)
-                        .child(priority_label(conversation.priority)),
-                    &page,
-                ))
-                .child(term(
-                    "Logged",
-                    div()
-                        .font_family(theme::MONO)
-                        .font_features(theme::tabular())
-                        .child(logged_text(conversation.logged)),
-                    &page,
-                )),
-        )
-        .when(!conversation.people.is_empty(), |aside| {
-            aside.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(page.mu)
-                            .child("In this thread"),
-                    )
-                    .children(
-                        conversation
-                            .people
-                            .iter()
-                            .map(|who| person_row(who, p).text_size(px(13.))),
-                    ),
-            )
-        })
-}
-
-/// One row of the details: an 86 px name, then its value (`Inbox.dc.html:143`).
-fn term(name: &'static str, value: Div, page: &tokens::PageColors) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .child(div().w(px(86.)).flex_none().text_color(page.mu).child(name))
-        .child(value.flex_1().min_w_0())
-}
-
-/// A 22 px avatar and the full name.
-fn person_row(who: &Person, p: &theme::Palette) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .min_w_0()
-        .child(avatar(who, 22., 9., p))
-        .child(div().min_w_0().truncate().child(who.name.clone()))
-}
-
-/// What the composer says it answers: "Reply to Rohan, Dev…", everyone but me by first name
+// What the composer says it answers: "Reply to Rohan, Dev…", everyone but me by first name
 /// (`Inbox.dc.html:210`).
 pub(super) fn reply_to(conversation: &Conversation, me: &str) -> String {
     let names: Vec<&str> = conversation
@@ -806,7 +688,7 @@ pub(super) fn appended(draft: &str, text: &str) -> String {
 pub(super) fn composer(
     state: &Entity<InputState>,
     label: SharedString,
-    blank: bool,
+    (blank, tight): (bool, bool),
     send: &FocusHandle,
     window: &Window,
     p: &theme::Palette,
@@ -896,13 +778,15 @@ pub(super) fn composer(
                             .child(div().text_size(px(12.5)).child("Log time")),
                     )
                     .child(div().flex_1())
-                    .child(
-                        div()
-                            .pr(px(8.))
-                            .text_size(px(11.5))
-                            .text_color(page.mu)
-                            .child("Enter to send"),
-                    )
+                    .when(!tight, |row| {
+                        row.child(
+                            div()
+                                .pr(px(8.))
+                                .text_size(px(11.5))
+                                .text_color(page.mu)
+                                .child("Enter to send"),
+                        )
+                    })
                     .child(send_button(blank, send, p, cx)),
             ),
     )
