@@ -274,6 +274,16 @@ pub fn change(before: u64, now: u64) -> Option<Change> {
     })
 }
 
+/// Tasks not finished yet (backlog, to do or started) at the end of each of the `weeks` weeks
+/// ending `today`. `None` before the first count.
+pub fn weekly_open(flow: &[(Day, [u32; 5])], today: Day, weeks: u16) -> Vec<Option<u32>> {
+    let open: Vec<(Day, u32)> = flow
+        .iter()
+        .map(|(day, counts)| (*day, counts[..3].iter().sum()))
+        .collect();
+    weekly_samples(&open, today, weeks)
+}
+
 /// Tasks by status for each of the `weeks` weeks ending `today`, each read at its last day:
 /// finished since the first of those weeks, in progress or review, and to do (backlog and to
 /// do; canceled left out). `flow` holds daily counts in `StatusCategory` order; `throughput`

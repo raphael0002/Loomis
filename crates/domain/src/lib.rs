@@ -38,7 +38,7 @@ pub use cycles::{
     BacklogHealth, BacklogOrder, CYCLE_DAYS_MAX, CYCLE_GOAL_MAX, CYCLE_NAME_MAX, CyclePhase,
     SprintPoints, backlog_rank, behind_tenths, can_complete, cycle_dates, cycle_goal, cycle_name,
     held_days, ideal_remaining, ideal_tenths, in_backlog, over_capacity, overlaps, phase,
-    plan_target, rounded_percent, sprint_day, unfinished, velocity_tenths,
+    plan_target, rounded_percent, sprint_day, sprints_left, unfinished, velocity_tenths,
 };
 pub use day::Day;
 pub use error::DomainError;
@@ -64,8 +64,8 @@ pub use import::{
 pub use insights::{
     Change, Dates, Lasts, StageTime, WIP_LIMIT, axis_top, burn_rate, change, cumulative_cost,
     cycle_hours, days_tenths, lasts_until, median_between, parse_dates, percentile, plan_at,
-    stage_shares, weekly_flow, weekly_gains, weekly_mean_tenths, weekly_medians, weekly_samples,
-    weekly_sums, weekly_throughput, weekly_totals,
+    stage_shares, weekly_flow, weekly_gains, weekly_mean_tenths, weekly_medians, weekly_open,
+    weekly_samples, weekly_sums, weekly_throughput, weekly_totals,
 };
 pub use issue::{
     BulkMove, DEFAULT_STATES, DefaultState, IssueType, Lifecycle, Priority, REVIEW_STATE, Stamp,

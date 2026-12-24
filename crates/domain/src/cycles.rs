@@ -96,6 +96,12 @@ pub fn velocity_tenths(done: &[u32]) -> Option<u32> {
     u32::try_from(total * 10 / cycles).ok()
 }
 
+/// How many sprints `points` take at `pace` a sprint, the last one counted whole. `None` without
+/// a pace.
+pub fn sprints_left(points: u32, pace: u32) -> Option<u32> {
+    (pace > 0).then(|| points.div_ceil(pace))
+}
+
 /// The ideal burndown on `day` in tenths of a point, rounded to nearest: `scope` on the first
 /// day falling straight to 0 on the last.
 pub fn ideal_tenths(scope: u32, starts: Day, ends: Day, day: Day) -> i64 {

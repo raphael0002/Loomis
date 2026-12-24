@@ -384,7 +384,8 @@ impl Workspace {
             return vec![scope];
         }
         // The demo's reports know no sprints.
-        if self.sprints.is_some() && cfg!(not(feature = "demo")) {
+        let sprints = self.sprints.is_some() && cfg!(not(feature = "demo"));
+        if sprints || self.backlog.is_some() {
             return self.selected.map(InsightsOf::Project).into_iter().collect();
         }
         if self.reports.is_none() && self.home().is_none() {
