@@ -221,6 +221,8 @@ impl Area {
     fn drawn(&self) -> Vec<Drawn> {
         let count = self.steps.len();
         let alone = self.lines.len() == 1;
+        // Of several solid lines over one fill, the last is the one the chart is about.
+        let main = self.lines.iter().rposition(|line| !line.quiet);
         self.lines
             .iter()
             .enumerate()
@@ -245,12 +247,14 @@ impl Area {
                         .collect(),
                     quiet: line.quiet,
                     fill: match (line.quiet, many) {
+                        (false, false) if main != Some(at) => 0.1,
                         (false, false) => 0.2,
                         (false, true) if over || alone => 0.16,
                         _ => 0.,
                     },
                     width: match (line.quiet, many) {
                         (true, _) => 1.6,
+                        (false, false) if main != Some(at) => 1.8,
                         (false, false) => 2.4,
                         (false, true) => 2.25,
                     },

@@ -63,9 +63,9 @@ pub use import::{
 };
 pub use insights::{
     Change, Dates, Lasts, StageTime, WIP_LIMIT, axis_top, burn_rate, change, cumulative_cost,
-    cycle_hours, days_tenths, lasts_until, median_between, parse_dates, percentile, plan_at,
-    stage_shares, weekly_flow, weekly_gains, weekly_mean_tenths, weekly_medians, weekly_open,
-    weekly_samples, weekly_sums, weekly_throughput, weekly_totals,
+    cycle_hours, daily_counts, days_tenths, heat_level, lasts_until, median_between, parse_dates,
+    percentile, plan_at, stage_shares, weekly_flow, weekly_gains, weekly_mean_tenths,
+    weekly_medians, weekly_open, weekly_samples, weekly_sums, weekly_throughput, weekly_totals,
 };
 pub use issue::{
     BulkMove, DEFAULT_STATES, DefaultState, IssueType, Lifecycle, Priority, REVIEW_STATE, Stamp,

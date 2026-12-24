@@ -44,6 +44,24 @@ pub fn weekly_throughput(done: &[Day], today: Day, weeks: u16) -> Vec<u32> {
     counts
 }
 
+/// How many of `days` fall on each day from `first` to `last`.
+pub fn daily_counts(days: &[Day], first: Day, last: Day) -> Vec<u32> {
+    let length = usize::try_from(last.days() - first.days() + 1).unwrap_or(0);
+    let mut counts = vec![0_u32; length];
+    for day in days {
+        let at = usize::try_from(day.days() - first.days()).ok();
+        if let Some(count) = at.and_then(|at| counts.get_mut(at)) {
+            *count += 1;
+        }
+    }
+    counts
+}
+
+/// How dark a day with `n` on it is: 0 for none, then a step for every two, up to 4.
+pub fn heat_level(n: u32) -> usize {
+    usize::try_from(n.div_ceil(2).min(4)).unwrap_or(4)
+}
+
 /// The straight plan from 0 at `start` to `budget` at `target`, read at `day`; flat outside.
 pub fn plan_at(budget: i64, start: Day, target: Day, day: Day) -> i64 {
     let length = i128::from(target.days() - start.days()).max(0);
