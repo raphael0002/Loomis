@@ -32,6 +32,7 @@ fn run() -> Result<(), BoxError> {
         .build()?;
     runtime.block_on(async {
         let pool = server::connect(&config.database_url).await?;
+        server::check_role(&pool).await?;
         match args.as_slice() {
             [] => {}
             ["migrate"] => {

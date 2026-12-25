@@ -40,6 +40,8 @@ pub enum DbError {
     Stored(&'static str),
     #[error("database: {0}")]
     Sql(sqlx::Error),
+    #[error("DATABASE_URL names a role that skips row security; use an ordinary, owning role")]
+    Role,
     #[error("migration: {0}")]
     Migrate(#[from] sqlx::migrate::MigrateError),
     #[error("change payload: {0}")]
@@ -84,7 +86,11 @@ impl DbError {
                         Some("21" | "22" | "23" | "27" | "42" | "44" | "0A" | "P0")
                     )
                 }),
-            Self::Conflict | Self::InvalidReference | Self::Invalid | Self::Migrate(_) => false,
+            Self::Conflict
+            | Self::InvalidReference
+            | Self::Invalid
+            | Self::Role
+            | Self::Migrate(_) => false,
         }
     }
 }
@@ -96,6 +102,17 @@ pub async fn connect(url: &str) -> Result<PgPool, DbError> {
         .connect(url)
         .await?;
     Ok(pool)
+}
+
+/// Refuses a role that Postgres lets past row security, such as the superuser hosting panels hand
+/// out: one workspace's rows would be another's to read.
+pub async fn check_role(pool: &PgPool) -> Result<(), DbError> {
+    let skips: bool = sqlx::query_scalar(
+        "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user",
+    )
+    .fetch_one(pool)
+    .await?;
+    if skips { Err(DbError::Role) } else { Ok(()) }
 }
 
 pub async fn migrate(pool: &PgPool) -> Result<(), DbError> {
