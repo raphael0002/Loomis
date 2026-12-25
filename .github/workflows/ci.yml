@@ -73,6 +73,27 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  image:
+    name: Server image (ARM64, as the host builds it)
+    needs: guard
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker build -t loomis-server .
+      - name: It migrates an empty database and answers
+        run: |
+          docker network create net
+          docker run -d --name db --network net -e POSTGRES_PASSWORD=admin postgres:18-alpine
+          until docker exec db pg_isready -q -h 127.0.0.1; do sleep 1; done
+          docker exec db psql -U postgres -c "CREATE ROLE loomis LOGIN PASSWORD 'ci'" -c "CREATE DATABASE loomis OWNER loomis"
+          docker run -d --name server --network net -e DATABASE_URL=postgres://loomis:ci@db:5432/loomis loomis-server
+          for _ in $(seq 30); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' server)" = healthy ] && exit 0
+            sleep 2
+          done
+          docker logs server
+          exit 1
+
   deps:
     name: Dependencies (deny, machete)
     needs: guard
