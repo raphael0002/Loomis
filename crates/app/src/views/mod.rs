@@ -873,9 +873,18 @@ impl Workspace {
         }
     }
 
+    /// Yes while the people are still on their way; the server asks again.
+    fn may_create_project(&self) -> bool {
+        let actor = self.engine.model().actor(None);
+        actor.is_none_or(|actor| domain::can_create_project(&actor))
+    }
+
     fn create_project(&mut self, _: &CreateProject, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_write(cx) {
             return;
+        }
+        if !self.may_create_project() {
+            return self.show_toast("Your role can't create projects.", cx);
         }
         self.close_menus(window, cx);
         let taken = self.engine.model().projects().count();
