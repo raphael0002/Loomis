@@ -1316,20 +1316,18 @@ pub(super) fn render(
 }
 
 fn nothing_open(p: &Palette) -> AnyElement {
-    {
-        let page = tokens::page(p.mode);
-        div()
-            .flex_1()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(kit::nothing(
-                "No conversation yet",
-                "Start one with New message or channel.",
-                &page,
-            ))
-    }
-    .into_any_element()
+    let page = tokens::page(p.mode);
+    div()
+        .flex_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(kit::nothing(
+            "No conversation yet",
+            "Start one with New message or channel.",
+            &page,
+        ))
+        .into_any_element()
 }
 
 impl Workspace {

@@ -483,23 +483,21 @@ fn about(
 }
 
 fn heard(notify: Notify, p: &Palette, cx: &mut Context<Workspace>) -> Div {
-    {
-        let page = tokens::page(p.mode);
-        let press = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
-            this.open_chat_menu(Kind::Notify, None, window, cx);
-        };
-        section("Notifications", &page).child(
-            kit::select(
-                "chat-notify-about",
-                "Notify me about",
-                notify_name(notify),
-                &page,
-                press,
-                cx,
-            )
-            .w_full(),
+    let page = tokens::page(p.mode);
+    let press = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+        this.open_chat_menu(Kind::Notify, None, window, cx);
+    };
+    section("Notifications", &page).child(
+        kit::select(
+            "chat-notify-about",
+            "Notify me about",
+            notify_name(notify),
+            &page,
+            press,
+            cx,
         )
-    }
+        .w_full(),
+    )
 }
 
 fn kept(details: &Details, p: &Palette, cx: &mut Context<Workspace>) -> Option<Div> {
@@ -685,68 +683,66 @@ fn people(channel: ChannelId, details: &Details, p: &Palette, cx: &mut Context<W
         (_, 1) => "1 member".to_owned(),
         (_, count) => format!("{count} members"),
     };
-    {
-        let page = tokens::page(p.mode);
-        let rows = details.people.iter().map(|person| {
-            let user = person.user;
-            let name = person.who.name.clone();
-            let label = if person.writes {
-                format!("Message {name}, {}", person.line)
-            } else {
-                format!("{name}, {}", person.line)
-            };
-            let face = person.who.face(28., 10., p);
-            let removed = name.clone();
-            let writes = person.writes;
-            row(format!("chat-person-{user}").into(), label, 44., &page)
-                .debug_selector(|| "chat-person".to_owned())
-                .when(!writes, Styled::cursor_default)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if writes {
-                        this.message_person(user, window, cx);
-                    }
-                }))
-                .child(with_presence(face, person.online, page.bg, &page))
-                .child(two_lines(name, person.line.clone(), &page))
-                .when(person.removes, |row| {
-                    row.child(
-                        tool(
-                            SharedString::from(format!("chat-remove-{user}")),
-                            format!("Take {removed} out"),
-                            (Icon::Remove, 14.),
-                            p,
-                            move |this, window, cx| {
-                                this.ask_to_remove(channel, user, window, cx);
-                            },
-                            cx,
-                        )
-                        .size(px(26.)),
-                    )
-                })
-        });
-        let rows: Vec<_> = rows.collect();
-        let add = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
-            this.add_people(channel, window, cx);
+    let page = tokens::page(p.mode);
+    let rows = details.people.iter().map(|person| {
+        let user = person.user;
+        let name = person.who.name.clone();
+        let label = if person.writes {
+            format!("Message {name}, {}", person.line)
+        } else {
+            format!("{name}, {}", person.line)
         };
-        section(title, &page)
-            .relative()
-            .when(details.adds, |part| {
-                part.child(
-                    div().absolute().right_0().top(px(-5.)).child(
-                        tool(
-                            "chat-add-people",
-                            "Add people",
-                            (Icon::PlusThin, 14.),
-                            p,
-                            add,
-                            cx,
-                        )
-                        .size(px(26.)),
-                    ),
+        let face = person.who.face(28., 10., p);
+        let removed = name.clone();
+        let writes = person.writes;
+        row(format!("chat-person-{user}").into(), label, 44., &page)
+            .debug_selector(|| "chat-person".to_owned())
+            .when(!writes, Styled::cursor_default)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if writes {
+                    this.message_person(user, window, cx);
+                }
+            }))
+            .child(with_presence(face, person.online, page.bg, &page))
+            .child(two_lines(name, person.line.clone(), &page))
+            .when(person.removes, |row| {
+                row.child(
+                    tool(
+                        SharedString::from(format!("chat-remove-{user}")),
+                        format!("Take {removed} out"),
+                        (Icon::Remove, 14.),
+                        p,
+                        move |this, window, cx| {
+                            this.ask_to_remove(channel, user, window, cx);
+                        },
+                        cx,
+                    )
+                    .size(px(26.)),
                 )
             })
-            .child(div().children(rows))
-    }
+    });
+    let rows: Vec<_> = rows.collect();
+    let add = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+        this.add_people(channel, window, cx);
+    };
+    section(title, &page)
+        .relative()
+        .when(details.adds, |part| {
+            part.child(
+                div().absolute().right_0().top(px(-5.)).child(
+                    tool(
+                        "chat-add-people",
+                        "Add people",
+                        (Icon::PlusThin, 14.),
+                        p,
+                        add,
+                        cx,
+                    )
+                    .size(px(26.)),
+                ),
+            )
+        })
+        .child(div().children(rows))
 }
 
 /// Leaving and archiving.
