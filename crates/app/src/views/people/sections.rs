@@ -260,8 +260,11 @@ fn shortcut(
 }
 
 /// Every command Ctrl+K lists, with the keys that run it.
-pub(super) fn shortcuts(p: &theme::Palette) -> Div {
-    let headings = commands::by_heading();
+pub(super) fn shortcuts(may_create_project: bool, p: &theme::Palette) -> Div {
+    let mut headings = commands::by_heading();
+    for (_, listed) in &mut headings {
+        listed.retain(|command| may_create_project || !command.creates_project());
+    }
     let all: usize = headings.iter().map(|(_, listed)| listed.len()).sum();
     let (mut left, mut right, mut before) = (Vec::new(), Vec::new(), 0);
     for (heading, listed) in headings {

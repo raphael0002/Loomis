@@ -688,8 +688,13 @@ impl Workspace {
                 let mut lines = chat.log(side).lines.iter();
                 self.on_screen(side, window) && lines.any(|line| line.message() == Some(id))
             };
-            let edits = chat.editing.iter().filter(|(spot, _)| shown(**spot));
             let here = |edit: &Edit| edit.input.focus_handle(cx).is_focused(window);
+            // A thread or the details lying over the messages close first.
+            let aside = chat.thread.is_some() || self.details_shown(window);
+            let under = aside && self.room(window).floats;
+            let edits = (chat.editing.iter())
+                .filter(|(spot, _)| shown(**spot))
+                .filter(|(spot, edit)| spot.0 == Side::Thread || !under || here(edit));
             let edit = edits.max_by_key(|(_, edit)| here(edit));
             edit.map(|(spot, _)| *spot)
         });
