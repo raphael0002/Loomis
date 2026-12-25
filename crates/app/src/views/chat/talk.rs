@@ -90,6 +90,10 @@ impl Log {
         self.scroll.splice(gone, count);
         if let Some(hold) = hold {
             self.scroll.scroll_to(hold);
+        } else if self.scroll.is_following_tail() {
+            // A short list's top is its first line; left there, the page that has just come would
+            // seem scrolled to its top, and ask for the next one.
+            self.to_end();
         }
         self.lines = lines;
     }
