@@ -319,6 +319,11 @@ pub(super) fn by_heading() -> Vec<(&'static str, Vec<&'static Command>)> {
 }
 
 impl Command {
+    /// Whether it is only for people who may create projects.
+    pub(super) fn creates_project(&self) -> bool {
+        (self.action)().partial_eq(&CreateProject)
+    }
+
     /// The one page its keys work on, or `None` for more than one.
     pub(super) const fn page(&self) -> Option<&'static str> {
         match self.scope {

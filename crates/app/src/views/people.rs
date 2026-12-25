@@ -584,7 +584,7 @@ pub(super) fn render(
     let body = match section {
         Section::Profile => profile::render(this, &p, cx)?,
         Section::Preferences => general::preferences(this, &p, window, cx),
-        Section::Shortcuts => sections::shortcuts(&p),
+        Section::Shortcuts => sections::shortcuts(this.may_create_project(), &p),
         Section::General => general::general(this, &p, window, cx),
         Section::Members => members::render(this, &p, window, cx)?,
         Section::Roles => roles::render(this, &p, window, cx),
