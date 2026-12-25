@@ -7,7 +7,6 @@
 use std::cmp::Ordering;
 
 use crate::scale::px;
-use crate::theme::wave::zone;
 use client::{Insights as Loaded, InsightsOf};
 use domain::{
     Action, Day, ProjectId, Target, axis_top, can, change, days_tenths, median_between,
@@ -31,7 +30,7 @@ use crate::{
         THIN,
         area::{self, Area, Look, Step},
         card::{card, card_head, row},
-        legend, trend,
+        donut, legend, trend,
     },
     icons::Icon,
     motion, theme,
@@ -39,7 +38,7 @@ use crate::{
 };
 
 mod charts;
-mod split;
+pub(super) mod split;
 mod stages;
 
 /// The picker's first row: every project this person reads.
@@ -134,7 +133,7 @@ impl Metric {
 }
 
 /// Tenths as "1.5" or "2".
-fn tenths_text(tenths: u32) -> String {
+pub(super) fn tenths_text(tenths: u32) -> String {
     if tenths.is_multiple_of(10) {
         (tenths / 10).to_string()
     } else {
@@ -150,7 +149,7 @@ fn tasks_text(n: u32) -> String {
     }
 }
 
-fn days_text(tenths: u32) -> String {
+pub(super) fn days_text(tenths: u32) -> String {
     if tenths == 10 {
         "1 day".to_owned()
     } else {
@@ -385,7 +384,7 @@ impl Workspace {
         }
         // The demo's reports know no sprints.
         let sprints = self.sprints.is_some() && cfg!(not(feature = "demo"));
-        if sprints || self.backlog.is_some() {
+        if sprints || self.backlog.is_some() || self.budget.is_some() {
             return self.selected.map(InsightsOf::Project).into_iter().collect();
         }
         if self.reports.is_none() && self.home().is_none() {
@@ -429,6 +428,7 @@ impl Workspace {
             return self.show_toast("Create a project first: press Ctrl+Shift+N.", cx);
         }
         self.close_people(window, cx);
+        self.close_work(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
         self.close_mine(window, cx);
@@ -713,9 +713,7 @@ pub(super) fn render(
     let scroll = screen.scroll.clone();
     let (weeks, metric, project) = (screen.weeks, screen.metric, screen.project);
     let names = (workspace, board.name.as_deref());
-    let head = zone("insights-header", &p, |p| {
-        header(screen, names, &board.projects, p, cx)
-    });
+    let head = header(screen, names, &board.projects, &p, cx);
     let mut column = div()
         .pt(px(22.))
         .px(px(28.))
@@ -731,31 +729,23 @@ pub(super) fn render(
         column = column
             .child(motion::rise_over(
                 "insights-strip-in",
-                zone("insights-strip", &p, |p| {
-                    strip(
-                        &ready.measures,
-                        metric,
-                        (&screen.tiles, width <= THIN),
-                        p,
-                        cx,
-                    )
-                }),
+                strip(
+                    &ready.measures,
+                    metric,
+                    (&screen.tiles, width <= THIN),
+                    &p,
+                    cx,
+                ),
                 0,
                 300,
             ))
             .children(shown.map(|m| {
-                let weekly = zone("insights-weekly", &p, |p| {
-                    weekly_card(m, shown_weeks, width <= THIN, p, window, cx)
-                });
+                let weekly = weekly_card(m, shown_weeks, width <= THIN, &p, window, cx);
                 motion::rise_over("insights-weekly-in", weekly, 0, 300)
             }))
             .when(project.is_some(), |column| {
-                let flow = zone("insights-flow", &p, |p| {
-                    charts::flow_card(&ready.flow, shown_weeks, p, window, cx)
-                });
-                let finish = zone("insights-finish", &p, |p| {
-                    charts::finish_card(&ready.done, shown_weeks, p, window, cx)
-                });
+                let flow = charts::flow_card(&ready.flow, shown_weeks, &p, window, cx);
+                let finish = charts::finish_card(&ready.done, shown_weeks, &p, window, cx);
                 let cells = [
                     motion::rise_over("insights-flow-in", flow, 0, 300).into_any_element(),
                     motion::rise_over("insights-finish-in", finish, 40, 300).into_any_element(),
@@ -770,15 +760,15 @@ pub(super) fn render(
         } else {
             "Insights are for project members."
         };
-        column = column.child(zone("insights-state", &p, |p| {
+        column = column.child(
             div()
                 .id("insights-state")
                 .role(Role::Label)
                 .aria_label(text)
                 .text_size(px(13.))
                 .text_color(tokens::page(p.mode).mu)
-                .child(text)
-        }));
+                .child(text),
+        );
     }
     Some(
         div()
@@ -808,15 +798,9 @@ fn where_row(
 ) -> Div {
     let hours: Vec<u32> = ready.done.iter().map(|(_, hours)| *hours).collect();
     let median = percentile(&hours, 50).map(days_tenths);
-    let stages = zone("insights-stages", p, |p| {
-        stages::stages_card(&ready.stages, median, p)
-    });
-    let people = zone("insights-people", p, |p| {
-        stages::people_card(&ready.people, project.is_some(), p)
-    });
-    let split = zone("insights-split", p, |p| {
-        split::split_card(&ready.split, project, p, window, cx)
-    });
+    let stages = stages::stages_card(&ready.stages, median, p);
+    let people = stages::people_card(&ready.people, project.is_some(), p);
+    let split = split::split_card(&ready.split, (project, donut::Look::Beside), p, window, cx);
     let cells = [
         motion::rise_over("insights-stages-in", stages, 70, 300).into_any_element(),
         motion::rise_over("insights-people-in", people, 100, 300).into_any_element(),

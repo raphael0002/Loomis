@@ -4,21 +4,22 @@
 use std::collections::{HashMap, HashSet};
 
 use domain::{
-    AttachmentId, CommentId, CycleId, DEFAULT_STATES, Day, ExpenseId, GitLinkId, InvitationId,
-    IssueId, LabelId, LinkedMoves, MilestoneId, NotificationId, PlanItem, ProjectId, ProjectRole,
-    RateId, Reaction, RecurringId, RepoId, RoleId, SortKey, TemplateId, TimeEntryId, UserId,
-    VIEWS_MAX, ViewId, WebhookId, WorkflowStateId,
+    AttachmentId, ChannelId, CommentId, CycleId, DEFAULT_STATES, Day, ExpenseId, GitLinkId,
+    InvitationId, IssueId, LabelId, LinkedMoves, MessageId, MilestoneId, NotificationId, Notify,
+    PlanItem, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, RoleId, SortKey,
+    TemplateId, TimeEntryId, UserId, VIEWS_MAX, ViewId, WebhookId, WorkflowStateId,
 };
 use protocol::{
-    Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, CalendarRow, Change, CommentRow,
-    CycleRow, DependencyRow, ExpenseRow, GitLinkRow, InvitationRow, IssuePatch, IssueRow, LabelRow,
-    MemberRow, MilestoneLinkRow, MilestoneRow, Mutation, NotificationRow, Op, ProjectCostRow,
-    ProjectMemberRow, ProjectPatch, ProjectProfitRow, ProjectRow, RateRow, RecurringRow, RepoRow,
-    RoleRow, Row, Set, StateRow, TemplateRow, TimeEntryRow, ViewRow, WebhookRow, WeekApprovalRow,
-    WorkspaceRow,
+    Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, CalendarRow, Change, ChannelRow,
+    ChatNoticeRow, CommentRow, CycleRow, DependencyRow, ExpenseRow, GitLinkRow, InvitationRow,
+    IssuePatch, IssueRow, LabelRow, MemberRow, MessageFile, MessageRow, MilestoneLinkRow,
+    MilestoneRow, Mutation, NotificationRow, Op, ProjectCostRow, ProjectMemberRow, ProjectPatch,
+    ProjectProfitRow, ProjectRow, RateRow, RecurringRow, RepoRow, RoleRow, Row, SavedMessageRow,
+    Set, StateRow, TemplateRow, TimeEntryRow, ViewRow, WebhookRow, WeekApprovalRow, WorkspaceRow,
 };
 use uuid::Uuid;
 
+mod chat;
 mod github;
 mod inbox;
 mod insights;
@@ -31,6 +32,7 @@ mod thread;
 mod time;
 mod workspace;
 
+pub use chat::{Delivery, Unread};
 pub(crate) use insights::touches;
 pub use insights::{Insights, InsightsOf};
 pub use search::Hit;
@@ -89,6 +91,17 @@ struct Rows {
     calendar: CalendarRow,
     /// Absent from servers before it existed.
     workspace: Option<WorkspaceRow>,
+    channels: HashMap<ChannelId, ChannelRow>,
+    channel_members: HashSet<(ChannelId, UserId)>,
+    /// How far this user has read, and the other person of each direct channel.
+    channel_reads: HashMap<(ChannelId, UserId), i64>,
+    channel_notify: HashMap<ChannelId, Notify>,
+    /// Each channel's newest messages, and others as they were asked for: see `chat`.
+    messages: HashMap<MessageId, MessageRow>,
+    saved: HashMap<MessageId, SavedMessageRow>,
+    chat_notices: HashMap<NotificationId, ChatNoticeRow>,
+    /// Files this device sent, for messages the server has not answered yet.
+    uploads: HashMap<AttachmentId, MessageFile>,
 }
 
 impl Rows {
@@ -111,6 +124,27 @@ impl Rows {
             all.put(row);
         }
         all
+    }
+
+    /// `put` for a project's billing and what the server works out about its money.
+    fn put_finance(&mut self, row: Row) -> Option<Entity> {
+        match row {
+            Row::Billing(billing) => {
+                let project = billing.project;
+                self.billing.insert(project, billing);
+                Some(Entity::Billing(project))
+            }
+            // No write here changes these two.
+            Row::ProjectCost(cost) => {
+                self.costs.insert(cost.project, cost);
+                None
+            }
+            Row::ProjectProfit(profit) => {
+                self.profits.insert(profit.project, profit);
+                None
+            }
+            _ => None,
+        }
     }
 
     /// `put` for the workspace's own settings.
@@ -184,25 +218,12 @@ impl Rows {
                 self.budgets.insert(key, budget);
                 Some(Entity::Budget(key.0, key.1))
             }
-            // Worked out by the server; no write here changes it.
-            Row::ProjectCost(cost) => {
-                self.costs.insert(cost.project, cost);
-                None
-            }
             Row::Expense(expense) => Some(Entity::Expense(keep(
                 &mut self.expenses,
                 expense.id,
                 expense,
             ))),
-            Row::Billing(billing) => {
-                let project = billing.project;
-                self.billing.insert(project, billing);
-                Some(Entity::Billing(project))
-            }
-            Row::ProjectProfit(profit) => {
-                self.profits.insert(profit.project, profit);
-                None
-            }
+            Row::Billing(_) | Row::ProjectCost(_) | Row::ProjectProfit(_) => self.put_finance(row),
             Row::Currency(_) | Row::TimeZone(_) | Row::Calendar(_) | Row::Workspace(_) => {
                 self.put_setting(row)
             }
@@ -235,6 +256,13 @@ impl Rows {
                 self.purged(purged.issue);
                 Some(Entity::Issue(purged.issue))
             }
+            Row::Channel(_)
+            | Row::ChannelMember(_)
+            | Row::ChannelRead(_)
+            | Row::ChannelNotify(_)
+            | Row::Message(_)
+            | Row::SavedMessage(_)
+            | Row::ChatNotice(_) => self.put_chat(row),
             Row::Unknown => None,
         }
     }
@@ -277,6 +305,10 @@ enum Entity {
     TimeZone,
     Workspace,
     Repo(RepoId),
+    /// A channel with its people, and what this user read and hears of it.
+    Channel(ChannelId),
+    Message(MessageId),
+    Saved(MessageId),
 }
 
 fn entity(me: UserId, op: &Op) -> Option<Entity> {
@@ -361,6 +393,20 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         Op::SetTimeZone { .. } => Some(Entity::TimeZone),
         Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => Some(Entity::Workspace),
         Op::ConnectRepo { id, .. } | Op::ArchiveRepo { id, .. } => Some(Entity::Repo(*id)),
+        Op::CreateChannel { .. }
+        | Op::UpdateChannel { .. }
+        | Op::SetChannelMember { .. }
+        | Op::SetChannelNotify { .. }
+        | Op::EditMessage { .. }
+        | Op::DeleteMessage { .. }
+        | Op::PinMessage { .. }
+        | Op::DecideMessage { .. }
+        | Op::SetMessageCard { .. }
+        | Op::ReactToMessage { .. }
+        | Op::SaveMessage { .. }
+        | Op::OpenDirect { .. }
+        | Op::ReadChannel { .. }
+        | Op::PostMessage { .. } => chat::entity(me, op),
         Op::Unknown => None,
     }
 }
@@ -395,6 +441,7 @@ pub struct Model {
     histories: HashMap<IssueId, History>,
     /// Who else has which issue open; never stored.
     presence: HashMap<UserId, IssueId>,
+    chat: chat::Chat,
     /// The watched Insights that came; `None` inside while the server said there are none.
     insights: Vec<(InsightsOf, Option<protocol::Report>)>,
 }
@@ -406,6 +453,7 @@ impl Model {
             me,
             cursor,
             shown: confirmed.clone(),
+            chat: chat::Chat::of(&confirmed),
             confirmed,
             pending: Vec::new(),
             histories: HashMap::new(),
@@ -532,8 +580,23 @@ impl Model {
                 name: self.shown.time_zone.clone()?,
             }),
             Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => self.workspace_inverse(op),
+            Op::CreateChannel { .. }
+            | Op::UpdateChannel { .. }
+            | Op::SetChannelMember { .. }
+            | Op::SetChannelNotify { .. }
+            | Op::EditMessage { .. }
+            | Op::DeleteMessage { .. }
+            | Op::PinMessage { .. }
+            | Op::DecideMessage { .. }
+            | Op::SetMessageCard { .. }
+            | Op::ReactToMessage { .. }
+            | Op::SaveMessage { .. } => self.chat_inverse(op),
             Op::CreateProject { .. }
             | Op::CreateIssue { .. }
+            // An empty conversation is in nobody's way, and what was sent or read stays so.
+            | Op::OpenDirect { .. }
+            | Op::ReadChannel { .. }
+            | Op::PostMessage { .. }
             | Op::InviteMember { .. }
             | Op::ResendInvitation { .. }
             | Op::SignOutMember { .. }
@@ -805,6 +868,9 @@ impl Model {
                 self.shown.forget(purged.issue);
                 self.histories.remove(&purged.issue);
             }
+            if let Row::Message(message) = &change.row {
+                self.take_message(message);
+            }
             let entity = self.confirmed.put(change.row.clone());
             match entity {
                 Some(entity) if self.touches(entity) => {
@@ -823,7 +889,10 @@ impl Model {
     /// Replaces every confirmed row with a snapshot taken at `up_to`.
     /// Threads are not in snapshots: each loads again when its issue is opened.
     pub(crate) fn replace(&mut self, rows: Vec<Row>, up_to: i64) {
+        let uploads = std::mem::take(&mut self.confirmed.uploads);
         self.confirmed = Rows::from_rows(rows);
+        self.confirmed.uploads = uploads;
+        self.chat.replaced(&self.confirmed);
         self.histories.clear();
         self.cursor = up_to;
         self.pending
@@ -916,10 +985,12 @@ impl Model {
                 let confirmed = self.confirmed.reactions.contains(&key);
                 restore_set(&mut self.shown.reactions, key, confirmed);
             }
-            Entity::Inbox => self
-                .shown
-                .notifications
-                .clone_from(&self.confirmed.notifications),
+            Entity::Inbox => {
+                let (shown, confirmed) = (&mut self.shown, &self.confirmed);
+                shown.notifications.clone_from(&confirmed.notifications);
+                shown.chat_notices.clone_from(&confirmed.chat_notices);
+            }
+            Entity::Channel(_) | Entity::Message(_) | Entity::Saved(_) => self.restore_chat(entity),
             Entity::Label(id) => {
                 let confirmed = self.confirmed.labels.get(&id).cloned();
                 restore(&mut self.shown.labels, id, confirmed);
@@ -1196,6 +1267,20 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => github::apply_op(rows, op),
         Op::SetTimeZone { name } => rows.time_zone = Some(name.clone()),
         Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => rows.apply_workspace_op(op),
+        Op::CreateChannel { .. }
+        | Op::UpdateChannel { .. }
+        | Op::SetChannelMember { .. }
+        | Op::SetChannelNotify { .. }
+        | Op::EditMessage { .. }
+        | Op::DeleteMessage { .. }
+        | Op::PinMessage { .. }
+        | Op::DecideMessage { .. }
+        | Op::SetMessageCard { .. }
+        | Op::ReactToMessage { .. }
+        | Op::SaveMessage { .. }
+        | Op::OpenDirect { .. }
+        | Op::ReadChannel { .. }
+        | Op::PostMessage { .. } => chat::apply_op(me, rows, op),
         Op::Unknown => {}
     }
 }

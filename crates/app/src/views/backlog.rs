@@ -35,10 +35,9 @@ use super::{
     },
     team,
 };
-use crate::theme::wave::zone;
 use crate::{
     components::{
-        charts::THIN,
+        charts::{THIN, card},
         segmented::{self, Size},
     },
     icons::Icon,
@@ -573,10 +572,10 @@ pub(super) fn render(
     let people = screen.people.clone();
     let planned = target.as_ref().map_or(&[][..], |target| &target.items[..]);
     let counts = type_counts(planned, &backlog);
-    let strip = zone("backlog-health", &p, |p| {
-        let figures = health(planned, &backlog, target.as_ref(), p);
-        kit::figures("backlog-health", "Backlog health", figures, p)
-    });
+    let strip = {
+        let figures = health(planned, &backlog, target.as_ref(), &p);
+        kit::figures("backlog-health", "Backlog health", figures, &p)
+    };
     let all_points = points(planned) + points(&backlog);
     let summary = format!("{} \u{b7} {}", count(counts[0]), point_count(all_points));
     let lists = [planned, &backlog];
@@ -607,26 +606,20 @@ pub(super) fn render(
     );
     // Not `backlog_order`, which would read every issue again.
     let listed = [&backlog_rows.0[..], &sprint_rows.0[..]].concat();
-    let toolbar = zone("backlog-toolbar", &p, |p| {
-        toolbar(this, counts, window, p, cx)
-    });
-    let header = zone("backlog-header", &p, |p| {
-        header(this, project, summary, p, cx)
-    });
-    let left = zone("backlog-rest", &p, |p| {
-        rest_card(this, backlog_rows, rest, (may_plan, window), p, cx)
-    });
-    let right = zone("backlog-sprint", &p, |p| match &target {
+    let toolbar = toolbar(this, counts, window, &p, cx);
+    let header = header(this, project, summary, &p, cx);
+    let left = rest_card(this, backlog_rows, rest, (may_plan, window), &p, cx);
+    let right = match &target {
         Some(target) => sprint_card(
             this,
             target,
             sprint_rows,
             (capacity, may_start, from_sprint == Some(false)),
-            p,
+            &p,
             cx,
         ),
-        None => no_sprint(this, may_start, p, cx),
-    });
+        None => no_sprint(this, may_start, &p, cx),
+    };
     let bar = picks::bulk_bar(this, &listed, &p, cx);
     let screen = this.backlog.as_ref()?;
     let scroll = div()
@@ -866,25 +859,14 @@ fn toolbar(
         .collect();
     let (search, new_item) = (screen.search.clone(), screen.new_item.clone());
     let (charts, focus) = screen.charts.clone();
-    let name = if charts { "Hide charts" } else { "Show charts" };
-    let charts = ui::outlined("backlog-charts", name, &focus, p)
-        .size(px(36.))
-        .p_0()
-        .justify_center()
-        .rounded(px(10.))
-        .border_color(page.b2)
-        .when(charts, |button| button.bg(page.hov))
-        .on_click(cx.listener(|this, _, _, cx| {
+    let charts = card::toggle("backlog-charts", charts, &focus, p).on_click(cx.listener(
+        |this, _, _, cx| {
             if let Some(screen) = &mut this.backlog {
                 screen.charts.0 = !screen.charts.0;
                 cx.notify();
             }
-        }))
-        .child(ui::icon(
-            Icon::Trend,
-            15.,
-            if charts { page.tx } else { page.mu },
-        ));
+        },
+    ));
     let sort = sort_button(this, p, cx);
     let search = kit::search_field(
         ("backlog-search", "Search backlog"),

@@ -7,7 +7,6 @@ mod waiting;
 use std::{cmp::Ordering, collections::HashMap};
 
 use crate::scale::px;
-use crate::theme::wave::zone;
 use domain::{
     Day, FocusRange, HomeCounts, IssueId, Money, ProjectId, Standing, WEEK_TARGET_MINUTES,
     WeekHours, WorkflowStateId, home_counts, logged_text, nearest_percent, next_milestone,
@@ -1207,26 +1206,18 @@ pub(super) fn render(
     let home = screen.home.as_mut()?;
     home.listed.extend(tasks.open);
 
-    let strip = zone("home-week", p, |p| {
+    let strip = {
         let figures = figures((&hours, &weeks), tasks.counts, budget, (&trend, narrow), p);
         strip("home-week", "Your week", figures, p)
-    });
-    let next = zone("home-next", p, |p| {
-        up_next((tasks.rows, tasks.tabs), home, fit, p, window, cx)
-    });
+    };
+    let next = up_next((tasks.rows, tasks.tabs), home, fit, p, window, cx);
     let reply = home.reply.as_ref().map(|reply| (reply, said.as_ref()));
-    let waiting = zone("home-waiting", p, |p| {
-        waiting::render(waiting, &slots, reply, p, window, cx)
-    });
+    let waiting = waiting::render(waiting, &slots, reply, p, window, cx);
     let team = (!matches!(trend, trend::Trend::Hidden)).then(|| {
-        zone("home-trend", p, |p| {
-            let picked = (home.measure, &home.measures);
-            trend::render(&trend, picked, narrow, p, window, cx)
-        })
+        let picked = (home.measure, &home.measures);
+        trend::render(&trend, picked, narrow, p, window, cx)
     });
-    let week = zone("home-hours", p, |p| {
-        hours::render(&hours, &spent, p, window, cx)
-    });
+    let week = hours::render(&hours, &spent, p, window, cx);
     let next = motion::rise_over("home-in-next", next, 0, 300);
     let waiting = motion::rise_over("home-in-waiting", waiting, 30, 300);
     // Side by side, the shorter of the two cards stretches to the other.
@@ -1240,13 +1231,13 @@ pub(super) fn render(
         None => div().child(week),
     };
     let projects = (!project_rows.is_empty()).then(|| {
-        let card = zone("home-projects", p, |p| projects_card(project_rows, fit, p));
+        let card = projects_card(project_rows, fit, p);
         motion::rise_over("home-in-projects", card, 120, 300)
     });
     Some(
         page_column("mine-page", fit)
             .track_scroll(&scroll)
-            .child(zone("home-header", p, |p| header(&me, p, cx)))
+            .child(header(&me, p, cx))
             .child(motion::rise_over("home-in-strip", strip, 0, 300))
             .child(
                 div()

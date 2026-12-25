@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     scale::{ZOOMS, Zoom, px},
-    theme::{self, Forced, Look, Mode, Palette, wave},
+    theme::{self, Forced, Look, Mode, Palette},
     ui::tokens::{self, FOCUS_RING, PageColors},
 };
 
@@ -135,13 +135,11 @@ pub(super) fn general(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let line = "The name, calendar and defaults for the whole workspace.";
-    kit::section("General", line, None, p)
-        .child(kit::zone("settings-general", p, |_, page| {
-            workspace(this, page, window, cx)
-        }))
-        .child(kit::zone("settings-calendar", p, |_, page| {
-            calendar::section(this, page, cx)
-        }))
+    let about = kit::paged(p, |page| {
+        kit::part("Workspace", workspace(this, page, window, cx))
+    });
+    let calendar = kit::paged(p, |page| calendar::section(this, page, cx));
+    kit::section("General", line, None, p).child(kit::columns([about], [calendar]))
 }
 
 /// The workspace's name, time zone, currency and who starts projects. Each change is saved at
@@ -256,11 +254,9 @@ pub(super) fn preferences(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let line = "These only change the app for you, on this computer.";
-    kit::section("Preferences", line, None, p)
-        .child(kit::zone("settings-looks", p, |_, page| looks(page, cx)))
-        .child(kit::zone("settings-behavior", p, |_, page| {
-            behavior(this, page, window, cx)
-        }))
+    let looks = kit::paged(p, |page| looks(page, cx));
+    let behavior = kit::paged(p, |page| behavior(this, page, window, cx));
+    kit::section("Preferences", line, None, p).child(kit::columns([looks], [behavior]))
 }
 
 fn looks(page: &PageColors, cx: &App) -> Div {
@@ -315,8 +311,7 @@ fn behavior(
 /// The app in small, in one mode.
 /// `first` and `last` round its own corners: the frame's mask is square.
 fn picture(mode: Mode, first: bool, last: bool) -> Div {
-    // The picture keeps its own mode while the app around it changes.
-    let page = wave::shaded(None, || tokens::page(mode));
+    let page = tokens::page(mode);
     let bar = |width: f32, colour| div().h(px(5.)).w(px(width)).rounded(px(3.)).bg(colour);
     let side = div()
         .w(px(34.))
@@ -343,6 +338,8 @@ fn picture(mode: Mode, first: bool, last: bool) -> Div {
         .child(bar(28., page.b4));
     div()
         .flex_1()
+        .min_w_0()
+        .overflow_hidden()
         .h_full()
         .bg(page.bg)
         .when(first, |pane| pane.rounded_l(px(7.)))

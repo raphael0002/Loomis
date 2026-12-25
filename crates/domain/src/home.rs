@@ -1,5 +1,5 @@
 //! Home: which of a person's open issues need them now, and how far each project has come.
-use crate::{Day, Health, StatusCategory};
+use crate::{Calendar, Day, Health, StatusCategory};
 
 /// Home's My focus tabs (`Dashboard.dc.html:177-180`): what is due by today, within a week, or
 /// already late.
@@ -230,6 +230,23 @@ impl Workload {
             DueGroup::Later | DueGroup::Undated => {}
         }
     }
+}
+
+/// How far My tasks' plan looks, today included.
+const PLAN_DAYS: i32 = 14;
+
+/// The days of a person's next two weeks (`MyTasks.dc.html:71600`): today, the working days after
+/// it, and a day off only when one of `dues` falls on it.
+pub fn plan_days(today: Day, calendar: &Calendar, dues: &[Day]) -> Vec<Day> {
+    (0..PLAN_DAYS)
+        .map(|ahead| today.plus(ahead))
+        .filter(|day| *day == today || calendar.works(*day) || dues.contains(day))
+        .collect()
+}
+
+/// Whether a task with `due` stands under `day` of the plan: today's holds what is late too.
+pub fn planned_on(due: Option<Day>, day: Day, today: Day) -> bool {
+    due.is_some_and(|due| due == day || (day == today && due < today))
 }
 
 /// One row of a week's timesheet: minutes Monday to Sunday, their sum, and those billable.

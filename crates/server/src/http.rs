@@ -19,7 +19,7 @@ use axum::{
     routing::{delete, get, post},
     serve::ListenerExt,
 };
-use domain::{ATTACHMENT_MAX_BYTES, UserId, WorkspaceId};
+use domain::{CHAT_FILE_MAX_BYTES, UserId, WorkspaceId};
 use protocol::{AuthConfig, MAX_FRAME, Me, Provider, RefreshRequest, SignInRequest, Tokens};
 use serde::Deserialize;
 use sqlx::PgPool;
@@ -93,12 +93,12 @@ pub async fn serve(
                 Arc::clone(&sync_limit),
                 limited,
             ));
-    // The body limit refuses a larger upload before it is read.
+    // The body limit refuses a larger upload before it is read; other than for chat, less fits.
     let attachments = Router::new()
         .route("/attachments", post(files::upload))
         .route("/attachments/{id}/link", get(files::link))
         .route("/files/{id}", get(files::download))
-        .layer(DefaultBodyLimit::max(ATTACHMENT_MAX_BYTES))
+        .layer(DefaultBodyLimit::max(CHAT_FILE_MAX_BYTES))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&files_limit),
             limited,
@@ -152,7 +152,7 @@ pub async fn serve(
     }
 }
 
-/// The routes of the public API and of the app's Settings, under the per-client limit.
+/// The routes of the public API, of the app's Settings and of its People page, under the per-client limit.
 fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
     Router::new()
         .route(
@@ -175,6 +175,18 @@ fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
         .route(
             "/workspaces/{workspace}/audit",
             get(crate::settings::audit_page),
+        )
+        .route(
+            "/workspaces/{workspace}/people",
+            get(crate::people::everyone),
+        )
+        .route(
+            "/workspaces/{workspace}/people/export",
+            get(crate::people::export),
+        )
+        .route(
+            "/workspaces/{workspace}/people/{user}",
+            get(crate::people::person),
         )
         .route("/workspaces", post(crate::settings::create_workspace))
         .route("/sessions", get(crate::settings::sessions))

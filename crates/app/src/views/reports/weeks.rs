@@ -70,16 +70,26 @@ fn axis(most: i64, measure: Measure, currency: Option<Currency>) -> (i64, Vec<(f
             };
             (signed(top), grid(top, |n| format!("{n}%")))
         }
-        (Measure::Cost, Some(currency)) => {
-            let top = axis_top(whole(most));
-            let text = |n| Money::new(signed(n), currency).brief();
-            (signed(top), grid(top, text))
-        }
-        _ => {
-            let top = axis_top(whole(most).div_ceil(60));
-            let text = |n| format!("{} h", grouped(n));
-            (signed(top.saturating_mul(60)), grid(top, text))
-        }
+        (Measure::Cost, _) => amount_axis(most, currency),
+        (Measure::Hours, _) => amount_axis(most, None),
+    }
+}
+
+/// The same for money in `currency`, or for minutes without one.
+pub(in crate::views) fn amount_axis(
+    most: i64,
+    currency: Option<Currency>,
+) -> (i64, Vec<(f32, String)>) {
+    let whole = |n: i64| u64::try_from(n).unwrap_or(0);
+    let signed = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    if let Some(currency) = currency {
+        let top = axis_top(whole(most));
+        let text = |n| Money::new(signed(n), currency).brief();
+        (signed(top), grid(top, text))
+    } else {
+        let top = axis_top(whole(most).div_ceil(60));
+        let text = |n| format!("{} h", grouped(n));
+        (signed(top.saturating_mul(60)), grid(top, text))
     }
 }
 

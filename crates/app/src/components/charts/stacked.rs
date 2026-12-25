@@ -1,16 +1,15 @@
 //! A bar for each day, stacked by project (`stk`, `Dashboard.dc.html:162-165, 297`).
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
     Animation, AnimationExt, App, Div, ElementId, FontWeight, Rgba, Role, SharedString, Stateful,
-    Window, div, prelude::*, relative,
+    Toggled, Window, div, prelude::*, relative,
 };
 
 use super::{Spot, dashes, stop, swatch, tip, tip_row};
 use crate::{motion, scale::px, theme, ui::tokens::PageColors};
 
-/// The bars' height, and the room for a day's name under them.
-const PLOT: f32 = 176.;
+/// The room for a day's name under the bars.
 const NAMES: f32 = 26.;
 
 /// One project's piece of a bar.
@@ -37,8 +36,24 @@ pub(crate) struct Stacked {
     /// What is drawn; the bars grow again when it changes.
     pub(crate) play: String,
     pub(crate) bars: Vec<Bar>,
+    /// The bars' height.
+    pub(crate) plot: f32,
     /// A dashed line to reach, and its name.
-    pub(crate) goal: (f32, &'static str),
+    pub(crate) goal: Option<(f32, &'static str)>,
+    /// What a day without parts is read as.
+    pub(crate) none: &'static str,
+    /// Whether only every second day has its name under it.
+    pub(crate) sparse: bool,
+    pub(crate) pick: Option<Pick>,
+}
+
+/// What a press on the bar at an index does.
+type Press = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// Bars that are pressed: the one that is on, and what a press on one does.
+pub(crate) struct Pick {
+    pub(crate) on: Option<usize>,
+    pub(crate) go: Press,
 }
 
 impl Stacked {
@@ -55,24 +70,28 @@ impl Stacked {
             cx,
         );
         let shown = spot.read(cx).shown(window);
-        let (goal, name) = self.goal;
-        let line = div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom(px(NAMES + PLOT * goal - 1.))
-            .h(px(1.))
-            .child(dashes(page.mu2, 1.));
-        let name = div()
-            .absolute()
-            .right_0()
-            .bottom(px(NAMES + 3. + PLOT * goal))
-            .pl(px(6.))
-            .bg(page.card)
-            .text_size(px(11.5))
-            .line_height(px(14.))
-            .text_color(page.mu)
-            .child(name);
+        let plot = self.plot;
+        let goal = self.goal.map(|(goal, name)| {
+            let line = div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(NAMES + plot * goal - 1.))
+                .h(px(1.))
+                .child(dashes(page.mu2, 1.));
+            let name = div()
+                .absolute()
+                .right_0()
+                .bottom(px(NAMES + 3. + plot * goal))
+                .pl(px(6.))
+                .bg(page.card)
+                .text_size(px(11.5))
+                .line_height(px(14.))
+                .text_color(page.mu)
+                .child(name);
+            [line, name]
+        });
+        let on = self.pick.as_ref().and_then(|pick| pick.on);
         let columns: Vec<_> = self
             .bars
             .iter()
@@ -96,8 +115,17 @@ impl Stacked {
                     .justify_end()
                     .gap(px(8.))
                     .child(self.bar(at, bar, shown == Some(at), page))
-                    .child(day_name(bar, shown == Some(at), page));
-                stop(column, at, said(bar), &spot, cx)
+                    .child(self.day_name(at, bar, shown == Some(at) || on == Some(at), page));
+                let column = stop(column, at, said(bar, self.none), &spot, cx);
+                let Some(pick) = &self.pick else {
+                    return column;
+                };
+                let go = Rc::clone(&pick.go);
+                column
+                    .role(Role::Button)
+                    .aria_toggled(Toggled::from(on == Some(at)))
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| go(at, window, cx))
             })
             .collect();
         let tip = shown
@@ -115,10 +143,9 @@ impl Stacked {
             .relative()
             .flex_none()
             .w_full()
-            .h(px(PLOT + 40.))
+            .h(px(plot + 40.))
             .child(div().size_full().flex().gap(px(8.)).children(columns))
-            .child(line)
-            .child(name)
+            .children(goal.into_iter().flatten())
             .children(tip)
     }
 
@@ -143,7 +170,9 @@ impl Stacked {
             0.
         };
         let delay = 35 * u16::try_from(at).unwrap_or(0);
+        let on = self.pick.as_ref().and_then(|pick| pick.on);
         let stack = div()
+            .when(on.is_some_and(|on| on != at), |stack| stack.opacity(0.35))
             .absolute()
             .left_0()
             .right_0()
@@ -161,35 +190,42 @@ impl Stacked {
         div()
             .relative()
             .flex_none()
-            .h(px(PLOT))
+            .h(px(self.plot))
             .rounded(px(9.))
-            .bg(if shown { page.hov } else { page.soft })
+            .bg(if on == Some(at) {
+                page.info_bg
+            } else if shown {
+                page.hov
+            } else {
+                page.soft
+            })
             .child(stack)
+    }
+
+    fn day_name(&self, at: usize, bar: &Bar, shown: bool, page: &PageColors) -> Div {
+        let named = !self.sparse || at.is_multiple_of(2);
+        div()
+            .flex_none()
+            .h(px(18.))
+            .flex()
+            .justify_center()
+            .whitespace_nowrap()
+            .text_size(px(12.))
+            .line_height(px(18.))
+            .text_color(if bar.today || shown { page.tx } else { page.mu })
+            .font_weight(if bar.today {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::NORMAL
+            })
+            .children(named.then(|| bar.short.clone()))
     }
 }
 
-fn day_name(bar: &Bar, shown: bool, page: &PageColors) -> Div {
-    div()
-        .flex_none()
-        .h(px(18.))
-        .flex()
-        .justify_center()
-        .whitespace_nowrap()
-        .text_size(px(12.))
-        .line_height(px(18.))
-        .text_color(if bar.today || shown { page.tx } else { page.mu })
-        .font_weight(if bar.today {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::NORMAL
-        })
-        .child(bar.short.clone())
-}
-
 /// "Monday, Dec 7, 7h 45m: Website relaunch 5h, Mobile app 2h 45m".
-fn said(bar: &Bar) -> String {
+fn said(bar: &Bar, none: &str) -> String {
     if bar.parts.is_empty() {
-        return format!("{}, nothing logged", bar.long);
+        return format!("{}, {none}", bar.long);
     }
     let parts: Vec<String> = bar
         .parts

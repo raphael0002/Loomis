@@ -2,6 +2,7 @@
 #![deny(clippy::float_arithmetic)]
 
 mod access;
+mod chat;
 mod comment;
 mod cycles;
 mod day;
@@ -16,6 +17,7 @@ mod issue;
 mod member;
 mod money;
 mod notification;
+mod people;
 mod permission;
 mod planning;
 mod project;
@@ -31,6 +33,16 @@ mod workspace;
 pub use access::{
     Level, Permission, ROLE_NAME_MAX, ROLE_TEXT_MAX, Rights, RoleKind, can_save_role,
 };
+pub use chat::{
+    CHANNEL_NAME_MAX, CHANNEL_START_MAX, CHANNEL_TOPIC_MAX, CHAT_FILE_MAX_BYTES, ChannelKind,
+    DECISIONS_SHOWN, DELETED_MESSAGE_DAYS, FILES_PER_MESSAGE_MAX, MESSAGE_EMOJI, MESSAGE_MAX,
+    MESSAGE_PAGE, Notify, Online, PROGRAM_HEAD, RECENT_MESSAGES, Room, TYPING_MS, UNSENT_BYTES_MAX,
+    UNSENT_FILE_DAYS, UNSENT_FILES_MAX, can_add_people, can_add_to_channel, can_create_channel,
+    can_delete_message, can_edit_message, can_manage_channel, can_mark_message, can_open_direct,
+    can_post, can_read_channel, can_remove_from_channel, can_restore_message, can_see_online,
+    can_start_chats, channel_name, channel_topic, direct_channel, is_direct, is_program, may_wait,
+    message_emoji, message_text,
+};
 pub use comment::{
     COMMENT_MAX, MENTIONS_MAX, REACTIONS, Reaction, can_delete_comment, can_edit_comment,
     comment_body, mention_at, mention_handle, mention_handles,
@@ -41,7 +53,7 @@ pub use cycles::{
     held_days, ideal_remaining, ideal_tenths, in_backlog, over_capacity, overlaps, phase,
     plan_target, rounded_percent, sprint_day, sprints_left, unfinished, velocity_tenths,
 };
-pub use day::Day;
+pub use day::{Day, parse_day};
 pub use error::DomainError;
 pub use gantt::{Edge, Scale, Span, violated, would_cycle};
 pub use github::{
@@ -50,13 +62,13 @@ pub use github::{
 };
 pub use home::{
     DAY_TARGET_MINUTES, DueGroup, FocusRange, HomeCounts, SheetRow, Standing, WEEK_TARGET_MINUTES,
-    WeekHours, Workload, home_counts, next_milestone, progress_percent, progress_step, standing,
-    task_percent, timesheet, week_hours, week_start,
+    WeekHours, Workload, home_counts, next_milestone, plan_days, planned_on, progress_percent,
+    progress_step, standing, task_percent, timesheet, week_hours, week_start,
 };
 pub use id::{
-    AttachmentId, CommentId, CycleId, ExpenseId, GitLinkId, InvitationId, IssueId, LabelId,
-    MilestoneId, NotificationId, ProjectId, RateId, RecurringId, RepoId, RoleId, TemplateId,
-    TimeEntryId, UserId, ViewId, WebhookId, WorkflowStateId, WorkspaceId,
+    AttachmentId, ChannelId, CommentId, CycleId, ExpenseId, GitLinkId, InvitationId, IssueId,
+    LabelId, MessageId, MilestoneId, NotificationId, ProjectId, RateId, RecurringId, RepoId,
+    RoleId, TemplateId, TimeEntryId, UserId, ViewId, WebhookId, WorkflowStateId, WorkspaceId,
 };
 pub use import::{
     Export, ImportFormat, ImportedIssue, Record, csv_cell, import, import_format, import_priority,
@@ -78,13 +90,20 @@ pub use member::{
 };
 pub use money::{
     AMOUNT_MAX_MINOR, Billed, Billing, Burn, Cost, Currency, EXPENSE_CATEGORY_MAX,
-    EXPENSE_NOTE_MAX, Expense, ExpenseInput, Forecast, IssueWork, Money, Portfolio, Profit,
-    ProfitInput, RATE_MAX_MINOR, Rate, RateInput, Spend, Work, bill_rate, billable_value, burn,
-    default_rate, fee_revenue, forecast, grouped, labor_cost, nearest_percent, parse_expense,
-    parse_money, parse_rate, parse_rate_on, portfolio, profitability, rate_margin, spread,
+    EXPENSE_NOTE_MAX, Expense, Forecast, IssueWork, Money, Portfolio, Profit, ProfitInput,
+    RATE_MAX_MINOR, Rate, Spend, Work, bill_rate, billable_value, burn, default_rate,
+    expense_total, fee_revenue, forecast, grouped, labor_cost, nearest_percent, parse_bill_rate,
+    parse_cost_rate, parse_money, parse_spend, portfolio, profitability, project_rate, rate_margin,
+    spread,
 };
 pub use notification::{
     INBOX_MAX, READ_BATCH_MAX, TOAST_WINDOW_MS, notified_assignee, toast_worthy,
+};
+pub use people::{
+    DayLoad, FinishedTask, FinishedWork, OpenTask, PEOPLE_WEEKS, PlannedDay, Stretch, Talk,
+    UsualDay, UsualRange, agreed_day, agreed_minutes, clock_grid, day_load, finished_work,
+    minutes_by_week, minutes_per_point, percent_of, period_start, planned_days, usual_day,
+    usual_range, weekend_minutes, worth_a_talk,
 };
 pub use permission::{
     Action, Actor, FinanceDenied, Held, Target, allowed, can, can_change_role, can_create_project,

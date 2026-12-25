@@ -15,6 +15,6 @@ pub use cache::{Cache, CacheError};
 pub use clock::{now_ms, set_now_ms};
 pub use engine::{Config, Connection, Engine, EngineError, OUTBOX_MAX, Rejection, Status, Trouble};
 pub use github::{Device, GitHub, GitHubError, GitHubRepo, Poll};
-pub use model::{History, Hit, Insights, InsightsOf, Model};
+pub use model::{Delivery, History, Hit, Insights, InsightsOf, Model, Unread};
 pub use prefs::{Pin, PinTarget, Prefs, TimerCarry};
 pub use token_store::{StoreError, TokenStore};

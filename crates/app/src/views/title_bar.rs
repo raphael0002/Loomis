@@ -7,7 +7,6 @@ pub(super) const HEIGHT: f32 = 40.;
 use super::people::Section;
 use super::workspaces::Space;
 use crate::scale::px;
-use crate::theme::wave::{ground, zone};
 use client::Connection;
 use domain::{MembershipStatus, can_invite};
 use gpui_kit::{
@@ -123,13 +122,13 @@ pub(super) fn render(
     // smallest, which has no room for the field.
     let width = crate::scale::design(window.viewport_size().width);
     let smallest = width <= 460.;
-    let left = zone("bar-left", &p, |p| {
+    let left = {
         let t = tokens::title_bar(p.mode);
         div()
             .flex()
             .items_center()
             .ml(px(8.))
-            .child(switcher(this, &t, p, cx))
+            .child(switcher(this, &t, &p, cx))
             .when(!smallest, |left| {
                 left.child(div().w(px(1.)).h(px(16.)).mx(px(6.)).bg(t.bd2))
                     .child(arrow(
@@ -147,20 +146,19 @@ pub(super) fn render(
                         &t,
                     ))
             })
-    });
+    };
     let status = *this.engine.watch().borrow();
-    let model = this.engine.model();
-    let (waiting, unread) = (model.waiting(), model.unread());
-    drop(model);
-    let right = zone("bar-right", &p, |p| {
+    let waiting = this.engine.model().waiting();
+    let unread = this.waiting_counts().to_me;
+    let right = {
         let t = tokens::title_bar(p.mode);
         div()
             .flex()
             .items_center()
-            .child(sync(this, (status, waiting), (&t, p), cx))
+            .child(sync(this, (status, waiting), (&t, &p), cx))
             .child(theme_switch(&f.theme, p.mode, &t))
             .child(bell(unread, &f.bell, &t))
-    });
+    };
     div()
         .id("title-bar")
         .relative()
@@ -170,7 +168,6 @@ pub(super) fn render(
         .flex()
         .items_center()
         .bg(t.bar)
-        .children(ground(|mode| tokens::title_bar(mode).bar))
         .border_b_1()
         .border_color(t.bd)
         .text_size(px(13.))
@@ -184,15 +181,11 @@ pub(super) fn render(
         )
         .child(left)
         .when(!smallest, |bar| {
-            bar.child(zone("bar-search", &p, |p| {
-                search(this, (&tokens::title_bar(p.mode), p), width, cx)
-            }))
+            bar.child(search(this, (&tokens::title_bar(p.mode), &p), width, cx))
         })
         .child(div().flex_1())
         .child(right)
-        .child(zone("captions", &p, |p| {
-            captions(window, &tokens::title_bar(p.mode))
-        }))
+        .child(captions(window, &tokens::title_bar(p.mode)))
 }
 
 /// The workspace's name and mark; opens the workspace menu.
@@ -302,7 +295,7 @@ impl Act {
         match self {
             Self::Invite => this.start_invite(window, cx),
             Self::Members => settings(this, Section::Members, window, cx),
-            Self::Rates => settings(this, Section::Rates, window, cx),
+            Self::Rates => this.open_rates(window, cx),
             Self::Create => this.create_workspace(&CreateWorkspace, window, cx),
             Self::LogOut => window.dispatch_action(Box::new(LogOut), cx),
         }
@@ -311,16 +304,15 @@ impl Act {
 
 /// What this person may do of the workspace menu, from the top.
 fn workspace_acts(this: &Workspace) -> Vec<Act> {
-    let (invites, finance) = {
+    let invites = {
         let model = this.engine.model();
         let actor = model.actor(None);
-        let invites = actor.is_some_and(|actor| can_invite(&actor));
-        (invites, model.finance())
+        actor.is_some_and(|actor| can_invite(&actor))
     };
     [
         (Act::Invite, invites),
         (Act::Members, true),
-        (Act::Rates, finance),
+        (Act::Rates, this.may_open(Section::Rates)),
         (Act::Create, this.may_create_workspace()),
         (Act::LogOut, true),
     ]
@@ -329,7 +321,7 @@ fn workspace_acts(this: &Workspace) -> Vec<Act> {
     .collect()
 }
 
-fn settings(
+pub(super) fn settings(
     this: &mut Workspace,
     section: Section,
     window: &mut Window,

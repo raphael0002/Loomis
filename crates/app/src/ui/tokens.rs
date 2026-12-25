@@ -3,10 +3,7 @@
 // The literals stay unseparated so each one reads as the design's hex value.
 #![allow(clippy::unreadable_literal)]
 
-use crate::{
-    motion::{lerp, lerp_color},
-    theme::{Mode, rgba, wave},
-};
+use crate::theme::{Mode, rgba};
 use gpui_kit::Rgba;
 
 #[cfg(test)]
@@ -124,18 +121,14 @@ pub(crate) fn workspace_mark(at: usize, mode: Mode) -> (Rgba, Rgba) {
             let page = page(mode);
             (page.pri, page.onpri)
         }
-        at => here(mode, |mode| {
+        at => {
             let [light, dark] = WORKSPACE_MARKS[at - 1];
             if mode == Mode::Dark { dark } else { light }
-        }),
+        }
     }
 }
 
-pub(crate) fn title_bar(mode: Mode) -> TitleBar {
-    here(mode, title_bar_in)
-}
-
-const fn title_bar_in(mode: Mode) -> TitleBar {
+pub(crate) const fn title_bar(mode: Mode) -> TitleBar {
     match mode {
         Mode::Light => TitleBar {
             bar: argb(0xF9F9FAFF),
@@ -225,11 +218,7 @@ pub(crate) struct Sidebar {
 }
 
 /// The sidebar's colours for `mode`.
-pub(crate) fn sidebar(mode: Mode) -> Sidebar {
-    here(mode, sidebar_in)
-}
-
-const fn sidebar_in(mode: Mode) -> Sidebar {
+pub(crate) const fn sidebar(mode: Mode) -> Sidebar {
     match mode {
         Mode::Light => Sidebar {
             bg: argb(0xFAFAFAFF),
@@ -384,8 +373,6 @@ pub(crate) struct PageColors {
     pub(crate) row_sel: Rgba,
     /// A hovered row on a card: Home's focus, project and activity rows (`Dashboard.dc.html:15-16`).
     pub(crate) row_hov_card: Rgba,
-    /// A day's bar in Hours by day (`Dashboard.dc.html:15-16`).
-    pub(crate) bar: Rgba,
     /// Status pills, to do, in progress, in review, done: (fill, text).
     pub(crate) status_pills: [(Rgba, Rgba); 4],
     /// The details sheet: the scrim over the page and the sheet's left shadow, the same in both
@@ -401,6 +388,9 @@ pub(crate) struct PageColors {
     pub(crate) line: Rgba,
     /// Menus, tooltips and dialogs (`Dashboard.dc.html:17-18`).
     pub(crate) menu: Rgba,
+    /// The Inbox's list of conversations, and the open one in it (`Inbox.dc.html:15-16`).
+    pub(crate) pane: Rgba,
+    pub(crate) on: Rgba,
 }
 
 /// The Timeline's own colours in one mode (`Timeline.dc.html:102-103`).
@@ -416,11 +406,7 @@ pub(crate) struct TimelineColors {
     pub(crate) critical: Rgba,
 }
 
-pub(crate) fn timeline(mode: Mode) -> TimelineColors {
-    here(mode, timeline_in)
-}
-
-const fn timeline_in(mode: Mode) -> TimelineColors {
+pub(crate) const fn timeline(mode: Mode) -> TimelineColors {
     match mode {
         Mode::Light => TimelineColors {
             off: argb(0xF8F8FAFF),
@@ -451,11 +437,7 @@ pub(crate) const fn progress(percent: u32) -> Rgba {
     }
 }
 
-pub(crate) fn page(mode: Mode) -> PageColors {
-    here(mode, page_in)
-}
-
-const fn page_in(mode: Mode) -> PageColors {
+pub(crate) const fn page(mode: Mode) -> PageColors {
     match mode {
         Mode::Light => LIGHT_PAGE,
         Mode::Dark => DARK_PAGE,
@@ -518,7 +500,6 @@ const LIGHT_PAGE: PageColors = PageColors {
     thead: argb(0xFAFAFAFF),
     row_sel: argb(0xF5F5FFFF),
     row_hov_card: argb(0xFAFAFAFF),
-    bar: argb(0xD4D4D8FF),
     status_pills: [
         (argb(0xF4F4F5FF), argb(0x3F3F46FF)),
         (argb(0xFFF7EDFF), argb(0xB45309FF)),
@@ -536,6 +517,8 @@ const LIGHT_PAGE: PageColors = PageColors {
     check_on: argb(0x16A34AFF),
     line: argb(0xF1F1F3FF),
     menu: argb(0xFFFFFFFF),
+    pane: argb(0xFAFAFAFF),
+    on: argb(0xEDEDF0FF),
 };
 
 const DARK_PAGE: PageColors = PageColors {
@@ -591,7 +574,6 @@ const DARK_PAGE: PageColors = PageColors {
     thead: argb(0x0E0E11FF),
     row_sel: argb(0x6366F11A),
     row_hov_card: argb(0x141418FF),
-    bar: argb(0x3A3A42FF),
     status_pills: [
         (argb(0x1F1F25FF), argb(0xD4D4D8FF)),
         (argb(0xF59E0B24), argb(0xFBBF24FF)),
@@ -609,11 +591,13 @@ const DARK_PAGE: PageColors = PageColors {
     check_on: argb(0x22C55EFF),
     line: argb(0x1A1A1FFF),
     menu: argb(0x18181CFF),
+    pane: argb(0x0C0C0FFF),
+    on: argb(0x1F1F25FF),
 };
 
-/// The design's four avatar pairs (`tokens.json` "avatars", light then dark), in its people's
-/// order. The nth member by join time takes pair n mod 4 (UX-06 D10).
-const AVATARS: [[Rgba; 4]; 4] = [
+/// The design's avatar pairs (`tokens.json` "avatars", then the people `Inbox.dc.html` adds; light
+/// then dark), in its people's order. The nth member by join time takes pair n mod 7 (UX-06 D10).
+const AVATARS: [[Rgba; 4]; 7] = [
     [
         argb(0xE0E7FFFF),
         argb(0x3730A3FF),
@@ -638,15 +622,33 @@ const AVATARS: [[Rgba; 4]; 4] = [
         argb(0x4A3410FF),
         argb(0xFDE68AFF),
     ],
+    [
+        argb(0xE0F2FEFF),
+        argb(0x075985FF),
+        argb(0x0C3A52FF),
+        argb(0xBAE6FDFF),
+    ],
+    [
+        argb(0xFFEDD5FF),
+        argb(0x9A3412FF),
+        argb(0x552410FF),
+        argb(0xFED7AAFF),
+    ],
+    [
+        argb(0xEDE9FEFF),
+        argb(0x5B21B6FF),
+        argb(0x3B2370FF),
+        argb(0xDDD6FEFF),
+    ],
 ];
 
 /// The fill and initials colour of avatar `slot`.
 pub(crate) fn avatar(slot: usize, mode: Mode) -> (Rgba, Rgba) {
     let pair = AVATARS[slot % AVATARS.len()];
-    here(mode, |mode| match mode {
+    match mode {
         Mode::Light => (pair[0], pair[1]),
         Mode::Dark => (pair[2], pair[3]),
-    })
+    }
 }
 
 /// People in a planned sprint's bar, in the avatars' order (`PC`, `Backlog.dc.html`).
@@ -659,13 +661,34 @@ pub(crate) const fn person(slot: usize) -> Rgba {
     ][slot % 4]
 }
 
+/// Someone at their computer, and someone away from it (`Inbox.dc.html`).
+pub(crate) const ACTIVE: Rgba = argb(0x22C55EFF);
+pub(crate) const AWAY: Rgba = argb(0xF59E0BFF);
+/// A count of what is meant for this person. The design's #EF4444 holds white at 3.76:1; one step
+/// darker reaches AA.
+pub(crate) const FOR_ME: Rgba = argb(0xDC2626FF);
+
+/// A file's tile by its ending: the fill and the text on it, the same in both themes
+/// (`Inbox.dc.html`). `None` for an ending the design has no colours for.
+pub(crate) fn file_tile(ending: &str) -> Option<(Rgba, Rgba)> {
+    Some(match ending {
+        "FIG" => (argb(0xF3E8FFFF), argb(0x7E22CEFF)),
+        "PDF" => (argb(0xFEE2E2FF), argb(0xB91C1CFF)),
+        "CSV" | "XLS" | "XLSX" => (argb(0xDCFCE7FF), argb(0x15803DFF)),
+        "DOC" | "DOCX" => (argb(0xDBEAFEFF), argb(0x1D4ED8FF)),
+        "PNG" | "JPG" | "JPEG" => (argb(0xFCE7F3FF), argb(0xBE185DFF)),
+        "ZIP" => (argb(0xFEF3C7FF), argb(0x92400EFF)),
+        _ => return None,
+    })
+}
+
 /// Insights' flow bands, bottom up: finished, in progress or review, to do (`CC`,
 /// `Insights.dc.html:285`).
 pub(crate) fn flow_bands(mode: Mode) -> [Rgba; 3] {
-    here(mode, |mode| match mode {
+    match mode {
         Mode::Light => [argb(0x4ADE80FF), argb(0xFBBF24FF), argb(0xE4E4E7FF)],
         Mode::Dark => [MARK_DONE, MARK_DOING, argb(0x3A3A42FF)],
-    })
+    }
 }
 
 /// A finished task that took longer than 85% of the others (`Insights.dc.html:295`).
@@ -673,132 +696,3 @@ pub(crate) const CYCLE_SLOW: Rgba = argb(0xD97706FF);
 
 /// Text on `MARK_DOING` in a filled chip (`Insights.dc.html:201`).
 pub(crate) const ON_DOING: Rgba = argb(0x18181BFF);
-
-/// `of` this mode; while the theme changes, the mix of both for the place being drawn.
-fn here<T: Mix>(mode: Mode, of: impl Fn(Mode) -> T) -> T {
-    match wave::shade() {
-        None => of(mode),
-        Some(light) if light <= 0. => of(Mode::Dark),
-        Some(light) if light >= 1. => of(Mode::Light),
-        Some(light) => T::mix(&of(Mode::Dark), &of(Mode::Light), light),
-    }
-}
-
-/// Colours between two themes, `light` of the way from dark to light.
-trait Mix {
-    fn mix(dark: &Self, light: &Self, share: f32) -> Self;
-}
-
-/// A fill: straight from one to the other as it looks over the page. A fill that lets the page
-/// through in dark is mixed that much darker, since the page under it turns light as well.
-impl Mix for Rgba {
-    fn mix(dark: &Self, light: &Self, share: f32) -> Self {
-        let a = lerp(dark.a, light.a, share);
-        let page = (light.a - dark.a) * share * (1. - share);
-        let part = |dark_part: f32, light_part: f32| {
-            let own = lerp(dark_part * dark.a, light_part * light.a, share) - page;
-            (own / a.max(f32::EPSILON)).clamp(0., 1.)
-        };
-        Self {
-            r: part(dark.r, light.r),
-            g: part(dark.g, light.g),
-            b: part(dark.b, light.b),
-            a,
-        }
-    }
-}
-
-impl<T: Mix, const N: usize> Mix for [T; N] {
-    fn mix(dark: &Self, light: &Self, share: f32) -> Self {
-        std::array::from_fn(|at| T::mix(&dark[at], &light[at], share))
-    }
-}
-
-/// A tinted fill and the text on it.
-impl Mix for (Rgba, Rgba) {
-    fn mix(dark: &Self, light: &Self, share: f32) -> Self {
-        (
-            Rgba::mix(&dark.0, &light.0, share),
-            TINTED.mix(dark.1, light.1, share),
-        )
-    }
-}
-
-/// How text goes from one theme to the other. Halfway its background is a middle grey, on which
-/// only white and black can be read: the text goes to the one, changes to the other in one step
-/// at `turn`, where both read equally well, and then goes on to its new colour.
-struct Ink {
-    turn: f32,
-    dark: Rgba,
-    light: Rgba,
-}
-
-const BLACK: Rgba = argb(0x000000FF);
-/// Text on the page, cards and bars.
-const TEXT: Ink = Ink {
-    turn: 0.44,
-    dark: WHITE,
-    light: BLACK,
-};
-/// Text on a tinted fill, which is light a little sooner than the page.
-const TINTED: Ink = Ink { turn: 0.37, ..TEXT };
-/// Text on a main button, which goes from light to dark as the page does the opposite.
-const ON_MAIN: Ink = Ink {
-    turn: 0.54,
-    dark: BLACK,
-    light: WHITE,
-};
-
-impl Ink {
-    fn mix(&self, dark: Rgba, light: Rgba, share: f32) -> Rgba {
-        if share < self.turn {
-            lerp_color(dark, self.dark, share / self.turn)
-        } else {
-            lerp_color(self.light, light, (share - self.turn) / (1. - self.turn))
-        }
-    }
-}
-
-/// The theme a place `light` light counts as, for what has no colours between the two: it
-/// changes as the text does.
-pub(crate) fn nearest(light: f32) -> Mode {
-    if light < TEXT.turn {
-        Mode::Dark
-    } else {
-        Mode::Light
-    }
-}
-
-/// Writes how a set of colours mixes. Every field has to be in one of the lists, or it does not
-/// compile.
-macro_rules! mixes {
-    ($set:ident: $($fill:ident)*; $($by:ident: $($ink:ident)*;)*) => {
-        impl Mix for $set {
-            fn mix(dark: &Self, light: &Self, share: f32) -> Self {
-                Self {
-                    $($fill: Mix::mix(&dark.$fill, &light.$fill, share),)*
-                    $($($ink: $by.mix(dark.$ink, light.$ink, share),)*)*
-                }
-            }
-        }
-    };
-}
-
-mixes!(TitleBar: bar bd bd2 bd3 hov cap field kbd pop soft open; TEXT: tx tx2 mu mu2 dis;);
-mixes!(
-    Sidebar: bg bd ctl ctl_bd hov act ctl_hov card card_bd card_bd_h soft pri stop_bg live
-        live_halo paused paused_halo idle av presence sw_bg sw_bd sw_sh sw_hi sh accent;
-    TEXT: tx tx2 mu mu2 date stop_fg;
-    TINTED: av_fg;
-    ON_MAIN: on_pri;
-);
-mixes!(TimelineColors: off today group sum link; TEXT: critical;);
-mixes!(
-    PageColors: page bg card hov sel b1 b2 b3 b4 acc_fill acc pri bad_bg warn_bg info_bg soft bub
-        grid area seg seg_on seg_drop seg_ring ok_bg track sh status_icons col col_bd dash drop_bg
-        drop_bd sh_h row_hov thead row_sel row_hov_card bar status_pills scrim sheet_sh
-        modal_scrim pop_sh check_on line menu;
-    TEXT: tx tx2 tx3 mu mu2 acc_tx bad late bad_fg warn_fg info_fg
-        ok_fg;
-    ON_MAIN: onpri;
-);

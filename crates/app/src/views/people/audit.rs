@@ -109,7 +109,7 @@ impl Workspace {
         log.older = None;
         let query = log.query(cx);
         self.fetch(
-            |people| &mut people.log.found,
+            |this| Some(&mut this.people.as_mut()?.log.found),
             after,
             async move |auth, token, workspace| auth.audit(&token, workspace, &query).await,
             cx,
@@ -199,7 +199,7 @@ pub(super) fn render(
         Size::Large
     };
     let line = "Who changed what, and who opened private data.";
-    let export = kit::zone("audit-export-zone", p, |_, page| {
+    let export = kit::paged(p, |page| {
         let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| {
             this.export_log(cx);
         };
@@ -217,13 +217,9 @@ pub(super) fn render(
     let note = "Entries can’t be edited or deleted. They are kept for 2 years.";
     Some(
         kit::section("Audit log", line, Some(export.into_any_element()), p)
-            .child(kit::zone("audit-toolbar", p, |p, page| {
-                toolbar(log, size, p, page, cx)
-            }))
-            .child(kit::zone("audit-log", p, |p, page| {
-                table(this, log, narrow, p, page, cx)
-            }))
-            .child(kit::zone("audit-note", p, |_, page| {
+            .child(kit::paged(p, |page| toolbar(log, size, p, page, cx)))
+            .child(kit::paged(p, |page| table(this, log, narrow, p, page, cx)))
+            .child(kit::paged(p, |page| {
                 foot(log, page, cx).child(div().text_size(px(12.5)).text_color(page.mu).child(note))
             })),
     )

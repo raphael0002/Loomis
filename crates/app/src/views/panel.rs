@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::scale::px;
 use domain::{
-    DomainError, IssueId, IssueType, LabelId, Priority, ProjectId, RateId, SortKey, StatusCategory,
+    DomainError, IssueId, IssueType, LabelId, Priority, ProjectId, SortKey, StatusCategory,
     TITLE_MAX, TimeEntryId, UserId, WorkflowStateId, issue_title,
 };
 use gpui_kit::{
@@ -18,7 +18,7 @@ use gpui_kit::{
     prelude::*,
     relative, size,
 };
-use protocol::{ActivityField, Assignee, BudgetKind, IssuePatch, Op, Set};
+use protocol::{ActivityField, Assignee, IssuePatch, Op, Set};
 use uuid::Uuid;
 
 use super::{
@@ -69,6 +69,8 @@ pub(super) enum Aim {
     Filter,
     Grouping,
     Order,
+    /// Something of the chat.
+    Chat(super::chat::Pick),
     /// Whose tasks in a project the page shows, or Invite.
     Team(ProjectId),
     /// A member's role in a project.
@@ -80,14 +82,6 @@ pub(super) enum Aim {
     Log(IssueId, domain::Day),
     /// One of your time entries.
     Entry(TimeEntryId),
-    /// A project's hours or money budget.
-    Budget(ProjectId, BudgetKind),
-    /// Whom a new rate is for, in a project.
-    RateFor(ProjectId),
-    /// The amount of a new rate for someone.
-    Rate(ProjectId, UserId),
-    /// A new amount for a rate.
-    ChangeRate(RateId),
     /// The workspace currency.
     Currency,
     /// A project's start and target dates.
@@ -107,12 +101,6 @@ pub(super) enum Aim {
     WeekHours,
     /// When my day usually starts and ends.
     UsualDay,
-    /// A new expense's amount, category and note.
-    Expense(ProjectId),
-    /// How a project bills.
-    Billing(ProjectId),
-    /// The fee of a fixed-fee project.
-    Fee(ProjectId),
     /// Which template a new issue starts from, in a project.
     NewIssue(ProjectId),
     /// The template a repeat is for, in a project.
@@ -429,24 +417,18 @@ impl Workspace {
                 | Aim::ProjectMember(..)
                 | Aim::Comment(_)
                 | Aim::Entry(_)
-                | Aim::Budget(..)
-                | Aim::RateFor(_)
-                | Aim::Rate(..)
-                | Aim::ChangeRate(_)
                 | Aim::Dates(_)
                 | Aim::MilestoneFor
                 | Aim::MilestoneTarget(_)
                 | Aim::Repo(_)
-                | Aim::Expense(_)
-                | Aim::Billing(_)
-                | Aim::Fee(_)
                 | Aim::NewIssue(_)
                 | Aim::RepeatTemplate(_)
                 | Aim::RepeatDays(_)
                 | Aim::Sprint(..)
                 | Aim::Project(_)
                 | Aim::Team(_) => true,
-                Aim::Currency
+                Aim::Chat(_)
+                | Aim::Currency
                 | Aim::TimeZone
                 | Aim::DayHours
                 | Aim::DayOff
@@ -751,6 +733,7 @@ impl Workspace {
             }
             // The filter stays open so several options can be toggled in a row.
             Aim::Filter => return self.toggle_filter(value, cx),
+            Aim::Chat(pick) => return self.chat_picked(*pick, value, window, cx),
             Aim::Grouping | Aim::Order => self.set_arrangement(value, cx),
             Aim::TimeZone => self.set_time_zone(value, cx),
             Aim::DayHours => self.set_day_hours(value, cx),
@@ -758,7 +741,7 @@ impl Workspace {
             Aim::UsualDay => self.set_usual_day(value, cx),
             Aim::ProjectMember(project, user) => {
                 let (project, user) = (*project, *user);
-                self.set_person_project_role(project, user, value, cx);
+                self.set_person_project_role(project, user, value, window, cx);
             }
             Aim::Comment(comment) => {
                 let comment = *comment;
@@ -773,35 +756,14 @@ impl Workspace {
             Aim::Entry(id) => {
                 let id = *id;
                 if value == Value::RemoveEntry {
-                    self.change_entry(id, None, cx);
+                    self.delete_entry(id, window, cx);
                 } else if let Value::EntryBillable(billable) = value {
                     self.bill_entries([id], billable, cx);
-                }
-            }
-            Aim::Budget(project, kind) => {
-                if value == Value::ClearBudget {
-                    let (project, kind) = (*project, *kind);
-                    self.set_budget(project, kind, None, cx);
                 }
             }
             Aim::MilestoneFor | Aim::MilestoneTarget(_) => {
                 if self.milestone_picked(value, window, cx) {
                     return;
-                }
-            }
-            Aim::RateFor(project) => {
-                if let Value::Assignee(Some(user)) = value {
-                    let project = *project;
-                    return self.open_rate(project, user, window, cx);
-                }
-            }
-            Aim::Billing(project) => {
-                if let Value::Billing(billing) = value {
-                    let project = *project;
-                    if billing == protocol::Billing::FixedFee {
-                        return self.billing_chosen(project, billing, window, cx);
-                    }
-                    self.billing_chosen(project, billing, window, cx);
                 }
             }
             Aim::NewIssue(project) => {
@@ -827,14 +789,10 @@ impl Workspace {
             Aim::Team(project) => return self.team_picked(*project, value, window, cx),
             Aim::Project(id) => return self.project_picked(Some(*id), value, window, cx),
             Aim::Restore => return self.project_picked(None, value, window, cx),
-            Aim::Rate(..)
-            | Aim::ChangeRate(_)
-            | Aim::Currency
+            Aim::Currency
             | Aim::DayOff
             | Aim::Dates(_)
             | Aim::Repo(_)
-            | Aim::Expense(_)
-            | Aim::Fee(_)
             | Aim::RepeatDays(_)
             | Aim::Sprint(..) => {}
         }
@@ -928,13 +886,10 @@ impl Workspace {
             Aim::Field(property, ids) => self.typed_property(property, &ids, text, cx),
             Aim::Log(issue, day) => self.typed_worklog(issue, day, text, cx),
             Aim::Entry(id) => self.typed_entry(id, text, cx),
-            Aim::Budget(project, kind) => self.typed_budget(project, kind, text, cx),
-            Aim::Rate(project, user) => self.typed_rate(project, user, text, cx),
-            Aim::ChangeRate(id) => self.typed_rate_change(id, text, cx),
             Aim::DayOff => self.typed_day_off(text, cx),
             Aim::WeekHours => self.typed_week_hours(text, cx),
             Aim::UsualDay => self.typed_usual_day(text, cx),
-            Aim::Currency => self.typed_currency(text, cx),
+            Aim::Currency => self.typed_currency(text, window, cx),
             Aim::MilestoneTarget(id) => {
                 if let Ok(day) = text.parse() {
                     self.set_milestone_target(id, Some(day), cx);
@@ -942,8 +897,6 @@ impl Workspace {
             }
             Aim::Dates(project) => self.typed_dates(project, text, cx),
             Aim::Repo(project) => self.typed_repo(project, text, cx),
-            Aim::Expense(project) => self.typed_expense(project, text, cx),
-            Aim::Fee(project) => self.typed_fee(project, text, cx),
             Aim::RepeatDays(template) => self.typed_repeat_days(template, text, cx),
             Aim::Sprint(detail, id) => self.typed_sprint(detail, id, text, cx),
             Aim::Project(project) => self.typed_project_name(project, text, cx),
@@ -1135,14 +1088,13 @@ impl Workspace {
             | Value::UsualDay(_)
             | Value::EntryBillable(_)
             | Value::RemoveEntry
-            | Value::ClearBudget
             | Value::Zone(_)
-            | Value::Billing(_)
             | Value::Template(_)
             | Value::NewIssue
             | Value::Color(_)
             | Value::Health(_)
             | Value::Project(_)
+            | Value::Channel(_)
             | Value::Invite => return None,
         };
         Some(op)

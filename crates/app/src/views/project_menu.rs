@@ -12,13 +12,14 @@ use protocol::{Assignee, Op, ProjectPatch, Set};
 use super::{
     ArchiveProject, ChangeProjectColor, ImportTasks, RenameProject, RestoreProject,
     SetProjectHealth, SetProjectLead, Workspace,
+    confirm::{self, Question},
     history::Place,
     mine::Kind,
     panel::Aim,
     picker::{Choice, Picker, Typed, Value},
     project_header::health_text,
 };
-use crate::theme::PROJECT_COLORS;
+use crate::{icons::Icon, theme::PROJECT_COLORS};
 
 /// The names of `PROJECT_COLORS`, in its order.
 const COLOR_NAMES: [&str; PROJECT_COLORS.len()] =
@@ -368,15 +369,23 @@ impl Workspace {
         let Some((id, name)) = self.managed(project, cx) else {
             return;
         };
+        let question = Question {
+            title: format!("Archive {name}?"),
+            text: "It leaves the sidebar for everyone. Its tasks and time are kept, and you can \
+                   restore it later."
+                .to_owned(),
+            verb: "Archive project",
+            icon: Icon::Vault,
+        };
         let op = Op::ArchiveProject { id, archived: true };
-        if let Some(step) = self.edit(vec![op], cx) {
-            self.leave_archived(window, cx);
-            self.show_undo(
-                format!("Archived {name}. Its tasks and time are kept."),
-                step,
-                cx,
-            );
-        }
+        let yes = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if let Some(step) = this.edit(vec![op], cx) {
+                this.leave_archived(window, cx);
+                let done = format!("Archived {name}. Its tasks and time are kept.");
+                this.show_undo(done, step, cx);
+            }
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     fn restore_project(&mut self, id: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
@@ -400,7 +409,7 @@ impl Workspace {
             Place::Issues(_) if self.timesheet.is_some() || self.reports.is_some() => None,
             Place::Issues(project) | Place::Insights(project) => project,
             Place::Budget(project) | Place::Github(project) => Some(project),
-            Place::Home | Place::MyIssues | Place::Inbox | Place::People => None,
+            Place::Home | Place::MyIssues | Place::Inbox | Place::People | Place::Work(_) => None,
         }
     }
 

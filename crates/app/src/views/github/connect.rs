@@ -18,7 +18,13 @@ use gpui_kit::{
 use protocol::Provider;
 use tokio::task::{AbortHandle, JoinError};
 
-use super::{super::Workspace, Setup};
+use super::{
+    super::{
+        Workspace,
+        confirm::{self, Question},
+    },
+    Setup,
+};
 use crate::{icons::Icon, shell::Profile, theme, ui};
 use gpui_kit::component::{Sizable as _, button::ButtonVariants as _};
 
@@ -286,6 +292,21 @@ impl Workspace {
         self.set_step(step);
     }
 
+    fn ask_sign_out_of_github(window: &mut Window, cx: &mut Context<Self>) {
+        let question = Question {
+            title: "Disconnect GitHub on this computer?".to_owned(),
+            text: "Repositories that are connected keep working. To connect another one you sign \
+                   in to GitHub again."
+                .to_owned(),
+            verb: "Disconnect",
+            icon: Icon::Github,
+        };
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            this.sign_out_of_github(cx);
+        };
+        confirm::ask(question, yes, window, cx);
+    }
+
     /// Forgets this device's GitHub sign-in. Connected repos stay connected.
     fn sign_out_of_github(&mut self, cx: &mut Context<Self>) {
         let Some(connect) = &mut self.github_connect else {
@@ -529,7 +550,9 @@ fn account_head(signed_in: bool, cx: &mut Context<Workspace>) -> Div {
                     .debug_selector(|| "github-sign-out".to_owned())
                     .ghost()
                     .small()
-                    .on_click(cx.listener(|this, _, _, cx| this.sign_out_of_github(cx))),
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        Workspace::ask_sign_out_of_github(window, cx);
+                    })),
             )
         })
 }

@@ -1,7 +1,6 @@
 //! The workspace's projects as a tree (`Sidebar.dc.html:37`): each opens to Board, Timeline,
-//! Sprints, Backlog, Documents, GitHub and Reports, then its milestones. Right opens a project
-//! from the keyboard, Left closes it.
-use crate::theme::wave::zone;
+//! Sprints, Backlog, Documents, GitHub, Time & budget and Reports, then its milestones. Right opens
+//! a project from the keyboard, Left closes it.
 use crate::ui::tokens;
 use std::collections::HashMap;
 
@@ -36,6 +35,7 @@ enum Page {
     Backlog,
     Docs,
     Github,
+    Budget,
     Reports,
     /// Opens the Timeline.
     Milestone(MilestoneId),
@@ -51,6 +51,7 @@ impl Page {
             Self::Backlog => ("backlog", Icon::Backlog),
             Self::Docs => ("docs", Icon::Doc),
             Self::Github => ("github", Icon::Github),
+            Self::Budget => ("budget", Icon::NavRates),
             Self::Reports => ("reports", Icon::Reports),
             Self::Milestone(_) => ("milestone", Icon::Flag),
         }
@@ -69,6 +70,8 @@ fn current_page(this: &Workspace) -> Option<Page> {
         Some(Page::Backlog)
     } else if this.timeline.is_some() {
         Some(Page::Timeline)
+    } else if this.budget.is_some() {
+        Some(Page::Budget)
     } else if this.screen_open() {
         None
     } else {
@@ -99,6 +102,7 @@ impl Workspace {
             Page::Backlog => self.open_backlog(window, cx),
             Page::Docs => self.open_docs(window, cx),
             Page::Github => self.open_github(window, cx),
+            Page::Budget => self.open_budget(window, cx),
             Page::Reports => self.open_reports(window, cx),
             Page::Timeline | Page::Milestone(_) => self.open_timeline(window, cx),
         }
@@ -132,34 +136,32 @@ pub(super) fn render(
         1 => "1 project".to_owned(),
         n => format!("{n} projects"),
     };
-    let header = zone("sidebar-projects", p, |p| {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .h(px(26.))
-            .pl(px(10.))
-            .pr(px(2.))
-            .child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .text_size(px(12.))
-                    .text_color(tokens::sidebar(p.mode).mu)
-                    .child(this.title.clone()),
-            )
-            .child(
-                div()
-                    .id("project-count")
-                    .role(Role::Label)
-                    .aria_label(projects.clone())
-                    .font_family(theme::MONO)
-                    .text_size(px(11.))
-                    .text_color(tokens::sidebar(p.mode).mu2)
-                    .child(projects),
-            )
-            .child(new_project(this, p))
-    });
+    let header = div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .h(px(26.))
+        .pl(px(10.))
+        .pr(px(2.))
+        .child(
+            div()
+                .flex_1()
+                .truncate()
+                .text_size(px(12.))
+                .text_color(tokens::sidebar(p.mode).mu)
+                .child(this.title.clone()),
+        )
+        .child(
+            div()
+                .id("project-count")
+                .role(Role::Label)
+                .aria_label(projects.clone())
+                .font_family(theme::MONO)
+                .text_size(px(11.))
+                .text_color(tokens::sidebar(p.mode).mu2)
+                .child(projects),
+        )
+        .child(new_project(this, p));
     let empty = items.is_empty();
     div()
         .flex()
@@ -175,7 +177,7 @@ pub(super) fn render(
                 .flex_col()
                 .gap(px(1.))
                 .children(items),
-            |focus| &focus.tree,
+            |this| this.sidebar.tree.clone(),
             Focus::show_row,
             cx,
         ))
@@ -310,49 +312,47 @@ fn item(
             )
     };
     let selector = key.to_string();
-    let head = zone(key.clone(), p, |p| {
-        row(
-            key,
-            Role::TreeItem,
-            name.clone(),
-            &focus,
-            selected && !open,
-            p,
-        )
-        .debug_selector(move || selector.clone())
-        .aria_selected(selected)
-        .aria_expanded(open)
-        .aria_level(1)
-        .aria_position_in_set(at + 1)
-        .aria_size_of_set(total)
-        .gap(px(6.))
-        .pl(px(2.))
-        .pr(px(8.))
-        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-            this.issue_dialog = None;
-            this.select_project(id, window, cx);
-            this.show_project_pages(id, true, cx);
-            this.leave_sidebar(event, window, cx);
-        }))
-        .on_action(cx.listener(move |this, _: &ColumnRight, _, cx| {
-            this.show_project_pages(id, true, cx);
-        }))
-        .on_action(cx.listener(move |this, _: &ColumnLeft, _, cx| {
-            this.show_project_pages(id, false, cx);
-        }))
-        .child(toggle)
-        .child(ui::icon(Icon::Project, 15., color))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .pl(px(3.))
-                .when(selected, |name| name.font_weight(FontWeight::SEMIBOLD))
-                .child(name.clone()),
-        )
-        .child(ui::count(count, p))
-    });
+    let head = row(
+        key,
+        Role::TreeItem,
+        name.clone(),
+        &focus,
+        selected && !open,
+        p,
+    )
+    .debug_selector(move || selector.clone())
+    .aria_selected(selected)
+    .aria_expanded(open)
+    .aria_level(1)
+    .aria_position_in_set(at + 1)
+    .aria_size_of_set(total)
+    .gap(px(6.))
+    .pl(px(2.))
+    .pr(px(8.))
+    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+        this.issue_dialog = None;
+        this.select_project(id, window, cx);
+        this.show_project_pages(id, true, cx);
+        this.leave_sidebar(event, window, cx);
+    }))
+    .on_action(cx.listener(move |this, _: &ColumnRight, _, cx| {
+        this.show_project_pages(id, true, cx);
+    }))
+    .on_action(cx.listener(move |this, _: &ColumnLeft, _, cx| {
+        this.show_project_pages(id, false, cx);
+    }))
+    .child(toggle)
+    .child(ui::icon(Icon::Project, 15., color))
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .pl(px(3.))
+            .when(selected, |name| name.font_weight(FontWeight::SEMIBOLD))
+            .child(name.clone()),
+    )
+    .child(ui::count(count, p));
     let head = with_project_menu(this, head, id, &focus, cx);
     let item = div().flex().flex_col().gap(px(1.)).child(head);
     if !open {
@@ -394,6 +394,7 @@ fn pages(
         (Page::Backlog, "Backlog"),
         (Page::Docs, "Documents"),
         (Page::Github, "GitHub"),
+        (Page::Budget, "Time & budget"),
         (Page::Reports, "Reports"),
     ];
     let total = list.len() + milestones.len();
@@ -417,7 +418,7 @@ fn pages(
             Some(date) => format!("{label}, {date}"),
             None => label.to_string(),
         };
-        zone(element.clone(), p, |p| {
+        {
             let t = tokens::sidebar(p.mode);
             let ink: Rgba = if on { t.tx } else { t.mu };
             row(element, Role::TreeItem, aria, &focus, on, p)
@@ -447,7 +448,7 @@ fn pages(
                             .child(date),
                     )
                 })
-        })
+        }
     };
     let mut rows: Vec<_> = list
         .into_iter()

@@ -33,6 +33,8 @@ pub(crate) struct Part {
 pub(crate) enum Look {
     /// A 140 px ring with the names beside it, under it when narrow.
     Beside,
+    /// The same with a 120 px ring.
+    Small,
     /// A 186 px ring over the names.
     Over,
 }
@@ -103,12 +105,12 @@ impl Donut {
             .items_center()
             .justify_center()
             .map(|donut| match self.look {
-                Look::Beside => donut.flex_wrap().gap_x(px(22.)).gap_y(px(14.)),
+                Look::Beside | Look::Small => donut.flex_wrap().gap_x(px(22.)).gap_y(px(14.)),
                 Look::Over => donut.flex_col().gap(px(14.)),
             })
             .child(ring)
             .child(match self.look {
-                Look::Beside => names,
+                Look::Beside | Look::Small => names,
                 Look::Over => names.w_full(),
             })
     }
@@ -123,6 +125,7 @@ impl Donut {
         // The design draws in a 120 unit box.
         let (side, radius, dim, value) = match self.look {
             Look::Beside => (140., 50., 0.35, 18.),
+            Look::Small => (120., 50., 0.35, 18.),
             Look::Over => (186., 48., 0.3, 23.),
         };
         let unit = side / 120.;

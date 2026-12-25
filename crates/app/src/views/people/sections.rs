@@ -1,24 +1,12 @@
-//! Settings' plainer sections: Rates, Integrations and Shortcuts.
-use domain::{Day, MembershipStatus, Money, ProjectId, Rate, UserId, default_rate, rate_margin};
-use gpui_kit::{
-    AnyElement, Div, FontWeight, Role, SharedString, Stateful, div, prelude::*, relative,
-};
+//! Settings' plainer sections: Integrations and Shortcuts.
+use domain::ProjectId;
+use gpui_kit::{Div, FontWeight, Role, SharedString, Stateful, div, prelude::*};
 
 use super::{
-    super::{
-        Workspace, commands,
-        conversation::initials,
-        planning::{date_text, today},
-        project_header::avatar_slots,
-    },
+    super::{Workspace, commands},
     connections, kit,
 };
 use crate::{icons::Icon, scale::px, theme, ui, ui::tokens};
-
-/// The widths of the Rates table's columns after the person.
-const MONEY: f32 = 120.;
-const MARGIN: f32 = 180.;
-const FROM: f32 = 130.;
 
 /// What a branch or pull request does to its task (`domain::automation`); always on.
 const AUTOMATIONS: [(&str, &str); 4] = [
@@ -30,153 +18,6 @@ const AUTOMATIONS: [(&str, &str); 4] = [
     ),
     ("Pull request closed without merge", "Previous status"),
 ];
-
-/// One member's default rate, as text: cost, bill, margin and the day it holds from.
-struct RateLine {
-    user: UserId,
-    name: String,
-    cost: String,
-    bill: String,
-    margin: Option<i32>,
-    from: String,
-}
-
-/// Every active member's default rate; dashes for one without.
-fn rate_lines(this: &Workspace) -> Vec<RateLine> {
-    let model = this.engine.model();
-    let currency = model.currency();
-    let rates: Vec<Rate> = model
-        .rates()
-        .into_iter()
-        .map(|rate| Rate {
-            user: rate.user,
-            project: rate.project,
-            per_hour: rate.cost_minor,
-            bill: rate.bill_minor,
-            from: rate.from,
-        })
-        .collect();
-    let amount = |minor: Option<i64>| {
-        minor.zip(currency).map_or_else(
-            || "–".to_owned(),
-            |(minor, currency)| Money::new(minor, currency).exact(),
-        )
-    };
-    let mut lines: Vec<RateLine> = model
-        .members()
-        .filter(|member| member.status == MembershipStatus::Active)
-        .map(|member| {
-            let rate = default_rate(member.user, today(), &rates);
-            RateLine {
-                user: member.user,
-                name: member.name.clone(),
-                cost: amount(rate.map(|rate| rate.per_hour)),
-                bill: amount(rate.and_then(|rate| rate.bill)),
-                margin: rate.and_then(|rate| rate_margin(rate.per_hour, rate.bill?)),
-                // Read from 1970, a date always says its year.
-                from: rate.map_or_else(
-                    || "–".to_owned(),
-                    |rate| date_text(rate.from, Day::from_ms(0)),
-                ),
-            }
-        })
-        .collect();
-    lines.sort_by_cached_key(|line| line.name.to_lowercase());
-    lines
-}
-
-/// The margin as a bar and a number; a loss has no bar.
-fn margin_cell(margin: Option<i32>, page: &tokens::PageColors) -> Div {
-    let Some(margin) = margin else {
-        return kit::column(MARGIN).text_color(page.mu).child("–");
-    };
-    let full = f32::from(i16::try_from(margin.clamp(0, 100)).unwrap_or(0)) / 100.;
-    let ink = if margin < 0 { page.bad_fg } else { page.tx2 };
-    kit::column(MARGIN)
-        .gap(px(10.))
-        .child(
-            div()
-                .w(px(84.))
-                .h(px(5.))
-                .rounded_full()
-                .bg(page.track)
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(full))
-                        .rounded_full()
-                        .bg(tokens::MARK_DONE),
-                ),
-        )
-        .child(div().text_color(ink).child(format!("{margin}%")))
-}
-
-/// Default rates, for people with finance access (`Settings.dc.html:123-147`).
-pub(super) fn rates(this: &Workspace, p: &theme::Palette) -> Div {
-    let line = "Only owners, admins and people with finance access see this page.";
-    let note = "Margin is the billed rate minus the cost rate, divided by the billed rate. A \
-                project can set its own rates.";
-    kit::section("Rates", line, None, p)
-        .child(kit::zone("settings-rates", p, |p, page| {
-            rates_table(this, p, page)
-        }))
-        .child(kit::zone("settings-rates-note", p, |_, page| {
-            div().text_size(px(12.5)).text_color(page.mu).child(note)
-        }))
-}
-
-fn rates_table(this: &Workspace, p: &theme::Palette, page: &tokens::PageColors) -> Div {
-    let slots = avatar_slots(&this.engine.model());
-    let rows = rate_lines(this).into_iter().enumerate().map(|(at, line)| {
-        let margin = line
-            .margin
-            .map_or_else(|| "–".to_owned(), |margin| format!("{margin}%"));
-        let label = format!(
-            "{}, cost {}, bill {}, margin {margin}, from {}",
-            line.name, line.cost, line.bill, line.from
-        );
-        let hov = page.row_hov;
-        let slot = slots.get(&line.user).copied();
-        div()
-            .id(("rate-row", at))
-            .role(Role::ListItem)
-            .aria_label(label)
-            .h(px(54.))
-            .px(px(16.))
-            .border_t_1()
-            .border_color(page.b1)
-            .flex()
-            .items_center()
-            .text_size(px(13.5))
-            .hover(move |row| row.bg(hov))
-            .child(
-                kit::wide()
-                    .gap(px(11.))
-                    .pr(px(12.))
-                    .child(initials(&line.name, slot, 30., 11., p))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(line.name),
-                    ),
-            )
-            .child(kit::column(MONEY).child(line.cost))
-            .child(kit::column(MONEY).child(line.bill))
-            .child(margin_cell(line.margin, page))
-            .child(kit::column(FROM).text_color(page.tx3).child(line.from))
-            .into_any_element()
-    });
-    let rows: Vec<AnyElement> = rows.collect();
-    let head = kit::table_head(page)
-        .child(kit::wide().child("Person"))
-        .child(kit::column(MONEY).child("Cost an hour"))
-        .child(kit::column(MONEY).child("Billed an hour"))
-        .child(kit::column(MARGIN).child("Margin"))
-        .child(kit::column(FROM).child("Applies from"));
-    kit::table("rates", "Rates", 720., head, rows, page)
-}
 
 /// "Connected to the acme organization · 4 repositories", from the repositories' own names.
 fn connected_to(repos: &[String]) -> String {
@@ -265,11 +106,9 @@ pub(super) fn integrations(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let line = "Connect the tools your team already uses.";
-    kit::section("Integrations", line, None, p)
-        .child(kit::zone("settings-github", p, |_, page| {
-            github(this, page, cx)
-        }))
-        .children(connections::cards(this, p, cx))
+    let github = kit::paged(p, |page| kit::part("Code", github(this, page, cx)));
+    let cards = connections::cards(this, p, cx);
+    kit::section("Integrations", line, None, p).child(kit::columns([github], cards))
 }
 
 /// GitHub: its repositories, each opening its project's GitHub page, and what it does to tasks
@@ -422,8 +261,18 @@ fn shortcut(
 
 /// Every command Ctrl+K lists, with the keys that run it.
 pub(super) fn shortcuts(p: &theme::Palette) -> Div {
-    let parts = commands::by_heading().into_iter().map(|(heading, listed)| {
-        kit::zone(heading, p, |p, page| {
+    let headings = commands::by_heading();
+    let all: usize = headings.iter().map(|(_, listed)| listed.len()).sum();
+    let (mut left, mut right, mut before) = (Vec::new(), Vec::new(), 0);
+    for (heading, listed) in headings {
+        // In reading order: the first half of the keys down the left, the others down the right.
+        let side = if before + listed.len() / 2 < all / 2 {
+            &mut left
+        } else {
+            &mut right
+        };
+        before += listed.len();
+        side.push(kit::paged(p, |page| {
             let rows = listed.into_iter().enumerate();
             let rows = rows.map(|(at, command)| shortcut(at, command, page, p));
             let list = div()
@@ -432,8 +281,8 @@ pub(super) fn shortcuts(p: &theme::Palette) -> Div {
                 .aria_label(heading)
                 .children(rows);
             kit::part(heading, kit::card(page).child(list))
-        })
-    });
+        }));
+    }
     let line = "The main keys. Ctrl+K runs any of these by name.";
-    kit::section("Shortcuts", line, None, p).children(parts)
+    kit::section("Shortcuts", line, None, p).child(kit::columns(left, right))
 }

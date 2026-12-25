@@ -142,6 +142,15 @@ icons! {
     NavRates => stroke "1.8", "M12 3v18M16 7.5C16 5.6 14.2 4.5 12 4.5S8 5.6 8 7.5S9.8 10.5 12 10.5S16 11.9 16 14S14.2 17.5 12 17.5S8 16.4 8 14.5";
     NavIntegrations => stroke "1.8", "M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4";
     GithubCard => stroke "1.8", "M6 3a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM6 9v12M18 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 15V9a3 3 0 0 0-3-3h-4M13 3l-3 3l3 3";
+    // The Inbox's conversations (`Inbox.dc.html`).
+    Hash => stroke "1.8", "M5 9h15M4 15h15M10 4L8 20M16 4l-2 16";
+    Edit => stroke "1.8", "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4";
+    Emoji => stroke "1.8", "M12 21a9 9 0 1 0 0-18a9 9 0 1 0 0 18zM8.5 14.5c1.8 2.2 5.2 2.2 7 0M9 9.5h.01M15 9.5h.01";
+    Reply => stroke "1.8", "M10 8L5 13l5 5M5 13h9a5 5 0 0 0 5-5V6";
+    Bookmark => stroke "1.8", "M6 4h12v17l-6-4l-6 4z";
+    Pin => stroke "1.8", "M9 4h6l-1 6l4 4H6l4-4zM12 14v7";
+    Share => stroke "1.8", "M14 8l5 5l-5 5M19 13h-9a5 5 0 0 0-5 5v1";
+    SendUp => stroke "2.2", "M12 19V5M6 11l6-6l6 6";
     // My tasks (`MyTasks.dc.html:95-155, 187`).
     Chat => stroke "1.8", "M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z";
     GroupLines => stroke "1.8", "M4 5h16M4 10h10M4 15h16M4 20h10";
@@ -162,6 +171,7 @@ icons! {
     Hammer => stroke "1.9", "M15 12l-8.4 8.4a2 2 0 0 1-2.8-2.8L12.2 9.2M17.6 6.4l-3-3L11 7l3 3l1.5-1.5l3 3l2.5-2.5z";
     SidebarCollapse => stroke "1.8", "M4 5h16v14H4zM9 5v14M15 10l-2 2l2 2";
     SidebarExpand => stroke "1.8", "M4 5h16v14H4zM9 5v14M13 10l2 2l-2 2";
+    Eye => stroke "1.8", "M2.5 12c2-4.2 5.5-6.5 9.5-6.5s7.5 2.3 9.5 6.5c-2 4.2-5.5 6.5-9.5 6.5S4.5 16.2 2.5 12zM12 15a3 3 0 1 0 0-6a3 3 0 1 0 0 6z";
     Home => stroke "1.8", "M4 11l8-7l8 7v9h-5v-6H9v6H4z";
     Inbox => stroke "1.8", "M3 13h5l2 3h4l2-3h5M5 5h14l2 8v6H3v-6z";
     Tasks => stroke "1.8", "M9 11l2 2l4-4M5 4h14v16H5z";

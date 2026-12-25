@@ -1,11 +1,6 @@
 //! Labels, parent, milestone, due date and estimate; archive, restore and purge; attachments.
 //! Views and view state only: the rules come from `domain`, every write goes through the engine.
-use std::{
-    cell::RefCell,
-    collections::HashMap,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, collections::HashMap, path::Path};
 
 use crate::scale::px;
 use client::AuthError;
@@ -23,18 +18,14 @@ use uuid::Uuid;
 
 use super::{
     AttachFile, SetMilestoneTarget, Workspace,
+    confirm::{self, Question},
     panel::{Aim, Property},
     picker::{Choice, Picker, Typed, Value},
     sidebar::control,
     sprints::sprint_name,
 };
-use crate::{shell, theme, ui, ui::tokens};
+use crate::{icons::Icon, shell, theme, ui, ui::tokens};
 use gpui_kit::component::button::ButtonVariants as _;
-
-/// A second Shift+Delete on the same issue within this long deletes it for good.
-const PURGE_CONFIRM: Duration = Duration::from_secs(5);
-/// How the first Shift+Delete's toast starts; the second press clears it by this.
-const PURGE_AGAIN: &str = "Press Shift+Delete again";
 
 pub(super) const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -674,10 +665,15 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Ctrl+Delete: archives the target issues, or restores them when the first is archived.
-    pub(super) fn archive_or_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ids = self.targets();
-        let (ops, archive, names) = {
+    /// Ctrl+Delete: asks before deleting `ids` (the archive keeps them), or restores them when the
+    /// first is archived.
+    pub(super) fn archive_or_restore(
+        &mut self,
+        ids: &[IssueId],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (ops, archive, names, title) = {
             let model = self.engine.model();
             let Some(first) = ids.first().and_then(|id| model.issue(*id)) else {
                 return;
@@ -700,30 +696,53 @@ impl Workspace {
                 .collect();
             let names = match issues.as_slice() {
                 [one] => issue_key(&model, one),
-                many => format!("{} issues", many.len()),
+                many => format!("{} tasks", many.len()),
             };
-            (ops, archive, names)
+            (ops, archive, names, first.title.clone())
         };
-        // The panel closes now rather than reporting its issue gone.
-        let hidden = archive && !self.view.archived;
-        if hidden
-            && self
-                .panel
-                .as_ref()
-                .is_some_and(|panel| ids.contains(&panel.issue))
-        {
-            self.panel = None;
-            self.release_thread();
-            self.focus.focus(window, cx);
+        if !archive {
+            if let Some(step) = self.edit(ops, cx) {
+                self.show_undo(format!("Restored {names}."), step, cx);
+            }
+            return;
         }
-        if let Some(step) = self.edit(ops, cx) {
-            let done = if archive { "Archived" } else { "Restored" };
-            self.show_undo(format!("{done} {names}."), step, cx);
+        let ops = self.permitted(ops, cx);
+        if ops.is_empty() {
+            return;
         }
+        let text = if ops.len() == 1 {
+            format!(
+                "“{title}” leaves the board and every list. Its comments and time are kept, and \
+                 you can restore it from the archived tasks."
+            )
+        } else {
+            "They leave the board and every list. Their comments and time are kept, and you can \
+             restore them from the archived tasks."
+                .to_owned()
+        };
+        let question = Question {
+            title: format!("Delete {names}?"),
+            text,
+            verb: "Delete",
+            icon: Icon::Trash,
+        };
+        let ids = ids.to_vec();
+        let yes = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            // The panel closes now rather than reporting its issue gone.
+            if !this.view.archived && this.panel.as_ref().is_some_and(|p| ids.contains(&p.issue)) {
+                this.panel = None;
+                this.release_thread();
+                this.focus.focus(window, cx);
+            }
+            if let Some(step) = this.edit(ops, cx) {
+                this.show_undo(format!("Deleted {names}."), step, cx);
+            }
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
-    /// Shift+Delete twice: deletes an archived issue for good. Admins and owners only.
-    pub(super) fn purge(&mut self, cx: &mut Context<Self>) {
+    /// Shift+Delete: asks before deleting an archived issue for good. Admins and owners only.
+    pub(super) fn purge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.target() else {
             return;
         };
@@ -739,27 +758,29 @@ impl Workspace {
         };
         if !allowed {
             return self.show_toast(
-                "Only workspace admins and owners can delete issues for good.",
+                "Only workspace admins and owners can delete tasks for good.",
                 cx,
             );
         }
         if !archived {
             return self.show_toast(
-                "Archive the issue first with Ctrl+Delete. Only archived issues can be deleted for good.",
+                "Delete the task first with Ctrl+Delete. Only archived tasks can be deleted for good.",
                 cx,
             );
         }
-        let confirmed = self
-            .purge_armed
-            .take()
-            .is_some_and(|(armed, at)| armed == id && at.elapsed() < PURGE_CONFIRM);
-        if !confirmed {
-            self.purge_armed = Some((id, Instant::now()));
-            return self.show_toast(
-                format!("{PURGE_AGAIN} to delete {name} for good. This cannot be undone."),
-                cx,
-            );
-        }
+        let question = Question {
+            title: format!("Delete {name} for good?"),
+            text: "Its comments, files and time go with it. This can’t be undone.".to_owned(),
+            verb: "Delete for good",
+            icon: Icon::Trash,
+        };
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            this.purge_now(id, &name, cx);
+        };
+        confirm::ask(question, yes, window, cx);
+    }
+
+    fn purge_now(&mut self, id: IssueId, name: &str, cx: &mut Context<Self>) {
         if !self.can_write(cx) {
             return;
         }
@@ -767,9 +788,6 @@ impl Workspace {
             self.panel = None;
             self.release_thread();
         }
-        // The "press again" prompt has done its job.
-        self.toasts
-            .retain(|toast| !toast.text.starts_with(PURGE_AGAIN));
         if self.mutate(Op::PurgeIssue { id }, cx) {
             self.show_toast(format!("Deleted {name} for good."), cx);
             if let Err(error) = self.prefs.forget(id) {

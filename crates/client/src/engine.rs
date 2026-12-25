@@ -10,11 +10,15 @@ use std::{
     time::Duration,
 };
 
-use domain::{AttachmentId, CommentId, IssueId, ProjectId, RepoId, UserId, WorkspaceId};
+use domain::{
+    AttachmentId, ChannelId, CommentId, IssueId, MessageId, ProjectId, RepoId, UserId, WorkspaceId,
+    attachment_mime, attachment_name,
+};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
-    ActivityRow, Change, ClientMessage, CommentRow, Envelope, MAX_FRAME, Mutation, NotificationRow,
-    Op, PROTOCOL_VERSION, ProtocolError, RejectCode, Row, ServerMessage, decode, encode,
+    ActivityRow, AttachTo, Change, ClientMessage, CommentRow, Envelope, MAX_FRAME, MessageFile,
+    MessageRow, MessageScope, Mutation, NotificationRow, Op, PROTOCOL_VERSION, ProtocolError,
+    RejectCode, Row, ServerMessage, decode, encode,
 };
 use reqwest::Url;
 use tokio::{
@@ -35,7 +39,7 @@ use tokio_tungstenite::{
 use uuid::Uuid;
 
 use crate::{
-    auth::{Auth, AuthError},
+    auth::{Auth, AuthError, mime_for},
     cache::{Cache, CacheError},
     model::{InsightsOf, Model, Page, touches},
 };
@@ -52,6 +56,8 @@ const CLOSE_READ_TIMEOUT: Duration = Duration::from_secs(1);
 const CLOSE_GOING_AWAY: u16 = 1001;
 const CLOSE_POLICY: u16 = 1008;
 const CLOSE_TRY_AGAIN: u16 = 1013;
+/// How often others hear that this person is still typing.
+const TYPING_EVERY: Duration = Duration::from_secs(3);
 /// Most writes kept for the server while it cannot be reached.
 pub const OUTBOX_MAX: usize = 1_000;
 
@@ -178,6 +184,45 @@ enum Command {
     Older(IssueId, CommentId),
     /// Keep these Insights loaded and current, and no others.
     Insights(Vec<InsightsOf>),
+    /// Keep what the open conversation shows beside its messages loaded.
+    Chat(OpenChat),
+    /// Load these messages. Dropped while offline.
+    Messages(MessageScope, Option<i64>),
+    /// Typing here. Dropped while offline.
+    Typing(ChannelId, Option<MessageId>),
+    /// Away from this computer, or back.
+    Away(bool),
+}
+
+/// The conversation and the thread on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct OpenChat {
+    channel: Option<ChannelId>,
+    thread: Option<MessageId>,
+    /// The decision log.
+    decisions: bool,
+}
+
+impl OpenChat {
+    /// What to ask the server for, again after each reconnect or snapshot.
+    fn scopes(self, model: &Model) -> Vec<ClientMessage> {
+        let channel = |channel| MessageScope::Channel { channel };
+        let details = |channel| MessageScope::Details { channel };
+        let recent = self
+            .channel
+            .filter(|&channel| model.lacks_messages(channel));
+        let thread = self.thread.map(|root| MessageScope::Thread { root });
+        let scopes = recent.map(channel).into_iter();
+        let scopes = scopes
+            .chain(self.channel.map(details))
+            .chain(thread)
+            .chain(self.decisions.then_some(MessageScope::Decisions));
+        let ask = |scope| ClientMessage::LoadMessages {
+            scope,
+            before: None,
+        };
+        scopes.map(ask).collect()
+    }
 }
 
 pub struct Engine {
@@ -188,6 +233,7 @@ pub struct Engine {
     commands: Option<mpsc::UnboundedSender<Command>>,
     rejections: mpsc::UnboundedReceiver<Rejection>,
     arrivals: mpsc::UnboundedReceiver<NotificationRow>,
+    rings: mpsc::UnboundedReceiver<MessageRow>,
     /// Writes kept from the last run could not be read back.
     lost: bool,
     stop: Option<oneshot::Sender<()>>,
@@ -249,6 +295,7 @@ impl Engine {
         let (commands, inbox) = mpsc::unbounded_channel();
         let (rejected, rejections) = mpsc::unbounded_channel();
         let (arrived, arrivals) = mpsc::unbounded_channel();
+        let (rang, rings) = mpsc::unbounded_channel();
         let (stop, stopped) = oneshot::channel();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -267,7 +314,14 @@ impl Engine {
             inbox,
             rejected,
             arrived,
+            rang,
             watching: None,
+            chat: OpenChat::default(),
+            away: false,
+            typed: None,
+            asked: HashSet::new(),
+            paged: HashSet::new(),
+            look: false,
             insights: Watch::default(),
             greeted: HashSet::new(),
         };
@@ -281,6 +335,7 @@ impl Engine {
             commands: Some(commands),
             rejections,
             arrivals,
+            rings,
             lost,
             stop: Some(stop),
             thread: Some(thread),
@@ -312,6 +367,12 @@ impl Engine {
     /// cache never add to it.
     pub fn arrivals(&mut self) -> &mut mpsc::UnboundedReceiver<NotificationRow> {
         &mut self.arrivals
+    }
+
+    /// Messages that ring for this user as they arrive, as each channel is set: mentions, answers
+    /// to them, or everything. Like [`Engine::arrivals`], for toasts.
+    pub fn rings(&mut self) -> &mut mpsc::UnboundedReceiver<MessageRow> {
+        &mut self.rings
     }
 
     /// Shows `op` at once and sends it, or keeps it for when Loomis reconnects; returns the
@@ -366,6 +427,62 @@ impl Engine {
             let _ = commands.send(Command::Older(issue, before));
         }
         self.shared.changed();
+    }
+
+    /// Says which conversation and thread are on screen: the channel's pinned messages, decisions
+    /// and files, and the thread's answers, then load and stay current, also after a reconnect.
+    pub fn open_chat(&self, channel: Option<ChannelId>, thread: Option<MessageId>) {
+        self.tell(Command::Chat(OpenChat {
+            channel,
+            thread,
+            decisions: false,
+        }));
+    }
+
+    /// Says that the decision log is on screen, in place of a conversation: it loads, and stays
+    /// current until `open_chat`.
+    pub fn open_decisions(&self) {
+        self.tell(Command::Chat(OpenChat {
+            decisions: true,
+            ..OpenChat::default()
+        }));
+    }
+
+    /// Loads the next older messages of a channel or a thread, once at a time, while
+    /// `Model::has_older_messages` says there are some. Does nothing offline.
+    pub fn load_older_messages(&self, scope: &MessageScope) {
+        if self.watch().borrow().connection != Connection::Online {
+            return;
+        }
+        let before = self.shared.model().ask_older_messages(scope);
+        if before.is_some() {
+            self.tell(Command::Messages(scope.clone(), before));
+        }
+    }
+
+    /// Loads messages by id, such as one a link points to; `Model::message` has each once it is
+    /// here, and `Model::is_absent` says which the server has not got. Those named by Saved and
+    /// Activity load by themselves. Does nothing offline.
+    pub fn load_messages(&self, ids: Vec<MessageId>) {
+        self.shared.model().expect_messages(&ids);
+        self.tell(Command::Messages(MessageScope::Exactly { ids }, None));
+    }
+
+    /// Call as this user types a message: others see it, at most every few seconds.
+    pub fn typing(&self, channel: ChannelId, thread: Option<MessageId>) {
+        self.tell(Command::Typing(channel, thread));
+    }
+
+    /// Call when this user has not touched the computer for a while, and when they are back.
+    pub fn set_away(&self, away: bool) {
+        self.tell(Command::Away(away));
+    }
+
+    /// A closed channel means the thread is gone; there is nothing left to tell.
+    fn tell(&self, command: Command) {
+        if let Some(commands) = &self.commands {
+            let _ = commands.send(command);
+        }
     }
 
     /// Demo mode, which has no server: opens `issue`'s thread from `seed`, a JSON list of
@@ -465,16 +582,28 @@ struct Files {
 }
 
 impl Engine {
-    /// Uploads `bytes` as a file on an issue or as a project document. Its row arrives through
-    /// sync like any change.
+    /// Uploads `bytes` as a file on an issue or as a project document: its row arrives through sync
+    /// like any change. Or for a message to a channel: put the id in `Op::PostMessage`. Several
+    /// may run at once.
     pub fn upload(
         &self,
-        to: protocol::AttachTo,
+        to: AttachTo,
         name: String,
         bytes: Vec<u8>,
     ) -> oneshot::Receiver<Result<AttachmentId, AuthError>> {
+        let shared = Arc::clone(&self.shared);
         self.ask(async move |auth, token, workspace| {
-            auth.upload(&token, workspace, to, &name, bytes).await
+            let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+            let id = auth.upload(&token, workspace, to, &name, bytes).await?;
+            if matches!(to, AttachTo::Channel(_)) {
+                shared.model().uploaded(&MessageFile {
+                    id,
+                    mime: attachment_mime(Some(mime_for(&name))),
+                    name: attachment_name(&name),
+                    size,
+                });
+            }
+            Ok(id)
         })
     }
 
@@ -603,9 +732,20 @@ struct SyncTask {
     inbox: mpsc::UnboundedReceiver<Command>,
     rejected: mpsc::UnboundedSender<Rejection>,
     arrived: mpsc::UnboundedSender<NotificationRow>,
+    rang: mpsc::UnboundedSender<MessageRow>,
     /// The issue whose history to load, and where this user is shown looking, on connect.
     watching: Option<IssueId>,
     insights: Watch,
+    chat: OpenChat,
+    away: bool,
+    /// Where and when others last heard that this person types.
+    typed: Option<(ChannelId, Option<MessageId>, Instant)>,
+    /// Messages asked for by id on this connection.
+    asked: HashSet<MessageId>,
+    /// Channels whose newest messages were asked for on this connection, unopened.
+    paged: HashSet<ChannelId>,
+    /// The rows may name messages that are not here.
+    look: bool,
     /// Writes the greeting of this connection already sent.
     greeted: HashSet<Uuid>,
 }
@@ -801,7 +941,9 @@ impl SyncTask {
                         self.shared.connection(Connection::Connecting, None);
                         return true;
                     }
-                    Some(Command::Older(..)) => {}
+                    Some(Command::Older(..) | Command::Messages(..) | Command::Typing(..)) => {}
+                    Some(Command::Chat(chat)) => self.chat = chat,
+                    Some(Command::Away(away)) => self.away = away,
                     Some(Command::Watch(issue)) => self.watching = issue,
                     Some(Command::Insights(scopes)) => self.insights.watch(scopes),
                     // Pending in the model; sent with the others once connected.
@@ -843,6 +985,13 @@ impl SyncTask {
                 viewing: Some(issue),
             });
         }
+        greeting.extend(self.chat.scopes(&self.shared.read()));
+        if self.away {
+            greeting.push(ClientMessage::Here { away: true });
+        }
+        (self.typed, self.look) = (None, false);
+        self.asked.clear();
+        self.paged.clear();
         self.insights.asked = false;
         self.insights.all_stale();
         if let Some(scope) = self.insights.next() {
@@ -900,7 +1049,14 @@ impl SyncTask {
             match self.inbox.recv().await {
                 None => return Ended::Stop,
                 Some(Command::Token(token)) => self.token = token,
-                Some(Command::Retry | Command::Older(..)) => {}
+                Some(
+                    Command::Retry
+                    | Command::Older(..)
+                    | Command::Messages(..)
+                    | Command::Typing(..),
+                ) => {}
+                Some(Command::Chat(chat)) => self.chat = chat,
+                Some(Command::Away(away)) => self.away = away,
                 Some(Command::Send(mutation)) => self.keep(&mutation),
                 Some(Command::Watch(issue)) => self.watching = issue,
                 Some(Command::Insights(scopes)) => self.insights.watch(scopes),
@@ -942,6 +1098,7 @@ impl SyncTask {
                         Ok(Received::Snapshot) => {
                             self.insights.all_stale();
                             if self.reload_history(socket).await.is_err()
+                                || self.reload_chat(socket).await.is_err()
                                 || self.ask_insights(socket).await.is_err()
                             {
                                 return why_closed(socket).await;
@@ -953,6 +1110,9 @@ impl SyncTask {
                             }
                         }
                         Ok(Received::Other) => {}
+                    }
+                    if self.look && self.ask_missing(socket).await.is_err() {
+                        return why_closed(socket).await;
                     }
                 }
                 command = self.inbox.recv() => match command {
@@ -993,6 +1153,16 @@ impl SyncTask {
                             return why_closed(socket).await;
                         }
                     }
+                    Some(
+                        command @ (Command::Chat(_)
+                        | Command::Messages(..)
+                        | Command::Typing(..)
+                        | Command::Away(_)),
+                    ) => {
+                        if self.tell_chat(socket, command).await.is_err() {
+                            return why_closed(socket).await;
+                        }
+                    }
                     Some(Command::Insights(scopes)) => {
                         self.insights.watch(scopes);
                         if self.ask_insights(socket).await.is_err() {
@@ -1016,6 +1186,11 @@ impl SyncTask {
                 // The UI may have stopped listening; the Inbox still has it.
                 let _ = self.arrived.send(row.clone());
             }
+            if let Row::Message(message) = &change.row
+                && model.rings(message)
+            {
+                let _ = self.rang.send(message.clone());
+            }
         }
     }
 
@@ -1028,6 +1203,69 @@ impl SyncTask {
             }
             None => Ok(()),
         }
+    }
+
+    /// Sends what a chat command asks for; none of it is kept for later.
+    async fn tell_chat(&mut self, socket: &mut Socket, command: Command) -> Result<(), Unsent> {
+        let message = match command {
+            Command::Chat(chat) => {
+                let same = self.chat == chat;
+                self.chat = chat;
+                return if same {
+                    Ok(())
+                } else {
+                    self.reload_chat(socket).await
+                };
+            }
+            Command::Messages(scope, before) => ClientMessage::LoadMessages { scope, before },
+            Command::Typing(channel, thread) => {
+                let now = Instant::now();
+                let told = self.typed.is_some_and(|(place, within, at)| {
+                    (place, within) == (channel, thread) && now - at < TYPING_EVERY
+                });
+                if told {
+                    return Ok(());
+                }
+                self.typed = Some((channel, thread, now));
+                ClientMessage::Typing { channel, thread }
+            }
+            Command::Away(away) if self.away != away => {
+                self.away = away;
+                ClientMessage::Here { away }
+            }
+            _ => return Ok(()),
+        };
+        send(socket, message).await
+    }
+
+    /// Asks again for what the open conversation shows beside its messages.
+    async fn reload_chat(&self, socket: &mut Socket) -> Result<(), Unsent> {
+        let messages = self.chat.scopes(&self.shared.read());
+        for message in messages {
+            send(socket, message).await?;
+        }
+        Ok(())
+    }
+
+    /// Asks for the newest messages of channels that lack them, and for those Saved and Activity
+    /// name, a page at a time, each once.
+    async fn ask_missing(&mut self, socket: &mut Socket) -> Result<(), Unsent> {
+        self.look = false;
+        // The open one is asked for as it opens.
+        self.paged.extend(self.chat.channel);
+        let channels = self.shared.read().missing_channels(&self.paged);
+        self.paged.extend(&channels);
+        for channel in channels {
+            let (scope, before) = (MessageScope::Channel { channel }, None);
+            send(socket, ClientMessage::LoadMessages { scope, before }).await?;
+        }
+        let ids = self.shared.read().missing_messages(&self.asked);
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.asked.extend(&ids);
+        let (scope, before) = (MessageScope::Exactly { ids }, None);
+        send(socket, ClientMessage::LoadMessages { scope, before }).await
     }
 
     /// Asks for the next stale Insights, unless an answer is still due.
@@ -1057,9 +1295,14 @@ impl SyncTask {
                 let cursor = self.shared.read().cursor();
                 let fresh: Vec<_> = changes.into_iter().filter(|c| c.sync_id > cursor).collect();
                 self.announce(&fresh);
-                let applied = self.cache.apply(&fresh, up_to);
+                let applied = {
+                    let model = self.shared.read();
+                    let cached = fresh.iter().filter(|change| model.caches(&change.row));
+                    self.cache.apply(cached, up_to)
+                };
                 self.saved(applied)?;
                 self.shared.model().apply(&fresh, up_to);
+                self.look = true;
                 if self.insights.touch(&fresh) {
                     self.shared.changed();
                     return Ok(Received::Touched);
@@ -1074,6 +1317,9 @@ impl SyncTask {
                 let replaced = self.cache.replace(&rows, up_to);
                 self.saved(replaced)?;
                 self.shared.model().replace(rows, up_to);
+                self.asked.clear();
+                self.paged.clear();
+                self.look = true;
                 self.shared.changed();
                 return Ok(Received::Snapshot);
             }
@@ -1114,10 +1360,53 @@ impl SyncTask {
                 });
             }
             ServerMessage::Presence { user, viewing } => self.shared.model().see(user, viewing),
+            message @ (ServerMessage::Messages { .. }
+            | ServerMessage::Typing { .. }
+            | ServerMessage::Online { .. }) => self.receive_chat(message)?,
             ServerMessage::Unknown => return Ok(Received::Other),
         }
         self.shared.changed();
         Ok(Received::Other)
+    }
+
+    /// `receive` for what chat asked for and what is only live.
+    fn receive_chat(&mut self, message: ServerMessage) -> Result<(), CacheError> {
+        match message {
+            ServerMessage::Messages {
+                scope,
+                before,
+                rows,
+                older,
+            } => {
+                self.look |= matches!(scope, MessageScope::Exactly { .. });
+                if self.shared.read().starts_cache(&scope, before) {
+                    let page: Vec<Change> = rows.iter().cloned().map(paged).collect();
+                    let kept = self.cache.apply(&page, 0);
+                    self.saved(kept)?;
+                }
+                let mut model = self.shared.model();
+                model.load_messages(&scope, before, rows, older);
+            }
+            ServerMessage::Typing {
+                channel,
+                thread,
+                user,
+            } => {
+                let now = crate::now_ms();
+                self.shared.model().hear_typing(channel, thread, user, now);
+            }
+            ServerMessage::Online { user, online } => self.shared.model().see_online(user, online),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// A loaded message as the cache takes it: no change of its own, so it moves no cursor.
+const fn paged(message: MessageRow) -> Change {
+    Change {
+        sync_id: 0,
+        row: Row::Message(message),
     }
 }
 

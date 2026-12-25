@@ -3,6 +3,7 @@
 mod api;
 mod audit;
 mod auth;
+mod chat;
 mod config;
 mod db;
 mod files;
@@ -16,6 +17,7 @@ mod limit;
 mod mail;
 mod money;
 mod mutate;
+mod people;
 mod presence;
 mod recurring;
 mod settings;

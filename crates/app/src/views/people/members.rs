@@ -15,6 +15,7 @@ use uuid::Uuid;
 use super::{
     super::{
         Workspace,
+        confirm::{self, Question},
         conversation::initials,
         menu::{self, Mark, Side, Text},
         project_header::avatar_slots,
@@ -40,6 +41,9 @@ const PROJECTS: f32 = 150.;
 const FINANCE: f32 = 100.;
 const LAST: f32 = 128.;
 const MORE: f32 = 44.;
+/// What the table needs, with the columns only managers see and without; in less room a person's
+/// values stand under their name.
+const WIDE: [f32; 2] = [820., 560.];
 
 const PICK_FIRST: &str = "Pick someone first: J and K move through the list.";
 
@@ -104,6 +108,7 @@ struct Seat {
 /// What a menu at a row's end does.
 #[derive(Clone, Copy)]
 enum Act {
+    SeeWork(UserId),
     CopyEmail(UserId),
     SignOut(UserId),
     Suspend(UserId),
@@ -377,8 +382,14 @@ impl Workspace {
         }
     }
 
-    /// Gives `user` the role `role`, with Undo.
-    pub(super) fn give_role(&mut self, user: UserId, role: RoleId, cx: &mut Context<Self>) {
+    /// Asks before giving `user` the role `role`, with Undo.
+    pub(super) fn give_role(
+        &mut self,
+        user: UserId,
+        role: RoleId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let named = {
             let model = self.engine.model();
             let changes = model
@@ -388,11 +399,21 @@ impl Workspace {
                 .zip(model.role(role))
                 .map(|(member, role)| (member.name.clone(), role.name.clone()))
         };
-        if let Some((name, role_name)) = named
-            && let Some(step) = self.edit(vec![Op::AssignRole { user, role }], cx)
-        {
-            self.show_undo(format!("{name} is now {role_name}"), step, cx);
-        }
+        let Some((name, role_name)) = named else {
+            return;
+        };
+        let question = Question {
+            title: format!("Change {name}’s role to {role_name}?"),
+            text: "What they can see and do changes straight away.".to_owned(),
+            verb: "Change role",
+            icon: Icon::NavRoles,
+        };
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            if let Some(step) = this.edit(vec![Op::AssignRole { user, role }], cx) {
+                this.show_undo(format!("{name} is now {role_name}"), step, cx);
+            }
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     /// The projects I may add `user` to or take them out of.
@@ -421,21 +442,26 @@ impl Workspace {
         seats
     }
 
-    fn toggle_seat(&mut self, user: UserId, seat: &Seat, cx: &mut Context<Self>) {
+    fn toggle_seat(
+        &mut self,
+        user: UserId,
+        seat: &Seat,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let role = seat.role.is_none().then_some(ProjectRole::Member);
         let op = Op::SetProjectRole {
             project: seat.project,
             user,
             role,
         };
+        if role.is_none() {
+            self.close_people_popup(window, cx);
+            return self.ask_out(user, &seat.name, op, window, cx);
+        }
         let name = self.person_name(user);
         if let Some(step) = self.edit(vec![op], cx) {
-            let done = if role.is_some() {
-                format!("{name} joined {}", seat.name)
-            } else {
-                format!("{name} left {}", seat.name)
-            };
-            self.show_undo(done, step, cx);
+            self.show_undo(format!("{name} joined {}", seat.name), step, cx);
         }
     }
 
@@ -559,18 +585,22 @@ impl Workspace {
     }
 
     fn ask_suspend(&mut self, user: UserId, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_focus(window, cx);
-        let ends = kit::Ends::new(cx);
-        // Cancel, so that Enter does not suspend by accident.
-        ends.first.focus(window, cx);
-        if let Some(people) = &mut self.people {
-            people.suspending = Some((user, ends));
-        }
-        cx.notify();
+        let question = Question {
+            title: format!("Suspend {}?", self.person_name(user)),
+            text: "They are signed out straight away and can’t sign in, and scripts that use \
+                   their API tokens stop for good. Their tasks and time stay. You can let them \
+                   back in later."
+                .to_owned(),
+            verb: "Suspend",
+            icon: Icon::Suspend,
+        };
+        let yes = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.suspend(user, window, cx);
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     fn suspend(&mut self, user: UserId, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_people_popup(window, cx);
         let name = self.person_name(user);
         let op = Op::ArchiveMember {
             user,
@@ -623,6 +653,7 @@ impl Workspace {
     fn run_more(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         self.close_people_popup(window, cx);
         match act {
+            Act::SeeWork(user) => self.open_work(Some(user), window, cx),
             Act::CopyEmail(user) => {
                 let model = self.engine.model();
                 let email = model.member(user).map(|member| member.email.clone());
@@ -633,10 +664,21 @@ impl Workspace {
                 }
             }
             Act::SignOut(user) => {
-                if self.send(vec![Op::SignOutMember { user }], cx) {
-                    let name = self.person_name(user);
-                    self.show_toast(format!("{name} is signed out everywhere"), cx);
-                }
+                let name = self.person_name(user);
+                let question = Question {
+                    title: format!("Sign {name} out everywhere?"),
+                    text: "Every device they use has to sign in again. Scripts that use their \
+                           API tokens stop working for good."
+                        .to_owned(),
+                    verb: "Sign out",
+                    icon: Icon::LogOut,
+                };
+                let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                    if this.send(vec![Op::SignOutMember { user }], cx) {
+                        this.show_toast(format!("{name} is signed out everywhere"), cx);
+                    }
+                };
+                confirm::ask(question, yes, window, cx);
             }
             Act::Suspend(user) => self.ask_suspend(user, window, cx),
             Act::LetIn(user) => self.let_back_in(user, cx),
@@ -647,13 +689,24 @@ impl Workspace {
             }
             Act::CopyInvitation(id) => self.copy_invitation(id, cx),
             Act::Cancel(id) => {
+                let email = (self.engine.model().invitation(id))
+                    .map_or_else(String::new, |row| row.email.clone());
+                let question = Question {
+                    title: "Cancel this invitation?".to_owned(),
+                    text: format!("The link mailed to {email} stops working."),
+                    verb: "Cancel invitation",
+                    icon: Icon::Suspend,
+                };
                 let op = Op::CancelInvitation {
                     id,
                     cancelled: true,
                 };
-                if let Some(step) = self.edit(vec![op], cx) {
-                    self.show_undo("Invitation cancelled", step, cx);
-                }
+                let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                    if let Some(step) = this.edit(vec![op], cx) {
+                        this.show_undo("Invitation cancelled", step, cx);
+                    }
+                };
+                confirm::ask(question, yes, window, cx);
             }
         }
     }
@@ -670,7 +723,11 @@ impl Workspace {
                 ];
             }
         };
-        let mut more = vec![(Act::CopyEmail(user), "Copy email address", Icon::Copy)];
+        let mut more = Vec::new();
+        if self.sees_work_of(user) {
+            more.push((Act::SeeWork(user), "See their work", Icon::NavMembers));
+        }
+        more.push((Act::CopyEmail(user), "Copy email address", Icon::Copy));
         if !self.may_manage_person(user) {
             return more;
         }
@@ -736,6 +793,7 @@ pub(super) fn render(
                 .children(invite_link),
         );
     }
+    let wide = this.section_width(window) >= WIDE[usize::from(!manages)];
     let rows: Vec<AnyElement> = shown
         .iter()
         .filter_map(|line| {
@@ -743,7 +801,7 @@ pub(super) fn render(
                 Who::Member(user) => slots.get(&user).copied(),
                 Who::Invitation(_) => None,
             };
-            row(this, line, (slot, manages), p, window, cx)
+            row(this, line, (slot, manages, wide), p, window, cx)
         })
         .collect();
     let last = match listed {
@@ -751,16 +809,21 @@ pub(super) fn render(
         Listed::Invited => "Expires",
         Listed::Suspended => "Status",
     };
-    let head = kit::table_head(&page)
-        .child(kit::wide().child("Person"))
-        .child(kit::column(ROLE).child("Role"))
-        .when(manages, |head| {
-            head.child(kit::column(PROJECTS).child("Projects"))
-                .child(kit::column(FINANCE).child("Finance"))
-        })
-        .child(kit::column(LAST).child(last))
-        .child(kit::column(MORE));
-    let width = if manages { 820. } else { 560. };
+    let head = kit::table_head(&page).child(kit::wide().child("Person"));
+    let head = head.when(wide, |head| {
+        head.child(kit::column(ROLE).child("Role"))
+            .when(manages, |head| {
+                head.child(kit::column(PROJECTS).child("Projects"))
+                    .child(kit::column(FINANCE).child("Finance"))
+            })
+            .child(kit::column(LAST).child(last))
+            .child(kit::column(MORE))
+    });
+    let width = if wide {
+        WIDE[usize::from(!manages)]
+    } else {
+        0.
+    };
     let table = kit::table("people", "Members", width, head, rows, &page);
     Some(section.child(table).children(invite_link))
 }
@@ -841,14 +904,14 @@ fn toolbar(
 fn row(
     this: &Workspace,
     line: &Line,
-    (slot, manages): (Option<usize>, bool),
+    (slot, manages, wide): (Option<usize>, bool, bool),
     p: &theme::Palette,
     window: &Window,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     let id = line.who.id();
     let focus = this.people.as_ref()?.rows.get(&id)?;
-    let row = kit::zone(id, p, |p, page| {
+    let row = kit::paged(p, |page| {
         let hov = page.row_hov;
         let inner = div()
             .id(SharedString::from(format!("member-{id}")))
@@ -857,10 +920,7 @@ fn row(
             .aria_label(line.label())
             .track_focus(focus)
             .child(spots::spot(Some(focus)))
-            .size_full()
             .px(px(15.))
-            .flex()
-            .items_center()
             .text_size(px(13.5))
             .border_1()
             .border_color(transparent_black())
@@ -871,25 +931,62 @@ fn row(
                 if matches!(event, ClickEvent::Keyboard(_)) {
                     this.pick_role(window, cx);
                 }
-            }))
-            .child(kit::wide().child(person(line, slot, p)))
-            .child(kit::column(ROLE).child(role_cell(this, line, page, window, cx)))
-            .when(manages, |row| {
-                row.child(kit::column(PROJECTS).child(projects_cell(this, line, page, window, cx)))
-                    .child(kit::column(FINANCE).children(finance_cell(this, line, page, cx)))
-            })
-            .child(kit::column(LAST).child(last_cell(this, line, page, window, cx)))
-            .child(
-                kit::column(MORE)
-                    .justify_end()
-                    .child(more_cell(this, line, page, window, cx)),
-            );
+            }));
+        let who = kit::wide().child(person(line, slot, p));
+        let role = role_cell(this, line, page, window, cx);
+        let projects = manages.then(|| projects_cell(this, line, page, window, cx));
+        let finance = manages
+            .then(|| finance_cell(this, line, page, cx))
+            .flatten();
+        let last = last_cell(this, line, page, window, cx);
+        let more = kit::column(MORE)
+            .justify_end()
+            .child(more_cell(this, line, page, window, cx));
         // The rule is its own box, as the row's border is its focus ring.
-        div()
-            .h(px(60.))
-            .border_t_1()
-            .border_color(page.b1)
-            .child(inner)
+        let ruled = div().border_t_1().border_color(page.b1);
+        if wide {
+            let cells = inner
+                .size_full()
+                .flex()
+                .items_center()
+                .child(who)
+                .child(kit::column(ROLE).child(role))
+                .when(manages, |row| {
+                    row.child(kit::column(PROJECTS).children(projects))
+                        .child(kit::column(FINANCE).children(finance))
+                })
+                .child(kit::column(LAST).child(last))
+                .child(more);
+            return ruled.h(px(60.)).child(cells);
+        }
+        let finance = finance.map(|switch| {
+            let name = div().text_color(page.mu).child("Finance");
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(name)
+                .child(switch)
+        });
+        // In line with the name, past the face.
+        let values = div()
+            .pt(px(6.))
+            .pl(px(45.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(24.))
+            .gap_y(px(4.))
+            .child(role)
+            .children(projects)
+            .children(finance)
+            .child(last);
+        ruled.child(
+            inner
+                .py(px(10.))
+                .child(div().flex().items_center().child(who).child(more))
+                .child(values),
+        )
     });
     Some(row.into_any_element())
 }
@@ -980,7 +1077,7 @@ fn role_cell(
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.close_people_popup(window, cx);
-                            this.give_role(user, role, cx);
+                            this.give_role(user, role, window, cx);
                         }))
                 })
                 .collect();
@@ -1031,9 +1128,9 @@ fn projects_cell(
                     ..Text::default()
                 };
                 menu::item(format!("seat-{at}"), Some(focus), text, on, page).on_click(cx.listener(
-                    move |this, _, _, cx| {
+                    move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.toggle_seat(user, &seat, cx);
+                        this.toggle_seat(user, &seat, window, cx);
                     },
                 ))
             })
@@ -1168,67 +1265,6 @@ fn more_cell(
             .collect();
         menu::surface("more-menu", label, 220., page, WALK, cx).children(items)
     })
-}
-
-/// "Suspend Mina Tamang?"
-pub(super) fn suspend_dialog(
-    this: &Workspace,
-    page: &PageColors,
-    window: &Window,
-    cx: &mut Context<Workspace>,
-) -> Option<AnyElement> {
-    let (user, ends) = this.people.as_ref()?.suspending.as_ref()?;
-    let user = *user;
-    let title: SharedString = format!("Suspend {}?", this.person_name(user)).into();
-    let line = "They are signed out straight away and can’t sign in. Their tasks, time and \
-                messages stay. You can let them back in later.";
-    let cancel = kit::button("suspend-cancel", "Cancel", page, kit::close, cx)
-        .track_focus(&ends.first)
-        .child("Cancel");
-    let suspend = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
-        this.suspend(user, window, cx);
-    };
-    let suspend = kit::primary("suspend-confirm", "Suspend", page, suspend, cx)
-        .track_focus(&ends.last)
-        .border_color(tokens::DANGER_FILL)
-        .bg(tokens::DANGER_FILL)
-        .text_color(gpui_kit::white())
-        .child("Suspend");
-    let body = div()
-        .p(px(20.))
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .child(
-            div()
-                .text_size(px(16.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title.clone()),
-        )
-        .child(
-            div()
-                .mb(px(10.))
-                .text_size(px(13.5))
-                .line_height(px(21.))
-                .text_color(page.tx3)
-                .child(line),
-        )
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap(px(8.))
-                .child(cancel)
-                .child(suspend),
-        );
-    let dialog = kit::Dialog {
-        id: "suspend",
-        label: title,
-        width: 420.,
-        top: 0.24,
-        stays: false,
-    };
-    Some(dialog.show(ends, body, page, window, cx))
 }
 
 #[cfg(test)]

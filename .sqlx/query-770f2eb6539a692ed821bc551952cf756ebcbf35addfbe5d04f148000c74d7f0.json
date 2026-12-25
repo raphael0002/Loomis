@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO saved_messages (workspace_id, user_id, message_id)\n                   VALUES ($1, $2, $3)\n                   ON CONFLICT (workspace_id, user_id, message_id)\n                       DO UPDATE SET saved_at = saved_messages.saved_at\n                   RETURNING (extract(epoch FROM saved_at) * 1000)::bigint AS \"saved_ms!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "saved_ms!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "770f2eb6539a692ed821bc551952cf756ebcbf35addfbe5d04f148000c74d7f0"
+}

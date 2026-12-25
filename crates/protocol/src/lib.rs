@@ -4,11 +4,13 @@
 //! older clients reject the whole frame, so the server keeps sending them the previous form.
 
 mod auth;
+mod chat;
 mod codec;
 mod envelope;
 mod insights;
 mod message;
 mod mutation;
+mod people;
 mod row;
 
 pub use auth::{
@@ -16,6 +18,10 @@ pub use auth::{
     AuthConfig, ImportDone, ImportRequest, InviteLink, InviteLinkChange, MadeApiToken, Me,
     MyWorkspace, NewApiToken, NewWorkspace, Provider, RefreshRequest, SessionRow, SignInRequest,
     Tokens,
+};
+pub use chat::{
+    ChannelMemberRow, ChannelNotifyRow, ChannelReadRow, ChannelRow, ChatNoticeKind, ChatNoticeRow,
+    Mark, MessageFile, MessageReaction, MessageRow, MessageScope, SavedMessageRow, SharedMessage,
 };
 pub use codec::{
     MAX_DEPTH, MAX_FRAME, ProtocolError, decode, decode_mutation, decode_row, encode,
@@ -30,6 +36,10 @@ pub use message::{Change, ClientMessage, RejectCode, ServerMessage};
 pub use mutation::{
     Assignee, CyclePatch, IssuePatch, LinkState, Mutation, Op, PlanDates, ProjectPatch, Secret,
     Set, TriageAction,
+};
+pub use people::{
+    PeopleQuery, PeopleReport, PersonReport, PersonWork, UsualRanges, WorkEvent, WorkEventKind,
+    WorkedTask, opened_page,
 };
 pub use row::{
     ActivityField, ActivityRow, AttachmentRow, Billing, BillingRow, BudgetKind, BudgetRow,

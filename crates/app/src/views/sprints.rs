@@ -28,11 +28,11 @@ use protocol::{CycleRow, Op};
 
 use super::{
     ArchiveSprint, OpenSprints, Workspace,
+    confirm::{self, Question},
     planning::{date_text, issue_key, today},
     project_header::avatar_slots,
     team,
 };
-use crate::theme::wave::zone;
 use crate::{
     components::segmented::{self, Size},
     icons::Icon,
@@ -99,7 +99,9 @@ pub(super) fn actions(
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     change::actions(root, cx)
         .on_action(cx.listener(|this, _: &OpenSprints, window, cx| this.open_sprints(window, cx)))
-        .on_action(cx.listener(|this, _: &ArchiveSprint, _, cx| this.archive_sprint(cx)))
+        .on_action(
+            cx.listener(|this, _: &ArchiveSprint, window, cx| this.archive_sprint(window, cx)),
+        )
 }
 
 /// One person's share of a sprint.
@@ -209,14 +211,23 @@ impl Workspace {
 
     /// Archives the sprint the open tab shows. Its tasks go back to the backlog; Undo brings all
     /// of it back.
-    fn archive_sprint(&mut self, cx: &mut Context<Self>) {
+    fn archive_sprint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((id, name)) = self.sprint_to("archive", cx) else {
             return;
         };
+        let question = Question {
+            title: format!("Archive {name}?"),
+            text: "Its tasks go back to the backlog.".to_owned(),
+            verb: "Archive sprint",
+            icon: Icon::Vault,
+        };
         let op = Op::ArchiveCycle { id, archived: true };
-        if let Some(step) = self.edit(vec![op], cx) {
-            self.show_undo(format!("Archived {name}."), step, cx);
-        }
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            if let Some(step) = this.edit(vec![op], cx) {
+                this.show_undo(format!("Archived {name}."), step, cx);
+            }
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     /// The running sprint's work left from the server's report, while it covers `current`.
@@ -419,10 +430,8 @@ pub(super) fn render(
     let strip = (sprints.current.as_ref())
         .zip(burn.as_ref())
         .map(|(sprint, burn)| {
-            zone("sprints-stats", &p, |p| {
-                let figures = figures(sprint, burn, day, p);
-                kit::figures("sprints-stats", "Sprint progress", figures, p)
-            })
+            let figures = figures(sprint, burn, day, &p);
+            kit::figures("sprints-stats", "Sprint progress", figures, &p)
         });
     let body = match tab {
         Tab::Active => match (&sprints.current, &burn) {
@@ -438,12 +447,8 @@ pub(super) fn render(
         Tab::Done if sprints.ended.is_empty() => empty("No sprint has ended yet.", &page),
         Tab::Done => ended(&sprints.ended, width, &p),
     };
-    let header = zone("sprints-header", &p, |p| {
-        header(this, project, &sprints, p, cx)
-    });
-    let toolbar = zone("sprints-toolbar", &p, |p| {
-        toolbar(this, &sprints, project, window, p, cx)
-    });
+    let header = header(this, project, &sprints, &p, cx);
+    let toolbar = toolbar(this, &sprints, project, window, &p, cx);
     let bar = (tab == Tab::Active)
         .then(|| {
             let listed = this.sprint_shown(sprints.current.as_ref());
@@ -469,9 +474,7 @@ pub(super) fn render(
                     sprints
                         .headline()
                         .filter(|sprint| !sprint.goal.is_empty())
-                        .map(|sprint| {
-                            zone("sprints-goal", &p, |p| goal(sprint, &tokens::page(p.mode)))
-                        }),
+                        .map(|sprint| goal(sprint, &tokens::page(p.mode))),
                 )
                 .children(strip.map(|strip| rise("sprints-in-stats", strip, 0)))
                 .child(toolbar)
@@ -502,15 +505,9 @@ fn active(
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    let chart = zone("sprints-burndown", p, |p| {
-        burndown::card(this, burn, window, p, cx)
-    });
-    let load = zone("sprints-load", p, |p| {
-        team_load(this, sprint, sprints, p, cx)
-    });
-    let tasks = zone("sprints-tasks", p, |p| {
-        tasks::card(this, sprint, project, p, cx)
-    });
+    let chart = burndown::card(this, burn, window, p, cx);
+    let load = team_load(this, sprint, sprints, p, cx);
+    let tasks = tasks::card(this, sprint, project, p, cx);
     div()
         .flex()
         .flex_col()
@@ -526,10 +523,8 @@ fn active(
 
 /// The Completed tab: the sprints that ended, and what each got done.
 fn ended(ended: &[Sprint], width: f32, p: &Palette) -> AnyElement {
-    let list = zone("sprints-past", p, |p| past(ended, p));
-    let velocity = zone("sprints-velocity", p, |p| {
-        velocity(ended, &tokens::page(p.mode))
-    });
+    let list = past(ended, p);
+    let velocity = velocity(ended, &tokens::page(p.mode));
     pair(
         width,
         ("sprints-in-past", list),

@@ -10,7 +10,7 @@ use std::{
 };
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use domain::{IssueId, ProjectId, UserId, WorkspaceId};
+use domain::{ChannelId, IssueId, Online, ProjectId, UserId, WorkspaceId};
 use protocol::{
     Change, ClientMessage, Envelope, Mutation, PROTOCOL_VERSION, ProtocolError, RejectCode, Row,
     ServerMessage, TimeZoneRow, decode, decode_row, encode, encode_row,
@@ -26,14 +26,14 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    auth,
+    auth, chat,
     db::{
         self, DbError, IssueRecord, NotificationRecord, RecurringRecord, TemplateRecord,
         TimeEntryRecord, Tx, ViewRecord,
     },
     history, insights, money,
     mutate::{self, MutationError},
-    presence::{Board, Seen},
+    presence::{Board, Move, Seen},
     view::View,
 };
 
@@ -254,6 +254,8 @@ pub(crate) struct Connection {
     looking: Option<IssueId>,
     /// Who this client was last told looks at what; absent means nothing.
     told: HashMap<UserId, IssueId>,
+    /// How present this client was last told each person is; absent means offline.
+    online: HashMap<UserId, Online>,
     /// When this client was last sent a report, to pace the next.
     reported: Option<Instant>,
     /// When the messages so far would have ended, sent one every `PACE`.
@@ -293,6 +295,7 @@ impl Connection {
             cursor: None,
             looking: None,
             told: HashMap::new(),
+            online: HashMap::new(),
             reported: None,
             paid: Instant::now(),
             report: None,
@@ -354,8 +357,8 @@ impl Connection {
                     Ok(_) | Err(_) => Some(End::Close(CLOSE_POLICY, "signed out")),
                 },
                 seen = moves.recv() => match seen {
-                    Ok(seen) => {
-                        self.relay(socket, seen).await?;
+                    Ok(news) => {
+                        self.pass_on(socket, news).await?;
                         None
                     }
                     Err(RecvError::Lagged(_)) => {
@@ -406,7 +409,7 @@ impl Connection {
     /// Re-reads what the member may see and, where that no longer fits the client's copy, sends a
     /// snapshot. Whoever reloads the view must do both: the next one finds nothing changed.
     async fn refresh_view(&mut self, socket: &mut WebSocket) -> Result<Option<End>, SyncError> {
-        let before = self.view.reach();
+        let before = (self.view.reach(), self.view.channel_reach());
         let access = self.view.access();
         let managed = self.view.managed();
         if !self.reload_view().await? {
@@ -421,7 +424,7 @@ impl Connection {
         // A project that is new to them brings its own rows; one they knew only a snapshot fits.
         let now = self.view.managed();
         let lead_moved =
-            (managed.symmetric_difference(&now)).any(|project| before.contains(project));
+            (managed.symmetric_difference(&now)).any(|project| before.0.contains(project));
         // Money, people and invitations come or go whole with a role: only a snapshot is right.
         if access != self.view.access()
             || lead_moved
@@ -505,20 +508,58 @@ impl Connection {
                 send(socket, reply).await?;
                 Ok(None)
             }
-            ClientMessage::LoadHistory { issue, before } => {
-                let mut tx = db::begin_read(&self.pool, self.workspace).await?;
-                let reply = history::load(&mut tx, &self.view, issue, before).await?;
-                tx.commit().await?;
-                send(socket, reply).await?;
-                Ok(None)
+            ask @ (ClientMessage::LoadHistory { .. } | ClientMessage::LoadMessages { .. }) => {
+                self.load(socket, ask).await
             }
             ClientMessage::Presence { viewing } => {
                 self.look_at(channel, viewing).await?;
                 Ok(None)
             }
+            ClientMessage::Typing {
+                channel: place,
+                thread,
+            } => {
+                if self.view.posts_in(place) {
+                    channel.presence.types(self.user, place, thread);
+                }
+                Ok(None)
+            }
+            ClientMessage::Here { away } => {
+                let online = if away { Online::Away } else { Online::Active };
+                channel.presence.set_online(self.slot.id, self.user, online);
+                Ok(None)
+            }
             // From newer clients.
             ClientMessage::Unknown => Ok(None),
         }
+    }
+
+    /// Answers with a page of an issue's history or of messages, as the member may read them at
+    /// this moment: `self.view` may not know yet that they were removed. It stays as it is, as
+    /// only `refresh_view` can tell the client what changed.
+    async fn load(
+        &self,
+        socket: &mut WebSocket,
+        ask: ClientMessage,
+    ) -> Result<Option<End>, SyncError> {
+        let mut tx = db::begin_read(&self.pool, self.workspace).await?;
+        let Some(view) = View::load(&mut tx, self.user, Some(self.session)).await? else {
+            return Ok(Some(End::Close(CLOSE_POLICY, "membership ended")));
+        };
+        let reply = match ask {
+            ClientMessage::LoadHistory { issue, before } => {
+                Some(history::load(&mut tx, &view, issue, before).await?)
+            }
+            ClientMessage::LoadMessages { scope, before } => {
+                chat::load(&mut tx, &view, scope, before).await?
+            }
+            _ => None,
+        };
+        tx.commit().await?;
+        if let Some(reply) = reply {
+            send(socket, reply).await?;
+        }
+        Ok(None)
     }
 
     /// Where this socket's person looks now; an issue they cannot see counts as nothing.
@@ -558,6 +599,52 @@ impl Connection {
         Ok(())
     }
 
+    /// Tells the client what someone else just did, once it has caught up, as far as it may know.
+    async fn pass_on(&mut self, socket: &mut WebSocket, moved: Move) -> Result<(), SyncError> {
+        match moved {
+            Move::Looks(seen) => self.relay(socket, seen).await,
+            Move::Online(user, online) => self.relay_online(socket, user, online).await,
+            Move::Types {
+                user,
+                channel,
+                thread,
+            } => {
+                let told = self.cursor.is_some() && user != self.user;
+                if !told || !self.view.sees_channel(channel) {
+                    return Ok(());
+                }
+                let typing = ServerMessage::Typing {
+                    channel,
+                    thread,
+                    user,
+                };
+                send(socket, typing).await
+            }
+        }
+    }
+
+    /// Tells the client how present someone else is, when that changed for it; someone it may not
+    /// know about is offline.
+    async fn relay_online(
+        &mut self,
+        socket: &mut WebSocket,
+        user: UserId,
+        online: Online,
+    ) -> Result<(), SyncError> {
+        if self.cursor.is_none() || user == self.user {
+            return Ok(());
+        }
+        let online = if self.view.sees_online(user) {
+            online
+        } else {
+            Online::Offline
+        };
+        if self.online.insert(user, online).unwrap_or_default() == online {
+            return Ok(());
+        }
+        send(socket, ServerMessage::Online { user, online }).await
+    }
+
     /// Tells the client where someone else looks, once it has caught up, and only when that
     /// changed for it: a move it may not see is not news.
     async fn relay(&mut self, socket: &mut WebSocket, seen: Seen) -> Result<(), SyncError> {
@@ -582,8 +669,8 @@ impl Connection {
         .await
     }
 
-    /// Brings the client's picture of who looks at what up to date, after it caught up or
-    /// missed moves.
+    /// Brings the client's picture of who is online and who looks at what up to date, after it
+    /// caught up or missed moves.
     async fn retell(&mut self, socket: &mut WebSocket, channel: &Channel) -> Result<(), SyncError> {
         let current = channel.presence.current();
         let gone: Vec<UserId> = self
@@ -604,6 +691,12 @@ impl Connection {
         }
         for seen in current.into_values() {
             self.relay(socket, seen).await?;
+        }
+        let now = channel.presence.online();
+        let known = self.online.keys().chain(now.keys()).copied();
+        for user in known.collect::<HashSet<_>>() {
+            let online = now.get(&user).copied().unwrap_or_default();
+            self.relay_online(socket, user, online).await?;
         }
         Ok(())
     }
@@ -682,39 +775,38 @@ impl Connection {
         let Some(cursor) = self.cursor.filter(|&cursor| cursor < last.sync_id) else {
             return Ok(None);
         };
-        let changes: Vec<Change> = batch
-            .iter()
-            .filter(|change| change.sync_id > cursor)
-            .filter_map(|change| {
-                let row = self.view.shown(change.row.clone())?;
-                Some(Change {
-                    sync_id: change.sync_id,
-                    row,
-                })
-            })
-            .collect();
+        let mut changes = Vec::new();
+        for change in batch.iter().filter(|change| change.sync_id > cursor) {
+            if let Some(row) = self.view.shown(change.row.clone()) {
+                let (sync_id, size) = (change.sync_id, encode_row(&row)?.len());
+                changes.push((Change { sync_id, row }, size));
+            }
+        }
         self.cursor = Some(last.sync_id);
         if !changes.is_empty() {
-            let up_to = last.sync_id;
-            send(socket, ServerMessage::Delta { changes, up_to }).await?;
+            send_delta(socket, changes, last.sync_id).await?;
         }
         Ok(None)
     }
 
-    /// Whether the member lost a project, or gained one with changes from before `cursor`: either
-    /// way their copy is wrong and only a snapshot fixes it. A project created after `cursor`
-    /// streams in whole.
+    /// Whether the member lost a project or a channel, or gained one with changes from before
+    /// `cursor`: either way their copy is wrong and only a snapshot fixes it. One created after
+    /// `cursor` streams in whole.
     async fn lost_or_found_history(
         &self,
-        before: &HashSet<ProjectId>,
+        (projects, channels): &(HashSet<ProjectId>, HashSet<ChannelId>),
         cursor: i64,
     ) -> Result<bool, SyncError> {
-        let after = self.view.reach();
-        if !before.is_subset(&after) {
+        let (reach, channel_reach) = (self.view.reach(), self.view.channel_reach());
+        if !projects.is_subset(&reach) || !channels.is_subset(&channel_reach) {
             return Ok(true);
         }
-        let gained: Vec<Uuid> = after.difference(before).map(|p| p.as_uuid()).collect();
-        if gained.is_empty() {
+        let gained: Vec<Uuid> = reach.difference(projects).map(|p| p.as_uuid()).collect();
+        let joined: Vec<Uuid> = channel_reach
+            .difference(channels)
+            .map(|c| c.as_uuid())
+            .collect();
+        if gained.is_empty() && joined.is_empty() {
             return Ok(false);
         }
         let mut tx = db::begin_read(&self.pool, self.workspace).await?;
@@ -724,8 +816,18 @@ impl Connection {
         )
         .fetch_one(&mut *tx)
         .await?;
+        let new = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "new!" FROM change_log
+               WHERE sync_id > $1 AND entity = 'channel' AND op = 'insert'
+                 AND entity_id = ANY($2)"#,
+            cursor,
+            &joined
+        )
+        .fetch_one(&mut *tx)
+        .await?;
         tx.commit().await?;
-        Ok(oldest.is_some_and(|oldest| oldest <= cursor))
+        let streamed = usize::try_from(new).is_ok_and(|new| new == joined.len());
+        Ok(!streamed || oldest.is_some_and(|oldest| oldest <= cursor))
     }
 
     async fn hello(
@@ -736,6 +838,9 @@ impl Connection {
         let end = self.catch_up(socket, Some(cursor)).await?;
         if end.is_none() {
             let channel = self.hub.channel(self.workspace);
+            channel
+                .presence
+                .set_online(self.slot.id, self.user, Online::Active);
             self.retell(socket, &channel).await?;
         }
         Ok(end)
@@ -784,9 +889,10 @@ async fn resumable(tx: &mut Tx, cursor: i64, head: i64) -> Result<bool, SyncErro
     if cursor <= 0 || cursor > head {
         return Ok(false);
     }
+    // The newest row up to it: its own may be gone, as a message keeps only its last one.
     let recent = sqlx::query_scalar!(
         r#"SELECT created_at > now() - make_interval(days => $2) AS "recent!"
-           FROM change_log WHERE sync_id = $1"#,
+           FROM change_log WHERE sync_id <= $1 ORDER BY sync_id DESC LIMIT 1"#,
         cursor,
         CURSOR_MAX_DAYS
     )
@@ -814,16 +920,31 @@ async fn missed(
     view: &View,
 ) -> Result<Option<Vec<(Change, usize)>>, SyncError> {
     let rows = sqlx::query!(
-        "SELECT sync_id, payload FROM change_log WHERE sync_id > $1 ORDER BY sync_id",
+        "SELECT sync_id, op, payload FROM change_log WHERE sync_id > $1 ORDER BY sync_id",
         cursor
     )
     .fetch_all(&mut **tx)
     .await?;
     let mut changes = Vec::with_capacity(rows.len());
+    let mut made = HashSet::new();
     for row in rows {
         let missed = decode_row(&row.payload)?;
         if view.changed_by(&missed) {
             return Ok(None);
+        }
+        match &missed {
+            Row::Channel(channel) if row.op == "insert" => {
+                made.insert(channel.id);
+            }
+            // Let into a channel that was there before, or taken out of one.
+            Row::ChannelMember(member)
+                if member.user == view.user()
+                    && !view.public(member.channel)
+                    && !made.contains(&member.channel) =>
+            {
+                return Ok(None);
+            }
+            _ => {}
         }
         if let Some(shown) = view.shown(missed) {
             let change = Change {
@@ -916,6 +1037,7 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     }
     rows.extend(planning(tx, view).await?);
     rows.extend(own(tx, view).await?);
+    rows.extend(chat::snapshot(tx, view).await?);
     if view.rates() || view.budgets() {
         rows.extend(money::rows(tx, view.rates()).await?);
     }
@@ -975,7 +1097,7 @@ async fn planning(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     }
     let attachments = sqlx::query_as!(
         db::AttachmentRecord,
-        r#"SELECT id, issue_id, project_id, filename, size, mime, uploader_id,
+        r#"SELECT id, issue_id, project_id AS "project_id!", filename, size, mime, uploader_id,
                (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
                false AS "archived!"
            FROM attachments WHERE archived_at IS NULL AND project_id = ANY($1)
@@ -1086,7 +1208,7 @@ async fn own(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     // The newest only, of the projects they still see; older ones stay on the server.
     let notifications = sqlx::query_as!(
         NotificationRecord,
-        r#"SELECT n.id, n.user_id, n.kind, n.issue_id, i.project_id, n.comment_id, n.actor_id,
+        r#"SELECT n.id, n.user_id, n.kind, n.issue_id AS "issue_id!", i.project_id, n.comment_id, n.actor_id,
                (extract(epoch FROM n.created_at) * 1000)::bigint AS "created_ms!",
                n.read_at IS NOT NULL AS "read!"
            FROM notifications n JOIN issues i ON i.id = n.issue_id

@@ -3,12 +3,13 @@
 use std::time::Duration;
 
 use domain::{RoleKind, can_invite};
-use gpui_kit::{ClipboardItem, Div, Role, div, prelude::*};
+use gpui_kit::{ClipboardItem, Div, Role, Window, div, prelude::*};
 use protocol::{InviteLink, InviteLinkChange};
 
 use super::{
     super::{
         Workspace,
+        confirm::{self, Question},
         planning::{date_text, day_at, today},
     },
     ask::{self, Got},
@@ -31,11 +32,30 @@ impl Workspace {
 
     pub(super) fn ask_link(&mut self, cx: &mut Context<Self>) {
         self.fetch(
-            |people| &mut people.link,
+            |this| Some(&mut this.people.as_mut()?.link),
             Duration::ZERO,
             async move |auth, token, workspace| auth.invite_link(&token, workspace).await,
             cx,
         );
+    }
+
+    /// Asks before the link people may hold stops working.
+    fn ask_link_off(change: InviteLinkChange, window: &mut Window, cx: &mut Context<Self>) {
+        let (title, verb) = match change {
+            InviteLinkChange::Reset => ("Replace the invite link?", "Replace link"),
+            _ => ("Turn off the invite link?", "Turn off"),
+        };
+        let question = Question {
+            title: title.to_owned(),
+            text: "Nobody can join with the link you shared before. People who joined stay."
+                .to_owned(),
+            verb,
+            icon: Icon::Link,
+        };
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            this.change_invite_link(change, cx);
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     fn change_invite_link(&mut self, change: InviteLinkChange, cx: &mut Context<Self>) {
@@ -76,7 +96,7 @@ impl Workspace {
 /// The card, for people who invite others.
 pub(super) fn card(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<Div> {
     let people = this.people.as_ref().filter(|_| this.may_invite())?;
-    Some(kit::zone("invite-link", p, |_, page| {
+    Some(kit::paged(p, |page| {
         let retry = |this: &mut Workspace, _: &mut _, cx: &mut Context<_>| this.ask_link(cx);
         let about = ("invite-link-waiting", "the invite link");
         let waiting = ask::waiting(&people.link, about, page, retry, cx);
@@ -107,13 +127,12 @@ fn shown(
     };
     let about = format!("Anyone with an @{domain} email can join with this link.{role}");
     let on = link.url.is_some();
-    let press = move |this: &mut Workspace, _: &mut _, cx: &mut Context<_>| {
-        let change = if on {
-            InviteLinkChange::Off
+    let press = move |this: &mut Workspace, window: &mut _, cx: &mut Context<_>| {
+        if on {
+            Workspace::ask_link_off(InviteLinkChange::Off, window, cx);
         } else {
-            InviteLinkChange::On
-        };
-        this.change_invite_link(change, cx);
+            this.change_invite_link(InviteLinkChange::On, cx);
+        }
     };
     let switch = kit::switch("invite-link-on", NAME, on, page, press, cx);
     let address = (link.url.as_ref()).map(|url| address(url, link.expires_ms, page, cx));
@@ -130,8 +149,8 @@ fn address(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let copy = |this: &mut Workspace, _: &mut _, cx: &mut Context<_>| this.copy_invite_link(cx);
-    let reset = |this: &mut Workspace, _: &mut _, cx: &mut Context<_>| {
-        this.change_invite_link(InviteLinkChange::Reset, cx);
+    let reset = |_: &mut Workspace, window: &mut _, cx: &mut Context<_>| {
+        Workspace::ask_link_off(InviteLinkChange::Reset, window, cx);
     };
     let url = url.to_owned();
     let bare = url.trim_start_matches("https://").to_owned();

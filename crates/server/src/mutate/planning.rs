@@ -420,6 +420,9 @@ impl Write {
                 (project, Some(issue), assignee, Action::Comment)
             }
             protocol::AttachTo::Project(project) => (project, None, None, Action::EditIssue),
+            protocol::AttachTo::Channel(channel) => {
+                return self.attach_to_channel(channel, &file).await;
+            }
         };
         let (actor, visibility) = self.in_project(project).await?;
         let target = Target {
@@ -435,7 +438,7 @@ impl Write {
             r#"INSERT INTO attachments (id, workspace_id, project_id, issue_id, filename, size,
                    mime, uploader_id)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-               RETURNING id, issue_id, project_id, filename, size, mime, uploader_id,
+               RETURNING id, issue_id, project_id AS "project_id!", filename, size, mime, uploader_id,
                    (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
                    false AS "archived!""#,
             file.id.as_uuid(),
@@ -449,6 +452,12 @@ impl Write {
         )
         .fetch_one(&mut *self.tx)
         .await?;
+        self.store_bytes(&file).await?;
+        let row = Row::Attachment(AttachmentRow::try_from(record)?);
+        self.log(project, row, file.id.as_uuid(), "insert").await
+    }
+
+    pub(super) async fn store_bytes(&mut self, file: &NewAttachment) -> Result<(), MutationError> {
         sqlx::query!(
             "INSERT INTO attachment_blobs (attachment_id, workspace_id, bytes) VALUES ($1, $2, $3)",
             file.id.as_uuid(),
@@ -457,8 +466,7 @@ impl Write {
         )
         .execute(&mut *self.tx)
         .await?;
-        let row = Row::Attachment(AttachmentRow::try_from(record)?);
-        self.log(project, row, file.id.as_uuid(), "insert").await
+        Ok(())
     }
 
     /// The uploader, or anyone who may edit the issue, removes (archives) an attachment.
@@ -468,7 +476,8 @@ impl Write {
         archived: bool,
     ) -> Result<(), MutationError> {
         let found = sqlx::query!(
-            "SELECT issue_id, project_id, uploader_id FROM attachments WHERE id = $1 FOR UPDATE",
+            r#"SELECT issue_id, project_id AS "project_id!", uploader_id FROM attachments
+               WHERE id = $1 AND project_id IS NOT NULL FOR UPDATE"#,
             id.as_uuid()
         )
         .fetch_optional(&mut *self.tx)
@@ -495,7 +504,7 @@ impl Write {
             r#"UPDATE attachments
                SET archived_at = CASE WHEN $2 THEN COALESCE(archived_at, now()) END
                WHERE id = $1
-               RETURNING id, issue_id, project_id, filename, size, mime, uploader_id,
+               RETURNING id, issue_id, project_id AS "project_id!", filename, size, mime, uploader_id,
                    (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
                    archived_at IS NOT NULL AS "archived!""#,
             id.as_uuid(),

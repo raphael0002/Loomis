@@ -2,6 +2,7 @@
 //! out what needs them now and shows how each project is coming along (`home.rs`); My tasks shows
 //! everything of theirs on the project page's own board and table (`mine/`). J/K move, Enter opens
 //! the task in its project, Esc closes.
+mod charts;
 pub(super) mod menu;
 mod page;
 pub(super) mod task;
@@ -66,6 +67,7 @@ pub(super) fn actions(
 impl Workspace {
     pub(super) fn open_mine(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         self.close_people(window, cx);
+        self.close_work(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
         self.close_insights(window, cx);
@@ -183,6 +185,7 @@ impl Workspace {
         self.close_mine(window, cx);
         self.close_timesheet(window, cx);
         self.close_reports(window, cx);
+        self.close_work(window, cx);
         self.select_project(project, window, cx);
         if let Some(issue) = issue {
             self.open_panel(issue, window, cx);

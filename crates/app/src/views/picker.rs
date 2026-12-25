@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use crate::scale::px;
 use domain::{
-    CycleId, Day, Grouping, Health, IssueId, IssueType, LabelId, MilestoneId, Order, Priority,
-    ProjectId, ProjectRole, Reaction, TemplateId, UserId, WorkflowStateId,
+    ChannelId, CycleId, Day, Grouping, Health, IssueId, IssueType, LabelId, MilestoneId, Order,
+    Priority, ProjectId, ProjectRole, Reaction, TemplateId, UserId, WorkflowStateId,
 };
 use gpui_kit::{
     ElementId, Entity, EventEmitter, Role, ScrollHandle, SharedString, Subscription, Toggled,
@@ -55,12 +55,8 @@ pub(super) enum Value {
     EntryBillable(bool),
     /// Takes a time entry away.
     RemoveEntry,
-    /// Takes a budget away.
-    ClearBudget,
     /// A time zone, by its place in the sorted list of names.
     Zone(u16),
-    /// How a project bills.
-    Billing(protocol::Billing),
     /// A template to make an issue from, or repeat.
     Template(TemplateId),
     /// Start a new issue with no template.
@@ -70,6 +66,7 @@ pub(super) enum Value {
     /// A project's health, or `None` for the one its dates give.
     Health(Option<Health>),
     Project(ProjectId),
+    Channel(ChannelId),
     /// Ask someone new in.
     Invite,
 }

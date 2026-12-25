@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM change_log WHERE entity = 'message' AND entity_id = ANY($1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "03204c6bc117a26558d7d7e23ab15723000e46fdfbc1b3b07c563ec82f9ab1a7"
+}

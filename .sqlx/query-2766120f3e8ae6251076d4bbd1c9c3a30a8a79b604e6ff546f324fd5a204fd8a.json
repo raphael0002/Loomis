@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE messages SET decided_at = CASE WHEN $2 THEN COALESCE(decided_at, now()) END, decided_by = CASE WHEN $2 THEN COALESCE(decided_by, $3) END WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2766120f3e8ae6251076d4bbd1c9c3a30a8a79b604e6ff546f324fd5a204fd8a"
+}

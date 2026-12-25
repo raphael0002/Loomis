@@ -20,15 +20,19 @@ use super::{
         project_header::{self, Fit},
         view_bar,
     },
+    charts,
     menu::{self, Kind},
     work::{DAY_TARGET, Shown, Tab, stage_name},
 };
 use crate::{
-    components::segmented::{self, Size},
+    components::{
+        charts::card,
+        segmented::{self, Size},
+    },
     icons::Icon,
     scale::px,
     spots,
-    theme::{self, wave::zone},
+    theme::{self},
     ui,
     ui::tokens,
 };
@@ -301,8 +305,17 @@ fn toolbar(
         .on_click(cx.listener(|this, _, window, cx| {
             this.toggle_work_menu(Kind::Group, window, cx);
         }));
+    let (charted, focus) = &work.charts;
+    let toggle =
+        card::toggle("work-charts", *charted, focus, p).on_click(cx.listener(|this, _, _, cx| {
+            if let Some(work) = this.work_mut() {
+                work.charts.0 = !work.charts.0;
+                cx.notify();
+            }
+        }));
     let bar = view_bar::frame("View")
         .child(view_bar::search_field(&work.search, &page))
+        .child(toggle)
         .child(
             div()
                 .relative()
@@ -481,22 +494,20 @@ pub(super) fn render(
     }
     let nothing = work.is_empty();
     let width = list::page_width(this, window);
+    let cards = this
+        .work()
+        .and_then(|work| charts::render(work, (today(), width), p, window, cx));
     let top = project_header::frame()
-        .child(zone("work-title", p, |p| {
-            div().children(header(this, width >= 560., p, cx))
-        }))
-        .child(zone("work-load", p, |p| {
+        .child(div().children(header(this, width >= 560., p, cx)))
+        .child(
             div().children(
                 (this.work())
                     .map(|work| strip("work-load", "Your workload", figures(work.shown(), p), p)),
-            )
-        }))
-        .child(zone("work-toolbar", p, |p| {
-            div().children(toolbar(this, Fit::of(width, 900.), p, window, cx))
-        }));
-    let compose = zone("work-compose", p, |p| {
-        div().children(compose_bar(this, p, window, cx))
-    });
+            ),
+        )
+        .children(cards)
+        .child(div().children(toolbar(this, Fit::of(width, 900.), p, window, cx)));
+    let compose = div().children(compose_bar(this, p, window, cx));
     let main = list::frame().size_full().child(top).child(compose);
     let main = if layout == Layout::Board {
         main.child(board::body(this, cx))

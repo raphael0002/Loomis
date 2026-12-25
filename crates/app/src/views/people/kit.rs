@@ -1,9 +1,9 @@
 //! What every Settings page is made of (`design/v3/source/Settings.dc.html`): its head, cards of
 //! settings, tables, buttons, switches and dialogs.
 use gpui_kit::{
-    AnimationExt as _, AnyElement, BoxShadow, ClickEvent, Div, ElementId, FocusHandle, FontWeight,
-    Role, SharedString, SpringAnimation, SpringConfig, Stateful, Toggled, Window, anchored,
-    deferred, div, point, prelude::*,
+    AnimationExt as _, AnyElement, BoxShadow, ClickEvent, Div, FocusHandle, FontWeight, Role,
+    SharedString, SpringAnimation, SpringConfig, Stateful, Toggled, Window, anchored, deferred,
+    div, point, prelude::*,
 };
 
 use super::super::{FocusNext, FocusPrevious, Workspace};
@@ -12,7 +12,7 @@ use crate::{
     motion,
     scale::px,
     spots,
-    theme::{Palette, wave},
+    theme::Palette,
     ui::{
         self,
         tokens::{self, PageColors},
@@ -20,30 +20,26 @@ use crate::{
 };
 
 /// What a control does when it is pressed.
-pub(super) trait Press:
+pub(in crate::views) trait Press:
     Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static
 {
 }
 
 impl<F: Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static> Press for F {}
 
-/// A part of a page that changes theme by itself (`wave::zone`), with both sets of colours.
-pub(super) fn zone<E: ParentElement + Styled>(
-    key: impl Into<ElementId>,
-    p: &Palette,
-    draw: impl FnOnce(&Palette, &PageColors) -> E,
-) -> E {
-    wave::zone(key, p, |p| draw(p, &tokens::page(p.mode)))
+/// A part of a page, drawn with its colours.
+pub(in crate::views) fn paged<E>(p: &Palette, draw: impl FnOnce(&PageColors) -> E) -> E {
+    draw(&tokens::page(p.mode))
 }
 
 /// A section: its head, then what the caller adds, 20 px apart.
-pub(super) fn section(
+pub(in crate::views) fn section(
     title: &'static str,
     line: impl Into<SharedString>,
     action: Option<AnyElement>,
     p: &Palette,
 ) -> Div {
-    let head = zone("settings-head", p, |_, page| {
+    let head = paged(p, |page| {
         div().flex().flex_wrap().items_end().gap(px(12.)).child(
             div()
                 .flex_1()
@@ -77,8 +73,34 @@ pub(super) fn section(
         .child(head.children(action))
 }
 
+/// Parts of a section side by side where each has room for a setting and its control on one line,
+/// else under each other.
+pub(super) fn columns(
+    left: impl IntoIterator<Item = Div>,
+    right: impl IntoIterator<Item = Div>,
+) -> Div {
+    let column = |parts: Vec<Div>| {
+        let column = div()
+            .flex_grow(1.)
+            .flex_shrink(1.)
+            .flex_basis(px(540.))
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(20.));
+        (!parts.is_empty()).then(|| column.children(parts))
+    };
+    div()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .gap(px(20.))
+        .children(column(left.into_iter().collect()))
+        .children(column(right.into_iter().collect()))
+}
+
 /// A titled part of a section.
-pub(super) fn part(title: &'static str, body: impl IntoElement) -> Div {
+pub(in crate::views) fn part(title: &'static str, body: impl IntoElement) -> Div {
     div()
         .child(
             div()
@@ -94,7 +116,7 @@ pub(super) fn part(title: &'static str, body: impl IntoElement) -> Div {
 }
 
 /// The box around settings or a table.
-pub(super) fn card(page: &PageColors) -> Div {
+pub(in crate::views) fn card(page: &PageColors) -> Div {
     div()
         .rounded(px(14.))
         .border_1()
@@ -103,7 +125,7 @@ pub(super) fn card(page: &PageColors) -> Div {
 }
 
 /// A setting's name and what it does; its control follows at the end (`.srw`).
-pub(super) fn setting(
+pub(in crate::views) fn setting(
     name: impl Into<SharedString>,
     line: impl Into<SharedString>,
     first: bool,
@@ -143,7 +165,7 @@ pub(super) fn setting(
 }
 
 /// A setting's value that cannot be changed here.
-pub(super) fn plain(value: impl Into<SharedString>, page: &PageColors) -> Div {
+pub(in crate::views) fn plain(value: impl Into<SharedString>, page: &PageColors) -> Div {
     div()
         .text_size(px(13.5))
         .text_color(page.tx2)
@@ -183,7 +205,7 @@ fn pressable(
 }
 
 /// An outlined button (`.bt`). The caller adds its text.
-pub(super) fn button(
+pub(in crate::views) fn button(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     page: &PageColors,
@@ -202,7 +224,7 @@ pub(super) fn button(
 }
 
 /// The one main button of a page or dialog (`.pb`).
-pub(super) fn primary(
+pub(in crate::views) fn primary(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     page: &PageColors,
@@ -221,7 +243,7 @@ pub(super) fn primary(
 }
 
 /// A value that opens its choices.
-pub(super) fn select(
+pub(in crate::views) fn select(
     id: impl Into<SharedString>,
     name: &str,
     value: impl Into<SharedString>,
@@ -239,7 +261,7 @@ pub(super) fn select(
 }
 
 /// A quiet value inside a table row: no border, its text level with the column's name.
-pub(super) fn cell_button(
+pub(in crate::views) fn cell_button(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     page: &PageColors,
@@ -259,7 +281,7 @@ pub(super) fn cell_button(
 }
 
 /// The 38 × 22 switch; its knob slides over.
-pub(super) fn switch(
+pub(in crate::views) fn switch(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     on: bool,
@@ -298,7 +320,7 @@ pub(super) fn switch(
 }
 
 /// The frame of a table, scrolling sideways when narrower than `width`.
-pub(super) fn table(
+pub(in crate::views) fn table(
     id: &'static str,
     label: &'static str,
     width: f32,
@@ -323,7 +345,7 @@ pub(super) fn table(
     )
 }
 
-pub(super) fn table_head(page: &PageColors) -> Div {
+pub(in crate::views) fn table_head(page: &PageColors) -> Div {
     div()
         .h(px(38.))
         .px(px(16.))
@@ -338,17 +360,17 @@ pub(super) fn table_head(page: &PageColors) -> Div {
 }
 
 /// A table's first column, as wide as the others leave it.
-pub(super) fn wide() -> Div {
+pub(in crate::views) fn wide() -> Div {
     div().flex_1().min_w_0().flex().items_center()
 }
 
 /// A table's column `width` px wide.
-pub(super) fn column(width: f32) -> Div {
+pub(in crate::views) fn column(width: f32) -> Div {
     div().w(px(width)).flex_none().flex().items_center()
 }
 
 /// What a list says when nothing is in it.
-pub(super) fn nothing(
+pub(in crate::views) fn nothing(
     title: impl Into<SharedString>,
     line: impl Into<SharedString>,
     page: &PageColors,
@@ -380,7 +402,7 @@ pub(super) fn nothing(
 }
 
 /// A field's frame; the caller adds its icon and input.
-pub(super) fn field_box(page: &PageColors) -> Div {
+pub(in crate::views) fn field_box(page: &PageColors) -> Div {
     div()
         .h(px(36.))
         .px(px(12.))
@@ -394,14 +416,14 @@ pub(super) fn field_box(page: &PageColors) -> Div {
 }
 
 /// A dialog's focus: itself, and the stops Tab wraps between.
-pub(super) struct Ends {
-    all: FocusHandle,
-    pub(super) first: FocusHandle,
-    pub(super) last: FocusHandle,
+pub(in crate::views) struct Ends {
+    pub(in crate::views) all: FocusHandle,
+    pub(in crate::views) first: FocusHandle,
+    pub(in crate::views) last: FocusHandle,
 }
 
 impl Ends {
-    pub(super) fn new(cx: &mut Context<Workspace>) -> Self {
+    pub(in crate::views) fn new(cx: &mut Context<Workspace>) -> Self {
         Self {
             all: cx.focus_handle(),
             first: cx.focus_handle().tab_stop(true),
@@ -411,23 +433,32 @@ impl Ends {
 }
 
 /// Closes the open menu or dialog.
-pub(super) fn close(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    this.close_people_popup(window, cx);
+pub(in crate::views) fn close(
+    this: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if !this.close_confirm(window, cx)
+        && !this.close_form(window, cx)
+        && !this.close_people_popup(window, cx)
+    {
+        this.close_chat_popup(window, cx);
+    }
 }
 
 /// A dialog over the whole window. A press beside it closes it, as Esc does, unless it `stays`.
-pub(super) struct Dialog {
-    pub(super) id: &'static str,
-    pub(super) label: SharedString,
-    pub(super) width: f32,
+pub(in crate::views) struct Dialog {
+    pub(in crate::views) id: &'static str,
+    pub(in crate::views) label: SharedString,
+    pub(in crate::views) width: f32,
     /// How far down it starts, as a part of the window's height.
-    pub(super) top: f32,
+    pub(in crate::views) top: f32,
     /// A press beside it leaves it open, as what is typed or shown in it would be lost.
-    pub(super) stays: bool,
+    pub(in crate::views) stays: bool,
 }
 
 impl Dialog {
-    pub(super) fn show(
+    pub(in crate::views) fn show(
         self,
         ends: &Ends,
         body: impl IntoElement,
@@ -491,7 +522,7 @@ impl Dialog {
 }
 
 /// Tab that left the dialog goes to its other end.
-fn stay_inside(
+pub(in crate::views) fn stay_inside(
     (all, end): &(FocusHandle, FocusHandle),
     window: &mut Window,
     cx: &mut gpui_kit::App,

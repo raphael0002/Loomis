@@ -742,16 +742,14 @@ impl Board {
                 let below = |gap: Option<usize>| gap.is_some_and(|gap| row >= gap);
                 let shift = f32::from(u8::from(below(was))) - f32::from(u8::from(below(gap)));
                 let dimmed = dragging == Some(card.id);
-                let card = theme::wave::zone(card.id.as_uuid(), &p, |p| {
-                    div()
+                let card = div()
                     .h(px(SLOT))
                     .px(px(6.))
                     .pb(px(6.))
                     .relative()
                     // The card in hand stays behind at 0.45 (`Main.dc.html:396`).
                     .when(dimmed, |slot| slot.opacity(0.45))
-                    .child(self.card(&card, (column, row), p, cx))
-                });
+                    .child(self.card(&card, (column, row), &p, cx));
                 if shift == 0. || dragging.is_none() {
                     return card.into_any_element();
                 }
@@ -963,7 +961,7 @@ fn column(
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    theme::wave::zone(("board-column", index), p, |p| {
+    {
         let board = &this.board;
         let column = &board.columns[index];
         let count = column.cards.len();
@@ -1023,7 +1021,7 @@ fn column(
         .border_color(if over { page.drop_bd } else { page.col_bd })
         .child(head)
         .child(body)
-    })
+    }
     .into_any_element()
 }
 

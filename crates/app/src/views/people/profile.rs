@@ -259,20 +259,18 @@ pub(super) fn render(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>)
     let me = this.my_row()?;
     let profile = &this.people.as_ref()?.profile;
     let line = format!("How you appear to everyone in {}.", this.title);
-    Some(
-        kit::section("Profile", line, None, p)
-            .child(kit::zone("settings-profile", p, |_, page| {
-                about(profile, &me, page, cx)
-            }))
-            .child(kit::zone("settings-hours", p, |_, page| {
-                kit::part("Working hours", hours(this, &me, page, cx))
-            })),
-    )
+    let about = kit::paged(p, |page| {
+        kit::part("About you", about(profile, &me, page, cx))
+    });
+    let hours = kit::paged(p, |page| {
+        kit::part("Working hours", hours(this, &me, page, cx))
+    });
+    Some(kit::section("Profile", line, None, p).child(kit::columns([about], [hours])))
 }
 
 fn about(profile: &Profile, me: &MemberRow, page: &PageColors, cx: &mut Context<Workspace>) -> Div {
     let field = |input: &Entity<InputState>, label: &'static str| {
-        kit::field_box(page).w(px(280.)).h(px(34.)).child(
+        kit::field_box(page).w(px(240.)).h(px(34.)).child(
             Input::new(input)
                 .aria_label(label)
                 .appearance(false)

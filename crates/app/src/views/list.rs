@@ -1723,12 +1723,10 @@ pub(super) fn table(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let page = tokens::page(p.mode);
-    let head = theme::wave::zone("list-head", p, |p| {
-        div()
-            .flex_none()
-            .bg(tokens::page(p.mode).card)
-            .child(table_head(this, p, cx))
-    });
+    let head = div()
+        .flex_none()
+        .bg(tokens::page(p.mode).card)
+        .child(table_head(this, p, cx));
     this.list.settle_stop();
     let several = this.list.several();
     let scroll = this.list.scroll.clone();
@@ -1736,11 +1734,9 @@ pub(super) fn table(
         gpui_kit::list(
             scroll,
             cx.processor(|this, index: usize, _, cx| {
-                let p = theme::palette(cx);
-                theme::wave::zone(("list-row", index), &p, |_| {
-                    div().child(this.list.row(index, &this.engine, cx))
-                })
-                .into_any_element()
+                div()
+                    .child(this.list.row(index, &this.engine, cx))
+                    .into_any_element()
             }),
         )
         .size_full()
@@ -1767,8 +1763,7 @@ pub(super) fn table(
         .border_color(page.b1)
         .bg(page.card)
         .relative()
-        .overflow_hidden()
-        .children(theme::wave::ground(|mode| tokens::page(mode).card));
+        .overflow_hidden();
     let columns = div()
         .min_w(px(if several { SEVERAL_MIN } else { TABLE_MIN }))
         .flex_1()
@@ -1804,7 +1799,7 @@ pub(super) fn issue_menu(menu: PopupMenu, focus: FocusHandle) -> PopupMenu {
         .menu("Copy branch name", Box::new(CopyBranch))
         .menu("Pin or unpin", Box::new(TogglePin))
         .separator()
-        .menu("Archive or restore", Box::new(ArchiveIssue))
+        .menu("Delete or restore", Box::new(ArchiveIssue))
 }
 
 /// The issue menu on a row or card. A right-press first selects the issue with `select` and

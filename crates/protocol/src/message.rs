@@ -1,9 +1,11 @@
 //! Messages per direction, so neither side can send the other's.
-use domain::{CommentId, IssueId, ProjectId, UserId};
+use domain::{ChannelId, CommentId, IssueId, MessageId, Online, ProjectId, UserId};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{ActivityRow, CommentRow, Mutation, ReactionRow, Report, Row};
+use crate::{
+    ActivityRow, CommentRow, MessageRow, MessageScope, Mutation, ReactionRow, Report, Row,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t")]
@@ -27,6 +29,23 @@ pub enum ClientMessage {
     /// A project's Insights, or with `None` those of every project this viewer reads.
     LoadInsights {
         project: Option<ProjectId>,
+    },
+    /// A page of messages, newest first when `before` is unset, else those numbered below it.
+    LoadMessages {
+        scope: MessageScope,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<i64>,
+    },
+    /// This person is writing in a channel, or in a thread of it. Sent every few seconds while
+    /// they do; in memory only.
+    Typing {
+        channel: ChannelId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<MessageId>,
+    },
+    /// Whether this person is at this device; in memory only.
+    Here {
+        away: bool,
     },
     #[serde(other)]
     Unknown,
@@ -81,6 +100,29 @@ pub enum ServerMessage {
     Insights {
         project: Option<ProjectId>,
         report: Option<Box<Report>>,
+    },
+    /// The answer to `LoadMessages`, oldest first.
+    Messages {
+        scope: MessageScope,
+        /// The `before` asked for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<i64>,
+        rows: Vec<MessageRow>,
+        /// Ask again with this as `before` for older ones; `None` when these are the first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        older: Option<i64>,
+    },
+    Typing {
+        channel: ChannelId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<MessageId>,
+        user: UserId,
+    },
+    /// Someone came online, left, or went away from their desk. After connecting, one for each
+    /// person who is not offline.
+    Online {
+        user: UserId,
+        online: Online,
     },
     #[serde(other)]
     Unknown,

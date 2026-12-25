@@ -9,7 +9,10 @@ use domain::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{LinkState, Provider};
+use crate::{
+    ChannelMemberRow, ChannelNotifyRow, ChannelReadRow, ChannelRow, ChatNoticeRow, LinkState,
+    MessageRow, Provider, SavedMessageRow,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t")]
@@ -80,6 +83,15 @@ pub enum Row {
     Invitation(InvitationRow),
     /// The workspace itself; every member.
     Workspace(WorkspaceRow),
+    /// A chat channel; whoever may read it.
+    Channel(ChannelRow),
+    ChannelMember(ChannelMemberRow),
+    ChannelRead(ChannelReadRow),
+    ChannelNotify(ChannelNotifyRow),
+    /// A message; whoever may read its channel.
+    Message(MessageRow),
+    SavedMessage(SavedMessageRow),
+    ChatNotice(ChatNoticeRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,

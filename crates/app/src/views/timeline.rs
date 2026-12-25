@@ -19,14 +19,13 @@ use gpui_kit::{
     prelude::*,
     size, uniform_list,
 };
-use protocol::{IssuePatch, Op};
+use protocol::Op;
 
 use super::{
     OpenTimeline, Workspace,
     planning::today,
     sprints::{kit, menu::Menus},
 };
-use crate::theme::wave::zone;
 use crate::{
     scale::{design, px},
     theme::{self, Palette},
@@ -569,16 +568,6 @@ impl Workspace {
         }
     }
 
-    fn delete_line(&mut self, id: IssueId, title: &str, cx: &mut Context<Self>) {
-        let patch = IssuePatch {
-            archived: Some(true),
-            ..IssuePatch::default()
-        };
-        if let Some(step) = self.edit(vec![Op::UpdateIssue { id, patch }], cx) {
-            self.show_undo(format!("Deleted {title}"), step, cx);
-        }
-    }
-
     /// Picks a zoom, keeping the day `at` pixels into the chart where it is; with `None`, today
     /// goes to its place.
     fn zoom_timeline(&mut self, zoom: usize, at: Option<f32>, cx: &mut Context<Self>) {
@@ -664,9 +653,7 @@ pub(super) fn render(
     screen.links = links;
     let focus = screen.focus.clone();
     let critical = screen.show.contains(&Show::Critical);
-    let head = zone("timeline-head", &p, |p| {
-        head::render(this, project, &plan, window, p, cx)
-    });
+    let head = head::render(this, project, &plan, window, &p, cx);
     let grid = grid(this, &plan, view, &p, cx)?;
     let menu = menus::bar_menu(this, &plan, &p, cx);
     let settings = settings::render(this, &p, cx);
@@ -692,7 +679,7 @@ pub(super) fn render(
             .overflow_hidden()
             .child(head)
             .child(grid)
-            .child(zone("timeline-help", &p, |p| {
+            .child(
                 div()
                     .flex_none()
                     .px(px(28.))
@@ -700,8 +687,8 @@ pub(super) fn render(
                     .pb(px(16.))
                     .text_size(px(12.5))
                     .text_color(tokens::page(p.mode).mu)
-                    .child(help)
-            }))
+                    .child(help),
+            )
             .children(menu)
             .children(settings)
             .into_any_element(),

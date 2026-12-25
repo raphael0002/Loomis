@@ -1,0 +1,782 @@
+//! The left side: channels and people with what is unread, what a search finds, and Saved
+//! (`Inbox.dc.html:85-141`).
+use std::{collections::HashMap, rc::Rc};
+
+use domain::{ChannelId, ChannelKind, MessageId, Notify, Online, UserId};
+use gpui_kit::{
+    AnyElement, Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*,
+    transparent_black,
+};
+
+use super::{
+    Room, Tab, Who, Workspace, channel_title, decisions, head,
+    menus::{Act, Kind},
+    online, online_name, place_name,
+    talk::{client_pill, kind_icon},
+    tool, who, with_presence,
+};
+use crate::{
+    icons::Icon,
+    motion,
+    scale::px,
+    theme::{self, Palette},
+    ui::{
+        self,
+        tokens::{self, PageColors},
+    },
+    views::{
+        people::kit,
+        planning::{chat_clock_at, date_text, day_at, today},
+    },
+};
+
+/// Most messages a search shows.
+const FOUND: usize = 50;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum Section {
+    Channels,
+    Directs,
+    /// Public channels this person is not in.
+    More,
+}
+
+impl Section {
+    const ALL: [Self; 3] = [Self::Channels, Self::Directs, Self::More];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Channels => "Channels",
+            Self::Directs => "Direct messages",
+            Self::More => "More channels",
+        }
+    }
+}
+
+/// A channel or a person in the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Entry {
+    id: ChannelId,
+    name: String,
+    kind: ChannelKind,
+    /// The other person of a direct channel.
+    other: Option<(Who, Online)>,
+    unread: usize,
+    /// There are more unread than this device holds.
+    more: bool,
+    /// Some of it is meant for this person.
+    to_me: bool,
+    muted: bool,
+}
+
+impl Entry {
+    fn label(&self) -> String {
+        let mut label = self.name.clone();
+        match &self.other {
+            Some((_, online)) => label.extend([", ", online_name(*online)]),
+            None if self.kind == ChannelKind::Client => {
+                label.push_str(", a client can see this channel");
+            }
+            None if self.kind == ChannelKind::Private => label.push_str(", private"),
+            None => {}
+        }
+        if self.muted {
+            label.push_str(", muted");
+        }
+        if self.unread > 0 {
+            label.extend([", ", &self.count(), " unread"]);
+        }
+        label
+    }
+
+    fn count(&self) -> String {
+        format!("{}{}", self.unread, if self.more { "+" } else { "" })
+    }
+}
+
+/// Everything the list shows, read once for each state of the model.
+#[derive(Debug, Default)]
+pub(super) struct Listed {
+    channels: Vec<Entry>,
+    directs: Vec<Entry>,
+    more: Vec<Entry>,
+    /// The channel last written in: the one to open first.
+    newest: Option<ChannelId>,
+}
+
+impl Listed {
+    pub(super) fn first(&self) -> Option<ChannelId> {
+        let all = || self.channels.iter().chain(&self.directs).chain(&self.more);
+        (self.newest).or_else(|| all().next().map(|entry| entry.id))
+    }
+
+    fn of(&self, section: Section) -> &[Entry] {
+        match section {
+            Section::Channels => &self.channels,
+            Section::Directs => &self.directs,
+            Section::More => &self.more,
+        }
+    }
+}
+
+pub(super) fn read(model: &client::Model, slots: &HashMap<UserId, usize>) -> Listed {
+    let unread = model.unread_channels();
+    let entry = |row: &protocol::ChannelRow| {
+        let waits = unread.get(&row.id).copied().unwrap_or_default();
+        let other = model.direct_with(row.id);
+        Entry {
+            id: row.id,
+            name: channel_title(model, row),
+            kind: row.kind,
+            other: other.map(|user| (who(model, slots, user), online(model, user))),
+            unread: waits.messages.max(waits.to_me),
+            more: waits.more,
+            to_me: waits.to_me > 0 || other.is_some(),
+            muted: model.channel_notify(row.id) == Notify::Nothing,
+        }
+    };
+    let mut listed = Listed::default();
+    for row in model.channels() {
+        let member = model.room(row.id).is_some_and(|room| room.member);
+        let to = if member {
+            &mut listed.channels
+        } else {
+            &mut listed.more
+        };
+        to.push(entry(row));
+    }
+    let directs = model.directs().into_iter();
+    listed.directs = directs.map(|(row, _)| entry(row)).collect();
+    let written = model.last_written();
+    let newest = listed.channels.iter();
+    let newest = newest.max_by_key(|entry| written.get(&entry.id).copied());
+    listed.newest = newest.map(|entry| entry.id);
+    listed
+}
+
+/// The name of a channel's row among the keyboard's places.
+pub(super) fn row_name(channel: ChannelId) -> SharedString {
+    format!("channel-{channel}").into()
+}
+
+impl Workspace {
+    /// ↑ and ↓ in the list: the next channel shows at once.
+    pub(super) fn step_channel(
+        &mut self,
+        rows: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = &mut self.chat else {
+            return;
+        };
+        let shown = chat.shown.clone();
+        let focused = shown.iter().position(|id| {
+            let row = chat.places.get(&row_name(*id));
+            row.is_some_and(|row| row.is_focused(window))
+        });
+        let open = || shown.iter().position(|id| Some(*id) == chat.open);
+        let next = match focused.or_else(open) {
+            Some(at) => at.saturating_add_signed(rows),
+            None => 0,
+        };
+        let Some(next) = shown.get(next.min(shown.len().saturating_sub(1))) else {
+            return;
+        };
+        chat.place(row_name(*next), cx).focus(window, cx);
+        if chat.tab == Tab::Messages {
+            self.turn_to(*next, cx);
+        }
+    }
+
+    fn fold_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        if let Some(chat) = &mut self.chat
+            && !chat.closed.remove(&section)
+        {
+            chat.closed.insert(section);
+        }
+        cx.notify();
+    }
+}
+
+/// The pane: the shared head, then the list, what the search finds, or Saved.
+pub(super) fn pane(
+    this: &mut Workspace,
+    room: Room,
+    p: &Palette,
+    window: &Window,
+    cx: &mut Context<Workspace>,
+) -> Option<AnyElement> {
+    let chat = this.chat.as_ref()?;
+    let (search, tab, query) = (chat.search.clone(), chat.tab, chat.query.clone());
+    let head = head(this, &search, p, cx)?;
+    let body = match tab {
+        Tab::Saved => saved(this, &query, p, cx),
+        _ if query.is_empty() => channels(this, p, window, cx),
+        _ => found(this, &query, p, window, cx),
+    };
+    let label = match tab {
+        Tab::Saved => "Saved messages",
+        _ => "Channels and people",
+    };
+    let page = tokens::page(p.mode);
+    Some(
+        frame(room.single, &page)
+            .child(head)
+            .child(
+                div()
+                    .id("chat-list")
+                    .debug_selector(|| "chat-list".to_owned())
+                    .role(Role::List)
+                    .aria_label(label)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(8.))
+                    .pb(px(16.))
+                    .children(body),
+            )
+            .into_any_element(),
+    )
+}
+
+/// The pane's box: 296 px beside the conversation, or the whole page.
+pub(in crate::views) fn frame(single: bool, page: &PageColors) -> Div {
+    div()
+        .map(|pane| {
+            if single {
+                pane.flex_1()
+            } else {
+                pane.w(px(296.)).flex_none().border_r_1()
+            }
+        })
+        .relative()
+        .min_w_0()
+        .h_full()
+        .flex()
+        .flex_col()
+        .border_color(page.b1)
+        .bg(page.pane)
+}
+
+fn channels(
+    this: &mut Workspace,
+    p: &Palette,
+    window: &Window,
+    cx: &mut Context<Workspace>,
+) -> Vec<AnyElement> {
+    let may_start = this.may_start();
+    let Some(chat) = &mut this.chat else {
+        return Vec::new();
+    };
+    let Some(listed) = chat.listed.as_ref().map(|(_, listed)| Rc::clone(listed)) else {
+        return Vec::new();
+    };
+    let mut shown = Vec::new();
+    let mut parts = Vec::new();
+    for section in Section::ALL {
+        let entries = listed.of(section);
+        if entries.is_empty() && (section == Section::More || !may_start) {
+            continue;
+        }
+        let open = !chat.closed.contains(&section);
+        // A closed section still shows what waits, and where one is.
+        let rows: Vec<&Entry> = entries
+            .iter()
+            .filter(|entry| open || entry.unread > 0 || chat.open == Some(entry.id))
+            .collect();
+        shown.extend(rows.iter().map(|entry| entry.id));
+        parts.push((section, open, rows));
+    }
+    chat.shown = shown;
+    let stop = tab_stop(chat, window);
+    let open = chat.open;
+    let decisions = decisions::entry(this, p, cx);
+    let sections = parts.into_iter().map(|(section, unfolded, rows)| {
+        let rows: Vec<AnyElement> = rows
+            .into_iter()
+            .map(|entry| {
+                let on = Some(entry.id) == open;
+                row(this, entry, on, stop == Some(entry.id), p, cx)
+            })
+            .collect();
+        let head = section_head(section, unfolded, may_start, p, cx);
+        div()
+            .pb(px(10.))
+            .child(head)
+            .children(rows)
+            .into_any_element()
+    });
+    decisions
+        .map(IntoElement::into_any_element)
+        .into_iter()
+        .chain(sections)
+        .collect()
+}
+
+/// The rows' one Tab stop: the one with the keyboard, else the open channel's, else the first.
+fn tab_stop(chat: &super::Chat, window: &Window) -> Option<ChannelId> {
+    let focused = chat.shown.iter().find(|id| {
+        let row = chat.places.get(&row_name(**id));
+        row.is_some_and(|row| row.is_focused(window))
+    });
+    let open = || chat.shown.iter().find(|id| Some(**id) == chat.open);
+    focused.or_else(open).or(chat.shown.first()).copied()
+}
+
+fn section_head(
+    section: Section,
+    open: bool,
+    may_start: bool,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let page = tokens::page(p.mode);
+    let name = section.name();
+    let selector = format!("chat-section-{}", section as usize);
+    div()
+        .h(px(30.))
+        .pl(px(10.))
+        .pr(px(6.))
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .id(name)
+                .debug_selector(move || selector)
+                .role(Role::Button)
+                .aria_label(name)
+                .aria_expanded(open)
+                .tab_index(0)
+                .h(px(24.))
+                .ml(px(-5.))
+                .px(px(4.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(transparent_black())
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(page.mu)
+                .cursor_pointer()
+                .hover(move |button| button.text_color(page.tx2))
+                .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
+                .on_click(cx.listener(move |this, _, _, cx| this.fold_section(section, cx)))
+                .child(name)
+                .child(motion::fold(
+                    ("chat-fold", section as usize),
+                    open,
+                    11.,
+                    page.mu,
+                )),
+        )
+        .child(div().flex_1())
+        .when(may_start && section != Section::More, |head| {
+            let direct = section == Section::Directs;
+            let (id, label) = if direct {
+                ("chat-new-direct", "New message")
+            } else {
+                ("chat-new-channel", "New channel")
+            };
+            head.child(
+                tool(
+                    id,
+                    label,
+                    (Icon::PlusThin, 14.),
+                    p,
+                    move |this, window, cx| {
+                        if direct {
+                            this.new_message(window, cx);
+                        } else {
+                            this.new_channel(window, cx);
+                        }
+                    },
+                    cx,
+                )
+                .size(px(24.)),
+            )
+        })
+}
+
+fn row(
+    this: &mut Workspace,
+    entry: &Entry,
+    open: bool,
+    stop: bool,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let Some(chat) = &mut this.chat else {
+        return div().into_any_element();
+    };
+    let focus = chat.place(row_name(entry.id), cx).tab_stop(stop);
+    let id = entry.id;
+    let selector = format!("channel-{}", entry.name);
+    {
+        let page = tokens::page(p.mode);
+        let unread = entry.unread > 0;
+        let behind = if open { page.on } else { page.pane };
+        div().child(
+            div()
+                .id(row_name(id))
+                .debug_selector(move || selector)
+                .role(Role::ListItem)
+                .aria_label(entry.label())
+                .aria_selected(open)
+                .track_focus(&focus)
+                .h(px(if entry.other.is_some() { 38. } else { 34. }))
+                // 9 inside a 1 px frame: the design's 10, the frame turning into the ring.
+                .pl(px(9.))
+                .pr(px(7.))
+                .rounded(px(9.))
+                .border_1()
+                .border_color(transparent_black())
+                .flex()
+                .items_center()
+                .gap(px(9.))
+                .cursor_pointer()
+                .when(open, |row| row.bg(page.on))
+                .when(!open, |row| row.hover(move |row| row.bg(page.hov)))
+                .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_channel(id, window, cx);
+                }))
+                .child(match &entry.other {
+                    Some((who, online)) => {
+                        with_presence(who.face(24., 9., p), *online, behind, &page)
+                            .into_any_element()
+                    }
+                    None => ui::icon(kind_icon(entry.kind), 15., page.mu).into_any_element(),
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.5))
+                        .font_weight(match (unread, open) {
+                            (true, _) => FontWeight::SEMIBOLD,
+                            (false, true) => FontWeight::MEDIUM,
+                            (false, false) => FontWeight::NORMAL,
+                        })
+                        .text_color(if unread || open { page.tx } else { page.tx3 })
+                        .child(entry.name.clone()),
+                )
+                .when(entry.kind == ChannelKind::Client, |row| {
+                    row.child(client_pill("Client", &page).h(px(18.)).text_size(px(11.)))
+                })
+                .when(entry.muted, |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.5))
+                            .text_color(page.mu)
+                            .child("Muted"),
+                    )
+                })
+                .when(unread, |row| row.child(badge(entry, &page))),
+        )
+    }
+    .into_any_element()
+}
+
+fn badge(entry: &Entry, page: &PageColors) -> Div {
+    let (fill, ink) = if entry.to_me {
+        (tokens::FOR_ME, gpui_kit::rgb(0x00FF_FFFF))
+    } else {
+        (page.b2, page.tx2)
+    };
+    div()
+        .flex_none()
+        .min_w(px(19.))
+        .h(px(19.))
+        .px(px(5.))
+        .rounded(px(10.))
+        .bg(fill)
+        .text_color(ink)
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .font_features(theme::tabular())
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(entry.count())
+}
+
+/// A message in a list: who wrote it where, when, and how it begins.
+pub(super) struct Brief {
+    id: MessageId,
+    who: Who,
+    title: String,
+    when: String,
+    text: String,
+}
+
+fn brief(this: &Workspace, model: &client::Model, id: MessageId) -> Option<Brief> {
+    let message = model.message(id)?;
+    let slots = &this.chat.as_ref()?.slots;
+    let who = who(model, slots, message.author);
+    let (day, today) = (day_at(message.created_ms), today());
+    Some(Brief {
+        id,
+        title: format!("{} {}", who.first(), place_name(model, message.channel)),
+        who,
+        when: if day == today {
+            chat_clock_at(message.created_ms)
+        } else {
+            date_text(day, today)
+        },
+        text: super::message::summary(model, message),
+    })
+}
+
+/// A message in Saved or among what a search found; pressing it goes there.
+fn brief_row(brief: &Brief, saved: bool, p: &Palette, cx: &mut Context<Workspace>) -> AnyElement {
+    let id = brief.id;
+    let key = SharedString::from(format!("chat-brief-{id}"));
+    {
+        let page = tokens::page(p.mode);
+        div().child(
+            div()
+                .id(key.clone())
+                .debug_selector(|| "chat-brief".to_owned())
+                .group(key.clone())
+                .role(Role::ListItem)
+                .aria_label(format!("{}, {}: {}", brief.title, brief.when, brief.text))
+                .tab_index(0)
+                .p(px(9.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(transparent_black())
+                .flex()
+                .gap(px(11.))
+                .cursor_pointer()
+                .hover(move |row| row.bg(page.hov))
+                .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.go_to_message(id, window, cx);
+                }))
+                .child(brief.who.face(32., 11., p))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(page.tx)
+                                        .child(brief.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(11.5))
+                                        .text_color(page.mu)
+                                        .child(brief.when.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .line_height(gpui_kit::relative(1.45))
+                                .text_color(page.mu)
+                                .line_clamp(2)
+                                .text_ellipsis()
+                                .child(brief.text.clone()),
+                        ),
+                )
+                .when(saved, |row| {
+                    row.child(
+                        tool(
+                            SharedString::from(format!("chat-unsave-{id}")),
+                            "Remove from saved",
+                            (Icon::Remove, 13.),
+                            p,
+                            move |this, window, cx| {
+                                this.act((super::Side::Log, id), Act::Save, window, cx);
+                            },
+                            cx,
+                        )
+                        .size(px(24.)),
+                    )
+                }),
+        )
+    }
+    .into_any_element()
+}
+
+fn saved(
+    this: &mut Workspace,
+    query: &str,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Vec<AnyElement> {
+    let (briefs, waiting) = {
+        let model = this.engine.model();
+        let all = model.saved_messages();
+        let waiting = all
+            .iter()
+            .any(|saved| model.message(saved.message).is_none());
+        let briefs: Vec<Brief> = all
+            .into_iter()
+            .filter_map(|saved| brief(this, &model, saved.message))
+            .filter(|brief| holds(brief, query))
+            .collect();
+        (briefs, waiting)
+    };
+    if let Some(chat) = &mut this.chat {
+        chat.shown.clear();
+    }
+    if briefs.is_empty() {
+        let page = tokens::page(p.mode);
+        let (title, line) = if !query.is_empty() {
+            ("Nothing found", "No saved message says that.")
+        } else if waiting {
+            ("Loading…", "Your saved messages are on their way.")
+        } else {
+            ("Nothing saved yet", "Save a message to find it here later.")
+        };
+        return vec![kit::nothing(title, line, &page).into_any_element()];
+    }
+    briefs
+        .iter()
+        .map(|brief| brief_row(brief, true, p, cx))
+        .collect()
+}
+
+fn holds(brief: &Brief, query: &str) -> bool {
+    query.is_empty()
+        || [&brief.title, &brief.text]
+            .iter()
+            .any(|field| field.to_lowercase().contains(query))
+}
+
+/// The messages here that hold `query`, the newest first.
+fn messages_with(this: &Workspace, listed: &Listed, query: &str) -> Vec<Brief> {
+    let model = this.engine.model();
+    let all = Section::ALL.into_iter().flat_map(|s| listed.of(s));
+    let mut hits: Vec<_> = all
+        .flat_map(|entry| model.messages(entry.id))
+        .filter(|message| !message.deleted && message.text.to_lowercase().contains(query))
+        .map(|message| (std::cmp::Reverse(message.created_ms), message.id))
+        .collect();
+    hits.sort_unstable();
+    hits.truncate(FOUND);
+    let hits = hits.into_iter();
+    hits.filter_map(|(_, id)| brief(this, &model, id)).collect()
+}
+
+/// Channels, people and messages that hold `query`, the newest message first.
+fn found(
+    this: &mut Workspace,
+    query: &str,
+    p: &Palette,
+    window: &Window,
+    cx: &mut Context<Workspace>,
+) -> Vec<AnyElement> {
+    let page = tokens::page(p.mode);
+    let listed = this.chat.as_ref().and_then(|chat| chat.listed.as_ref());
+    let Some((version, listed)) = listed.map(|(at, listed)| (*at, Rc::clone(listed))) else {
+        return Vec::new();
+    };
+    let places: Vec<&Entry> = Section::ALL
+        .into_iter()
+        .flat_map(|section| listed.of(section))
+        .filter(|entry| entry.name.to_lowercase().contains(query))
+        .collect();
+    let known = this.chat.as_ref().and_then(|chat| chat.found.as_ref());
+    let known = known.filter(|(at, words, _)| *at == version && words == query);
+    let briefs = if let Some((_, _, briefs)) = known {
+        Rc::clone(briefs)
+    } else {
+        let briefs = Rc::new(messages_with(this, &listed, query));
+        if let Some(chat) = &mut this.chat {
+            chat.found = Some((version, query.to_owned(), Rc::clone(&briefs)));
+        }
+        briefs
+    };
+    let (open, stop) = {
+        let Some(chat) = &mut this.chat else {
+            return Vec::new();
+        };
+        chat.shown = places.iter().map(|entry| entry.id).collect();
+        (chat.open, tab_stop(chat, window))
+    };
+    let title = |name: &'static str| {
+        div()
+            .id(name)
+            .role(Role::Heading)
+            .aria_label(name)
+            .h(px(30.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(page.mu)
+            .child(name)
+            .into_any_element()
+    };
+    let none = places.is_empty() && briefs.is_empty();
+    let mut parts = Vec::new();
+    if !places.is_empty() {
+        parts.push(title("Channels and people"));
+        for entry in places {
+            parts.push(row(
+                this,
+                entry,
+                open == Some(entry.id),
+                stop == Some(entry.id),
+                p,
+                cx,
+            ));
+        }
+    }
+    if !briefs.is_empty() {
+        parts.push(title("Messages"));
+        parts.extend(briefs.iter().map(|brief| brief_row(brief, false, p, cx)));
+    }
+    if none {
+        parts.push(kit::nothing("Nothing found", SEARCHES, &page).into_any_element());
+    } else {
+        parts.push(note(&page).into_any_element());
+    }
+    parts
+}
+
+/// What the search looks through.
+const SEARCHES: &str = "Search looks through the messages already loaded on this computer.";
+
+fn note(page: &PageColors) -> Stateful<Div> {
+    div()
+        .id("chat-search-note")
+        .role(Role::Label)
+        .aria_label(SEARCHES)
+        .px(px(10.))
+        .pt(px(12.))
+        .text_size(px(12.))
+        .line_height(gpui_kit::relative(1.45))
+        .text_color(page.mu)
+        .child(SEARCHES)
+}
+
+impl Workspace {
+    /// The pencil: New message or New channel.
+    pub(super) fn open_new_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_chat_menu(Kind::New, None, window, cx);
+    }
+}

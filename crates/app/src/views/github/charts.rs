@@ -24,7 +24,7 @@ use crate::{
     },
     motion,
     scale::px,
-    theme::{Palette, wave::zone},
+    theme::Palette,
     ui::{
         self,
         tokens::{self, PageColors},
@@ -221,10 +221,8 @@ pub(super) fn render(
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
-    let pulls = zone("git-opened-merged", p, |p| {
-        pulls_card(seen, width <= THIN, p, window, cx)
-    });
-    let commits = zone("git-commits", p, |p| commits_card(seen, p, window, cx));
+    let pulls = pulls_card(seen, width <= THIN, p, window, cx);
+    let commits = commits_card(seen, p, window, cx);
     let cells: [AnyElement; 2] = [
         motion::rise_over("git-opened-merged-in", pulls, 60, 300).into_any_element(),
         motion::rise_over("git-commits-in", commits, 90, 300).into_any_element(),

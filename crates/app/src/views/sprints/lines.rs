@@ -8,7 +8,6 @@ use gpui_kit::{
 };
 
 use super::super::Workspace;
-use crate::theme::wave::{shade, shaded};
 use crate::{
     scale::px,
     theme::{self, Palette},
@@ -146,40 +145,35 @@ pub(in crate::views) fn lines<T: 'static, I: Copy + Eq + Hash + 'static>(
     } = rows;
     let (count, height) = (items.len(), px(height));
     let workspace = cx.entity();
-    // The rows are drawn after the card they are in, in its colours.
-    let light = shade();
     let drawn = canvas(
         move |bounds, window, cx| {
             let seen = window.content_mask().bounds;
             let (from, to) = (seen.top() - height * SPARE, seen.bottom() + height * SPARE);
-            let mut drawn = shaded(light, || {
-                workspace.update(cx, |this, cx| {
-                    let focused = walk(this).and_then(|walk| {
-                        walk.follow(items.iter().map(id), bounds, height, window, cx)
-                    });
-                    let p = theme::palette(cx);
-                    let width = crate::scale::design(bounds.size.width);
-                    let mut drawn = Vec::new();
-                    for (at, item) in items.iter().enumerate() {
-                        let top = bounds.top() + height * at;
-                        let near = at == 0
-                            || at + 1 == items.len()
-                            || focused.is_some_and(|focused| focused.abs_diff(at) <= 1);
-                        if !near && !(from..to).contains(&top) {
-                            continue;
-                        }
-                        if let Some(focus) = walk(this).map(|walk| walk.focus(id(item), cx)) {
-                            let line = Line {
-                                focus: &focus,
-                                focused: focused == Some(at),
-                                width,
-                                p: &p,
-                            };
-                            drawn.push((top, draw(this, item, &line, cx)));
-                        }
+            let mut drawn = workspace.update(cx, |this, cx| {
+                let focused = walk(this)
+                    .and_then(|walk| walk.follow(items.iter().map(id), bounds, height, window, cx));
+                let p = theme::palette(cx);
+                let width = crate::scale::design(bounds.size.width);
+                let mut drawn = Vec::new();
+                for (at, item) in items.iter().enumerate() {
+                    let top = bounds.top() + height * at;
+                    let near = at == 0
+                        || at + 1 == items.len()
+                        || focused.is_some_and(|focused| focused.abs_diff(at) <= 1);
+                    if !near && !(from..to).contains(&top) {
+                        continue;
                     }
-                    drawn
-                })
+                    if let Some(focus) = walk(this).map(|walk| walk.focus(id(item), cx)) {
+                        let line = Line {
+                            focus: &focus,
+                            focused: focused == Some(at),
+                            width,
+                            p: &p,
+                        };
+                        drawn.push((top, draw(this, item, &line, cx)));
+                    }
+                }
+                drawn
             });
             for (top, row) in &mut drawn {
                 let space = size(bounds.size.width.into(), height.into());

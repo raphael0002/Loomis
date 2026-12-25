@@ -11,17 +11,22 @@ use super::{
     FocusNext, FocusPrevious, FoldAll, GoBack, GoForward, GroupBy, ImportTasks, InvitePeople,
     LogTime, MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject, OpenBacklog,
     OpenBudget, OpenDocs, OpenFilter, OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMyIssues,
-    OpenPalette, OpenPeople, OpenRepeat, OpenReports, OpenSprints, OpenTimeline, OpenTimesheet,
-    OpenTriage, OrderBy, PageDown, PageEnd, PageStart, PageUp, PickAssignee, PickCycle, PickDue,
-    PickEstimate, PickLabels, PickMilestone, PickParent, PickPriority, PickStatus, PreviousIssue,
-    PreviousProject, Project1, Project2, Project3, Project4, Project5, Project6, Project7,
-    Project8, Project9, PurgeIssue, ReactToComment, ReadAll, RemoveExpense, RemoveRate,
-    RenameProject, ReplyToComment, RestoreProject, SaveAsTemplate, SaveView, SendToTriage,
-    SetBilling, SetHoursBudget, SetMilestoneTarget, SetMoneyBudget, SetProjectDates,
-    SetProjectHealth, SetProjectLead, ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleDone,
-    ToggleExpenseBillable, ToggleFinance, ToggleLayout, TogglePin, ToggleRead, ToggleSidebar,
-    ToggleTheme, ToggleTimer, TriageAccept, TriageDecline, Undo, WithdrawWeek, ZoomIn, ZoomOut,
-    ZoomReset,
+    OpenPalette, OpenPeople, OpenRates, OpenRepeat, OpenReports, OpenSprints, OpenTimeline,
+    OpenTimesheet, OpenTriage, OpenWork, OrderBy, PageDown, PageEnd, PageStart, PageUp,
+    PickAssignee, PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone, PickParent,
+    PickPriority, PickStatus, PreviousIssue, PreviousProject, Project1, Project2, Project3,
+    Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue, ReactToComment,
+    ReadAll, RemoveExpense, RemoveRate, RenameProject, ReplyToComment, RestoreProject,
+    SaveAsTemplate, SaveView, SendToTriage, SetBilling, SetHoursBudget, SetMilestoneTarget,
+    SetMoneyBudget, SetProjectDates, SetProjectHealth, SetProjectLead, ToggleArchived,
+    ToggleAutoTimer, ToggleChosen, ToggleDone, ToggleExpenseBillable, ToggleFinance, ToggleLayout,
+    TogglePin, ToggleRead, ToggleSidebar, ToggleTheme, ToggleTimer, TriageAccept, TriageDecline,
+    Undo, WithdrawWeek, ZoomIn, ZoomOut, ZoomReset,
+    chat::{
+        self, CopyMessageLink, MakeTask, MarkDecision, MessageMenu, NewChannel, NewMessage,
+        OpenDecisions, PinMessage, SaveMessage, SearchMessages, ShareMessage, ToggleDetails,
+        WriteMessage,
+    },
 };
 
 /// Where a command's keys work.
@@ -31,7 +36,7 @@ enum Scope {
     Anywhere,
     /// Outside text fields, as single keys must be.
     Free,
-    /// On the People screen, outside its fields.
+    /// In Settings, outside its fields.
     People,
     /// On the Inbox, outside its fields.
     Inbox,
@@ -43,6 +48,8 @@ enum Scope {
     Github,
     /// On a focused comment in an issue's thread.
     Comment,
+    /// On a message with the keyboard in the chat.
+    Message,
     /// On a project's Triage page, outside its fields.
     Triage,
 }
@@ -71,7 +78,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 125] = [
+pub(super) static COMMANDS: [Command; 140] = [
     command!("Create task", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Import tasks", ImportTasks, ["alt-i"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
@@ -86,7 +93,7 @@ pub(super) static COMMANDS: [Command; 125] = [
     command!("Set milestone", PickMilestone, ["shift-m"], scope: Free, listed: true),
     command!("Set sprint", PickCycle, ["shift-c"], scope: Free, listed: true),
     command!("Attach file", AttachFile, ["shift-a"], scope: Free, listed: true),
-    command!("Archive or restore task", ArchiveIssue, ["ctrl-delete"], scope: Free, listed: true),
+    command!("Delete or restore task", ArchiveIssue, ["ctrl-delete"], scope: Free, listed: true),
     command!("Delete task for good", PurgeIssue, ["shift-delete"], scope: Free, listed: true),
     command!("Mark done or reopen", ToggleDone, ["shift-d"], scope: Free, listed: true),
     command!("Show or hide archived tasks", ToggleArchived, ["alt-a"], scope: Free, listed: true),
@@ -140,7 +147,8 @@ pub(super) static COMMANDS: [Command; 125] = [
     command!("Go to project 7", Project7, ["ctrl-7"], scope: Anywhere, listed: false),
     command!("Go to project 8", Project8, ["ctrl-8"], scope: Anywhere, listed: false),
     command!("Go to project 9", Project9, ["ctrl-9"], scope: Anywhere, listed: false),
-    command!("People", OpenPeople, ["ctrl-shift-m"], scope: Anywhere, listed: true),
+    command!("Settings", OpenPeople, ["ctrl-shift-m"], scope: Anywhere, listed: true),
+    command!("People", OpenWork, ["g p"], scope: Free, listed: true),
     command!("Invite people", InvitePeople, ["i"], scope: People, listed: true),
     command!("Change role", ChangeRole, ["r"], scope: People, listed: false),
     command!("Change project role", ChangeProjectRole, ["shift-r"], scope: People, listed: true),
@@ -153,14 +161,28 @@ pub(super) static COMMANDS: [Command; 125] = [
     command!("Edit comment", EditComment, ["e"], scope: Comment, listed: false),
     command!("Delete comment", DeleteComment, ["shift-delete"], scope: Comment, listed: false),
     command!("Inbox", OpenInbox, ["g i"], scope: Free, listed: true),
+    command!("Decision log", OpenDecisions, ["g l"], scope: Free, listed: true),
     command!("Home", OpenHome, ["g h"], scope: Free, listed: true),
     command!("My tasks", OpenMyIssues, ["g m"], scope: Free, listed: true),
     command!("Timesheet", OpenTimesheet, ["g t"], scope: Free, listed: true),
     command!("Withdraw the week sent for approval", WithdrawWeek, ["alt-w"], scope: Free, listed: true),
     command!("Reports", OpenReports, ["g r"], scope: Free, listed: true),
     command!("Mark read or unread", ToggleRead, ["u"], scope: Inbox, listed: false),
+    command!("New message", NewMessage, ["n"], scope: Inbox, listed: true),
+    command!("New channel", NewChannel, ["shift-n"], scope: Inbox, listed: true),
+    command!("Write a message", WriteMessage, ["m"], scope: Inbox, listed: true),
+    command!("Search messages", SearchMessages, ["/"], scope: Inbox, listed: true),
+    command!("Show or hide channel details", ToggleDetails, ["i"], scope: Inbox, listed: true),
+    command!("Make a task from the message", MakeTask, ["t"], scope: Message, listed: false),
+    command!("Save the message", SaveMessage, ["s"], scope: Message, listed: false),
+    command!("Pin the message", PinMessage, ["p"], scope: Message, listed: false),
+    command!("Mark as a decision", MarkDecision, ["d"], scope: Message, listed: false),
+    command!("Share the message", ShareMessage, ["shift-s"], scope: Message, listed: false),
+    command!("Copy the message link", CopyMessageLink, ["ctrl-shift-c"], scope: Message, listed: false),
+    command!("Message menu", MessageMenu, ["shift-f10"], scope: Message, listed: false),
     command!("Mark all notifications read", ReadAll, ["shift-u"], scope: Inbox, listed: true),
     command!("Time & budget", OpenBudget, ["ctrl-shift-b"], scope: Anywhere, listed: true),
+    command!("Rates and budgets", OpenRates, ["g c"], scope: Free, listed: true),
     command!("Set the hours budget", SetHoursBudget, ["h"], scope: Budget, listed: true),
     command!("Set the money budget", SetMoneyBudget, ["m"], scope: Budget, listed: true),
     command!("Add a rate", AddRate, ["r"], scope: Budget, listed: true),
@@ -211,6 +233,7 @@ const HEADINGS: [(&str, &[&str]); 4] = [
             "Reports",
             "Insights",
             "People",
+            "Settings",
             "Backlog",
             "Sprints",
             "Timeline",
@@ -218,6 +241,7 @@ const HEADINGS: [(&str, &[&str]); 4] = [
             "Triage",
             "GitHub",
             "Time & budget",
+            "Rates and budgets",
             "Go back",
             "Go forward",
             "Next project",
@@ -298,7 +322,7 @@ impl Command {
     /// The one page its keys work on, or `None` for more than one.
     pub(super) const fn page(&self) -> Option<&'static str> {
         match self.scope {
-            Scope::Anywhere | Scope::Free | Scope::Comment => None,
+            Scope::Anywhere | Scope::Free | Scope::Comment | Scope::Message => None,
             Scope::People => Some("In Settings"),
             Scope::Inbox => Some("In Inbox"),
             Scope::Budget => Some("In Time & budget"),
@@ -318,13 +342,14 @@ pub(super) fn bindings(anywhere: &str, comment: &str) -> Vec<KeyBinding> {
             let context = match command.scope {
                 Scope::Anywhere => anywhere,
                 Scope::Comment => comment,
-                Scope::Free => "Workspace && !Input",
-                Scope::People => "People && !Input",
-                Scope::Inbox => "Inbox && !Input",
-                Scope::Budget => "Budget && !Input",
-                Scope::Insights => "(Insights || Reports) && !Input",
-                Scope::Github => "Github && !Input",
-                Scope::Triage => "Triage && !Input",
+                Scope::Message => chat::MESSAGE,
+                Scope::Free => "Workspace && !Input && !SettingsDialog",
+                Scope::People => "People && !Input && !SettingsDialog",
+                Scope::Inbox => "Inbox && !Input && !SettingsDialog",
+                Scope::Budget => "Budget && !Input && !SettingsDialog",
+                Scope::Insights => "(Insights || Reports) && !Input && !SettingsDialog",
+                Scope::Github => "Github && !Input && !SettingsDialog",
+                Scope::Triage => "Triage && !Input && !SettingsDialog",
             };
             command
                 .keys

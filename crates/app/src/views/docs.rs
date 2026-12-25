@@ -19,6 +19,7 @@ use protocol::{AttachTo, Op};
 
 use super::{
     OpenDocs, Workspace,
+    confirm::{self, Question},
     planning::{date_text, size_text, today},
     project_header::avatar_slots,
     sprints::{
@@ -29,7 +30,6 @@ use super::{
     },
     team,
 };
-use crate::theme::wave::zone;
 use crate::{
     components::segmented::{self, Size},
     icons::Icon,
@@ -227,11 +227,21 @@ impl Workspace {
         Self::upload_paths(AttachTo::Project(project), files, cx);
     }
 
-    fn remove_doc(&mut self, id: AttachmentId, name: &str, cx: &mut Context<Self>) {
+    fn remove_doc(id: AttachmentId, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let question = Question {
+            title: format!("Delete {name}?"),
+            text: "It leaves the project’s documents for everyone.".to_owned(),
+            verb: "Delete",
+            icon: Icon::Trash,
+        };
+        let done = format!("Deleted {name}.");
         let op = Op::ArchiveAttachment { id, archived: true };
-        if let Some(step) = self.edit(vec![op], cx) {
-            self.show_undo(format!("Removed {name}."), step, cx);
-        }
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            if let Some(step) = this.edit(vec![op], cx) {
+                this.show_undo(done, step, cx);
+            }
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     /// Every document of the project, newest first.
@@ -294,10 +304,8 @@ pub(super) fn render(
     let all = this.project_docs(project);
     let shown = this.shown_docs(project);
     let width = this.page_width(window) - 56.;
-    let header = zone("docs-header", &p, |p| {
-        header(this, project, all.len(), p, cx)
-    });
-    let toolbar = zone("docs-toolbar", &p, |p| toolbar(this, may, window, p, cx));
+    let header = header(this, project, all.len(), &p, cx);
+    let toolbar = toolbar(this, may, window, &p, cx);
     let screen = this.docs.as_ref()?;
     let recent = !screen.grid && screen.query.is_empty() && !all.is_empty();
     let body = if all.is_empty() {
@@ -306,11 +314,11 @@ pub(super) fn render(
         let none = kit::nothing("No documents found", "Try a shorter search.", &page);
         kit::card(&page).child(none).into_any_element()
     } else if screen.grid {
-        let grid = zone("docs-grid", &p, |_| grid(&shown, (width, may), cx));
+        let grid = grid(&shown, (width, may), cx);
         rise("docs-grid-in", grid, 0).into_any_element()
     } else {
         let sort = screen.sort;
-        let list = zone("docs-list", &p, |p| list(shown, (sort, width, may), p, cx));
+        let list = list(shown, (sort, width, may), &p, cx);
         rise("docs-list-in", list, 40).into_any_element()
     };
     let recent = recent.then(|| {
@@ -486,23 +494,21 @@ fn recently_added(
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    let section = zone("docs-recent", p, |p| {
-        div()
-            .id("docs-recent")
-            .role(Role::Group)
-            .aria_label("Recently added")
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(tokens::page(p.mode).tx3)
-                    .child("Recently added"),
-            )
-            .child(cards(docs, look, p, cx))
-    });
+    let section = div()
+        .id("docs-recent")
+        .role(Role::Group)
+        .aria_label("Recently added")
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(tokens::page(p.mode).tx3)
+                .child("Recently added"),
+        )
+        .child(cards(docs, look, p, cx));
     rise("docs-recent-in", section, 0).into_any_element()
 }
 
@@ -567,10 +573,10 @@ fn remove(
     let (id, name) = (doc.id, doc.name.clone());
     kit::on_hover(
         div().flex_none().child(
-            glyph(selector.into(), "Remove".to_owned(), Icon::Trash, page).on_click(cx.listener(
-                move |this, _, _, cx| {
+            glyph(selector.into(), "Delete".to_owned(), Icon::Trash, page).on_click(cx.listener(
+                move |_, _, window, cx| {
                     cx.stop_propagation();
-                    this.remove_doc(id, &name, cx);
+                    Workspace::remove_doc(id, &name, window, cx);
                 },
             )),
         ),

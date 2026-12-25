@@ -13,7 +13,7 @@ use crate::{
         donut::{Donut, Look, Part},
     },
     motion,
-    theme::{self, Palette, wave::zone},
+    theme::{self, Palette},
     ui::tokens,
 };
 
@@ -49,7 +49,7 @@ pub(super) fn render(
             })
             .collect()
     };
-    let days = zone("sheet-days", p, |p| {
+    let days = {
         let page = tokens::page(p.mode);
         // The sheet's own `today` is the shown week's Monday.
         let week = WeekHours {
@@ -65,16 +65,15 @@ pub(super) fn render(
                 &page,
             ))
             .child(chart.render(&page, window, cx))
-    });
-    let split = zone("sheet-split", p, |p| {
-        let page = tokens::page(p.mode);
-        let title = "Where the week went";
-        let shell = card("sheet-by-project", title, &page).h_full();
-        if sheet.projects.is_empty() {
-            return shell
-                .child(card_head((title, "Each project’s part"), div(), &page))
-                .child(none("sheet-split-empty", "Nothing logged yet.", &page));
-        }
+    };
+    let page = tokens::page(p.mode);
+    let title = "Where the week went";
+    let shell = card("sheet-by-project", title, &page).h_full();
+    let split = if sheet.projects.is_empty() {
+        shell
+            .child(card_head((title, "Each project’s part"), div(), &page))
+            .child(none("sheet-split-empty", "Nothing logged yet.", &page))
+    } else {
         let ring = Donut {
             id: "sheet-projects",
             label: format!("{title}, by project"),
@@ -109,7 +108,7 @@ pub(super) fn render(
                     .items_center()
                     .child(ring.render(&page, window, cx)),
             )
-    });
+    };
     let cells = [
         motion::rise_over("sheet-days-in", days, 60, 300).into_any_element(),
         motion::rise_over("sheet-split-in", split, 90, 300).into_any_element(),

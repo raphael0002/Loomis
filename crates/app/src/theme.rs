@@ -80,17 +80,13 @@ pub(crate) fn look(cx: &App) -> Look {
 
 /// Changes to `look`, in a wave when the colours change by it.
 pub(crate) fn choose(look: Look, window: &mut Window, cx: &mut App) {
-    match look.modes() {
-        [mode] if palette(cx).mode == *mode => cx.set_global(Forced(*mode)),
-        [_] => wave::toggle(window, cx),
-        _ => {
-            if cx.has_global::<Forced>() {
-                cx.remove_global::<Forced>();
-            }
-            sync(window, cx);
-        }
-    }
-    window.refresh();
+    window.defer(cx, move |window, cx| {
+        let forced = match look.modes() {
+            [mode] => Some(*mode),
+            _ => None,
+        };
+        wave::lead(forced, window, cx);
+    });
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -135,9 +131,8 @@ pub(crate) struct Palette {
     /// Sidebar rows under the pointer, and the row that is open.
     pub(crate) hover: Rgba,
     pub(crate) active: Rgba,
-    /// Cards on the canvas (the timer) and their outline.
+    /// Cards on the canvas (the timer).
     pub(crate) card: Rgba,
-    pub(crate) card_border: Rgba,
     /// Avatars without a picture.
     pub(crate) avatar: Rgba,
     pub(crate) avatar_text: Rgba,
@@ -194,7 +189,6 @@ impl Palette {
             hover: t.hov,
             active: t.sel,
             card: t.card,
-            card_border: t.b3,
             avatar: side.av,
             avatar_text: side.av_fg,
             well: t.seg,
@@ -238,23 +232,24 @@ pub(crate) const fn rgba(color: u32, alpha: f32) -> Rgba {
 /// The current palette; dark until the first window has synced.
 pub(crate) fn palette(cx: &App) -> Palette {
     match cx.try_global::<Palette>() {
-        // While the theme changes, the mix for the place being drawn.
-        Some(p) if wave::shade().is_some() => Palette::new(p.mode),
         Some(p) => *p,
         None => Palette::new(Mode::Dark),
+    }
+}
+
+/// The mode Windows asks for.
+fn system(window: &Window) -> Mode {
+    match window.appearance() {
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => Mode::Dark,
+        WindowAppearance::Light | WindowAppearance::VibrantLight => Mode::Light,
     }
 }
 
 /// Picks the mode for `window` (forced, else its appearance), installs the palette and points the
 /// component library (text inputs) at the same colours.
 pub(crate) fn sync(window: &mut Window, cx: &mut App) {
-    let mode = cx.try_global::<Forced>().map_or_else(
-        || match window.appearance() {
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => Mode::Dark,
-            WindowAppearance::Light | WindowAppearance::VibrantLight => Mode::Light,
-        },
-        |forced| forced.0,
-    );
+    let forced = cx.try_global::<Forced>();
+    let mode = forced.map_or_else(|| system(window), |forced| forced.0);
     if cx.try_global::<Palette>().is_some_and(|p| p.mode == mode) {
         return;
     }

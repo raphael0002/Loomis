@@ -12,7 +12,6 @@ pub(in crate::views) use connect::Connect;
 use std::collections::HashMap;
 
 use crate::scale::px;
-use crate::theme::wave::zone;
 use domain::{Action, GitLinkId, ProjectId, RepoId, Target, branch_name, can, repo_name};
 use gpui_kit::{
     AnyElement, ClipboardItem, Div, Entity, FocusHandle, FontWeight, Role, SharedString, Stateful,
@@ -28,6 +27,7 @@ use uuid::Uuid;
 
 use super::{
     ConnectRepository, CopyBranch, DisconnectRepository, OpenGithub, Workspace,
+    confirm::{self, Question},
     panel::Aim,
     picker::{Picker, Typed},
     sidebar::control,
@@ -105,6 +105,7 @@ impl Workspace {
             return self.show_toast("Create a project first: press Ctrl+Shift+N.", cx);
         }
         self.close_people(window, cx);
+        self.close_work(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
         self.close_insights(window, cx);
@@ -319,19 +320,30 @@ impl Workspace {
         if !self.may_connect(project) {
             return self.show_toast("Only project leads and admins disconnect repos.", cx);
         }
+        let question = Question {
+            title: format!("Disconnect {name}?"),
+            text: "New commits and pull requests no longer show in Loomis or move tasks. Those \
+                   already here stay."
+                .to_owned(),
+            verb: "Disconnect",
+            icon: Icon::Github,
+        };
         let op = Op::ArchiveRepo { id, archived: true };
-        if let Some(step) = self.edit(vec![op], cx) {
-            let signed_in = self
-                .github_connect
-                .as_ref()
-                .is_some_and(connect::Connect::signed_in);
-            let text = if signed_in {
-                format!("Disconnected {name}. Loomis is switching off its webhook on GitHub.")
-            } else {
-                format!("Disconnected {name}. Delete its webhook on GitHub too.")
-            };
-            self.show_undo(text, step, cx);
-        }
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            if let Some(step) = this.edit(vec![op], cx) {
+                let signed_in = this
+                    .github_connect
+                    .as_ref()
+                    .is_some_and(connect::Connect::signed_in);
+                let text = if signed_in {
+                    format!("Disconnected {name}. Loomis is switching off its webhook on GitHub.")
+                } else {
+                    format!("Disconnected {name}. Delete its webhook on GitHub too.")
+                };
+                this.show_undo(text, step, cx);
+            }
+        };
+        confirm::ask(question, yes, window, cx);
         if let Some(screen) = &self.github {
             screen.focus.focus(window, cx);
         }
@@ -604,13 +616,11 @@ pub(super) fn render(
     let known = |id: &RepoId| repos.iter().any(|repo| repo.id == *id);
     screen.rows.retain(|id, _| known(id));
     screen.repo = screen.repo.filter(known);
-    let header = zone("github-header", &p, |p| {
-        header(
-            [this.title.clone(), name.into()],
-            repos.len(),
-            &tokens::page(p.mode),
-        )
-    });
+    let header = header(
+        [this.title.clone(), name.into()],
+        repos.len(),
+        &tokens::page(p.mode),
+    );
     let connected = !repos.is_empty();
     let width = this.page_width(window);
     let lists = activity::render(this, project, may, window, &p, cx)?;

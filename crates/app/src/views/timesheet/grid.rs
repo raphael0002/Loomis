@@ -1,7 +1,7 @@
 //! The Week tab: a row per task and a cell per day you type hours into (`Timesheet.dc.html:125-128`).
 use domain::{
-    DAY_TARGET_MINUTES, Day, IssueId, Retimed, TimeEntryId, clock_text, parse_day_time, retime,
-    total_text, week_start,
+    DAY_TARGET_MINUTES, Day, IssueId, Retimed, TimeEntryId, clock_text, duration_text,
+    parse_day_time, retime, total_text, week_start,
 };
 use gpui_kit::{
     AnimationExt, BoxShadow, Div, Entity, FocusHandle, Focusable, FontWeight, Rgba, Role,
@@ -18,7 +18,10 @@ use protocol::Op;
 use uuid::Uuid;
 
 use super::{
-    Open, Screen, card, log_bar,
+    super::confirm::{self, Question},
+    Open, Screen,
+    calendar::archive_op,
+    card, log_bar,
     sheet::{Sheet, Task, day_at, place_in},
     short_weekday, weekday,
 };
@@ -366,6 +369,41 @@ impl Workspace {
         self.bill_entries(entries, billable, cx);
     }
 
+    /// Asks before a row's time goes with it; a row without time just goes.
+    fn ask_remove_row(&mut self, issue: IssueId, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_cell(cx);
+        let Some(monday) = self.timesheet.as_ref().map(|screen| screen.monday) else {
+            return;
+        };
+        let (logged, ops): (Vec<u32>, Vec<Op>) = {
+            let model = self.engine.model();
+            let week = (model.my_entries())
+                .filter(|entry| entry.issue == issue && place_in(monday, entry.day).is_some());
+            week.map(|entry| (u32::from(entry.minutes), archive_op(entry.id)))
+                .unzip()
+        };
+        if ops.is_empty() {
+            return self.remove_row(issue, window, cx);
+        }
+        if self.permitted(ops, cx).is_empty() {
+            return;
+        }
+        let logged = logged.into_iter().sum();
+        let question = Question {
+            title: "Remove this task from the week?".to_owned(),
+            text: format!(
+                "The {} you logged on it this week is deleted.",
+                duration_text(logged)
+            ),
+            verb: "Remove",
+            icon: Icon::Trash,
+        };
+        let yes = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.remove_row(issue, window, cx);
+        };
+        confirm::ask(question, yes, window, cx);
+    }
+
     /// Takes a row and its week's time off the sheet; Undo brings the time back.
     fn remove_row(&mut self, issue: IssueId, window: &mut Window, cx: &mut Context<Self>) {
         self.save_cell(cx);
@@ -380,15 +418,7 @@ impl Workspace {
             let ops = model
                 .my_entries()
                 .filter(|e| e.issue == issue && place_in(monday, e.day).is_some())
-                .map(|e| Op::UpdateTimeEntry {
-                    id: e.id,
-                    billable: None,
-                    minutes: None,
-                    archived: Some(true),
-                    note: None,
-                    day: None,
-                    started_ms: None,
-                })
+                .map(|e| archive_op(e.id))
                 .collect();
             (key, ops)
         };
@@ -747,7 +777,9 @@ fn remove_button(
         .hover(move |button| button.bg(hov))
         .focus_visible(|button| button.opacity(1.).border_color(tokens::FOCUS_RING))
         .tooltip(|window, cx| Tooltip::new("Remove from this week").build(window, cx))
-        .on_click(cx.listener(move |this, _, window, cx| this.remove_row(issue, window, cx)))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.ask_remove_row(issue, window, cx);
+        }))
         .child(ui::icon(Icon::Remove, 15., page.mu))
 }
 

@@ -1,6 +1,5 @@
 //! The collapsed sidebar: a 68 px rail of icons, each named in a tooltip.
 use crate::scale::px;
-use crate::theme::wave::{ground, zone};
 use crate::ui::tokens;
 use gpui_kit::{
     Div, ElementId, FocusHandle, Role, SharedString, Stateful, Window, div, prelude::*,
@@ -9,7 +8,7 @@ use gpui_kit::{
 use domain::{clock_text, seconds_clock_text};
 
 use super::{
-    Workspace, page_stops, projects, tip,
+    PEOPLE_PAGE, Workspace, page_stops, projects, tip,
     title_bar::{self, Menu},
     walked,
 };
@@ -19,8 +18,8 @@ use crate::{
     ui,
     views::{
         ColumnLeft, ColumnRight, CreateIssue, OpenHome, OpenInbox, OpenInsights, OpenMyIssues,
-        OpenPeople, OpenReports, OpenTimesheet, ToggleSidebar, mine::Kind, planning::issue_key,
-        time::Run,
+        OpenPeople, OpenReports, OpenTimesheet, OpenWork, ToggleSidebar, mine::Kind,
+        planning::issue_key, time::Run,
     },
 };
 
@@ -33,7 +32,7 @@ fn button(
     focus: &FocusHandle,
     p: &Palette,
 ) -> Stateful<Div> {
-    zone(id, p, |p| {
+    {
         let (fill, ring) = (
             if current {
                 tokens::sidebar(p.mode).act
@@ -79,12 +78,12 @@ fn button(
             ));
         let name = label.split(',').next().unwrap_or(label);
         tip(control, name.to_owned())
-    })
+    }
 }
 
 /// The primary Create task button.
 fn create_button(focus: &FocusHandle, p: &Palette) -> Stateful<Div> {
-    zone("rail-create", p, |p| {
+    {
         let ring = crate::ui::tokens::FOCUS_RING;
         tip(
             div()
@@ -120,7 +119,7 @@ fn create_button(focus: &FocusHandle, p: &Palette) -> Stateful<Div> {
                 .child(ui::icon(Icon::Plus, 16., tokens::sidebar(p.mode).on_pri)),
             "Create task",
         )
-    })
+    }
 }
 
 /// The bordered button that opens the full sidebar.
@@ -159,7 +158,18 @@ fn pages(
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let stops = page_stops(this, &this.sidebar.rail_pages, window);
-    let unread = this.engine.model().unread() > 0;
+    let unread = this.waiting_counts().to_me > 0;
+    let people = this.has_work_page().then(|| {
+        button(
+            "rail-people",
+            "People, G then P",
+            Icon::NavMembers,
+            this.work.is_some(),
+            &stops[PEOPLE_PAGE],
+            p,
+        )
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenWork), cx))
+    });
     let nav = [
         button(
             "rail-home",
@@ -220,16 +230,18 @@ fn pages(
             p,
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInsights), cx)),
-        button(
-            "rail-settings",
-            "Settings, Ctrl+Shift+M",
-            Icon::Settings,
-            this.people.is_some(),
-            &stops[6],
-            p,
-        )
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx)),
-    ];
+    ]
+    .into_iter()
+    .chain(people)
+    .chain([button(
+        "rail-settings",
+        "Settings, Ctrl+Shift+M",
+        Icon::Settings,
+        this.people.is_some(),
+        &stops[7],
+        p,
+    )
+    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))]);
     let group = div()
         .id("rail-pages")
         .flex_none()
@@ -238,7 +250,12 @@ fn pages(
         .items_center()
         .gap(px(4.))
         .children(nav);
-    walked(group, |focus| &focus.rail_pages, |_, _, _| {}, cx)
+    walked(
+        group,
+        |this| this.shown_pages(&this.sidebar.rail_pages),
+        |_, _, _| {},
+        cx,
+    )
 }
 
 /// One button per project, all of them one Tab stop: the focused one, else the selected project,
@@ -392,7 +409,7 @@ pub(super) fn render(
     let create = this.sidebar.keyed(&"rail-create".into(), cx);
     let pages = pages(this, &p, window, cx);
     let shortcuts = shortcuts(this, &p, window, cx);
-    let timer = zone("rail-timer", &p, |p| timer(this, p, cx));
+    let timer = timer(this, &p, cx);
     div()
         .id("rail")
         .role(Role::Navigation)
@@ -409,9 +426,8 @@ pub(super) fn render(
         .pt(px(14.))
         .pb(px(10.))
         .bg(tokens::sidebar(p.mode).bg)
-        .children(ground(|mode| tokens::sidebar(mode).bg))
         .text_color(tokens::sidebar(p.mode).tx)
-        .child(zone("rail-expand", &p, |p| expand_button(&expand, p)))
+        .child(expand_button(&expand, &p))
         .child(create_button(&create, &p))
         .child(pages)
         .child(
@@ -435,13 +451,13 @@ pub(super) fn render(
                 .items_center()
                 .gap(px(4.))
                 .children(shortcuts),
-            |focus| &focus.rail_projects,
+            |this| this.sidebar.rail_projects.clone(),
             |focus, at, _| focus.rail_scroll.scroll_to_item(at),
             cx,
         ))
-        .child(zone("rail-workspaces", &p, |p| workspaces(this, p, cx)))
+        .child(workspaces(this, &p, cx))
         .child(timer)
-        .child(zone("rail-account", &p, |p| account(this, p, cx)))
+        .child(account(this, &p, cx))
 }
 
 /// The workspace switcher as a column (`Sidebar.dc.html:136`): 32 × 28 radios, each named in a

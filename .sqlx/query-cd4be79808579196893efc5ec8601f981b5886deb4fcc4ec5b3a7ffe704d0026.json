@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO channel_members (workspace_id, channel_id, user_id, read_up_to) SELECT workspace_id, id, $2, message_counter FROM channels WHERE id = $1 ON CONFLICT DO NOTHING RETURNING read_up_to",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "read_up_to",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "channel_members",
+            "name": "read_up_to"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "cd4be79808579196893efc5ec8601f981b5886deb4fcc4ec5b3a7ffe704d0026"
+}

@@ -30,6 +30,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
+mod film;
 mod showcase;
 
 use crate::{
@@ -213,6 +214,9 @@ pub(crate) struct Shell {
     session: Option<Session>,
     /// The workspace opened last in this run.
     last: Option<LastSession>,
+    /// The film beside the sign-in form.
+    film: film::Reel,
+    _front: Subscription,
 }
 
 const SAVE_FAILED: &str =
@@ -235,6 +239,9 @@ impl Shell {
             chosen: Provider::Google,
             session: None,
             last: None,
+            film: film::Reel::default(),
+            // The film holds still while another window is in front.
+            _front: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
         };
         #[cfg(feature = "demo")]
         if let Some(last) = demo_session() {
@@ -963,6 +970,19 @@ impl Shell {
             )
     }
 
+    /// What the film may do now: nothing where the panel wraps under the form.
+    fn play(&self, window: &Window, cx: &Context<Self>) -> film::Play {
+        if cx.reduce_motion() || !beside(window) {
+            film::Play::Still
+        } else if !window.is_window_active() {
+            film::Play::Held
+        } else if self.server.is_some() {
+            film::Play::Rest
+        } else {
+            film::Play::Run
+        }
+    }
+
     /// The left half: the mark over the step the sign-in is at.
     fn form(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let page = tokens::page(theme::palette(cx).mode);
@@ -996,6 +1016,11 @@ impl Shell {
                 |form, t| form.opacity(t).relative().top(px(8. * (1. - t))),
             )
     }
+}
+
+/// Whether the form (480 px) and the panel (440 px and its margin) fit side by side.
+fn beside(window: &Window) -> bool {
+    crate::scale::design(window.viewport_size().width) >= 936.
 }
 
 fn provider_name(provider: Provider) -> &'static str {
@@ -1044,8 +1069,8 @@ impl Render for Shell {
             return workspace.clone().into_any_element();
         }
         crate::spots::redraw();
-        theme::wave::begin(window, cx);
         let p = theme::palette(cx);
+        let film = self.film.frame(self.play(window, cx), window, cx);
         // The form and the panel share a wide window; in a narrow one the panel wraps under it.
         let body = div()
             .min_h(window.viewport_size().height - px(crate::chrome::HEIGHT))
@@ -1061,17 +1086,14 @@ impl Render for Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(theme::wave::zone("sign-in-form", &p, |_| {
-                        div().child(self.form(cx))
-                    })),
+                    .child(div().child(self.form(cx))),
             )
-            .child(theme::wave::zone("showcase", &p, showcase::panel));
+            .child(showcase::panel(&p, film, beside(window)));
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(p.surface)
-            .children(theme::wave::ground(|mode| tokens::page(mode).bg))
             .text_color(p.text)
             .text_size(px(13.5))
             // Geist's own line, which the design's `normal` is; GPUI's default is 1.618.
@@ -1096,6 +1118,7 @@ impl Render for Shell {
                     .overflow_y_scroll()
                     .child(body),
             )
+            .children(theme::wave::front(window, cx))
             .into_any_element()
     }
 }

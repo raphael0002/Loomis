@@ -547,7 +547,7 @@ impl Workspace {
         };
         let choices = vec![
             plain(bill, Value::EntryBillable(!billable)),
-            plain("Remove entry", Value::RemoveEntry),
+            plain("Delete entry", Value::RemoveEntry),
         ];
         self.show_picker(Aim::Entry(id), window, cx, |window, cx| {
             Picker::new("Time entry", choices, None, window, cx).typed(Typed {
@@ -558,42 +558,25 @@ impl Workspace {
     }
 
     /// Gives entry `id` `minutes`, or removes it with `None`; Ctrl+Z takes either back.
-    pub(super) fn change_entry(
-        &mut self,
-        id: TimeEntryId,
-        minutes: Option<u16>,
-        cx: &mut Context<Self>,
-    ) {
-        let found = {
-            let model = self.engine.model();
-            model.time_entry(id).map(|entry| {
-                let key = model
-                    .issue(entry.issue)
-                    .map_or_else(String::new, |row| issue_key(&model, row));
-                (entry.minutes, key)
-            })
-        };
-        let Some((was, key)) = found else {
-            return;
-        };
-        if minutes == Some(was) {
+    pub(super) fn change_entry(&mut self, id: TimeEntryId, minutes: u16, cx: &mut Context<Self>) {
+        let was = self
+            .engine
+            .model()
+            .time_entry(id)
+            .map(|entry| entry.minutes);
+        if was.is_none_or(|was| was == minutes) {
             return;
         }
         let op = Op::UpdateTimeEntry {
             id,
             billable: None,
-            minutes,
-            archived: minutes.is_none().then_some(true),
+            minutes: Some(minutes),
+            archived: None,
             note: None,
             day: None,
             started_ms: None,
         };
-        if let Some(step) = self.edit(vec![op], cx)
-            && minutes.is_none()
-        {
-            let text = format!("Removed {} from {key}.", duration_text(was.into()));
-            self.show_undo(text, step, cx);
-        }
+        self.edit(vec![op], cx);
     }
 
     /// Marks your entries billable or not; Undo takes it back.
@@ -628,7 +611,7 @@ impl Workspace {
     /// A typed duration in an entry's picker.
     pub(super) fn typed_entry(&mut self, id: TimeEntryId, text: &str, cx: &mut Context<Self>) {
         if let Ok(log) = parse_worklog(text, today()) {
-            self.change_entry(id, Some(log.minutes), cx);
+            self.change_entry(id, log.minutes, cx);
         }
     }
 

@@ -24,7 +24,6 @@ use super::{
     Screen,
     charts::Seen,
 };
-use crate::theme::wave::zone;
 use crate::{
     components::charts::trend::trend,
     components::segmented::{self, Size},
@@ -248,32 +247,24 @@ pub(super) fn render(
 ) -> Option<Lists> {
     let all = links(this, project);
     let seen = Seen::of(&all);
-    let strip = zone("git-summary", p, |p| strip(&all, &seen, p));
+    let strip = strip(&all, &seen, p);
     let counts = [
         all.iter().filter(|link| link.open_pull()).count(),
         all.iter().filter(|link| link.standing_branch()).count(),
     ];
-    let toolbar = zone("git-toolbar", p, |p| {
-        toolbar(this, project, counts, window, p, cx)
-    });
+    let toolbar = toolbar(this, project, counts, window, p, cx);
     let screen = this.github.as_ref()?;
     let list = match screen.tab {
         Tab::Pulls => {
             let connected = !this.engine.model().repos(project).is_empty();
             let groups = pulls(&all, screen);
-            Some(zone("git-pulls", p, |p| {
-                pull_list(this, groups, (connected, may), p, cx)
-            }))
+            Some(pull_list(this, groups, (connected, may), p, cx))
         }
         Tab::Branches => {
             let rows = all.into_iter().filter(Link::standing_branch).collect();
-            Some(zone("git-branches", p, |p| {
-                branch_table(rows, &tokens::page(p.mode), cx)
-            }))
+            Some(branch_table(rows, &tokens::page(p.mode), cx))
         }
-        Tab::Activity => Some(zone("git-activity", p, |p| {
-            activity_list(all, &tokens::page(p.mode), cx)
-        })),
+        Tab::Activity => Some(activity_list(all, &tokens::page(p.mode), cx)),
         Tab::Settings => None,
     };
     Some(Lists {
@@ -382,18 +373,14 @@ fn toolbar(
             }))
         })
         .collect();
-    let bar = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(10.))
-        .child(
+    let bar = div().flex().flex_wrap().items_center().gap(px(10.)).child(
+        div().flex_auto().flex().child(
             segmented::track("git-tabs", "GitHub", Size::Large, p.mode)
                 .max_w_full()
                 .flex_wrap()
                 .children(tabs),
-        )
-        .child(div().flex_1());
+        ),
+    );
     if tab != Tab::Pulls {
         return bar;
     }

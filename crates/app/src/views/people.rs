@@ -6,17 +6,20 @@ mod ask;
 mod audit;
 mod calendar;
 mod connections;
+pub(super) mod forms;
 mod general;
 mod invite;
-mod kit;
+pub(super) mod kit;
 mod link;
 mod members;
 mod profile;
+mod rates;
 mod roles;
 #[cfg(feature = "demo")]
 mod sample;
 mod sections;
 mod security;
+pub(super) mod work;
 
 use std::collections::HashMap;
 
@@ -32,13 +35,14 @@ use gpui_kit::{
     prelude::*,
     transparent_black,
 };
-use protocol::{ApiTokenRow, InviteLink, Op, SessionRow};
+use protocol::{InviteLink, Op, SessionRow};
 use uuid::Uuid;
 
 use super::workspaces::NameField;
 use super::{
-    ArchivePerson, ChangeProjectRole, ChangeRole, CopyInvite, InvitePeople, OpenPeople,
+    ArchivePerson, ChangeProjectRole, ChangeRole, CopyInvite, InvitePeople, OpenPeople, OpenRates,
     ToggleFinance, Workspace,
+    confirm::{self, Question},
     menu::{self, Menu, Side},
     panel::Aim,
     picker::{Choice, Picker, Value},
@@ -101,15 +105,10 @@ pub(super) struct People {
     /// What had the keyboard before a menu or dialog took it.
     back: Option<FocusHandle>,
     invite: Option<Invite>,
-    /// Who is about to be suspended.
-    suspending: Option<(UserId, kit::Ends)>,
     profile: Profile,
     log: Log,
     devices: Asked<Vec<SessionRow>>,
     link: Asked<InviteLink>,
-    tokens: Asked<Vec<ApiTokenRow>>,
-    /// The token whose next press on Revoke does it.
-    revoking: Option<Uuid>,
     connecting: Option<Connecting>,
     _find: Subscription,
 }
@@ -169,7 +168,7 @@ impl Section {
             Self::Roles => ("settings-roles", "Roles", Icon::NavRoles),
             Self::Security => ("settings-security", "Security", Icon::DatesLocked),
             Self::AuditLog => ("settings-audit", "Audit log", Icon::List),
-            Self::Rates => ("settings-rates", "Rates", Icon::NavRates),
+            Self::Rates => ("settings-rates", "Rates and budgets", Icon::NavRates),
             Self::Integrations => (
                 "settings-integrations",
                 "Integrations",
@@ -201,6 +200,7 @@ const fn project_role_label(role: ProjectRole) -> &'static str {
 /// Opening Settings, inviting and changing people, wherever focus is in the workspace.
 pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
     root.on_action(cx.listener(|this, _: &OpenPeople, window, cx| this.open_people(window, cx)))
+        .on_action(cx.listener(|this, _: &OpenRates, window, cx| this.open_rates(window, cx)))
         .on_action(cx.listener(|this, _: &InvitePeople, window, cx| {
             this.start_invite(window, cx);
         }))
@@ -228,6 +228,7 @@ impl Workspace {
         self.close_mine(window, cx);
         self.close_timesheet(window, cx);
         self.close_reports(window, cx);
+        self.close_work(window, cx);
         self.close_triage(window, cx);
         self.close_timeline(window, cx);
         if self.people.is_none() {
@@ -252,13 +253,10 @@ impl Workspace {
                 menu: Menu::new(),
                 back: None,
                 invite: None,
-                suspending: None,
                 profile: Profile::new(window, cx),
                 log: Log::new(window, cx),
                 devices: Asked::default(),
                 link: Asked::default(),
-                tokens: Asked::default(),
-                revoking: None,
                 connecting: None,
                 _find: typed,
             });
@@ -276,7 +274,7 @@ impl Workspace {
 
     /// Whether `section` is listed: everyone has their own, and the others show what they may
     /// change or read. Before the first sync nobody's rights are known, and Members waits.
-    fn may_open(&self, section: Section) -> bool {
+    pub(super) fn may_open(&self, section: Section) -> bool {
         let actor = self.engine.model().actor(None);
         let Some(actor) = actor else {
             return Section::GROUPS[0].1.contains(&section) || section == Section::Members;
@@ -286,7 +284,6 @@ impl Workspace {
             allowed(&actor, Permission::ManageRoles),
         );
         match section {
-            // Everyone has API tokens of their own under Integrations.
             Section::Profile
             | Section::Preferences
             | Section::Shortcuts
@@ -296,7 +293,10 @@ impl Workspace {
             Section::Roles => roles,
             Section::Security => runs,
             Section::AuditLog => allowed(&actor, Permission::ReadAudit),
-            Section::Rates => self.engine.model().finance(),
+            Section::Rates => {
+                let model = self.engine.model();
+                model.finance() || model.budgets()
+            }
         }
     }
 
@@ -357,7 +357,6 @@ impl Workspace {
         };
         let open = people.menu.close().is_some()
             || people.invite.take().is_some()
-            || people.suspending.take().is_some()
             || people.connecting.take().is_some();
         if open {
             if let Some(back) = people.back.take() {
@@ -366,6 +365,15 @@ impl Workspace {
             cx.notify();
         }
         open
+    }
+
+    /// Settings at Rates and budgets, for those who may see either.
+    pub(super) fn open_rates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.may_open(Section::Rates) {
+            return self.show_toast("Only people with access to budgets can open these.", cx);
+        }
+        self.open_people(window, cx);
+        self.show_section(Section::Rates, window, cx);
     }
 
     pub(super) fn show_section(
@@ -382,10 +390,11 @@ impl Workspace {
                 Section::Members => people.link = Asked::default(),
                 Section::Security => people.devices = Asked::default(),
                 Section::AuditLog => people.log.found = Asked::default(),
-                Section::Integrations => people.tokens = Asked::default(),
                 _ => {}
             }
-            people.revoking = None;
+            // Members and Rates look for people with the same field.
+            let find = people.find.clone();
+            find.update(cx, |find, cx| find.set_value("", window, cx));
             people.menu.close();
             people.scroll.set_offset(gpui_kit::Point::default());
             if let Some(at) = listed.position(|at| at == section) {
@@ -446,21 +455,53 @@ impl Workspace {
         project: ProjectId,
         user: UserId,
         value: Value,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Value::ProjectRole(role) = value else {
             return;
         };
-        if self.engine.model().project_role(project, user) != role {
-            self.edit(
-                vec![Op::SetProjectRole {
-                    project,
-                    user,
-                    role,
-                }],
-                cx,
-            );
+        if self.engine.model().project_role(project, user) == role {
+            return;
         }
+        let op = Op::SetProjectRole {
+            project,
+            user,
+            role,
+        };
+        if role.is_some() {
+            self.edit(vec![op], cx);
+        } else {
+            let place = (self.engine.model().project(project))
+                .map_or_else(String::new, |project| project.name.clone());
+            self.ask_out(user, &place, op, window, cx);
+        }
+    }
+
+    /// Asks before `op` takes `user` out of the project named `place`.
+    fn ask_out(
+        &mut self,
+        user: UserId,
+        place: &str,
+        op: Op,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self.person_name(user);
+        let done = format!("{name} left {place}");
+        let question = Question {
+            title: format!("Remove {name} from {place}?"),
+            text: "They can no longer open the project. Their tasks and time stay in it."
+                .to_owned(),
+            verb: "Remove",
+            icon: Icon::Suspend,
+        };
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            if let Some(step) = this.edit(vec![op], cx) {
+                this.show_undo(done, step, cx);
+            }
+        };
+        confirm::ask(question, yes, window, cx);
     }
 }
 
@@ -495,6 +536,9 @@ fn with_menu(
     div().relative().child(button).children(panel)
 }
 
+/// The design's page puts its sections in a row on top from here down.
+const NARROW: f32 = 760.;
+
 /// A menu's rows, scrolling when there are many.
 fn menu_rows(id: &'static str, rows: impl IntoIterator<Item = Stateful<Div>>) -> Stateful<Div> {
     div()
@@ -502,6 +546,18 @@ fn menu_rows(id: &'static str, rows: impl IntoIterator<Item = Stateful<Div>>) ->
         .max_h(px(430.))
         .overflow_y_scroll()
         .children(rows)
+}
+
+impl Workspace {
+    /// The room for a section: the list of sections stands beside it, or over it on a narrow page.
+    fn section_width(&self, window: &Window) -> f32 {
+        let width = self.page_width(window);
+        if width <= NARROW {
+            width - 32.
+        } else {
+            width - 292.
+        }
+    }
 }
 
 /// Settings in place of the issues, when open: its sections on the left, the picked one on the
@@ -534,11 +590,10 @@ pub(super) fn render(
         Section::Roles => roles::render(this, &p, window, cx),
         Section::Security => security::render(this, &p, window, cx),
         Section::AuditLog => audit::render(this, &p, window, cx)?,
-        Section::Rates => sections::rates(this, &p),
+        Section::Rates => rates::render(this, &p, window, cx),
         Section::Integrations => sections::integrations(this, &p, cx),
     };
-    // The design's page puts its sections in a row on top from here down.
-    let narrow = this.page_width(window) <= 760.;
+    let narrow = this.page_width(window) <= NARROW;
     let nav = nav(this, section, &sections, narrow, &p, cx)?;
     let foot = roles::foot(this, &page, cx);
     let (side, top, bottom) = if narrow {
@@ -577,7 +632,10 @@ pub(super) fn render(
                             .track_scroll(&scroll)
                             .child(
                                 div()
-                                    .max_w(px(900. + 2. * side))
+                                    // The whole page; in the middle of a very wide one.
+                                    .w_full()
+                                    .max_w(px(1680.))
+                                    .mx_auto()
                                     .px(px(side))
                                     .pt(px(top))
                                     .pb(px(bottom))
@@ -592,7 +650,6 @@ pub(super) fn render(
                     .children(foot),
             )
             .children(invite::render(this, &page, window, cx))
-            .children(members::suspend_dialog(this, &page, window, cx))
             .children(connections::dialog(this, &page, window, cx))
             .into_any_element(),
     )
@@ -612,7 +669,7 @@ fn nav(
     let tabs = &people.tabs;
     let mut item = |at: Section| {
         let (id, name, icon) = at.look();
-        kit::zone(("settings-tab", at as usize), p, |_, page| {
+        kit::paged(p, |page| {
             section_item(id, (name, icon), at == section, page)
         })
         .track_focus(&tabs[at as usize])

@@ -22,12 +22,15 @@ use protocol::{IssueRow, Op};
 use uuid::Uuid;
 
 use super::{
-    Workspace, list, menu,
+    Workspace,
+    confirm::{self, Question},
+    list, menu,
     panel::{Aim, PRIORITIES, TYPES, priority_label, type_label},
     picker::{Choice, Picker, Value},
     project_header,
 };
 use crate::{
+    icons::Icon,
     spots, theme,
     ui::{self, tokens},
 };
@@ -193,14 +196,13 @@ impl Workspace {
             | Value::UsualDay(_)
             | Value::EntryBillable(_)
             | Value::RemoveEntry
-            | Value::ClearBudget
             | Value::Zone(_)
-            | Value::Billing(_)
             | Value::Template(_)
             | Value::NewIssue
             | Value::Color(_)
             | Value::Health(_)
             | Value::Project(_)
+            | Value::Channel(_)
             | Value::Invite => {}
         });
     }
@@ -229,14 +231,13 @@ impl Workspace {
             | Value::UsualDay(_)
             | Value::EntryBillable(_)
             | Value::RemoveEntry
-            | Value::ClearBudget
             | Value::Zone(_)
-            | Value::Billing(_)
             | Value::Template(_)
             | Value::NewIssue
             | Value::Color(_)
             | Value::Health(_)
             | Value::Project(_)
+            | Value::Channel(_)
             | Value::Invite => {}
         });
     }
@@ -457,15 +458,26 @@ impl Workspace {
     }
 
     /// Deletes the open saved view; Ctrl+Z brings it back.
-    pub(super) fn delete_view(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn delete_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((id, name)) = self.open_view() else {
             return;
         };
+        let question = Question {
+            title: format!("Delete the view “{name}”?"),
+            text: "It goes for everyone who can see it. The tasks in it stay.".to_owned(),
+            verb: "Delete view",
+            icon: Icon::Trash,
+        };
         let op = Op::ArchiveView { id, archived: true };
-        if let Some(step) = self.edit(vec![op], cx) {
-            self.change_view(cx, |view| view.saved = None);
-            self.show_undo(format!("Deleted view “{name}”."), step, cx);
-        }
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            if let Some(step) = this.edit(vec![op], cx) {
+                if this.view.saved == Some(id) {
+                    this.change_view(cx, |view| view.saved = None);
+                }
+                this.show_undo(format!("Deleted view “{name}”."), step, cx);
+            }
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     /// X: picks the selected row, or puts it back.

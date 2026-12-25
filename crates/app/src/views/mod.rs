@@ -3,7 +3,9 @@
 mod backlog;
 mod board;
 mod budget;
+mod chat;
 mod commands;
+mod confirm;
 mod conversation;
 mod docs;
 mod github;
@@ -41,16 +43,13 @@ mod triage;
 mod view_bar;
 mod workspaces;
 
-use std::{
-    collections::VecDeque,
-    time::{Duration, Instant},
-};
+use std::{collections::VecDeque, time::Duration};
 
 use crate::scale::px;
 use client::{Connection, Engine, EngineError, Prefs, Status, Trouble};
 use domain::{
-    Action, Day, IssueId, Layout, Level, Permission, PlanItem, ProjectId, Target, TemplateId, can,
-    loggable,
+    Action, Day, IssueId, Layout, Level, Permission, PlanItem, ProjectId, RepoId, Target,
+    TemplateId, can, loggable,
 };
 use gpui_kit::component::{
     Sizable as _,
@@ -61,9 +60,9 @@ use gpui_kit::{
     KeyBinding, MouseButton, MouseMoveEvent, Role, SharedString, Task, Window, actions, div,
     prelude::*,
 };
-use protocol::{InvitationState, MyWorkspace, Op, RejectCode};
+use protocol::{InvitationState, LinkState, MyWorkspace, Op, PlanDates, RejectCode};
 
-use crate::{motion, spots, theme, ui, ui::tokens};
+use crate::{icons::Icon, motion, spots, theme, ui, ui::tokens};
 use list::IssueList;
 use new_project::{NewProject, Submitted};
 
@@ -119,6 +118,8 @@ actions!(
         Project8,
         Project9,
         OpenPeople,
+        OpenRates,
+        OpenWork,
         InvitePeople,
         ChangeRole,
         ChangeProjectRole,
@@ -203,10 +204,11 @@ actions!(
 const CONTEXT: &str = "Workspace";
 /// The design's toast stays 2400 ms (`Main.dc.html:372`).
 const TOAST_FOR: Duration = Duration::from_millis(2400);
-const SIGN_OUT_CONFIRM: Duration = Duration::from_secs(8);
 
 pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys(commands::bindings(CONTEXT, thread::CONTEXT));
+    // Not while a message is being changed: its field is inside its row.
+    cx.bind_keys(commands::bindings(CONTEXT, "Comment && !Input"));
+    cx.bind_keys(chat::bindings());
     // A filter field would otherwise take the arrows for its own cursor.
     cx.bind_keys([
         KeyBinding::new("ctrl-enter", new_issue::SubmitIssue, Some("NewIssue")),
@@ -296,12 +298,19 @@ pub(crate) struct Workspace {
     narrow: bool,
     /// The People screen, shown instead of the issues while open.
     people: Option<people::People>,
+    /// People, what they logged and finished, shown instead of the issues while open.
+    work: Option<people::work::Screen>,
     /// Settings' Roles, with the changes not saved yet.
     roles: people::Roles,
     /// The Inbox, shown instead of the issues while open.
     inbox: Option<inbox::Inbox>,
+    /// The chat on the Inbox: kept while the Inbox is closed, with every draft.
+    chat: Option<chat::Chat>,
+    chat_counts: chat::Counted,
     /// Time & budget, shown instead of the issues while open.
     budget: Option<budget::Budget>,
+    /// The open rate, budget or expense form, over any page.
+    form: Option<people::forms::Form>,
     /// Insights, shown instead of the issues while open.
     insights: Option<insights::Screen>,
     /// Home or My tasks, shown instead of the issues while open.
@@ -336,10 +345,8 @@ pub(crate) struct Workspace {
     /// At most `TOASTS` show at once: the design shows one, and a new one replaces it.
     toasts: VecDeque<Toast>,
     next_toast: u64,
-    /// The issue a first Shift+Delete asked to purge, and when.
-    purge_armed: Option<(IssueId, Instant)>,
-    /// When Sign out last warned that writes would be lost; a second press soon after goes on.
-    sign_out_armed: Option<Instant>,
+    /// The question open before something risky.
+    confirming: Option<confirm::Confirm>,
     /// This window, for the tray menu.
     window: AnyWindowHandle,
     /// Redraws the timer chip each time its minute turns; `None` while no timer runs.
@@ -434,9 +441,13 @@ impl Workspace {
             peek: false,
             narrow: false,
             people: None,
+            work: None,
             roles: people::Roles::default(),
             inbox: None,
+            chat: None,
+            chat_counts: chat::Counted::default(),
             budget: None,
+            form: None,
             insights: None,
             mine: None,
             reports: None,
@@ -455,8 +466,7 @@ impl Workspace {
             next_step: 0,
             toasts: VecDeque::new(),
             next_toast: 0,
-            purge_armed: None,
-            sign_out_armed: None,
+            confirming: None,
             window: window.window_handle(),
             timer_tick: None,
             tray_tooltip: None,
@@ -522,32 +532,34 @@ impl Workspace {
         self.close_title_menu(window, cx);
         self.close_insights_menu(window, cx);
         self.close_reports_menu(window, cx);
+        self.close_work_popup(window, cx);
         self.close_timesheet_menu(window, cx);
         self.close_page_menu(window, cx);
         self.close_work_menu(window, cx);
+        self.close_chat_popup(window, cx);
     }
 
-    /// Signs out. With writes still waiting for the server the first press warns, since signing
-    /// out deletes them with the cache; a second press within a few seconds goes on.
-    fn sign_out(&mut self, cx: &mut Context<Self>) {
-        let waiting = self.engine.model().waiting();
-        let armed = self
-            .sign_out_armed
-            .take()
-            .is_some_and(|at| at.elapsed() < SIGN_OUT_CONFIRM);
-        if waiting == 0 || armed {
-            return cx.emit(WorkspaceEvent::SignOut);
-        }
-        self.sign_out_armed = Some(Instant::now());
-        let changes = if waiting == 1 {
-            "1 change has".to_owned()
-        } else {
-            format!("{waiting} changes have")
+    /// Asks before signing out, which also deletes writes the server has not got yet.
+    fn ask_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = match self.engine.model().waiting() {
+            0 => "You need to sign in again to use Loomis on this computer.".to_owned(),
+            1 => "1 change has not reached the server yet. Signing out deletes it.".to_owned(),
+            waiting => {
+                format!(
+                    "{waiting} changes have not reached the server yet. Signing out deletes them."
+                )
+            }
         };
-        self.show_toast(
-            format!("{changes} not reached the server. Sign out again to discard them."),
-            cx,
-        );
+        let question = confirm::Question {
+            title: "Sign out of Loomis?".to_owned(),
+            text,
+            verb: "Sign out",
+            icon: Icon::LogOut,
+        };
+        let yes = |_: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            cx.emit(WorkspaceEvent::SignOut);
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     /// Writes are kept while offline; only a full outbox stops new ones.
@@ -577,6 +589,8 @@ impl Workspace {
         if let Some(text) = text {
             self.show_toast(text, cx);
         }
+        self.put_back(&refused, window, cx);
+        self.follow_wanted(window, cx);
         self.follow_name(window, cx);
         self.run_hook_jobs(cx);
         self.announce_arrivals(window, cx);
@@ -1012,6 +1026,7 @@ impl Workspace {
         };
         self.close_menus(window, cx);
         self.close_people(window, cx);
+        self.close_work(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
         self.close_insights(window, cx);
@@ -1073,6 +1088,8 @@ impl Workspace {
     ) -> Option<gpui_kit::AnyElement> {
         let (id, shown) = if let Some(shown) = people::render(self, window, cx) {
             ("people", shown)
+        } else if let Some(shown) = people::work::render(self, window, cx) {
+            ("work", shown)
         } else if let Some(shown) = inbox::render(self, window, cx) {
             ("inbox", shown)
         } else if let Some(shown) = budget::render(self, window, cx) {
@@ -1122,6 +1139,7 @@ impl Workspace {
             || self.sprints.is_some()
             || self.github.is_some()
             || self.timeline.is_some()
+            || self.chat_shown()
     }
 
     /// The details sheet over everything under the title bar, on a scrim that closes it
@@ -1172,6 +1190,7 @@ impl Workspace {
     /// People, the Inbox, Time & budget, Insights, Home or My tasks is shown instead of the issues.
     pub(super) fn screen_open(&self) -> bool {
         self.people.is_some()
+            || self.work.is_some()
             || self.inbox.is_some()
             || self.budget.is_some()
             || self.insights.is_some()
@@ -1190,6 +1209,7 @@ impl Workspace {
     fn page_focus(&self) -> &FocusHandle {
         let pages = [
             self.people.as_ref().map(|page| &page.focus),
+            self.work.as_ref().map(|page| &page.focus),
             self.inbox.as_ref().map(|page| &page.focus),
             self.budget.as_ref().map(|page| &page.focus),
             self.insights.as_ref().map(|page| &page.focus),
@@ -1219,11 +1239,17 @@ impl Workspace {
         if self.people.is_some() {
             return self.step_person(rows, window, cx);
         }
+        if self.work.is_some() {
+            return self.step_work(rows, window, cx);
+        }
+        if self.chat_shown() {
+            return self.step_chat((rows, columns), window, cx);
+        }
         if self.inbox.is_some() {
             return self.step_notification(rows, window, cx);
         }
         if self.budget.is_some() {
-            return self.step_rate(rows, window, cx);
+            return self.step_budget(rows, window, cx);
         }
         if self.insights.is_some() {
             return;
@@ -1294,7 +1320,7 @@ impl Workspace {
     /// or view name, description edit, title edit, the X selection, panel, then the newest toast.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        if self.let_go(cx) {
+        if self.close_confirm(window, cx) || self.let_go(cx) {
             return;
         }
         if self.bar.menu_open() {
@@ -1319,7 +1345,11 @@ impl Workspace {
             self.focus.focus(window, cx);
             return;
         }
-        if self.close_people_popup(window, cx) {
+        if self.close_form(window, cx)
+            || self.close_people_popup(window, cx)
+            || self.close_work_popup(window, cx)
+            || self.close_chat_popup(window, cx)
+        {
             return;
         }
         if self.dialog.take().is_some()
@@ -1339,6 +1369,9 @@ impl Workspace {
             // The sheet lies over the page.
             || (self.sheet_fits() && self.panel_shown() && self.close_panel(window, cx))
             || self.close_people(window, cx)
+            || self.leave_worker(window, cx)
+            || self.close_work(window, cx)
+            || self.dismiss_chat(window, cx)
             || self.leave_details(window, cx)
             || self.close_inbox(window, cx)
             || self.close_budget(window, cx)
@@ -1473,8 +1506,28 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::SetDayOff { .. }
         | Op::ConnectWebhook { .. }
         | Op::ArchiveWebhook { .. }
+        // Chat asks `domain` with the channel at hand.
+        | Op::CreateChannel { .. }
+        | Op::UpdateChannel { .. }
+        | Op::OpenDirect { .. }
+        | Op::SetChannelMember { .. }
+        | Op::ReadChannel { .. }
+        | Op::SetChannelNotify { .. }
+        | Op::PostMessage { .. }
+        | Op::EditMessage { .. }
+        | Op::DeleteMessage { .. }
+        | Op::PinMessage { .. }
+        | Op::DecideMessage { .. }
+        | Op::SetMessageCard { .. }
+        | Op::ReactToMessage { .. }
+        | Op::SaveMessage { .. }
         | Op::Unknown => return None,
     };
+    refused_edit(model, op, id)
+}
+
+/// Why this user may not make the edit `op` to the task `id`.
+fn refused_edit(model: &client::Model, op: &Op, id: IssueId) -> Option<&'static str> {
     let issue = model.issue(id)?;
     let project = model.project(issue.project)?;
     let actor = model.actor(Some(issue.project))?;
@@ -1550,18 +1603,11 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
             model.cycle(*id).is_some_and(|cycle| !cycle.archived)
         }
         Op::SetMilestoneTarget { id, .. } => model.milestone(*id).is_some_and(|m| !m.archived),
-        Op::RestorePlan { dates, link } => dates
-            .iter()
-            .map(|dates| dates.item)
-            .chain(link.iter().flat_map(|s| [s.link.before, s.link.after]))
-            .all(|item| plannable(model, item)),
+        Op::RestorePlan { dates, link } => plan_there(model, dates, link.as_ref()),
         Op::Reschedule { item, .. } | Op::LockDates { item, .. } => plannable(model, *item),
-        Op::LinkTasks { link, .. } => plannable(model, link.before) && plannable(model, link.after),
-        Op::UnlinkTasks { before, after } => plannable(model, *before) && plannable(model, *after),
-        Op::ArchiveRepo { id, .. } => model
-            .repo(*id)
-            .and_then(|repo| model.project(repo.project))
-            .is_some_and(|p| !p.archived),
+        Op::LinkTasks { link, .. } => all_plannable(model, [link.before, link.after]),
+        Op::UnlinkTasks { before, after } => all_plannable(model, [*before, *after]),
+        Op::ArchiveRepo { id, .. } => repo_open(model, *id),
         Op::SetRate { .. }
         | Op::ArchiveRate { .. }
         | Op::AddExpense { .. }
@@ -1602,8 +1648,40 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::LogTime { .. }
         | Op::ConnectRepo { .. }
         | Op::CreateCycle { .. }
+        | Op::CreateChannel { .. }
+        | Op::UpdateChannel { .. }
+        | Op::OpenDirect { .. }
+        | Op::SetChannelMember { .. }
+        | Op::ReadChannel { .. }
+        | Op::SetChannelNotify { .. }
+        | Op::PostMessage { .. }
+        | Op::EditMessage { .. }
+        | Op::DeleteMessage { .. }
+        | Op::PinMessage { .. }
+        | Op::DecideMessage { .. }
+        | Op::SetMessageCard { .. }
+        | Op::ReactToMessage { .. }
+        | Op::SaveMessage { .. }
         | Op::Unknown => true,
     }
+}
+
+/// Whether the project of the repository `id` is still open.
+fn repo_open(model: &client::Model, id: RepoId) -> bool {
+    model
+        .repo(id)
+        .and_then(|repo| model.project(repo.project))
+        .is_some_and(|project| !project.archived)
+}
+
+/// Whether everything a plan is put back to is still on its project's timeline.
+fn plan_there(model: &client::Model, dates: &[PlanDates], link: Option<&LinkState>) -> bool {
+    let linked = link.into_iter().flat_map(|s| [s.link.before, s.link.after]);
+    all_plannable(model, dates.iter().map(|dates| dates.item).chain(linked))
+}
+
+fn all_plannable(model: &client::Model, items: impl IntoIterator<Item = PlanItem>) -> bool {
+    items.into_iter().all(|item| plannable(model, item))
 }
 
 /// Whether `item` is still on its project's timeline.
@@ -1619,6 +1697,10 @@ fn subject(op: &Op, model: &client::Model) -> Option<String> {
     match op {
         Op::CreateIssue { title, .. } => Some(title.clone()),
         Op::CreateProject { name, .. } => Some(name.clone()),
+        Op::PostMessage { channel, .. } => Some(format!(
+            "Your message {}",
+            chat::place_name(model, *channel)
+        )),
         Op::UpdateIssue { id, .. }
         | Op::MoveIssue { id, .. }
         | Op::PurgeIssue { id }
@@ -1652,6 +1734,9 @@ fn refusals(refused: &[client::Rejection], name: impl Fn(&Op) -> Option<String>)
                 RejectCode::Conflict,
             ) => {
                 "The sprint changed meanwhile, or another one has those days. The change was undone."
+            }
+            (Op::PostMessage { share: None, .. }, _) => {
+                "The server did not take it. What you wrote is back where you wrote it."
             }
             (Op::SetSecurity { .. }, RejectCode::Invalid) => {
                 "You signed in that way yourself, so it stays on."
@@ -1704,7 +1789,6 @@ impl Render for Workspace {
         planning::follow_zone(self.engine.model().time_zone());
         self.follow_insights(cx);
         spots::redraw();
-        theme::wave::begin(window, cx);
         self.fit_sidebar(window);
         let p = theme::palette(cx);
         // Every way of moving (clicks, keys, the palette) ends in a render: note the place here.
@@ -1723,7 +1807,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::create_workspace))
             .on_action(cx.listener(Self::create_issue))
             .on_action(cx.listener(Self::dismiss))
-            .on_action(cx.listener(|this, _: &LogOut, _, cx| this.sign_out(cx)))
+            .on_action(cx.listener(|this, _: &LogOut, window, cx| this.ask_sign_out(window, cx)))
             .capture_any_mouse_down(|event, _, _| spots::press(event.position))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 let pressed = event.pressed_button == Some(MouseButton::Left);
@@ -1774,7 +1858,6 @@ impl Render for Workspace {
                         .flex()
                         .flex_col()
                         .bg(p.surface)
-                        .children(theme::wave::ground(|mode| tokens::page(mode).bg))
                         .child(spots::name("page"))
                         .when(!self.folded(), |main| {
                             main.border_l_1().border_color(p.border)
@@ -1788,14 +1871,18 @@ impl Render for Workspace {
             .children(peeked)
             .children(mentions)
             .children(self.dialog_layer())
+            .children(chat::popups(self, window, cx).into_iter().flatten())
             .children(sprints::change::layer(self, cx))
+            .children(people::forms::layer(self, window, cx))
             .children(self.picker.as_ref().map(|picker| picker.layer(window)))
             .children(
                 self.palette
                     .as_ref()
                     .map(|palette| palette_layer(palette.view())),
             )
+            .children(confirm::layer(self, window, cx))
             .children(self.toast_layer(&p, cx))
+            .children(theme::wave::front(window, cx))
     }
 }
 
@@ -1883,10 +1970,11 @@ fn planning_actions(
         .on_action(cx.listener(move |this, _: &PickCycle, window, cx| cycle(this, window, cx)))
         .on_action(cx.listener(|this, _: &AttachFile, window, cx| this.attach(window, cx)))
         .on_action(cx.listener(|this, _: &ArchiveIssue, window, cx| {
-            this.archive_or_restore(window, cx);
+            let tasks = this.targets();
+            this.archive_or_restore(&tasks, window, cx);
         }))
         .on_action(cx.listener(|this, _: &ToggleDone, _, cx| this.toggle_done(cx)))
-        .on_action(cx.listener(|this, _: &PurgeIssue, _, cx| this.purge(cx)))
+        .on_action(cx.listener(|this, _: &PurgeIssue, window, cx| this.purge(window, cx)))
         .on_action(cx.listener(|this, _: &ToggleArchived, _, cx| this.toggle_show_archived(cx)))
 }
 
@@ -1907,8 +1995,10 @@ fn screen_actions(
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     [
         people::actions,
+        people::work::actions,
         time_zone::actions,
         inbox::actions,
+        chat::actions,
         budget::actions,
         insights::actions,
         planning::actions,
@@ -1941,7 +2031,7 @@ fn view_actions(
         .on_action(cx.listener(|this, _: &GroupBy, window, cx| this.open_grouping(window, cx)))
         .on_action(cx.listener(|this, _: &OrderBy, window, cx| this.open_order(window, cx)))
         .on_action(cx.listener(|this, _: &SaveView, window, cx| this.save_view(window, cx)))
-        .on_action(cx.listener(|this, _: &DeleteView, _, cx| this.delete_view(cx)))
+        .on_action(cx.listener(|this, _: &DeleteView, window, cx| this.delete_view(window, cx)))
         .on_action(cx.listener(Workspace::open_palette))
 }
 

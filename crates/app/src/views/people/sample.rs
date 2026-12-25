@@ -4,7 +4,7 @@ use std::time::Duration;
 use client::now_ms;
 use domain::UserId;
 use gpui_kit::Context;
-use protocol::{ApiTokenRow, AuditEntry, AuditKind, AuditPage, AuditQuery, InviteLink, SessionRow};
+use protocol::{AuditEntry, AuditKind, AuditPage, AuditQuery, InviteLink, SessionRow};
 use uuid::Uuid;
 
 use super::{super::Workspace, ask::Got};
@@ -98,8 +98,9 @@ impl Workspace {
                     domain: Some("example.com".to_owned()),
                     expires_ms: Some(now_ms() + 7 * 24 * HOUR_MS),
                 });
+            }
+            if people.devices.here().is_none() {
                 people.devices.got = Got::Here(devices());
-                people.tokens.got = Got::Here(tokens());
             }
         }
     }
@@ -133,19 +134,6 @@ fn audit(query: &AuditQuery, name: impl Fn(UserId) -> Option<String>) -> AuditPa
             .collect(),
         more: false,
     }
-}
-
-fn tokens() -> Vec<ApiTokenRow> {
-    let token = |id, name: &str, ago: Option<i64>| ApiTokenRow {
-        id: Uuid::from_u128(id),
-        name: name.to_owned(),
-        last_used_ms: ago.map(|hours| now_ms() - hours * HOUR_MS),
-        revoked: false,
-    };
-    vec![
-        token(1, "Invoice script", Some(26)),
-        token(2, "Office dashboard", None),
-    ]
 }
 
 fn devices() -> Vec<SessionRow> {

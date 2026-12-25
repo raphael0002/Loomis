@@ -162,7 +162,7 @@ pub(crate) async fn schedule_nightly(tx: &mut Tx, workspace: WorkspaceId) -> Res
 /// overwrites yesterday.
 /// Then drops mutation receipts past `RECEIPT_DAYS`: they only stop a resent write from
 /// applying twice, and a device offline that long resends nothing it was not refused. GitHub
-/// delivery ids go after `DELIVERY_DAYS`.
+/// delivery ids go after `DELIVERY_DAYS`, and deleted messages as `chat::purge` says.
 async fn nightly(pool: &PgPool, workspace: WorkspaceId) -> Result<(), DbError> {
     let mut tx = db::begin_job(pool, workspace).await?;
     let zone = db::time_zone(&mut tx).await?;
@@ -199,6 +199,7 @@ async fn nightly(pool: &PgPool, workspace: WorkspaceId) -> Result<(), DbError> {
     )
     .execute(&mut *tx)
     .await?;
+    crate::chat::purge(&mut tx).await?;
     tx.commit().await?;
     Ok(())
 }

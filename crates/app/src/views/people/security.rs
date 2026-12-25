@@ -9,12 +9,14 @@ use protocol::{Op, Provider, SessionRow, WorkspaceRow};
 use super::{
     super::{
         Workspace,
+        confirm::{self, Question},
         menu::{self, Side, Text},
         thread::ago,
     },
     Open, WALK, ask, kit, with_menu,
 };
 use crate::{
+    icons::Icon,
     scale::px,
     theme::Palette,
     ui::tokens::{MARK_DONE, PageColors},
@@ -59,22 +61,50 @@ impl Workspace {
         }
     }
 
-    fn toggle_method(&mut self, method: Provider, cx: &mut Context<Self>) {
-        let Some(mut row) = self.engine.model().workspace().cloned() else {
-            return;
-        };
-        let on = !row.providers.contains(&method);
+    /// The settings with `method` turned on or off, if one way in is left.
+    fn with_method(
+        &mut self,
+        method: Provider,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<WorkspaceRow> {
+        let mut row = self.engine.model().workspace().cloned()?;
+        row.providers.retain(|kept| *kept != method);
         if on {
             row.providers.push(method);
-        } else {
-            row.providers.retain(|kept| *kept != method);
         }
         // Which one opened this sign-in only the server knows; it refuses to turn that one off.
         if !can_keep_only(&row.providers, None) {
-            return self.show_toast("Keep at least one way to sign in", cx);
+            self.show_toast("Keep at least one way to sign in", cx);
+            return None;
         }
-        let now = if on { "on" } else { "off" };
-        self.set_security(row, format!("{} sign-in is {now}", method.name()), cx);
+        Some(row)
+    }
+
+    fn toggle_method(&mut self, method: Provider, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.engine.model();
+        let on = !(model.workspace()).is_some_and(|row| row.providers.contains(&method));
+        drop(model);
+        let Some(row) = self.with_method(method, on, cx) else {
+            return;
+        };
+        let name = method.name();
+        if on {
+            return self.set_security(row, format!("{name} sign-in is on"), cx);
+        }
+        let question = Question {
+            title: format!("Turn off {name} sign-in?"),
+            text: "People who only sign in this way can’t get in until it is on again.".to_owned(),
+            verb: "Turn off",
+            icon: Icon::DatesLocked,
+        };
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            // Read again: someone else may have changed the settings meanwhile.
+            if let Some(row) = this.with_method(method, false, cx) {
+                this.set_security(row, format!("{name} sign-in is off"), cx);
+            }
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     fn set_idle(&mut self, days: Option<u16>, cx: &mut Context<Self>) {
@@ -92,11 +122,26 @@ impl Workspace {
 
     pub(super) fn ask_devices(&mut self, cx: &mut Context<Self>) {
         self.fetch(
-            |people| &mut people.devices,
+            |this| Some(&mut this.people.as_mut()?.devices),
             Duration::ZERO,
             async move |auth, token, _| auth.sessions(&token).await,
             cx,
         );
+    }
+
+    fn ask_end_device(session: SessionRow, window: &mut Window, cx: &mut Context<Self>) {
+        let question = Question {
+            title: format!("Sign out of {}?", device_name(&session)),
+            text:
+                "It has to sign in again. Changes on it that have not reached the server yet are sent after that."
+                    .to_owned(),
+            verb: "Sign out",
+            icon: Icon::LogOut,
+        };
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            this.end_device(&session, cx);
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     /// Signs one of my other devices out.
@@ -130,15 +175,14 @@ pub(super) fn render(
     let line = "Sign-in rules for everyone in the workspace.";
     let row = this.engine.model().workspace().cloned();
     let rules = row.map(|row| {
-        kit::zone("settings-security", p, |_, page| {
-            rules(this, &row, page, window, cx)
+        kit::paged(p, |page| {
+            kit::part("Sign-in", rules(this, &row, page, window, cx))
         })
     });
-    kit::section("Security", line, None, p)
-        .children(rules)
-        .child(kit::zone("settings-devices", p, |_, page| {
-            kit::part("Where you’re signed in", devices(this, page, cx))
-        }))
+    let devices = kit::paged(p, |page| {
+        kit::part("Where you’re signed in", devices(this, page, cx))
+    });
+    kit::section("Security", line, None, p).child(kit::columns(rules, [devices]))
 }
 
 fn rules(
@@ -152,8 +196,8 @@ fn rules(
         let method = *method;
         let name = format!("{} sign-in", method.name());
         let on = row.providers.contains(&method);
-        let press = move |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| {
-            this.toggle_method(method, cx);
+        let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+            this.toggle_method(method, window, cx);
         };
         let id = format!("sign-in-{}", method.name().to_lowercase());
         let switch = kit::switch(id, name.clone(), on, page, press, cx);
@@ -244,8 +288,8 @@ fn device(
         row.child(here_pill(page))
     } else {
         let session = session.clone();
-        let end = move |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| {
-            this.end_device(&session, cx);
+        let end = move |_: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+            Workspace::ask_end_device(session.clone(), window, cx);
         };
         let label = format!("Sign out of {name}");
         row.child(kit::button(format!("end-device-{at}"), label, page, end, cx).child("Sign out"))

@@ -27,7 +27,9 @@ use protocol::{ActivityField, ActivityRow, CommentRow, IssueRow, Op};
 use uuid::Uuid;
 
 use super::{
-    CommentOnIssue, DeleteComment, EditComment, ReactToComment, ReplyToComment, Workspace, mention,
+    CommentOnIssue, DeleteComment, EditComment, ReactToComment, ReplyToComment, Workspace,
+    confirm::{self, Question},
+    mention,
     panel::{Aim, priority_label, type_label},
     picker::{Choice, Picker, Value},
     planning,
@@ -35,6 +37,7 @@ use super::{
 };
 use crate::{
     components::segmented::{self, Size},
+    icons::Icon,
     motion, shell, spots, theme,
     ui::{self, tokens},
 };
@@ -383,7 +386,7 @@ impl Workspace {
     }
 
     /// Shift+Delete: deletes the comment, with Undo; its author or an admin may.
-    fn delete_comment(&mut self, id: CommentId, cx: &mut Context<Self>) {
+    fn delete_comment(&mut self, id: CommentId, window: &mut Window, cx: &mut Context<Self>) {
         let allowed = {
             let model = self.engine.model();
             let Some(comment) = model.comment(id).filter(|comment| !comment.archived) else {
@@ -396,10 +399,19 @@ impl Workspace {
         if !allowed {
             return self.show_toast("You can delete only your own comments.", cx);
         }
+        let question = Question {
+            title: "Delete this comment?".to_owned(),
+            text: "Nobody can read it any more.".to_owned(),
+            verb: "Delete",
+            icon: Icon::Trash,
+        };
         let op = Op::ArchiveComment { id, archived: true };
-        if let Some(step) = self.edit(vec![op], cx) {
-            self.show_undo("Comment deleted.", step, cx);
-        }
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            if let Some(step) = this.edit(vec![op], cx) {
+                this.show_undo("Comment deleted.", step, cx);
+            }
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     /// Shift+R: a picker of reactions; picking one adds it, or removes it if it is yours.
@@ -1126,8 +1138,8 @@ fn comment(
         .on_action(cx.listener(move |this, _: &EditComment, window, cx| {
             this.edit_comment(id, window, cx);
         }))
-        .on_action(cx.listener(move |this, _: &DeleteComment, _, cx| {
-            this.delete_comment(id, cx);
+        .on_action(cx.listener(move |this, _: &DeleteComment, window, cx| {
+            this.delete_comment(id, window, cx);
         }))
         .flex_1()
         .min_w_0()
@@ -1236,9 +1248,10 @@ fn comment_actions(
             ))
         })
         .when(live && rights != Rights::Nothing, |actions| {
-            actions.child(
-                button("delete", "Delete")
-                    .on_click(cx.listener(move |this, _, _, cx| this.delete_comment(id, cx))),
-            )
+            actions.child(button("delete", "Delete").on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.delete_comment(id, window, cx);
+                },
+            )))
         })
 }

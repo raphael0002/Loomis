@@ -12,12 +12,11 @@ use crate::{
     components::charts::{
         THIN,
         area::{self, Area, Line, Look, Step},
-        card::{card, card_head, none, row},
+        card::{self, card, card_head, none, row},
         donut::{self, Donut, Part},
     },
     motion,
-    scale::px,
-    theme::{Palette, wave::zone},
+    theme::Palette,
     ui::{
         self,
         tokens::{self, PageColors},
@@ -130,16 +129,9 @@ fn split_card(
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
     let title = "What’s in it";
-    let shell = card("backlog-split", title, &page).h_full().child(
-        div()
-            .min_h(px(30.))
-            .flex()
-            .items_center()
-            .text_size(px(15.))
-            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-            .text_color(page.tx)
-            .child(title),
-    );
+    let shell = card("backlog-split", title, &page)
+        .h_full()
+        .child(card::title(title, &page));
     if items.is_empty() {
         return shell.child(none("backlog-split-empty", "Nothing here yet.", &page));
     }
@@ -198,13 +190,9 @@ pub(super) fn render(
 ) -> Div {
     let model = this.engine.model();
     let all: u32 = lists.iter().map(|list| points(list)).sum();
-    let size = zone("backlog-size", p, |p| {
-        size_card(project, (all, velocity), (&model, width), p, window, cx)
-    });
+    let size = size_card(project, (all, velocity), (&model, width), p, window, cx);
     let items: Vec<&Item> = lists.into_iter().flatten().collect();
-    let split = zone("backlog-split", p, |p| {
-        split_card(project, &items, p, window, cx)
-    });
+    let split = split_card(project, &items, p, window, cx);
     let cells = [
         motion::rise_over("backlog-size-in", size, 0, 300).into_any_element(),
         motion::rise_over("backlog-split-in", split, 40, 300).into_any_element(),
