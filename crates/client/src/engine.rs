@@ -461,8 +461,10 @@ impl Engine {
     }
 
     /// Loads messages by id, such as one a link points to; `Model::message` has each once it is
-    /// here. Those named by Saved and Activity load by themselves. Does nothing offline.
+    /// here, and `Model::is_absent` says which the server has not got. Those named by Saved and
+    /// Activity load by themselves. Does nothing offline.
     pub fn load_messages(&self, ids: Vec<MessageId>) {
+        self.shared.model().expect_messages(&ids);
         self.tell(Command::Messages(MessageScope::Exactly { ids }, None));
     }
 

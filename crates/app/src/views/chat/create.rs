@@ -166,7 +166,9 @@ impl Workspace {
         match (pick, value) {
             (Pick::Person, Value::Assignee(Some(user))) => self.message_person(user, window, cx),
             (Pick::Share(id), Value::Channel(channel)) => self.share(id, channel, window, cx),
-            (Pick::Task(id), Value::Project(project)) => self.make_task(id, project, cx),
+            (Pick::Task(id), Value::Project(project)) => {
+                self.ask_to_make_task(id, project, window, cx);
+            }
             (Pick::Card(place), Value::Parent(Some(issue))) => {
                 self.attach_card(place, Some(issue), window, cx);
             }

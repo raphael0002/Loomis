@@ -79,13 +79,16 @@ fn run(messages: &[&MessageRow], new_after: Option<i64>, me: UserId, days: bool)
 
 /// The part of `old` that `new` replaces, and how many lines come in its place: what the list
 /// measures again. The rest keeps its height and its place on the screen.
-pub(super) fn changed(old: &[Line], new: &[Line]) -> Option<(std::ops::Range<usize>, usize)> {
+pub(super) fn changed<T: PartialEq>(
+    old: &[T],
+    new: &[T],
+) -> Option<(std::ops::Range<usize>, usize)> {
     let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     if start == old.len() && start == new.len() {
         return None;
     }
     let most = old.len().min(new.len()) - start;
-    let same = |(a, b): &(&Line, &Line)| a == b;
+    let same = |(a, b): &(&T, &T)| a == b;
     let end = old.iter().rev().zip(new.iter().rev());
     let end = end.take(most).take_while(same).count();
     Some((start..old.len() - end, new.len() - end - start))

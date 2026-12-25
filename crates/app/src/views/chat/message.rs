@@ -3,7 +3,9 @@
 use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use client::Delivery;
-use domain::{AttachmentId, ChannelId, IssueId, MESSAGE_EMOJI, MessageId, StatusCategory, UserId};
+use domain::{
+    AttachmentId, ChannelId, Day, IssueId, MESSAGE_EMOJI, MessageId, StatusCategory, UserId,
+};
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, Div, Entity, FontWeight, Image, ObjectFit, Rgba,
     Role, SharedString, Stateful, Toggled, Window, component::input::TextareaState, div, img,
@@ -24,7 +26,7 @@ use crate::{
     motion,
     scale::px,
     shell, spots,
-    theme::{self, Palette, StatusLook, wave::zone},
+    theme::{self, Palette, StatusLook},
     ui::{
         self,
         tokens::{self, PageColors},
@@ -193,7 +195,8 @@ fn read(this: &Workspace, chat: &Chat, side: Side, id: MessageId, last: bool) ->
         _ if sending && offline => Some(WAITS),
         _ if !newest => None,
         _ if sending => Some("Sending"),
-        Delivery::Seen => Some("Seen"),
+        // What was read says nothing about threads.
+        Delivery::Seen if message.thread.is_none() => Some("Seen"),
         _ => Some("Sent"),
     };
     let name = |user: &UserId| {
@@ -326,20 +329,19 @@ pub(super) fn line(
         return div().into_any_element();
     };
     let last = log.is_last(at);
-    let key = SharedString::from(format!("chat-{}-line-{at}", side.name()));
     match line {
-        Line::Start => zone(key, &p, |p| div().child(talk::start(this, p))).into_any_element(),
+        Line::Start => div().child(talk::start(this, &p)).into_any_element(),
         Line::Day(day) => {
             let text = day_heading(day, today());
-            zone(key, &p, |p| divider(text, &tokens::page(p.mode))).into_any_element()
+            divider(day, text, &tokens::page(p.mode)).into_any_element()
         }
-        Line::New => zone(key, &p, |p| new_line(&tokens::page(p.mode))).into_any_element(),
+        Line::New => new_line(&tokens::page(p.mode)).into_any_element(),
         Line::Replies(count) => {
             let text = match count {
                 0 => "No replies yet".to_owned(),
                 count => replies_text(u32::try_from(count).unwrap_or(u32::MAX)),
             };
-            zone(key, &p, |p| replies_line(text, &tokens::page(p.mode))).into_any_element()
+            replies_line(text, &tokens::page(p.mode)).into_any_element()
         }
         Line::Message { id, head } => message(this, (side, id), (head, last), &p, window, cx),
     }
@@ -349,9 +351,9 @@ fn rule(ink: Rgba) -> Div {
     div().flex_1().h(px(1.)).bg(ink)
 }
 
-fn divider(text: String, page: &PageColors) -> Stateful<Div> {
+fn divider(day: Day, text: String, page: &PageColors) -> Stateful<Div> {
     div()
-        .id("chat-day")
+        .id(SharedString::from(format!("chat-day-{day}")))
         .w_full()
         .role(Role::Heading)
         .aria_label(text.clone())
@@ -438,16 +440,16 @@ fn message(
     let menu = chat.menu_on() == Some(spot);
     let active = chat.hovered == Some(spot) || menu || focus.contains_focused(window, cx);
     let flashing = chat.flash.as_ref().is_some_and(|(lit, _)| *lit == id);
+    let still = cx.reduce_motion();
     let rises = chat.log(side).rises(id, cx.background_executor().now());
-    let edited = chat.editing.as_ref().filter(|edit| edit.spot == spot);
-    let editor = edited.map(|edit| edit.input.clone());
+    let editor = chat.editing.get(&spot).map(|edit| edit.input.clone());
     let pictures: HashMap<AttachmentId, Arc<Image>> = shown
         .files
         .iter()
         .filter_map(|file| Some((file.id, Arc::clone(chat.pictures.get(&file.id)?))))
         .collect();
     let key = SharedString::from(format!("chat-{}-{id}", side.name()));
-    let row = zone(key.clone(), p, |p| {
+    let row = {
         let page = tokens::page(p.mode);
         let pad = match side {
             Side::Log => 24.,
@@ -480,7 +482,7 @@ fn message(
             .flex()
             .gap(px(12.))
             .when(active, |row| row.bg(page.row_hov))
-            .when(flashing, |row| row.child(flash(&key, page.info_bg)))
+            .when(flashing, |row| row.child(flash(&key, page.info_bg, still)))
             .child(spots::spot(Some(&focus)))
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                 if let Some(chat) = &mut this.chat
@@ -503,7 +505,7 @@ fn message(
             .child(body.1);
         let tools = active && !shown.deleted && !shown.sending;
         div().child(row.when(tools, |row| row.child(toolbar(&shown, spot, p, cx))))
-    });
+    };
     if rises {
         motion::rise_over(SharedString::from(format!("{key}-in")), row, 0, 220).into_any_element()
     } else {
@@ -511,12 +513,13 @@ fn message(
     }
 }
 
-/// The message's fill fading out after someone was sent to it.
-fn flash(key: &SharedString, fill: Rgba) -> impl IntoElement {
+/// The message's fill fading out after someone was sent to it; with Reduce motion it stays as it
+/// is until it goes.
+fn flash(key: &SharedString, fill: Rgba, still: bool) -> impl IntoElement + use<> {
     div().absolute().inset_0().bg(fill).with_animation(
         SharedString::from(format!("{key}-flash")),
         Animation::new(FLASH),
-        |fill, t| fill.opacity(1. - t),
+        move |fill, t| fill.opacity(if still { 1. } else { 1. - t }),
     )
 }
 
@@ -575,7 +578,7 @@ fn body(
         return (left, column.child(gone).children(answers(shown, p, cx)));
     }
     let text = match editor {
-        Some(input) => Some(super::compose::editor(&input, p, window, cx).into_any_element()),
+        Some(input) => Some(super::compose::editor(spot, &input, p, window, cx).into_any_element()),
         None => (!shown.text.text.is_empty()).then(|| {
             let ink = if shown.sending { page.mu } else { page.tx };
             let id = SharedString::from(format!("chat-text-{}-{}", spot.0.name(), shown.id));
@@ -603,7 +606,7 @@ fn body(
             shown
                 .shared
                 .as_ref()
-                .map(|shared| passed_on(shared, spot.0, &page, cx)),
+                .map(|shared| passed_on(shared, spot, &page, cx)),
         )
         .children(images)
         .when(!files.is_empty(), |column| {
@@ -677,7 +680,7 @@ fn tag(shown: &Shown, page: &PageColors) -> Option<Div> {
 /// What another message said, passed on here; pressing it goes to that message.
 fn passed_on(
     shared: &Shared,
-    side: Side,
+    (side, within): Spot,
     page: &PageColors,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
@@ -685,7 +688,7 @@ fn passed_on(
     let hov = page.hov;
     div()
         .id(SharedString::from(format!(
-            "chat-shared-{}-{id}",
+            "chat-shared-{}-{within}",
             side.name()
         )))
         .role(Role::Button)
@@ -710,7 +713,7 @@ fn passed_on(
         )
         .child(
             text::draw(
-                SharedString::from(format!("chat-shared-text-{}-{id}", side.name())),
+                SharedString::from(format!("chat-shared-text-{}-{within}", side.name())),
                 &shared.text,
                 page,
                 opener(cx),

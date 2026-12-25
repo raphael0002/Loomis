@@ -14,7 +14,7 @@ use gpui_kit::{
     canvas, deferred, div, point, prelude::*,
 };
 
-use super::{Forced, Mode, Palette, palette, sync, system};
+use super::{Forced, Mode, palette, sync, system};
 use crate::{motion, scale::px, spots};
 
 /// The spot of the title bar's theme button.
@@ -325,15 +325,6 @@ fn reach(from: Point<Pixels>, size: Size<Pixels>) -> Pixels {
     let across = from.x.max(size.width - from.x);
     let down = from.y.max(size.height - from.y);
     gpui_kit::px(f32::from(across).hypot(f32::from(down)))
-}
-
-/// A part of the page. The front is drawn over them all, so it only draws it.
-pub(crate) fn zone<E>(
-    _key: impl Into<gpui_kit::ElementId>,
-    p: &Palette,
-    draw: impl FnOnce(&Palette) -> E,
-) -> E {
-    draw(p)
 }
 
 #[cfg(test)]

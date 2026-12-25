@@ -106,12 +106,19 @@ pub fn can_create_channel(actor: &Actor, kind: ChannelKind) -> bool {
     kind != ChannelKind::Direct && !actor.kind.guest() && allowed(actor, Permission::CreateChannels)
 }
 
-/// Starting a conversation with one other person: a guest answers, but does not begin one.
+/// Beginning conversations at all: a guest answers, but does not begin one.
+pub fn can_start_chats(actor: &Actor) -> bool {
+    actor.status == MembershipStatus::Active && !actor.kind.guest()
+}
+
+/// Starting a conversation with one other person.
 pub fn can_open_direct(actor: &Actor, other: UserId, status: MembershipStatus) -> bool {
-    actor.status == MembershipStatus::Active
-        && !actor.kind.guest()
-        && other != actor.user
-        && status == MembershipStatus::Active
+    can_start_chats(actor) && other != actor.user && status == MembershipStatus::Active
+}
+
+/// Bringing people into a channel at all; [`can_add_to_channel`] says whom.
+pub fn can_add_people(actor: &Actor, room: Room) -> bool {
+    room.kind != ChannelKind::Direct && !actor.kind.guest() && can_read_channel(actor, room)
 }
 
 /// Bringing `person`, who may be the actor, into a channel.
@@ -121,8 +128,7 @@ pub fn can_add_to_channel(
     person: RoleKind,
     status: MembershipStatus,
 ) -> bool {
-    can_read_channel(actor, room)
-        && !actor.kind.guest()
+    can_add_people(actor, room)
         && status == MembershipStatus::Active
         && match room.kind {
             ChannelKind::Public | ChannelKind::Private => !person.guest(),

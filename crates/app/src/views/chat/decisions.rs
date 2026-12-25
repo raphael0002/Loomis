@@ -1,7 +1,7 @@
 //! The decision log: every message marked as a decision, in every channel this person sees, in one
 //! list with its own search. It stands in the conversation's place.
 use client::Connection;
-use domain::{DECISIONS_SHOWN, MessageId};
+use domain::MessageId;
 use gpui_kit::{
     AnyElement, Div, Entity, Focusable as _, FontWeight, ListAlignment, ListState, Role,
     SharedString, Stateful, Subscription, Window,
@@ -11,7 +11,7 @@ use gpui_kit::{
     transparent_black,
 };
 
-use super::{Room, Tab, Who, Workspace, message, place_name, search_field, talk, who};
+use super::{Room, Tab, Who, Workspace, message, place_name, read, search_field, talk, who};
 use crate::{
     icons::Icon,
     scale::px,
@@ -89,7 +89,6 @@ impl Workspace {
         }
         chat.open = None;
         chat.thread = None;
-        chat.editing = None;
         chat.hovered = None;
         chat.seek = None;
         chat.reading = true;
@@ -98,8 +97,14 @@ impl Workspace {
         self.focus_decisions(window, cx);
     }
 
-    /// The list is what the model has and the search finds.
-    pub(super) fn follow_decisions(&mut self, version: u64) {
+    /// The list is what the model has and the search finds. When it changes by itself it stays
+    /// where it was scrolled to, and the keyboard goes to the next decision if its own is gone.
+    pub(super) fn follow_decisions(
+        &mut self,
+        version: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(log) = self.decision_log() else {
             return;
         };
@@ -126,15 +131,23 @@ impl Workspace {
             let ids: Vec<MessageId> = decided.into_iter().filter(holds).map(|m| m.id).collect();
             (all, ids)
         };
+        let on = self.focused_decision(window);
         let Some(log) = self.decision_log() else {
             return;
         };
-        if log.ids != ids {
+        let searched = (log.made_of.as_ref()).is_none_or(|(_, was)| *was != query);
+        if searched {
             log.scroll.reset(ids.len());
+        } else if let Some((gone, count)) = read::changed(&log.ids, &ids) {
+            log.scroll.splice(gone, count);
         }
+        let lost = on.filter(|at| !ids.contains(&log.ids[*at]));
         log.made_of = now;
         log.ids = ids;
         log.all = all;
+        if let Some(at) = lost {
+            self.focus_decision(at, window, cx);
+        }
     }
 
     pub(super) fn focus_decisions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -145,6 +158,15 @@ impl Workspace {
         }
     }
 
+    fn focused_decision(&self, window: &Window) -> Option<usize> {
+        let chat = self.chat.as_ref()?;
+        let log = chat.decisions.as_ref()?;
+        log.ids.iter().position(|id| {
+            let row = chat.places.get(&row_name(*id));
+            row.is_some_and(|row| row.is_focused(window))
+        })
+    }
+
     /// J and K, the arrows: `rows` further from the decision with the keyboard, or onto the first.
     /// False when the log is closed or empty.
     pub(super) fn step_decision(
@@ -153,18 +175,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let on = self.focused_decision(window);
+        let next = on.map_or(0, |at| at.saturating_add_signed(rows));
+        self.focus_decision(next, window, cx)
+    }
+
+    /// The keyboard goes to the decision at `at`, or to the last one.
+    fn focus_decision(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(chat) = &mut self.chat else {
             return false;
         };
         let Some(log) = &chat.decisions else {
             return false;
         };
-        let on = log.ids.iter().position(|id| {
-            let row = chat.places.get(&row_name(*id));
-            row.is_some_and(|row| row.is_focused(window))
-        });
-        let next = on.map_or(0, |at| at.saturating_add_signed(rows));
-        let next = next.min(log.ids.len().saturating_sub(1));
+        let next = at.min(log.ids.len().saturating_sub(1));
         let Some(id) = log.ids.get(next).copied() else {
             return false;
         };
@@ -252,12 +276,9 @@ pub(super) fn entry(
 }
 
 /// What the list leaves out, if anything.
-fn left_out(complete: bool, online: bool, all: usize) -> Option<String> {
+fn left_out(complete: bool, cut: bool, online: bool, all: usize) -> Option<String> {
     match (complete, online) {
-        (true, _) if all >= usize::from(DECISIONS_SHOWN) => {
-            Some(format!("These are the latest {DECISIONS_SHOWN} decisions."))
-        }
-        (true, _) => None,
+        (true, _) => cut.then(|| format!("These are the latest {all} decisions.")),
         (false, true) => Some("Older decisions are on their way.".to_owned()),
         (false, false) => {
             Some("You’re offline. Only the decisions already on this computer are here.".to_owned())
@@ -294,11 +315,12 @@ pub(super) fn pane(
     let page = tokens::page(p.mode);
     // The sample workspace has all it will ever have.
     let complete = cfg!(feature = "demo") || this.engine.model().has_decisions();
+    let cut = this.engine.model().has_more_decisions();
     let online = this.engine.watch().borrow().connection == Connection::Online;
     let log = this.chat.as_ref()?.decisions.as_ref()?;
     let (search, scroll) = (log.search.clone(), log.scroll.clone());
     let nothing = (log.ids.is_empty()).then(|| nothing(log, complete, online));
-    let note = left_out(complete, online, log.all).filter(|_| nothing.is_none());
+    let note = left_out(complete, cut, online, log.all).filter(|_| nothing.is_none());
     let list = match nothing {
         Some((title, line)) => kit::nothing(title, line, &page).into_any_element(),
         None => gpui_kit::list(

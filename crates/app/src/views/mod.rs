@@ -206,7 +206,8 @@ const CONTEXT: &str = "Workspace";
 const TOAST_FOR: Duration = Duration::from_millis(2400);
 
 pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys(commands::bindings(CONTEXT, thread::CONTEXT));
+    // Not while a message is being changed: its field is inside its row.
+    cx.bind_keys(commands::bindings(CONTEXT, "Comment && !Input"));
     cx.bind_keys(chat::bindings());
     // A filter field would otherwise take the arrows for its own cursor.
     cx.bind_keys([
@@ -588,6 +589,8 @@ impl Workspace {
         if let Some(text) = text {
             self.show_toast(text, cx);
         }
+        self.put_back(&refused, window, cx);
+        self.follow_wanted(window, cx);
         self.follow_name(window, cx);
         self.run_hook_jobs(cx);
         self.announce_arrivals(window, cx);
@@ -1694,6 +1697,10 @@ fn subject(op: &Op, model: &client::Model) -> Option<String> {
     match op {
         Op::CreateIssue { title, .. } => Some(title.clone()),
         Op::CreateProject { name, .. } => Some(name.clone()),
+        Op::PostMessage { channel, .. } => Some(format!(
+            "Your message {}",
+            chat::place_name(model, *channel)
+        )),
         Op::UpdateIssue { id, .. }
         | Op::MoveIssue { id, .. }
         | Op::PurgeIssue { id }
@@ -1727,6 +1734,9 @@ fn refusals(refused: &[client::Rejection], name: impl Fn(&Op) -> Option<String>)
                 RejectCode::Conflict,
             ) => {
                 "The sprint changed meanwhile, or another one has those days. The change was undone."
+            }
+            (Op::PostMessage { share: None, .. }, _) => {
+                "The server did not take it. What you wrote is back where you wrote it."
             }
             (Op::SetSecurity { .. }, RejectCode::Invalid) => {
                 "You signed in that way yourself, so it stays on."

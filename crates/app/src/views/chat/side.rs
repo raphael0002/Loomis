@@ -18,7 +18,7 @@ use crate::{
     icons::Icon,
     motion,
     scale::px,
-    theme::{self, Palette, StatusLook, wave::zone},
+    theme::{self, Palette, StatusLook},
     ui::{
         self,
         tokens::{self, PageColors},
@@ -96,26 +96,29 @@ fn date(ms: i64) -> String {
 /// The tasks on and in the messages of `channel` that are here, the newest first.
 fn tasks(model: &client::Model, channel: ChannelId) -> Vec<Task> {
     let mut found: Vec<IssueId> = Vec::new();
-    let mut add = |id: IssueId| {
-        if !found.contains(&id) && found.len() < LISTED {
-            found.push(id);
-        }
-    };
     for message in model.messages(channel).into_iter().rev() {
+        if found.len() >= LISTED {
+            break;
+        }
         if message.deleted {
             continue;
         }
-        message.card.into_iter().for_each(&mut add);
+        let mut named: Vec<IssueId> = message.card.into_iter().collect();
         // Reading every text is slow; a key has a dash in it.
         if message.text.contains('-') {
             let rich = message::rich(model, &message.text, &message.mentions);
-            for (_, mark) in rich.marks {
-                if let super::text::Mark::Task(id) = mark {
-                    add(id);
-                }
+            named.extend(rich.marks.into_iter().filter_map(|(_, mark)| match mark {
+                super::text::Mark::Task(id) => Some(id),
+                _ => None,
+            }));
+        }
+        for id in named {
+            if !found.contains(&id) {
+                found.push(id);
             }
         }
     }
+    found.truncate(LISTED);
     let row = |id: IssueId| {
         let issue = model.issue(id)?;
         let state = model.states().find(|state| state.id == issue.state);
@@ -190,7 +193,6 @@ fn read(this: &Workspace, channel: ChannelId) -> Option<Details> {
         Some(creator) => format!("Made by {} · {}", creator.name, date(row.created_ms)),
         None => format!("Made {}", date(row.created_ms)),
     };
-    let direct = row.kind == ChannelKind::Direct;
     Some(Details {
         title: channel_title(&model, row),
         topic: row.topic.clone(),
@@ -202,7 +204,7 @@ fn read(this: &Workspace, channel: ChannelId) -> Option<Details> {
         files: files.collect(),
         people,
         manages: domain::can_manage_channel(&actor, room, row.creator),
-        adds: !direct && !actor.kind.guest() && domain::can_read_channel(&actor, room),
+        adds: domain::can_add_people(&actor, room),
         leaves: room.member && domain::can_remove_from_channel(&actor, room, row.creator, me),
     })
 }
@@ -234,7 +236,7 @@ fn frame(
             .border_color(page.b1)
             .into_any_element();
     }
-    let ground = zone(id, p, |p| div().bg(tokens::page(p.mode).bg));
+    let ground = div().bg(tokens::page(p.mode).bg);
     let ground = ground.absolute().inset_0();
     let panel = panel.relative().occlude();
     let place = div().absolute().top_0().bottom_0().right_0();
@@ -337,9 +339,7 @@ pub(super) fn thread(
 ) -> Option<AnyElement> {
     this.engine.model().message(first)?;
     let line = place_line(this, channel)?;
-    let head = zone("chat-thread-head", p, |p| {
-        header("Thread", line, Workspace::close_answers, p, cx)
-    });
+    let head = header("Thread", line, Workspace::close_answers, p, cx);
     let log = talk::log(this, Side::Thread, p, cx)?;
     let typing = talk::typing(this, Side::Thread, p);
     let composer = this.writing(Side::Thread, true, p, window, cx);
@@ -374,9 +374,7 @@ pub(super) fn details(
         details
     };
     let line = place_line(this, channel)?;
-    let head = zone("chat-details-head", p, |p| {
-        header("Details", line, Workspace::toggle_details, p, cx)
-    });
+    let head = header("Details", line, Workspace::toggle_details, p, cx);
     let parts = [
         about(channel, &details, p, cx),
         details.notify.map(|notify| heard(notify, p, cx)),
@@ -431,7 +429,7 @@ fn about(
             "A client reads this channel. Keep internal talk out of it."
         }
     };
-    Some(zone("chat-about", p, |p| {
+    Some({
         let page = tokens::page(p.mode);
         let line = |text: String, ink: Rgba| {
             div()
@@ -481,11 +479,11 @@ fn about(
                     ))
                     .child(line(details.made.clone(), page.mu)),
             )
-    }))
+    })
 }
 
 fn heard(notify: Notify, p: &Palette, cx: &mut Context<Workspace>) -> Div {
-    zone("chat-heard", p, |p| {
+    {
         let page = tokens::page(p.mode);
         let press = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
             this.open_chat_menu(Kind::Notify, None, window, cx);
@@ -501,14 +499,14 @@ fn heard(notify: Notify, p: &Palette, cx: &mut Context<Workspace>) -> Div {
             )
             .w_full(),
         )
-    })
+    }
 }
 
 fn kept(details: &Details, p: &Palette, cx: &mut Context<Workspace>) -> Option<Div> {
     if details.kept.is_empty() {
         return None;
     }
-    Some(zone("chat-kept", p, |p| {
+    Some({
         let page = tokens::page(p.mode);
         let cards = details.kept.iter().map(|kept| {
             let id = kept.id;
@@ -564,7 +562,7 @@ fn kept(details: &Details, p: &Palette, cx: &mut Context<Workspace>) -> Option<D
         });
         let cards: Vec<_> = cards.collect();
         section("Pinned and decided", &page).children(cards)
-    }))
+    })
 }
 
 /// A row that reaches 8 px past the section at both sides, as its hover does.
@@ -612,7 +610,7 @@ fn mentioned_tasks(details: &Details, p: &Palette, cx: &mut Context<Workspace>) 
     if details.tasks.is_empty() {
         return None;
     }
-    Some(zone("chat-tasks", p, |p| {
+    Some({
         let page = tokens::page(p.mode);
         let mut list = div();
         for task in &details.tasks {
@@ -653,14 +651,14 @@ fn mentioned_tasks(details: &Details, p: &Palette, cx: &mut Context<Workspace>) 
             );
         }
         section("Tasks mentioned here", &page).child(list)
-    }))
+    })
 }
 
 fn files(details: &Details, p: &Palette, cx: &mut Context<Workspace>) -> Option<Div> {
     if details.files.is_empty() {
         return None;
     }
-    Some(zone("chat-files", p, |p| {
+    Some({
         let page = tokens::page(p.mode);
         let rows = details.files.iter().map(|file| {
             let (id, name) = (file.id, SharedString::from(file.name.clone()));
@@ -678,7 +676,7 @@ fn files(details: &Details, p: &Palette, cx: &mut Context<Workspace>) -> Option<
         });
         let rows: Vec<_> = rows.collect();
         section("Files", &page).child(div().children(rows))
-    }))
+    })
 }
 
 fn people(channel: ChannelId, details: &Details, p: &Palette, cx: &mut Context<Workspace>) -> Div {
@@ -687,7 +685,7 @@ fn people(channel: ChannelId, details: &Details, p: &Palette, cx: &mut Context<W
         (_, 1) => "1 member".to_owned(),
         (_, count) => format!("{count} members"),
     };
-    zone("chat-people", p, |p| {
+    {
         let page = tokens::page(p.mode);
         let rows = details.people.iter().map(|person| {
             let user = person.user;
@@ -748,7 +746,7 @@ fn people(channel: ChannelId, details: &Details, p: &Palette, cx: &mut Context<W
                 )
             })
             .child(div().children(rows))
-    })
+    }
 }
 
 /// Leaving and archiving.
@@ -762,7 +760,7 @@ fn ending(
         return None;
     }
     let name = details.title.clone();
-    Some(zone("chat-ending", p, |p| {
+    Some({
         let page = tokens::page(p.mode);
         let leave =
             move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
@@ -799,7 +797,7 @@ fn ending(
                     .child("Archive channel"),
                 )
             })
-    }))
+    })
 }
 
 impl Workspace {

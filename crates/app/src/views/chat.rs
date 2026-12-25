@@ -31,7 +31,7 @@ use crate::{
     icons::Icon,
     scale::px,
     spots,
-    theme::{self, Palette, wave::zone},
+    theme::{self, Palette},
     ui::{
         self, Button,
         tokens::{self, PageColors},
@@ -89,6 +89,9 @@ const TIGHT: f32 = 720.;
 const SINGLE: f32 = 640.;
 /// The window is wide enough to show the details until someone closes them.
 const ROOMY: f32 = 1_100.;
+
+/// Said of a message the server has not got.
+const GONE: &str = "That message is not here. It may have been deleted.";
 
 /// Away once the window has been out of sight this long.
 const AWAY: Duration = Duration::from_mins(5);
@@ -156,6 +159,8 @@ pub(super) struct Chat {
     places: HashMap<SharedString, FocusHandle>,
     rows: HashMap<Spot, FocusHandle>,
     listed: Option<(u64, Rc<list::Listed>)>,
+    /// The messages a search found, and the model and the words it looked for.
+    found: Option<(u64, String, Rc<Vec<list::Brief>>)>,
     /// The channels on the screen, in order, for the arrows.
     shown: Vec<ChannelId>,
     slots: HashMap<UserId, usize>,
@@ -165,11 +170,15 @@ pub(super) struct Chat {
     decisions: Option<decisions::DecisionLog>,
     /// The last message read when the channel was opened: "New" goes after it.
     new_after: i64,
+    /// The last write that marked something read: one that could not be kept is not tried again.
+    tried: Option<Op>,
     /// A message to bring into view once it is here.
-    seek: Option<MessageId>,
+    seek: Option<Spot>,
+    wanted: Option<Wanted>,
     flash: Option<(MessageId, Task<()>)>,
     composers: HashMap<Place, compose::Composer>,
-    editing: Option<compose::Edit>,
+    /// Sent messages being changed; one out of sight waits like a draft.
+    editing: HashMap<Spot, compose::Edit>,
     hovered: Option<Spot>,
     menu: Menu<menus::Kind>,
     menu_at: Bounds<Pixels>,
@@ -193,6 +202,16 @@ pub(super) struct Counts {
     pub(super) activity: usize,
     /// Mentions, answers and direct messages: what the red badges count.
     pub(super) to_me: usize,
+}
+
+/// A message to go to that is not here yet.
+#[derive(Clone, Copy)]
+struct Wanted {
+    id: MessageId,
+    /// What told of it: read once the message shows.
+    notice: Option<NotificationId>,
+    /// The message the server was asked for: this one, or the first of its thread.
+    asked: MessageId,
 }
 
 /// Counts, and the state of the model they were read from.
@@ -356,16 +375,19 @@ impl Chat {
             places: HashMap::new(),
             rows: HashMap::new(),
             listed: None,
+            found: None,
             shown: Vec::new(),
             slots: HashMap::new(),
             log: talk::Log::new(),
             answers: talk::Log::new(),
             decisions: None,
             new_after: 0,
+            tried: None,
             seek: None,
+            wanted: None,
             flash: None,
             composers: HashMap::new(),
-            editing: None,
+            editing: HashMap::new(),
             hovered: None,
             menu: Menu::new(),
             menu_at: Bounds::default(),
@@ -423,7 +445,8 @@ impl Workspace {
         for (channel, unread) in model.unread_channels() {
             counts.messages += unread.messages;
             counts.to_me += if model.direct_with(channel).is_some() {
-                unread.messages
+                // Answers in its threads are not among its messages.
+                unread.messages.max(unread.to_me)
             } else {
                 unread.to_me
             };
@@ -464,11 +487,12 @@ impl Workspace {
     /// The Inbox opened on Messages or Saved: the open channel's row has the keyboard.
     pub(super) fn focus_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.follow_chat(window, cx);
+        let single = self.room(window).single;
         let Some(chat) = &mut self.chat else {
             return;
         };
         match chat.open {
-            Some(open) if chat.tab == Tab::Messages => {
+            Some(open) if chat.tab == Tab::Messages && !(single && chat.reading) => {
                 chat.place(list::row_name(open), cx).focus(window, cx);
             }
             _ => {
@@ -485,6 +509,7 @@ impl Workspace {
             chat.menu.close();
             chat.dialog = None;
             chat.hovered = None;
+            chat.wanted = None;
             self.engine.open_chat(None, None);
         }
     }
@@ -497,6 +522,7 @@ impl Workspace {
             return;
         }
         chat.tab = tab;
+        chat.wanted = None;
         chat.reading = false;
         chat.query.clear();
         chat.search
@@ -536,13 +562,14 @@ impl Workspace {
         chat.decisions = None;
         chat.open = Some(channel);
         chat.thread = None;
-        chat.editing = None;
         chat.hovered = None;
         chat.seek = None;
+        chat.wanted = None;
+        chat.tried = None;
         chat.new_after = new_after;
         chat.rows.clear();
         chat.log = talk::Log::new();
-        chat.log.wait(cx);
+        self.close_idle_edits(cx);
         self.engine.open_chat(Some(channel), None);
         cx.notify();
     }
@@ -559,8 +586,8 @@ impl Workspace {
         if chat.thread != Some(root) {
             chat.thread = Some(root);
             chat.answers = talk::Log::new();
-            chat.editing = None;
             self.engine.open_chat(chat.open, Some(root));
+            self.close_idle_edits(cx);
         }
         self.write_message(Side::Thread, window, cx);
         cx.notify();
@@ -588,24 +615,91 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let found = {
+        self.go_to(id, None, window, cx);
+    }
+
+    /// As [`Self::go_to_message`], for what `notice` tells of: it counts as read once the message
+    /// shows. A message that is not here is asked for, with the first of its thread, and shows
+    /// when it comes.
+    pub(super) fn go_to(
+        &mut self,
+        id: MessageId,
+        notice: Option<NotificationId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let was = self.chat.as_mut().and_then(|chat| chat.wanted.take());
+        let (found, missing, absent) = {
             let model = self.engine.model();
-            model.message(id).map(|m| (m.channel, m.thread))
+            let found = model.message(id).map(|m| (m.channel, m.thread));
+            let parts = [Some(id), found.and_then(|(_, thread)| thread)];
+            let mut parts = parts.into_iter().flatten();
+            let missing = parts.find(|id| model.message(*id).is_none());
+            let absent = missing.is_some_and(|id| model.is_absent(id));
+            (found, missing, absent)
         };
+        if let Some(asked) = missing {
+            let again = was.is_some_and(|was| was.asked == asked);
+            if again && absent {
+                return self.show_toast(GONE, cx);
+            }
+            if self.engine.watch().borrow().connection != client::Connection::Online {
+                let text = "That message is not on this computer. Try again when you are online.";
+                return self.show_toast(text, cx);
+            }
+            if !again {
+                self.engine.load_messages(vec![asked]);
+            }
+            if let Some(chat) = &mut self.chat {
+                chat.wanted = Some(Wanted { id, notice, asked });
+            }
+            return;
+        }
         let Some((channel, thread)) = found else {
-            self.engine.load_messages(vec![id]);
-            return self.show_toast("That message is not here. It may have been deleted.", cx);
-        };
-        self.turn_to(channel, cx);
-        let Some(chat) = &mut self.chat else {
             return;
         };
-        chat.reading = true;
-        chat.seek = Some(id);
-        if let Some(root) = thread {
-            self.open_answers(root, window, cx);
+        if let Some(notice) = notice {
+            let ids = vec![notice];
+            self.mutate(Op::ReadNotifications { ids, read: true }, cx);
+        }
+        let closed = {
+            let model = self.engine.model();
+            match model.channel(channel) {
+                Some(row) if row.archived => {
+                    let name = channel_title(&model, row);
+                    Some(format!("That message is in #{name}, which is archived."))
+                }
+                Some(_) => None,
+                None => Some(GONE.to_owned()),
+            }
+        };
+        if let Some(why) = closed {
+            return self.show_toast(why, cx);
+        }
+        self.turn_to(channel, cx);
+        let side = thread.map_or(Side::Log, |_| Side::Thread);
+        let single = self.room(window).single;
+        if let Some(chat) = &mut self.chat {
+            if single && side == Side::Log {
+                // The thread and the details would lie over it.
+                chat.thread = None;
+                chat.details = chat.details.map(|_| false);
+            }
+            chat.reading = true;
+            chat.seek = Some((side, id));
+        }
+        match thread {
+            Some(root) => self.open_answers(root, window, cx),
+            None => self.write_message(Side::Log, window, cx),
         }
         self.flash(id, cx);
+    }
+
+    /// Goes to the message someone asked for once it is here, or says that it never will be.
+    pub(super) fn follow_wanted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(wanted) = self.chat.as_ref().and_then(|chat| chat.wanted) {
+            self.go_to(wanted.id, wanted.notice, window, cx);
+        }
     }
 
     fn flash(&mut self, id: MessageId, cx: &mut Context<Self>) {
@@ -673,7 +767,7 @@ impl Workspace {
             chat.open = None;
         }
         if chat.decisions.is_some() {
-            self.follow_decisions(version);
+            self.follow_decisions(version, window, cx);
         } else if chat.open.is_none() {
             let first = chat.listed.as_ref().and_then(|(_, listed)| listed.first());
             chat.reading &= first.is_some();
@@ -717,14 +811,19 @@ impl Workspace {
         }
     }
 
-    /// Whether `side` is on the screen of a window in front.
+    /// Whether `side` is on the screen of a window in front. With room for one pane the thread,
+    /// the details and the task sheet each cover the messages.
     fn reads(&self, side: Side, window: &Window) -> bool {
-        let room = self.room(window);
+        let single = self.room(window).single;
         window.is_window_active()
             && self.chat_shown()
+            && !(single && self.panel.is_some())
             && (self.chat.as_ref()).is_some_and(|chat| match side {
-                Side::Log => !room.single || (chat.reading && chat.thread.is_none()),
-                Side::Thread => chat.thread.is_some() && (!room.single || chat.reading),
+                Side::Log => {
+                    let covered = chat.thread.is_some() || self.asked_details();
+                    !single || (chat.reading && !covered)
+                }
+                Side::Thread => chat.thread.is_some() && (!single || chat.reading),
             })
     }
 
@@ -775,7 +874,8 @@ impl Workspace {
 
     fn toggle_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self.details_shown(window);
-        if let Some(chat) = &mut self.chat {
+        // The decision log has none.
+        if let Some(chat) = self.chat.as_mut().filter(|chat| chat.open.is_some()) {
             // A thread stands in their place: the button brings them back.
             let covered = chat.thread.take().is_some();
             chat.details = Some(covered || !shown);
@@ -784,11 +884,15 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The cursor goes to the composer under `side`.
+    /// The cursor goes to the composer under `side`; where there is none, the list has the keyboard.
     fn write_message(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(place) = self.writing_place(side) {
-            let input = self.composer(place, window, cx).input.clone();
-            input.update(cx, |input, cx| input.focus(window, cx));
+        let place = self.writing_place(side);
+        match place.filter(|place| self.writes(*place) == Some((true, false))) {
+            Some(place) => {
+                let input = self.composer(place, window, cx).input.clone();
+                input.update(cx, |input, cx| input.focus(window, cx));
+            }
+            None => self.focus_chat(window, cx),
         }
         cx.notify();
     }
@@ -998,7 +1102,7 @@ pub(super) fn head(
     let chat = this.chat.as_ref()?;
     let (tab, tabs) = (chat.tab, chat.tabs.clone());
     let activity = tab == Tab::Activity;
-    Some(zone("inbox-head", p, |p| {
+    Some({
         let page = tokens::page(p.mode);
         div()
             .pt(px(20.))
@@ -1061,7 +1165,7 @@ pub(super) fn head(
                 &page,
             ))
             .child(tab_row(&tabs, tab, counts, p, cx))
-    }))
+    })
 }
 
 fn search_field(
@@ -1144,7 +1248,14 @@ pub(super) fn render(
         return None;
     }
     this.follow_chat(window, cx);
-    if let Some(op) = this.reading_op(window) {
+    let tried = this.chat.as_ref().and_then(|chat| chat.tried.clone());
+    if let Some(op) = this
+        .reading_op(window)
+        .filter(|op| tried.as_ref() != Some(op))
+    {
+        if let Some(chat) = &mut this.chat {
+            chat.tried = Some(op.clone());
+        }
         // A write cannot start in the middle of a draw.
         cx.defer_in(window, move |this, _, cx| {
             this.mutate(op, cx);
@@ -1205,7 +1316,7 @@ pub(super) fn render(
 }
 
 fn nothing_open(p: &Palette) -> AnyElement {
-    zone("chat-nothing", p, |p| {
+    {
         let page = tokens::page(p.mode);
         div()
             .flex_1()
@@ -1217,7 +1328,7 @@ fn nothing_open(p: &Palette) -> AnyElement {
                 "Start one with New message or channel.",
                 &page,
             ))
-    })
+    }
     .into_any_element()
 }
 
@@ -1233,7 +1344,7 @@ impl Workspace {
         if chat.tab == Tab::Activity {
             return;
         }
-        if self.search_decisions(window, cx) {
+        if chat.tab == Tab::Messages && self.search_decisions(window, cx) {
             return;
         }
         let Some(chat) = &mut self.chat else {
@@ -1248,7 +1359,7 @@ impl Workspace {
     /// Whether this person may start a conversation or a channel at all: guests only answer.
     fn may_start(&self) -> bool {
         let actor = self.engine.model().actor(None);
-        actor.is_some_and(|actor| !actor.kind.guest())
+        actor.is_some_and(|actor| domain::can_start_chats(&actor))
     }
 
     /// Everything counts as read: every channel, and everything in Activity. Reading has no Undo.
@@ -1306,7 +1417,7 @@ impl Workspace {
             (Side::Thread, _, Some(root)) => MessageScope::Thread { root },
             _ => return,
         };
-        let near = chat.seek.is_some() || chat.log(side).near_top();
+        let near = chat.seek.is_some_and(|(at, _)| at == side) || chat.log(side).near_top();
         if near && self.engine.model().has_older_messages(&scope) {
             self.engine.load_older_messages(&scope);
         }
