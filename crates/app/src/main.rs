@@ -29,6 +29,7 @@ use gpui_kit::{
 use crate::shell::{Profile, Shell};
 
 const DEFAULT_SERVER: &str = "http://127.0.0.1:8080";
+const DEFAULT_PROFILE: &str = "default";
 
 /// Keeps the tokio runtime (sign-in, refresh) alive as long as the app.
 struct Runtime(
@@ -36,10 +37,6 @@ struct Runtime(
 );
 
 impl Global for Runtime {}
-
-/// 2026-12-11 09:00 UTC, the day the demo data was written for.
-#[cfg(feature = "demo")]
-const DEMO_NOW_MS: i64 = 1_796_979_600_000;
 
 struct Args {
     profile: String,
@@ -50,13 +47,7 @@ struct Args {
 /// `--profile <name>` keeps a separate sign-in and cache (two windows side by side);
 /// `--server <url>` picks the Loomis server, over the one saved on the sign-in screen; `--theme light|dark` overrides Windows' choice.
 fn args() -> Result<Args, String> {
-    // The demo keeps its own folder, away from the real sign-in and cache.
-    let mut profile = if cfg!(feature = "demo") {
-        "acme-demo"
-    } else {
-        "default"
-    }
-    .to_owned();
+    let mut profile = DEFAULT_PROFILE.to_owned();
     let mut server = String::new();
     let mut theme = String::new();
     let mut args = std::env::args().skip(1);
@@ -237,8 +228,6 @@ fn open<V: Render>(
     reason = "startup: a bundled asset that fails to load is a broken build"
 )]
 fn main() {
-    #[cfg(feature = "demo")]
-    client::set_now_ms(DEMO_NOW_MS);
     let ready = args().and_then(|args| prepare(&args).map(|ready| (args, ready)));
     // Held until the app quits: one window per profile.
     let (lock, ready) = match ready {
@@ -256,7 +245,11 @@ fn main() {
                     cx.set_global(theme::Forced(mode));
                 }
                 cx.set_global(Runtime(runtime));
-                let title = format!("Loomis ({})", args.profile);
+                let title = if args.profile == DEFAULT_PROFILE {
+                    "Loomis".to_owned()
+                } else {
+                    format!("Loomis ({})", args.profile)
+                };
                 open(cx, title, (1280., 800.), move |window, cx| {
                     cx.new(|cx| Shell::new(profile, window, cx))
                 });

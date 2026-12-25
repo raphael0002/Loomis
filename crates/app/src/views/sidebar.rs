@@ -1168,10 +1168,9 @@ fn profile_avatar(this: &Workspace, size: f32, p: &theme::Palette) -> Div {
         )
 }
 
-/// Whether the server hears this window. The sample workspace has no server and shows the
-/// design's green dot.
+/// Whether the server hears this window.
 fn online(this: &Workspace) -> bool {
-    cfg!(feature = "demo") || this.engine.watch().borrow().connection == client::Connection::Online
+    this.engine.watch().borrow().connection == client::Connection::Online
 }
 
 /// Says what the avatar's dot shows, for those who cannot see it.

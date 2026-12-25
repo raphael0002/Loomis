@@ -382,9 +382,7 @@ impl Workspace {
         if let Some(scope) = self.insights_of() {
             return vec![scope];
         }
-        // The demo's reports know no sprints.
-        let sprints = self.sprints.is_some() && cfg!(not(feature = "demo"));
-        if sprints || self.backlog.is_some() || self.budget.is_some() {
+        if self.sprints.is_some() || self.backlog.is_some() || self.budget.is_some() {
             return self.selected.map(InsightsOf::Project).into_iter().collect();
         }
         if self.reports.is_none() && self.home().is_none() {
@@ -403,24 +401,14 @@ impl Workspace {
             .collect()
     }
 
-    /// Keeps those reports loaded and no others; the demo reads its own.
-    pub(super) fn follow_insights(&mut self, cx: &mut Context<Self>) {
+    /// Keeps those reports loaded and no others.
+    pub(super) fn follow_insights(&mut self) {
         let wanted = self.insights_wanted();
         if wanted == self.watched {
             return;
         }
         self.watched.clone_from(&wanted);
-        #[cfg(not(feature = "demo"))]
         self.engine.open_insights(wanted);
-        #[cfg(feature = "demo")]
-        if let Err(error) = self
-            .engine
-            .open_seeded_insights(wanted, include_str!("../../assets/demo/insights.json"))
-        {
-            self.show_toast(error.to_string(), cx);
-        }
-        #[cfg(not(feature = "demo"))]
-        let _ = cx;
     }
 
     pub(super) fn open_insights(&mut self, window: &mut Window, cx: &mut Context<Self>) {

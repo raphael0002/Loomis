@@ -15,8 +15,6 @@ mod members;
 mod profile;
 mod rates;
 mod roles;
-#[cfg(feature = "demo")]
-mod sample;
 mod sections;
 mod security;
 pub(super) mod work;

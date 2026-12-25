@@ -761,8 +761,7 @@ impl Workspace {
             let issue = composer.card.and_then(|id| model.issue(id));
             issue.map(|issue| (issue_key(&model, issue), issue.title.clone()))
         };
-        let offline = self.engine.watch().borrow().connection != Connection::Online
-            && !cfg!(feature = "demo");
+        let offline = self.engine.watch().borrow().connection != Connection::Online;
         let input = composer.input.clone();
         let text = input.read(cx).value();
         let state = State {

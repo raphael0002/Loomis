@@ -188,7 +188,7 @@ fn read(this: &Workspace, chat: &Chat, side: Side, id: MessageId, last: bool) ->
     let mark = actor.is_some_and(|actor| domain::can_mark_message(&actor, room));
     let mine = message.author == me;
     let delivery = model.delivery(message);
-    let sending = mine && delivery == Delivery::Sending && !cfg!(feature = "demo");
+    let sending = mine && delivery == Delivery::Sending;
     let offline = this.engine.watch().borrow().connection != client::Connection::Online;
     let newest = mine && last && !message.deleted;
     let status = match delivery {
@@ -842,7 +842,6 @@ fn picture(
                 .rounded_t(px(11.))
                 .object_fit(ObjectFit::Cover),
         ),
-        None if cfg!(feature = "demo") => art.h(px(176.)).child(sample(&page)),
         None => art
             .h(px(96.))
             .items_center()
@@ -918,43 +917,6 @@ fn picture(
                     .size(px(28.)),
                 ),
         )
-}
-
-/// The sample workspace's picture: three columns of a pricing page.
-fn sample(page: &PageColors) -> Div {
-    let column = |tall: f32, main: bool| {
-        let (fill, strong, soft) = if main {
-            (page.acc_fill, page.onpri, page.onpri.opacity(0.5))
-        } else {
-            (page.card, page.b4, page.b2)
-        };
-        let bar = |wide: f32, tall: f32, ink: Rgba| {
-            div().w(relative(wide)).h(px(tall)).rounded(px(3.)).bg(ink)
-        };
-        div()
-            .flex_1()
-            .h(px(tall))
-            .rounded_t(px(9.))
-            .bg(fill)
-            .p(px(12.))
-            .flex()
-            .flex_col()
-            .gap(px(7.))
-            .child(bar(0.46, 6., strong))
-            .child(bar(0.7, 12., strong))
-            .child(bar(1., 5., soft))
-            .child(bar(0.82, 5., soft))
-    };
-    div()
-        .size_full()
-        .pt(px(22.))
-        .px(px(24.))
-        .flex()
-        .items_end()
-        .gap(px(12.))
-        .child(column(118., false))
-        .child(column(146., true))
-        .child(column(118., false))
 }
 
 /// The status on a task's card, which opens the list to change it.

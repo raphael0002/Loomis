@@ -273,7 +273,7 @@ impl Workspace {
             sections: HashMap::new(),
             thread: Thread::new(window, cx),
         });
-        self.watch_thread(issue, cx);
+        self.watch_thread(issue);
         cx.notify();
     }
 

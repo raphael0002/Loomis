@@ -146,19 +146,9 @@ impl Thread {
 }
 
 impl Workspace {
-    /// Loads `issue`'s comments and history, and keeps them current; the demo reads its own.
-    pub(super) fn watch_thread(&mut self, issue: IssueId, cx: &mut Context<Self>) {
-        #[cfg(not(feature = "demo"))]
+    /// Loads `issue`'s comments and history, and keeps them current.
+    pub(super) fn watch_thread(&mut self, issue: IssueId) {
         self.engine.open_thread(Some(issue));
-        #[cfg(feature = "demo")]
-        if let Err(error) = self
-            .engine
-            .open_seeded_thread(issue, include_str!("../../assets/demo/threads.json"))
-        {
-            self.show_toast(error.to_string(), cx);
-        }
-        #[cfg(not(feature = "demo"))]
-        let _ = cx;
     }
 
     /// No thread is loaded any more; an open Inbox loads its chosen one again.

@@ -272,15 +272,8 @@ const fn online_name(online: Online) -> &'static str {
     }
 }
 
-/// Whether `user` is at their computer. The sample workspace has no server to say so.
+/// Whether `user` is at their computer.
 fn online(model: &client::Model, user: UserId) -> Online {
-    if cfg!(feature = "demo") {
-        return match user.as_uuid().as_u128() % 16 {
-            4 => Online::Away,
-            6 | 7 => Online::Offline,
-            _ => Online::Active,
-        };
-    }
     model.online(user)
 }
 
@@ -325,16 +318,9 @@ fn tool(
         .child(spots::spot(None))
 }
 
-/// A new message's id, which holds when it was written. The demo's clock stands on the day its
-/// data was written for.
+/// A new message's id, which holds when it was written.
 fn message_id() -> MessageId {
-    if !cfg!(feature = "demo") {
-        return MessageId::from_uuid(Uuid::now_v7());
-    }
-    let ms = u64::try_from(client::now_ms()).unwrap_or_default();
-    let nanos = u32::try_from(ms % 1000).unwrap_or_default() * 1_000_000;
-    let at = uuid::Timestamp::from_unix(uuid::NoContext, ms / 1000, nanos);
-    MessageId::from_uuid(Uuid::new_v7(at))
+    MessageId::from_uuid(Uuid::now_v7())
 }
 
 /// How much of the page there is room for.

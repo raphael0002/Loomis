@@ -1805,7 +1805,7 @@ impl Render for Workspace {
         // Read before the model: a change that lands in between is drawn again, never missed.
         self.drawn = Some(*self.engine.watch().borrow());
         planning::follow_zone(self.engine.model().time_zone());
-        self.follow_insights(cx);
+        self.follow_insights();
         spots::redraw();
         self.fit_sidebar(window);
         let p = theme::palette(cx);
@@ -2094,10 +2094,6 @@ fn sync_trouble(status: client::Status, waiting: usize, server: &str) -> Option<
 
 /// `sync_trouble` as a strip.
 fn banner(this: &Workspace, cx: &mut Context<Workspace>) -> Option<impl IntoElement + use<>> {
-    // The sample workspace has no server, so it is never anything but offline.
-    if cfg!(feature = "demo") {
-        return None;
-    }
     let p = theme::palette(cx);
     let status = *this.engine.watch().borrow();
     let waiting = this.engine.model().waiting();

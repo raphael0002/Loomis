@@ -821,7 +821,7 @@ pub(super) fn render(
         && this.panel.is_none()
     {
         inbox.watching = Some(issue);
-        this.watch_thread(issue, cx);
+        this.watch_thread(issue);
     }
     let stacked = this.page_width(window) < STACKS;
     let right = task.and_then(|task| conversation_of(this, task, stacked, &p, window, cx));
