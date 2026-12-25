@@ -931,7 +931,8 @@ impl Workspace {
             self.close_answers(window, cx);
             return true;
         }
-        if details && room.floats {
+        // The decision log has none.
+        if details && room.floats && chat.open.is_some() {
             chat.details = Some(false);
             return true;
         }
