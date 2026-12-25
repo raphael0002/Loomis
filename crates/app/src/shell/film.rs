@@ -20,8 +20,9 @@ mod score;
 mod stage;
 mod wall;
 
-/// Sixty frames a second at most, whatever the monitor does.
-const FRAME: Duration = Duration::from_millis(15);
+/// A hundred and twenty frames a second at most: every one of the monitor's up to there, every
+/// second one of a faster one's. A little under the 8.3 ms, so that a frame a moment early counts.
+const FRAME: Duration = Duration::from_micros(7_500);
 /// A frame that came late moves the film on by no more than this.
 const LATE: f32 = 0.05;
 /// How long it takes to stop for someone typing, and to go on after them.
