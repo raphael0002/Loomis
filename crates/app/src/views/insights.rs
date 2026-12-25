@@ -1,8 +1,8 @@
 //! Insights (Ctrl+Shift+I): how work moves through every project, or the picked one
 //! (`Insights.dc.html`).
 //! A strip of measures, each with its trend and its weekly chart, over the last 4 or 8 weeks;
-//! then its tasks by status and how long each took, and where the time goes. D sets the
-//! project's dates. The server works the figures out and `domain` the weekly measures; this
+//! what is worth a look; then its tasks by status and how long each took, and where the time
+//! goes. D sets the project's dates. The server works the figures out and `domain` the weekly measures; this
 //! file lays them out.
 use std::cmp::Ordering;
 
@@ -38,6 +38,7 @@ use crate::{
 };
 
 mod charts;
+mod looks;
 pub(super) mod split;
 mod stages;
 
@@ -184,6 +185,10 @@ pub(super) struct Screen {
     /// 4 or 8.
     weeks: u16,
     metric: Metric,
+    /// Kept until the page opens again.
+    dismissed: looks::Dismissed,
+    /// Whose longest tasks are listed.
+    stage: stages::Stage,
     menu: Menu<Kind>,
     /// Project, period and Export.
     buttons: [FocusHandle; 3],
@@ -226,6 +231,8 @@ struct Measure {
     weekly: Vec<Option<u32>>,
     /// Over the shown weeks: the dashed line's name and its tenths.
     reference: Option<(&'static str, u32)>,
+    /// The mean week of the last four and of the four before, in tenths, where weeks add up.
+    halves: Option<(u32, u32)>,
 }
 
 /// What the page draws from the report.
@@ -238,6 +245,7 @@ struct Ready {
     stages: stages::Stages,
     people: Vec<stages::Person>,
     split: split::Split,
+    findings: Vec<looks::Finding>,
 }
 
 impl Ready {
@@ -253,6 +261,7 @@ impl Ready {
         let flow: Vec<_> = report.flow.iter().map(|d| (d.day, d.counts)).collect();
         let since = report.today.plus(1 - 7 * i32::from(weeks));
         Self {
+            findings: looks::findings(project, stages.working, &measures, model),
             split: split::split(project, manages, report, model),
             measures,
             flow: weekly_flow(&flow, &report.throughput, report.today, weeks),
@@ -300,6 +309,7 @@ fn finished(report: &Report, weeks: u16) -> Measure {
         change: trend(before, now, ("Up {}%", "Down {}%"), true),
         weekly,
         reference: Some(("Average", shown_mean)),
+        halves: Some((now / u32::from(WEEKS / 2), before / u32::from(WEEKS / 2))),
     }
 }
 
@@ -328,6 +338,7 @@ fn time_to_finish(report: &Report, weeks: u16) -> Measure {
         weekly,
         reference: span(today.plus(1 - 7 * i32::from(weeks)), today)
             .map(|h| ("Median", days_tenths(h))),
+        halves: None,
     }
 }
 
@@ -359,6 +370,7 @@ fn in_progress(report: &Report, weeks: u16) -> Measure {
         }),
         weekly,
         reference: mean.map(|m| ("Average", m)),
+        halves: None,
     }
 }
 
@@ -435,6 +447,8 @@ impl Workspace {
                 project: None,
                 weeks: WEEKS,
                 metric: Metric::Finished,
+                dismissed: looks::Dismissed::new(),
+                stage: stages::Stage::Review,
                 menu: Menu::new(),
                 buttons: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
                 tiles: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
@@ -710,7 +724,8 @@ pub(super) fn render(
         .flex_col()
         .gap(px(18.))
         .child(head);
-    if let Some(ready) = board.ready {
+    if let Some(mut ready) = board.ready {
+        let findings = std::mem::take(&mut ready.findings);
         let shown = ready.measures.iter().find(|m| m.metric == metric);
         let starts = week_starts(board.today);
         let shown_weeks = (&starts[usize::from(WEEKS - weeks)..], board.today);
@@ -729,7 +744,12 @@ pub(super) fn render(
             ))
             .children(shown.map(|m| {
                 let weekly = weekly_card(m, shown_weeks, width <= THIN, &p, window, cx);
-                motion::rise_over("insights-weekly-in", weekly, 0, 300)
+                let looks = looks::looks_card(findings, (project, &screen.dismissed), &p, cx);
+                let cells = [
+                    motion::rise_over("insights-weekly-in", weekly, 0, 300).into_any_element(),
+                    motion::rise_over("insights-looks-in", looks, 40, 300).into_any_element(),
+                ];
+                row([1.9, 1.], width, cells)
             }))
             .when(project.is_some(), |column| {
                 let flow = charts::flow_card(&ready.flow, shown_weeks, &p, window, cx);
@@ -740,7 +760,7 @@ pub(super) fn render(
                 ];
                 column.child(row([1., 1.], width, cells))
             });
-        let place = (project, width);
+        let place = (project, width, screen.stage);
         column = column.child(where_row(&ready, place, &p, window, cx));
     } else {
         let text = if board.loading {
@@ -779,14 +799,14 @@ pub(super) fn render(
 /// Where tasks spend their time, who has how much in progress, and where the logged time went.
 fn where_row(
     ready: &Ready,
-    (project, width): (Option<ProjectId>, f32),
+    (project, width, stage): (Option<ProjectId>, f32, stages::Stage),
     p: &theme::Palette,
     window: &mut Window,
-    cx: &mut App,
+    cx: &mut Context<Workspace>,
 ) -> Div {
     let hours: Vec<u32> = ready.done.iter().map(|(_, hours)| *hours).collect();
     let median = percentile(&hours, 50).map(days_tenths);
-    let stages = stages::stages_card(&ready.stages, median, p);
+    let stages = stages::stages_card(&ready.stages, stage, median, p, cx);
     let people = stages::people_card(&ready.people, project.is_some(), p);
     let split = split::split_card(&ready.split, (project, donut::Look::Beside), p, window, cx);
     let cells = [

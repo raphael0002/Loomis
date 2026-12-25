@@ -1,13 +1,19 @@
-//! Where a project's tasks spend their time, and who has how much in progress
+//! Where a project's tasks spend their time, which are longest at each stage, and who has how much in progress
 //! (`Insights.dc.html:138-143`).
 use std::collections::{BTreeMap, HashSet};
 
 use crate::scale::px;
-use domain::{ProjectId, StageTime, StatusCategory, UserId, WIP_LIMIT, stage_shares};
-use gpui_kit::{Div, FontWeight, Rgba, Role, SharedString, Stateful, div, prelude::*, relative};
+use domain::{IssueId, ProjectId, StageTime, StatusCategory, UserId, WIP_LIMIT, stage_shares};
+use gpui_kit::{
+    BoxShadow, Context, Div, FontWeight, Rgba, Role, SharedString, Stateful, Toggled, div,
+    prelude::*, relative, transparent_black,
+};
 use protocol::Report;
 
-use super::{super::project_header::avatar_slots, days_text};
+use super::{
+    super::{Workspace, project_header::avatar_slots},
+    days_text,
+};
 use crate::{
     components::charts::card::{card, card_head, none},
     theme,
@@ -23,12 +29,61 @@ pub(super) struct Person {
     total: usize,
 }
 
+/// The stages a task goes through before it is done.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stage {
+    Doing,
+    Review,
+    Waiting,
+}
+
+impl Stage {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Doing => "In progress",
+            Self::Review => "In review",
+            Self::Waiting => "Waiting before work starts",
+        }
+    }
+
+    const fn list(self) -> &'static str {
+        match self {
+            Self::Doing => "Longest in progress",
+            Self::Review => "Longest in review",
+            Self::Waiting => "Longest waiting to start",
+        }
+    }
+
+    fn ink(self, page: &PageColors) -> Rgba {
+        match self {
+            Self::Doing => tokens::MARK_DOING,
+            Self::Review => page.acc_fill,
+            Self::Waiting => page.b4,
+        }
+    }
+}
+
+/// An open task and how long it has been at its stage.
+struct Stay {
+    issue: IssueId,
+    key: String,
+    title: String,
+    minutes: u64,
+}
+
+/// How many of a stage's longest tasks are listed.
+const LISTED: usize = 3;
+
 /// Where the project's tasks spent their time.
 pub(super) struct Stages {
     /// Percent of the time from start to done spent in progress; the rest was in review.
-    working: Option<u32>,
+    pub(super) working: Option<u32>,
     /// Hours a task waits before work starts.
     waiting: Option<u32>,
+    /// The open tasks longest at their stage, the longest first.
+    stays: Vec<(Stage, Stay)>,
+    /// The server names such tasks: one of an older version does not.
+    named: bool,
 }
 
 pub(super) fn stages(report: &Report, model: &client::Model) -> Stages {
@@ -47,7 +102,53 @@ pub(super) fn stages(report: &Report, model: &client::Model) -> Stages {
         })
         .collect();
     let (working, waiting) = stage_shares(&spent);
-    Stages { working, waiting }
+    let mut stays: Vec<_> = report
+        .status_time
+        .iter()
+        .filter_map(|spent| {
+            let status = model.states().find(|row| row.id == spent.state)?;
+            let stage = if status.category != StatusCategory::InProgress {
+                Stage::Waiting
+            } else if status.name == domain::REVIEW_STATE {
+                Stage::Review
+            } else {
+                Stage::Doing
+            };
+            Some((stage, status.id, &spent.longest))
+        })
+        .flat_map(|(stage, state, longest)| {
+            longest.iter().filter_map(move |(issue, minutes)| {
+                // The task may have moved on since the report.
+                let row = model
+                    .issue(*issue)
+                    .filter(|row| row.state == state && !row.archived)?;
+                let project = model.project(row.project)?;
+                let stay = Stay {
+                    issue: *issue,
+                    key: format!("{}-{}", project.key, row.number),
+                    title: row.title.clone(),
+                    minutes: *minutes,
+                };
+                Some((stage, stay))
+            })
+        })
+        .collect();
+    stays.sort_by(|(_, a), (_, b)| b.minutes.cmp(&a.minutes).then_with(|| a.key.cmp(&b.key)));
+    Stages {
+        working,
+        waiting,
+        stays,
+        named: report.status_time.iter().any(|s| !s.longest.is_empty()),
+    }
+}
+
+impl Workspace {
+    fn pick_stage(&mut self, stage: Stage, cx: &mut Context<Self>) {
+        if let Some(screen) = &mut self.insights {
+            screen.stage = stage;
+            cx.notify();
+        }
+    }
 }
 
 /// Everyone with work in progress in `project`, or in any, the busiest first.
@@ -86,12 +187,15 @@ pub(super) fn people(project: Option<ProjectId>, model: &client::Model) -> Vec<P
     people
 }
 
-/// The share of the time in progress beside the share in review, and the wait before them, which
-/// the time to finish leaves out. `median` is the shown tasks' time to finish, in tenths of days.
+/// The share of the time in progress beside the share in review, the wait before them, which the
+/// time to finish leaves out, and the open tasks longest at the picked `stage`. `median` is the
+/// shown tasks' time to finish, in tenths of days.
 pub(super) fn stages_card(
     stages: &Stages,
+    stage: Stage,
     median: Option<u32>,
     p: &theme::Palette,
+    cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
     let title = "Where tasks spend time";
@@ -105,15 +209,14 @@ pub(super) fn stages_card(
     let shell = match stages.working {
         Some(working) => {
             let chips = [
-                ("In progress", working, tokens::MARK_DOING, tokens::ON_DOING),
-                ("In review", 100 - working, page.acc_fill, tokens::WHITE),
+                (Stage::Doing, working, tokens::ON_DOING),
+                (Stage::Review, 100 - working, tokens::WHITE),
             ];
             shell.child(
                 div().flex().gap(px(6.)).px(px(2.)).children(
                     chips
                         .into_iter()
-                        .filter(|(_, share, ..)| *share > 0)
-                        .map(stage_chip),
+                        .map(|chip| stage_chip(chip, stage, &page, cx)),
                 ),
             )
         }
@@ -123,16 +226,140 @@ pub(super) fn stages_card(
             &page,
         )),
     };
-    shell.children(stages.waiting.map(|hours| waiting_row(hours, &page)))
+    let waiting = stages
+        .waiting
+        .map(|hours| waiting_row(hours, stage == Stage::Waiting, &page, cx));
+    shell
+        .children(waiting)
+        .children(stages.named.then(|| longest_list(stages, stage, &page, cx)))
 }
 
-/// One stage as its share of the bar.
-fn stage_chip((name, share, fill, ink): (&'static str, u32, Rgba, Rgba)) -> Stateful<Div> {
+/// The open tasks longest at `stage`; a press opens one.
+fn longest_list(
+    stages: &Stages,
+    stage: Stage,
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let mut rows: Vec<_> = stages
+        .stays
+        .iter()
+        .filter(|(of, _)| *of == stage)
+        .take(LISTED)
+        .enumerate()
+        .map(|(at, (_, stay))| stay_row(at, stay, page, cx).into_any_element())
+        .collect();
+    if rows.is_empty() {
+        rows.push(none("insights-longest-none", "None right now", page).into_any_element());
+    }
+    div()
+        .id("insights-longest")
+        .role(Role::List)
+        .aria_label(stage.list())
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .pb(px(4.))
+                .text_size(px(12.5))
+                .text_color(page.mu)
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(8.))
+                        .rounded(px(3.))
+                        .bg(stage.ink(page)),
+                )
+                .child(stage.list()),
+        )
+        .children(rows)
+}
+
+fn stay_row(
+    at: usize,
+    stay: &Stay,
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let hours = u32::try_from(stay.minutes / 60).unwrap_or(u32::MAX);
+    let days = days_text(domain::days_tenths(hours));
+    let (issue, hov) = (stay.issue, page.hov);
+    div()
+        .id(("insights-stay", at))
+        .debug_selector(move || format!("insights-stay-{at}"))
+        .role(Role::Link)
+        .aria_label(format!("{} {}, {days}", stay.key, stay.title))
+        .tab_index(0)
+        .h(px(34.))
+        .mx(px(-8.))
+        .px(px(8.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(transparent_black())
+        .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
+        .hover(move |row| row.bg(hov))
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, window, cx| this.open_task(issue, window, cx)))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .text_size(px(13.))
+        .child(
+            div()
+                .flex_none()
+                .font_family(theme::MONO)
+                .text_size(px(12.))
+                .text_color(page.mu)
+                .child(stay.key.clone()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(page.tx)
+                .child(stay.title.clone()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .font_features(theme::tabular())
+                .text_color(page.tx3)
+                .child(days),
+        )
+}
+
+/// One stage as its share of the bar; a press lists its longest tasks.
+fn stage_chip(
+    (stage, share, ink): (Stage, u32, Rgba),
+    picked: Stage,
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let (name, fill, on) = (stage.name(), stage.ink(page), stage == picked);
+    let ring = |spread: f32, ink: Rgba| {
+        BoxShadow::new(px(0.), px(0.), ink.into()).spread_radius(px(spread))
+    };
+    // `0 0 0 2px card, 0 0 0 4px tx`; the outer one lies under.
+    let rings = vec![ring(4., page.tx), ring(2., page.card)];
     div()
         .id(name)
-        .role(Role::Image)
+        .debug_selector(move || format!("insights-stage-{name}"))
+        .role(Role::Button)
         .aria_label(SharedString::from(format!("{name}, {share}%")))
-        .min_w_0()
+        .aria_toggled(Toggled::from(on))
+        .tab_index(0)
+        .border_1()
+        .border_color(transparent_black())
+        .focus_visible(|chip| chip.border_color(tokens::FOCUS_RING))
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, _, cx| this.pick_stage(stage, cx)))
+        .when(on, |chip| chip.shadow(rings))
+        .min_w(px(36.))
         .overflow_hidden()
         .w(relative(crate::ui::frac(share.into(), 100)))
         .h(px(32.))
@@ -147,11 +374,21 @@ fn stage_chip((name, share, fill, ink): (&'static str, u32, Rgba, Rgba)) -> Stat
         .child(format!("{share}%"))
 }
 
-fn waiting_row(hours: u32, page: &PageColors) -> Stateful<Div> {
+fn waiting_row(
+    hours: u32,
+    on: bool,
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
     let days = days_text(domain::days_tenths(hours));
     div()
         .id("insights-waiting")
-        .role(Role::Label)
+        .debug_selector(|| "insights-waiting".to_owned())
+        .role(Role::Button)
+        .aria_toggled(Toggled::from(on))
+        .tab_index(0)
+        .cursor_pointer()
+        .on_click(cx.listener(|this, _, _, cx| this.pick_stage(Stage::Waiting, cx)))
         .aria_label(SharedString::from(format!(
             "Waiting before work starts, {days}, not counted"
         )))
@@ -160,7 +397,8 @@ fn waiting_row(hours: u32, page: &PageColors) -> Stateful<Div> {
         .py(px(6.))
         .rounded(px(9.))
         .border_1()
-        .border_color(page.b1)
+        .border_color(if on { page.tx } else { page.b1 })
+        .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
         .flex()
         .items_center()
         .gap(px(8.))

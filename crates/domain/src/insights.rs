@@ -348,6 +348,20 @@ pub struct StageTime {
     pub issues: u32,
 }
 
+/// The smallest change of pace worth telling, in percent.
+const NOTABLE: u32 = 10;
+
+/// Whether a change of pace is big enough to point at.
+pub const fn stands_out(change: Change) -> bool {
+    change.percent >= NOTABLE
+}
+
+/// Whether reviews take more of the time from start to done than the work does; `working` is the
+/// work's percent of it.
+pub const fn review_is_slowest(working: u32) -> bool {
+    working < 50
+}
+
 /// Of the time in progress and in review, the percent (half up) spent in progress; and the hours
 /// (half up) a task waited before work started. Each is `None` when no time was spent there.
 ///

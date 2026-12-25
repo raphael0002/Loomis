@@ -5,9 +5,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use domain::{
-    CycleId, CyclePhase, Day, Facts, IssueNow, ProjectId, Rewind, StatusCategory, UserId, Was,
-    Work, WorkflowStateId, burn_rate, cumulative_cost, cycle_hours, percentile, phase,
-    time_in_status, weekly_throughput,
+    CycleId, CyclePhase, Day, Facts, IssueId, IssueNow, ProjectId, Rewind, StatusCategory, UserId,
+    Was, Work, WorkflowStateId, burn_rate, cumulative_cost, cycle_hours, longest_in_status,
+    percentile, phase, time_in_status, weekly_throughput,
 };
 use protocol::{
     CycleDay, CycleDone, CyclePoint, CycleProgress, CycleReport, FlowDay, MoneyReport, Report,
@@ -29,6 +29,8 @@ const DAY_MS: i64 = 86_400_000;
 const CYCLE_MAX: usize = 2_000;
 /// Ended cycles whose totals are sent: enough for velocity (3) and a short trend.
 const ENDED_MAX: usize = 6;
+/// Tasks listed per status as the ones longest in it.
+const LONGEST: usize = 3;
 
 pub(crate) async fn load(
     tx: &mut Tx,
@@ -547,20 +549,26 @@ async fn status_time(
     })
     .collect::<Result<Vec<_>, DbError>>()?;
     let categories: HashMap<WorkflowStateId, StatusCategory> = states.iter().copied().collect();
-    let spent = time_in_status(
-        &issues,
-        &changes,
-        (now_ms - i64::from(RECENT_DAYS) * DAY_MS, now_ms),
-        |state| categories.get(&state).copied(),
-    );
+    let recent = (now_ms - i64::from(RECENT_DAYS) * DAY_MS, now_ms);
+    let spent = time_in_status(&issues, &changes, recent, |state| {
+        categories.get(&state).copied()
+    });
+    let stays = longest_in_status(&issues, &changes, recent, LONGEST);
+    let minutes = |ms: i64| u64::try_from(ms / 60_000).unwrap_or(0);
     Ok(states
         .iter()
         .filter_map(|(state, _)| {
             let (ms, issues) = spent.get(state).filter(|(ms, _)| *ms > 0)?;
             Some(StatusTime {
                 state: *state,
-                minutes: u64::try_from(*ms / 60_000).unwrap_or(0),
+                minutes: minutes(*ms),
                 issues: *issues,
+                longest: stays
+                    .get(state)
+                    .into_iter()
+                    .flatten()
+                    .map(|(at, ms)| (IssueId::from_uuid(live[*at].id), minutes(*ms)))
+                    .collect(),
             })
         })
         .collect())

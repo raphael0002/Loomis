@@ -1,6 +1,6 @@
 //! A project's Insights, worked out by the server for one viewer: money parts only for finance
 //! members who see money in the project, hours by member only for its managers.
-use domain::{CycleId, Day, UserId, WorkflowStateId};
+use domain::{CycleId, Day, IssueId, UserId, WorkflowStateId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +45,9 @@ pub struct StatusTime {
     pub minutes: u64,
     /// How many issues spent time in it.
     pub issues: u32,
+    /// The few issues in it now that have been there longest, with the minutes so far.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub longest: Vec<(IssueId, u64)>,
 }
 
 /// Cycles as time boxes (sprints); not the cycle time of `cycle_median`.

@@ -76,6 +76,35 @@ fn undo(facts: &mut Facts, was: Was) {
     }
 }
 
+/// For each state, the `most` live issues that have been in it longest and still are, by their place in
+/// `issues`, with how long (ms). `changes` are newest first and go back to `from`: an issue that has
+/// not moved since then counts from there, or from when it was created.
+pub fn longest_in_status(
+    issues: &[IssueNow],
+    changes: &[Rewind],
+    (from, to): (i64, i64),
+    most: usize,
+) -> HashMap<WorkflowStateId, Vec<(usize, i64)>> {
+    let mut since: Vec<Option<i64>> = vec![None; issues.len()];
+    for change in changes {
+        if let (Was::State(_), Some(since)) = (&change.was, since.get_mut(change.issue)) {
+            since.get_or_insert(change.at_ms);
+        }
+    }
+    let mut stays: HashMap<WorkflowStateId, Vec<(usize, i64)>> = HashMap::new();
+    let live = issues.iter().zip(since).enumerate();
+    for (at, (issue, since)) in live.filter(|(_, (issue, _))| !issue.facts.archived) {
+        let since = since.unwrap_or(issue.created_ms.max(from));
+        let stay = (at, (to - since).max(0));
+        stays.entry(issue.facts.state).or_default().push(stay);
+    }
+    for list in stays.values_mut() {
+        list.sort_by_key(|(at, ms)| (std::cmp::Reverse(*ms), *at));
+        list.truncate(most);
+    }
+    stays
+}
+
 /// Time issues spent in each state from `from` to `to` (ms), and how many issues were in it;
 /// done and canceled states are left out, having no end. `changes` are newest first; changes
 /// other than state ones are skipped.

@@ -1156,6 +1156,7 @@ impl Workspace {
             || self.backlog.is_some()
             || self.sprints.is_some()
             || self.github.is_some()
+            || self.insights.is_some()
             || self.timeline.is_some()
             || self.chat_shown()
     }
@@ -1216,6 +1217,7 @@ impl Workspace {
             || self.reports.is_some()
             || self.timesheet.is_some()
             || self.github.is_some()
+            || self.insights.is_some()
             || self.docs.is_some()
             || self.backlog.is_some()
             || self.sprints.is_some()

@@ -1384,7 +1384,12 @@ impl Workspace {
     }
 
     /// Shows `issue` in the sheet over the conversation.
-    fn open_task(&mut self, issue: IssueId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_task(
+        &mut self,
+        issue: IssueId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let project = self.engine.model().issue(issue).map(|row| row.project);
         let Some(project) = project else {
             return self.show_toast("That task is not here any more.", cx);

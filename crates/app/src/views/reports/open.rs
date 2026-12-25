@@ -170,7 +170,7 @@ impl Workspace {
     }
 
     /// A row's press opens it in place, or closes it. One at a time.
-    pub(super) fn toggle_report(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+    pub(in super::super) fn toggle_report(&mut self, project: ProjectId, cx: &mut Context<Self>) {
         let Some(screen) = &mut self.reports else {
             return;
         };

@@ -77,8 +77,9 @@ pub use import::{
 pub use insights::{
     Change, Dates, Lasts, StageTime, WIP_LIMIT, axis_top, burn_rate, change, cumulative_cost,
     cycle_hours, daily_counts, days_tenths, heat_level, lasts_until, median_between, parse_dates,
-    percentile, plan_at, stage_shares, weekly_flow, weekly_gains, weekly_mean_tenths,
-    weekly_medians, weekly_open, weekly_samples, weekly_sums, weekly_throughput, weekly_totals,
+    percentile, plan_at, review_is_slowest, stage_shares, stands_out, weekly_flow, weekly_gains,
+    weekly_mean_tenths, weekly_medians, weekly_open, weekly_samples, weekly_sums,
+    weekly_throughput, weekly_totals,
 };
 pub use issue::{
     BulkMove, DEFAULT_STATES, DefaultState, IssueType, Lifecycle, Priority, REVIEW_STATE, Stamp,
@@ -135,7 +136,7 @@ pub use time::{
     parse_day_time, parse_hours, parse_worklog, parse_worklog_on, paused_seconds, retime,
     seconds_clock_text, snapped_length, snapped_start, start_fits, swept, timer_totals, total_text,
 };
-pub use timeline::{Facts, IssueNow, Rewind, Was, rewind, time_in_status};
+pub use timeline::{Facts, IssueNow, Rewind, Was, longest_in_status, rewind, time_in_status};
 pub use view::{
     FILTER_MAX, Facets, Filter, Grouping, Layout, Order, Ranked, VIEW_NAME_MAX, VIEWS_MAX,
     priority_rank, view_name,
