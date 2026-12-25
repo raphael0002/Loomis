@@ -6,7 +6,7 @@ use gpui_kit::{App, Div, Stateful, Window, div, prelude::*};
 
 use super::{
     super::{Workspace, insights::week_starts, planning::date_text},
-    Item, KINDS, Kind, count, points,
+    Item, KINDS, Kind, Planned, count, points,
 };
 use crate::{
     components::charts::{
@@ -182,16 +182,17 @@ fn split_card(
 pub(super) fn render(
     this: &Workspace,
     project: ProjectId,
-    lists: [&[Item]; 2],
+    (target, backlog): (Option<&Planned>, &[Item]),
     (velocity, width): (Option<u32>, f32),
     p: &Palette,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
     let model = this.engine.model();
-    let all: u32 = lists.iter().map(|list| points(list)).sum();
+    let (planned, elsewhere) = target.map_or((&[][..], 0), |t| (&t.items[..], t.elsewhere));
+    let all = elsewhere + points(planned) + points(backlog);
     let size = size_card(project, (all, velocity), (&model, width), p, window, cx);
-    let items: Vec<&Item> = lists.into_iter().flatten().collect();
+    let items: Vec<&Item> = planned.iter().chain(backlog).collect();
     let split = split_card(project, &items, p, window, cx);
     let cells = [
         motion::rise_over("backlog-size-in", size, 0, 300).into_any_element(),

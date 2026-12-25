@@ -12,6 +12,7 @@ use protocol::{IssuePatch, Op, Set};
 use super::{
     super::{
         ChooseAll, FoldAll, Workspace,
+        backlog::open_sprints,
         board::DraggedCard,
         picker::Value,
         planning::{issue_key, points_text, today},
@@ -255,6 +256,11 @@ pub(super) fn add_rows(this: &Workspace, slot: Option<usize>) -> Vec<Row> {
     waiting.sort_by(|a, b| {
         (backlog_rank(a.priority), &a.sort_key).cmp(&(backlog_rank(b.priority), &b.sort_key))
     });
+    let open = open_sprints(&model.cycles(project), today());
+    let unplanned = waiting
+        .iter()
+        .filter(|issue| !issue.cycle.is_some_and(|cycle| open.contains(&cycle)))
+        .count();
     let mut rows: Vec<Row> = waiting
         .iter()
         .take(ADD_SHOWN)
@@ -277,9 +283,9 @@ pub(super) fn add_rows(this: &Workspace, slot: Option<usize>) -> Vec<Row> {
             ))
         })
         .collect();
-    let more = match waiting.len() {
+    let more = match unplanned {
         0 => Some("The backlog is empty. Open it".to_owned()),
-        n if n > ADD_SHOWN => Some(format!("See all {n} in the Backlog")),
+        n if waiting.len() > ADD_SHOWN => Some(format!("See all {n} in the Backlog")),
         _ => None,
     };
     rows.extend(

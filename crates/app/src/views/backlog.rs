@@ -1,12 +1,12 @@
 //! Backlog (G then B): the open project's unplanned items beside the sprint they are planned into
 //! (`Backlog.dc.html`). A sprint is a cycle; planning sets an issue's cycle, unplanning clears
-//! it. Project leads start the next two-week sprint from here when none is running or planned.
-use std::collections::HashMap;
+//! it. Project leads make the next two-week sprint from here when none is planned.
+use std::collections::{HashMap, HashSet};
 
 use domain::{
     Action, BacklogHealth, BacklogOrder, CycleId, CyclePhase, Day, IssueId, IssueType, Priority,
     ProjectId, StatusCategory, Target, UserId, can, held_days, in_backlog, over_capacity, phase,
-    plan_target, rounded_percent,
+    plan_target, rounded_percent, unfinished,
 };
 use gpui_kit::{
     AnyElement, ClickEvent, Div, Entity, FocusHandle, Focusable as _, FontWeight, Rgba, Role,
@@ -166,13 +166,26 @@ impl Item {
     }
 }
 
-/// The sprint the backlog plans into: the running one, else the next.
+/// The running sprint and every coming one: their tasks are planned already.
+pub(super) fn open_sprints(cycles: &[&protocol::CycleRow], day: Day) -> HashSet<CycleId> {
+    cycles
+        .iter()
+        .filter(|cycle| phase(cycle.starts, cycle.ends, cycle.completed, day) != CyclePhase::Ended)
+        .map(|cycle| cycle.id)
+        .collect()
+}
+
+/// The sprint the backlog plans into: the next one, else the running one.
 struct Planned {
     id: CycleId,
     name: String,
     starts: Day,
     ends: Day,
     phase: CyclePhase,
+    /// A sprint runs, this one or an earlier one: no other starts before it ends.
+    running: bool,
+    /// The points still open in the other sprints that run or are to come.
+    elsewhere: u32,
     items: Vec<Item>,
 }
 
@@ -361,7 +374,7 @@ impl Workspace {
         };
         if let Some(step) = self.edit(vec![op], cx) {
             let text = format!(
-                "Started a sprint from {} to {}.",
+                "New sprint from {} to {}.",
                 day_text(starts, day),
                 day_text(ends, day)
             );
@@ -469,7 +482,7 @@ impl Workspace {
         let target = plan_target(&cycles, |cycle| {
             phase(cycle.starts, cycle.ends, cycle.completed, day)
         });
-        let planned_into = target.map(|cycle| cycle.id);
+        let planned = open_sprints(&cycles, day);
         let mut issues: Vec<_> = model
             .issues()
             .filter(|issue| issue.project == project && !issue.archived && !issue.triage)
@@ -510,7 +523,7 @@ impl Workspace {
                 in_backlog(
                     category(issue),
                     issue.parent.is_none(),
-                    planned_into.is_some() && issue.cycle == planned_into,
+                    issue.cycle.is_some_and(|cycle| planned.contains(&cycle)),
                 )
             })
             .map(|issue| item(issue))
@@ -521,12 +534,28 @@ impl Workspace {
             .map_or(BacklogOrder::Priority, |screen| screen.order);
         // Stable, so equal items keep their order.
         backlog.sort_by_key(|item| order.rank(item.priority, item.points, item.number));
+        let running = cycles.iter().any(|cycle| {
+            phase(cycle.starts, cycle.ends, cycle.completed, day) == CyclePhase::Current
+        });
         let target = target.map(|cycle| Planned {
             id: cycle.id,
             name: sprint_name(cycle),
             starts: cycle.starts,
             ends: cycle.ends,
             phase: phase(cycle.starts, cycle.ends, cycle.completed, day),
+            running,
+            elsewhere: issues
+                .iter()
+                .filter(|issue| {
+                    issue
+                        .cycle
+                        .is_some_and(|of| of != cycle.id && planned.contains(&of))
+                        && issue.parent.is_none()
+                        && unfinished(category(issue))
+                })
+                .filter_map(|issue| issue.estimate)
+                .map(u32::from)
+                .sum(),
             // Committed work: top level, not canceled (as on Sprints).
             items: issues
                 .iter()
@@ -578,7 +607,7 @@ pub(super) fn render(
     };
     let all_points = points(planned) + points(&backlog);
     let summary = format!("{} \u{b7} {}", count(counts[0]), point_count(all_points));
-    let lists = [planned, &backlog];
+    let lists = (target.as_ref(), &backlog[..]);
     let charts =
         charts.then(|| charts::render(this, project, lists, (capacity, width), &p, window, cx));
     // Which list the item under the pointer comes from: true for the sprint.
@@ -1163,7 +1192,7 @@ fn sprint_card(
     let start = this
         .backlog
         .as_ref()
-        .filter(|_| may_start && target.phase == CyclePhase::Upcoming)
+        .filter(|_| may_start && !target.running)
         .map(|screen| {
             ui::primary("backlog-start", "Start sprint", &screen.start, p)
                 .h(px(32.))
@@ -1171,6 +1200,17 @@ fn sprint_card(
                     this.start_sprint(id, &name, ends, (planned, capacity), cx);
                 }))
                 .child(ui::words("Start sprint"))
+        });
+    // With only the running sprint, the next one can be made to plan into.
+    let next = this
+        .backlog
+        .as_ref()
+        .filter(|_| may_start && target.phase == CyclePhase::Current)
+        .map(|screen| {
+            ui::outlined("sprint-new", "Plan the next sprint", &screen.start, p)
+                .h(px(32.))
+                .on_click(cx.listener(|this, _, _, cx| this.new_sprint(cx)))
+                .child(ui::words("Plan the next sprint"))
         });
     let over = over(planned, capacity).is_some();
     let room = match capacity {
@@ -1211,7 +1251,8 @@ fn sprint_card(
                         )),
                         &page,
                     )
-                    .children(start),
+                    .children(start)
+                    .children(next),
                 )
                 .child(capacity_block(&target.items, capacity, p)),
         )

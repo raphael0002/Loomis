@@ -204,21 +204,21 @@ pub fn over_capacity(planned: u32, capacity: u32) -> Option<u32> {
     planned.checked_sub(capacity).filter(|over| *over > 0)
 }
 
-/// Whether an issue waits in the backlog: top level, still open, and not in the sprint being
-/// planned. Sub-issues stay with their parents.
+/// Whether an issue waits in the backlog: top level, still open, and not `planned` into a running or
+/// coming sprint. Sub-issues stay with their parents.
 pub const fn in_backlog(category: StatusCategory, top_level: bool, planned: bool) -> bool {
     top_level && !planned && unfinished(category)
 }
 
-/// The sprint the backlog plans into: the running one, else the first still to come.
+/// The sprint the backlog plans into: the first still to come, else the running one.
 pub fn plan_target<T>(cycles: &[T], phase_of: impl Fn(&T) -> CyclePhase) -> Option<&T> {
     cycles
         .iter()
-        .find(|cycle| phase_of(cycle) == CyclePhase::Current)
+        .find(|cycle| phase_of(cycle) == CyclePhase::Upcoming)
         .or_else(|| {
             cycles
                 .iter()
-                .find(|cycle| phase_of(cycle) == CyclePhase::Upcoming)
+                .find(|cycle| phase_of(cycle) == CyclePhase::Current)
         })
 }
 
