@@ -305,6 +305,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mut lost: Vec<&str> = Vec::new();
         for rejection in refused.iter().rev() {
             let Op::PostMessage {
                 channel,
@@ -318,6 +319,10 @@ impl Workspace {
             else {
                 continue;
             };
+            if self.engine.model().channel(*channel).is_none() {
+                lost.insert(0, text);
+                continue;
+            }
             let files: Vec<Upload> = {
                 let model = self.engine.model();
                 let files = files.iter().filter_map(|id| model.uploaded_file(*id));
@@ -345,6 +350,17 @@ impl Workspace {
             composer
                 .input
                 .update(cx, |input, cx| input.set_value(both, window, cx));
+        }
+        if !lost.is_empty() {
+            lost.retain(|text| !text.is_empty());
+            let text = if lost.is_empty() {
+                "You are no longer in that conversation."
+            } else {
+                cx.write_to_clipboard(ClipboardItem::new_string(lost.join("\n")));
+                "You are no longer in that conversation. What you wrote is copied: paste it \
+                 somewhere else."
+            };
+            self.show_toast(text, cx);
         }
     }
 
