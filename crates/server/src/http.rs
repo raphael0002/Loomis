@@ -1,5 +1,5 @@
-//! HTTP surface: health, metrics, sign-in, the sync socket and attachments. `/metrics` is for the VM's
-//! monitoring only; Caddy does not expose it publicly.
+//! HTTP surface: health, metrics, sign-in, the sync socket and attachments. `/metrics` answers this
+//! machine only.
 use std::{
     future::Future,
     net::SocketAddr,
@@ -13,7 +13,7 @@ use axum::{
         ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, Request, State,
         WebSocketUpgrade,
     },
-    http::{StatusCode, header, request::Parts},
+    http::{HeaderMap, StatusCode, header, request::Parts},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
@@ -282,7 +282,14 @@ async fn healthz(State(state): State<AppState>) -> (StatusCode, &'static str) {
     }
 }
 
-async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
+async fn metrics(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if limit::client_key(peer, &headers).is_some() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let body = format!(
         "# TYPE loomis_up gauge\nloomis_up 1\n\
          # TYPE loomis_uptime_seconds gauge\nloomis_uptime_seconds {}\n\
@@ -293,7 +300,7 @@ async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
         state.pool.num_idle(),
         state.pool.size(),
     );
-    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body)
+    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body).into_response()
 }
 
 #[derive(Deserialize)]
