@@ -665,7 +665,7 @@ impl Workspace {
     pub(in crate::views) fn no_task_project(&mut self, cx: &mut Context<Self>) {
         let none = !self.engine.model().projects().any(|p| !p.archived);
         let why = if none {
-            "Create a project first: press Ctrl+Shift+N."
+            self.no_project_yet()
         } else {
             "You can't add tasks to any of these projects."
         };

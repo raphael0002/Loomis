@@ -66,7 +66,7 @@ pub(super) fn actions(
 impl Workspace {
     pub(super) fn open_triage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected.is_none() {
-            return self.show_toast("Create a project first: press Ctrl+Shift+N.", cx);
+            return self.show_toast(self.no_project_yet(), cx);
         }
         self.close_people(window, cx);
         self.close_work(window, cx);
