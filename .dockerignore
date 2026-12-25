@@ -1,0 +1,7 @@
+# Only what the server is built from; never .env.
+*
+!Cargo.toml
+!Cargo.lock
+!.sqlx
+!crates
+!migrations
