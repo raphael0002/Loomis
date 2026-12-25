@@ -673,11 +673,10 @@ pub(super) fn start(this: &Workspace, p: &Palette) -> AnyElement {
     if older && connected {
         return quiet("Loading older messages…");
     }
-    if older && !cfg!(feature = "demo") {
+    if older {
         return quiet("Older messages show when Loomis is back online.");
     }
-    // The sample workspace has nothing to load from.
-    if !model.is_loaded(&scope) && !cfg!(feature = "demo") {
+    if !model.is_loaded(&scope) {
         return quiet(if connected {
             "Loading messages…"
         } else {

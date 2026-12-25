@@ -122,7 +122,7 @@ impl<'a> Stage<'a> {
             (part.x, part.y + part.h),
             (part.x + part.w, part.y + part.h),
         ]
-        .map(|corner| self.lens.place(corner));
+        .map(|corner| self.place(corner));
         let span = |of: fn(&(f32, f32)) -> f32| {
             corners
                 .iter()
@@ -202,6 +202,9 @@ impl<'a> Stage<'a> {
     }
 
     pub(super) fn round(&mut self, layer: u8, part: Area, radius: f32, colour: Rgba) {
+        if !self.sees(part) {
+            return;
+        }
         let r = radius.min(part.w / 2.).min(part.h / 2.).max(0.);
         let (left, top, right, bottom) = (part.x, part.y, part.x + part.w, part.y + part.h);
         let bend = r * (1. - BEND);
@@ -300,19 +303,23 @@ impl<'a> Stage<'a> {
         self.flush();
         let label = label(words.face, text);
         let (x, y) = words.at;
-        let made = {
-            let height = words.size * self.lens.zoom * self.window.scale_factor();
-            let sharp = |size: &&f32| **size * 2. >= height * 1.2;
-            MADE.iter().find(sharp).copied().unwrap_or(MADE[4])
-        };
         let part = area(
             x - Label::LEFT * words.size,
             y - (letters::RISE - 1005.) / 1000. * words.size,
             label.wide * words.size,
             letters::TALL / 1000. * words.size,
         );
+        let reach = label.advance * words.size;
+        if !self.sees(part) {
+            return reach;
+        }
+        let made = {
+            let height = words.size * self.lens.zoom * self.window.scale_factor();
+            let sharp = |size: &&f32| **size * 2. >= height * 1.2;
+            MADE.iter().find(sharp).copied().unwrap_or(MADE[4])
+        };
         self.drawing(&label.name, &label.drawing, part, label.wide * made, colour);
-        label.advance * words.size
+        reach
     }
 
     /// An SVG laid over `part` of the wall, made `wide` screen pixels wide.

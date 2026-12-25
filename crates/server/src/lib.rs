@@ -27,7 +27,7 @@ mod webhooks;
 
 pub use auth::{OidcProvider, purge_sessions};
 pub use config::{Config, ConfigError};
-pub use db::{DbError, bootstrap, connect, migrate};
+pub use db::{DbError, bootstrap, check_role, connect, migrate};
 pub use http::serve;
 pub use jobs::{run_due_jobs, run_due_jobs_with};
 pub use mail::Mailer;

@@ -3,8 +3,6 @@
 //! anyone: people stand by name, and every measure beside the range usual in the workspace.
 mod access;
 mod person;
-#[cfg(feature = "demo")]
-mod sample;
 mod team;
 
 use std::time::Duration;
@@ -248,8 +246,6 @@ impl Workspace {
 impl Workspace {
     /// Asks for what the page shows and has not got.
     fn ask_work(&mut self, cx: &mut Context<Self>) {
-        #[cfg(feature = "demo")]
-        self.fill_work();
         let online = self.online();
         let Some(work) = &self.work else {
             return;

@@ -329,7 +329,7 @@ impl Workspace {
                 InputEvent::Change => this.mention_typed(field.entity_id(), cx),
             },
         );
-        self.watch_thread(issue, cx);
+        self.watch_thread(issue);
         field.update(cx, |state, cx| state.focus(window, cx));
         if let Some(home) = self.home_mut() {
             home.reply = Some(Reply {
@@ -356,7 +356,7 @@ impl Workspace {
         }
         // The details sheet may still be open under this page, on its own thread.
         match self.panel.as_ref().map(|panel| panel.issue) {
-            Some(issue) => self.watch_thread(issue, cx),
+            Some(issue) => self.watch_thread(issue),
             None => self.release_thread(),
         }
         cx.notify();

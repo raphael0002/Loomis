@@ -313,8 +313,7 @@ pub(super) fn pane(
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     let page = tokens::page(p.mode);
-    // The sample workspace has all it will ever have.
-    let complete = cfg!(feature = "demo") || this.engine.model().has_decisions();
+    let complete = this.engine.model().has_decisions();
     let cut = this.engine.model().has_more_decisions();
     let online = this.engine.watch().borrow().connection == Connection::Online;
     let log = this.chat.as_ref()?.decisions.as_ref()?;

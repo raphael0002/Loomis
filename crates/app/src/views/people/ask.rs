@@ -62,15 +62,13 @@ impl<T> Asked<T> {
 pub(super) type Slot<T> = fn(&mut Workspace) -> Option<&mut Asked<T>>;
 
 impl Workspace {
-    /// Whether the server can be asked. The sample workspace brings its own answers.
+    /// Whether the server can be asked.
     pub(super) fn online(&self) -> bool {
-        cfg!(feature = "demo") || self.engine.watch().borrow().connection == Connection::Online
+        self.engine.watch().borrow().connection == Connection::Online
     }
 
     /// Asks for what the shown section needs and has not got.
     pub(super) fn ask_missing(&mut self, cx: &mut Context<Self>) {
-        #[cfg(feature = "demo")]
-        self.fill_sample(cx);
         let online = self.online();
         let invites = self.may_invite();
         let Some(people) = &self.people else {
