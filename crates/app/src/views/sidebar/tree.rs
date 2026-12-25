@@ -161,7 +161,7 @@ pub(super) fn render(
                 .text_color(tokens::sidebar(p.mode).mu2)
                 .child(projects),
         )
-        .child(new_project(this, p));
+        .children(this.may_create_project().then(|| new_project(this, p)));
     let empty = items.is_empty();
     div()
         .flex()
@@ -418,37 +418,35 @@ fn pages(
             Some(date) => format!("{label}, {date}"),
             None => label.to_string(),
         };
-        {
-            let t = tokens::sidebar(p.mode);
-            let ink: Rgba = if on { t.tx } else { t.mu };
-            row(element, Role::TreeItem, aria, &focus, on, p)
-                .debug_selector(move || selector.clone())
-                .aria_level(2)
-                .aria_position_in_set(at)
-                .aria_size_of_set(total)
-                .gap(px(9.))
-                .pl(px(10.))
-                .pr(px(8.))
-                .text_color(ink)
-                .when(on, |row| row.font_weight(FontWeight::MEDIUM))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_page(project, page, window, cx);
-                }))
-                .child(ui::icon(glyph, 15., ink))
-                .child(div().flex_1().min_w_0().truncate().child(label))
-                .when_some(date, |row, date| {
-                    row.child(
-                        div()
-                            .flex_none()
-                            .font_family(theme::MONO)
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .font_features(theme::tabular())
-                            .text_color(t.date)
-                            .child(date),
-                    )
-                })
-        }
+        let t = tokens::sidebar(p.mode);
+        let ink: Rgba = if on { t.tx } else { t.mu };
+        row(element, Role::TreeItem, aria, &focus, on, p)
+            .debug_selector(move || selector.clone())
+            .aria_level(2)
+            .aria_position_in_set(at)
+            .aria_size_of_set(total)
+            .gap(px(9.))
+            .pl(px(10.))
+            .pr(px(8.))
+            .text_color(ink)
+            .when(on, |row| row.font_weight(FontWeight::MEDIUM))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_page(project, page, window, cx);
+            }))
+            .child(ui::icon(glyph, 15., ink))
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .when_some(date, |row, date| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .font_family(theme::MONO)
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_features(theme::tabular())
+                        .text_color(t.date)
+                        .child(date),
+                )
+            })
     };
     let mut rows: Vec<_> = list
         .into_iter()

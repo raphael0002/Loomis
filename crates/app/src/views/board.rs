@@ -961,40 +961,39 @@ fn column(
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    {
-        let board = &this.board;
-        let column = &board.columns[index];
-        let count = column.cards.len();
-        let slots = count + usize::from(board.gap(index).is_some());
-        let name = column.name.clone();
-        let page = tokens::page(p.mode);
-        let over = board.gap(index).is_some();
-        let scroll = board.scrolls.get(&column.key).cloned().unwrap_or_default();
-        let body = div()
-            .id(("column-body", index))
-            .debug_selector(|| format!("column-{name}"))
-            .role(Role::List)
-            .aria_label(format!("{}, {count}", column.name))
-            .min_h_0();
-        // An empty column keeps its drop zone while a card hovers; the zone takes the drop.
-        let body = if count == 0 {
-            body.px(px(6.)).pb(px(6.)).child(drop_here(index, &page))
-        } else {
-            let rows = f32::from(u16::try_from(slots).unwrap_or(u16::MAX));
-            body.h(px(rows * SLOT)).child(
-                uniform_list(
-                    ("cards", index),
-                    slots,
-                    cx.processor(move |this, range: Range<usize>, _, cx| {
-                        this.board.slots(&this.engine, index, range, cx)
-                    }),
-                )
-                .track_scroll(&scroll)
-                .size_full(),
+    let board = &this.board;
+    let column = &board.columns[index];
+    let count = column.cards.len();
+    let slots = count + usize::from(board.gap(index).is_some());
+    let name = column.name.clone();
+    let page = tokens::page(p.mode);
+    let over = board.gap(index).is_some();
+    let scroll = board.scrolls.get(&column.key).cloned().unwrap_or_default();
+    let body = div()
+        .id(("column-body", index))
+        .debug_selector(|| format!("column-{name}"))
+        .role(Role::List)
+        .aria_label(format!("{}, {count}", column.name))
+        .min_h_0();
+    // An empty column keeps its drop zone while a card hovers; the zone takes the drop.
+    let body = if count == 0 {
+        body.px(px(6.)).pb(px(6.)).child(drop_here(index, &page))
+    } else {
+        let rows = f32::from(u16::try_from(slots).unwrap_or(u16::MAX));
+        body.h(px(rows * SLOT)).child(
+            uniform_list(
+                ("cards", index),
+                slots,
+                cx.processor(move |this, range: Range<usize>, _, cx| {
+                    this.board.slots(&this.engine, index, range, cx)
+                }),
             )
-        };
-        let head = column_head(this, index, p, cx);
-        div()
+            .track_scroll(&scroll)
+            .size_full(),
+        )
+    };
+    let head = column_head(this, index, p, cx);
+    div()
         .id(("column", index))
         // The whole column takes the drop (`Main.dc.html:111`), its head included.
         .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DraggedCard>, _, cx| {
@@ -1021,7 +1020,6 @@ fn column(
         .border_color(if over { page.drop_bd } else { page.col_bd })
         .child(head)
         .child(body)
-    }
     .into_any_element()
 }
 

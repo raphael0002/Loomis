@@ -414,11 +414,11 @@ fn row(
     let focus = chat.place(row_name(entry.id), cx).tab_stop(stop);
     let id = entry.id;
     let selector = format!("channel-{}", entry.name);
-    {
-        let page = tokens::page(p.mode);
-        let unread = entry.unread > 0;
-        let behind = if open { page.on } else { page.pane };
-        div().child(
+    let page = tokens::page(p.mode);
+    let unread = entry.unread > 0;
+    let behind = if open { page.on } else { page.pane };
+    div()
+        .child(
             div()
                 .id(row_name(id))
                 .debug_selector(move || selector)
@@ -478,8 +478,7 @@ fn row(
                 })
                 .when(unread, |row| row.child(badge(entry, &page))),
         )
-    }
-    .into_any_element()
+        .into_any_element()
 }
 
 fn badge(entry: &Entry, page: &PageColors) -> Div {
@@ -536,9 +535,9 @@ fn brief(this: &Workspace, model: &client::Model, id: MessageId) -> Option<Brief
 fn brief_row(brief: &Brief, saved: bool, p: &Palette, cx: &mut Context<Workspace>) -> AnyElement {
     let id = brief.id;
     let key = SharedString::from(format!("chat-brief-{id}"));
-    {
-        let page = tokens::page(p.mode);
-        div().child(
+    let page = tokens::page(p.mode);
+    div()
+        .child(
             div()
                 .id(key.clone())
                 .debug_selector(|| "chat-brief".to_owned())
@@ -615,8 +614,7 @@ fn brief_row(brief: &Brief, saved: bool, p: &Palette, cx: &mut Context<Workspace
                     )
                 }),
         )
-    }
-    .into_any_element()
+        .into_any_element()
 }
 
 fn saved(

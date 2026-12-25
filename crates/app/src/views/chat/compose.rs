@@ -1143,9 +1143,12 @@ pub(super) fn editor(
 
 /// What stands where the composer would.
 fn bar(text: &'static str, p: &Palette) -> AnyElement {
-    {
-        let page = tokens::page(p.mode);
-        div().flex_none().px(px(16.)).pb(px(16.)).child(
+    let page = tokens::page(p.mode);
+    div()
+        .flex_none()
+        .px(px(16.))
+        .pb(px(16.))
+        .child(
             div()
                 .id("chat-cannot-write-text")
                 .role(Role::Label)
@@ -1163,8 +1166,7 @@ fn bar(text: &'static str, p: &Palette) -> AnyElement {
                 .text_color(page.mu)
                 .child(text),
         )
-    }
-    .into_any_element()
+        .into_any_element()
 }
 
 /// Under a public channel this person is not in.
@@ -1175,13 +1177,16 @@ fn join_bar(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let text = format!("You are looking at #{name}. Join to write and to hear what is new.");
-    {
-        let page = tokens::page(p.mode);
-        let join = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
-            this.join_channel(channel, cx);
-            this.write_message(Side::Log, window, cx);
-        };
-        div().flex_none().px(px(16.)).pb(px(16.)).child(
+    let page = tokens::page(p.mode);
+    let join = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+        this.join_channel(channel, cx);
+        this.write_message(Side::Log, window, cx);
+    };
+    div()
+        .flex_none()
+        .px(px(16.))
+        .pb(px(16.))
+        .child(
             div()
                 .min_h(px(56.))
                 .pl(px(14.))
@@ -1207,6 +1212,5 @@ fn join_bar(
                         .child("Join channel"),
                 ),
         )
-    }
-    .into_any_element()
+        .into_any_element()
 }
