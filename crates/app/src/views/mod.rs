@@ -879,6 +879,15 @@ impl Workspace {
         actor.is_none_or(|actor| domain::can_create_project(&actor))
     }
 
+    /// What to do about there being no project.
+    fn no_project_yet(&self) -> &'static str {
+        if self.may_create_project() {
+            "Create a project first: press Ctrl+Shift+N."
+        } else {
+            "No projects yet. Ask an admin to add you to one."
+        }
+    }
+
     fn create_project(&mut self, _: &CreateProject, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_write(cx) {
             return;
@@ -1030,7 +1039,7 @@ impl Workspace {
             return;
         }
         let Some(project) = self.selected else {
-            self.show_toast("Create a project first: press Ctrl+Shift+N.", cx);
+            self.show_toast(self.no_project_yet(), cx);
             return;
         };
         self.close_menus(window, cx);

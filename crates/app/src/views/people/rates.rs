@@ -586,7 +586,11 @@ fn budgets_part(
     let table = if rows.is_empty() {
         kit::card(page).child(kit::nothing(
             "No projects yet",
-            "Create one with Ctrl+Shift+N.",
+            if this.may_create_project() {
+                "Create one with Ctrl+Shift+N."
+            } else {
+                "Ask an admin to add you to one."
+            },
             page,
         ))
     } else {

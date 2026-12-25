@@ -213,7 +213,7 @@ fn type_counts(planned: &[Item], backlog: &[Item]) -> [usize; 4] {
 impl Workspace {
     pub(super) fn open_backlog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected.is_none() {
-            return self.show_toast("Create a project first: press Ctrl+Shift+N.", cx);
+            return self.show_toast(self.no_project_yet(), cx);
         }
         if self.backlog.is_none() {
             self.close_screens(window, cx);

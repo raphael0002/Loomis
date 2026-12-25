@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use super::{
-    FocusNext, FocusPrevious, OpenPalette, Workspace,
+    CreateProject, FocusNext, FocusPrevious, OpenPalette, Workspace,
     commands::{COMMANDS, Command, key_label},
     picker::{CONTEXT, Down, Up, Value, matches},
 };
@@ -348,6 +348,9 @@ impl Workspace {
             .iter()
             .enumerate()
             .filter(|(_, command)| command.listed)
+            .filter(|(_, command)| {
+                self.may_create_project() || !(command.action)().partial_eq(&CreateProject)
+            })
             .collect();
         let names: Vec<&str> = listed.iter().map(|(_, command)| command.name).collect();
         rows.extend(matches(&names, query).into_iter().map(|at| {

@@ -125,7 +125,7 @@ impl Doc {
 impl Workspace {
     pub(super) fn open_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected.is_none() {
-            return self.show_toast("Create a project first: press Ctrl+Shift+N.", cx);
+            return self.show_toast(self.no_project_yet(), cx);
         }
         if self.docs.is_none() {
             self.close_screens(window, cx);
