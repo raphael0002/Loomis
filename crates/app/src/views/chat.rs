@@ -811,17 +811,21 @@ impl Workspace {
         }
     }
 
-    /// Whether `side` is on the screen of a window in front. With room for one pane the thread,
-    /// the details and the task sheet each cover the messages.
+    /// Whether `side` is on the screen of a window in front.
     fn reads(&self, side: Side, window: &Window) -> bool {
+        window.is_window_active() && self.on_screen(side, window)
+    }
+
+    /// With room for one pane the thread, the details and the task sheet each cover the messages;
+    /// the decision log always does.
+    fn on_screen(&self, side: Side, window: &Window) -> bool {
         let single = self.room(window).single;
-        window.is_window_active()
-            && self.chat_shown()
+        self.chat_shown()
             && !(single && self.panel.is_some())
             && (self.chat.as_ref()).is_some_and(|chat| match side {
                 Side::Log => {
                     let covered = chat.thread.is_some() || self.asked_details();
-                    !single || (chat.reading && !covered)
+                    chat.open.is_some() && (!single || (chat.reading && !covered))
                 }
                 Side::Thread => chat.thread.is_some() && (!single || chat.reading),
             })

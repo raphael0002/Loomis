@@ -686,8 +686,7 @@ impl Workspace {
         let spot = self.chat.as_ref().and_then(|chat| {
             let shown = |(side, id): Spot| {
                 let mut lines = chat.log(side).lines.iter();
-                (side == Side::Log || chat.thread.is_some())
-                    && lines.any(|line| line.message() == Some(id))
+                self.on_screen(side, window) && lines.any(|line| line.message() == Some(id))
             };
             let edits = chat.editing.iter().filter(|(spot, _)| shown(**spot));
             let here = |edit: &Edit| edit.input.focus_handle(cx).is_focused(window);
