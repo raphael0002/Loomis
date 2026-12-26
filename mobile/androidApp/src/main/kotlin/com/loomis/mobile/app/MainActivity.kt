@@ -2,6 +2,7 @@ package com.loomis.mobile.app
 
 import android.app.UiModeManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -46,6 +47,8 @@ class MainActivity : ComponentActivity() {
         if (!app.opened) AndroidPhone.folder(cacheDir).deleteRecursively()
         app.opened = true
         app.window = this
+        // Made again after the phone was turned or the app was put away, it has been there already.
+        if (savedInstanceState == null) intent.target?.let { app.tapped.value = it }
         setContent {
             val dark = when (prefs.look) {
                 Look.System -> isSystemInDarkTheme()
@@ -59,8 +62,25 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(bars, bars)
             }
             LaunchedEffect(prefs.look) { tellPhone(prefs.look) }
-            LoomisApp(app.loomis, prefs, phone, reducedMotion = still, here = ::here, opening = opening, onShown = ::reportFullyDrawn)
+            LoomisApp(app.loomis, prefs, phone, app.tapped, reducedMotion = still, here = ::here, opening = opening, onShown = ::reportFullyDrawn)
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.target?.let { app.tapped.value = it }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        app.inFront = true
+        app.alerts.look()
+        app.alerts.clear()
+    }
+
+    override fun onStop() {
+        app.inFront = false
+        super.onStop()
     }
 
     /**

@@ -65,6 +65,11 @@ sealed interface Call {
     @SerialName("Away")
     data class Away(val away: Boolean) : Call
 
+    /** Where Google reaches this app; null turns notifications off. */
+    @Serializable
+    @SerialName("Push")
+    data class Push(val token: String?) : Call
+
     @Serializable
     @SerialName("Watch")
     data class Watch(val screens: List<Screen>) : Call

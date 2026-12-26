@@ -91,6 +91,7 @@ sealed interface Over {
     data object NewChannel : Over
     data object NewProject : Over
     data object Switch : Over
+    data object Alerts : Over
 }
 
 /** Where the screens can send a person. */

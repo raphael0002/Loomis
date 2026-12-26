@@ -1,25 +1,47 @@
 package com.loomis.mobile.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.ui.model.Link
+import com.loomis.mobile.ui.parts.Alerts
 import com.loomis.mobile.ui.parts.Confirm
+import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.Letters
 import com.loomis.mobile.ui.parts.LocalActions
+import com.loomis.mobile.ui.parts.LocalPhone
+import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Prefs
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SheetRows
+import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.Look
 import com.loomis.mobile.ui.theme.LoomisTheme
-
+import com.loomis.mobile.ui.theme.Medium
+import com.loomis.mobile.ui.theme.type
 
 @Composable
 internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
@@ -64,9 +86,57 @@ internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
                 prefs.haptics = !prefs.haptics
                 haptics.toggle(prefs.haptics)
             }
+            LocalPhone.current.alerts?.let { alerts ->
+                SheetRow("Notifications", "Mentions, tasks and messages while Loomis is closed", turned = alerts.on) {
+                    haptics.toggle(!alerts.on)
+                    alerts.turn(!alerts.on)
+                }
+            }
             SheetRow("Server", session.server.substringAfter("://"), session.link.said, onClick = null)
             SheetRow("Sign out", color = colors.bad.text) { if (session.waiting > 0) asking = true else actions.send(Call.SignOut) }
         }
+    }
+}
+
+/** Asks once, with the reason, before the phone asks its own question. */
+@Composable
+internal fun AlertsSheet(alerts: Alerts, onClosed: () -> Unit) {
+    val colors = LoomisTheme.colors
+    var turned by remember { mutableStateOf(false) }
+    // Swiped away is a no as well; it can be turned on later under the name.
+    Sheet("Know when you are needed", { if (!turned) alerts.turn(false); onClosed() }) { close ->
+        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
+            Sample(Icons.Tasks, "Ada mentioned you in WEB-12")
+            Sample(Icons.Chat, "New message from Ben")
+            Text(
+                "Loomis can tell you while it is closed. Notifications show who and which task, never titles, messages or money.",
+                Modifier.padding(start = 2.dp, top = 6.dp, bottom = 8.dp),
+                colors.text2,
+                style = type(15.5f, line = 1.5f),
+            )
+            MainButton("Turn on notifications", {
+                turned = true
+                alerts.turn(true)
+                close()
+            })
+            Box(Modifier.fillMaxWidth().press(close, CircleShape).heightIn(min = 52.dp), Alignment.Center) {
+                Text("Not now", color = colors.text2, style = type(16f, Medium))
+            }
+        }
+    }
+}
+
+/** What one looks like. */
+@Composable
+private fun Sample(icon: ImageVector, text: String) {
+    val colors = LoomisTheme.colors
+    Row(
+        Modifier.fillMaxWidth().background(colors.track, Corners.Control).padding(12.dp),
+        Arrangement.spacedBy(12.dp),
+        Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(36.dp).background(colors.info.fill, CircleShape), Alignment.Center) { Icon(icon, null, Modifier.size(19.dp), tint = colors.info.text) }
+        Text(text, style = type(15f, Medium))
     }
 }
 

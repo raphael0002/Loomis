@@ -94,6 +94,7 @@ import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Loomis
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.core.Session
+import com.loomis.mobile.core.Target
 import com.loomis.mobile.ui.model.Task
 import com.loomis.mobile.ui.parts.Actions
 import com.loomis.mobile.ui.parts.ClockText
@@ -133,8 +134,11 @@ import com.loomis.mobile.ui.theme.moving
 import com.loomis.mobile.ui.theme.type
 import kotlin.math.max
 import kotlin.math.min
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.serializer
@@ -154,9 +158,18 @@ private data object SearchRoute
 @Serializable
 private data object TimerRoute
 
-/** The whole app. The platform gives where data comes from, its small store, its clock, what only it can do, and on a cold start the [opening]. */
+/** The whole app. The platform gives where data comes from, its small store, its clock, what only it can do, the page a notification was [tapped] for, and on a cold start the [opening]. */
 @Composable
-fun LoomisApp(loomis: Loomis, prefs: Prefs, phone: Phone, reducedMotion: Boolean, here: () -> Here, opening: Opening?, onShown: () -> Unit) {
+fun LoomisApp(
+    loomis: Loomis,
+    prefs: Prefs,
+    phone: Phone,
+    tapped: MutableStateFlow<Target?>,
+    reducedMotion: Boolean,
+    here: () -> Here,
+    opening: Opening?,
+    onShown: () -> Unit,
+) {
     LoomisTheme(prefs.look, reducedMotion) {
         val feedback = LocalHapticFeedback.current
         val haptics = remember(feedback) { Haptics(feedback) { prefs.haptics } }
@@ -172,8 +185,9 @@ fun LoomisApp(loomis: Loomis, prefs: Prefs, phone: Phone, reducedMotion: Boolean
         val now = remember(clock, day) { Here(day ?: clock.today, clock.hour, clock.fullDay, clock.local) }
         LifecycleStartEffect(loomis) {
             clock = here()
-            scope.launch { loomis.call(Call.Away(false)) }
-            onStopOrDispose { scope.launch { loomis.call(Call.Away(true)) } }
+            // Both at once: they stay in order, and the window may close with the second.
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { loomis.call(Call.Away(false)) }
+            onStopOrDispose { scope.launch(start = CoroutineStart.UNDISPATCHED) { loomis.call(Call.Away(true)) } }
         }
         LaunchedEffect((session as? Session.SignedIn)?.workspace) { actions.dropUndo() }
         CompositionLocalProvider(
@@ -191,7 +205,7 @@ fun LoomisApp(loomis: Loomis, prefs: Prefs, phone: Phone, reducedMotion: Boolean
                         session?.takeIf { (it is Session.SignedIn) == signedIn }?.let { last[0] = it }
                         when (val shown = last[0]) {
                             // Another workspace or person starts over at Today.
-                            is Session.SignedIn -> key(shown.workspace, shown.me.id) { Shell(prefs, shown) }
+                            is Session.SignedIn -> key(shown.workspace, shown.me.id) { Shell(prefs, shown, tapped) }
                             is Session.SignedOut -> SignInScreen(loomis, shown)
                             null -> Unit
                         }
@@ -220,9 +234,11 @@ private fun firstScreenReady(loomis: Loomis, session: Session?): Boolean {
 }
 
 private const val HOME_MS = 250L
+private const val WORKSPACES_MS = 10_000L
+private const val ASK_MS = 1_500L
 
 @Composable
-private fun Shell(prefs: Prefs, session: Session.SignedIn) {
+private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateFlow<Target?>) {
     val nav = rememberNavController()
     val actions = LocalActions.current
     val loomis = actions.loomis
@@ -300,6 +316,30 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn) {
         }
     }
 
+    val target by tapped.collectAsStateWithLifecycle()
+    LaunchedEffect(target, session.workspaces) {
+        val to = target ?: return@LaunchedEffect
+        if (to.workspace != session.workspace) {
+            // Opened there, this starts over. Right after a start the other workspaces are not known yet.
+            if (session.workspaces.none { it.id == to.workspace }) delay(WORKSPACES_MS)
+            val refused = loomis.call(Call.SwitchWorkspace(to.workspace)).error ?: return@LaunchedEffect
+            tapped.value = null
+            return@LaunchedEffect actions.refuse(refused)
+        }
+        tapped.value = null
+        if (sheets.open != null) sheets.closed()
+        val channel = to.channel
+        if (channel != null) go.chat(channel, to.thread) else to.task?.let(go::task)
+    }
+    val alerts = LocalPhone.current.alerts
+    LaunchedEffect(session.loaded) {
+        if (!session.loaded || alerts?.unasked != true) return@LaunchedEffect
+        // After the first look around.
+        delay(ASK_MS)
+        snapshotFlow { sheets.open }.first { it == null }
+        if (alerts.unasked) sheets.show(Over.Alerts)
+    }
+
     CompositionLocalProvider(LocalGo provides go, LocalSession provides session, LocalWatching provides watching, LocalRecent provides recent, LocalEntered provides entered) {
         // The running timer shows on every tab, on its own page and on its task.
         Watch(Screen.Home)
@@ -325,6 +365,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn) {
                 Over.NewChannel -> ChannelSheet(closed)
                 Over.NewProject -> ProjectSheet(projectDraft, closed)
                 Over.Switch -> SwitchSheet(closed)
+                Over.Alerts -> if (alerts != null) AlertsSheet(alerts, closed)
             }
         }
     }

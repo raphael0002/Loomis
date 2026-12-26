@@ -24,6 +24,9 @@ import kotlinx.coroutines.withContext
 
 /** The clipboard, the camera and the file picker. Made with the activity: answers must be asked for before it starts. */
 internal class AndroidPhone(private val activity: ComponentActivity) : Phone {
+    private val app get() = activity.application as LoomisApplication
+    private val asking = AndroidAlerts(activity) { app.alerts }
+    override val alerts get() = asking.takeIf { app.alerts.possible }
     var light by mutableStateOf(false)
         private set
     private var then: ((Picked) -> Unit)? = null

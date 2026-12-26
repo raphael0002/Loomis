@@ -56,6 +56,20 @@ interface Phone {
 
     /** The page behind the phone's own bars is dark, whatever the look. */
     fun lightBars(on: Boolean)
+
+    /** Null where this app has no way to get them. */
+    val alerts: Alerts?
+}
+
+/** Notifications while the app is closed. */
+interface Alerts {
+    val on: Boolean
+
+    /** The person has not said yet whether they want them. */
+    val unasked: Boolean
+
+    /** Asks for the phone's permission where that is needed. */
+    fun turn(on: Boolean)
 }
 
 val LocalPhone = staticCompositionLocalOf<Phone> { error("no Phone") }

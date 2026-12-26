@@ -1,3 +1,5 @@
+import groovy.json.JsonSlurper
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -15,6 +17,11 @@ android {
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = 1
         versionName = "0.1.0"
+        firebase()?.forEach { (name, value) -> resValue("string", name, value) }
+    }
+
+    buildFeatures {
+        resValues = true
     }
 
     buildTypes {
@@ -35,6 +42,32 @@ dependencies {
     implementation(project(":shared"))
     implementation(libs.activity.compose)
     implementation(libs.compose.foundation)
+    implementation(libs.firebase.messaging)
+    constraints {
+        implementation(libs.fragment) {
+            because("Firebase brings one from before permission questions worked with it")
+        }
+    }
+}
+
+/**
+ * What Google's own plugin reads from the file a Firebase project gives for this app, under the names
+ * the library looks for. Without the file the app builds and works, only without notifications.
+ */
+fun firebase(): Map<String, String>? {
+    val file = providers.fileContents(layout.projectDirectory.file("google-services.json")).asText.orNull ?: return null
+    val root = JsonSlurper().parseText(file) as Map<*, *>
+    val project = root["project_info"] as Map<*, *>
+    val client = (root["client"] as List<*>).filterIsInstance<Map<*, *>>().single {
+        val info = (it["client_info"] as Map<*, *>)["android_client_info"] as Map<*, *>
+        info["package_name"] == "com.loomis.mobile"
+    }
+    return mapOf(
+        "google_app_id" to (client["client_info"] as Map<*, *>)["mobilesdk_app_id"],
+        "google_api_key" to ((client["api_key"] as List<*>).first() as Map<*, *>)["current_key"],
+        "gcm_defaultSenderId" to project["project_number"],
+        "project_id" to project["project_id"],
+    ).mapValues { it.value as String }
 }
 
 tasks.register<Exec>("core") {
