@@ -1,6 +1,6 @@
 name: release
 
-# A version tag builds the Windows app and puts it on the Releases page:
+# A version tag builds the app for Windows and for a Mac, and puts both on the Releases page:
 #   git tag v0.1.0 && git push origin v0.1.0
 # The repository variable LOOMIS_SERVER_URL is the server the app starts with.
 on:
@@ -64,3 +64,141 @@ jobs:
           cd target/installer
           sha256sum -- *.exe > SHA256SUMS.txt
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "Loomis $VERSION" --generate-notes -- *.exe SHA256SUMS.txt
+
+  macos:
+    name: macOS disk image
+    runs-on: macos-26
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      # As LSMinimumSystemVersion in installer/macos/Info.plist.
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install && rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: The tag names the version in Cargo.toml
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "app").version')
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::$GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Build for Apple silicon and Intel
+        env:
+          LOOMIS_SERVER_URL: ${{ vars.LOOMIS_SERVER_URL }}
+        run: |
+          [ -n "$LOOMIS_SERVER_URL" ] || echo "::warning::LOOMIS_SERVER_URL is not set: people must type the server address"
+          cargo build --release --locked -p app --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - name: Disk image
+        run: |
+          bash installer/macos/package.sh "$VERSION" \
+            target/aarch64-apple-darwin/release/loomis target/x86_64-apple-darwin/release/loomis
+          size=$(stat -f %z "target/installer/Loomis-$VERSION.dmg")
+          echo "$size bytes"
+          if [ "$size" -ge $((40 * 1024 * 1024)) ]; then
+            echo "::error::The disk image is over 40 MB"
+            exit 1
+          fi
+      - name: It installs, and starts in light and dark
+        run: |
+          mount=$(mktemp -d)
+          hdiutil attach "target/installer/Loomis-$VERSION.dmg" -nobrowse -readonly -mountpoint "$mount"
+          cp -R "$mount/Loomis.app" /Applications/
+          hdiutil detach "$mount"
+          codesign --verify --strict /Applications/Loomis.app
+          lipo /Applications/Loomis.app/Contents/MacOS/Loomis -verify_arch arm64 x86_64
+          mkdir screenshots
+          for theme in light dark; do
+            open -n /Applications/Loomis.app --args --profile "$theme" --theme "$theme"
+            sleep 15
+            if ! pgrep -x Loomis; then
+              echo "::error::Loomis did not stay open ($theme)"
+              exit 1
+            fi
+            screencapture -x "screenshots/$theme.png"
+            pkill -x Loomis
+            while pgrep -x Loomis > /dev/null; do sleep 1; done
+          done
+      # Each start trades the saved refresh token for a new one, here with a server that answers
+      # with the same token and a plus sign. The second start must find what the first one saved.
+      - name: The sign-in survives a restart (Keychain)
+        run: |
+          server=http://127.0.0.1:8099
+          account=ci@$server
+          keychain=$RUNNER_TEMP/ci.keychain-db
+          security create-keychain -p ci "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p ci "$keychain"
+          security default-keychain -s "$keychain"
+          security add-generic-password -s Loomis -a "$account" -w first -A "$keychain"
+          # Lets Loomis open an entry that another program made, without asking on the screen.
+          hash=$(codesign -dvvv /Applications/Loomis.app 2>&1 | sed -n 's/^CDHash=//p')
+          security set-generic-password-partition-list -S "apple-tool:,apple:,cdhash:$hash" \
+            -s Loomis -a "$account" -k ci "$keychain" > /dev/null
+          data="$HOME/Library/Application Support/Loomis/ci"
+          mkdir -p "$data"
+          user=01900000-0000-7000-8000-000000000001
+          printf '%s\n' 01900000-0000-7000-8000-000000000002 "$user" CI CI > "$data/last"
+          USER_ID=$user node -e '
+            require("http").createServer((request, response) => {
+              let body = "";
+              request.on("data", (part) => (body += part)).on("end", () => {
+                if (request.url !== "/auth/refresh") return response.writeHead(503).end();
+                const refresh_token = JSON.parse(body).refresh_token + "+";
+                response.setHeader("content-type", "application/json");
+                response.end(JSON.stringify({
+                  user: process.env.USER_ID, access_token: "ci", access_expires_in: 900, refresh_token,
+                }));
+              });
+            }).listen(8099, "127.0.0.1");' &
+          saved() { security find-generic-password -s Loomis -a "$account" -w "$keychain"; }
+          for expected in first+ first++; do
+            /Applications/Loomis.app/Contents/MacOS/Loomis --profile ci --server "$server" &
+            app=$!
+            for _ in $(seq 30); do
+              [ "$(saved)" = "$expected" ] && break
+              sleep 1
+            done
+            kill "$app"
+            wait "$app" || true
+            if [ "$(saved)" != "$expected" ]; then
+              echo "::error::The Keychain holds \"$(saved)\", not \"$expected\""
+              exit 1
+            fi
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: loomis-macos-screenshots
+          path: screenshots
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: loomis-macos
+          path: target/installer/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  # The Windows job makes the release, and does not wait for this one.
+  macos-publish:
+    name: Publish the disk image
+    needs: [windows, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Add it and its checksum to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name loomis-macos
+          gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS.txt
+          sed -i '/\.dmg$/d' SHA256SUMS.txt
+          sha256sum -- *.dmg >> SHA256SUMS.txt
+          gh release upload "$GITHUB_REF_NAME" --clobber -- *.dmg SHA256SUMS.txt

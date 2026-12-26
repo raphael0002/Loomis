@@ -72,7 +72,7 @@ impl Profile {
             })?;
         let entry = |key: &str| {
             TokenStore::new(&store, key).map_err(|error| {
-                format!("Loomis could not reach the Windows credential store: {error}")
+                format!("Loomis could not reach the place this computer keeps sign-ins: {error}")
             })
         };
         Ok(Self {
@@ -491,7 +491,7 @@ impl Shell {
         self.server = None;
         let profile = Arc::clone(&self.profile);
         let signing_in = self.profile.runtime.spawn(async move {
-            let device = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Desktop".into());
+            let device = device_name();
             let tokens = profile
                 .auth
                 .sign_in(provider, &device, open_browser)
@@ -672,6 +672,12 @@ pub(crate) fn browsable(url: &str) -> bool {
         }),
         None => false,
     }
+}
+
+/// What the device list calls this computer.
+fn device_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .unwrap_or_else(|_| if crate::keys::MAC { "Mac" } else { "Desktop" }.into())
 }
 
 /// Opens `url` in the default browser.

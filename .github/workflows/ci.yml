@@ -32,7 +32,7 @@ jobs:
             exit 1
           fi
       - name: Shell scripts
-        run: shellcheck deploy/*.sh
+        run: shellcheck deploy/*.sh installer/macos/*.sh
       - name: No TODO markers
         run: |
           if git grep -nE '\b(TODO|FIXME|XXX|HACK)\b' -- '*.rs' '*.toml' '*.sql' '*.yml' ':!.github/workflows/ci.yml'; then
@@ -64,6 +64,18 @@ jobs:
           exit "$bad"
       - run: cargo clippy --workspace --lib --bins --locked -- -D warnings
       - run: cargo build --workspace --release --locked
+
+  macos:
+    name: macOS (clippy, build, Intel check)
+    needs: guard
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install && rustup target add x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy -p app --bins --locked -- -D warnings
+      - run: cargo build -p app --release --locked
+      - run: cargo check -p app --target x86_64-apple-darwin --locked
 
   linux-arm64:
     name: Linux ARM64 (server, cross-built)

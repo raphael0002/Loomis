@@ -2,6 +2,8 @@
 //! work. `bind_keys` and the palette both read this table.
 use gpui_kit::{Action, KeyBinding};
 
+use crate::keys;
+
 use super::{
     AddExpense, AddRate, ArchiveIssue, ArchivePerson, ArchiveProject, ArchiveSprint, AttachFile,
     ChangeCurrency, ChangeProjectColor, ChangeProjectRole, ChangeRole, ChangeTimeZone, ChooseAll,
@@ -73,7 +75,7 @@ macro_rules! command {
             scope: Scope::$scope,
             listed: $listed,
             action: || Box::new($action),
-            bind: |keys, context| KeyBinding::new(keys, $action, context),
+            bind: |keys, context| keys::bind(keys, $action, context),
         }
     };
 }
@@ -362,34 +364,6 @@ pub(super) fn bindings(anywhere: &str, comment: &str) -> Vec<KeyBinding> {
                 .map(move |keys| (command.bind)(keys, Some(context)))
         })
         .collect()
-}
-
-/// `ctrl-shift-n` → `Ctrl+Shift+N` and `g i` → `G then I`, as the palette and accessible names
-/// show them.
-pub(super) fn key_label(keys: &str) -> String {
-    keys.split(' ')
-        .map(chord_label)
-        .collect::<Vec<_>>()
-        .join(" then ")
-}
-
-fn chord_label(keys: &str) -> String {
-    keys.split('-')
-        .map(|part| match part {
-            "ctrl" => "Ctrl".to_owned(),
-            "shift" => "Shift".to_owned(),
-            "alt" => "Alt".to_owned(),
-            "escape" => "Esc".to_owned(),
-            "delete" => "Delete".to_owned(),
-            "up" => "↑".to_owned(),
-            "down" => "↓".to_owned(),
-            "left" => "←".to_owned(),
-            "right" => "→".to_owned(),
-            "tab" => "Tab".to_owned(),
-            key => key.to_uppercase(),
-        })
-        .collect::<Vec<_>>()
-        .join("+")
 }
 
 #[cfg(test)]

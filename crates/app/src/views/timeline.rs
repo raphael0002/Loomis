@@ -592,7 +592,7 @@ impl Workspace {
         };
         let delta = event.delta.pixel_delta(px(20.));
         let (dx, dy) = (design(delta.x), design(delta.y));
-        if event.modifiers.control {
+        if event.modifiers.secondary(cx) {
             if dy == 0. {
                 return;
             }

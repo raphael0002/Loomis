@@ -1,5 +1,6 @@
 //! What can be done with a message, and the chat's small menus: the message's own, the emoji, what
 //! goes on a message, what is heard of a channel, and New.
+use crate::keys::hint;
 use std::time::Duration;
 
 use domain::{
@@ -655,7 +656,7 @@ fn new_menu(rows: &[FocusHandle], page: &PageColors, cx: &mut Context<Workspace>
             menu::item(
                 "chat-menu-channel",
                 rows.get(1),
-                entry("New channel", Icon::Hash, "Shift+N"),
+                entry("New channel", Icon::Hash, hint("Shift+N")),
                 false,
                 page,
             )
@@ -758,19 +759,19 @@ fn message_menu(
     for (at, act) in acts.into_iter().enumerate() {
         let (name, icon, key) = match act {
             Act::Reply => ("Reply in thread", Icon::Reply, "R"),
-            Act::React => ("Add reaction", Icon::Emoji, "Shift+R"),
+            Act::React => ("Add reaction", Icon::Emoji, hint("Shift+R")),
             Act::Task => ("Make a task from this", Icon::OpenTask, "T"),
             Act::Save if saved => ("Remove from saved", Icon::Bookmark, "S"),
             Act::Save => ("Save for later", Icon::Bookmark, "S"),
-            Act::Share => ("Share to…", Icon::Share, "Shift+S"),
+            Act::Share => ("Share to…", Icon::Share, hint("Shift+S")),
             Act::Decide if decided => ("Not a decision any more", Icon::Check, "D"),
             Act::Decide => ("Mark as a decision", Icon::Check, "D"),
             Act::Pin if pinned => ("Unpin", Icon::Pin, "P"),
             Act::Pin => ("Pin to channel", Icon::Pin, "P"),
-            Act::CopyLink => ("Copy link", Icon::Link, "Ctrl+Shift+C"),
+            Act::CopyLink => ("Copy link", Icon::Link, hint("Ctrl+Shift+C")),
             Act::CopyText => ("Copy text", Icon::Copy, ""),
             Act::Edit => ("Edit", Icon::Edit, "E"),
-            Act::Delete => ("Delete", Icon::Trash, "Shift+Del"),
+            Act::Delete => ("Delete", Icon::Trash, hint("Shift+Del")),
         };
         if matches!(act, Act::Edit | Act::Delete) && !std::mem::replace(&mut parted, true) {
             panel = panel.child(div().h(px(1.)).mx(px(8.)).my(px(5.)).bg(page.b1));

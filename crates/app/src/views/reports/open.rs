@@ -1,5 +1,6 @@
 //! A project's open row on Reports: who worked on it (`Reports.dc.html:132`), then its hours and
 //! cost against the budget and the plan, its dates, and the way to its Time & budget.
+use crate::keys::hint;
 use client::{Connection, Insights as Loaded, InsightsOf};
 use domain::{Currency, Day, Money, ProjectId, UserId, nearest_percent};
 use gpui_kit::{
@@ -90,7 +91,7 @@ fn charts(
         report.today,
         (&hours_text, &hours_text),
         (
-            "No time logged yet. Log some on a task with Shift+T.",
+            hint("No time logged yet. Log some on a task with Shift+T."),
             if budgets {
                 "Set an hours budget in Time & budget to plan against it."
             } else {

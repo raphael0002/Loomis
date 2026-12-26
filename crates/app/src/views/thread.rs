@@ -1,6 +1,7 @@
 //! The open issue's thread under its description: what happened and what people said, oldest
 //! first, then a composer. Comments are list items: R replies, Shift+R reacts, E edits and
 //! Shift+Delete deletes the focused one; M writes a new one from anywhere.
+use crate::keys;
 use std::collections::HashMap;
 
 use crate::scale::px;
@@ -261,7 +262,7 @@ impl Workspace {
                     }
                     cx.notify();
                     return self.show_toast(
-                        "That comment was deleted. Ctrl+Enter posts your text as a new comment.",
+                        keys::hint("That comment was deleted. Ctrl+Enter posts your text as a new comment."),
                         cx,
                     );
                 }
@@ -979,7 +980,7 @@ fn composer(
                                 .flex_1()
                                 .text_size(px(11.5))
                                 .text_color(page.mu)
-                                .child("Ctrl Enter to send"),
+                                .child(keys::hint("Ctrl Enter to send")),
                         )
                         .when(thread.mode != Mode::New, |footer| {
                             footer.child(

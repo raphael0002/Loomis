@@ -1,6 +1,7 @@
 //! The workspace's projects as a tree (`Sidebar.dc.html:37`): each opens to Board, Timeline,
 //! Sprints, Backlog, Documents, GitHub, Time & budget and Reports, then its milestones. Right opens
 //! a project from the keyboard, Left closes it.
+use crate::keys::hint;
 use crate::ui::tokens;
 use std::collections::HashMap;
 
@@ -204,7 +205,7 @@ fn new_project(this: &Workspace, p: &Palette) -> gpui_kit::Stateful<Div> {
         .id("new-project")
         .role(Role::Button)
         .aria_label("New project")
-        .aria_keyshortcuts("Control+Shift+N")
+        .aria_keyshortcuts(crate::keys::aria("Control+Shift+N"))
         .track_focus(&this.sidebar.new_project)
         .size(px(22.))
         .rounded(px(6.))
@@ -224,7 +225,7 @@ fn new_project(this: &Workspace, p: &Palette) -> gpui_kit::Stateful<Div> {
             over,
         ))
         .child(ui::icon(Icon::Plus, 13., tokens::sidebar(p.mode).mu));
-    tip(button, "New project  Ctrl+Shift+N")
+    tip(button, hint("New project  Ctrl+Shift+N"))
 }
 
 /// The tree's one Tab stop: the focused row, else the selected project, else the first. The rows

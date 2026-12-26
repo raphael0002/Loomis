@@ -1,5 +1,8 @@
 //! Where a profile keeps its files, and which server it uses.
-use std::path::{Path, PathBuf};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct BadProfile;
@@ -11,6 +14,19 @@ impl std::fmt::Display for BadProfile {
 }
 
 impl std::error::Error for BadProfile {}
+
+/// The folder apps keep their data in: `%LOCALAPPDATA%` on Windows, `~/Library/Application
+/// Support` on a Mac, else the home folder.
+pub(crate) fn local_data(
+    mac: bool,
+    local_app_data: Option<OsString>,
+    home: Option<OsString>,
+) -> Option<PathBuf> {
+    if mac {
+        return home.map(|home| Path::new(&home).join("Library/Application Support"));
+    }
+    local_app_data.or(home).map(PathBuf::from)
+}
 
 /// `<local data>/Loomis/<profile>`; profile names never leave that folder.
 pub(crate) fn profile_dir(local_data: &Path, profile: &str) -> Result<PathBuf, BadProfile> {

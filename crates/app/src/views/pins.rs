@@ -42,7 +42,7 @@ impl Workspace {
             return self.show_toast("Select an issue or open a saved view to pin it.", cx);
         };
         let text = match self.prefs.toggle_pin(project, target, now()) {
-            Ok(true) => format!("Pinned {name}. Ctrl+K lists it."),
+            Ok(true) => format!("Pinned {name}. {} lists it.", crate::keys::label("ctrl-k")),
             Ok(false) => format!("Unpinned {name}."),
             Err(error) => format!("Loomis could not save the pin: {error}"),
         };

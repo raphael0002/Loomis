@@ -1,5 +1,6 @@
 //! Issue list: the selected project's issues as a table, filtered, grouped and ordered by the
 //! current view. My tasks shows its groups in the same table, with a Project column.
+use crate::keys::hint;
 use std::collections::{HashMap, HashSet};
 
 use crate::scale::px;
@@ -1696,9 +1697,9 @@ pub(super) fn render(
     }
     card.when(count == 0 && has_target, |card| {
         let text = match (searched, filtered) {
-            (true, true) => "No issues match this search and these filters. Clear the search, or press Shift+F to clear the filters.",
+            (true, true) => hint("No issues match this search and these filters. Clear the search, or press Shift+F to clear the filters."),
             (true, false) => "No issues match this search.",
-            (false, true) => "No issues match these filters. Press Shift+F to clear them.",
+            (false, true) => hint("No issues match these filters. Press Shift+F to clear them."),
             (false, false) => "No issues yet.",
         };
         card.child(
@@ -2121,7 +2122,7 @@ fn no_project(model: &client::Model, p: &theme::Palette) -> Div {
             ui::sheet_button("first-project", "Create project", true, p)
                 .child(ui::words("Create project"))
                 .mt(px(8.))
-                .tooltip("Create project, Ctrl+Shift+N")
+                .tooltip(hint("Create project, Ctrl+Shift+N"))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateProject), cx)),
         )
 }

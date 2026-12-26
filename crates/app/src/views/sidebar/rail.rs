@@ -1,4 +1,5 @@
 //! The collapsed sidebar: a 68 px rail of icons, each named in a tooltip.
+use crate::keys::hint;
 use crate::scale::px;
 use crate::ui::tokens;
 use gpui_kit::{
@@ -122,7 +123,7 @@ fn create_button(focus: &FocusHandle, p: &Palette) -> Stateful<Div> {
 fn expand_button(focus: &FocusHandle, p: &Palette) -> Stateful<Div> {
     button(
         "expand-sidebar",
-        "Expand sidebar, Ctrl+\\",
+        hint("Expand sidebar, Ctrl+\\"),
         Icon::SidebarExpand,
         false,
         focus,
@@ -219,7 +220,7 @@ fn pages(
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenReports), cx)),
         button(
             "rail-insights",
-            "Insights, Ctrl+Shift+I",
+            hint("Insights, Ctrl+Shift+I"),
             Icon::Insights,
             this.insights.is_some(),
             &stops[5],
@@ -231,7 +232,7 @@ fn pages(
     .chain(people)
     .chain([button(
         "rail-settings",
-        "Settings, Ctrl+Shift+M",
+        hint("Settings, Ctrl+Shift+M"),
         Icon::Settings,
         this.people.is_some(),
         &stops[7],

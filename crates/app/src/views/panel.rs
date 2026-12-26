@@ -1,5 +1,6 @@
 //! The issue panel: an open issue's title, properties and description beside the list. Picks
 //! and edits show at once and are sent through the engine; a refusal rolls them back.
+use crate::keys::hint;
 use std::collections::HashMap;
 
 use crate::scale::px;
@@ -1486,14 +1487,14 @@ fn footer(meta: String, done: bool, p: &theme::Palette) -> Div {
         )
         .child(
             ui::sheet_button("panel-archive", "Delete", false, p)
-                .accessibility_label("Delete, Ctrl+Delete")
+                .accessibility_label(hint("Delete, Ctrl+Delete"))
                 .text_color(page.bad_fg)
                 .child(ui::words("Delete"))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ArchiveIssue), cx)),
         )
         .child(
             ui::sheet_button("panel-done", label, true, p)
-                .accessibility_label(format!("{label}, Shift+D"))
+                .accessibility_label(format!("{label}, {}", crate::keys::label("shift-d")))
                 .px(px(14.))
                 .gap(px(6.))
                 .child(ui::icon(Icon::MarkDone, 13., page.onpri))

@@ -9,6 +9,7 @@ mod connect;
 
 pub(in crate::views) use connect::Connect;
 
+use crate::keys::hint;
 use std::collections::HashMap;
 
 use crate::scale::px;
@@ -487,13 +488,18 @@ pub(super) fn render_section(
                     .text_color(page.mu)
                     .child(div().flex_1().child("No branch or pull request yet."))
                     .child(
-                        ui::sheet_button("copy-branch", "Copy branch name, Shift+B", false, p)
-                            .h(px(30.))
-                            .px(px(10.))
-                            .rounded(px(8.))
-                            .text_size(px(12.5))
-                            .child(ui::words("Copy branch name"))
-                            .on_click(cx.listener(|this, _, _, cx| this.copy_branch(cx))),
+                        ui::sheet_button(
+                            "copy-branch",
+                            hint("Copy branch name, Shift+B"),
+                            false,
+                            p,
+                        )
+                        .h(px(30.))
+                        .px(px(10.))
+                        .rounded(px(8.))
+                        .text_size(px(12.5))
+                        .child(ui::words("Copy branch name"))
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_branch(cx))),
                     ),
             )
         })

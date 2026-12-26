@@ -771,7 +771,20 @@ impl Workspace {
     }
 }
 
-/// A Windows notification; `false` when Windows refuses it, so the window says it instead.
+/// The system's own notification; `false` when it refuses it, so the window says it instead.
+#[cfg(target_os = "macos")]
+fn desktop_toast(text: &str) -> bool {
+    // Names the sender (installer/macos/Info.plist). Outside its .app bundle macOS does not know
+    // Loomis, and would drop the notification without a word.
+    static KNOWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !KNOWN.get_or_init(|| notify_rust::set_application("com.loomis.desktop").is_ok()) {
+        return false;
+    }
+    let mut toast = notify_rust::Notification::new();
+    toast.summary("Loomis").body(text).show().is_ok()
+}
+
+/// The system's own notification; `false` when it refuses it, so the window says it instead.
 #[cfg(windows)]
 fn desktop_toast(text: &str) -> bool {
     let mut toast = notify_rust::Notification::new();
@@ -785,7 +798,7 @@ fn desktop_toast(text: &str) -> bool {
     toast.show().is_ok()
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn desktop_toast(_: &str) -> bool {
     false
 }

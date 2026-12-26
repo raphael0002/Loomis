@@ -14,7 +14,7 @@ use gpui_kit::{
 
 use super::{
     FocusNext, FocusPrevious, OpenPalette, Workspace,
-    commands::{COMMANDS, Command, key_label},
+    commands::{COMMANDS, Command},
     picker::{CONTEXT, Down, Up, Value, matches},
 };
 use crate::{spots, theme, ui};
@@ -359,7 +359,7 @@ impl Workspace {
                 detail: command
                     .keys
                     .first()
-                    .map_or_else(String::new, |k| key_label(k))
+                    .map_or_else(String::new, |k| crate::keys::label(k))
                     .into(),
             }
         }));

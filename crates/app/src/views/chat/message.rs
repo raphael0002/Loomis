@@ -1,5 +1,6 @@
 //! One line of a conversation: a day, "New", or a message with what is on it
 //! (`Inbox.dc.html:150-183`).
+use crate::keys::hint;
 use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use client::Delivery;
@@ -1233,7 +1234,7 @@ fn toolbar(shown: &Shown, spot: Spot, p: &Palette, cx: &mut Context<Workspace>) 
         parts.push(
             tool(
                 name("emoji"),
-                "More reactions, Shift+R",
+                hint("More reactions, Shift+R"),
                 (Icon::Emoji, 15.),
                 p,
                 move |this, window, cx| {

@@ -12,9 +12,11 @@ use crate::{
     ui::{self, tokens},
 };
 
-/// Where this computer keeps the sign-in; only Windows has a store yet.
+/// Where this computer keeps the sign-in.
 const VAULT: Option<&str> = if cfg!(windows) {
     Some("Tokens are stored in Windows Credential Manager.")
+} else if cfg!(target_os = "macos") {
+    Some("Tokens are stored in the macOS Keychain.")
 } else {
     None
 };

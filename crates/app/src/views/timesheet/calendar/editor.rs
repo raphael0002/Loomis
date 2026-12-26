@@ -1,5 +1,6 @@
 //! The calendar's popover: what an entry says and what can be done to it, or a new entry on the
 //! hours just drawn.
+use crate::keys::hint;
 use domain::{
     NOTE_MAX, TimeEntryId, clock_text, day_clock_text, parse_clock, parse_day_time, start_fits,
     total_text,
@@ -189,7 +190,7 @@ impl Workspace {
         let choices = self.task_choices(false);
         if choices.is_empty() {
             return self.show_toast(
-                "No open task is assigned to you. Shift+T logs time on any task.",
+                hint("No open task is assigned to you. Shift+T logs time on any task."),
                 cx,
             );
         }

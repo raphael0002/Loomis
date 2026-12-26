@@ -1,5 +1,6 @@
 //! Labels, parent, milestone, due date and estimate; archive, restore and purge; attachments.
 //! Views and view state only: the rules come from `domain`, every write goes through the engine.
+use crate::keys::hint;
 use std::{cell::RefCell, collections::HashMap, path::Path};
 
 use crate::scale::px;
@@ -764,7 +765,7 @@ impl Workspace {
         }
         if !archived {
             return self.show_toast(
-                "Delete the task first with Ctrl+Delete. Only archived tasks can be deleted for good.",
+                hint("Delete the task first with Ctrl+Delete. Only archived tasks can be deleted for good."),
                 cx,
             );
         }
@@ -1145,11 +1146,9 @@ pub(super) fn render_sections(
                 .child("Attachments"),
         )
         .children(files)
-        .child(
-            div().flex().child(
-                ui::action_button("attach-file", "Attach file", "Shift+A", AttachFile).ghost(),
-            ),
-        )
+        .child(div().flex().child(
+            ui::action_button("attach-file", "Attach file", hint("Shift+A"), AttachFile).ghost(),
+        ))
         .into_any_element()
 }
 

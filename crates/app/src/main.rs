@@ -1,10 +1,13 @@
 //! Loomis desktop app (views and view state only).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(any(test, target_os = "macos"))]
+mod app_menu;
 mod chrome;
 mod components;
 mod export;
 mod icons;
+mod keys;
 mod motion;
 mod paths;
 mod scale;
@@ -15,7 +18,7 @@ mod tray;
 mod ui;
 mod views;
 
-use std::{fs::File, path::PathBuf, sync::Arc};
+use std::{fs::File, sync::Arc};
 
 use crate::scale::px;
 use client::Auth;
@@ -92,7 +95,11 @@ fn credential_store() -> Result<Arc<keyring_core::CredentialStore>, String> {
     if let Ok(store) = windows_native_keyring_store::Store::new() {
         return Ok(store);
     }
-    // The macOS Keychain store comes with P3-M01; elsewhere the sign-in lasts one run.
+    #[cfg(target_os = "macos")]
+    if let Ok(store) = apple_native_keyring_store::keychain::Store::new() {
+        return Ok(store);
+    }
+    // Without a store of the system's, the sign-in lasts one run.
     let store = keyring_core::mock::Store::new()
         .map_err(|error| format!("Loomis could not set up a place for sign-ins: {error}"))?;
     Ok(store)
@@ -106,10 +113,9 @@ struct Ready {
 
 /// Everything checked before a window opens; an `Err` is shown to the user as is.
 fn prepare(args: &Args) -> Result<Ready, String> {
-    let local = std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-        .ok_or("Loomis could not find a folder for its data (LOCALAPPDATA is not set).")?;
+    let (local, home) = (std::env::var_os("LOCALAPPDATA"), std::env::var_os("HOME"));
+    let local = paths::local_data(keys::MAC, local, home)
+        .ok_or("Loomis could not find a folder for its data (LOCALAPPDATA or HOME is not set).")?;
     let dir = paths::profile_dir(&local, &args.profile).map_err(|_| {
         format!(
             "\"{}\" cannot be a profile name. Use letters, digits, - or _.",
@@ -216,8 +222,10 @@ fn open<V: Render>(
         titlebar: Some(TitlebarOptions {
             title: Some(title.into()),
             appears_transparent: true,
-            ..TitlebarOptions::default()
+            traffic_light_position: Some(chrome::lights()),
         }),
+        // On a Mac the bar is ours to drag (chrome.rs), and its buttons answer at once.
+        app_owns_titlebar_drag: true,
         ..WindowOptions::default()
     };
     open_window(options, cx, |window, cx| {
@@ -242,6 +250,8 @@ fn main() {
         theme::init(cx);
         views::bind_keys(cx);
         tray::install(cx);
+        #[cfg(target_os = "macos")]
+        app_menu::install(cx);
         theme::load_fonts(cx).expect("bundled font");
         match ready {
             Ok((args, profile, runtime)) => {

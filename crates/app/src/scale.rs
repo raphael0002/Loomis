@@ -78,6 +78,8 @@ pub(crate) fn apply(window: &mut Window, cx: &mut App) -> bool {
     tell_kit(scale, cx);
     // This frame's root has already set its rem.
     window.set_rem_size(gpui_kit::px(REM * scale));
+    #[cfg(target_os = "macos")]
+    window.set_traffic_light_position(crate::chrome::lights());
     true
 }
 

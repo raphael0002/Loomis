@@ -10,6 +10,7 @@ license = "LicenseRef-Proprietary"
 publish = false
 
 [workspace.dependencies]
+apple-native-keyring-store = { version = "=1.0.3", features = ["keychain"] }
 axum = "=0.8.9"
 base64 = "=0.23.1"
 client = { path = "crates/client" }
