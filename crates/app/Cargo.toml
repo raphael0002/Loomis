@@ -31,12 +31,12 @@ axum.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 server.workspace = true
+sha2.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["macros", "test-util"] }
 
 [package.metadata.cargo-machete]
 ignored = ["axum", "gpui", "gpui-platform", "serde_json", "server", "sha2", "sqlx"]
-sha2.workspace = true
 
 [lints]
 workspace = true

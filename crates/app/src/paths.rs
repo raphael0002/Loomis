@@ -1,7 +1,5 @@
 //! Where a profile keeps its files, and which server it uses.
-use std::{
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct BadProfile;
