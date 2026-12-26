@@ -9,8 +9,8 @@ use std::{
 };
 
 use client::{
-    Auth, AuthError, Cache, Config, Connection, Ended, Engine, LastSession, OUTBOX_MAX, TokenStore,
-    Trouble, cache_path, forget, keep_fresh,
+    Auth, AuthError, Cache, Config, Connection, Ended, Engine, HOSTED_SERVER, LastSession,
+    OUTBOX_MAX, TokenStore, Trouble, address, cache_path, forget, keep_fresh,
 };
 use domain::{UserId, WorkspaceId};
 use protocol::{Me, Op, Provider, RejectCode, Tokens};
@@ -266,15 +266,15 @@ impl Desk {
     // --- sessions
 
     fn site(&self, server: &str) -> Result<Arc<Site>, String> {
-        let server = server.trim().trim_end_matches('/');
-        let auth = Auth::new(server)
+        let server = address(server);
+        let auth = Auth::new(&server)
             .ok()
             .filter(|_| !server.contains(['@', '?', '#']))
             .ok_or("That is not a server Loomis can use. It must start with https://.")?;
         let tokens = TokenStore::new(&self.store, &format!("default@{server}"))
             .map_err(|e| e.to_string())?;
         Ok(Arc::new(Site {
-            server: server.to_owned(),
+            server,
             auth,
             tokens,
         }))
@@ -288,7 +288,7 @@ impl Desk {
         std::fs::read_to_string(self.server_file())
             .ok()
             .filter(|server| !server.is_empty())
-            .unwrap_or_else(|| option_env!("LOOMIS_SERVER_URL").unwrap_or_default().into())
+            .unwrap_or_else(|| HOSTED_SERVER.into())
     }
 
     /// Opens the last session from the cache; its first refresh brings the connection.
@@ -558,6 +558,7 @@ impl Desk {
         let (Some(live), Some(account)) = (&self.live, &self.account) else {
             return Session::SignedOut {
                 server: self.server(),
+                hosted: HOSTED_SERVER.into(),
                 reason: self.reason.clone(),
             };
         };

@@ -17,6 +17,7 @@ pub use cache::{Cache, CacheError};
 pub use clock::now_ms;
 pub use engine::{Config, Connection, Engine, EngineError, OUTBOX_MAX, Rejection, Status, Trouble};
 pub use github::{Device, GitHub, GitHubError, GitHubRepo, Poll};
+pub use http::{HOSTED_SERVER, address};
 pub use model::{Delivery, History, Hit, Insights, InsightsOf, Model, Unread};
 pub use prefs::{Pin, PinTarget, Prefs, TimerCarry};
 pub use session::{Ended, ForgetError, LastSession, cache_path, forget, keep_fresh, prefs_path};

@@ -30,12 +30,6 @@ use gpui_kit::{
 
 use crate::shell::{Profile, Shell};
 
-/// The server the app asks until another is saved: the one this build was made for
-/// (`LOOMIS_SERVER_URL` in the release workflow), or one on this computer.
-const DEFAULT_SERVER: &str = match option_env!("LOOMIS_SERVER_URL") {
-    Some(url) if !url.is_empty() => url,
-    _ => "http://127.0.0.1:8080",
-};
 const DEFAULT_PROFILE: &str = "default";
 
 /// Keeps the tokio runtime (sign-in, refresh) alive as long as the app.
@@ -149,7 +143,7 @@ fn prepare(args: &Args) -> Result<Ready, String> {
     // it can be changed, must always open.
     let saved = || paths::saved_server(&dir).filter(|server| Auth::new(server).is_ok());
     let server = args.server.clone().or_else(saved);
-    let server = server.as_deref().unwrap_or(DEFAULT_SERVER);
+    let server = server.as_deref().unwrap_or(client::HOSTED_SERVER);
     let store = credential_store()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)

@@ -183,7 +183,10 @@ pub enum Event {
 #[serde(tag = "state", rename_all_fields = "camelCase")]
 pub enum Session {
     SignedOut {
+        /// Where to sign in: the last server used, or the hosted one.
         server: String,
+        /// The hosted server, to go back to from another.
+        hosted: String,
         /// Why, when it was not this person's choice.
         reason: Option<String>,
     },

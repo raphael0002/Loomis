@@ -4,8 +4,8 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use crate::scale::px;
 use client::{
-    Auth, AuthError, Cache, Config, Ended, Engine, LastSession, Prefs, TokenStore, cache_path,
-    forget, keep_fresh, prefs_path,
+    Auth, AuthError, Cache, Config, Ended, Engine, HOSTED_SERVER, LastSession, Prefs, TokenStore,
+    address, cache_path, forget, keep_fresh, prefs_path,
 };
 use gpui_kit::{
     Animation, AnimationExt as _, Div, Entity, FocusHandle, FontWeight, Role, SharedString,
@@ -86,21 +86,6 @@ impl Profile {
             runtime,
         })
     }
-}
-
-/// A typed server address in full: https, or http for this computer, unless it says; no slash at
-/// the end.
-fn address(typed: &str) -> String {
-    let typed = typed.trim().trim_end_matches('/');
-    if typed.contains("://") {
-        return typed.to_owned();
-    }
-    let local = ["127.0.0.1", "localhost", "[::1]"].iter().any(|host| {
-        typed
-            .strip_prefix(host)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/']))
-    });
-    format!("{}://{typed}", if local { "http" } else { "https" })
 }
 
 enum Screen {
@@ -780,6 +765,21 @@ impl Shell {
                         .on_click(cx.listener(|this, _, window, cx| this.edit_server(window, cx))),
                 );
         };
+        let hosted = (self.profile.server != HOSTED_SERVER).then(|| {
+            ui::text_button("hosted-server", "Use the hosted server")
+                .debug_selector(|| "hosted-server".to_owned())
+                .ghost()
+                .text_color(p.text)
+                .small()
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if let Some(field) = &this.server {
+                        field.input.update(cx, |input, cx| {
+                            input.set_value(HOSTED_SERVER, window, cx);
+                            input.focus(window, cx);
+                        });
+                    }
+                }))
+        });
         line.flex_col()
             .gap(px(10.))
             .child(ui::field(
@@ -793,8 +793,10 @@ impl Shell {
             .child(
                 div()
                     .flex()
-                    .justify_end()
+                    .items_center()
                     .gap(px(8.))
+                    .children(hosted)
+                    .child(div().flex_1())
                     .child(ui::cancel_button("cancel-server", &field.cancel))
                     .child(
                         ui::main_button("save-server", "Save", &field.save).on_click(
