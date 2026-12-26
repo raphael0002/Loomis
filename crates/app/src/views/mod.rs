@@ -613,6 +613,7 @@ impl Workspace {
             self.load_workspaces(window, cx);
         }
         self.connection = connection;
+        self.follow_link(window, cx);
         let model = self.engine.model();
         if let Some(me) = model.member(model.me()) {
             self.user_name = me.name.clone().into();
