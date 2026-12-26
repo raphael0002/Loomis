@@ -392,7 +392,7 @@ async fn unread_notices(
                i.project_id AS "project_id?", p.key AS "key?", i.number AS "number?",
                i.title AS "title?", s.name AS "state?", c.body_md AS "comment?",
                m.channel_id AS "channel_id?", m.body AS "message?", ch.name AS "channel?",
-               n.week_user, n.week_start - DATE '1970-01-01' AS "week_start?"
+               n.week_user, to_char(n.week_start, 'FMMon FMDD, YYYY') AS "week?"
            FROM notifications n
            LEFT JOIN users a ON a.id = n.actor_id
            LEFT JOIN issues i ON i.id = n.issue_id
@@ -440,9 +440,7 @@ async fn unread_notices(
             "week_rejected" => (MailGroup::Timesheets, format!("{by} sent back your week")),
             _ => continue,
         };
-        let week = (notice.week_start).map_or_else(String::new, |day| {
-            format!("Week of {}", Day::from_days(day))
-        });
+        let week = (notice.week).map_or_else(String::new, |day| format!("Week of {day}"));
         let decides = notice
             .week_user
             .filter(|_| notice.kind == "week_submitted")

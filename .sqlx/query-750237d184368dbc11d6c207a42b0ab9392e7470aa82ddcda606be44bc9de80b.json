@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT n.user_id, n.kind, n.mail_at <= now() AS \"due!\", a.name AS \"actor?\",\n               i.project_id AS \"project_id?\", p.key AS \"key?\", i.number AS \"number?\",\n               i.title AS \"title?\", s.name AS \"state?\", c.body_md AS \"comment?\",\n               m.channel_id AS \"channel_id?\", m.body AS \"message?\", ch.name AS \"channel?\",\n               n.week_user, n.week_start - DATE '1970-01-01' AS \"week_start?\"\n           FROM notifications n\n           LEFT JOIN users a ON a.id = n.actor_id\n           LEFT JOIN issues i ON i.id = n.issue_id\n           LEFT JOIN projects p ON p.id = i.project_id\n           LEFT JOIN workflow_states s ON s.id = i.state_id\n           LEFT JOIN comments c ON c.id = n.comment_id\n           LEFT JOIN messages m ON m.id = n.message_id\n           LEFT JOIN channels ch ON ch.id = m.channel_id\n           LEFT JOIN channel_members cm ON cm.channel_id = m.channel_id AND cm.user_id = n.user_id\n           LEFT JOIN week_approvals wa ON wa.user_id = n.week_user AND wa.week_start = n.week_start\n           WHERE n.mail_at IS NOT NULL AND n.read_at IS NULL\n             AND c.archived_at IS NULL AND m.deleted_at IS NULL AND i.archived_at IS NULL\n             AND p.archived_at IS NULL\n             AND (m.id IS NULL OR m.thread_id IS NOT NULL\n                  OR coalesce(cm.read_up_to, 0) < m.number)\n             AND (n.kind <> 'week_submitted' OR wa.status = 'submitted')\n           ORDER BY n.created_at",
+  "query": "SELECT n.user_id, n.kind, n.mail_at <= now() AS \"due!\", a.name AS \"actor?\",\n               i.project_id AS \"project_id?\", p.key AS \"key?\", i.number AS \"number?\",\n               i.title AS \"title?\", s.name AS \"state?\", c.body_md AS \"comment?\",\n               m.channel_id AS \"channel_id?\", m.body AS \"message?\", ch.name AS \"channel?\",\n               n.week_user, to_char(n.week_start, 'FMMon FMDD, YYYY') AS \"week?\"\n           FROM notifications n\n           LEFT JOIN users a ON a.id = n.actor_id\n           LEFT JOIN issues i ON i.id = n.issue_id\n           LEFT JOIN projects p ON p.id = i.project_id\n           LEFT JOIN workflow_states s ON s.id = i.state_id\n           LEFT JOIN comments c ON c.id = n.comment_id\n           LEFT JOIN messages m ON m.id = n.message_id\n           LEFT JOIN channels ch ON ch.id = m.channel_id\n           LEFT JOIN channel_members cm ON cm.channel_id = m.channel_id AND cm.user_id = n.user_id\n           LEFT JOIN week_approvals wa ON wa.user_id = n.week_user AND wa.week_start = n.week_start\n           WHERE n.mail_at IS NOT NULL AND n.read_at IS NULL\n             AND c.archived_at IS NULL AND m.deleted_at IS NULL AND i.archived_at IS NULL\n             AND p.archived_at IS NULL\n             AND (m.id IS NULL OR m.thread_id IS NOT NULL\n                  OR coalesce(cm.read_up_to, 0) < m.number)\n             AND (n.kind <> 'week_submitted' OR wa.status = 'submitted')\n           ORDER BY n.created_at",
   "describe": {
     "columns": [
       {
@@ -154,8 +154,8 @@
       },
       {
         "ordinal": 14,
-        "name": "week_start?",
-        "type_info": "Int4",
+        "name": "week?",
+        "type_info": "Text",
         "origin": "Expression"
       }
     ],
@@ -180,5 +180,5 @@
       null
     ]
   },
-  "hash": "a3d42d3872f9e39b2fd49fff91cf69b4a9098e118d309c75cb11fabbebe0a96c"
+  "hash": "750237d184368dbc11d6c207a42b0ab9392e7470aa82ddcda606be44bc9de80b"
 }
