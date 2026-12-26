@@ -341,6 +341,8 @@ fn week_entry(model: &client::Model, row: &WeekNoticeRow) -> Option<Entry> {
 
 impl Workspace {
     pub(super) fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // It would keep its own thread loaded behind this page.
+        self.close_panel(window, cx);
         self.close_people(window, cx);
         self.close_work(window, cx);
         self.close_budget(window, cx);
@@ -1549,8 +1551,15 @@ impl Workspace {
                 let text = match entry.sort {
                     Sort::Mention => format!("mentioned you on {about}"),
                     Sort::Comment => format!("commented on {about}"),
-                    Sort::Moved => format!("moved {key} {title}: {}", entry.preview),
-                    Sort::Pull => format!("{key} {title}: {}", entry.preview),
+                    // "Moved to Done" and "Pull request merged", with the task in them.
+                    Sort::Moved => {
+                        let to = entry.preview.trim_start_matches("Moved ");
+                        format!("moved {key} {title} {to}")
+                    }
+                    Sort::Pull => {
+                        let done = entry.preview.trim_start_matches("Pull request ");
+                        format!("{done} a pull request for {key} {title}")
+                    }
                     Sort::Assigned | Sort::Week => format!("assigned you {key} {title}"),
                 };
                 let known = row.actor.is_some_and(|user| model.member(user).is_some());
