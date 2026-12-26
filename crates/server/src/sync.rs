@@ -1287,6 +1287,8 @@ async fn own(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     for record in approvals {
         rows.extend(view.shown(Row::WeekApproval(record.try_into()?)));
     }
+    let weeks = crate::notices::week_rows(tx, view.user(), None).await?;
+    rows.extend(weeks.into_iter().map(Row::WeekNotice));
     Ok(rows)
 }
 

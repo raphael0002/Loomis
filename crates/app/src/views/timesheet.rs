@@ -103,6 +103,22 @@ pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> State
 }
 
 impl Workspace {
+    /// The timesheet at `monday`'s week, or at the weeks this person decides.
+    pub(super) fn open_week(
+        &mut self,
+        monday: Day,
+        decides: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_timesheet(window, cx);
+        if let Some(screen) = &mut self.timesheet {
+            screen.monday = monday;
+            screen.tab = if decides { Tab::Approvals } else { Tab::Week };
+        }
+        cx.notify();
+    }
+
     pub(super) fn open_timesheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.timesheet.is_none() {
             self.close_screens(window, cx);

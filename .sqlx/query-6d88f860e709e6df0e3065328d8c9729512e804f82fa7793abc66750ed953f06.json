@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE notifications SET read_at = CASE WHEN $3 THEN now() END WHERE id = ANY($1) AND user_id = $2 AND week_user IS NOT NULL AND (read_at IS NOT NULL) <> $3 RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "notifications",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6d88f860e709e6df0e3065328d8c9729512e804f82fa7793abc66750ed953f06"
+}

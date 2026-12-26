@@ -8,7 +8,10 @@ use protocol::{CommentRow, IssueRow, Op, ReactionRow, RejectCode, Row};
 use uuid::Uuid;
 
 use super::{MutationError, Write, notifications::About, reject, visibility_only};
-use crate::db::{self, CommentRecord};
+use crate::{
+    db::{self, CommentRecord},
+    notices,
+};
 
 /// A comment as a mutation finds it, locked.
 struct LockedComment {
@@ -118,7 +121,16 @@ impl Write {
         .fetch_one(&mut *self.tx)
         .await?;
         let row = CommentRow::from(record);
-        self.notify_mentions(&row, visibility).await?;
+        let mentioned = self.notify_mentions(&row, visibility).await?;
+        let actor = Some(self.actor.user);
+        for user in notices::owners(&mut self.tx, issue, true, actor, &mentioned).await? {
+            let about = About {
+                issue,
+                project,
+                comment: Some(id),
+            };
+            self.notify(user, "comment", about).await?;
+        }
         self.log(project, Row::Comment(row), id.as_uuid(), "insert")
             .await
     }
@@ -232,15 +244,16 @@ impl Write {
     }
 
     /// Notifies each active member named by an `@handle` who can see the issue, except the
-    /// author; once per comment, so an edit only reaches the newly mentioned.
+    /// author; once per comment, so an edit only reaches the newly mentioned. Returns who they are.
     async fn notify_mentions(
         &mut self,
         comment: &CommentRow,
         visibility: Visibility,
-    ) -> Result<(), MutationError> {
+    ) -> Result<Vec<UserId>, MutationError> {
         let handles = mention_handles(&comment.body_md);
+        let mut told = Vec::new();
         if handles.is_empty() {
-            return Ok(());
+            return Ok(told);
         }
         // ponytail: handles are email names, so two `dana@…` members are both notified.
         let named = sqlx::query_scalar!(
@@ -266,12 +279,13 @@ impl Write {
                 comment: Some(comment.id),
             };
             self.notify(user, "mention", about).await?;
+            told.push(user);
         }
-        Ok(())
+        Ok(told)
     }
 
     /// One `activity` row per field `after` changed from `before`; a new issue gets one
-    /// `created` row. A newly assigned person is notified.
+    /// `created` row. A newly assigned person is notified, and whose task moved.
     pub(super) async fn record_activity(
         &mut self,
         before: Option<&IssueRow>,
@@ -293,7 +307,8 @@ impl Write {
             .execute(&mut *self.tx)
             .await?;
         }
-        self.notify_assignee(before, after).await
+        self.notify_assignee(before, after).await?;
+        self.notify_moved(before, after).await
     }
 }
 

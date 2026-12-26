@@ -17,6 +17,7 @@ mod limit;
 mod mail;
 mod money;
 mod mutate;
+mod notices;
 mod people;
 mod presence;
 mod push;

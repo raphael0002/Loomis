@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO email_choices (workspace_id, user_id, tasks, chat, github, timesheets) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (workspace_id, user_id) DO UPDATE SET tasks = EXCLUDED.tasks, chat = EXCLUDED.chat, github = EXCLUDED.github, timesheets = EXCLUDED.timesheets",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bool",
+        "Bool",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b26b74736c02992ca41a71283439b5667ef41c1778785b907dc6f709a756efae"
+}

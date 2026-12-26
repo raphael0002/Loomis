@@ -6,6 +6,7 @@ mod ask;
 mod audit;
 mod calendar;
 mod connections;
+mod email;
 pub(super) mod forms;
 mod general;
 mod invite;
@@ -33,7 +34,7 @@ use gpui_kit::{
     prelude::*,
     transparent_black,
 };
-use protocol::{InviteLink, Op, SessionRow};
+use protocol::{EmailChoices, InviteLink, Op, SessionRow};
 use uuid::Uuid;
 
 use super::workspaces::NameField;
@@ -106,6 +107,7 @@ pub(super) struct People {
     profile: Profile,
     log: Log,
     devices: Asked<Vec<SessionRow>>,
+    email: Asked<EmailChoices>,
     link: Asked<InviteLink>,
     connecting: Option<Connecting>,
     _find: Subscription,
@@ -254,6 +256,7 @@ impl Workspace {
                 profile: Profile::new(window, cx),
                 log: Log::new(window, cx),
                 devices: Asked::default(),
+                email: Asked::default(),
                 link: Asked::default(),
                 connecting: None,
                 _find: typed,
@@ -385,6 +388,7 @@ impl Workspace {
             people.section = section;
             // Asked again each time, as others change them.
             match section {
+                Section::Preferences => people.email = Asked::default(),
                 Section::Members => people.link = Asked::default(),
                 Section::Security => people.devices = Asked::default(),
                 Section::AuditLog => people.log.found = Asked::default(),

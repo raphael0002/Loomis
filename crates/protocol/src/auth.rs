@@ -213,6 +213,20 @@ pub struct SessionRow {
     pub current: bool,
 }
 
+/// `GET` and `PUT /workspaces/{workspace}/email`: what the caller wants email about, for notices
+/// they did not read in time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four switches, as the page shows them"
+)]
+pub struct EmailChoices {
+    pub tasks: bool,
+    pub chat: bool,
+    pub github: bool,
+    pub timesheets: bool,
+}
+
 /// `POST /workspaces`: a new workspace, owned by the caller. The answer is its `MyWorkspace`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewWorkspace {

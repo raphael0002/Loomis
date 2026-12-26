@@ -2,10 +2,11 @@
 //! is decided by `domain`.
 use domain::{
     AttachmentId, ChannelId, ChannelKind, DELETED_MESSAGE_DAYS, FILES_PER_MESSAGE_MAX, IssueId,
-    MENTIONS_MAX, MessageId, NotificationId, Notify, Room, UserId, can_add_to_channel,
-    can_create_channel, can_delete_message, can_edit_message, can_manage_channel, can_mark_message,
-    can_open_direct, can_post, can_read_channel, can_remove_from_channel, can_restore_message,
-    channel_name, channel_topic, direct_channel, is_direct, message_emoji, message_text,
+    MAIL_AFTER_MINUTES, MENTIONS_MAX, MessageId, NotificationId, Notify, Room, UserId,
+    can_add_to_channel, can_create_channel, can_delete_message, can_edit_message,
+    can_manage_channel, can_mark_message, can_open_direct, can_post, can_read_channel,
+    can_remove_from_channel, can_restore_message, channel_name, channel_topic, direct_channel,
+    is_direct, message_emoji, message_text,
 };
 use protocol::{
     Change, ChannelMemberRow, ChannelNotifyRow, ChannelReadRow, Op, RejectCode, Row,
@@ -17,6 +18,7 @@ use super::{MutationError, Write, planning::NewAttachment, reject};
 use crate::{
     chat,
     db::{self, DbError},
+    notices,
 };
 
 /// A channel the actor reads.
@@ -524,6 +526,8 @@ impl Write {
             .map(MessageId::as_uuid)
             .collect();
         self.log_messages(&ids).await?;
+        // Every message may be one somebody misses: a direct one, or one that names them.
+        notices::mail_later(&mut self.tx, self.workspace).await?;
         self.notify_mentioned(id, &mentioned).await?;
         if let Some(asked) = asked
             && !mentioned.iter().any(|&(user, _)| user == asked)
@@ -685,14 +689,17 @@ impl Write {
             return Ok(());
         }
         let id = sqlx::query_scalar!(
-            "INSERT INTO notifications (id, workspace_id, user_id, kind, message_id, actor_id) \
-             VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING RETURNING id",
+            "INSERT INTO notifications (id, workspace_id, user_id, kind, message_id, actor_id, \
+                 mail_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, now() + make_interval(mins => $7)) \
+             ON CONFLICT DO NOTHING RETURNING id",
             Uuid::now_v7(),
             self.workspace.as_uuid(),
             user.as_uuid(),
             kind,
             message.as_uuid(),
-            self.actor.user.as_uuid()
+            self.actor.user.as_uuid(),
+            MAIL_AFTER_MINUTES
         )
         .fetch_optional(&mut *self.tx)
         .await?;

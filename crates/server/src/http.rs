@@ -1,6 +1,7 @@
 //! HTTP surface: health, metrics, sign-in, the sync socket and attachments. `/metrics` answers this
 //! machine only.
 use std::{
+    collections::HashMap,
     future::Future,
     net::SocketAddr,
     sync::Arc,
@@ -11,7 +12,7 @@ use axum::{
     Form, Json, Router,
     extract::{
         ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, Request, State,
-        WebSocketUpgrade,
+        WebSocketUpgrade, rejection::FormRejection,
     },
     http::{HeaderMap, StatusCode, header, request::Parts},
     middleware::{self, Next},
@@ -20,7 +21,9 @@ use axum::{
     serve::ListenerExt,
 };
 use domain::{CHAT_FILE_MAX_BYTES, UserId, WorkspaceId};
-use protocol::{AuthConfig, MAX_FRAME, Me, Provider, RefreshRequest, SignInRequest, Tokens};
+use protocol::{
+    AuthConfig, EmailChoices, MAX_FRAME, Me, Provider, RefreshRequest, SignInRequest, Tokens,
+};
 use serde::Deserialize;
 use sqlx::PgPool;
 use tokio::net::TcpListener;
@@ -32,14 +35,17 @@ use crate::{
     db,
     files::{self, Signer},
     limit::{self, Limiter},
+    notices,
     push::{self, Firebase},
     sync::{Connection, Hub},
     view::View,
 };
 
-/// The largest form the join page sends: one address.
-const BUTTON: &str =
-    "font:inherit;background:#5B5BD6;color:#FFFFFF;border:0;padding:10px 16px;border-radius:8px";
+/// A page's button; with the class `press` it follows the light or dark theme.
+const BUTTON: &str = "display:inline-block;font:inherit;font-weight:600;background:#0A0A0B;\
+     color:#FFFFFF;border:0;padding:10px 18px;border-radius:8px;text-decoration:none;\
+     cursor:pointer";
+/// The largest form a page sends: one address.
 const JOIN_MAX_BYTES: usize = 4 * 1024;
 
 #[derive(Clone)]
@@ -126,7 +132,7 @@ pub async fn serve(
         join_limit,
     ];
     let housekeeping = housekeeping(state.pool.clone(), limits);
-    let jobs = crate::jobs::work(state.pool.clone());
+    let jobs = crate::jobs::work(state.pool.clone(), Arc::clone(&state.hub));
     let (pool, hub) = (state.pool.clone(), Arc::clone(&state.hub));
     let pushing = async move {
         match firebase {
@@ -203,6 +209,10 @@ fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
         .route("/workspaces", post(crate::settings::create_workspace))
         .route("/sessions", get(crate::settings::sessions))
         .route("/sessions/{id}", delete(crate::settings::end_session))
+        .route(
+            "/workspaces/{workspace}/email",
+            get(crate::settings::email_choices).put(crate::settings::choose_email),
+        )
         .route("/push-device", put(push::register).delete(push::unregister))
         .route(
             "/workspaces/{workspace}/invite-link",
@@ -219,6 +229,11 @@ fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
 fn join_routes(limit: Arc<Limiter>) -> Router<AppState> {
     Router::new()
         .route("/join/{code}", get(join_page).post(ask_to_join))
+        .route("/open/{workspace}/{what}", get(open_page))
+        .route(
+            "/email/{workspace}/{link}",
+            get(email_page).post(email_chosen),
+        )
         .layer(DefaultBodyLimit::max(JOIN_MAX_BYTES))
         .route_layer(middleware::from_fn_with_state(limit, limited))
 }
@@ -386,7 +401,7 @@ async fn invite_link(State(state): State<AppState>, Path(token): Path<String>) -
                 format!(
                     r#"<form method="post">
   <p style="margin:0 0 16px">You will join {workspace} as <strong>{email}</strong>.</p>
-  <button style="{BUTTON}">Join {workspace}</button>
+  <button class="press" style="{BUTTON}">Join {workspace}</button>
 </form>"#
                 )
             } else {
@@ -434,7 +449,7 @@ async fn joined(state: &AppState, token: &str) -> Result<Option<String>, db::DbE
 }
 
 fn failed(error: &db::DbError) -> Response {
-    tracing::warn!(%error, "invite link failed");
+    tracing::warn!(%error, "a linked page failed");
     page(
         StatusCode::INTERNAL_SERVER_ERROR,
         "Something went wrong",
@@ -468,7 +483,7 @@ async fn join_page(State(state): State<AppState>, Path(code): Path<String>) -> R
             r#"<form method="post">
   <label for="email">Your address at {}</label>
   <input id="email" name="email" type="email" required maxlength="254" autocomplete="email" style="display:block;box-sizing:border-box;width:100%;margin:8px 0 16px;padding:10px 12px;font:inherit;border:1px solid #A1A1AA;border-radius:8px">
-  <button style="{BUTTON}">Mail me an invitation</button>
+  <button class="press" style="{BUTTON}">Mail me an invitation</button>
 </form>"#,
             crate::mail::escape(&domain)
         ),
@@ -551,19 +566,145 @@ async fn opened_invite(
     Ok(Some((workspace, email, false)))
 }
 
-/// A small page in the app's colours; `body` is already escaped HTML.
+/// Where an email's button leads: opens `what`, a task's number, `inbox`, `chat`,
+/// `timesheet` or `approvals`, in the app. It says only what the address does, as anybody can open it.
+async fn open_page(Path((workspace, what)): Path<(WorkspaceId, String)>) -> Response {
+    let named = match what.as_str() {
+        "inbox" => "Your Inbox".to_owned(),
+        "chat" => "Chat".to_owned(),
+        "timesheet" => "Your timesheet".to_owned(),
+        "approvals" => "Weeks to decide".to_owned(),
+        task if is_task(task) => task.to_owned(),
+        _ => {
+            return page(
+                StatusCode::NOT_FOUND,
+                "This link is not valid",
+                "Open Loomis and look in your Inbox.",
+            );
+        }
+    };
+    let body = format!(
+        r#"<p style="margin:0 0 20px">It opens in the Loomis app on this device.</p>
+<a class="press" href="loomis://open/{workspace}/{what}" style="{BUTTON}">Open in Loomis</a>
+<p style="margin:20px 0 0;font-size:13px">Nothing happens? Open Loomis yourself: it is in your Inbox.</p>"#
+    );
+    page(StatusCode::OK, &named, &body)
+}
+
+/// Whether `text` looks like `WEB-12`.
+fn is_task(text: &str) -> bool {
+    text.split_once('-').is_some_and(|(key, number)| {
+        (1..=10).contains(&key.len())
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            && (1..=9).contains(&number.len())
+            && number.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+/// What a member gets by email, from the link in one. Opening it changes nothing, as mail
+/// scanners do it too.
+async fn email_page(
+    State(state): State<AppState>,
+    Path((workspace, link)): Path<(WorkspaceId, Uuid)>,
+) -> Response {
+    let found = async {
+        let mut tx = db::begin_read(&state.pool, workspace).await?;
+        match notices::linked(&mut tx, link).await? {
+            Some((user, name)) => Ok(Some((name, notices::choices(&mut tx, user).await?))),
+            None => Ok(None),
+        }
+    };
+    let (name, choices) = match found.await {
+        Ok(Some(found)) => found,
+        Ok(None) => return unusable_email(),
+        Err(error) => return failed(&error),
+    };
+    let groups = [
+        ("tasks", "Tasks", choices.tasks),
+        ("chat", "Messages", choices.chat),
+        ("github", "Pull requests", choices.github),
+        ("timesheets", "Timesheets", choices.timesheets),
+    ];
+    let boxes: Vec<String> = groups
+        .iter()
+        .map(|(id, label, on)| {
+            let on = if *on { " checked" } else { "" };
+            format!(
+                r#"<label style="display:block;padding:8px 0"><input type="checkbox" name="{id}"{on} style="margin:0 10px 0 0">{label}</label>"#
+            )
+        })
+        .collect();
+    let body = format!(
+        r#"<p style="margin:0 0 12px">From {name}, when you have not read something in the app within {minutes} minutes.</p>
+<form method="post"><input type="hidden" name="chosen" value="1">{boxes}
+<button class="press" style="{BUTTON};margin-top:12px">Save</button></form>"#,
+        name = crate::mail::escape(&name),
+        boxes = boxes.concat(),
+        minutes = domain::MAIL_AFTER_MINUTES,
+    );
+    page(StatusCode::OK, "What you get by email", &body)
+}
+
+/// Saves the page's form. A mail program's own "unsubscribe" posts here too, with none of its
+/// fields and perhaps in another encoding, and turns everything off.
+async fn email_chosen(
+    State(state): State<AppState>,
+    Path((workspace, link)): Path<(WorkspaceId, Uuid)>,
+    form: Result<Form<HashMap<String, String>>, FormRejection>,
+) -> Response {
+    let form = form.map_or_else(|_| HashMap::new(), |Form(form)| form);
+    let on = |group: &str| form.contains_key("chosen") && form.contains_key(group);
+    let choices = EmailChoices {
+        tasks: on("tasks"),
+        chat: on("chat"),
+        github: on("github"),
+        timesheets: on("timesheets"),
+    };
+    let saved = async {
+        let mut tx = db::begin_write(&state.pool, workspace).await?;
+        let Some((user, _)) = notices::linked(&mut tx, link).await? else {
+            return Ok(false);
+        };
+        notices::choose(&mut tx, workspace, user, choices).await?;
+        tx.commit().await?;
+        Ok(true)
+    };
+    match saved.await {
+        Ok(true) => page(
+            StatusCode::OK,
+            "Saved",
+            "You can change it again from this page, or in Loomis under Settings.",
+        ),
+        Ok(false) => unusable_email(),
+        Err(error) => failed(&error),
+    }
+}
+
+fn unusable_email() -> Response {
+    page(
+        StatusCode::NOT_FOUND,
+        "This link is not valid",
+        "Choose what you get by email in Loomis, under Settings.",
+    )
+}
+
+/// A small page in the app's colours, light or dark; `body` is already escaped HTML.
 fn page(status: StatusCode, title: &str, body: &str) -> Response {
     let html = format!(
         r#"<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{title}</title></head>
-<body style="margin:0;background:#F4F4F5;font-family:Segoe UI,Helvetica,Arial,sans-serif;color:#18181B">
-  <div style="max-width:440px;margin:15vh auto;background:#FFFFFF;border:1px solid #E4E4E7;border-radius:12px;padding:32px">
-    <div style="font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#71717A">Loomis</div>
-    <h1 style="font-size:20px;margin:12px 0 8px">{title}</h1>
-    <div style="font-size:14px;line-height:1.5;color:#3F3F46">{body}</div>
-  </div>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><style>{sheet}</style></head>
+<body class="page" style="margin:0;padding:16px;background:#F4F4F5;{font}">
+  <main class="sheet" style="max-width:440px;box-sizing:border-box;margin:12vh auto 0;background:#FFFFFF;border:1px solid #E4E4E7;border-radius:14px;padding:32px">
+    <div class="ink" style="font-size:15px;font-weight:600;color:#0A0A0B">Loomis</div>
+    <h1 class="ink" style="font-size:22px;line-height:30px;font-weight:600;margin:20px 0 8px;color:#0A0A0B">{title}</h1>
+    <div class="soft" style="font-size:15px;line-height:23px;color:#52525B">{body}</div>
+  </main>
 </body></html>"#,
         title = crate::mail::escape(title),
+        sheet = crate::mail::SHEET,
+        font = crate::mail::FONT,
     );
     let headers = [
         (header::CONTENT_TYPE, "text/html; charset=utf-8"),

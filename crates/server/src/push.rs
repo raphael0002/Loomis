@@ -18,6 +18,7 @@ use base64::{
 use domain::{ChannelKind, IssueId, UserId, WorkspaceId, rings_phone, toast_worthy};
 use protocol::{
     Change, ChatNoticeKind, MessageRow, NotificationKind, PUSH_TOKEN_MAX, PushDevice, Row,
+    WeekNoticeKind,
 };
 use reqwest::header::RETRY_AFTER;
 use serde::Deserialize;
@@ -66,7 +67,7 @@ pub(crate) fn queue() -> (mpsc::Sender<News>, mpsc::Receiver<News>) {
 pub(crate) const fn may_ring(row: &Row) -> bool {
     matches!(
         row,
-        Row::Notification(_) | Row::ChatNotice(_) | Row::Message(_)
+        Row::Notification(_) | Row::ChatNotice(_) | Row::WeekNotice(_) | Row::Message(_)
     )
 }
 
@@ -352,6 +353,7 @@ async fn pushes(
         let (id, created) = match &change.row {
             Row::Notification(row) if !row.read => (row.id.as_uuid(), row.created_ms),
             Row::ChatNotice(row) if !row.read => (row.id.as_uuid(), row.created_ms),
+            Row::WeekNotice(row) if !row.read => (row.id.as_uuid(), row.created_ms),
             Row::Message(row) if new_to_channel(row) => (row.id.as_uuid(), row.created_ms),
             _ => continue,
         };
@@ -395,6 +397,11 @@ async fn ring(tx: &mut Tx, row: &Row) -> Result<Option<Ring>, DbError> {
             let kind = match row.kind {
                 NotificationKind::Mention => "mention",
                 NotificationKind::Assigned => "assigned",
+                NotificationKind::Comment => "comment",
+                NotificationKind::Moved => "moved",
+                NotificationKind::PullOpened => "pull_opened",
+                NotificationKind::PullMerged => "pull_merged",
+                NotificationKind::PullClosed => "pull_closed",
                 NotificationKind::Unknown => return Ok(None),
             };
             data.insert("kind", kind.into());
@@ -419,6 +426,18 @@ async fn ring(tx: &mut Tx, row: &Row) -> Result<Option<Ring>, DbError> {
                 data.insert("thread", thread.to_string());
             }
             (vec![row.user], true, Some(row.actor))
+        }
+        Row::WeekNotice(row) => {
+            let kind = match row.kind {
+                WeekNoticeKind::Submitted => "week_submitted",
+                WeekNoticeKind::Approved => "week_approved",
+                WeekNoticeKind::Rejected => "week_rejected",
+                WeekNoticeKind::Unknown => return Ok(None),
+            };
+            data.insert("kind", kind.into());
+            data.insert("user", row.owner.to_string());
+            data.insert("week", row.week_start.days().to_string());
+            (vec![row.user], false, Some(row.actor))
         }
         Row::Message(row) => {
             data.insert("kind", "message".into());

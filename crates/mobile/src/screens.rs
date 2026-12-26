@@ -429,7 +429,7 @@ impl<'a> View<'a> {
                         kind: match row.kind {
                             NotificationKind::Mention => InboxKind::Mention,
                             NotificationKind::Assigned => InboxKind::Assigned,
-                            NotificationKind::Unknown => return None,
+                            _ => return None,
                         },
                         actor: row.actor.and_then(|user| self.person(user)),
                         task: self.known(row.issue)?,

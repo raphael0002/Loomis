@@ -227,6 +227,8 @@ impl Workspace {
         let Some(text) = self.engine.model().issue(issue).map(|i| i.title.clone()) else {
             return;
         };
+        let news = self.engine.model().unread_about(issue);
+        self.mark(&news, true, cx);
         // Leaving an issue keeps what was typed for it, as leaving the field would.
         self.save_title(window, cx);
         self.save_description(false, window, cx);

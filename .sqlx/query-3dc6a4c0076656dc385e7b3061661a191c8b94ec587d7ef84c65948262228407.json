@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT tasks, chat, github, timesheets FROM email_choices WHERE user_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tasks",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "email_choices",
+            "name": "tasks"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "chat",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "email_choices",
+            "name": "chat"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "github",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "email_choices",
+            "name": "github"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "timesheets",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "email_choices",
+            "name": "timesheets"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3dc6a4c0076656dc385e7b3061661a191c8b94ec587d7ef84c65948262228407"
+}

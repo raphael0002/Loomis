@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE notifications SET mail_at = NULL WHERE user_id = $1 AND mail_at IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "55bb5913580051343c3bb5412b7a6457c3bdaa934985309e6d65c28c8854ea57"
+}

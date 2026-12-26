@@ -36,6 +36,7 @@ use crate::{
     db::{self, DbError, GitLinkRecord, RepoRecord, Tx},
     http::AppState,
     mutate::stamp_sql,
+    notices::{self, Notice},
 };
 
 /// Largest delivery read at any time: pull requests and most pushes are kilobytes.
@@ -669,6 +670,15 @@ impl Apply {
             if moved.outdated {
                 continue;
             }
+            let told = match stands {
+                PullState::Open if new => Some("pull_opened"),
+                PullState::Merged if event.action == "closed" => Some("pull_merged"),
+                PullState::Closed if event.action == "closed" => Some("pull_closed"),
+                _ => None,
+            };
+            if let Some(kind) = told {
+                self.tell(issue.id, kind).await?;
+            }
             let step = pull_event(&delivery, found.closes, new)
                 .and_then(|git_event| automation(git_event, issue.category));
             let Some(step) = step else {
@@ -954,6 +964,26 @@ impl Apply {
         self.log(Row::Issue(row), issue.id.as_uuid(), "update")
             .await?;
         Ok(true)
+    }
+
+    /// Tells whose task it is. The move a pull request makes is not told as well, and whose
+    /// GitHub account it was is not known here.
+    async fn tell(&mut self, issue: IssueId, kind: &str) -> Result<(), HookError> {
+        for user in notices::owners(&mut self.tx, issue, false, None, &[]).await? {
+            let notice = Notice {
+                user,
+                kind,
+                issue,
+                project: self.project,
+                comment: None,
+                actor: None,
+            };
+            if let Some(row) = notices::add(&mut self.tx, self.workspace, &notice).await? {
+                let id = row.id.as_uuid();
+                self.log(Row::Notification(row), id, "insert").await?;
+            }
+        }
+        Ok(())
     }
 
     async fn log(&mut self, row: Row, entity: Uuid, op: &str) -> Result<(), HookError> {

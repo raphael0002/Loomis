@@ -15,7 +15,8 @@ use protocol::{
     IssuePatch, IssueRow, LabelRow, MemberRow, MessageFile, MessageRow, MilestoneLinkRow,
     MilestoneRow, Mutation, NotificationRow, Op, ProjectCostRow, ProjectMemberRow, ProjectPatch,
     ProjectProfitRow, ProjectRow, RateRow, RecurringRow, RepoRow, RoleRow, Row, SavedMessageRow,
-    Set, StateRow, TemplateRow, TimeEntryRow, ViewRow, WebhookRow, WeekApprovalRow, WorkspaceRow,
+    Set, StateRow, TemplateRow, TimeEntryRow, ViewRow, WebhookRow, WeekApprovalRow, WeekNoticeRow,
+    WorkspaceRow,
 };
 use uuid::Uuid;
 
@@ -100,6 +101,7 @@ struct Rows {
     messages: HashMap<MessageId, MessageRow>,
     saved: HashMap<MessageId, SavedMessageRow>,
     chat_notices: HashMap<NotificationId, ChatNoticeRow>,
+    week_notices: HashMap<NotificationId, WeekNoticeRow>,
     /// Files this device sent, for messages the server has not answered yet.
     uploads: HashMap<AttachmentId, MessageFile>,
 }
@@ -263,6 +265,10 @@ impl Rows {
             | Row::Message(_)
             | Row::SavedMessage(_)
             | Row::ChatNotice(_) => self.put_chat(row),
+            Row::WeekNotice(notice) => {
+                self.week_notices.insert(notice.id, notice);
+                Some(Entity::Inbox)
+            }
             Row::Unknown => None,
         }
     }
@@ -1014,6 +1020,7 @@ impl Model {
                 let (shown, confirmed) = (&mut self.shown, &self.confirmed);
                 shown.notifications.clone_from(&confirmed.notifications);
                 shown.chat_notices.clone_from(&confirmed.chat_notices);
+                shown.week_notices.clone_from(&confirmed.week_notices);
             }
             Entity::Channel(_) | Entity::Message(_) | Entity::Saved(_) => self.restore_chat(entity),
             Entity::Label(id) => {

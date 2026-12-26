@@ -2,14 +2,20 @@
 //! never run one twice, and each runs in a transaction scoped to its workspace. A failed job keeps
 //! its error and retries with backoff. The only job so far is each workspace's nightly run:
 //! project snapshots, then pruning old mutation receipts.
-use std::{convert::Infallible, time::Duration};
+use std::{
+    collections::HashMap,
+    convert::Infallible,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use domain::WorkspaceId;
+use domain::{Online, UserId, WorkspaceId};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{
     db::{self, DbError, Tx},
+    sync::Hub,
     webhooks::HookReach,
 };
 
@@ -22,19 +28,27 @@ const RECEIPT_DAYS: i32 = 90;
 /// How long a GitHub delivery id is kept: a repo admin can redeliver from GitHub's list of recent
 /// deliveries for a few days, and a redelivery keeps its id.
 const DELIVERY_DAYS: i32 = 30;
+/// How long an email that went out is kept: it may quote what people wrote.
+const MAIL_DAYS: i32 = 30;
+/// How long after a start apps may take to come back online.
+const SETTLED: Duration = Duration::from_secs(120);
 
 /// Runs due jobs for as long as the server runs.
-pub(crate) async fn work(pool: PgPool) -> Infallible {
+pub(crate) async fn work(pool: PgPool, hub: Arc<Hub>) -> Infallible {
+    let started = Instant::now();
     let mut ticks = tokio::time::interval(POLL);
     loop {
         ticks.tick().await;
-        if let Err(error) = run_due_jobs(&pool).await {
+        let mailer = crate::mail::Mailer::from_env();
+        let online = |workspace| (started.elapsed() > SETTLED).then(|| hub.online(workspace));
+        if let Err(error) = run(&pool, mailer, HookReach::Public, online).await {
             tracing::warn!(%error, "job queue unavailable");
         }
     }
 }
 
-/// Runs every job due now, one at a time; returns how many ran, failed ones included.
+/// Runs every job due now, one at a time; returns how many ran, failed ones included. Nobody
+/// counts as online.
 pub async fn run_due_jobs(pool: &PgPool) -> Result<u32, DbError> {
     run_due_jobs_with(pool, crate::mail::Mailer::from_env(), HookReach::Public).await
 }
@@ -46,6 +60,16 @@ pub async fn run_due_jobs_with(
     mailer: crate::mail::Mailer,
     reach: HookReach,
 ) -> Result<u32, DbError> {
+    run(pool, mailer, reach, |_| Some(HashMap::new())).await
+}
+
+/// `online` says who is at a device in a workspace now, once that is known.
+async fn run(
+    pool: &PgPool,
+    mailer: crate::mail::Mailer,
+    reach: HookReach,
+    online: impl Fn(WorkspaceId) -> Option<HashMap<UserId, Online>>,
+) -> Result<u32, DbError> {
     let mut ran = 0;
     while let Some(job) = claim(pool).await? {
         let outcome = match job.kind.as_str() {
@@ -56,6 +80,10 @@ pub async fn run_due_jobs_with(
             }
             "mail" => {
                 crate::mail::deliver(pool, WorkspaceId::from_uuid(job.workspace_id), &mailer).await
+            }
+            "notices" => {
+                let workspace = WorkspaceId::from_uuid(job.workspace_id);
+                crate::notices::mail(pool, workspace, online(workspace).as_ref()).await
             }
             _ => Err(DbError::Stored("job kind")),
         };
@@ -104,8 +132,8 @@ async fn claim(pool: &PgPool) -> Result<Option<Claimed>, DbError> {
 /// lock, so a zone change made while the job ran is read here rather than overwritten.
 async fn done(pool: &PgPool, id: Uuid, workspace: WorkspaceId, kind: &str) -> Result<(), DbError> {
     let mut tx = db::begin_write(pool, workspace).await?;
-    // A webhook or mail run set its own next time (the earliest retry); it only has to let go.
-    if kind == "webhooks" || kind == "mail" {
+    // These set their own next time, like the earliest retry; they only have to let go.
+    if matches!(kind, "webhooks" | "mail" | "notices") {
         sqlx::query!(
             "UPDATE jobs SET attempts = 0, locked_until = NULL, last_error = NULL WHERE id = $1",
             id
@@ -178,6 +206,12 @@ async fn nightly(pool: &PgPool, workspace: WorkspaceId) -> Result<(), DbError> {
     sqlx::query!(
         "DELETE FROM mutations WHERE created_at < now() - make_interval(days => $1)",
         RECEIPT_DAYS
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        "DELETE FROM mail_outbox WHERE sent_at < now() - make_interval(days => $1)",
+        MAIL_DAYS
     )
     .execute(&mut *tx)
     .await?;

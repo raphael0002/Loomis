@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE jobs SET run_at = now() + CASE WHEN $2 THEN interval '1 minute' ELSE interval '1 day' END WHERE workspace_id = $1 AND kind = 'notices'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2eb095030bc1aeb7dc214e4b89bd19520ce3bde8aa0381ec9c86c7de1a1030c0"
+}
