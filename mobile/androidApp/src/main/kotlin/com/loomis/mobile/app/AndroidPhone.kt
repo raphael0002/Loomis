@@ -1,0 +1,100 @@
+package com.loomis.mobile.app
+
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.ComponentActivity
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
+import androidx.activity.result.contract.ActivityResultContracts.TakePicture
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.FileProvider
+import androidx.lifecycle.lifecycleScope
+import com.loomis.mobile.ui.parts.Phone
+import com.loomis.mobile.ui.parts.Picked
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** The clipboard, the camera and the file picker. Made with the activity: answers must be asked for before it starts. */
+internal class AndroidPhone(private val activity: ComponentActivity) : Phone {
+    var light by mutableStateOf(false)
+        private set
+    private var then: ((Picked) -> Unit)? = null
+    private var shot: File? = null
+
+    private val camera = activity.registerForActivityResult(TakePicture()) { taken ->
+        val file = shot
+        if (taken && file != null) then?.invoke(Picked(file.name, file.path))
+        then = null
+    }
+    private val files = activity.registerForActivityResult(OpenDocument()) { uri ->
+        val done = then
+        then = null
+        if (uri != null && done != null) activity.lifecycleScope.launch { copied(uri)?.let(done) }
+    }
+
+    override fun copy(text: String) =
+        activity.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Loomis", text))
+
+    override fun photo(then: (Picked) -> Unit) {
+        val file = File(folder(), "photo-${System.currentTimeMillis()}.jpg")
+        shot = file
+        open(camera, FileProvider.getUriForFile(activity, "${activity.packageName}.files", file), then)
+    }
+
+    override fun file(then: (Picked) -> Unit) = open(files, arrayOf("*/*"), then)
+
+    override fun lightBars(on: Boolean) {
+        light = on
+    }
+
+    /** A phone without a camera or a file app has nothing to open. */
+    private fun <T> open(launcher: ActivityResultLauncher<T>, input: T, then: (Picked) -> Unit) {
+        this.then = then
+        try {
+            launcher.launch(input)
+        } catch (_: ActivityNotFoundException) {
+            this.then = null
+        }
+    }
+
+    /** The core reads files, not the addresses Android gives. What is too large is cut just past the limit, and the core says so. */
+    private suspend fun copied(uri: Uri): Picked? = withContext(Dispatchers.IO) {
+        try {
+            val name = activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "file"
+            val file = File.createTempFile("pick", null, folder())
+            activity.contentResolver.openInputStream(uri)?.use { from ->
+                file.outputStream().use { to ->
+                    val part = ByteArray(64 * 1024)
+                    var left = LIMIT + 1
+                    while (left > 0) {
+                        val read = from.read(part, 0, minOf(part.size.toLong(), left).toInt())
+                        if (read < 0) break
+                        to.write(part, 0, read)
+                        left -= read
+                    }
+                }
+            } ?: return@withContext null
+            Picked(name, file.path)
+        } catch (_: IOException) {
+            null
+        }
+    }
+
+    private fun folder() = folder(activity.cacheDir).apply { mkdirs() }
+
+    companion object {
+        private const val LIMIT = 25L * 1024 * 1024
+
+        /** Holds copies only while they are sent; a new process starts with it empty. */
+        fun folder(cache: File) = File(cache, "uploads")
+    }
+}

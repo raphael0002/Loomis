@@ -1,0 +1,69 @@
+package com.loomis.mobile.core
+
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.util.Log
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.serialization.SerializationException
+
+/** The real thing: calls and events cross to Rust as JSON. Make one per process. */
+class RustLoomis(context: Context, open: (Intent) -> Unit, private val signedIn: () -> Unit) : EventLoomis() {
+    private val waiting = ConcurrentHashMap<Long, CompletableDeferred<Reply>>()
+    private val lastId = AtomicLong()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    init {
+        val host = AndroidHost(
+            context.applicationContext,
+            open,
+            onReply = { id, json -> waiting.remove(id)?.complete(read(json) { LoomisJson.decodeFromString<Reply>(it) } ?: UNREADABLE) },
+            onEvent = { json -> read(json, Event::parse)?.let(::accept) },
+        )
+        Native.open(context.filesDir.resolve("loomis").apply { mkdirs() }.path, "${Build.MANUFACTURER} ${Build.MODEL}", host)
+    }
+
+    override fun watch(screens: List<Screen>) {
+        // Undispatched, so two watches in a row reach Rust in the order they were made.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { call(Call.Watch(screens)) }
+    }
+
+    override suspend fun call(call: Call): Reply {
+        val id = lastId.incrementAndGet()
+        val answer = CompletableDeferred<Reply>()
+        waiting[id] = answer
+        try {
+            Native.call(id, LoomisJson.encodeToString(Call.serializer(), call).encodeToByteArray())
+            val reply = answer.await()
+            if (call is Call.SignIn && reply.error == null) signedIn()
+            return reply
+        } finally {
+            waiting.remove(id)
+        }
+    }
+
+    /** A message this version cannot read must not take the app down with it. */
+    private fun <T> read(json: String, parse: (String) -> T): T? = try {
+        parse(json)
+    } catch (error: SerializationException) {
+        Log.e("Loomis", "unreadable message from the core: ${error::class.simpleName}")
+        null
+    } catch (error: IllegalArgumentException) {
+        Log.e("Loomis", "unreadable message from the core: ${error::class.simpleName}")
+        null
+    } catch (error: NoSuchElementException) {
+        Log.e("Loomis", "unreadable message from the core: ${error::class.simpleName}")
+        null
+    }
+
+    private companion object {
+        val UNREADABLE = Reply(error = "Loomis could not read the answer. Update the app and try again.")
+    }
+}
