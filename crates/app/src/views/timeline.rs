@@ -23,6 +23,7 @@ use protocol::Op;
 
 use super::{
     OpenTimeline, Workspace,
+    picker::Value,
     planning::today,
     sprints::{kit, menu::Menus},
 };
@@ -543,16 +544,28 @@ impl Workspace {
         ])
     }
 
-    /// Ends a task's bar on `day` with what is linked after it; false away from this page.
-    pub(super) fn run_until(&mut self, id: IssueId, day: Day, cx: &mut Context<Self>) -> bool {
+    /// Starts or ends a task's bar on the picked day with what is linked after it; false away
+    /// from this page, and for any other pick.
+    pub(super) fn run_dates(&mut self, id: IssueId, value: Value, cx: &mut Context<Self>) -> bool {
         let item = PlanItem::Issue(id);
         if self.span_of(item).is_none() || !self.may_plan_timeline() {
             return false;
         }
-        let begun = self.engine.model().issue(id).and_then(|issue| issue.start);
-        let to = Span {
-            start: domain::start_for(begun, day, today()).unwrap_or(day),
-            end: day,
+        let to = {
+            let model = self.engine.model();
+            model.issue(id).and_then(|issue| match value {
+                Value::Due(Some(end)) => Some(Span {
+                    start: model.start_by(issue, end, today()).unwrap_or(end),
+                    end,
+                }),
+                Value::Start(Some(start)) => {
+                    domain::due_for(start, issue.due).map(|end| Span { start, end })
+                }
+                _ => None,
+            })
+        };
+        let Some(to) = to else {
+            return false;
         };
         self.move_bar(item, to, Said::Runs, cx);
         true

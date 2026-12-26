@@ -6,6 +6,10 @@ pub const HOSTED_SERVER: &str = match option_env!("LOOMIS_SERVER_URL") {
     Some(url) if !url.is_empty() => url,
     _ => "https://loomis.140.245.4.106.sslip.io",
 };
+const _: () = assert!(
+    HOSTED_SERVER.as_bytes()[HOSTED_SERVER.len() - 1] != b'/',
+    "LOOMIS_SERVER_URL must not end with a slash"
+);
 
 /// A typed server address in full: https, or http for this computer, unless it says; no slash at
 /// the end.

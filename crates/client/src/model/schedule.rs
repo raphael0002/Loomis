@@ -31,7 +31,7 @@ impl Model {
         {
             match (patch.start, patch.due) {
                 (None, Some(Set::To(due))) => {
-                    let start = start_for(issue.start, due, self.ready(issue, due).max(today));
+                    let start = self.start_by(issue, due, today);
                     if start != issue.start {
                         patch.start = start.map(Set::To);
                     }
@@ -46,6 +46,16 @@ impl Model {
             }
         }
         op
+    }
+
+    /// The start `issue` gets with the due date `due`: its own, or the first day from `today` on
+    /// that its links allow; none when that is after `due`.
+    pub fn start_by(&self, issue: &IssueRow, due: Day, today: Day) -> Option<Day> {
+        let ready = match issue.start {
+            Some(start) => start,
+            None => self.ready(issue, due).max(today),
+        };
+        start_for(issue.start, due, ready)
     }
 
     /// The first day the links into `issue`, due on `due`, let it start.

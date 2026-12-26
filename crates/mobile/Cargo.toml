@@ -13,7 +13,6 @@ crate-type = ["cdylib", "lib"]
 [dependencies]
 client.workspace = true
 domain.workspace = true
-jiff.workspace = true
 keyring-core.workspace = true
 protocol.workspace = true
 serde.workspace = true

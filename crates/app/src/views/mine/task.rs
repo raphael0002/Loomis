@@ -18,7 +18,7 @@ use uuid::Uuid;
 use super::{
     super::{
         LogTime, PickAssignee, PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone,
-        PickParent, PickPriority, PickStatus, ToggleDone, ToggleTimer, Workspace,
+        PickParent, PickPriority, PickStart, PickStatus, ToggleDone, ToggleTimer, Workspace,
         panel::{Property, priority_label},
         picker::Value,
         planning::{date_text, issue_key, today},
@@ -563,6 +563,7 @@ pub(in crate::views) fn row_actions(
     let region = picks::<PickPriority>(region, Property::Priority, cx);
     let region = picks::<PickAssignee>(region, Property::Assignee, cx);
     let region = picks::<PickLabels>(region, Property::Labels, cx);
+    let region = picks::<PickStart>(region, Property::Start, cx);
     let region = picks::<PickDue>(region, Property::Due, cx);
     let region = picks::<PickEstimate>(region, Property::Estimate, cx);
     let region = picks::<PickParent>(region, Property::Parent, cx);

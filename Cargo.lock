@@ -4812,7 +4812,6 @@ version = "0.1.0"
 dependencies = [
  "client",
  "domain",
- "jiff 1.1.1",
  "jni",
  "keyring-core",
  "protocol",

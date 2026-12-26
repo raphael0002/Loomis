@@ -837,8 +837,8 @@ impl Workspace {
 
     /// Gives every issue in `ids` `value`, as one undo step.
     fn pick_all(&mut self, ids: &[IssueId], value: Value, cx: &mut Context<Self>) {
-        if let (&[id], Value::Due(Some(day))) = (ids, value)
-            && self.run_until(id, day, cx)
+        if let &[id] = ids
+            && self.run_dates(id, value, cx)
         {
             return;
         }

@@ -730,8 +730,15 @@ impl Model {
     /// `inverse` for an issue edit: the patched fields as they are now.
     fn issue_inverse(&self, id: IssueId, patch: &IssuePatch) -> Option<Op> {
         let was = self.issue(id)?;
-        // Setting one date can change the other.
-        let dates = patch.due.is_some() || patch.start.is_some();
+        // Setting one date can move the other, as `dated` does.
+        let starts = match patch.due {
+            Some(Set::To(due)) => domain::start_for(was.start, due, due) != was.start,
+            _ => false,
+        };
+        let ends = match patch.start {
+            Some(Set::To(start)) => domain::due_for(start, was.due) != was.due,
+            _ => false,
+        };
         let patch = IssuePatch {
             title: patch.title.as_ref().map(|_| was.title.clone()),
             description_md: patch
@@ -747,8 +754,8 @@ impl Model {
             parent: patch.parent.map(|_| Set::from_option(was.parent)),
             milestone: patch.milestone.map(|_| Set::from_option(was.milestone)),
             labels: patch.labels.as_ref().map(|_| was.labels.clone()),
-            due: dates.then(|| Set::from_option(was.due)),
-            start: dates.then(|| Set::from_option(was.start)),
+            due: (ends || patch.due.is_some()).then(|| Set::from_option(was.due)),
+            start: (starts || patch.start.is_some()).then(|| Set::from_option(was.start)),
             estimate: patch.estimate.map(|_| Set::from_option(was.estimate)),
             cycle: patch.cycle.map(|_| Set::from_option(was.cycle)),
             color: patch
