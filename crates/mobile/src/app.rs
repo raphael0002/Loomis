@@ -81,6 +81,10 @@ impl App {
             sent: HashMap::new(),
             typing: None,
             undo: Vec::new(),
+            away: true,
+            reach: None,
+            told: None,
+            telling: false,
         };
         std::thread::Builder::new()
             .name("loomis".into())
@@ -131,6 +135,8 @@ enum Mail {
     SignedIn(u64, i64, Result<Box<SignedIn>, String>),
     Token(u64, String),
     Workspaces(u64, Vec<WorkspaceChoice>),
+    /// The server was told where to reach the app, and whether that got through.
+    Told(u64, Reach, bool),
     Ended(u64),
 }
 
@@ -200,6 +206,21 @@ struct Desk {
     /// Draws again when whoever is typing may have stopped.
     typing: Option<AbortHandle>,
     undo: Vec<Vec<Op>>,
+    /// No window of the app is in front, as at a start that only a notification caused.
+    away: bool,
+    /// Where Firebase reaches this app, once Kotlin has said; what the server of this sign-in last
+    /// took of it, once that is known; and whether it is being told.
+    reach: Option<Reach>,
+    told: Option<Reach>,
+    telling: bool,
+}
+
+/// Where notifications for this app go.
+#[derive(Clone, PartialEq)]
+enum Reach {
+    At(String),
+    /// They are turned off.
+    Nowhere,
 }
 
 impl Desk {
@@ -245,11 +266,23 @@ impl Desk {
                     account.access = token;
                     // With each one: a token replaced at once is refused the list.
                     self.load_workspaces();
+                    self.tell_reach();
                 }
             }
             Mail::Workspaces(round, workspaces) => {
                 if let Some(account) = self.account.as_mut().filter(|_| round == self.round) {
                     account.workspaces = workspaces;
+                }
+            }
+            Mail::Told(round, reach, got) => {
+                if round == self.round {
+                    self.telling = false;
+                    let newer = self.reach.as_ref() != Some(&reach);
+                    // One that failed may have arrived all the same.
+                    self.told = got.then_some(reach);
+                    if newer {
+                        self.tell_reach();
+                    }
                 }
             }
             Mail::Ended(round) if round == self.round => {
@@ -377,6 +410,7 @@ impl Desk {
         (refresh, expires_in): (String, u32),
     ) {
         self.round += 1;
+        (self.told, self.telling) = (None, false);
         let (mail, round) = (self.mail.clone(), self.round);
         let wake = Arc::new(Notify::new());
         let (here, woken) = (Arc::clone(&site), Arc::clone(&wake));
@@ -431,6 +465,7 @@ impl Desk {
             .map_err(client::EngineError::from)
             .and_then(|store| Engine::start(config, store))
             .map_err(|e| format!("Loomis cannot open its local copy: {e}"))?;
+        engine.set_away(self.away);
         let mut status = engine.watch();
         let (mail, wake) = (self.mail.clone(), Arc::clone(&account.wake));
         let watching = self.runtime.spawn(async move {
@@ -475,6 +510,29 @@ impl Desk {
             if let Ok(me) = site.auth.me(&access).await {
                 let _ = mail.send(Mail::Workspaces(round, choices(&me)));
             }
+        });
+    }
+
+    /// Tells the server where to reach this app, unless it knows: one request at a time, so an
+    /// older one cannot win. What did not get through is told again with the next access token, or
+    /// when the app comes to the front.
+    fn tell_reach(&mut self) {
+        let (Some(account), Some(reach)) = (&self.account, &self.reach) else {
+            return;
+        };
+        if self.telling || account.access.is_empty() || self.told.as_ref() == Some(reach) {
+            return;
+        }
+        self.telling = true;
+        let (site, access) = (Arc::clone(&account.site), account.access.clone());
+        let (mail, round, reach) = (self.mail.clone(), self.round, reach.clone());
+        self.runtime.spawn(async move {
+            let token = match &reach {
+                Reach::At(token) => Some(token.clone()),
+                Reach::Nowhere => None,
+            };
+            let got = site.auth.push_device(&access, token).await.is_ok();
+            let _ = mail.send(Mail::Told(round, reach, got));
         });
     }
 
@@ -557,6 +615,9 @@ impl Desk {
 
     /// Sends the session and every watched screen that reads differently from what was sent.
     fn publish(&mut self) {
+        // Asked before the rows are read: the answer may arrive in between.
+        let current = self.live.as_ref();
+        let current = current.is_some_and(|live| live.engine.watch().borrow().current);
         let events: Vec<(Option<Screen>, Event)> =
             if let (Some(live), Some(account)) = (&self.live, &self.account) {
                 let model = live.engine.model();
@@ -578,6 +639,10 @@ impl Desk {
             .any(|(_, event)| matches!(event, Event::Chat(chat) if !chat.typing.is_empty()));
         self.look_again(typing);
         for (screen, event) in events {
+            // A page opened from a notification can be here before its rows are.
+            if matches!(event, Event::Gone { .. }) && !current {
+                continue;
+            }
             let Ok(bytes) = serde_json::to_vec(&event) else {
                 continue;
             };
@@ -686,6 +751,22 @@ impl Desk {
             }
             Call::SignOut => {
                 self.close(None);
+                Some(Ok(DONE))
+            }
+            Call::Away { away } => {
+                self.away = away;
+                if let Some(live) = &self.live {
+                    live.engine.set_away(away);
+                    if !away {
+                        live.engine.retry();
+                        self.tell_reach();
+                    }
+                }
+                Some(Ok(DONE))
+            }
+            Call::Push { token } => {
+                self.reach = Some(token.map_or(Reach::Nowhere, Reach::At));
+                self.tell_reach();
                 Some(Ok(DONE))
             }
             Call::Watch { screens } => {
@@ -806,13 +887,6 @@ impl Desk {
         match call {
             Call::Retry => {
                 live.engine.retry();
-                Ok(DONE)
-            }
-            Call::Away { away } => {
-                live.engine.set_away(away);
-                if !away {
-                    live.engine.retry();
-                }
                 Ok(DONE)
             }
             Call::SwitchWorkspace { id } => self.switch(id),

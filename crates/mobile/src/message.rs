@@ -32,6 +32,11 @@ pub enum Call {
     Away {
         away: bool,
     },
+    /// Where Firebase reaches this app, for whoever is signed in; none turns notifications off.
+    Push {
+        #[serde(default)]
+        token: Option<String>,
+    },
     /// Sends these screens now and whenever something on them changes, and no others.
     Watch {
         screens: Vec<Screen>,
