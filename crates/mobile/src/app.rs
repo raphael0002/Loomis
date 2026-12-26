@@ -220,11 +220,9 @@ impl Desk {
                     if let Some(live) = &self.live {
                         live.engine.set_token(token.clone());
                     }
-                    let first = account.access.is_empty();
                     account.access = token;
-                    if first {
-                        self.load_workspaces();
-                    }
+                    // With each one: a token replaced at once is refused the list.
+                    self.load_workspaces();
                 }
             }
             Mail::Workspaces(round, workspaces) => {
