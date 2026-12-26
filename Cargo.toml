@@ -6,11 +6,12 @@ members = ["crates/*"]
 version = "0.1.1"
 edition = "2024"
 rust-version = "1.100.1"
-license = "LicenseRef-Proprietary"
+license = "AGPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
 apple-native-keyring-store = { version = "=1.0.3", features = ["keychain"] }
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys"] }
 axum = "=0.8.9"
 base64 = "=0.23.1"
 client = { path = "crates/client" }

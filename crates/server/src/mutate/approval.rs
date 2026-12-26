@@ -5,7 +5,7 @@ use protocol::{Op, RejectCode, Row, WeekApprovalRow};
 use uuid::Uuid;
 
 use super::{MutationError, Write, reject};
-use crate::db::DbError;
+use crate::{db::DbError, notices};
 
 /// A `week_approvals` row (`week_start` in days since 1970).
 pub(crate) struct ApprovalRecord {
@@ -82,7 +82,11 @@ impl Write {
         .await?;
         // An approved week is reopened only by an admin rejecting it.
         let record = record.ok_or(reject(RejectCode::Conflict))?;
-        self.approval_changed(record).await
+        self.approval_changed(record).await?;
+        let owner = self.actor.user;
+        let deciders = notices::deciders(&mut self.tx, owner).await?;
+        self.notify_week(&deciders, "week_submitted", (owner, monday))
+            .await
     }
 
     /// Only the actor's own week is reached, and only while it waits.
@@ -138,7 +142,13 @@ impl Write {
         .fetch_optional(&mut *self.tx)
         .await?
         .ok_or(reject(RejectCode::NotFound))?;
-        self.approval_changed(record).await
+        self.approval_changed(record).await?;
+        let kind = if approved {
+            "week_approved"
+        } else {
+            "week_rejected"
+        };
+        self.notify_week(&[user], kind, (user, monday)).await
     }
 
     async fn approval_changed(&mut self, record: ApprovalRecord) -> Result<(), MutationError> {

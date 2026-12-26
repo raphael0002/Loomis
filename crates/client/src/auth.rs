@@ -6,10 +6,10 @@ use std::{collections::HashMap, io, time::Duration};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{AttachmentId, ImportFormat, ProjectId, UserId, WorkspaceId};
 use protocol::{
-    ApiTokenRow, AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, ImportDone,
-    ImportRequest, InviteLink, InviteLinkChange, MadeApiToken, Me, MyWorkspace, NewApiToken,
-    NewWorkspace, PeopleReport, PersonReport, Provider, PushDevice, RefreshRequest, SessionRow,
-    SignInRequest, Tokens,
+    ApiTokenRow, AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, EmailChoices,
+    ImportDone, ImportRequest, InviteLink, InviteLinkChange, MadeApiToken, Me, MyWorkspace,
+    NewApiToken, NewWorkspace, PeopleReport, PersonReport, Provider, PushDevice, RefreshRequest,
+    SessionRow, SignInRequest, Tokens,
 };
 use reqwest::{StatusCode, Url, header::CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
@@ -442,6 +442,28 @@ impl Auth {
         let url = self.url(&format!("workspaces/{workspace}/invite-link"))?;
         let request = self.http.put(url).bearer_auth(access_token).json(&change);
         Ok(check(request.send().await?)?.json().await?)
+    }
+
+    /// What the caller wants email about in `workspace`.
+    pub async fn email_choices(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+    ) -> Result<EmailChoices, AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/email"))?;
+        let response = self.http.get(url).bearer_auth(access_token).send().await?;
+        Ok(check(response)?.json().await?)
+    }
+
+    pub async fn choose_email(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        choices: EmailChoices,
+    ) -> Result<(), AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/email"))?;
+        let request = self.http.put(url).bearer_auth(access_token).json(&choices);
+        check(request.send().await?).map(drop)
     }
 
     /// The caller's own API tokens in `workspace`, the oldest first, revoked ones too.

@@ -306,6 +306,7 @@ pub(crate) async fn log_change(
         Row::Message(_) => "message",
         Row::SavedMessage(_) => "saved_message",
         Row::ChatNotice(_) => "chat_notice",
+        Row::WeekNotice(_) => "week_notice",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
     let sync_id = sqlx::query_scalar!(
@@ -1419,6 +1420,11 @@ impl From<NotificationRecord> for NotificationRow {
             kind: match record.kind.as_str() {
                 "mention" => NotificationKind::Mention,
                 "assigned" => NotificationKind::Assigned,
+                "comment" => NotificationKind::Comment,
+                "moved" => NotificationKind::Moved,
+                "pull_opened" => NotificationKind::PullOpened,
+                "pull_merged" => NotificationKind::PullMerged,
+                "pull_closed" => NotificationKind::PullClosed,
                 _ => NotificationKind::Unknown,
             },
             issue: IssueId::from_uuid(record.issue_id),

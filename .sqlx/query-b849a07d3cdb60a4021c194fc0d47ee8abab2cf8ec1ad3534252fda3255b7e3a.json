@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO push_devices (session_id, token) VALUES ($1, $2) ON CONFLICT (session_id) DO UPDATE SET token = EXCLUDED.token, updated_at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b849a07d3cdb60a4021c194fc0d47ee8abab2cf8ec1ad3534252fda3255b7e3a"
+}

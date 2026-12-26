@@ -1,4 +1,4 @@
-//! Inbox (G then I): this person's mentions and assignments, newest first, beside a preview of
+//! Inbox (G then I): what happened that is this person's business, newest first, beside a preview of
 //! the one in focus. Enter opens the issue and marks it read, U toggles read, Shift+U marks
 //! everything read. New ones also toast.
 use crate::components::segmented::{self, Size};
@@ -7,8 +7,8 @@ use std::{collections::HashMap, time::Duration};
 use crate::scale::px;
 use client::now_ms;
 use domain::{
-    CommentId, Day, DomainError, IssueId, MessageId, NotificationId, READ_BATCH_MAX, UserId,
-    comment_body, toast_worthy,
+    Approval, CommentId, Day, DomainError, IssueId, MessageId, NotificationId, READ_BATCH_MAX,
+    UserId, comment_body, toast_worthy,
 };
 use gpui_kit::{
     AnyElement, ClickEvent, Div, Entity, FocusHandle, FontWeight, KeyboardButton,
@@ -22,7 +22,10 @@ use gpui_kit::{
     prelude::*,
     transparent_black,
 };
-use protocol::{ChatNoticeKind, ChatNoticeRow, NotificationKind, NotificationRow, Op};
+use protocol::{
+    ChatNoticeKind, ChatNoticeRow, NotificationKind, NotificationRow, Op, Row, WeekNoticeKind,
+    WeekNoticeRow,
+};
 use uuid::Uuid;
 
 use super::{
@@ -69,11 +72,35 @@ impl Filter {
         }
     }
 
-    fn keeps(self, kind: NotificationKind) -> bool {
+    fn keeps(self, sort: Sort) -> bool {
         match self {
             Self::All => true,
-            Self::Mentions => kind == NotificationKind::Mention,
-            Self::Assigned => kind == NotificationKind::Assigned,
+            Self::Mentions => sort == Sort::Mention,
+            Self::Assigned => sort == Sort::Assigned,
+        }
+    }
+}
+
+/// What a notification is about, as its badge says.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sort {
+    Mention,
+    Assigned,
+    Comment,
+    Moved,
+    Pull,
+    Week,
+}
+
+impl Sort {
+    const fn badge(self) -> (Icon, gpui_kit::Rgba) {
+        match self {
+            Self::Mention => (Icon::KindMention, tokens::KIND_MENTION),
+            Self::Assigned => (Icon::KindAssigned, tokens::KIND_ASSIGNED),
+            Self::Comment => (Icon::Chat, tokens::KIND_COMMENT),
+            Self::Moved => (Icon::EventStatus, tokens::EVENT_STATUS),
+            Self::Pull => (Icon::PullRequest, tokens::KIND_PULL),
+            Self::Week => (Icon::Clock, tokens::KIND_WEEK),
         }
     }
 }
@@ -129,9 +156,9 @@ pub(super) struct Inbox {
 #[derive(Clone)]
 struct Entry {
     id: NotificationId,
-    /// `None` for one about a message in the chat.
+    /// `None` for one about a message in the chat, or a timesheet week.
     issue: Option<IssueId>,
-    kind: NotificationKind,
+    sort: Sort,
     read: bool,
     /// "Ada mentioned you on WEB-2 Fix login"
     text: String,
@@ -143,11 +170,11 @@ struct Entry {
     /// The actor's avatar colours, by join order; set when the list groups the rows.
     slot: Option<usize>,
     created_ms: i64,
-    /// "WEB-2", or nothing for a message.
+    /// "WEB-2", or nothing for a message or a week.
     key: String,
-    /// The task's title, or where the message is: "in design".
+    /// The task's title, where the message is ("in design"), or which week.
     title: String,
-    /// The mention's first line, or "Assigned you".
+    /// The comment's first line, or what happened: "Assigned you".
     preview: String,
 }
 
@@ -165,45 +192,73 @@ pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> State
         .on_action(cx.listener(|this, _: &ReadAll, _, cx| this.read_everything(cx)))
 }
 
-/// Who acted: a member's name, "A former member", or "An integration".
-fn actor_name(model: &client::Model, row: &NotificationRow) -> String {
-    row.actor.map_or_else(
-        || "An integration".to_owned(),
-        |user| {
-            model
-                .member(user)
-                .map_or_else(|| "A former member".to_owned(), |m| m.name.clone())
-        },
-    )
+fn member_name(model: &client::Model, user: UserId) -> String {
+    let member = model.member(user);
+    member.map_or_else(|| "A former member".to_owned(), |m| m.name.clone())
 }
 
-/// "Ada mentioned you on WEB-2 Fix login"; `None` while its issue is unknown here.
-fn describe(model: &client::Model, row: &NotificationRow) -> Option<String> {
-    entry(model, row).map(|entry| entry.text)
+/// "Ada mentioned you on WEB-2 Fix login", and when; `None` while its issue is unknown here.
+fn describe(model: &client::Model, row: &Row) -> Option<(String, i64)> {
+    let entry = match row {
+        Row::Notification(row) => entry(model, row),
+        Row::WeekNotice(row) => week_entry(model, row),
+        _ => None,
+    }?;
+    Some((entry.text, entry.created_ms))
 }
 
 fn entry(model: &client::Model, row: &NotificationRow) -> Option<Entry> {
     let issue = model.issue(row.issue)?;
     let key = model.project(issue.project).map_or("", |p| p.key.as_str());
-    let actor = actor_name(model, row);
     let named = format!("{key}-{} {}", issue.number, issue.title);
-    let text = match row.kind {
-        NotificationKind::Mention => format!("{actor} mentioned you on {named}"),
-        NotificationKind::Assigned => format!("{actor} assigned {named} to you"),
-        NotificationKind::Unknown => return None,
+    let state = model.states().find(|state| state.id == issue.state);
+    let state = state.map_or("another status", |state| state.name.as_str());
+    let actor = match row.actor {
+        Some(user) => member_name(model, user),
+        None => "GitHub".to_owned(),
     };
-    let preview = match row.kind {
-        NotificationKind::Mention => row
-            .comment
-            .and_then(|id| model.comment(id))
-            .and_then(|comment| summary(&comment.body_md))
-            .map_or_else(|| "Mentioned you".to_owned(), |line| line.to_string()),
-        NotificationKind::Assigned | NotificationKind::Unknown => "Assigned you".to_owned(),
+    let said = (row.comment)
+        .and_then(|id| model.comment(id))
+        .and_then(|comment| summary(&comment.body_md))
+        .map(|line| line.to_string());
+    let (sort, text, preview) = match row.kind {
+        NotificationKind::Mention => (
+            Sort::Mention,
+            format!("{actor} mentioned you on {named}"),
+            said.unwrap_or_else(|| "Mentioned you".to_owned()),
+        ),
+        NotificationKind::Assigned => (
+            Sort::Assigned,
+            format!("{actor} assigned {named} to you"),
+            "Assigned you".to_owned(),
+        ),
+        NotificationKind::Comment => (
+            Sort::Comment,
+            format!("{actor} commented on {named}"),
+            said.unwrap_or_else(|| "Commented".to_owned()),
+        ),
+        NotificationKind::Moved => (
+            Sort::Moved,
+            format!("{actor} moved {named} to {state}"),
+            format!("Moved to {state}"),
+        ),
+        NotificationKind::PullOpened
+        | NotificationKind::PullMerged
+        | NotificationKind::PullClosed => {
+            let what = match row.kind {
+                NotificationKind::PullOpened => "opened",
+                NotificationKind::PullMerged => "merged",
+                _ => "closed",
+            };
+            let text = format!("Pull request {what} for {named}");
+            (Sort::Pull, text, format!("Pull request {what}"))
+        }
+        NotificationKind::Unknown => return None,
     };
     Some(Entry {
         id: row.id,
         issue: Some(row.issue),
-        kind: row.kind,
+        sort,
         read: row.read,
         text,
         when: ago(row.created_ms),
@@ -221,8 +276,7 @@ fn entry(model: &client::Model, row: &NotificationRow) -> Option<Entry> {
 /// A mention in the chat, or an answer there; `None` while its message is unknown here.
 fn chat_entry(model: &client::Model, row: &ChatNoticeRow) -> Option<Entry> {
     let place = chat::place_name(model, row.channel);
-    let actor =
-        (model.member(row.actor)).map_or_else(|| "A former member".to_owned(), |m| m.name.clone());
+    let actor = member_name(model, row.actor);
     let text = match row.kind {
         ChatNoticeKind::Mention => format!("{actor} mentioned you {place}"),
         ChatNoticeKind::Reply => format!("{actor} replied {place}"),
@@ -233,7 +287,7 @@ fn chat_entry(model: &client::Model, row: &ChatNoticeRow) -> Option<Entry> {
     Some(Entry {
         id: row.id,
         issue: None,
-        kind: NotificationKind::Mention,
+        sort: Sort::Mention,
         read: model.notice_read(row),
         text,
         when: ago(row.created_ms),
@@ -245,6 +299,43 @@ fn chat_entry(model: &client::Model, row: &ChatNoticeRow) -> Option<Entry> {
         key: String::new(),
         title: place,
         preview,
+    })
+}
+
+/// A timesheet week handed in or decided; `None` for a kind from a newer server.
+fn week_entry(model: &client::Model, row: &WeekNoticeRow) -> Option<Entry> {
+    let actor = member_name(model, row.actor);
+    let (text, preview) = match row.kind {
+        WeekNoticeKind::Submitted => {
+            let week = model.week_approval(row.owner, row.week_start);
+            let now = match week.map(|week| week.status) {
+                Some(Approval::Submitted) => "Waits for your decision",
+                Some(Approval::Approved) => "Approved",
+                Some(Approval::Rejected) => "Sent back",
+                Some(Approval::Withdrawn) | None => "No decision needed any more",
+            };
+            ("handed in a week", now)
+        }
+        WeekNoticeKind::Approved => ("approved your week", "Approved"),
+        WeekNoticeKind::Rejected => ("sent back your week", "Sent back to you"),
+        WeekNoticeKind::Unknown => return None,
+    };
+    let week = format!("Week of {}", date_text(row.week_start, today()));
+    Some(Entry {
+        id: row.id,
+        issue: None,
+        sort: Sort::Week,
+        read: row.read,
+        text: format!("{actor} {text}: {week}"),
+        when: ago(row.created_ms),
+        day: day_at(row.created_ms),
+        actor,
+        actor_id: Some(row.actor),
+        slot: None,
+        created_ms: row.created_ms,
+        key: String::new(),
+        title: week,
+        preview: preview.to_owned(),
     })
 }
 
@@ -363,6 +454,7 @@ impl Workspace {
         let mut entries: Vec<Entry> = tasks
             .filter_map(|row| entry(&model, row))
             .chain(chat.filter_map(|row| chat_entry(&model, row)))
+            .chain((model.week_notices()).filter_map(|row| week_entry(&model, row)))
             .collect();
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.created_ms));
         entries
@@ -487,7 +579,12 @@ impl Workspace {
     }
 
     /// Marks `ids` read or unread, in writes the server accepts; offline they wait like any other.
-    fn mark(&mut self, ids: &[NotificationId], read: bool, cx: &mut Context<Self>) -> bool {
+    pub(super) fn mark(
+        &mut self,
+        ids: &[NotificationId],
+        read: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if ids.is_empty() {
             return false;
         }
@@ -504,13 +601,23 @@ impl Workspace {
         Some((row.message, model.notice_read(row)))
     }
 
-    /// Shows the message a notice is about where it was written; true if `id` is such a notice.
+    /// Shows the message a notice is about where it was written, or its week in the timesheet;
+    /// true if `id` is such a notice.
     fn open_notice(
         &mut self,
         id: NotificationId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let week = self.engine.model().week_notice(id).copied();
+        if let Some(week) = week {
+            if !week.read {
+                self.mark(&[id], true, cx);
+            }
+            let decides = week.kind == WeekNoticeKind::Submitted;
+            self.open_week(week.week_start, decides, window, cx);
+            return true;
+        }
         let Some((message, read)) = self.noticed(id) else {
             return false;
         };
@@ -703,7 +810,11 @@ impl Workspace {
 
     /// `id` becomes unread if it was read, and read if it was not.
     pub(super) fn flip_read(&mut self, id: NotificationId, cx: &mut Context<Self>) {
-        let task = self.engine.model().notification(id).map(|row| row.read);
+        let task = {
+            let model = self.engine.model();
+            let task = model.notification(id).map(|row| row.read);
+            task.or_else(|| model.week_notice(id).map(|row| row.read))
+        };
         let Some(read) = task.or_else(|| self.noticed(id).map(|(_, read)| read)) else {
             return;
         };
@@ -728,13 +839,12 @@ impl Workspace {
     pub(super) fn announce_arrivals(&mut self, window: &Window, cx: &mut Context<Self>) {
         let now = now_ms();
         while let Ok(row) = self.engine.arrivals().try_recv() {
-            if !toast_worthy(row.created_ms, now) {
-                continue;
+            let told = describe(&self.engine.model(), &row);
+            if let Some((text, at)) = told
+                && toast_worthy(at, now)
+            {
+                self.tell(text, window, cx);
             }
-            let Some(text) = describe(&self.engine.model(), &row) else {
-                continue;
-            };
-            self.tell(text, window, cx);
         }
         while let Ok(row) = self.engine.rings().try_recv() {
             // What is on the screen needs no telling.
@@ -822,7 +932,7 @@ pub(super) fn render(
         inbox.previewed = focused;
     }
     let (filter, previewed) = (inbox.filter, inbox.previewed);
-    let mut shown = all.iter().filter(|entry| filter.keeps(entry.kind));
+    let mut shown = all.iter().filter(|entry| filter.keeps(entry.sort));
     let first = shown.clone().next();
     let chosen = shown
         .find(|entry| Some(entry.id) == previewed)
@@ -845,7 +955,7 @@ pub(super) fn render(
     let said = chosen
         .filter(|(_, issue)| issue.is_none())
         .and_then(|(id, _)| all.iter().find(|entry| entry.id == id))
-        .map(|entry| (entry.id, entry.text.clone(), entry.preview.clone()));
+        .cloned();
     // Over nothing, the list has the page to itself.
     let alone = stacked && right.is_none();
     let list = list_pane(this, all, (stacked, alone), &p, window, cx)?;
@@ -871,7 +981,7 @@ pub(super) fn render(
                 None => row.child({
                     let page = tokens::page(p.mode);
                     match &said {
-                        Some(said) => said_in_chat(said, &page, cx),
+                        Some(said) => without_task(said, &page, cx),
                         None => beside().child("Select a notification to read it."),
                     }
                     .text_color(page.mu)
@@ -944,35 +1054,35 @@ fn beside() -> Div {
         .text_size(px(13.))
 }
 
-/// A notification about a message: who did what, what was said, and the way there.
-fn said_in_chat(
-    (id, title, text): &(NotificationId, String, String),
-    page: &tokens::PageColors,
-    cx: &mut Context<Workspace>,
-) -> Div {
-    let id = *id;
+/// A notification about a message or a week: who did what, what was said, and the way there.
+fn without_task(entry: &Entry, page: &tokens::PageColors, cx: &mut Context<Workspace>) -> Div {
+    let id = entry.id;
+    let (go, tip) = match entry.sort {
+        Sort::Week => ("Open timesheet", "Open timesheet, Enter"),
+        _ => ("Open conversation", "Open conversation, Enter"),
+    };
     beside()
         .child(
             div()
                 .text_size(px(15.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(page.tx)
-                .child(title.clone()),
+                .child(entry.text.clone()),
         )
         .child(
             div()
                 .max_w(px(420.))
                 .text_center()
                 .line_height(gpui_kit::relative(1.5))
-                .child(text.clone()),
+                .child(entry.preview.clone()),
         )
         .child(
-            ui::text_button("inbox-go-to-message", "Open conversation")
+            ui::text_button("inbox-go-to-message", go)
                 .debug_selector(|| "inbox-go-to-message".to_owned())
                 .outline()
                 .small()
                 .mt(px(8.))
-                .tooltip("Open conversation, Enter")
+                .tooltip(tip)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_notice(id, window, cx);
                 })),
@@ -1031,7 +1141,7 @@ fn list_pane(
     cx: &mut Context<Workspace>,
 ) -> Option<Div> {
     let page = tokens::page(p.mode);
-    let counts = Filter::ALL.map(|f| all.iter().filter(|e| f.keeps(e.kind)).count());
+    let counts = Filter::ALL.map(|f| all.iter().filter(|e| f.keeps(e.sort)).count());
     let slots = project_header::avatar_slots(&this.engine.model());
     let search = this.inbox.as_ref()?.search.clone();
     let head = chat::head(this, &search, p, cx)?;
@@ -1233,12 +1343,7 @@ fn avatar(entry: &Entry, page: &tokens::PageColors, p: &theme::Palette) -> Div {
         (Some(_), Some(slot)) => tokens::avatar(slot, p.mode),
         (Some(_), None) => (p.avatar, p.avatar_text),
     };
-    let (badge, colour) = match entry.kind {
-        NotificationKind::Mention => (Icon::KindMention, tokens::KIND_MENTION),
-        NotificationKind::Assigned | NotificationKind::Unknown => {
-            (Icon::KindAssigned, tokens::KIND_ASSIGNED)
-        }
-    };
+    let (badge, colour) = entry.sort.badge();
     div()
         .relative()
         .flex_none()
@@ -1379,7 +1484,7 @@ impl Inbox {
 
     /// Whether `entry` passes the filter tab and the search.
     fn shows(&self, entry: &Entry) -> bool {
-        self.filter.keeps(entry.kind) && entry.mentions(&self.query)
+        self.filter.keeps(entry.sort) && entry.mentions(&self.query)
     }
 }
 
@@ -1433,19 +1538,20 @@ impl Workspace {
             .filter(|(at, row)| *at < count || Some(row.id) == keep)
             .filter_map(|(_, row)| {
                 let entry = entry(&model, row)?;
-                let mention = row.kind == NotificationKind::Mention;
-                let text = if mention {
-                    // The comment's first line once this client has it, else the issue.
-                    match row
-                        .comment
-                        .and_then(|id| model.comment(id))
-                        .and_then(|comment| summary(&comment.body_md))
-                    {
-                        Some(line) => format!("mentioned you on {}: {line}", entry.key),
-                        None => format!("mentioned you on {} {}", entry.key, entry.title),
-                    }
-                } else {
-                    format!("assigned you {} {}", entry.key, entry.title)
+                let mention = entry.sort == Sort::Mention;
+                let (key, title) = (&entry.key, &entry.title);
+                // The comment's first line once this client has it, else the issue.
+                let said = (row.comment).and_then(|id| model.comment(id));
+                let about = match said.and_then(|comment| summary(&comment.body_md)) {
+                    Some(line) => format!("{key}: {line}"),
+                    None => format!("{key} {title}"),
+                };
+                let text = match entry.sort {
+                    Sort::Mention => format!("mentioned you on {about}"),
+                    Sort::Comment => format!("commented on {about}"),
+                    Sort::Moved => format!("moved {key} {title}: {}", entry.preview),
+                    Sort::Pull => format!("{key} {title}: {}", entry.preview),
+                    Sort::Assigned | Sort::Week => format!("assigned you {key} {title}"),
                 };
                 let known = row.actor.is_some_and(|user| model.member(user).is_some());
                 let name = match entry.actor.split_whitespace().next() {

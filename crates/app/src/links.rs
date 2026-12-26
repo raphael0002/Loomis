@@ -1,0 +1,103 @@
+//! `loomis://open/<workspace>/<what>`, the link behind an email's button. Any page or program can
+//! open one, so it only ever shows a page, and only what it names in this exact form.
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use domain::WorkspaceId;
+use gpui_kit::Global;
+
+const OPEN: &str = "loomis://open/";
+/// How often the open window looks whether a link came.
+pub(crate) const EVERY: Duration = Duration::from_millis(400);
+/// How long a link is worth following.
+const KEEPS: Duration = Duration::from_secs(60);
+/// The longest file worth reading: a link is about 60 letters.
+const LINK_MAX: u64 = 256;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Link {
+    pub(crate) workspace: WorkspaceId,
+    pub(crate) to: To,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum To {
+    Inbox,
+    Chat,
+    Timesheet,
+    /// The weeks this person decides.
+    Approvals,
+    /// A task by its key: `WEB-12`.
+    Task(String),
+}
+
+/// The link the window still has to follow.
+pub(crate) struct Waiting {
+    pub(crate) link: Option<Link>,
+    /// How often it was looked for while connected.
+    pub(crate) looks: u8,
+}
+
+impl Waiting {
+    /// What came from the server since connecting may still hold the place: no word at once.
+    pub(crate) const LOOKS: u8 = 12;
+}
+
+impl Global for Waiting {}
+
+pub(crate) fn parse(url: &str) -> Option<Link> {
+    let (workspace, what) = url.strip_prefix(OPEN)?.split_once('/')?;
+    let to = match what.trim_end_matches('/') {
+        "inbox" => To::Inbox,
+        "chat" => To::Chat,
+        "timesheet" => To::Timesheet,
+        "approvals" => To::Approvals,
+        task => {
+            let (key, number) = task.split_once('-')?;
+            let fits = !key.is_empty()
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                && number.parse::<u32>().is_ok();
+            if !fits {
+                return None;
+            }
+            To::Task(task.to_owned())
+        }
+    };
+    Some(Link {
+        workspace: workspace.parse().ok()?,
+        to,
+    })
+}
+
+fn place(profile: &Path) -> PathBuf {
+    profile.join("open")
+}
+
+/// Leaves `url` for the window that has the profile `profile` open.
+pub(crate) fn leave(profile: &Path, url: &str) -> io::Result<()> {
+    // Under its name only once it is whole.
+    let half = profile.join("open.new");
+    fs::write(&half, url)?;
+    fs::rename(half, place(profile))
+}
+
+/// The link left for this window, if one was; it is taken once. An old one was left for a window
+/// that closed.
+pub(crate) fn take(profile: &Path) -> Option<Link> {
+    let taken = profile.join("open.taken");
+    fs::rename(place(profile), &taken).ok()?;
+    let file = fs::metadata(&taken).ok()?;
+    let old = file.modified().ok()?.elapsed().is_ok_and(|age| age > KEEPS);
+    if old || file.len() > LINK_MAX {
+        return None;
+    }
+    parse(fs::read_to_string(&taken).ok()?.trim())
+}
+
+#[cfg(test)]
+mod tests;

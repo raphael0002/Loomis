@@ -20,8 +20,7 @@ use domain::{
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
     AttachTo, Change, ClientMessage, Envelope, MAX_FRAME, MessageFile, MessageRow, MessageScope,
-    Mutation, NotificationRow, Op, PROTOCOL_VERSION, ProtocolError, RejectCode, Row, ServerMessage,
-    decode, encode,
+    Mutation, Op, PROTOCOL_VERSION, ProtocolError, RejectCode, Row, ServerMessage, decode, encode,
 };
 use reqwest::Url;
 use tokio::{
@@ -269,7 +268,7 @@ pub struct Engine {
     files: Files,
     commands: Option<mpsc::UnboundedSender<Command>>,
     rejections: mpsc::UnboundedReceiver<Rejection>,
-    arrivals: mpsc::UnboundedReceiver<NotificationRow>,
+    arrivals: mpsc::UnboundedReceiver<Row>,
     rings: mpsc::UnboundedReceiver<MessageRow>,
     /// Writes kept from the last run could not be read back.
     lost: bool,
@@ -408,7 +407,7 @@ impl Engine {
 
     /// This user's unread notifications as they arrive live, for toasts; snapshots and the
     /// cache never add to it.
-    pub fn arrivals(&mut self) -> &mut mpsc::UnboundedReceiver<NotificationRow> {
+    pub fn arrivals(&mut self) -> &mut mpsc::UnboundedReceiver<Row> {
         &mut self.arrivals
     }
 
@@ -720,7 +719,7 @@ struct SyncTask {
     token: String,
     inbox: mpsc::UnboundedReceiver<Command>,
     rejected: mpsc::UnboundedSender<Rejection>,
-    arrived: mpsc::UnboundedSender<NotificationRow>,
+    arrived: mpsc::UnboundedSender<Row>,
     rang: mpsc::UnboundedSender<MessageRow>,
     /// The issue whose history to load, and where this user is shown looking, on connect.
     watching: Option<IssueId>,
@@ -1167,16 +1166,21 @@ impl SyncTask {
         }
     }
 
-    /// Hands on notifications this device sees for the first time, unread.
+    /// Hands on notifications this device sees for the first time, or renewed, unread.
     fn announce(&self, fresh: &[Change]) {
         let model = self.shared.read();
         for change in fresh {
-            if let Row::Notification(row) = &change.row
-                && !row.read
-                && model.notification(row.id).is_none()
-            {
+            let known = match &change.row {
+                Row::Notification(row) if !row.read => {
+                    let known = model.notification(row.id);
+                    known.is_some_and(|known| known.created_ms >= row.created_ms)
+                }
+                Row::WeekNotice(row) if !row.read => model.week_notice(row.id).is_some(),
+                _ => true,
+            };
+            if !known {
                 // The UI may have stopped listening; the Inbox still has it.
-                let _ = self.arrived.send(row.clone());
+                let _ = self.arrived.send(change.row.clone());
             }
             if let Row::Message(message) = &change.row
                 && model.rings(message)

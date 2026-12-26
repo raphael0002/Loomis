@@ -12,7 +12,10 @@ use protocol::{
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::db::{self, DbError, Tx, ViewRecord};
+use crate::{
+    db::{self, DbError, Tx, ViewRecord},
+    notices,
+};
 
 mod approval;
 mod chat;
@@ -485,21 +488,7 @@ impl Write {
         project: ProjectId,
         visibility: Visibility,
     ) -> Result<(), MutationError> {
-        let (assignee, _) = db::actor(&mut self.tx, user)
-            .await?
-            .ok_or(reject(RejectCode::Invalid))?;
-        let role = sqlx::query_scalar!(
-            "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
-            project.as_uuid(),
-            user.as_uuid()
-        )
-        .fetch_optional(&mut *self.tx)
-        .await?;
-        let assignee = Actor {
-            project_role: role.as_deref().map(db::project_role).transpose()?,
-            ..assignee
-        };
-        if can(&assignee, Action::ViewProject, &visibility_only(visibility)) {
+        if notices::may_see(&mut self.tx, user, project, visibility).await? {
             Ok(())
         } else {
             Err(reject(RejectCode::Invalid))
@@ -912,7 +901,7 @@ pub(crate) const fn stamp_sql(stamp: Stamp) -> &'static str {
     }
 }
 
-const fn visibility_only(visibility: Visibility) -> Target {
+pub(crate) const fn visibility_only(visibility: Visibility) -> Target {
     Target {
         visibility,
         assignee: None,

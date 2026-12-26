@@ -115,7 +115,12 @@ impl View<'_> {
             kind: match row.kind {
                 NotificationKind::Mention => InboxKind::Mention,
                 NotificationKind::Assigned => InboxKind::Assigned,
-                NotificationKind::Unknown => return None,
+                NotificationKind::Comment
+                | NotificationKind::Moved
+                | NotificationKind::PullOpened
+                | NotificationKind::PullMerged
+                | NotificationKind::PullClosed
+                | NotificationKind::Unknown => return None,
             },
             actor: row.actor.and_then(|user| self.person(user)),
             task: Some(self.known(row.issue)?),

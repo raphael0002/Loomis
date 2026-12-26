@@ -20,6 +20,7 @@ use tokio::{
     sync::{
         Notify,
         broadcast::{self, error::RecvError},
+        mpsc,
     },
     time::{Instant, MissedTickBehavior},
 };
@@ -34,6 +35,7 @@ use crate::{
     history, insights, money,
     mutate::{self, MutationError},
     presence::{Board, Move, Seen},
+    push::{self, News},
     view::View,
 };
 
@@ -71,6 +73,8 @@ pub(crate) struct Hub {
     revoked: broadcast::Sender<Uuid>,
     sockets: Mutex<HashMap<UserId, VecDeque<OpenSocket>>>,
     next_socket: AtomicU64,
+    /// What is committed, for phones; none when they are not notified.
+    phones: Option<mpsc::Sender<News>>,
 }
 
 /// An admitted socket's id and the signal that pushes it out.
@@ -105,9 +109,31 @@ impl Drop for Slot {
 type SentReport = (Option<ProjectId>, Option<i64>, ServerMessage);
 
 struct Channel {
+    workspace: WorkspaceId,
+    phones: Option<mpsc::Sender<News>>,
     changes: broadcast::Sender<Arc<[Change]>>,
     write: Arc<tokio::sync::Mutex<()>>,
     presence: Board,
+}
+
+impl Channel {
+    /// Tells every socket here, and the phones, what was committed.
+    fn publish(&self, changes: Vec<Change>) {
+        if changes.is_empty() {
+            return;
+        }
+        let changes: Arc<[Change]> = changes.into();
+        if let Some(phones) = &self.phones
+            && changes.iter().any(|change| push::may_ring(&change.row))
+            && phones
+                .try_send((self.workspace, Arc::clone(&changes)))
+                .is_err()
+        {
+            tracing::warn!("too much waits for phones; notifications dropped");
+        }
+        // No receivers means no one to tell.
+        self.changes.send(changes).ok();
+    }
 }
 
 /// A workspace writer outside the sync socket: holds the lock from before the transaction until
@@ -120,10 +146,7 @@ pub(crate) struct Writer {
 impl Writer {
     /// Call after the commit.
     pub(crate) fn publish(&self, changes: Vec<Change>) {
-        if !changes.is_empty() {
-            // No receivers means no one to tell.
-            self.channel.changes.send(changes.into()).ok();
-        }
+        self.channel.publish(changes);
     }
 
     /// The same for changes that may not fit in one message, such as an import's.
@@ -145,12 +168,13 @@ impl Writer {
 }
 
 impl Hub {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(phones: Option<mpsc::Sender<News>>) -> Self {
         Self {
             workspaces: Mutex::new(HashMap::new()),
             revoked: broadcast::channel(LIVE_BUFFER).0,
             sockets: Mutex::new(HashMap::new()),
             next_socket: AtomicU64::new(0),
+            phones,
         }
     }
 
@@ -183,6 +207,8 @@ impl Hub {
             .unwrap_or_else(PoisonError::into_inner);
         Arc::clone(workspaces.entry(workspace).or_insert_with(|| {
             Arc::new(Channel {
+                workspace,
+                phones: self.phones.clone(),
                 changes: broadcast::channel(LIVE_BUFFER).0,
                 write: Arc::new(tokio::sync::Mutex::new(())),
                 presence: Board::new(),
@@ -197,6 +223,11 @@ impl Hub {
             channel,
             _held: held,
         }
+    }
+
+    /// How present each person is who is online in `workspace`.
+    pub(crate) fn online(&self, workspace: WorkspaceId) -> HashMap<UserId, Online> {
+        self.channel(workspace).presence.online()
     }
 
     /// Closes every socket opened with `session`.
@@ -722,10 +753,7 @@ impl Connection {
                 for session in applied.signed_out {
                     self.hub.revoke(session);
                 }
-                if !applied.changes.is_empty() {
-                    // No receivers means no one to tell.
-                    channel.changes.send(applied.changes.into()).ok();
-                }
+                channel.publish(applied.changes);
                 // Let go first: two people with the same workspaces would wait on each other.
                 drop(write);
                 if applied.renamed {
@@ -1259,6 +1287,8 @@ async fn own(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     for record in approvals {
         rows.extend(view.shown(Row::WeekApproval(record.try_into()?)));
     }
+    let weeks = crate::notices::week_rows(tx, view.user(), None).await?;
+    rows.extend(weeks.into_iter().map(Row::WeekNotice));
     Ok(rows)
 }
 

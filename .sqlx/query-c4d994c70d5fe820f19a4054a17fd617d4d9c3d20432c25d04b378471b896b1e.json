@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, to_email, subject, text_body, html_body\n               FROM mail_outbox WHERE sent_at IS NULL AND next_at <= now()\n               ORDER BY next_at LIMIT $1\n               FOR UPDATE SKIP LOCKED",
+  "query": "SELECT id, to_email, subject, text_body, html_body, off_url\n               FROM mail_outbox WHERE sent_at IS NULL AND next_at <= now()\n               ORDER BY next_at LIMIT $1\n               FOR UPDATE SKIP LOCKED",
   "describe": {
     "columns": [
       {
@@ -57,6 +57,17 @@
             "name": "html_body"
           }
         }
+      },
+      {
+        "ordinal": 5,
+        "name": "off_url",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_outbox",
+            "name": "off_url"
+          }
+        }
       }
     ],
     "parameters": {
@@ -69,8 +80,9 @@
       false,
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "af1095a2fda18cbac68976a4336ddb55deff2fe2c179c45ad3e4e4e85464c5ea"
+  "hash": "c4d994c70d5fe820f19a4054a17fd617d4d9c3d20432c25d04b378471b896b1e"
 }

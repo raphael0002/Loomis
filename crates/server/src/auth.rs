@@ -958,7 +958,7 @@ fn tokens(user: UserId, access_token: String, refresh_token: String) -> Tokens {
     }
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     // A clock before 1970 fails closed: every token reads as expired.
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

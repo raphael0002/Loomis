@@ -32,7 +32,7 @@ mod showcase;
 
 use crate::{
     icons::Icon,
-    motion,
+    links, motion,
     paths::save_server,
     theme,
     ui::{self, tokens},
@@ -196,6 +196,41 @@ impl Shell {
             }
         }
         shell
+    }
+
+    /// Follows each `loomis://` link left in the profile's folder `dir`, for as long as the window
+    /// is open.
+    pub(crate) fn watch_links(dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let mut waits = false;
+            loop {
+                cx.background_executor().timer(links::EVERY).await;
+                let dir = dir.clone();
+                let look = cx
+                    .background_executor()
+                    .spawn(async move { links::take(&dir) });
+                let link = look.await;
+                if link.is_none() && !waits {
+                    continue;
+                }
+                let followed = this.update_in(cx, |this, window, cx| {
+                    if link.is_some() {
+                        window.activate_window();
+                        cx.set_global(links::Waiting { link, looks: 0 });
+                    }
+                    // Before a sign-in it waits for the workspace to open.
+                    if let Screen::Ready { workspace, .. } = &this.screen {
+                        workspace.update(cx, |workspace, cx| workspace.look_for_link(window, cx));
+                    }
+                    cx.global::<links::Waiting>().link.is_some()
+                });
+                let Ok(still) = followed else {
+                    return;
+                };
+                waits = still;
+            }
+        })
+        .detach();
     }
 
     /// Shows the workspace from its cache; false (with the reason on screen) when it cannot.

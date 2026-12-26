@@ -154,10 +154,7 @@ impl View {
                 notification.user == self.actor.user && self.sees_project(notification.project)
             }
             // Your own weeks, and those you decide.
-            Row::WeekApproval(week) => {
-                week.user == self.actor.user
-                    || can_approve_week(&self.actor, week.user, self.team.contains(&week.user))
-            }
+            Row::WeekApproval(week) => week.user == self.actor.user || self.decides_week(week.user),
             // Money, and per project only where they see it.
             Row::Rate(rate) => self.rates() && rate.project.is_none_or(|p| self.sees_money(p)),
             Row::Budget(budget) => self.may(budget.project, Action::ViewBudget),
@@ -183,12 +180,18 @@ impl View {
             Row::ChannelNotify(row) => self.owns_in(row.user, row.channel),
             Row::SavedMessage(saved) => self.owns_in(saved.user, saved.channel),
             Row::ChatNotice(notice) => self.owns_in(notice.user, notice.channel),
+            Row::WeekNotice(notice) => notice.user == self.actor.user,
             Row::Unknown => false,
         }
     }
 
     fn owns_in(&self, user: UserId, channel: ChannelId) -> bool {
         user == self.actor.user && self.sees_channel(channel)
+    }
+
+    /// Whether this member approves `owner`'s weeks or sends them back.
+    pub(crate) fn decides_week(&self, owner: UserId) -> bool {
+        can_approve_week(&self.actor, owner, self.team.contains(&owner))
     }
 
     /// Whether this member reads `channel`, its people, messages and files.
@@ -276,6 +279,7 @@ impl View {
             | Row::Message(_)
             | Row::SavedMessage(_)
             | Row::ChatNotice(_)
+            | Row::WeekNotice(_)
             | Row::Unknown => false,
         })
     }

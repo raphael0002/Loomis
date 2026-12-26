@@ -1,5 +1,4 @@
-//! Settings' General, the workspace's own defaults, and Preferences, which change the app on this
-//! computer only.
+//! Settings' General, the workspace's own defaults, and Preferences, which are this person's own.
 use crate::keys::hint;
 use client::Prefs;
 use domain::{Level, Permission, RoleKind, can_run_workspace, can_save_role};
@@ -13,7 +12,7 @@ use super::{
         ChangeCurrency, ChangeTimeZone, Workspace,
         menu::{self, Side, Text},
     },
-    Open, WALK, calendar, kit, with_menu,
+    Open, WALK, calendar, email, kit, with_menu,
 };
 use crate::{
     scale::{ZOOMS, Zoom, px},
@@ -247,17 +246,18 @@ fn makers(
     ))
 }
 
-/// How the app looks and behaves on this computer.
+/// How the app looks and behaves on this computer, and what this person gets by email.
 pub(super) fn preferences(
     this: &Workspace,
     p: &Palette,
     window: &Window,
     cx: &mut Context<Workspace>,
 ) -> Div {
-    let line = "These only change the app for you, on this computer.";
+    let line = "How the app looks and behaves for you on this computer, and what you get by email.";
     let looks = kit::paged(p, |page| looks(page, cx));
     let behavior = kit::paged(p, |page| behavior(this, page, window, cx));
-    kit::section("Preferences", line, None, p).child(kit::columns([looks], [behavior]))
+    let email = kit::paged(p, |page| email::part(this, page, cx));
+    kit::section("Preferences", line, None, p).child(kit::columns([looks, email], [behavior]))
 }
 
 fn looks(page: &PageColors, cx: &App) -> Div {
