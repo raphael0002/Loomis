@@ -3,17 +3,20 @@
 use std::{
     collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash as _, Hasher as _},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
 use client::{
-    Auth, AuthError, Cache, Config, Connection, Ended, Engine, HOSTED_SERVER, LastSession,
-    OUTBOX_MAX, TokenStore, Trouble, address, cache_path, forget, keep_fresh,
+    Auth, AuthError, Cache, Config, Connection, Ended, Engine, HOSTED_SERVER, InsightsOf,
+    LastSession, OUTBOX_MAX, TokenStore, Trouble, address, cache_path, forget, keep_fresh,
 };
-use domain::{UserId, WorkspaceId};
-use protocol::{Me, Op, Provider, RejectCode, Tokens};
+use domain::{
+    AttachmentId, CHAT_FILE_MAX_BYTES, ChannelId, MessageId, TYPING_MS, UserId, WorkspaceId,
+    attachment_name, is_program,
+};
+use protocol::{AttachTo, Me, MessageScope, Op, Provider, RejectCode, Tokens};
 use serde_json::Value;
 use tokio::{
     runtime::Runtime,
@@ -22,10 +25,13 @@ use tokio::{
 };
 
 use crate::{
-    message::{Call, Event, Link, Person, Reply, Screen, Session, WorkspaceChoice},
+    message::{Call, Event, File, Link, Person, Reply, Screen, Session, WorkspaceChoice},
     screens::View,
     vault,
-    writes::{create_project, create_task, ops},
+    writes::{
+        back, create_channel, create_project, create_task, may_upload, open_direct, ops, read_chat,
+        task_from_message,
+    },
 };
 
 /// How often a screen is read again though nothing arrived: the day may have turned.
@@ -73,6 +79,7 @@ impl App {
             before: None,
             screens: Vec::new(),
             sent: HashMap::new(),
+            typing: None,
             undo: Vec::new(),
         };
         std::thread::Builder::new()
@@ -116,6 +123,8 @@ fn done(value: impl serde::Serialize) -> Answer {
 enum Mail {
     Call(i64, Call),
     Answer(i64, Answer),
+    /// A file read from this phone, for a message to a channel.
+    File(i64, ChannelId, String, Vec<u8>),
     /// Something on a screen may have changed.
     Changed,
     /// The numbers say which sign-in or session it is about: one given up is ignored.
@@ -156,6 +165,11 @@ struct Live {
     engine: Engine,
     last: LastSession,
     watching: AbortHandle,
+    /// What the engine was told is on screen.
+    chat: Option<(ChannelId, Option<MessageId>)>,
+    insights: Vec<InsightsOf>,
+    /// The message above the open thread, once it was asked for on this connection.
+    asked: Option<MessageId>,
 }
 
 impl Drop for Live {
@@ -183,6 +197,8 @@ struct Desk {
     screens: Vec<Screen>,
     /// A digest of what was last sent for each screen; `None` is the session.
     sent: HashMap<Option<Screen>, u64>,
+    /// Draws again when whoever is typing may have stopped.
+    typing: Option<AbortHandle>,
     undo: Vec<Vec<Op>>,
 }
 
@@ -196,6 +212,7 @@ impl Desk {
             while let Ok(mail) = inbox.try_recv() {
                 self.handle(mail);
             }
+            self.load();
             self.publish();
         }
     }
@@ -208,6 +225,11 @@ impl Desk {
                 }
             }
             Mail::Answer(id, answer) => self.answer(id, answer),
+            Mail::File(id, channel, name, bytes) => {
+                if let Err(error) = self.send_file(id, channel, name, bytes) {
+                    self.answer(id, Err(error));
+                }
+            }
             Mail::Changed => self.notices(),
             Mail::SignedIn(round, id, result) => {
                 if round == self.round && self.signing_in.take().is_some() {
@@ -431,6 +453,9 @@ impl Desk {
             engine,
             last,
             watching: watching.abort_handle(),
+            chat: None,
+            insights: Vec::new(),
+            asked: None,
         });
         self.reason = None;
         self.undo.clear();
@@ -532,13 +557,26 @@ impl Desk {
 
     /// Sends the session and every watched screen that reads differently from what was sent.
     fn publish(&mut self) {
-        let mut events = vec![(None, Event::Session(self.session()))];
-        if let Some(live) = &self.live {
-            let model = live.engine.model();
-            let view = View::new(&model);
-            let screens = self.screens.iter();
-            events.extend(screens.map(|&screen| (Some(screen), view.screen(screen))));
-        }
+        let events: Vec<(Option<Screen>, Event)> =
+            if let (Some(live), Some(account)) = (&self.live, &self.account) {
+                let model = live.engine.model();
+                let view = View::new(&model);
+                let session = Event::Session(session(live, account, &view));
+                let screens = self.screens.iter();
+                let screens = screens.map(|&screen| (Some(screen), view.screen(screen)));
+                std::iter::once((None, session)).chain(screens).collect()
+            } else {
+                let session = Session::SignedOut {
+                    server: self.server(),
+                    hosted: HOSTED_SERVER.into(),
+                    reason: self.reason.clone(),
+                };
+                vec![(None, Event::Session(session))]
+            };
+        let typing = events
+            .iter()
+            .any(|(_, event)| matches!(event, Event::Chat(chat) if !chat.typing.is_empty()));
+        self.look_again(typing);
         for (screen, event) in events {
             let Ok(bytes) = serde_json::to_vec(&event) else {
                 continue;
@@ -552,50 +590,66 @@ impl Desk {
         }
     }
 
-    fn session(&self) -> Session {
-        let (Some(live), Some(account)) = (&self.live, &self.account) else {
-            return Session::SignedOut {
-                server: self.server(),
-                hosted: HOSTED_SERVER.into(),
-                reason: self.reason.clone(),
-            };
-        };
-        let status = *live.engine.watch().borrow();
-        let model = live.engine.model();
-        let workspace = live.engine.workspace();
-        let name = model.workspace().map(|row| row.name.clone());
-        let name = name.unwrap_or_else(|| live.last.workspace_name.clone());
-        Session::SignedIn {
-            server: account.site.server.clone(),
-            workspace,
-            workspace_name: name,
-            me: View::new(&model).person(model.me()).unwrap_or(Person {
-                id: live.last.user,
-                name: live.last.user_name.clone(),
-                slot: 0,
-            }),
-            workspaces: account.workspaces.clone(),
-            link: match (status.connection, status.trouble) {
-                (Connection::Online, _) => Link::Online,
-                (_, Some(Trouble::TooOld)) => Link::TooOld,
-                (_, Some(Trouble::Removed)) => Link::Removed,
-                (Connection::Offline, _) => Link::Offline,
-                (Connection::Connecting | Connection::NeedsAuth, _) => Link::Connecting,
-            },
-            loaded: model.member(model.me()).is_some(),
-            waiting: model.waiting(),
-            unread: model.unread(),
+    /// Nothing arrives when someone stops typing, so the time it lasts decides.
+    fn look_again(&mut self, typing: bool) {
+        if let Some(waiting) = self.typing.take() {
+            waiting.abort();
+        }
+        if typing {
+            let mail = self.mail.clone();
+            let task = self.runtime.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(TYPING_MS.unsigned_abs())).await;
+                let _ = mail.send(Mail::Changed);
+            });
+            self.typing = Some(task.abort_handle());
         }
     }
 
-    /// Keeps the open task's comments loaded.
-    fn follow(&self) {
-        let open = self.screens.iter().rev().find_map(|screen| match screen {
+    /// Keeps the open task's comments and the open chat loaded.
+    fn follow(&mut self) {
+        let task = self.screens.iter().rev().find_map(|screen| match screen {
             Screen::Task { id } => Some(*id),
             _ => None,
         });
-        if let Some(live) = &self.live {
-            live.engine.open_thread(open);
+        let chat = self.open_chat();
+        if let Some(live) = &mut self.live {
+            live.engine.open_thread(task);
+            if live.chat != chat {
+                live.chat = chat;
+                live.asked = None;
+                let (channel, thread) = chat.unzip();
+                live.engine.open_chat(channel, thread.flatten());
+            }
+        }
+    }
+
+    /// The chat on top, with the message whose answers it shows.
+    fn open_chat(&self) -> Option<(ChannelId, Option<MessageId>)> {
+        self.screens.iter().rev().find_map(|screen| match screen {
+            Screen::Chat { channel, thread } => Some((*channel, *thread)),
+            _ => None,
+        })
+    }
+
+    /// Asks for what the screens show and nobody sends by itself: figures, and the message above
+    /// an open thread.
+    fn load(&mut self) {
+        let Some(live) = &mut self.live else {
+            return;
+        };
+        let wanted = insights(&self.screens, live);
+        if live.insights != wanted {
+            live.engine.open_insights(wanted.iter().copied());
+            live.insights = wanted;
+        }
+        let online = live.engine.watch().borrow().connection == Connection::Online;
+        let root = live.chat.and_then(|(_, thread)| thread);
+        let missing = root.filter(|root| live.engine.model().message(*root).is_none());
+        if !online {
+            live.asked = None;
+        } else if missing.is_some() && live.asked != missing {
+            live.asked = missing;
+            live.engine.load_messages(missing.into_iter().collect());
         }
     }
 
@@ -641,8 +695,78 @@ impl Desk {
                 self.follow();
                 Some(Ok(DONE))
             }
+            Call::Upload {
+                channel,
+                name,
+                path,
+            } => self.read_file(id, channel, name, path).err().map(Err),
+            Call::FileLink { id: file } => self.file_link(id, file).err().map(Err),
             other => Some(self.act(other)),
         }
+    }
+
+    /// Reads a file beside this thread; `send_file` takes it from there.
+    fn read_file(
+        &self,
+        id: i64,
+        channel: ChannelId,
+        name: String,
+        path: String,
+    ) -> Result<(), String> {
+        may_upload(&self.live.as_ref().ok_or(SIGN_IN)?.engine, channel)?;
+        let mail = self.mail.clone();
+        self.runtime.spawn_blocking(move || {
+            let read = read_file(&name, Path::new(&path));
+            let _ = mail.send(match read {
+                Ok(bytes) => Mail::File(id, channel, name, bytes),
+                Err(why) => Mail::Answer(id, Err(not_added(&name, why))),
+            });
+        });
+        Ok(())
+    }
+
+    fn send_file(
+        &self,
+        id: i64,
+        channel: ChannelId,
+        name: String,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        let live = self.live.as_ref().ok_or(SIGN_IN)?;
+        // Another workspace may be open by now.
+        may_upload(&live.engine, channel)?;
+        let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        let to = AttachTo::Channel(channel);
+        let sent = live.engine.upload(to, name.clone(), bytes);
+        let mail = self.mail.clone();
+        self.runtime.spawn(async move {
+            let answer = match sent.await {
+                Ok(Ok(file)) => done(File {
+                    id: file,
+                    name: attachment_name(&name),
+                    size,
+                }),
+                Ok(Err(error)) => Err(not_added(&name, upload_error(&error))),
+                Err(_) => Err(not_added(&name, NO_ANSWER)),
+            };
+            let _ = mail.send(Mail::Answer(id, answer));
+        });
+        Ok(())
+    }
+
+    fn file_link(&self, id: i64, file: AttachmentId) -> Result<(), String> {
+        let live = self.live.as_ref().ok_or(SIGN_IN)?;
+        let link = live.engine.attachment_link(file);
+        let mail = self.mail.clone();
+        self.runtime.spawn(async move {
+            let answer = match link.await {
+                Ok(Ok(url)) => done(url.as_str()),
+                Ok(Err(AuthError::Server(403 | 404))) => Err("That file is gone.".into()),
+                Ok(Err(_)) | Err(_) => Err(format!("The file did not open: {NO_ANSWER}.")),
+            };
+            let _ = mail.send(Mail::Answer(id, answer));
+        });
+        Ok(())
     }
 
     fn sign_in(&mut self, id: i64, server: &str, provider: Provider) -> Result<(), String> {
@@ -699,6 +823,42 @@ impl Desk {
             Call::LoadOlderComments { task } => {
                 live.engine.load_older(task);
                 Ok(DONE)
+            }
+            Call::LoadOlderMessages { channel, thread } => {
+                live.engine.load_older_messages(&match thread {
+                    Some(root) => MessageScope::Thread { root },
+                    None => MessageScope::Channel { channel },
+                });
+                Ok(DONE)
+            }
+            Call::Typing { channel, thread } => {
+                live.engine.typing(channel, thread);
+                Ok(DONE)
+            }
+            Call::ReadChat { channel } => {
+                let open = self.open_chat().filter(|(open, _)| *open == channel);
+                let thread = open.and_then(|(_, thread)| thread);
+                let ops = read_chat(&live.engine, channel, thread);
+                self.edit(ops)
+            }
+            Call::OpenDirect { user } => {
+                let (id, ops) = open_direct(&live.engine, user)?;
+                self.mutate(ops)?;
+                done(id)
+            }
+            Call::CreateChannel {
+                name,
+                private,
+                members,
+            } => {
+                let (id, op) = create_channel(&live.engine, &name, private, members)?;
+                let Done { undo, .. } = self.edit(vec![op])?;
+                Ok(Done { undo, ..done(id)? })
+            }
+            Call::TaskFromMessage { id, project } => {
+                let (task, ops) = task_from_message(&live.engine, id, project)?;
+                self.mutate(ops)?;
+                done(task)
             }
             Call::Undo => {
                 let step = self.undo.last().ok_or("Nothing to undo.")?.clone();
@@ -766,7 +926,9 @@ impl Desk {
         // Read before applying: the inverse puts back what the rows show now.
         let mut undo: Vec<Op> = {
             let model = live.engine.model();
-            ops.iter().filter_map(|op| model.inverse(op)).collect()
+            ops.iter()
+                .filter_map(|op| model.inverse(op).or_else(|| back(&model, op)))
+                .collect()
         };
         self.mutate(ops)?;
         undo.reverse();
@@ -794,6 +956,89 @@ impl Desk {
                 .map_err(|e| format!("That could not be saved: {e}."))?;
         }
         Ok(())
+    }
+}
+
+fn session(live: &Live, account: &Account, view: &View) -> Session {
+    let status = *live.engine.watch().borrow();
+    let model = view.model;
+    let name = model.workspace().map(|row| row.name.clone());
+    Session::SignedIn {
+        server: account.site.server.clone(),
+        workspace: live.engine.workspace(),
+        workspace_name: name.unwrap_or_else(|| live.last.workspace_name.clone()),
+        me: view.person(model.me()).unwrap_or(Person {
+            id: live.last.user,
+            name: live.last.user_name.clone(),
+            slot: 0,
+        }),
+        workspaces: account.workspaces.clone(),
+        link: match (status.connection, status.trouble) {
+            (Connection::Online, _) => Link::Online,
+            (_, Some(Trouble::TooOld)) => Link::TooOld,
+            (_, Some(Trouble::Removed)) => Link::Removed,
+            (Connection::Offline, _) => Link::Offline,
+            (Connection::Connecting | Connection::NeedsAuth, _) => Link::Connecting,
+        },
+        loaded: model.member(model.me()).is_some(),
+        waiting: model.waiting(),
+        unread: view.unread_activity(),
+        chats: view.unread_chats().len(),
+        approvals: view.sent_weeks().len(),
+    }
+}
+
+/// The reports `screens` read: all of them on Reports, a project's own on its page.
+fn insights(screens: &[Screen], live: &Live) -> Vec<InsightsOf> {
+    if screens.contains(&Screen::Reports) {
+        let model = live.engine.model();
+        let mut projects: Vec<_> = model.projects().filter(|row| !row.archived).collect();
+        projects.sort_by_key(|row| row.id);
+        let projects = projects.into_iter().map(|row| InsightsOf::Project(row.id));
+        return std::iter::once(InsightsOf::Workspace)
+            .chain(projects)
+            .collect();
+    }
+    let projects = screens.iter().filter_map(|screen| match screen {
+        Screen::Project { id, facts: true } => Some(InsightsOf::Project(*id)),
+        _ => None,
+    });
+    projects.collect()
+}
+
+/// The bytes of a file a message may carry, or why it may not.
+fn read_file(name: &str, path: &Path) -> Result<Vec<u8>, &'static str> {
+    const UNREAD: &str = "it could not be read";
+    let size = std::fs::metadata(path).map_err(|_| UNREAD)?.len();
+    // Before reading: a video can be larger than the phone's memory.
+    if usize::try_from(size).map_or(true, |size| size > CHAT_FILE_MAX_BYTES) {
+        return Err(TOO_BIG);
+    }
+    let bytes = std::fs::read(path).map_err(|_| UNREAD)?;
+    if bytes.is_empty() {
+        return Err("it is empty");
+    }
+    if is_program(name, &bytes) {
+        return Err("programs cannot be sent");
+    }
+    Ok(bytes)
+}
+
+const TOO_BIG: &str = "files can be at most 50 MB";
+const NO_ANSWER: &str = "the server could not be reached";
+
+fn not_added(name: &str, why: &str) -> String {
+    format!("“{name}” was not added: {why}.")
+}
+
+fn upload_error(error: &AuthError) -> &'static str {
+    match error {
+        AuthError::Server(413) => TOO_BIG,
+        AuthError::Server(403 | 404) => "you cannot add files here",
+        AuthError::Server(415) => "this kind of file cannot be sent",
+        AuthError::Server(401) => "your session is being renewed, try again",
+        AuthError::Server(_) => "the server did not take it",
+        _ => NO_ANSWER,
     }
 }
 

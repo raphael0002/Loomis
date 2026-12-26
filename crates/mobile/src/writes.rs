@@ -2,9 +2,9 @@
 //! refused here at once, in words.
 use client::{Engine, Model};
 use domain::{
-    Action, CommentId, DEFAULT_STATES, DomainError, IssueId, IssueType, Priority, ProjectId,
-    SortKey, TimeEntryId, Visibility, WorkflowStateId, comment_body, done_toggle, issue_title,
-    parse_worklog, place, project_name, start_state, suggest_key, valid_key,
+    Action, Approval, CommentId, DEFAULT_STATES, DomainError, IssueId, IssueType, PlanItem,
+    Priority, ProjectId, READ_BATCH_MAX, SortKey, Span, Visibility, WorkflowStateId, comment_body,
+    done_toggle, issue_title, place, project_name, start_state, suggest_key, valid_key,
 };
 use protocol::{Assignee, IssuePatch, IssueRow, Op, Set};
 use uuid::Uuid;
@@ -14,8 +14,14 @@ use crate::{
     screens::View,
 };
 
+mod chat;
+mod time;
+
+pub(crate) use chat::{create_channel, may_upload, open_direct, read_chat, task_from_message};
+
 const NOT_ALLOWED: &str = "You're not allowed to do that here.";
-const GONE: &str = "That item no longer exists.";
+pub(crate) const GONE: &str = "That item no longer exists.";
+const UNEXPECTED: &str = "Loomis did not expect that here.";
 
 /// The task `id`, when this person may do `action` on it.
 fn permit<'a>(
@@ -98,65 +104,35 @@ pub(crate) fn ops(engine: &Engine, call: Call) -> Result<Vec<Op>, String> {
                 on,
             }]
         }
-        Call::ReadInbox { ids, read } => vec![Op::ReadNotifications { ids, read }],
-        other => return time_ops(&model, &view, other),
-    })
-}
-
-/// As `ops`, for timers and logged time.
-fn time_ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, String> {
-    if !view.tracks() {
-        return Err(NOT_ALLOWED.into());
-    }
-    Ok(match call {
-        Call::StartTimer { task } => {
-            permit(model, view, task, Action::EditIssue)?;
-            vec![Op::StartTimer {
-                id: TimeEntryId::from_uuid(Uuid::now_v7()),
-                issue: task,
-                day: view.today,
-            }]
-        }
-        Call::StopTimer => {
-            let entry = model.running_timer().ok_or("No timer is running.")?;
-            vec![Op::StopTimer { id: entry.id }]
-        }
-        Call::LogTime { task, text } => {
-            permit(model, view, task, Action::EditIssue)?;
-            let log = parse_worklog(&text, view.today).map_err(sentence)?;
-            if model.week_locked(log.day) {
-                return Err("That week was sent for approval, so its time stands.".into());
+        Call::ReadInbox { ids, read } => ids
+            .chunks(READ_BATCH_MAX)
+            .map(|ids| Op::ReadNotifications {
+                ids: ids.to_vec(),
+                read,
+            })
+            .collect(),
+        Call::MoveMilestone { id, day } => {
+            let row = model.milestone(id).filter(|row| !row.archived);
+            if !view.may(row.ok_or(GONE)?.project, None, Action::PlanTimeline) {
+                return Err(NOT_ALLOWED.into());
             }
-            let op = Op::LogTime {
-                id: TimeEntryId::from_uuid(Uuid::now_v7()),
-                issue: task,
-                day: log.day,
-                minutes: log.minutes,
-                note: log.note,
-                billable: true,
-                started_ms: None,
+            let to = Span {
+                start: day,
+                end: day,
             };
-            if !model.day_holds(&op) {
-                return Err("A day holds 24 hours at most.".into());
-            }
-            vec![op]
-        }
-        Call::DeleteEntry { id } => {
-            let entry = model.time_entry(id).ok_or(GONE)?;
-            if model.week_locked(entry.day) {
-                return Err("That week was sent for approval, so its time stands.".into());
-            }
-            vec![Op::UpdateTimeEntry {
-                id,
-                billable: None,
-                minutes: None,
-                archived: Some(true),
-                note: None,
-                started_ms: None,
-                day: None,
+            vec![Op::Reschedule {
+                item: PlanItem::Milestone(id),
+                to: to.checked().map_err(sentence)?,
+                skip_days_off: true,
             }]
         }
-        _ => return Err("Loomis did not expect that here.".into()),
+        call @ (Call::SendMessage { .. }
+        | Call::EditMessage { .. }
+        | Call::DeleteMessage { .. }
+        | Call::ReactMessage { .. }
+        | Call::DecideMessage { .. }
+        | Call::NotifyChat { .. }) => chat::ops(&model, &view, call)?,
+        other => time::ops(&model, &view, other)?,
     })
 }
 
@@ -194,35 +170,21 @@ pub(crate) fn create_task(engine: &Engine, call: Call) -> Result<(IssueId, Vec<O
         parent,
     } = call
     else {
-        return Err("Loomis did not expect that here.".into());
+        return Err(UNEXPECTED.into());
     };
     let model = engine.model();
     let view = View::new(&model);
-    if !view.may(project, None, Action::CreateIssue) {
-        return Err(NOT_ALLOWED.into());
+    let (id, mut op) = new_task(&view, project, &title, description, state)?;
+    if let Op::CreateIssue {
+        priority: urgency,
+        assignee: worker,
+        ..
+    } = &mut op
+    {
+        *urgency = priority.unwrap_or(Priority::None);
+        *worker = assignee;
     }
-    let title = issue_title(&title).map_err(sentence)?.to_owned();
-    let states: Vec<_> = view
-        .board(project)
-        .iter()
-        .map(|state| (state.id, state.category))
-        .collect();
-    let state = state
-        .filter(|state| states.iter().any(|(id, _)| id == state))
-        .or_else(|| start_state(&states))
-        .ok_or("This project is still loading. Try again in a moment.")?;
-    let id = IssueId::from_uuid(Uuid::now_v7());
-    let mut ops = vec![Op::CreateIssue {
-        id,
-        project,
-        title,
-        description_md: description,
-        state,
-        issue_type: IssueType::Task,
-        priority: priority.unwrap_or(Priority::None),
-        assignee,
-        sort_key: end_of(&view, state)?,
-    }];
+    let mut ops = vec![op];
     if !labels.is_empty() || due.is_some() || parent.is_some() {
         ops.push(Op::UpdateIssue {
             id,
@@ -235,6 +197,61 @@ pub(crate) fn create_task(engine: &Engine, call: Call) -> Result<(IssueId, Vec<O
         });
     }
     Ok((id, ops))
+}
+
+/// A task at the end of `state`, or of the project's first to-do status.
+fn new_task(
+    view: &View,
+    project: ProjectId,
+    title: &str,
+    description_md: String,
+    state: Option<WorkflowStateId>,
+) -> Result<(IssueId, Op), String> {
+    if !view.may(project, None, Action::CreateIssue) {
+        return Err(NOT_ALLOWED.into());
+    }
+    let title = issue_title(title).map_err(sentence)?.to_owned();
+    let states: Vec<_> = view
+        .board(project)
+        .iter()
+        .map(|state| (state.id, state.category))
+        .collect();
+    let state = state
+        .filter(|state| states.iter().any(|(id, _)| id == state))
+        .or_else(|| start_state(&states))
+        .ok_or("This project is still loading. Try again in a moment.")?;
+    let id = IssueId::from_uuid(Uuid::now_v7());
+    let op = Op::CreateIssue {
+        id,
+        project,
+        title,
+        description_md,
+        state,
+        issue_type: IssueType::Task,
+        priority: Priority::None,
+        assignee: None,
+        sort_key: end_of(view, state)?,
+    };
+    Ok((id, op))
+}
+
+/// What takes back a write that the model has no inverse for. A week that was sent back and is
+/// sent again stays sent: taking it back would lose the note about it.
+pub(crate) fn back(model: &Model, op: &Op) -> Option<Op> {
+    match op {
+        Op::SubmitWeek { week_start, .. }
+            if model
+                .week_approval(model.me(), *week_start)
+                .is_some_and(|week| week.status == Approval::Rejected) =>
+        {
+            None
+        }
+        Op::LogTime { id, .. } => Some(time::archive(*id)),
+        Op::SubmitWeek { week_start, .. } => Some(Op::WithdrawWeek {
+            week_start: *week_start,
+        }),
+        _ => None,
+    }
 }
 
 pub(crate) fn create_project(

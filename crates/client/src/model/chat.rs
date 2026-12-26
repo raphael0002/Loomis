@@ -156,6 +156,18 @@ impl Model {
         last
     }
 
+    /// The newest message that is here in each channel, answers in threads too, deleted ones aside.
+    pub fn last_messages(&self) -> HashMap<ChannelId, &MessageRow> {
+        let mut last: HashMap<ChannelId, &MessageRow> = HashMap::new();
+        for message in self.shown.messages.values().filter(|m| !m.deleted) {
+            let newest = last.entry(message.channel).or_insert(message);
+            if (message.created_ms, message.id) > (newest.created_ms, newest.id) {
+                *newest = message;
+            }
+        }
+        last
+    }
+
     pub fn channel(&self, id: ChannelId) -> Option<&ChannelRow> {
         self.shown.channels.get(&id)
     }

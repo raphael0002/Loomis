@@ -127,6 +127,28 @@ impl Money {
         self.with_symbol(&format!("{}k", grouped(units)))
     }
 
+    /// `$45.5k`, `$1.2M`: to a tenth of a thousand or a million, where there is little room; under
+    /// a thousand it is [`short`].
+    ///
+    /// [`short`]: Self::short
+    pub fn compact(&self) -> String {
+        let minor = u128::from(self.minor.unsigned_abs());
+        let thousand = 1000 * 10_u128.pow(self.currency.exponent());
+        if minor < thousand {
+            return self.short();
+        }
+        let tenths = |of: u128| (minor * 10 + of / 2) / of;
+        let (tenths, letter) = match tenths(thousand) {
+            thousands if thousands < 10_000 => (thousands, 'k'),
+            _ => (tenths(thousand * 1000), 'M'),
+        };
+        let whole = grouped(u64::try_from(tenths / 10).unwrap_or(u64::MAX));
+        self.with_symbol(&match tenths % 10 {
+            0 => format!("{whole}{letter}"),
+            tenth => format!("{whole}.{tenth}{letter}"),
+        })
+    }
+
     /// The amount to the last minor unit behind the currency's symbol: `$45.00`.
     pub fn exact(&self) -> String {
         let text = self.to_string();
@@ -360,6 +382,26 @@ pub struct Spend {
     pub money_budget: Option<i64>,
 }
 
+/// The budget a project is measured against, and what went of it: minor units, or minutes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Used {
+    pub money: bool,
+    pub spent: i64,
+    pub budget: i64,
+}
+
+impl Used {
+    /// To the nearest percent, past 100 too.
+    pub fn percent(self) -> u32 {
+        nearest_percent(self.spent, self.budget)
+    }
+
+    /// Whether more than the whole budget went, as the percent shows it.
+    pub fn is_over(self) -> bool {
+        self.percent() > 100
+    }
+}
+
 impl Spend {
     /// Budgets that are set; zero counts as none.
     fn budgets(&self) -> (Option<i64>, Option<i64>) {
@@ -376,15 +418,22 @@ impl Spend {
         hours.max(money)
     }
 
+    /// The money budget when set, else the hours budget; `None` with neither.
+    pub fn used(&self) -> Option<Used> {
+        let (hours, money) = self.budgets();
+        let hours = hours.map(|budget| (false, self.minutes, budget));
+        let money = money.map(|budget| (true, self.cost, budget));
+        money.or(hours).map(|(money, spent, budget)| Used {
+            money,
+            spent,
+            budget,
+        })
+    }
+
     /// Budget used to the nearest percent, as Home's project rows show it
-    /// (`Dashboard.dc.html:200`): the money budget when set, else the hours budget; `None`
-    /// with neither.
+    /// (`Dashboard.dc.html:200`): of the budget [`used`](Self::used) gives.
     pub fn budget_percent(&self) -> Option<u32> {
-        match self.budgets() {
-            (_, Some(money)) => Some(nearest_percent(self.cost, money)),
-            (Some(hours), None) => Some(nearest_percent(self.minutes, hours)),
-            (None, None) => None,
-        }
+        self.used().map(Used::percent)
     }
 }
 

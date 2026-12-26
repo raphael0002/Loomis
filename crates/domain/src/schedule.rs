@@ -10,6 +10,41 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Day, DomainError, IssueId, MilestoneId, Span, would_cycle};
 
+/// A milestone that work in it runs past.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Overrun {
+    pub milestone: MilestoneId,
+    /// The task that ends last, and when.
+    pub task: IssueId,
+    pub ends: Day,
+    /// How many tasks end after the milestone, this one too.
+    pub count: usize,
+}
+
+/// The earliest of `milestones` with a task that ends after it, the first listed on a tie. `tasks`
+/// are the unfinished ones: each with its milestone and the last day it takes.
+pub fn first_overrun(
+    milestones: &[(MilestoneId, Day)],
+    tasks: &[(IssueId, MilestoneId, Day)],
+) -> Option<Overrun> {
+    let over = milestones.iter().filter_map(|&(milestone, day)| {
+        let past = || {
+            tasks
+                .iter()
+                .filter(move |(_, of, ends)| *of == milestone && *ends > day)
+        };
+        let &(task, _, ends) = past().max_by_key(|(task, _, ends)| (*ends, *task))?;
+        let overrun = Overrun {
+            milestone,
+            task,
+            ends,
+            count: past().count(),
+        };
+        Some((day, overrun))
+    });
+    over.min_by_key(|(day, _)| *day).map(|(_, overrun)| overrun)
+}
+
 /// Longest wait, and longest overlap, a link may have, in working days.
 pub const LINK_GAP_MAX: i16 = 30;
 pub const LINK_OVERLAP_MAX: i16 = 10;

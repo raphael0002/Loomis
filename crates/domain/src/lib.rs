@@ -62,8 +62,8 @@ pub use github::{
 };
 pub use home::{
     DAY_TARGET_MINUTES, DueGroup, FocusRange, HomeCounts, SheetRow, Standing, WEEK_TARGET_MINUTES,
-    WeekHours, Workload, home_counts, next_milestone, plan_days, planned_on, progress_percent,
-    progress_step, standing, task_percent, timesheet, week_hours, week_start,
+    WeekHours, Workload, bar_percent, home_counts, next_milestone, plan_days, planned_on,
+    progress_percent, progress_step, standing, task_percent, timesheet, week_hours, week_start,
 };
 pub use id::{
     AttachmentId, ChannelId, CommentId, CycleId, ExpenseId, GitLinkId, InvitationId, IssueId,
@@ -92,7 +92,7 @@ pub use member::{
 pub use money::{
     AMOUNT_MAX_MINOR, Billed, Billing, Burn, Cost, Currency, EXPENSE_CATEGORY_MAX,
     EXPENSE_NOTE_MAX, Expense, Forecast, IssueWork, Money, Portfolio, Profit, ProfitInput,
-    RATE_MAX_MINOR, Rate, Spend, Work, bill_rate, billable_value, burn, default_rate,
+    RATE_MAX_MINOR, Rate, Spend, Used, Work, bill_rate, billable_value, burn, default_rate,
     expense_total, fee_revenue, forecast, grouped, labor_cost, nearest_percent, parse_bill_rate,
     parse_cost_rate, parse_money, parse_spend, portfolio, profitability, project_rate, rate_margin,
     spread,
@@ -125,8 +125,8 @@ pub use project::{
 };
 pub use role::{MembershipStatus, ProjectRole, WorkspaceRole};
 pub use schedule::{
-    Calendar, LINK_GAP_MAX, LINK_OVERLAP_MAX, Link, LinkRule, LinkedMoves, PlanItem, Planned,
-    Schedule,
+    Calendar, LINK_GAP_MAX, LINK_OVERLAP_MAX, Link, LinkRule, LinkedMoves, Overrun, PlanItem,
+    Planned, Schedule, first_overrun,
 };
 pub use sort_key::{SortKey, place};
 pub use time::{
