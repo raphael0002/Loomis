@@ -76,6 +76,7 @@ mcp.json
 
 # Docs, specs, notes and plans
 *.md
+!/README.md
 *.mdx
 *.markdown
 /docs/
