@@ -16,14 +16,14 @@ use super::{
     OpenPalette, OpenPeople, OpenRates, OpenRepeat, OpenReports, OpenSprints, OpenTimeline,
     OpenTimesheet, OpenTriage, OpenWork, OrderBy, PageDown, PageEnd, PageStart, PageUp,
     PickAssignee, PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone, PickParent,
-    PickPriority, PickStatus, PreviousIssue, PreviousProject, Project1, Project2, Project3,
-    Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue, ReactToComment,
-    ReadAll, RemoveExpense, RemoveRate, RenameProject, ReplyToComment, RestoreProject,
-    SaveAsTemplate, SaveView, SendToTriage, SetBilling, SetHoursBudget, SetMilestoneTarget,
-    SetMoneyBudget, SetProjectDates, SetProjectHealth, SetProjectLead, ToggleArchived,
-    ToggleAutoTimer, ToggleChosen, ToggleDone, ToggleExpenseBillable, ToggleFinance, ToggleLayout,
-    TogglePin, ToggleRead, ToggleSidebar, ToggleTheme, ToggleTimer, TriageAccept, TriageDecline,
-    Undo, WithdrawWeek, ZoomIn, ZoomOut, ZoomReset,
+    PickPriority, PickStart, PickStatus, PreviousIssue, PreviousProject, Project1, Project2,
+    Project3, Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue,
+    ReactToComment, ReadAll, RemoveExpense, RemoveRate, RenameProject, ReplyToComment,
+    RestoreProject, SaveAsTemplate, SaveView, SendToTriage, SetBilling, SetHoursBudget,
+    SetMilestoneTarget, SetMoneyBudget, SetProjectDates, SetProjectHealth, SetProjectLead,
+    ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleDone, ToggleExpenseBillable,
+    ToggleFinance, ToggleLayout, TogglePin, ToggleRead, ToggleSidebar, ToggleTheme, ToggleTimer,
+    TriageAccept, TriageDecline, Undo, WithdrawWeek, ZoomIn, ZoomOut, ZoomReset,
     chat::{
         self, CopyMessageLink, MakeTask, MarkDecision, MessageMenu, NewChannel, NewMessage,
         OpenDecisions, PinMessage, SaveMessage, SearchMessages, ShareMessage, ToggleDetails,
@@ -80,7 +80,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 140] = [
+pub(super) static COMMANDS: [Command; 141] = [
     command!("Create task", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Import tasks", ImportTasks, ["alt-i"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
@@ -89,6 +89,7 @@ pub(super) static COMMANDS: [Command; 140] = [
     command!("Change assignee", PickAssignee, ["a"], scope: Free, listed: true),
     command!("Edit description", EditDescription, ["e"], scope: Free, listed: true),
     command!("Change labels", PickLabels, ["l"], scope: Free, listed: true),
+    command!("Change start date", PickStart, ["alt-d"], scope: Free, listed: true),
     command!("Change due date", PickDue, ["d"], scope: Free, listed: true),
     command!("Change estimate", PickEstimate, ["shift-e"], scope: Free, listed: true),
     command!("Set parent task", PickParent, ["alt-p"], scope: Free, listed: true),

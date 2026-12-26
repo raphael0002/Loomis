@@ -546,11 +546,12 @@ impl Workspace {
     /// Ends a task's bar on `day` with what is linked after it; false away from this page.
     pub(super) fn run_until(&mut self, id: IssueId, day: Day, cx: &mut Context<Self>) -> bool {
         let item = PlanItem::Issue(id);
-        let Some(span) = self.span_of(item).filter(|_| self.may_plan_timeline()) else {
+        if self.span_of(item).is_none() || !self.may_plan_timeline() {
             return false;
-        };
+        }
+        let begun = self.engine.model().issue(id).and_then(|issue| issue.start);
         let to = Span {
-            start: span.start.min(day),
+            start: domain::start_for(begun, day, today()).unwrap_or(day),
             end: day,
         };
         self.move_bar(item, to, Said::Runs, cx);

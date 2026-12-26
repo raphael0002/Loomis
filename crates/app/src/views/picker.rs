@@ -45,6 +45,7 @@ pub(super) enum Value {
     Parent(Option<IssueId>),
     Milestone(Option<MilestoneId>),
     Cycle(Option<CycleId>),
+    Start(Option<Day>),
     Due(Option<Day>),
     Estimate(Option<u16>),
     /// A time to log, in minutes.

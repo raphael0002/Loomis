@@ -50,7 +50,7 @@ impl<'a> View<'a> {
         }
         Self {
             model,
-            today: today(model),
+            today: model.today(),
             states,
             slots: users.into_iter().zip(0..).collect(),
             subtasks,
@@ -526,22 +526,6 @@ impl<'a> View<'a> {
         }
         hits
     }
-}
-
-/// The day it is on the workspace's clock, as everyone in it counts days.
-fn today(model: &Model) -> Day {
-    let now = client::now_ms();
-    let local = jiff::Timestamp::from_millisecond(now)
-        .and_then(|at| at.in_tz(model.time_zone()))
-        .ok()
-        .and_then(|at| {
-            Day::from_ymd(
-                at.year().into(),
-                u32::try_from(at.month()).ok()?,
-                u32::try_from(at.day()).ok()?,
-            )
-        });
-    local.unwrap_or_else(|| Day::from_ms(now))
 }
 
 fn issue_key(project: &ProjectRow, issue: &IssueRow) -> String {

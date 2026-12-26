@@ -382,6 +382,10 @@ impl Engine {
         if self.model().waiting() >= OUTBOX_MAX {
             return Err(EngineError::Full);
         }
+        let op = {
+            let model = self.model();
+            model.dated(op, model.today())
+        };
         let mutation = Mutation {
             id: Uuid::now_v7(),
             op,

@@ -55,7 +55,7 @@ pub use cycles::{
 };
 pub use day::{Day, parse_day};
 pub use error::DomainError;
-pub use gantt::{Edge, Scale, Span, violated, would_cycle};
+pub use gantt::{Edge, Scale, Span, due_for, start_for, violated, would_cycle};
 pub use github::{
     GitEvent, HookHealth, IssueRef, Move, PullDelivery, PullState, automation, branch_name,
     forward, issue_refs, pull_event, pull_refs, repo_name, valid_secret,

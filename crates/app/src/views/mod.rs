@@ -136,6 +136,7 @@ actions!(
         ReadAll,
         PickLabels,
         PickDue,
+        PickStart,
         PickEstimate,
         PickParent,
         PickMilestone,
@@ -1969,8 +1970,9 @@ fn planning_actions(
             this.open_picker(property, window, cx);
         }
     };
-    let (labels, due, estimate) = (
+    let (labels, start, due, estimate) = (
         pick(Property::Labels),
+        pick(Property::Start),
         pick(Property::Due),
         pick(Property::Estimate),
     );
@@ -1980,6 +1982,7 @@ fn planning_actions(
         pick(Property::Cycle),
     );
     root.on_action(cx.listener(move |this, _: &PickLabels, window, cx| labels(this, window, cx)))
+        .on_action(cx.listener(move |this, _: &PickStart, window, cx| start(this, window, cx)))
         .on_action(cx.listener(move |this, _: &PickDue, window, cx| due(this, window, cx)))
         .on_action(
             cx.listener(move |this, _: &PickEstimate, window, cx| estimate(this, window, cx)),

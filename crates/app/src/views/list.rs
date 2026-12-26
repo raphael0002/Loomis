@@ -25,7 +25,7 @@ use protocol::{IssueRow, Op, StateRow};
 
 use super::{
     ArchiveIssue, CopyBranch, CreateProject, Layout, PickAssignee, PickDue, PickLabels,
-    PickPriority, PickStatus, TogglePin, ToggleTimer, Workspace, board,
+    PickPriority, PickStart, PickStatus, TogglePin, ToggleTimer, Workspace, board,
     mine::Kind,
     panel::{PRIORITIES, Property, priority_label},
     picker::Value,
@@ -1794,6 +1794,7 @@ pub(super) fn issue_menu(menu: PopupMenu, focus: FocusHandle) -> PopupMenu {
         .menu("Priority…", Box::new(PickPriority))
         .menu("Assignee…", Box::new(PickAssignee))
         .menu("Labels…", Box::new(PickLabels))
+        .menu("Start date…", Box::new(PickStart))
         .menu("Due date…", Box::new(PickDue))
         .separator()
         .menu("Start or stop timer", Box::new(ToggleTimer))

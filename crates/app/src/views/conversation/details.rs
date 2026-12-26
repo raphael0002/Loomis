@@ -60,6 +60,7 @@ pub(in crate::views) struct Details {
     done: bool,
     assignee: Option<Person>,
     /// The date, how far off it is, and whether that is late.
+    start: Option<String>,
     due: Option<(String, String, bool)>,
     priority: Priority,
     /// Story points.
@@ -126,6 +127,7 @@ impl Details {
             look: talk.look,
             done,
             assignee: talk.assignee.clone(),
+            start: row.start.map(|day| date_text(day, today())),
             due: row.due.map(|due| {
                 let (note, late) = due_note(due, today(), closed);
                 (date_text(due, today()), note, late)
@@ -483,6 +485,7 @@ fn properties(
     };
     let ranked = details.priority != Priority::None;
     let sized = details.estimate.is_some();
+    let start = details.start.as_deref().unwrap_or("No start date");
     let rows = [
         (
             (Property::Status, "Status", Icon::BulkStatus),
@@ -493,6 +496,11 @@ fn properties(
             (Property::Assignee, "Assignee", Icon::User),
             who,
             value(face, who, assignee.is_some(), &page),
+        ),
+        (
+            (Property::Start, "Start", Icon::Calendar),
+            start,
+            value(None, start, details.start.is_some(), &page),
         ),
         ((Property::Due, "Due", Icon::Calendar), due.as_str(), when),
         (

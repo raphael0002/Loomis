@@ -505,6 +505,22 @@ impl Model {
         self.shown.time_zone.as_deref().unwrap_or("UTC")
     }
 
+    /// The day it is on the workspace's clock, as everyone in it counts days.
+    pub fn today(&self) -> Day {
+        let now = crate::now_ms();
+        let local = jiff::Timestamp::from_millisecond(now)
+            .and_then(|at| at.in_tz(self.time_zone()))
+            .ok()
+            .and_then(|at| {
+                Day::from_ymd(
+                    at.year().into(),
+                    u32::try_from(at.month()).ok()?,
+                    u32::try_from(at.day()).ok()?,
+                )
+            });
+        local.unwrap_or_else(|| Day::from_ms(now))
+    }
+
     /// The workspace's name and sign-in rules; `None` until a server that sends them did.
     pub fn workspace(&self) -> Option<&WorkspaceRow> {
         self.shown.workspace.as_ref()
@@ -714,6 +730,8 @@ impl Model {
     /// `inverse` for an issue edit: the patched fields as they are now.
     fn issue_inverse(&self, id: IssueId, patch: &IssuePatch) -> Option<Op> {
         let was = self.issue(id)?;
+        // Setting one date can change the other.
+        let dates = patch.due.is_some() || patch.start.is_some();
         let patch = IssuePatch {
             title: patch.title.as_ref().map(|_| was.title.clone()),
             description_md: patch
@@ -729,8 +747,8 @@ impl Model {
             parent: patch.parent.map(|_| Set::from_option(was.parent)),
             milestone: patch.milestone.map(|_| Set::from_option(was.milestone)),
             labels: patch.labels.as_ref().map(|_| was.labels.clone()),
-            due: patch.due.map(|_| Set::from_option(was.due)),
-            start: patch.start.map(|_| Set::from_option(was.start)),
+            due: dates.then(|| Set::from_option(was.due)),
+            start: dates.then(|| Set::from_option(was.start)),
             estimate: patch.estimate.map(|_| Set::from_option(was.estimate)),
             cycle: patch.cycle.map(|_| Set::from_option(was.cycle)),
             color: patch
