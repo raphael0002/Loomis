@@ -105,7 +105,7 @@ impl GitHub {
     /// GitHub at other addresses, for a stand-in in tests.
     pub fn with_bases(login: &str, api: &str) -> Result<Self, GitHubError> {
         let bad = |_| GitHubError::Refused("bad GitHub address".to_owned());
-        let http = reqwest::Client::builder()
+        let http = crate::http::builder()
             .timeout(TIMEOUT)
             .user_agent("Loomis")
             .build()?;

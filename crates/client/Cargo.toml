@@ -31,6 +31,9 @@ server.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
+[target.'cfg(target_os = "android")'.dependencies]
+rustls-native-certs.workspace = true
+
 [target.'cfg(windows)'.dev-dependencies]
 windows-native-keyring-store.workspace = true
 

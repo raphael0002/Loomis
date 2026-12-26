@@ -6,6 +6,7 @@ mod cache;
 mod clock;
 mod engine;
 mod github;
+mod http;
 mod model;
 mod prefs;
 mod session;

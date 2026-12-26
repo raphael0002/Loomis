@@ -4,6 +4,15 @@
 *.pdb
 /dist/
 
+# Phone app: build output, this machine's settings, and the Rust core built into it
+/mobile/**/build/
+/mobile/.gradle/
+/mobile/.kotlin/
+/mobile/local.properties
+/mobile/**/jniLibs/
+*.apk
+*.aab
+
 # Secrets and local config
 .env
 .env.*
@@ -86,6 +95,7 @@ mcp.json
 **/examples/
 **/fixtures/
 **/test_data/
+/mobile/**/src/*[tT]est/
 **/*_test.rs
 **/tests.rs
 **/proptest-regressions/

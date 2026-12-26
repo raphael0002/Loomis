@@ -1165,6 +1165,7 @@ dependencies = [
  "protocol",
  "reqwest",
  "rusqlite",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "server",
@@ -4802,6 +4803,25 @@ dependencies = [
  "log",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "mobile"
+version = "0.1.0"
+dependencies = [
+ "client",
+ "domain",
+ "jiff 1.1.1",
+ "jni",
+ "keyring-core",
+ "protocol",
+ "serde",
+ "serde_json",
+ "server",
+ "sha2 0.11.3",
+ "sqlx",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
