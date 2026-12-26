@@ -9,6 +9,7 @@ mod github;
 mod model;
 mod prefs;
 mod token_store;
+mod session;
 
 pub use auth::{Auth, AuthError, random_secret};
 pub use cache::{Cache, CacheError};
@@ -18,3 +19,4 @@ pub use github::{Device, GitHub, GitHubError, GitHubRepo, Poll};
 pub use model::{Delivery, History, Hit, Insights, InsightsOf, Model, Unread};
 pub use prefs::{Pin, PinTarget, Prefs, TimerCarry};
 pub use token_store::{StoreError, TokenStore};
+pub use session::{Ended, ForgetError, LastSession, cache_path, forget, keep_fresh, prefs_path};

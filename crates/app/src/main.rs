@@ -8,7 +8,6 @@ mod icons;
 mod motion;
 mod paths;
 mod scale;
-mod session;
 mod shell;
 mod spots;
 mod theme;

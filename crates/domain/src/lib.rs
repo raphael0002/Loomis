@@ -128,7 +128,7 @@ pub use schedule::{
     Calendar, LINK_GAP_MAX, LINK_OVERLAP_MAX, Link, LinkRule, LinkedMoves, PlanItem, Planned,
     Schedule,
 };
-pub use sort_key::SortKey;
+pub use sort_key::{SortKey, place};
 pub use time::{
     APPROVAL_NOTE_MAX, Approval, AutoTimer, ENTRY_MAX_MINUTES, ENTRY_SNAPSHOT_DAYS, NOTE_MAX,
     Retimed, TIME_STEP, Worklog, auto_timer, can_approve_week, can_edit_entry, clock_text,

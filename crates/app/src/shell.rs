@@ -1,14 +1,12 @@
 //! The window's top level: the sign-in screen or the workspace. Owns the session: silent start
 //! from the cache, token refresh, sign-out.
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use crate::scale::px;
-use client::{Auth, AuthError, Cache, Config, Engine, Prefs, TokenStore};
-use domain::{UserId, WorkspaceId};
+use client::{
+    Auth, AuthError, Cache, Config, Ended, Engine, LastSession, Prefs, TokenStore, cache_path,
+    forget, keep_fresh, prefs_path,
+};
 use gpui_kit::{
     Animation, AnimationExt as _, Div, Entity, FocusHandle, FontWeight, Role, SharedString,
     Subscription, Task, TimedTransformation, Transformation, Window,
@@ -28,7 +26,6 @@ use tokio::{
     sync::{Notify, mpsc},
     task::AbortHandle,
 };
-use uuid::Uuid;
 
 mod film;
 mod showcase;
@@ -36,8 +33,7 @@ mod showcase;
 use crate::{
     icons::Icon,
     motion,
-    paths::{cache_path, prefs_path, save_server},
-    session::{Ended, forget, keep_fresh},
+    paths::save_server,
     theme,
     ui::{self, tokens},
     views::{Dismiss, FocusNext, FocusPrevious, ToggleTheme, Workspace, WorkspaceEvent},
@@ -105,46 +101,6 @@ fn address(typed: &str) -> String {
             .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/']))
     });
     format!("{}://{typed}", if local { "http" } else { "https" })
-}
-
-/// Who signed in last on this profile, so the next start opens the cache before the network.
-#[derive(Clone)]
-pub(crate) struct LastSession {
-    pub(crate) workspace: WorkspaceId,
-    pub(crate) user: UserId,
-    pub(crate) workspace_name: String,
-    pub(crate) user_name: String,
-}
-
-impl LastSession {
-    pub(crate) fn path(dir: &Path) -> PathBuf {
-        dir.join("last")
-    }
-
-    fn load(dir: &Path) -> Option<Self> {
-        let text = std::fs::read_to_string(Self::path(dir)).ok()?;
-        let mut lines = text.lines();
-        Some(Self {
-            workspace: WorkspaceId::from_uuid(lines.next()?.parse::<Uuid>().ok()?),
-            user: UserId::from_uuid(lines.next()?.parse::<Uuid>().ok()?),
-            workspace_name: lines.next()?.to_owned(),
-            user_name: lines.next()?.to_owned(),
-        })
-    }
-
-    pub(crate) fn save(&self, dir: &Path) -> std::io::Result<()> {
-        let one_line = |s: &str| s.replace(['\r', '\n'], " ");
-        std::fs::write(
-            Self::path(dir),
-            format!(
-                "{}\n{}\n{}\n{}\n",
-                self.workspace.as_uuid(),
-                self.user.as_uuid(),
-                one_line(&self.workspace_name),
-                one_line(&self.user_name)
-            ),
-        )
-    }
 }
 
 enum Screen {
@@ -478,7 +434,7 @@ impl Shell {
         };
         if server != old.server {
             // It names a workspace on the old server. A missing file is the goal.
-            let _ = std::fs::remove_file(LastSession::path(&old.dir));
+            let _ = LastSession::remove(&old.dir);
         }
         let unsaved = save_server(&profile.dir, &server)
             .err()
@@ -648,7 +604,7 @@ impl Shell {
             Screen::SignIn { .. } => None,
         };
         // A missing file is the goal; any other failure leaves only names behind, no data.
-        let _ = std::fs::remove_file(LastSession::path(&self.profile.dir));
+        let _ = LastSession::remove(&self.profile.dir);
         let profile = Arc::clone(&self.profile);
         // The engine closes the cache when the workspace view is released; retry until then.
         cx.spawn(async move |_, cx| {

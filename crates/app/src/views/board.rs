@@ -7,7 +7,9 @@ use std::{collections::HashMap, ops::Range};
 
 use crate::scale::px;
 use client::Engine;
-use domain::{Day, IssueId, Priority, ProjectId, SortKey, StatusCategory, UserId, WorkflowStateId};
+use domain::{
+    Day, IssueId, Priority, ProjectId, SortKey, StatusCategory, UserId, WorkflowStateId, place,
+};
 use gpui_kit::{
     AnimationExt, AnyElement, Div, DragMoveEvent, FocusHandle, FontWeight, Rgba, Role,
     ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, canvas,
@@ -834,37 +836,6 @@ impl Board {
         .child(card_footer(card, row, p))
         .into_any_element()
     }
-}
-
-/// The sort key that puts `moving` at `slot` of `column` (slots count `moving` itself when it
-/// is in this column, as drawn). `None` when that is where it already is.
-pub(super) fn place(
-    column: &[(IssueId, &SortKey)],
-    moving: IssueId,
-    slot: usize,
-) -> Option<SortKey> {
-    let mut slot = slot.min(column.len());
-    if let Some(at) = column.iter().position(|(id, _)| *id == moving) {
-        if slot == at || slot == at + 1 {
-            return None;
-        }
-        if slot > at {
-            slot -= 1;
-        }
-    }
-    let others: Vec<&SortKey> = column
-        .iter()
-        .filter(|(id, _)| *id != moving)
-        .map(|(_, key)| *key)
-        .collect();
-    let low = slot.checked_sub(1).map(|at| others[at]);
-    // Equal keys (two clients appending at once) cannot take a key between them: skip past
-    // the tie so the card lands right after it.
-    let high = others[slot..]
-        .iter()
-        .copied()
-        .find(|key| low.is_none_or(|low| *key > low));
-    SortKey::between(low, high).ok()
 }
 
 impl Workspace {

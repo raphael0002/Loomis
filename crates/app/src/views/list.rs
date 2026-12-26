@@ -2056,7 +2056,7 @@ impl Workspace {
                 .collect();
             column.sort_by(|a, b| a.1.cmp(b.1).then(a.0.cmp(&b.0)));
             let slot = column.iter().position(|(at, _)| *at == before)?;
-            if let Some(sort_key) = board::place(&column, id, slot) {
+            if let Some(sort_key) = domain::place(&column, id, slot) {
                 ops.push(Op::MoveIssue {
                     id,
                     state,

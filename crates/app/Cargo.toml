@@ -18,7 +18,6 @@ gpui-platform.workspace = true
 jiff.workspace = true
 keyring-core.workspace = true
 protocol.workspace = true
-sha2.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 uuid = { workspace = true, features = ["v7"] }
 
@@ -36,7 +35,8 @@ sqlx.workspace = true
 tokio = { workspace = true, features = ["macros", "test-util"] }
 
 [package.metadata.cargo-machete]
-ignored = ["axum", "gpui", "gpui-platform", "serde_json", "server", "sqlx"]
+ignored = ["axum", "gpui", "gpui-platform", "serde_json", "server", "sha2", "sqlx"]
+sha2.workspace = true
 
 [lints]
 workspace = true

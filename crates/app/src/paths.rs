@@ -1,12 +1,7 @@
-//! Where a profile keeps its caches. One cache file per (server, workspace, user), so switching
-//! any of them never shows another account's data.
+//! Where a profile keeps its files, and which server it uses.
 use std::{
-    fmt::Write as _,
     path::{Path, PathBuf},
 };
-
-use domain::{UserId, WorkspaceId};
-use sha2::{Digest, Sha256};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct BadProfile;
@@ -37,26 +32,6 @@ pub(crate) fn profile_dir(local_data: &Path, profile: &str) -> Result<PathBuf, B
     Ok(local_data.join("Loomis").join(profile))
 }
 
-pub(crate) fn cache_path(
-    dir: &Path,
-    server: &str,
-    workspace: WorkspaceId,
-    user: UserId,
-) -> PathBuf {
-    let digest = Sha256::new()
-        .chain_update(server.trim_end_matches('/').as_bytes())
-        .chain_update([0])
-        .chain_update(workspace.as_uuid().as_bytes())
-        .chain_update(user.as_uuid().as_bytes())
-        .finalize();
-    let name = digest[..16].iter().fold(String::new(), |mut name, b| {
-        // Writing to a String cannot fail.
-        let _ = write!(name, "{b:02x}");
-        name
-    });
-    dir.join(format!("{name}.sqlite"))
-}
-
 /// The server chosen on this profile's sign-in screen, if any.
 pub(crate) fn saved_server(dir: &Path) -> Option<String> {
     let text = std::fs::read_to_string(dir.join("server")).ok()?;
@@ -66,11 +41,6 @@ pub(crate) fn saved_server(dir: &Path) -> Option<String> {
 
 pub(crate) fn save_server(dir: &Path, server: &str) -> std::io::Result<()> {
     std::fs::write(dir.join("server"), server)
-}
-
-/// The sidebar settings beside `cache`: same user, workspace and server, so sign-out removes both.
-pub(crate) fn prefs_path(cache: &Path) -> PathBuf {
-    cache.with_extension("prefs.sqlite")
 }
 
 /// Where exports are offered to go: the user's Documents folder, else their home, else the working directory.
