@@ -12,7 +12,7 @@ use crate::{scale::px, ui::tokens::PageColors};
 /// An answer, and the request for it that is still out.
 pub(super) struct Asked<T> {
     pub(super) got: Got<T>,
-    asking: Option<Task<()>>,
+    pub(super) asking: Option<Task<()>>,
 }
 
 pub(super) enum Got<T> {

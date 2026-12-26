@@ -47,7 +47,12 @@ const GROUPS: [Group; 4] = [
 ];
 
 impl Workspace {
+    /// Not while a choice is on its way: the answer could be from before it, and the last one to
+    /// arrive asks.
     pub(super) fn ask_email(&mut self, cx: &mut Context<Self>) {
+        if self.saving_email > 0 {
+            return;
+        }
         self.fetch(
             |this| Some(&mut this.people.as_mut()?.email),
             Duration::ZERO,
@@ -66,15 +71,16 @@ impl Workspace {
         *on = !*on;
         if let Some(people) = &mut self.people {
             people.email.got = Got::Here(choices);
+            people.email.asking = None;
         }
+        self.saving_email += 1;
         cx.notify();
         self.ask_once(
             "Your email choices were not changed.",
             async move |auth, token, workspace| auth.choose_email(&token, workspace, choices).await,
-            |this, saved: Option<()>, cx| {
-                if saved.is_none() {
-                    this.ask_email(cx);
-                }
+            |this, _: Option<()>, cx| {
+                this.saving_email -= 1;
+                this.ask_email(cx);
             },
             cx,
         )

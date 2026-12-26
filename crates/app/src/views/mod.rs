@@ -300,6 +300,8 @@ pub(crate) struct Workspace {
     narrow: bool,
     /// The People screen, shown instead of the issues while open.
     people: Option<people::People>,
+    /// Email choices on their way to the server; they outlive the page they were made on.
+    saving_email: usize,
     /// People, what they logged and finished, shown instead of the issues while open.
     work: Option<people::work::Screen>,
     /// Settings' Roles, with the changes not saved yet.
@@ -447,6 +449,7 @@ impl Workspace {
             peek: false,
             narrow: false,
             people: None,
+            saving_email: 0,
             work: None,
             roles: people::Roles::default(),
             inbox: None,
