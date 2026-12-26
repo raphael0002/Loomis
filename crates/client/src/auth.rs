@@ -18,10 +18,14 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::mpsc,
+    time::Instant,
 };
 use uuid::Uuid;
 
 const CALLBACK_TIMEOUT: Duration = Duration::from_mins(5);
+/// How long a finished sign-in keeps looking for the server, and the pause between two tries.
+const REDEEM_FOR: Duration = Duration::from_mins(1);
+const REDEEM_PAUSE: Duration = Duration::from_millis(500);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Leaves time to ask again within the server's 30 seconds for a lost reply.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -169,7 +173,24 @@ impl Auth {
             nonce,
             device_name: device_name.into(),
         };
-        self.post("auth/sign-in", &request).await
+        self.redeem(&request).await
+    }
+
+    /// Trades the browser's code for tokens. A phone can cut an app off from the network while the
+    /// browser is in front of it, so a request that fails on the way is sent again until the app
+    /// is back. A code works once: sent again after it did arrive, it is refused.
+    async fn redeem(&self, request: &SignInRequest) -> Result<Tokens, AuthError> {
+        let started = Instant::now();
+        loop {
+            match self.post("auth/sign-in", request).await {
+                Err(AuthError::Http(error))
+                    if !error.is_decode() && started.elapsed() < REDEEM_FOR =>
+                {
+                    tokio::time::sleep(REDEEM_PAUSE).await;
+                }
+                answer => return answer,
+            }
+        }
     }
 
     /// Trades the refresh token for a new pair; the old refresh token stops working, after a
