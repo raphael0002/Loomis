@@ -361,6 +361,8 @@ pub(crate) struct Workspace {
     lost: bool,
     /// Last connection state seen, so `NeedsAuth` is reported once per refusal.
     connection: Connection,
+    /// Runs while the window is not in front, to say this person is away.
+    away: Option<Task<()>>,
     _bridge: Task<()>,
 }
 
@@ -407,6 +409,8 @@ impl Workspace {
             this.page_focus().focus(window, cx);
         })
         .detach();
+        cx.observe_window_activation(window, Self::window_seen)
+            .detach();
         // The cache is loaded already: show it now, not on the first network event.
         let selected = (engine.model().projects().filter(|p| !p.archived))
             .map(|p| p.id)
@@ -475,6 +479,7 @@ impl Workspace {
             drawn: None,
             lost,
             connection,
+            away: None,
             _bridge: bridge,
         }
     }
