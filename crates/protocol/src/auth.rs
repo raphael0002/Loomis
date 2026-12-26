@@ -50,6 +50,15 @@ pub struct SignInRequest {
     pub device_name: String,
 }
 
+/// Longest token of a phone's app a server keeps.
+pub const PUSH_TOKEN_MAX: usize = 4096;
+
+/// `PUT /push-device`: where Firebase reaches the app this person is signed in to.
+#[derive(Serialize, Deserialize)]
+pub struct PushDevice {
+    pub token: String,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct RefreshRequest {
     pub refresh_token: String,

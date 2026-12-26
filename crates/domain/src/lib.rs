@@ -98,7 +98,7 @@ pub use money::{
     spread,
 };
 pub use notification::{
-    INBOX_MAX, READ_BATCH_MAX, TOAST_WINDOW_MS, notified_assignee, toast_worthy,
+    INBOX_MAX, READ_BATCH_MAX, TOAST_WINDOW_MS, notified_assignee, rings_phone, toast_worthy,
 };
 pub use people::{
     DayLoad, FinishedTask, FinishedWork, OpenTask, PEOPLE_WEEKS, PlannedDay, Stretch, Talk,

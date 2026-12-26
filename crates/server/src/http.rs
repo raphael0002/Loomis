@@ -16,7 +16,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header, request::Parts},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
     serve::ListenerExt,
 };
 use domain::{CHAT_FILE_MAX_BYTES, UserId, WorkspaceId};
@@ -32,6 +32,7 @@ use crate::{
     db,
     files::{self, Signer},
     limit::{self, Limiter},
+    push::{self, Firebase},
     sync::{Connection, Hub},
     view::View,
 };
@@ -52,19 +53,22 @@ pub(crate) struct AppState {
 }
 
 /// Serves until `shutdown` resolves, then drains in-flight requests. Sign-in offers `providers`
-/// in order, the first being the default; none turns sign-in off.
+/// in order, the first being the default; none turns sign-in off. Without `firebase` no phone is
+/// notified.
 pub async fn serve(
     listener: TcpListener,
     pool: PgPool,
     providers: impl IntoIterator<Item = OidcProvider>,
+    firebase: Option<Firebase>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    let (news, committed) = push::queue();
     let state = AppState {
         pool,
         started: Instant::now(),
         providers: providers.into_iter().collect(),
         http: auth::http_client().map_err(std::io::Error::other)?,
-        hub: Arc::new(Hub::new()),
+        hub: Arc::new(Hub::new(firebase.is_some().then_some(news))),
         signer: Arc::new(Signer::new()?),
     };
     let (auth_limit, sync_limit, files_limit, hooks_limit, api_limit, join_limit) = (
@@ -123,6 +127,13 @@ pub async fn serve(
     ];
     let housekeeping = housekeeping(state.pool.clone(), limits);
     let jobs = crate::jobs::work(state.pool.clone());
+    let (pool, hub) = (state.pool.clone(), Arc::clone(&state.hub));
+    let pushing = async move {
+        match firebase {
+            Some(firebase) => push::work(pool, hub, firebase, committed).await,
+            None => std::future::pending().await,
+        }
+    };
     let app = Router::new()
         .route("/healthz", get(healthz))
         .route("/metrics", get(metrics))
@@ -149,6 +160,7 @@ pub async fn serve(
         served = serving => served,
         never = housekeeping => match never {},
         never = jobs => match never {},
+        never = pushing => match never {},
     }
 }
 
@@ -191,6 +203,7 @@ fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
         .route("/workspaces", post(crate::settings::create_workspace))
         .route("/sessions", get(crate::settings::sessions))
         .route("/sessions/{id}", delete(crate::settings::end_session))
+        .route("/push-device", put(push::register).delete(push::unregister))
         .route(
             "/workspaces/{workspace}/invite-link",
             get(crate::settings::invite_link).put(crate::settings::change_invite_link),
