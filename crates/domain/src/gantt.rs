@@ -6,6 +6,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Day, DomainError};
 
+/// When a task given `due` starts: when it did, but never after `due`. One without a start gets
+/// `ready`, the first day it could, so its bar shows the whole time; none when that is past `due`.
+pub fn start_for(start: Option<Day>, due: Day, ready: Day) -> Option<Day> {
+    start
+        .map(|start| start.min(due))
+        .or_else(|| (ready <= due).then_some(ready))
+}
+
+/// The due date of a task given `start`: the one it had, but never before `start`.
+pub fn due_for(start: Day, due: Option<Day>) -> Option<Day> {
+    due.map(|due| due.max(start))
+}
+
 /// A bar's first and last day, both included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Span {

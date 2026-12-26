@@ -1,4 +1,5 @@
 //! Settings' plainer sections: Integrations and Shortcuts.
+use crate::keys::hint;
 use domain::ProjectId;
 use gpui_kit::{Div, FontWeight, Role, SharedString, Stateful, div, prelude::*};
 
@@ -237,7 +238,7 @@ fn shortcut(
     page: &tokens::PageColors,
     p: &theme::Palette,
 ) -> Stateful<Div> {
-    let keys = command.keys.first().map(|keys| commands::key_label(keys));
+    let keys = command.keys.first().map(|keys| crate::keys::label(keys));
     let label = match &keys {
         Some(keys) => format!("{}, {keys}", command.name),
         None => command.name.to_owned(),
@@ -286,6 +287,6 @@ pub(super) fn shortcuts(may_create_project: bool, p: &theme::Palette) -> Div {
             kit::part(heading, kit::card(page).child(list))
         }));
     }
-    let line = "The main keys. Ctrl+K runs any of these by name.";
+    let line = hint("The main keys. Ctrl+K runs any of these by name.");
     kit::section("Shortcuts", line, None, p).child(kit::columns(left, right))
 }

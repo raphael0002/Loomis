@@ -1,6 +1,7 @@
 //! Chat on the Inbox (`Inbox.dc.html`): the channels and people on the left, the open
 //! conversation, and a thread or the channel's details beside it. Messages is one of the Inbox's
 //! three tabs; Activity stays the Inbox's own list, and Saved keeps messages for later.
+use crate::keys::hint;
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
@@ -1123,7 +1124,7 @@ pub(super) fn head(
                     .child(
                         tool(
                             "inbox-read-all",
-                            "Mark everything read, Shift+U",
+                            hint("Mark everything read, Shift+U"),
                             (Icon::Check, 15.),
                             p,
                             |this, _, cx| this.read_everything(cx),

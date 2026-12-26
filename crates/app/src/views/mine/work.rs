@@ -587,7 +587,7 @@ impl Workspace {
         };
         match property {
             Property::Status if spread => self.toggle_work_menu(Kind::Stage, window, cx),
-            Property::Priority | Property::Due | Property::Estimate => {
+            Property::Priority | Property::Start | Property::Due | Property::Estimate => {
                 self.open_picker_on(ids, property, window, cx);
             }
             _ if spread => {

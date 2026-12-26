@@ -1,5 +1,6 @@
 //! Issue list: the selected project's issues as a table, filtered, grouped and ordered by the
 //! current view. My tasks shows its groups in the same table, with a Project column.
+use crate::keys::hint;
 use std::collections::{HashMap, HashSet};
 
 use crate::scale::px;
@@ -24,7 +25,7 @@ use protocol::{IssueRow, Op, StateRow};
 
 use super::{
     ArchiveIssue, CopyBranch, CreateProject, Layout, PickAssignee, PickDue, PickLabels,
-    PickPriority, PickStatus, TogglePin, ToggleTimer, Workspace, board,
+    PickPriority, PickStart, PickStatus, TogglePin, ToggleTimer, Workspace, board,
     mine::Kind,
     panel::{PRIORITIES, Property, priority_label},
     picker::Value,
@@ -1696,9 +1697,9 @@ pub(super) fn render(
     }
     card.when(count == 0 && has_target, |card| {
         let text = match (searched, filtered) {
-            (true, true) => "No issues match this search and these filters. Clear the search, or press Shift+F to clear the filters.",
+            (true, true) => hint("No issues match this search and these filters. Clear the search, or press Shift+F to clear the filters."),
             (true, false) => "No issues match this search.",
-            (false, true) => "No issues match these filters. Press Shift+F to clear them.",
+            (false, true) => hint("No issues match these filters. Press Shift+F to clear them."),
             (false, false) => "No issues yet.",
         };
         card.child(
@@ -1793,6 +1794,7 @@ pub(super) fn issue_menu(menu: PopupMenu, focus: FocusHandle) -> PopupMenu {
         .menu("Priority…", Box::new(PickPriority))
         .menu("Assignee…", Box::new(PickAssignee))
         .menu("Labels…", Box::new(PickLabels))
+        .menu("Start date…", Box::new(PickStart))
         .menu("Due date…", Box::new(PickDue))
         .separator()
         .menu("Start or stop timer", Box::new(ToggleTimer))
@@ -2056,7 +2058,7 @@ impl Workspace {
                 .collect();
             column.sort_by(|a, b| a.1.cmp(b.1).then(a.0.cmp(&b.0)));
             let slot = column.iter().position(|(at, _)| *at == before)?;
-            if let Some(sort_key) = board::place(&column, id, slot) {
+            if let Some(sort_key) = domain::place(&column, id, slot) {
                 ops.push(Op::MoveIssue {
                     id,
                     state,
@@ -2121,7 +2123,7 @@ fn no_project(model: &client::Model, p: &theme::Palette) -> Div {
             ui::sheet_button("first-project", "Create project", true, p)
                 .child(ui::words("Create project"))
                 .mt(px(8.))
-                .tooltip("Create project, Ctrl+Shift+N")
+                .tooltip(hint("Create project, Ctrl+Shift+N"))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateProject), cx)),
         )
 }

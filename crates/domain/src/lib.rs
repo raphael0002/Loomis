@@ -55,7 +55,7 @@ pub use cycles::{
 };
 pub use day::{Day, parse_day};
 pub use error::DomainError;
-pub use gantt::{Edge, Scale, Span, violated, would_cycle};
+pub use gantt::{Edge, Scale, Span, due_for, start_for, violated, would_cycle};
 pub use github::{
     GitEvent, HookHealth, IssueRef, Move, PullDelivery, PullState, automation, branch_name,
     forward, issue_refs, pull_event, pull_refs, repo_name, valid_secret,
@@ -128,7 +128,7 @@ pub use schedule::{
     Calendar, LINK_GAP_MAX, LINK_OVERLAP_MAX, Link, LinkRule, LinkedMoves, PlanItem, Planned,
     Schedule,
 };
-pub use sort_key::SortKey;
+pub use sort_key::{SortKey, place};
 pub use time::{
     APPROVAL_NOTE_MAX, Approval, AutoTimer, ENTRY_MAX_MINUTES, ENTRY_SNAPSHOT_DAYS, NOTE_MAX,
     Retimed, TIME_STEP, Worklog, auto_timer, can_approve_week, can_edit_entry, clock_text,

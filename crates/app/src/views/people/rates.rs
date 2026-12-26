@@ -1,5 +1,6 @@
 //! Settings › Rates and budgets: what an hour of each person costs and is billed at, and what each
 //! project may use. A row opens its form.
+use crate::keys::hint;
 use domain::{
     Action, Currency, Day, MembershipStatus, Money, ProjectId, UserId, default_rate, rate_margin,
 };
@@ -587,7 +588,7 @@ fn budgets_part(
         kit::card(page).child(kit::nothing(
             "No projects yet",
             if this.may_create_project() {
-                "Create one with Ctrl+Shift+N."
+                hint("Create one with Ctrl+Shift+N.")
             } else {
                 "Ask an admin to add you to one."
             },

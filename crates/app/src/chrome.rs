@@ -1,15 +1,16 @@
 //! The window's own title bar (docs/milestones/UX-01.md). The system one is hidden, but Windows
 //! still moves, snaps and maximizes the window: each area tells the hit test what it is, so a
 //! drag on empty space moves the window, a double click maximizes it, and hovering Maximize
-//! offers the Snap layouts.
+//! offers the Snap layouts. A Mac draws its own three buttons on the left, so ours stay away.
 use crate::scale::px;
 use gpui_kit::{
-    AnyElement, Div, ElementId, FontWeight, IntoElement, Role, Stateful, Window, WindowControlArea,
-    div, prelude::*,
+    AnyElement, Div, ElementId, FontWeight, IntoElement, MouseButton, Pixels, Point, Role,
+    Stateful, Window, WindowControlArea, div, point, prelude::*,
 };
 
 use crate::{
     icons::Icon,
+    keys::MAC,
     motion, spots,
     theme::{self, Palette},
     ui,
@@ -39,13 +40,8 @@ pub(crate) fn bar(
         .border_b_1()
         .border_color(p.border)
         .text_size(px(13.))
-        .child(
-            div()
-                .id("title-drag")
-                .absolute()
-                .inset_0()
-                .window_control_area(WindowControlArea::Drag),
-        )
+        .child(drag_area())
+        .children(lights_room(window))
         .child(left)
         .children(center.map(|center| {
             div()
@@ -59,7 +55,43 @@ pub(crate) fn bar(
         }))
         .child(div().flex_1())
         .child(right)
-        .child(captions(window, p))
+        .when(!MAC, |bar| bar.child(captions(window, p)))
+}
+
+/// The empty part of a title bar: it moves the window, and a double click zooms it. Windows does
+/// both itself once told where the area is; a Mac has to be asked.
+pub(crate) fn drag_area() -> Stateful<Div> {
+    div()
+        .id("title-drag")
+        .absolute()
+        .inset_0()
+        .window_control_area(WindowControlArea::Drag)
+        .when(MAC, |area| {
+            area.on_mouse_down(MouseButton::Left, |event, window, _| {
+                if event.click_count == 2 {
+                    window.titlebar_double_click();
+                } else {
+                    window.start_window_move();
+                }
+            })
+        })
+}
+
+/// Room for a Mac's three window buttons, which it draws itself; none in full screen, where they
+/// hide with the menu bar. They keep their size whatever the interface scale.
+pub(crate) fn lights_room(window: &Window) -> Option<Div> {
+    (MAC && !window.is_fullscreen()).then(|| div().flex_none().w(gpui_kit::px(LIGHTS_WIDTH)))
+}
+
+/// From the window's left edge to past the third button.
+const LIGHTS_WIDTH: f32 = 72.;
+/// The height of one of a Mac's window buttons.
+const LIGHT: f32 = 14.;
+
+/// Where a Mac's window buttons start: centred in the bar at the present scale.
+pub(crate) fn lights() -> Point<Pixels> {
+    let top = (f32::from(px(HEIGHT)) - LIGHT) / 2.;
+    point(gpui_kit::px(13.), gpui_kit::px(top))
 }
 
 /// The bar before sign-in: the mark and the app's name, then the theme switch and the caption

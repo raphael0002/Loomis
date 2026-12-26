@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Makes a universal Loomis.app and target/installer/Loomis-<version>.dmg from two built binaries:
+#   installer/macos/package.sh <version> <aarch64 binary> <x86_64 binary>
+set -euo pipefail
+
+version=$1
+binaries=("$2" "$3")
+here=$(cd "$(dirname "$0")" && pwd)
+ico=$here/../../crates/app/assets/app.ico
+out=$here/../../target/installer
+image=$out/image
+app=$image/Loomis.app
+icons=$out/Loomis.iconset
+
+rm -rf "$image" "$icons"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$icons"
+
+# The Windows icon file holds a PNG for each size: a 6-byte header with their count at 4, then 16
+# bytes for each, with the width at 0 (0 is 256), the length at 8 and the offset at 12.
+number() { od -An -j "$1" -N "$2" -t "u$2" "$ico" | tr -d ' '; }
+count=$(number 4 2)
+for ((i = 0; i < count; i++)); do
+  entry=$((6 + 16 * i))
+  case $(number "$entry" 1) in
+    16) names="16x16" ;;
+    32) names="16x16@2x 32x32" ;;
+    64) names="32x32@2x" ;;
+    128) names="128x128" ;;
+    0) names="128x128@2x 256x256" ;;
+    *) continue ;;
+  esac
+  for name in $names; do
+    dd if="$ico" of="$icons/icon_$name.png" bs=1 \
+      skip="$(number $((entry + 12)) 4)" count="$(number $((entry + 8)) 4)" 2>/dev/null
+  done
+done
+iconutil --convert icns --output "$app/Contents/Resources/Loomis.icns" "$icons"
+
+lipo -create "${binaries[@]}" -output "$app/Contents/MacOS/Loomis"
+chmod 755 "$app/Contents/MacOS/Loomis"
+cp "$here/Info.plist" "$app/Contents/Info.plist"
+plutil -insert CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
+plutil -insert CFBundleVersion -string "$version" "$app/Contents/Info.plist"
+plutil -lint "$app/Contents/Info.plist"
+
+# "-" is no identity: Apple silicon runs only signed code, and this is the signature without an
+# Apple Developer account.
+codesign --force --sign - "$app"
+codesign --verify --strict "$app"
+
+ln -s /Applications "$image/Applications"
+hdiutil create -volname Loomis -srcfolder "$image" -format ULMO -ov "$out/Loomis-$version.dmg"

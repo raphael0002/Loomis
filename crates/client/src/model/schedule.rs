@@ -3,11 +3,11 @@
 use std::collections::HashMap;
 
 use domain::{
-    Calendar, IssueId, LinkedMoves, MilestoneId, PlanItem, Planned, ProjectId, Schedule, Span,
-    unfinished,
+    Calendar, Day, IssueId, LinkedMoves, MilestoneId, PlanItem, Planned, ProjectId, Schedule, Span,
+    due_for, start_for, unfinished,
 };
 use protocol::{
-    CalendarRow, DayOff, IssuePatch, LinkState, MilestoneLinkRow, Op, PlanDates, Row, Set,
+    CalendarRow, DayOff, IssuePatch, IssueRow, LinkState, MilestoneLinkRow, Op, PlanDates, Row, Set,
 };
 
 use super::{Model, Rows, planning};
@@ -21,6 +21,65 @@ impl Model {
 
     pub fn calendar(&self) -> &CalendarRow {
         &self.shown.calendar
+    }
+
+    /// `op` with a task's other date put right, `today` being the day it is: a due date gives a
+    /// task without a start one, and neither date passes the other.
+    pub(crate) fn dated(&self, mut op: Op, today: Day) -> Op {
+        if let Op::UpdateIssue { id, patch } = &mut op
+            && let Some(issue) = self.issue(*id)
+        {
+            match (patch.start, patch.due) {
+                (None, Some(Set::To(due))) => {
+                    let start = self.start_by(issue, due, today);
+                    if start != issue.start {
+                        patch.start = start.map(Set::To);
+                    }
+                }
+                (Some(Set::To(start)), None) => {
+                    let due = due_for(start, issue.due);
+                    if due != issue.due {
+                        patch.due = due.map(Set::To);
+                    }
+                }
+                _ => {}
+            }
+        }
+        op
+    }
+
+    /// The start `issue` gets with the due date `due`: its own, or the first day from `today` on
+    /// that its links allow; none when that is after `due`.
+    pub fn start_by(&self, issue: &IssueRow, due: Day, today: Day) -> Option<Day> {
+        let ready = match issue.start {
+            Some(start) => start,
+            None => self.ready(issue, due).max(today),
+        };
+        start_for(issue.start, due, ready)
+    }
+
+    /// The first day the links into `issue`, due on `due`, let it start.
+    fn ready(&self, issue: &IssueRow, due: Day) -> Day {
+        let plan = self.schedule(issue.project, false);
+        let task = Planned {
+            id: PlanItem::Issue(issue.id),
+            span: Span {
+                start: due,
+                end: due,
+            },
+            milestone: false,
+            locked: false,
+            done: false,
+        };
+        plan.links
+            .iter()
+            .filter(|link| link.after == task.id && link.rule.to_start())
+            .filter_map(|link| {
+                let before = plan.task(link.before)?;
+                Some(plan.calendar.earliest(link, before, &task))
+            })
+            .max()
+            .unwrap_or(Day::from_days(0))
     }
 
     /// `inverse` for the timeline's writes and the company calendar.

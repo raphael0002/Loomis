@@ -7,6 +7,10 @@ pub(super) const HEIGHT: f32 = 40.;
 use super::people::Section;
 use super::workspaces::Space;
 use crate::scale::px;
+use crate::{
+    chrome,
+    keys::{MAC, hint},
+};
 use client::Connection;
 use domain::{MembershipStatus, can_invite};
 use gpui_kit::{
@@ -133,14 +137,14 @@ pub(super) fn render(
                 left.child(div().w(px(1.)).h(px(16.)).mx(px(6.)).bg(t.bd2))
                     .child(arrow(
                         "back",
-                        "Back, Alt+Left",
+                        hint("Back, Alt+Left"),
                         Icon::Back,
                         this.history.can_go_back().then_some(&f.back),
                         &t,
                     ))
                     .child(arrow(
                         "forward",
-                        "Forward, Alt+Right",
+                        hint("Forward, Alt+Right"),
                         Icon::Forward,
                         this.history.can_go_forward().then_some(&f.forward),
                         &t,
@@ -172,20 +176,17 @@ pub(super) fn render(
         .border_color(t.bd)
         .text_size(px(13.))
         .text_color(t.tx)
-        .child(
-            div()
-                .id("title-drag")
-                .absolute()
-                .inset_0()
-                .window_control_area(WindowControlArea::Drag),
-        )
+        .child(chrome::drag_area())
+        .children(chrome::lights_room(window))
         .child(left)
         .when(!smallest, |bar| {
             bar.child(search(this, (&tokens::title_bar(p.mode), &p), width, cx))
         })
         .child(div().flex_1())
         .child(right)
-        .child(captions(window, &tokens::title_bar(p.mode)))
+        .when(!MAC, |bar| {
+            bar.child(captions(window, &tokens::title_bar(p.mode)))
+        })
 }
 
 /// The workspace's name and mark; opens the workspace menu.
@@ -588,7 +589,7 @@ fn search(
                     focusable(div().id("search"), focus)
                         .debug_selector(|| "search".to_owned())
                         .role(Role::Button)
-                        .aria_label("Search tasks, projects and people, Ctrl+K")
+                        .aria_label(hint("Search tasks, projects and people, Ctrl+K"))
                         .occlude()
                         .w_full()
                         .h(px(30.))
@@ -621,7 +622,7 @@ fn search(
                                     div()
                                         .flex()
                                         .gap(px(3.))
-                                        .child(key_chip("Ctrl", kbd, border, tx2))
+                                        .child(key_chip(hint("Ctrl"), kbd, border, tx2))
                                         .child(key_chip("K", kbd, border, tx2)),
                                 )
                         }),
@@ -860,8 +861,8 @@ fn table_row(label: &'static str, value: String, muted: Rgba, mono: bool) -> imp
 
 fn theme_switch(focus: &FocusHandle, mode: Mode, t: &Tokens) -> impl IntoElement {
     let (label, icon) = match mode {
-        Mode::Light => ("Switch to dark theme, Ctrl+Shift+L", Icon::Moon),
-        Mode::Dark => ("Switch to light theme, Ctrl+Shift+L", Icon::Sun),
+        Mode::Light => (hint("Switch to dark theme, Ctrl+Shift+L"), Icon::Moon),
+        Mode::Dark => (hint("Switch to light theme, Ctrl+Shift+L"), Icon::Sun),
     };
     let (hov, tx2) = (t.hov, t.tx2);
     focusable(div().id("theme"), focus)

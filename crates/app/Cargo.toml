@@ -18,13 +18,17 @@ gpui-platform.workspace = true
 jiff.workspace = true
 keyring-core.workspace = true
 protocol.workspace = true
-sha2.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 uuid = { workspace = true, features = ["v7"] }
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 notify-rust.workspace = true
 tray-icon.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store.workspace = true
+
+[target.'cfg(windows)'.dependencies]
 windows-native-keyring-store.workspace = true
 
 [dev-dependencies]
@@ -32,11 +36,12 @@ axum.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 server.workspace = true
+sha2.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["macros", "test-util"] }
 
 [package.metadata.cargo-machete]
-ignored = ["axum", "gpui", "gpui-platform", "serde_json", "server", "sqlx"]
+ignored = ["axum", "gpui", "gpui-platform", "serde_json", "server", "sha2", "sqlx"]
 
 [lints]
 workspace = true

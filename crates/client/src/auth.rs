@@ -81,7 +81,7 @@ impl Auth {
             let path = format!("{}/", server.path());
             server.set_path(&path);
         }
-        let http = reqwest::Client::builder()
+        let http = crate::http::builder()
             .timeout(REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()?;

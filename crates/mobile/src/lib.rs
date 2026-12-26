@@ -1,0 +1,12 @@
+//! The phone apps' way into Loomis: the desktop's own sync, cache and rules behind a small set of
+//! JSON messages (ADR 0010).
+#[cfg(target_os = "android")]
+mod android;
+mod app;
+mod message;
+mod screens;
+mod vault;
+mod writes;
+
+pub use app::{App, Host};
+pub use message::*;

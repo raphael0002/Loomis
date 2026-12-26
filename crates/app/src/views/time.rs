@@ -1,6 +1,7 @@
 //! Timers and worklogs: T, Shift+T, the panel's Time section, the sidebar chip and the auto
 //! timer. Views and view state only: the rules come from `domain`, every write goes through the
 //! engine.
+use crate::keys::hint;
 use std::{collections::HashMap, time::Duration};
 
 use crate::scale::px;
@@ -369,15 +370,19 @@ impl Workspace {
 
     /// The tray's tooltip, set again only when its text changes.
     fn show_tray(&mut self, cx: &mut Context<Self>) {
-        let tooltip = self
-            .timer_text()
-            .map(|(key, title, clock)| format!("{key} {title}, {clock}"));
-        let shown = tooltip.clone().unwrap_or_default();
+        let running = (self.timer_text()).map(|(key, title, clock)| tray::Running {
+            #[cfg(target_os = "macos")]
+            brief: format!("{key} {clock}"),
+            full: format!("{key} {title}, {clock}"),
+        });
+        let shown = running
+            .as_ref()
+            .map_or_else(String::new, |r| r.full.clone());
         if self.tray_tooltip.as_ref() == Some(&shown) {
             return;
         }
         let workspace = cx.entity().downgrade();
-        match tray::show(tooltip, workspace, self.window, cx) {
+        match tray::show(running.as_ref(), workspace, self.window, cx) {
             Ok(()) => self.tray_tooltip = Some(shown),
             Err(error) => {
                 self.show_toast(format!("Loomis could not show its tray icon: {error}"), cx);
@@ -706,7 +711,7 @@ fn time_controls(
     let page = tokens::page(p.mode);
     let label = if running { "Stop timer" } else { "Start timer" };
     let glyph = if running { Icon::Stop } else { Icon::Play };
-    let log = ui::sheet_button("time-log", "Log, Shift+T", false, p)
+    let log = ui::sheet_button("time-log", hint("Log, Shift+T"), false, p)
         .text_size(px(12.5))
         .child(ui::words("Log"))
         .on_click(cx.listener(|this, _, window, cx| this.log_typed(window, cx)));

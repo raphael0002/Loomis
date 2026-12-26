@@ -43,6 +43,7 @@ mod triage;
 mod view_bar;
 mod workspaces;
 
+use crate::keys::{self, hint};
 use std::{collections::VecDeque, time::Duration};
 
 use crate::scale::px;
@@ -135,6 +136,7 @@ actions!(
         ReadAll,
         PickLabels,
         PickDue,
+        PickStart,
         PickEstimate,
         PickParent,
         PickMilestone,
@@ -211,12 +213,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys(chat::bindings());
     // A filter field would otherwise take the arrows for its own cursor.
     cx.bind_keys([
-        KeyBinding::new("ctrl-enter", new_issue::SubmitIssue, Some("NewIssue")),
-        KeyBinding::new("ctrl-enter", new_project::SubmitProject, Some("NewProject")),
-        KeyBinding::new("ctrl-enter", import::SubmitImport, Some("ImportTasks")),
+        keys::bind("ctrl-enter", new_issue::SubmitIssue, Some("NewIssue")),
+        keys::bind("ctrl-enter", new_project::SubmitProject, Some("NewProject")),
+        keys::bind("ctrl-enter", import::SubmitImport, Some("ImportTasks")),
         KeyBinding::new("tab", FocusNext, Some("NewProject > Input")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("NewProject > Input")),
-        KeyBinding::new(
+        keys::bind(
             "ctrl-enter",
             workspaces::SubmitWorkspace,
             Some("NewWorkspace"),
@@ -238,7 +240,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", sidebar::Up, Some(sidebar::CONTEXT)),
         KeyBinding::new("down", sidebar::Down, Some(sidebar::CONTEXT)),
         // Before sign-in there is no workspace, so the sign-in screen takes these keys itself.
-        KeyBinding::new("ctrl-shift-l", ToggleTheme, Some("SignIn")),
+        keys::bind("ctrl-shift-l", ToggleTheme, Some("SignIn")),
         KeyBinding::new("escape", Dismiss, Some("SignIn")),
         KeyBinding::new("tab", FocusNext, Some("SignIn")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("SignIn")),
@@ -882,7 +884,7 @@ impl Workspace {
     /// What to do about there being no project.
     fn no_project_yet(&self) -> &'static str {
         if self.may_create_project() {
-            "Create a project first: press Ctrl+Shift+N."
+            hint("Create a project first: press Ctrl+Shift+N.")
         } else {
             "No projects yet. Ask an admin to add you to one."
         }
@@ -1968,8 +1970,9 @@ fn planning_actions(
             this.open_picker(property, window, cx);
         }
     };
-    let (labels, due, estimate) = (
+    let (labels, start, due, estimate) = (
         pick(Property::Labels),
+        pick(Property::Start),
         pick(Property::Due),
         pick(Property::Estimate),
     );
@@ -1979,6 +1982,7 @@ fn planning_actions(
         pick(Property::Cycle),
     );
     root.on_action(cx.listener(move |this, _: &PickLabels, window, cx| labels(this, window, cx)))
+        .on_action(cx.listener(move |this, _: &PickStart, window, cx| start(this, window, cx)))
         .on_action(cx.listener(move |this, _: &PickDue, window, cx| due(this, window, cx)))
         .on_action(
             cx.listener(move |this, _: &PickEstimate, window, cx| estimate(this, window, cx)),
@@ -2199,7 +2203,7 @@ fn toast_view(
                 ui::text_button(("undo", id), "Undo")
                     .custom(colours)
                     .small()
-                    .tooltip("Undo, Ctrl+Z")
+                    .tooltip(hint("Undo, Ctrl+Z"))
                     .tab_stop(false)
                     .on_click(cx.listener(move |this, _, _, cx| this.undo_toast(id, cx))),
             )

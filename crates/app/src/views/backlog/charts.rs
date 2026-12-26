@@ -16,6 +16,7 @@ use crate::{
         donut::{self, Donut, Part},
     },
     motion,
+    scale::px,
     theme::Palette,
     ui::{
         self,
@@ -24,6 +25,7 @@ use crate::{
 };
 
 const WEEKS: u16 = 8;
+const PLOT: f32 = 126.;
 
 /// "About 2 sprints of work" for `points` at the team's pace, once it has one.
 fn work_left(points: u32, pace: Option<u32>) -> Option<String> {
@@ -53,18 +55,13 @@ fn size_card(
         card("backlog-size", title, &page)
             .h_full()
             .child(card_head((title, sub), div(), &page));
+    // As tall as the chart with its days, so the page stays put when that arrives.
+    let state = |text| none("backlog-size-state", text, &page).h(px(PLOT + 38.));
     let report = match model.insights(InsightsOf::Project(project)) {
         Insights::Ready(report) => report,
-        Insights::Loading => {
-            return shell.child(none(
-                "backlog-size-state",
-                "Working out the figures…",
-                &page,
-            ));
-        }
+        Insights::Loading => return shell.child(state("Working out the figures…")),
         Insights::Hidden => {
-            let text = "The history shows for members of this project.";
-            return shell.child(none("backlog-size-state", text, &page));
+            return shell.child(state("The history shows for members of this project."));
         }
     };
     let flow: Vec<_> = report
@@ -81,7 +78,7 @@ fn size_card(
         id: "backlog-weeks",
         label: format!("{title}, week by week"),
         play: project.to_string(),
-        plot: 126.,
+        plot: PLOT,
         look: Look::Filled(30.),
         grid: area::grid(top, |n| n.to_string()),
         steps: steps

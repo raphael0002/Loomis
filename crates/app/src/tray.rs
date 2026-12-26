@@ -1,20 +1,32 @@
-//! The Windows tray icon while your timer runs: its tooltip names the issue and the time so
-//! far, and its menu stops the timer or brings Loomis to the front. Only `main` installs it,
-//! so tests and other platforms never touch the shell.
+//! Your running timer in the Windows tray, where the tooltip names the task and the time so far,
+//! or in a Mac's menu bar, which shows both. Its menu stops the timer or brings Loomis to the
+//! front. Only `main` installs it, so tests and other platforms never touch the shell.
 use gpui_kit::{AnyWindowHandle, App, WeakEntity};
 
 use crate::views::Workspace;
 
-#[cfg(windows)]
-mod windows {
+/// What the running timer says.
+pub(crate) struct Running {
+    /// The task's key and the time so far: all a menu bar has room for.
+    #[cfg(target_os = "macos")]
+    pub(crate) brief: String,
+    /// The same with the task's title.
+    pub(crate) full: String,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+mod system {
     use std::sync::Arc;
 
     use gpui_kit::{AnyWindowHandle, App, Global, WeakEntity};
+    #[cfg(windows)]
+    use tray_icon::Icon;
     use tray_icon::{
-        Icon, TrayIcon, TrayIconBuilder,
+        TrayIcon, TrayIconBuilder,
         menu::{Menu, MenuEvent, MenuId, MenuItem},
     };
 
+    use super::Running;
     use crate::views::Workspace;
 
     const STOP: &str = "stop-timer";
@@ -23,13 +35,17 @@ mod windows {
     const TOOLTIP_MAX: usize = 120;
     /// `build.rs` embeds `assets/app.ico` as group icon 1, and the tray's white-ink and
     /// near-black icons as 2 and 3: a dark taskbar needs light ink, and the other way round.
+    #[cfg(windows)]
     const ICON_RESOURCE: u16 = 1;
+    #[cfg(windows)]
     const TRAY_LIGHT: u16 = 2;
+    #[cfg(windows)]
     const TRAY_DARK: u16 = 3;
 
     struct Tray {
         icon: Option<TrayIcon>,
         /// Which icon resource the tray holds now, to swap it with the theme.
+        #[cfg(windows)]
         icon_id: u16,
         /// The workspace and window the menu acts on.
         target: Option<(WeakEntity<Workspace>, AnyWindowHandle)>,
@@ -45,6 +61,7 @@ mod windows {
         })));
         cx.set_global(Tray {
             icon: None,
+            #[cfg(windows)]
             icon_id: ICON_RESOURCE,
             target: None,
         });
@@ -70,7 +87,7 @@ mod windows {
     }
 
     pub(super) fn show(
-        tooltip: Option<String>,
+        running: Option<&Running>,
         workspace: WeakEntity<Workspace>,
         window: AnyWindowHandle,
         cx: &mut App,
@@ -78,83 +95,99 @@ mod windows {
         if !cx.has_global::<Tray>() {
             return Ok(());
         }
-        // The taskbar's theme is the app's: light taskbar, dark ink, and the other way round.
-        let wanted = if crate::theme::palette(cx).mode == crate::theme::Mode::Light {
-            TRAY_DARK
-        } else {
-            TRAY_LIGHT
-        };
+        #[cfg(windows)]
+        let wanted = wanted_icon(cx);
         let tray = cx.global_mut::<Tray>();
-        let Some(tooltip) = tooltip else {
+        let Some(running) = running else {
             tray.icon = None;
             tray.target = None;
             return Ok(());
         };
-        let tooltip: String = tooltip.chars().take(TOOLTIP_MAX).collect();
         tray.target = Some((workspace, window));
-        let shown = match &tray.icon {
-            Some(icon) => {
-                // A theme change swaps the icon; a shell that refuses keeps the old one.
-                if tray.icon_id != wanted
-                    && let Ok(image) = Icon::from_resource(wanted, None)
-                    && icon.set_icon(Some(image)).is_ok()
-                {
-                    tray.icon_id = wanted;
+        if tray.icon.is_none() {
+            match build() {
+                Ok(icon) => {
+                    tray.icon = Some(icon);
+                    // As built: a second timer's icon must get the theme's ink again.
+                    #[cfg(windows)]
+                    {
+                        tray.icon_id = ICON_RESOURCE;
+                    }
                 }
-                icon.set_tooltip(Some(tooltip)).map_err(|e| e.to_string())
+                // A shell that refuses the icon once will refuse it again: report it once, stop
+                // trying.
+                Err(error) => {
+                    cx.remove_global::<Tray>();
+                    return Err(error);
+                }
             }
-            None => build(tooltip, wanted).map(|icon| {
-                tray.icon = Some(icon);
-                tray.icon_id = wanted;
-            }),
+        }
+        let Some(icon) = &tray.icon else {
+            return Ok(());
         };
-        // A shell that refuses the icon once will refuse it again: report it once, stop trying.
+        #[cfg(windows)]
+        if tray.icon_id != wanted
+            && let Ok(image) = Icon::from_resource(wanted, None)
+            && icon.set_icon(Some(image)).is_ok()
+        {
+            // A theme change swaps the icon; a shell that refuses keeps the old one.
+            tray.icon_id = wanted;
+        }
+        #[cfg(target_os = "macos")]
+        icon.set_title(Some(&running.brief));
+        let tooltip: String = running.full.chars().take(TOOLTIP_MAX).collect();
+        let shown = icon.set_tooltip(Some(tooltip)).map_err(|e| e.to_string());
         if shown.is_err() {
             cx.remove_global::<Tray>();
         }
         shown
     }
 
-    fn build(tooltip: String, icon_id: u16) -> Result<TrayIcon, String> {
+    /// The taskbar's theme is the app's: light taskbar, dark ink, and the other way round.
+    #[cfg(windows)]
+    fn wanted_icon(cx: &App) -> u16 {
+        if crate::theme::palette(cx).mode == crate::theme::Mode::Light {
+            TRAY_DARK
+        } else {
+            TRAY_LIGHT
+        }
+    }
+
+    fn build() -> Result<TrayIcon, String> {
         let menu = Menu::with_items(&[
             &MenuItem::with_id(STOP, "Stop timer", true, None),
             &MenuItem::with_id(OPEN, "Open Loomis", true, None),
         ])
         .map_err(|e| e.to_string())?;
-        // The app icon if a tray variant cannot be loaded: the tray still shows.
-        let image = Icon::from_resource(icon_id, None)
-            .or_else(|_| Icon::from_resource(ICON_RESOURCE, None))
-            .map_err(|e| e.to_string())?;
-        TrayIconBuilder::new()
-            .with_icon(image)
-            .with_tooltip(tooltip)
-            .with_menu(Box::new(menu))
-            .build()
-            .map_err(|e| e.to_string())
+        let tray = TrayIconBuilder::new().with_menu(Box::new(menu));
+        #[cfg(windows)]
+        let tray =
+            tray.with_icon(Icon::from_resource(ICON_RESOURCE, None).map_err(|e| e.to_string())?);
+        tray.build().map_err(|e| e.to_string())
     }
 }
 
-/// Sets up the tray for this run of the app; a no-op off Windows.
+/// Sets up the tray for this run of the app; a no-op where there is none.
 pub(crate) fn install(cx: &mut App) {
-    #[cfg(windows)]
-    windows::install(cx);
-    #[cfg(not(windows))]
+    #[cfg(any(windows, target_os = "macos"))]
+    system::install(cx);
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = cx;
 }
 
-/// Shows the tray icon with `tooltip` while a timer runs, and removes it with `None`. Does
+/// Shows what the timer says while one runs, and removes it with `None`. Does
 /// nothing unless `install` ran.
 pub(crate) fn show(
-    tooltip: Option<String>,
+    running: Option<&Running>,
     workspace: WeakEntity<Workspace>,
     window: AnyWindowHandle,
     cx: &mut App,
 ) -> Result<(), String> {
-    #[cfg(windows)]
-    return windows::show(tooltip, workspace, window, cx);
-    #[cfg(not(windows))]
+    #[cfg(any(windows, target_os = "macos"))]
+    return system::show(running, workspace, window, cx);
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let _ = (tooltip, workspace, window, cx);
+        let _ = (running, workspace, window, cx);
         Ok(())
     }
 }

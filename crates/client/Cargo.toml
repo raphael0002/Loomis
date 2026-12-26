@@ -10,6 +10,7 @@ publish.workspace = true
 futures-util.workspace = true
 base64.workspace = true
 getrandom.workspace = true
+jiff.workspace = true
 keyring-core.workspace = true
 domain.workspace = true
 protocol.workspace = true
@@ -30,6 +31,9 @@ serde_json.workspace = true
 server.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+rustls-native-certs.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-native-keyring-store.workspace = true

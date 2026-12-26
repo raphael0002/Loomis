@@ -1,5 +1,6 @@
 //! The issue panel: an open issue's title, properties and description beside the list. Picks
 //! and edits show at once and are sent through the engine; a refusal rolls them back.
+use crate::keys::hint;
 use std::collections::HashMap;
 
 use crate::scale::px;
@@ -40,7 +41,7 @@ pub(super) struct Panel {
     shown: String,
     description: Option<Editing>,
     /// One per `Property`, in its order: the current status chip, then the grid's fields.
-    properties: [FocusHandle; 10],
+    properties: [FocusHandle; 11],
     /// Sub-issue, attachment, status chip and label remove buttons, by id.
     sections: HashMap<Uuid, FocusHandle>,
     description_focus: FocusHandle,
@@ -142,6 +143,7 @@ pub(super) enum Property {
     Cycle,
     Due,
     Estimate,
+    Start,
 }
 
 /// Picker order.
@@ -618,6 +620,7 @@ impl Workspace {
             Property::Labels
             | Property::Milestone
             | Property::Cycle
+            | Property::Start
             | Property::Due
             | Property::Estimate => Aim::Field(property, ids),
             Property::Status
@@ -834,8 +837,8 @@ impl Workspace {
 
     /// Gives every issue in `ids` `value`, as one undo step.
     fn pick_all(&mut self, ids: &[IssueId], value: Value, cx: &mut Context<Self>) {
-        if let (&[id], Value::Due(Some(day))) = (ids, value)
-            && self.run_until(id, day, cx)
+        if let &[id] = ids
+            && self.run_dates(id, value, cx)
         {
             return;
         }
@@ -922,6 +925,11 @@ impl Workspace {
             Property::Labels => self.create_label(ids, text, cx),
             Property::Milestone => self.create_milestone(ids, text, cx),
             Property::Cycle => self.create_cycle(ids, text, cx),
+            Property::Start => {
+                if let Ok(day) = text.parse() {
+                    self.pick_all(ids, Value::Start(Some(day)), cx);
+                }
+            }
             Property::Due => {
                 if let Ok(day) = text.parse() {
                     self.pick_all(ids, Value::Due(Some(day)), cx);
@@ -1002,6 +1010,7 @@ impl Workspace {
             | Property::Parent
             | Property::Milestone
             | Property::Cycle
+            | Property::Start
             | Property::Due
             | Property::Estimate => return None,
         })
@@ -1062,6 +1071,10 @@ impl Workspace {
                 cycle: Some(Set::from_option(cycle)),
                 ..IssuePatch::default()
             }),
+            Value::Start(start) if start != issue.start => patch(IssuePatch {
+                start: Some(Set::from_option(start)),
+                ..IssuePatch::default()
+            }),
             Value::Due(due) if due != issue.due => patch(IssuePatch {
                 due: Some(Set::from_option(due)),
                 ..IssuePatch::default()
@@ -1082,6 +1095,7 @@ impl Workspace {
             | Value::Parent(_)
             | Value::Milestone(_)
             | Value::Cycle(_)
+            | Value::Start(_)
             | Value::Due(_)
             | Value::Estimate(_)
             | Value::Minutes(_)
@@ -1486,14 +1500,14 @@ fn footer(meta: String, done: bool, p: &theme::Palette) -> Div {
         )
         .child(
             ui::sheet_button("panel-archive", "Delete", false, p)
-                .accessibility_label("Delete, Ctrl+Delete")
+                .accessibility_label(hint("Delete, Ctrl+Delete"))
                 .text_color(page.bad_fg)
                 .child(ui::words("Delete"))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ArchiveIssue), cx)),
         )
         .child(
             ui::sheet_button("panel-done", label, true, p)
-                .accessibility_label(format!("{label}, Shift+D"))
+                .accessibility_label(format!("{label}, {}", crate::keys::label("shift-d")))
                 .px(px(14.))
                 .gap(px(6.))
                 .child(ui::icon(Icon::MarkDone, 13., page.onpri))
@@ -1720,6 +1734,7 @@ struct Grid {
     assignee: Option<(SharedString, usize)>,
     priority: Priority,
     /// The date, how far off it is, and whether that is late.
+    start: Option<String>,
     due: Option<(String, String, bool)>,
     estimate: Option<u16>,
     sprint: String,
@@ -1784,6 +1799,7 @@ impl Grid {
             issue: issue.id,
             assignee,
             priority: issue.priority,
+            start: issue.start.map(planning::long_date),
             due,
             estimate: issue.estimate,
             sprint,
@@ -1795,7 +1811,7 @@ impl Grid {
 
     fn render(
         self,
-        focus: &[FocusHandle; 10],
+        focus: &[FocusHandle; 11],
         sections: &mut HashMap<Uuid, FocusHandle>,
         p: &theme::Palette,
         cx: &mut Context<Workspace>,
@@ -1851,6 +1867,11 @@ impl Grid {
             .child(grid_row("Assignee", assignee, &page))
             .child(grid_row("Priority", priority, &page))
             .child(grid_row(
+                "Start date",
+                start_field(self.start, &focus[10], p, cx),
+                &page,
+            ))
+            .child(grid_row(
                 "Due date",
                 due_field(self.due, &focus[8], p, cx),
                 &page,
@@ -1893,6 +1914,28 @@ fn select(
     .children(lead)
     .child(div().flex_1().min_w_0().truncate().child(value))
     .child(ui::icon(Icon::ChevronDown, 14., tokens::page(p.mode).mu))
+}
+
+/// The day work starts, as wide as the due date below it.
+fn start_field(
+    start: Option<String>,
+    focus: &FocusHandle,
+    p: &theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let text = start.unwrap_or_else(|| "No start date".to_owned());
+    div().flex().child(
+        field(
+            "property-Start date",
+            format!("Start date: {text}"),
+            focus,
+            p,
+        )
+        .w(px(170.))
+        .on_click(opens(Property::Start, cx))
+        .child(div().flex_1().truncate().child(text))
+        .child(ui::icon(Icon::Due, 14., tokens::page(p.mode).mu)),
+    )
 }
 
 /// The due date in a 170 px field, then how far off it is, red once late (`Main.dc.html:227`).

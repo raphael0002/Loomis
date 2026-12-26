@@ -1,5 +1,6 @@
 //! Settings' General, the workspace's own defaults, and Preferences, which change the app on this
 //! computer only.
+use crate::keys::hint;
 use client::Prefs;
 use domain::{Level, Permission, RoleKind, can_run_workspace, can_save_role};
 use gpui_kit::{
@@ -282,7 +283,7 @@ fn behavior(
     window: &Window,
     cx: &mut Context<Workspace>,
 ) -> Div {
-    let line = "Ctrl with + or \u{2212} changes it anywhere";
+    let line = hint("Ctrl with + or \u{2212} changes it anywhere");
     let size = kit::setting("Interface size", line, true, page);
     let size = size.child(zoom(this, page, window, cx));
     let (name, line) = (

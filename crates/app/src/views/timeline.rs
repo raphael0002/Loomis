@@ -23,6 +23,7 @@ use protocol::Op;
 
 use super::{
     OpenTimeline, Workspace,
+    picker::Value,
     planning::today,
     sprints::{kit, menu::Menus},
 };
@@ -543,15 +544,28 @@ impl Workspace {
         ])
     }
 
-    /// Ends a task's bar on `day` with what is linked after it; false away from this page.
-    pub(super) fn run_until(&mut self, id: IssueId, day: Day, cx: &mut Context<Self>) -> bool {
+    /// Starts or ends a task's bar on the picked day with what is linked after it; false away
+    /// from this page, and for any other pick.
+    pub(super) fn run_dates(&mut self, id: IssueId, value: Value, cx: &mut Context<Self>) -> bool {
         let item = PlanItem::Issue(id);
-        let Some(span) = self.span_of(item).filter(|_| self.may_plan_timeline()) else {
+        if self.span_of(item).is_none() || !self.may_plan_timeline() {
             return false;
+        }
+        let to = {
+            let model = self.engine.model();
+            model.issue(id).and_then(|issue| match value {
+                Value::Due(Some(end)) => Some(Span {
+                    start: model.start_by(issue, end, today()).unwrap_or(end),
+                    end,
+                }),
+                Value::Start(Some(start)) => {
+                    domain::due_for(start, issue.due).map(|end| Span { start, end })
+                }
+                _ => None,
+            })
         };
-        let to = Span {
-            start: span.start.min(day),
-            end: day,
+        let Some(to) = to else {
+            return false;
         };
         self.move_bar(item, to, Said::Runs, cx);
         true
@@ -592,7 +606,7 @@ impl Workspace {
         };
         let delta = event.delta.pixel_delta(px(20.));
         let (dx, dy) = (design(delta.x), design(delta.y));
-        if event.modifiers.control {
+        if event.modifiers.secondary(cx) {
             if dy == 0. {
                 return;
             }

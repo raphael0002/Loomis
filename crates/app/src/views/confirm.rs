@@ -49,7 +49,7 @@ pub(super) fn ask(
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             let pressed = &event.keystroke;
             let answers = KEYS.contains(&pressed.key.as_str())
-                && !(pressed.modifiers.control || pressed.modifiers.alt);
+                && !(pressed.modifiers.secondary(cx) || pressed.modifiers.alt);
             if window.window_handle() == here && !answers {
                 cx.stop_propagation();
             }

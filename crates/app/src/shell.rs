@@ -1,14 +1,12 @@
 //! The window's top level: the sign-in screen or the workspace. Owns the session: silent start
 //! from the cache, token refresh, sign-out.
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use crate::scale::px;
-use client::{Auth, AuthError, Cache, Config, Engine, Prefs, TokenStore};
-use domain::{UserId, WorkspaceId};
+use client::{
+    Auth, AuthError, Cache, Config, Ended, Engine, HOSTED_SERVER, LastSession, Prefs, TokenStore,
+    address, cache_path, forget, keep_fresh, prefs_path,
+};
 use gpui_kit::{
     Animation, AnimationExt as _, Div, Entity, FocusHandle, FontWeight, Role, SharedString,
     Subscription, Task, TimedTransformation, Transformation, Window,
@@ -28,7 +26,6 @@ use tokio::{
     sync::{Notify, mpsc},
     task::AbortHandle,
 };
-use uuid::Uuid;
 
 mod film;
 mod showcase;
@@ -36,8 +33,7 @@ mod showcase;
 use crate::{
     icons::Icon,
     motion,
-    paths::{cache_path, prefs_path, save_server},
-    session::{Ended, forget, keep_fresh},
+    paths::save_server,
     theme,
     ui::{self, tokens},
     views::{Dismiss, FocusNext, FocusPrevious, ToggleTheme, Workspace, WorkspaceEvent},
@@ -76,7 +72,7 @@ impl Profile {
             })?;
         let entry = |key: &str| {
             TokenStore::new(&store, key).map_err(|error| {
-                format!("Loomis could not reach the Windows credential store: {error}")
+                format!("Loomis could not reach the place this computer keeps sign-ins: {error}")
             })
         };
         Ok(Self {
@@ -89,61 +85,6 @@ impl Profile {
             auth,
             runtime,
         })
-    }
-}
-
-/// A typed server address in full: https, or http for this computer, unless it says; no slash at
-/// the end.
-fn address(typed: &str) -> String {
-    let typed = typed.trim().trim_end_matches('/');
-    if typed.contains("://") {
-        return typed.to_owned();
-    }
-    let local = ["127.0.0.1", "localhost", "[::1]"].iter().any(|host| {
-        typed
-            .strip_prefix(host)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/']))
-    });
-    format!("{}://{typed}", if local { "http" } else { "https" })
-}
-
-/// Who signed in last on this profile, so the next start opens the cache before the network.
-#[derive(Clone)]
-pub(crate) struct LastSession {
-    pub(crate) workspace: WorkspaceId,
-    pub(crate) user: UserId,
-    pub(crate) workspace_name: String,
-    pub(crate) user_name: String,
-}
-
-impl LastSession {
-    pub(crate) fn path(dir: &Path) -> PathBuf {
-        dir.join("last")
-    }
-
-    fn load(dir: &Path) -> Option<Self> {
-        let text = std::fs::read_to_string(Self::path(dir)).ok()?;
-        let mut lines = text.lines();
-        Some(Self {
-            workspace: WorkspaceId::from_uuid(lines.next()?.parse::<Uuid>().ok()?),
-            user: UserId::from_uuid(lines.next()?.parse::<Uuid>().ok()?),
-            workspace_name: lines.next()?.to_owned(),
-            user_name: lines.next()?.to_owned(),
-        })
-    }
-
-    pub(crate) fn save(&self, dir: &Path) -> std::io::Result<()> {
-        let one_line = |s: &str| s.replace(['\r', '\n'], " ");
-        std::fs::write(
-            Self::path(dir),
-            format!(
-                "{}\n{}\n{}\n{}\n",
-                self.workspace.as_uuid(),
-                self.user.as_uuid(),
-                one_line(&self.workspace_name),
-                one_line(&self.user_name)
-            ),
-        )
     }
 }
 
@@ -478,7 +419,7 @@ impl Shell {
         };
         if server != old.server {
             // It names a workspace on the old server. A missing file is the goal.
-            let _ = std::fs::remove_file(LastSession::path(&old.dir));
+            let _ = LastSession::remove(&old.dir);
         }
         let unsaved = save_server(&profile.dir, &server)
             .err()
@@ -535,7 +476,7 @@ impl Shell {
         self.server = None;
         let profile = Arc::clone(&self.profile);
         let signing_in = self.profile.runtime.spawn(async move {
-            let device = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Desktop".into());
+            let device = device_name();
             let tokens = profile
                 .auth
                 .sign_in(provider, &device, open_browser)
@@ -648,7 +589,7 @@ impl Shell {
             Screen::SignIn { .. } => None,
         };
         // A missing file is the goal; any other failure leaves only names behind, no data.
-        let _ = std::fs::remove_file(LastSession::path(&self.profile.dir));
+        let _ = LastSession::remove(&self.profile.dir);
         let profile = Arc::clone(&self.profile);
         // The engine closes the cache when the workspace view is released; retry until then.
         cx.spawn(async move |_, cx| {
@@ -716,6 +657,12 @@ pub(crate) fn browsable(url: &str) -> bool {
         }),
         None => false,
     }
+}
+
+/// What the device list calls this computer.
+fn device_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .unwrap_or_else(|_| if crate::keys::MAC { "Mac" } else { "Desktop" }.into())
 }
 
 /// Opens `url` in the default browser.
@@ -818,6 +765,21 @@ impl Shell {
                         .on_click(cx.listener(|this, _, window, cx| this.edit_server(window, cx))),
                 );
         };
+        let hosted = (self.profile.server != HOSTED_SERVER).then(|| {
+            ui::text_button("hosted-server", "Use the hosted server")
+                .debug_selector(|| "hosted-server".to_owned())
+                .ghost()
+                .text_color(p.text)
+                .small()
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if let Some(field) = &this.server {
+                        field.input.update(cx, |input, cx| {
+                            input.set_value(HOSTED_SERVER, window, cx);
+                            input.focus(window, cx);
+                        });
+                    }
+                }))
+        });
         line.flex_col()
             .gap(px(10.))
             .child(ui::field(
@@ -831,8 +793,10 @@ impl Shell {
             .child(
                 div()
                     .flex()
-                    .justify_end()
+                    .items_center()
                     .gap(px(8.))
+                    .children(hosted)
+                    .child(div().flex_1())
                     .child(ui::cancel_button("cancel-server", &field.cancel))
                     .child(
                         ui::main_button("save-server", "Save", &field.save).on_click(

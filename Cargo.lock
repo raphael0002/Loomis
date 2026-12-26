@@ -288,6 +288,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 name = "app"
 version = "0.1.0"
 dependencies = [
+ "apple-native-keyring-store",
  "axum",
  "client",
  "domain",
@@ -306,6 +307,17 @@ dependencies = [
  "tray-icon",
  "uuid",
  "windows-native-keyring-store",
+]
+
+[[package]]
+name = "apple-native-keyring-store"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02e465454e78fda6f7cd9dab7eb47518ca28c59b1bc392ca865af61452741dd3"
+dependencies = [
+ "keyring-core",
+ "log",
+ "security-framework",
 ]
 
 [[package]]
@@ -1148,11 +1160,13 @@ dependencies = [
  "domain",
  "futures-util",
  "getrandom 0.4.4",
+ "jiff 1.1.1",
  "keyring-core",
  "proptest",
  "protocol",
  "reqwest",
  "rusqlite",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "server",
@@ -4790,6 +4804,24 @@ dependencies = [
  "log",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "mobile"
+version = "0.1.0"
+dependencies = [
+ "client",
+ "domain",
+ "jni",
+ "keyring-core",
+ "protocol",
+ "serde",
+ "serde_json",
+ "server",
+ "sha2 0.11.3",
+ "sqlx",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

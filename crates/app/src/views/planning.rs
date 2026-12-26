@@ -1,5 +1,6 @@
 //! Labels, parent, milestone, due date and estimate; archive, restore and purge; attachments.
 //! Views and view state only: the rules come from `domain`, every write goes through the engine.
+use crate::keys::hint;
 use std::{cell::RefCell, collections::HashMap, path::Path};
 
 use crate::scale::px;
@@ -328,6 +329,11 @@ fn offer_due(query: &str) -> Option<String> {
     Some(format!("Due {}", date_text(day, today())))
 }
 
+fn offer_start(query: &str) -> Option<String> {
+    let day: Day = query.parse().ok()?;
+    Some(format!("Starts {}", date_text(day, today())))
+}
+
 fn offer_target(query: &str) -> Option<String> {
     let day: Day = query.parse().ok()?;
     Some(format!("Target {}", date_text(day, today())))
@@ -455,6 +461,7 @@ impl Workspace {
                     typed: self.may(id, Action::ManageProject).then_some(typed),
                 }
             }
+            Property::Start => start_options(issue),
             Property::Due => {
                 let mut options = due_options(issue);
                 if let Some(days) = self.timeline_due(id) {
@@ -764,7 +771,7 @@ impl Workspace {
         }
         if !archived {
             return self.show_toast(
-                "Delete the task first with Ctrl+Delete. Only archived tasks can be deleted for good.",
+                hint("Delete the task first with Ctrl+Delete. Only archived tasks can be deleted for good."),
                 cx,
             );
         }
@@ -940,8 +947,8 @@ fn parent_options(model: &client::Model, issue: &IssueRow) -> Options {
     }
 }
 
-/// `none`, then today, tomorrow and one and two weeks on, each carrying its day as a due date.
-fn day_choices(none: &'static str) -> Vec<Choice> {
+/// `none`, then today, tomorrow and one and two weeks on, each carrying its day as `value`.
+fn day_choices(none: &'static str, value: fn(Option<Day>) -> Value) -> Vec<Choice> {
     let today = today();
     let presets = [
         ("Today", 0),
@@ -949,11 +956,11 @@ fn day_choices(none: &'static str) -> Vec<Choice> {
         ("In a week", 7),
         ("In two weeks", 14),
     ];
-    let mut choices = vec![plain(none, Value::Due(None))];
+    let mut choices = vec![plain(none, value(None))];
     choices.extend(presets.iter().map(|(name, days)| {
         let day = today.plus(*days);
         let label = format!("{name} · {}", date_text(day, today));
-        plain(label, Value::Due(Some(day)))
+        plain(label, value(Some(day)))
     }));
     choices
 }
@@ -962,11 +969,25 @@ fn day_choices(none: &'static str) -> Vec<Choice> {
 fn due_options(issue: &IssueRow) -> Options {
     Options {
         title: "Due date",
-        choices: day_choices("No due date"),
+        choices: day_choices("No due date", Value::Due),
         current: Some(Value::Due(issue.due)),
         checked: None,
         typed: Some(Typed {
             offer: std::rc::Rc::new(offer_due),
+            hint: "Or type a date as YYYY-MM-DD.",
+        }),
+    }
+}
+
+/// As `due_options`, for the day work starts.
+fn start_options(issue: &IssueRow) -> Options {
+    Options {
+        title: "Start date",
+        choices: day_choices("No start date", Value::Start),
+        current: Some(Value::Start(issue.start)),
+        checked: None,
+        typed: Some(Typed {
+            offer: std::rc::Rc::new(offer_start),
             hint: "Or type a date as YYYY-MM-DD.",
         }),
     }
@@ -1024,7 +1045,7 @@ impl Workspace {
         self.show_picker(Aim::MilestoneTarget(id), window, cx, |window, cx| {
             Picker::new(
                 format!("Target date for {name}"),
-                day_choices("No target date"),
+                day_choices("No target date", Value::Due),
                 Value::Due(target),
                 window,
                 cx,
@@ -1145,11 +1166,9 @@ pub(super) fn render_sections(
                 .child("Attachments"),
         )
         .children(files)
-        .child(
-            div().flex().child(
-                ui::action_button("attach-file", "Attach file", "Shift+A", AttachFile).ghost(),
-            ),
-        )
+        .child(div().flex().child(
+            ui::action_button("attach-file", "Attach file", hint("Shift+A"), AttachFile).ghost(),
+        ))
         .into_any_element()
 }
 

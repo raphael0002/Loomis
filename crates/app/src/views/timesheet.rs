@@ -1,5 +1,6 @@
 //! Timesheet (G then T): your week (`Timesheet.dc.html`). Week is a grid you type hours into,
 //! Calendar its entries on their hours, Team approvals the weeks an admin decides.
+use crate::keys::hint;
 use std::collections::HashMap;
 
 use domain::{
@@ -234,7 +235,7 @@ impl Workspace {
             Open::Entry(_) | Open::New => return,
             Open::Task | Open::Add if choices.is_empty() => {
                 return self.show_toast(
-                    "No other task is assigned to you. Shift+T logs time on any task.",
+                    hint("No other task is assigned to you. Shift+T logs time on any task."),
                     cx,
                 );
             }

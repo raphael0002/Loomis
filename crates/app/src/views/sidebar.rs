@@ -2,6 +2,7 @@
 //! projects as a tree (each opens to its pages and milestones), the timer card, the workspace
 //! switcher and the account. Ctrl+\ collapses it to a 68 px rail; the left edge then peeks the
 //! whole sidebar over the content. Its right edge drags between `MIN_WIDTH` and `MAX_WIDTH`.
+use crate::keys::hint;
 use crate::ui::tokens;
 use std::{
     collections::{HashMap, HashSet},
@@ -694,8 +695,8 @@ fn top(this: &Workspace, p: &theme::Palette) -> Div {
         .id("collapse-sidebar")
         .debug_selector(|| "collapse-sidebar".to_owned())
         .role(Role::Button)
-        .aria_label("Collapse sidebar, Ctrl+\\")
-        .aria_keyshortcuts("Control+\\")
+        .aria_label(hint("Collapse sidebar, Ctrl+\\"))
+        .aria_keyshortcuts(crate::keys::aria("Control+\\"))
         .track_focus(&this.sidebar.collapse);
     div()
         .flex_none()
@@ -723,7 +724,7 @@ fn top(this: &Workspace, p: &theme::Palette) -> Div {
                     16.,
                     tokens::sidebar(p.mode).mu,
                 )),
-            "Collapse sidebar  Ctrl+\\",
+            hint("Collapse sidebar  Ctrl+\\"),
         ))
 }
 
@@ -912,7 +913,7 @@ fn plain_pages(
         page(
             "insights-entry",
             "Insights",
-            "Insights, Ctrl+Shift+I".to_owned(),
+            hint("Insights, Ctrl+Shift+I").to_owned(),
             Icon::Insights,
             this.insights.is_some(),
             &stops[5],
@@ -924,7 +925,7 @@ fn plain_pages(
     .chain([page(
         "settings-entry",
         "Settings",
-        "Settings, Ctrl+Shift+M".to_owned(),
+        hint("Settings, Ctrl+Shift+M").to_owned(),
         Icon::Settings,
         this.people.is_some(),
         &stops[7],
@@ -1232,13 +1233,13 @@ fn account_menu(this: &Workspace, p: &theme::Palette, cx: &Context<Workspace>) -
         .child(row(
             0,
             ("account-settings", Icon::Settings, "Settings"),
-            "Ctrl+Shift+M",
+            hint("Ctrl+Shift+M"),
             Box::new(OpenPeople),
         ))
         .child(row(
             1,
             ("account-theme", theme_icon, theme_name),
-            "Ctrl+Shift+L",
+            hint("Ctrl+Shift+L"),
             Box::new(ToggleTheme),
         ))
         .child(title_bar::rule(p))

@@ -1,0 +1,840 @@
+//! The running app: one thread owns the session and answers calls in the order they came.
+//! Sign-in and other waits happen beside it and come back as `Mail`.
+use std::{
+    collections::{HashMap, hash_map::DefaultHasher},
+    hash::{Hash as _, Hasher as _},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
+
+use client::{
+    Auth, AuthError, Cache, Config, Connection, Ended, Engine, HOSTED_SERVER, LastSession,
+    OUTBOX_MAX, TokenStore, Trouble, address, cache_path, forget, keep_fresh,
+};
+use domain::{UserId, WorkspaceId};
+use protocol::{Me, Op, Provider, RejectCode, Tokens};
+use serde_json::Value;
+use tokio::{
+    runtime::Runtime,
+    sync::{Notify, mpsc},
+    task::{AbortHandle, JoinHandle},
+};
+
+use crate::{
+    message::{Call, Event, Link, Person, Reply, Screen, Session, WorkspaceChoice},
+    screens::View,
+    vault,
+    writes::{create_project, create_task, ops},
+};
+
+/// How often a screen is read again though nothing arrived: the day may have turned.
+const TICK: Duration = Duration::from_secs(60);
+const UNDO_STEPS: usize = 50;
+
+/// What the phone does for Rust. Called from Rust's own threads.
+pub trait Host: Send + Sync + 'static {
+    fn reply(&self, id: i64, reply: &[u8]);
+    fn event(&self, event: &[u8]);
+    /// Opens `url` in the browser; false when it could not.
+    fn browse(&self, url: &str) -> bool;
+    fn secret(&self, key: &str) -> Option<String>;
+    /// Keeps a secret, or drops it with `None`; false when it could not.
+    fn keep(&self, key: &str, value: Option<&str>) -> bool;
+}
+
+pub struct App {
+    mail: mpsc::UnboundedSender<Mail>,
+}
+
+impl App {
+    /// Starts Loomis with its files in `dir`, and signs in again whoever was signed in. An `Err`
+    /// is shown to the person as it is.
+    pub fn open(dir: PathBuf, device: String, host: Arc<dyn Host>) -> Result<Self, String> {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("Loomis cannot keep its files: {e}"))?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| format!("Loomis could not start: {e}"))?;
+        let (mail, inbox) = mpsc::unbounded_channel();
+        let desk = Desk {
+            dir,
+            device,
+            store: vault::store(Arc::clone(&host)),
+            host,
+            runtime,
+            mail: mail.clone(),
+            account: None,
+            live: None,
+            signing_in: None,
+            round: 0,
+            reason: None,
+            before: None,
+            screens: Vec::new(),
+            sent: HashMap::new(),
+            undo: Vec::new(),
+        };
+        std::thread::Builder::new()
+            .name("loomis".into())
+            .spawn(move || desk.run(inbox))
+            .map_err(|e| format!("Loomis could not start: {e}"))?;
+        Ok(Self { mail })
+    }
+
+    /// Takes a `Call` as JSON; `Host::reply` gets the answer under the same `id`.
+    pub fn call(&self, id: i64, call: &[u8]) {
+        let mail = match serde_json::from_slice(call) {
+            Ok(call) => Mail::Call(id, call),
+            Err(error) => Mail::Answer(id, Err(format!("Loomis did not understand: {error}"))),
+        };
+        // Closed only while the process ends.
+        let _ = self.mail.send(mail);
+    }
+}
+
+const SIGN_IN: &str = "Sign in first.";
+
+type Answer = Result<Done, String>;
+
+/// What a call came to.
+struct Done {
+    value: Value,
+    undo: bool,
+}
+
+const DONE: Done = Done {
+    value: Value::Null,
+    undo: false,
+};
+
+fn done(value: impl serde::Serialize) -> Answer {
+    let value = serde_json::to_value(value).map_err(|e| e.to_string())?;
+    Ok(Done { value, undo: false })
+}
+
+enum Mail {
+    Call(i64, Call),
+    Answer(i64, Answer),
+    /// Something on a screen may have changed.
+    Changed,
+    /// The numbers say which sign-in or session it is about: one given up is ignored.
+    SignedIn(u64, i64, Result<Box<SignedIn>, String>),
+    Token(u64, String),
+    Workspaces(u64, Vec<WorkspaceChoice>),
+    Ended(u64),
+}
+
+struct SignedIn {
+    site: Arc<Site>,
+    tokens: Tokens,
+    me: Me,
+}
+
+/// One Loomis server, and this phone's sign-in there.
+struct Site {
+    server: String,
+    auth: Auth,
+    tokens: TokenStore,
+}
+
+/// Who is signed in, whichever workspace is open: switching leaves all of this alone, because a
+/// refresh token used twice ends the session.
+struct Account {
+    site: Arc<Site>,
+    user: UserId,
+    /// Empty until the first refresh after a start.
+    access: String,
+    workspaces: Vec<WorkspaceChoice>,
+    /// Asks for a new access token now.
+    wake: Arc<Notify>,
+    refreshing: JoinHandle<()>,
+}
+
+/// An open workspace.
+struct Live {
+    engine: Engine,
+    last: LastSession,
+    watching: AbortHandle,
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.watching.abort();
+    }
+}
+
+struct Desk {
+    dir: PathBuf,
+    device: String,
+    store: Arc<keyring_core::CredentialStore>,
+    host: Arc<dyn Host>,
+    runtime: Runtime,
+    mail: mpsc::UnboundedSender<Mail>,
+    account: Option<Account>,
+    live: Option<Live>,
+    /// The call waiting for the browser.
+    signing_in: Option<(i64, AbortHandle)>,
+    /// Counts sign-ins, those under way too.
+    round: u64,
+    /// Why the last session ended, for the sign-in screen, and where it was.
+    reason: Option<String>,
+    before: Option<WorkspaceId>,
+    screens: Vec<Screen>,
+    /// A digest of what was last sent for each screen; `None` is the session.
+    sent: HashMap<Option<Screen>, u64>,
+    undo: Vec<Vec<Op>>,
+}
+
+impl Desk {
+    fn run(mut self, mut inbox: mpsc::UnboundedReceiver<Mail>) {
+        self.resume();
+        self.publish();
+        while let Some(mail) = inbox.blocking_recv() {
+            self.handle(mail);
+            // Everything already waiting goes into the same round of drawing.
+            while let Ok(mail) = inbox.try_recv() {
+                self.handle(mail);
+            }
+            self.publish();
+        }
+    }
+
+    fn handle(&mut self, mail: Mail) {
+        match mail {
+            Mail::Call(id, call) => {
+                if let Some(answer) = self.call(id, call) {
+                    self.answer(id, answer);
+                }
+            }
+            Mail::Answer(id, answer) => self.answer(id, answer),
+            Mail::Changed => self.notices(),
+            Mail::SignedIn(round, id, result) => {
+                if round == self.round && self.signing_in.take().is_some() {
+                    let answer = result.and_then(|signed| self.signed_in(*signed));
+                    self.answer(id, answer);
+                }
+            }
+            Mail::Token(round, token) => {
+                if let Some(account) = self.account.as_mut().filter(|_| round == self.round) {
+                    if let Some(live) = &self.live {
+                        live.engine.set_token(token.clone());
+                    }
+                    account.access = token;
+                    // With each one: a token replaced at once is refused the list.
+                    self.load_workspaces();
+                }
+            }
+            Mail::Workspaces(round, workspaces) => {
+                if let Some(account) = self.account.as_mut().filter(|_| round == self.round) {
+                    account.workspaces = workspaces;
+                }
+            }
+            Mail::Ended(round) if round == self.round => {
+                let waiting = self.live.as_ref().map_or(0, |l| l.engine.model().waiting());
+                let kept = match waiting {
+                    0 => String::new(),
+                    1 => " 1 change is kept on this phone and goes out then.".into(),
+                    n => format!(" {n} changes are kept on this phone and go out then."),
+                };
+                self.close(Some(format!("Your session ended. Sign in again.{kept}")));
+            }
+            Mail::Ended(_) => {}
+        }
+    }
+
+    fn answer(&self, id: i64, answer: Answer) {
+        let reply = match answer {
+            Ok(done) => Reply {
+                error: None,
+                value: done.value,
+                undo: done.undo,
+            },
+            Err(error) => Reply {
+                error: Some(error),
+                value: Value::Null,
+                undo: false,
+            },
+        };
+        if let Ok(bytes) = serde_json::to_vec(&reply) {
+            self.host.reply(id, &bytes);
+        }
+    }
+
+    // --- sessions
+
+    fn site(&self, server: &str) -> Result<Arc<Site>, String> {
+        let server = address(server);
+        let auth = Auth::new(&server)
+            .ok()
+            .filter(|_| !server.contains(['@', '?', '#']))
+            .ok_or("That is not a server Loomis can use. It must start with https://.")?;
+        let tokens = TokenStore::new(&self.store, &format!("default@{server}"))
+            .map_err(|e| e.to_string())?;
+        Ok(Arc::new(Site {
+            server,
+            auth,
+            tokens,
+        }))
+    }
+
+    fn server_file(&self) -> PathBuf {
+        self.dir.join("server")
+    }
+
+    fn server(&self) -> String {
+        std::fs::read_to_string(self.server_file())
+            .ok()
+            .filter(|server| !server.is_empty())
+            .unwrap_or_else(|| HOSTED_SERVER.into())
+    }
+
+    /// Opens the last session from the cache; its first refresh brings the connection.
+    fn resume(&mut self) {
+        let Some(last) = LastSession::load(&self.dir) else {
+            return;
+        };
+        let Ok(site) = self.site(&self.server()) else {
+            return;
+        };
+        let Ok(Some(refresh)) = site.tokens.load() else {
+            return;
+        };
+        let here = WorkspaceChoice {
+            id: last.workspace,
+            name: last.workspace_name.clone(),
+        };
+        self.enter(site, last.user, String::new(), vec![here], (refresh, 0));
+        if let Err(error) = self.open(last) {
+            self.leave();
+            self.reason = Some(error);
+        }
+    }
+
+    fn signed_in(&mut self, signed: SignedIn) -> Answer {
+        let SignedIn { site, tokens, me } = signed;
+        let choices = choices(&me);
+        let Some(workspace) = opening(&choices, self.before) else {
+            self.revoke(site, tokens.access_token);
+            return Err(
+                "Your account is not in a workspace yet. Ask an admin to invite you.".into(),
+            );
+        };
+        let last = LastSession {
+            workspace: workspace.id,
+            user: me.user,
+            workspace_name: workspace.name.clone(),
+            user_name: me.name.clone(),
+        };
+        // Without these the session still works now; the next start asks to sign in again.
+        let kept = site.tokens.save(&tokens.refresh_token).is_ok()
+            && last.save(&self.dir).is_ok()
+            && std::fs::write(self.server_file(), &site.server).is_ok();
+        let refresh = (tokens.refresh_token, tokens.access_expires_in);
+        self.enter(site, me.user, tokens.access_token, choices, refresh);
+        if let Err(error) = self.open(last) {
+            self.close(None);
+            return Err(error);
+        }
+        self.before = None;
+        if !kept {
+            self.notice(
+                "Loomis could not remember this sign-in. You will sign in again next time.",
+            );
+        }
+        Ok(DONE)
+    }
+
+    /// Takes up a sign-in and keeps its access token fresh.
+    fn enter(
+        &mut self,
+        site: Arc<Site>,
+        user: UserId,
+        access: String,
+        workspaces: Vec<WorkspaceChoice>,
+        (refresh, expires_in): (String, u32),
+    ) {
+        self.round += 1;
+        let (mail, round) = (self.mail.clone(), self.round);
+        let wake = Arc::new(Notify::new());
+        let (here, woken) = (Arc::clone(&site), Arc::clone(&wake));
+        let refreshing = self.runtime.spawn(async move {
+            let (fresh, mut tokens) = mpsc::unbounded_channel();
+            let hand_on = async {
+                while let Some(token) = tokens.recv().await {
+                    let _ = mail.send(Mail::Token(round, token));
+                }
+            };
+            tokio::select! {
+                ended = keep_fresh(&here.auth, &here.tokens, refresh, expires_in, &fresh, &woken) => {
+                    if ended == Ended::SignedOut {
+                        let _ = mail.send(Mail::Ended(round));
+                    }
+                }
+                () = hand_on => {}
+            }
+        });
+        self.account = Some(Account {
+            site,
+            user,
+            access,
+            workspaces,
+            wake,
+            refreshing,
+        });
+    }
+
+    /// Lets go of the sign-in, once nothing can save a token for it any more.
+    fn leave(&mut self) -> Option<Account> {
+        let mut account = self.account.take()?;
+        self.round += 1;
+        account.refreshing.abort();
+        // Canceled is what it should be.
+        let _ = self.runtime.block_on(&mut account.refreshing);
+        Some(account)
+    }
+
+    /// Opens a workspace of the account from its cache, in place of the one that is open.
+    fn open(&mut self, last: LastSession) -> Result<(), String> {
+        let account = self.account.as_ref().ok_or(SIGN_IN)?;
+        let site = &account.site;
+        let cache = cache_path(&self.dir, &site.server, last.workspace, last.user);
+        let config = Config {
+            server: site.server.clone(),
+            workspace: last.workspace,
+            user: last.user,
+            token: account.access.clone(),
+        };
+        let engine = Cache::open(&cache)
+            .map_err(client::EngineError::from)
+            .and_then(|store| Engine::start(config, store))
+            .map_err(|e| format!("Loomis cannot open its local copy: {e}"))?;
+        let mut status = engine.watch();
+        let (mail, wake) = (self.mail.clone(), Arc::clone(&account.wake));
+        let watching = self.runtime.spawn(async move {
+            let mut before = Connection::Connecting;
+            loop {
+                if let Ok(Err(_)) = tokio::time::timeout(TICK, status.changed()).await {
+                    return;
+                }
+                let now = status.borrow_and_update().connection;
+                if now == Connection::NeedsAuth && before != now {
+                    wake.notify_one();
+                }
+                before = now;
+                if mail.send(Mail::Changed).is_err() {
+                    return;
+                }
+            }
+        });
+        self.live = Some(Live {
+            engine,
+            last,
+            watching: watching.abort_handle(),
+        });
+        self.reason = None;
+        self.undo.clear();
+        self.sent.clear();
+        self.follow();
+        Ok(())
+    }
+
+    fn load_workspaces(&self) {
+        let Some(account) = &self.account else {
+            return;
+        };
+        let (site, access) = (Arc::clone(&account.site), account.access.clone());
+        let (mail, round) = (self.mail.clone(), self.round);
+        self.runtime.spawn(async move {
+            // Offline, the switcher shows what it knew.
+            if let Ok(me) = site.auth.me(&access).await {
+                let _ = mail.send(Mail::Workspaces(round, choices(&me)));
+            }
+        });
+    }
+
+    /// Ends a session on the server; offline it runs out there by itself.
+    fn revoke(&self, site: Arc<Site>, access: String) {
+        if !access.is_empty() {
+            self.runtime
+                .spawn(async move { site.auth.sign_out(&access).await });
+        }
+    }
+
+    /// Ends the session on this phone. One the server ended gives a `reason` and leaves what the
+    /// server never got, for the same person's next sign-in.
+    fn close(&mut self, reason: Option<String>) {
+        let Some(account) = self.leave() else {
+            return;
+        };
+        // Dropping it closes the cache, so the file can go.
+        let open = self.live.take().map(|live| live.last.workspace);
+        let ended = reason.is_some();
+        self.before = open.filter(|_| ended);
+        // A missing file is the goal; any other failure leaves only names behind.
+        let _ = LastSession::remove(&self.dir);
+        let site = &account.site;
+        let mut forgotten = site.tokens.clear().is_ok();
+        let spaces = account.workspaces.iter().map(|space| space.id);
+        let mut spaces: Vec<_> = spaces.chain(open).collect();
+        spaces.dedup();
+        for space in spaces {
+            let cache = cache_path(&self.dir, &site.server, space, account.user);
+            // Signing out here does not speak for changes that wait in another workspace.
+            let keep_unsent = ended || Some(space) != open;
+            forgotten &= forget(&site.tokens, Some(&cache), keep_unsent).is_ok();
+        }
+        if !forgotten {
+            self.notice("Loomis could not remove all of its files from this phone.");
+        }
+        if !ended {
+            self.revoke(account.site, account.access);
+        }
+        self.reason = reason;
+        self.undo.clear();
+        self.screens.clear();
+        self.sent.clear();
+    }
+
+    // --- what the app sees
+
+    fn notice(&self, text: &str) {
+        self.send(&Event::Notice { text: text.into() });
+    }
+
+    fn send(&self, event: &Event) {
+        if let Ok(bytes) = serde_json::to_vec(event) {
+            self.host.event(&bytes);
+        }
+    }
+
+    /// Tells about changes the server refused, once for each reason.
+    fn notices(&mut self) {
+        let mut texts = Vec::new();
+        if let Some(live) = &mut self.live {
+            while let Ok(refused) = live.engine.rejections().try_recv() {
+                let text = refusal(refused.code);
+                if !texts.contains(&text) {
+                    texts.push(text);
+                }
+            }
+            if live.engine.take_lost() {
+                texts.push("Some changes from last time could not be read and were not sent.");
+            }
+            // Read as they come so they never pile up; the Inbox shows them.
+            while live.engine.arrivals().try_recv().is_ok() {}
+            while live.engine.rings().try_recv().is_ok() {}
+        }
+        for text in texts {
+            self.notice(text);
+        }
+    }
+
+    /// Sends the session and every watched screen that reads differently from what was sent.
+    fn publish(&mut self) {
+        let mut events = vec![(None, Event::Session(self.session()))];
+        if let Some(live) = &self.live {
+            let model = live.engine.model();
+            let view = View::new(&model);
+            let screens = self.screens.iter();
+            events.extend(screens.map(|&screen| (Some(screen), view.screen(screen))));
+        }
+        for (screen, event) in events {
+            let Ok(bytes) = serde_json::to_vec(&event) else {
+                continue;
+            };
+            let mut hasher = DefaultHasher::new();
+            bytes.hash(&mut hasher);
+            let digest = hasher.finish();
+            if self.sent.insert(screen, digest) != Some(digest) {
+                self.host.event(&bytes);
+            }
+        }
+    }
+
+    fn session(&self) -> Session {
+        let (Some(live), Some(account)) = (&self.live, &self.account) else {
+            return Session::SignedOut {
+                server: self.server(),
+                hosted: HOSTED_SERVER.into(),
+                reason: self.reason.clone(),
+            };
+        };
+        let status = *live.engine.watch().borrow();
+        let model = live.engine.model();
+        let workspace = live.engine.workspace();
+        let name = model.workspace().map(|row| row.name.clone());
+        let name = name.unwrap_or_else(|| live.last.workspace_name.clone());
+        Session::SignedIn {
+            server: account.site.server.clone(),
+            workspace,
+            workspace_name: name,
+            me: View::new(&model).person(model.me()).unwrap_or(Person {
+                id: live.last.user,
+                name: live.last.user_name.clone(),
+                slot: 0,
+            }),
+            workspaces: account.workspaces.clone(),
+            link: match (status.connection, status.trouble) {
+                (Connection::Online, _) => Link::Online,
+                (_, Some(Trouble::TooOld)) => Link::TooOld,
+                (_, Some(Trouble::Removed)) => Link::Removed,
+                (Connection::Offline, _) => Link::Offline,
+                (Connection::Connecting | Connection::NeedsAuth, _) => Link::Connecting,
+            },
+            loaded: model.member(model.me()).is_some(),
+            waiting: model.waiting(),
+            unread: model.unread(),
+        }
+    }
+
+    /// Keeps the open task's comments loaded.
+    fn follow(&self) {
+        let open = self.screens.iter().rev().find_map(|screen| match screen {
+            Screen::Task { id } => Some(*id),
+            _ => None,
+        });
+        if let Some(live) = &self.live {
+            live.engine.open_thread(open);
+        }
+    }
+
+    // --- calls
+
+    /// `None` when the answer comes later.
+    fn call(&mut self, id: i64, call: Call) -> Option<Answer> {
+        match call {
+            Call::Providers { server } => {
+                let site = match self.site(&server) {
+                    Ok(site) => site,
+                    Err(error) => return Some(Err(error)),
+                };
+                let mail = self.mail.clone();
+                self.runtime.spawn(async move {
+                    let answer = match site.auth.providers().await {
+                        Ok(providers) => done(providers),
+                        Err(_) => Err(format!(
+                            "No answer from {}. Check the address and your connection.",
+                            site.server
+                        )),
+                    };
+                    let _ = mail.send(Mail::Answer(id, answer));
+                });
+                None
+            }
+            Call::SignIn { server, provider } => self.sign_in(id, &server, provider).err().map(Err),
+            Call::CancelSignIn => {
+                if let Some((waiting, task)) = self.signing_in.take() {
+                    task.abort();
+                    self.answer(waiting, Err("Sign-in canceled.".into()));
+                }
+                Some(Ok(DONE))
+            }
+            Call::SignOut => {
+                self.close(None);
+                Some(Ok(DONE))
+            }
+            Call::Watch { screens } => {
+                self.sent
+                    .retain(|sent, _| sent.is_none_or(|sent| screens.contains(&sent)));
+                self.screens = screens;
+                self.follow();
+                Some(Ok(DONE))
+            }
+            other => Some(self.act(other)),
+        }
+    }
+
+    fn sign_in(&mut self, id: i64, server: &str, provider: Provider) -> Result<(), String> {
+        if self.account.is_some() || self.signing_in.is_some() {
+            return Err("A sign-in is already under way.".into());
+        }
+        let site = self.site(server)?;
+        self.round += 1;
+        let (mail, round) = (self.mail.clone(), self.round);
+        let (host, device) = (Arc::clone(&self.host), self.device.clone());
+        let task = self.runtime.spawn(async move {
+            let open = |url: &str| {
+                if host.browse(url) {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::other("no browser opened"))
+                }
+            };
+            let signed = async {
+                let tokens = site.auth.sign_in(provider, &device, open).await?;
+                let me = site.auth.me(&tokens.access_token).await?;
+                Ok((tokens, me))
+            };
+            let result = match signed.await {
+                Ok((tokens, me)) => Ok(Box::new(SignedIn { site, tokens, me })),
+                Err(error) => Err(sign_in_error(&error)),
+            };
+            let _ = mail.send(Mail::SignedIn(round, id, result));
+        });
+        self.signing_in = Some((id, task.abort_handle()));
+        Ok(())
+    }
+
+    /// The calls that need an open workspace.
+    fn act(&mut self, call: Call) -> Answer {
+        let live = self.live.as_ref().ok_or(SIGN_IN)?;
+        match call {
+            Call::Retry => {
+                live.engine.retry();
+                Ok(DONE)
+            }
+            Call::Away { away } => {
+                live.engine.set_away(away);
+                if !away {
+                    live.engine.retry();
+                }
+                Ok(DONE)
+            }
+            Call::SwitchWorkspace { id } => self.switch(id),
+            Call::Search { query } => {
+                let model = live.engine.model();
+                done(View::new(&model).search(&query))
+            }
+            Call::LoadOlderComments { task } => {
+                live.engine.load_older(task);
+                Ok(DONE)
+            }
+            Call::Undo => {
+                let step = self.undo.last().ok_or("Nothing to undo.")?.clone();
+                self.mutate(step)?;
+                self.undo.pop();
+                Ok(DONE)
+            }
+            call @ Call::CreateTask { .. } => {
+                let (id, ops) = create_task(&live.engine, call)?;
+                self.mutate(ops)?;
+                done(id)
+            }
+            Call::CreateProject { name, key, color } => {
+                let (id, op) = create_project(&live.engine, &name, key, color)?;
+                self.mutate(vec![op])?;
+                done(id)
+            }
+            other => {
+                let ops = ops(&live.engine, other)?;
+                self.edit(ops)
+            }
+        }
+    }
+
+    fn switch(&mut self, to: WorkspaceId) -> Answer {
+        let (live, account) = self
+            .live
+            .as_ref()
+            .zip(self.account.as_ref())
+            .ok_or(SIGN_IN)?;
+        let choice = account.workspaces.iter().find(|space| space.id == to);
+        let choice = choice.ok_or("You are not in that workspace.")?.clone();
+        if live.last.workspace == to {
+            return Ok(DONE);
+        }
+        let left = live.last.workspace_name.clone();
+        let waiting = live.engine.model().waiting();
+        let last = LastSession {
+            workspace: to,
+            workspace_name: choice.name,
+            ..live.last.clone()
+        };
+        // Failing, it leaves the open workspace as it is.
+        self.open(last.clone())?;
+        // Not saved, the next start opens the workspace before this one.
+        let _ = last.save(&self.dir);
+        match waiting {
+            0 => {}
+            1 => self.notice(&format!(
+                "1 change in {left} goes out when you open it again."
+            )),
+            n => self.notice(&format!(
+                "{n} changes in {left} go out when you open it again."
+            )),
+        }
+        Ok(DONE)
+    }
+
+    /// Sends `ops` as one step that `Undo` takes back.
+    fn edit(&mut self, ops: Vec<Op>) -> Answer {
+        if ops.is_empty() {
+            return Ok(DONE);
+        }
+        let live = self.live.as_ref().ok_or(SIGN_IN)?;
+        // Read before applying: the inverse puts back what the rows show now.
+        let mut undo: Vec<Op> = {
+            let model = live.engine.model();
+            ops.iter().filter_map(|op| model.inverse(op)).collect()
+        };
+        self.mutate(ops)?;
+        undo.reverse();
+        let undoable = !undo.is_empty();
+        if undoable {
+            if self.undo.len() == UNDO_STEPS {
+                self.undo.remove(0);
+            }
+            self.undo.push(undo);
+        }
+        Ok(Done {
+            value: Value::Null,
+            undo: undoable,
+        })
+    }
+
+    fn mutate(&self, ops: Vec<Op>) -> Result<(), String> {
+        let live = self.live.as_ref().ok_or(SIGN_IN)?;
+        if live.engine.model().waiting() + ops.len() > OUTBOX_MAX {
+            return Err("Too many changes are waiting for the server. Reconnect first.".into());
+        }
+        for op in ops {
+            live.engine
+                .mutate(op)
+                .map_err(|e| format!("That could not be saved: {e}."))?;
+        }
+        Ok(())
+    }
+}
+
+/// The workspace a sign-in opens: the one a session ended in, or else the first.
+fn opening(spaces: &[WorkspaceChoice], before: Option<WorkspaceId>) -> Option<&WorkspaceChoice> {
+    let again = spaces.iter().find(|space| Some(space.id) == before);
+    again.or_else(|| spaces.first())
+}
+
+fn choices(me: &Me) -> Vec<WorkspaceChoice> {
+    let spaces = me.workspaces.iter();
+    spaces
+        .map(|space| WorkspaceChoice {
+            id: space.id,
+            name: space.name.clone(),
+        })
+        .collect()
+}
+
+fn sign_in_error(error: &AuthError) -> String {
+    match error {
+        AuthError::Server(403) => "This account is not invited to Loomis yet.".into(),
+        AuthError::Server(503) => "Sign-in is not set up on this server yet.".into(),
+        AuthError::Timeout => "Sign-in timed out. Try again.".into(),
+        other => format!("Sign-in did not work: {other}."),
+    }
+}
+
+fn refusal(code: RejectCode) -> &'static str {
+    match code {
+        RejectCode::Forbidden => "You're not allowed to do that here. The change was undone.",
+        RejectCode::NotFound => "That item no longer exists. The change was undone.",
+        RejectCode::Conflict => "That already exists. The change was undone.",
+        RejectCode::VersionTooOld => {
+            "This version of Loomis is too old. Update it to keep editing."
+        }
+        RejectCode::Invalid | RejectCode::Unknown => {
+            "The server could not accept that change. It was undone."
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

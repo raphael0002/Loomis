@@ -502,7 +502,7 @@ pub(super) fn layout_tab(
     let id = SharedString::from(format!("layout-{name}"));
     segmented::tab(id, name, on, focus, Size::Large, p.mode)
         .min_w(px(92.))
-        .aria_keyshortcuts("Control+B")
+        .aria_keyshortcuts(crate::keys::aria("Control+B"))
         .child(name)
 }
 
