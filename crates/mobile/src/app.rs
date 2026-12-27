@@ -185,7 +185,7 @@ impl Live {
     /// What is not here by now does not exist. A long catch-up comes in parts, and the first one
     /// already looks current.
     fn settled(&self) -> bool {
-        self.current.is_some_and(|since| since.elapsed() >= SETTLES)
+        settles_in(self.current) == Some(Duration::ZERO)
     }
 }
 
@@ -632,12 +632,13 @@ impl Desk {
     /// Sends the session and every watched screen that reads differently from what was sent.
     fn publish(&mut self) {
         // Asked before the rows are read: the answer may arrive in between.
-        let mut settled = false;
+        let mut wait = None;
         if let Some(live) = &mut self.live {
             let current = live.engine.watch().borrow().current;
             live.current = current.then(|| live.current.unwrap_or_else(Instant::now));
-            settled = live.settled();
+            wait = settles_in(live.current);
         }
+        let settled = wait == Some(Duration::ZERO);
         let events: Vec<(Option<Screen>, Event)> =
             if let (Some(live), Some(account)) = (&self.live, &self.account) {
                 let model = live.engine.model();
@@ -657,11 +658,8 @@ impl Desk {
         let any = |of: fn(&Event) -> bool| events.iter().any(|(_, event)| of(event));
         let missing = !settled && any(|event| matches!(event, Event::Gone { .. }));
         let typing = any(|event| matches!(event, Event::Chat(chat) if !chat.typing.is_empty()));
-        self.look_again(if missing {
-            Some(SETTLES)
-        } else {
-            typing.then(|| Duration::from_millis(TYPING_MS.unsigned_abs()))
-        });
+        let stops = typing.then(|| Duration::from_millis(TYPING_MS.unsigned_abs()));
+        self.look_again(wait.filter(|_| missing).or(stops));
         for (screen, event) in events {
             // A page opened from a notification can be here before its rows are.
             if matches!(event, Event::Gone { .. }) && !settled {
@@ -900,13 +898,12 @@ impl Desk {
             };
             let answer = match got {
                 Ok(choices) => done(choices),
-                Err(AuthError::Server(401)) => {
-                    wake.notify_one();
-                    Err(format!(
-                        "Your email choices {what}: your sign-in had to be renewed. Try again."
-                    ))
+                Err(error) => {
+                    if matches!(error, AuthError::Server(401)) {
+                        wake.notify_one();
+                    }
+                    Err(no_choices(what, &error))
                 }
-                Err(_) => Err(format!("Your email choices {what}: {NO_ANSWER}.")),
             };
             let _ = mail.send(Mail::Answer(id, answer));
         }));
@@ -1182,7 +1179,21 @@ const TOO_BIG: &str = "files can be at most 50 MB";
 /// How long the parts of a catch-up may be apart.
 const SETTLES: Duration = Duration::from_secs(2);
 
+/// How long until what is still missing does not exist; `None` while not up to date.
+fn settles_in(current: Option<Instant>) -> Option<Duration> {
+    current.map(|since| SETTLES.saturating_sub(since.elapsed()))
+}
+
 const NO_ANSWER: &str = "the server could not be reached";
+
+fn no_choices(what: &str, error: &AuthError) -> String {
+    let why = match error {
+        AuthError::Server(401) => "your sign-in had to be renewed. Try again",
+        AuthError::Server(404) => "this server is older than the app and needs an update",
+        _ => NO_ANSWER,
+    };
+    format!("Your email choices {what}: {why}.")
+}
 
 fn not_added(name: &str, why: &str) -> String {
     format!("“{name}” was not added: {why}.")
