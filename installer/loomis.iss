@@ -1,5 +1,5 @@
 ; Installs Loomis for one person, without admin rights. Their data in %LOCALAPPDATA%\Loomis stays
-; when it is uninstalled. Built by .github/workflows/release.yml:
+; when it is uninstalled. Built by .github/workflows/release.yml, which runs webrtc.sh before:
 ;   iscc /DVersion=0.1.0 installer\loomis.iss
 #ifndef Version
   #error Pass /DVersion=x.y.z
@@ -33,6 +33,7 @@ Name: desktop; Description: "Put Loomis on the desktop"; Flags: unchecked
 [Files]
 Source: "..\target\release\loomis.exe"; DestDir: "{app}"; DestName: "Loomis.exe"; Flags: ignoreversion
 Source: "..\crates\app\assets\app.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\webrtc\win-x64-release\LICENSE.md"; DestDir: "{app}"; DestName: "Third-party notices.md"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Loomis"; Filename: "{app}\Loomis.exe"

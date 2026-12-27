@@ -38,7 +38,10 @@ jobs:
       - name: Build
         env:
           LOOMIS_SERVER_URL: ${{ vars.LOOMIS_SERVER_URL }}
-        run: cargo build --release --locked -p app
+        run: |
+          LK_CUSTOM_WEBRTC=$(bash installer/webrtc.sh win-x64)
+          export LK_CUSTOM_WEBRTC
+          cargo build --release --locked -p app
       - name: Installer
         shell: pwsh
         run: |
@@ -62,9 +65,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp target/release/loomis.exe "target/installer/Loomis-$VERSION-portable.exe"
+          cp target/webrtc/win-x64-release/LICENSE.md target/installer/Loomis-third-party-notices.md
           cd target/installer
           sha256sum -- *.exe > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Loomis $VERSION" --generate-notes -- *.exe SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Loomis $VERSION" --generate-notes -- *.exe *.md SHA256SUMS.txt
 
   macos:
     name: macOS disk image
@@ -91,11 +95,18 @@ jobs:
       - name: Build for Apple silicon and Intel
         env:
           LOOMIS_SERVER_URL: ${{ vars.LOOMIS_SERVER_URL }}
-        run: cargo build --release --locked -p app --target aarch64-apple-darwin --target x86_64-apple-darwin
+        run: |
+          for build in "mac-arm64 aarch64-apple-darwin" "mac-x64 x86_64-apple-darwin"; do
+            read -r library target <<< "$build"
+            LK_CUSTOM_WEBRTC=$(bash installer/webrtc.sh "$library")
+            export LK_CUSTOM_WEBRTC
+            cargo build --release --locked -p app --target "$target"
+          done
       - name: Disk image
         run: |
           bash installer/macos/package.sh "$VERSION" \
-            target/aarch64-apple-darwin/release/loomis target/x86_64-apple-darwin/release/loomis
+            target/aarch64-apple-darwin/release/loomis target/x86_64-apple-darwin/release/loomis \
+            target/webrtc/mac-arm64-release/LICENSE.md
           size=$(stat -f %z "target/installer/Loomis-$VERSION.dmg")
           echo "$size bytes"
           if [ "$size" -ge $((40 * 1024 * 1024)) ]; then
