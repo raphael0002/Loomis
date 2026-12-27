@@ -1,0 +1,423 @@
+package com.loomis.mobile.core
+
+import com.loomis.mobile.ui.model.ChatData
+import com.loomis.mobile.ui.model.ChatsData
+import com.loomis.mobile.ui.model.ComposeData
+import com.loomis.mobile.ui.model.EmailChoices
+import com.loomis.mobile.ui.model.HomeData
+import com.loomis.mobile.ui.model.InboxData
+import com.loomis.mobile.ui.model.Link
+import com.loomis.mobile.ui.model.Notify
+import com.loomis.mobile.ui.model.Person
+import com.loomis.mobile.ui.model.Priority
+import com.loomis.mobile.ui.model.ProjectData
+import com.loomis.mobile.ui.model.ProjectsData
+import com.loomis.mobile.ui.model.Provider
+import com.loomis.mobile.ui.model.Reaction
+import com.loomis.mobile.ui.model.ReportsData
+import com.loomis.mobile.ui.model.TaskData
+import com.loomis.mobile.ui.model.TasksData
+import com.loomis.mobile.ui.model.TimeData
+import com.loomis.mobile.ui.model.TimelineData
+import com.loomis.mobile.ui.model.WorkspaceChoice
+import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonClassDiscriminator
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+val LoomisJson = Json {
+    classDiscriminator = "t"
+    ignoreUnknownKeys = true
+    explicitNulls = false
+}
+
+@Serializable
+sealed interface Call {
+    @Serializable
+    @SerialName("Providers")
+    data class Providers(val server: String) : Call
+
+    @Serializable
+    @SerialName("SignIn")
+    data class SignIn(val server: String, val provider: Provider) : Call
+
+    @Serializable
+    @SerialName("CancelSignIn")
+    data object CancelSignIn : Call
+
+    @Serializable
+    @SerialName("SignOut")
+    data object SignOut : Call
+
+    @Serializable
+    @SerialName("SwitchWorkspace")
+    data class SwitchWorkspace(val id: String) : Call
+
+    @Serializable
+    @SerialName("Retry")
+    data object Retry : Call
+
+    @Serializable
+    @SerialName("Away")
+    data class Away(val away: Boolean) : Call
+
+    /** Where Google reaches this app; null turns notifications off. */
+    @Serializable
+    @SerialName("Push")
+    data class Push(val token: String?) : Call
+
+    @Serializable
+    @SerialName("Watch")
+    data class Watch(val screens: List<Screen>) : Call
+
+    @Serializable
+    @SerialName("Search")
+    data class Search(val query: String) : Call
+
+    @Serializable
+    @SerialName("CreateTask")
+    data class CreateTask(
+        val project: String,
+        val title: String,
+        val description: String = "",
+        val state: String? = null,
+        val priority: Priority? = null,
+        val assignee: String? = null,
+        val labels: List<String> = emptyList(),
+        val due: Int? = null,
+        val parent: String? = null,
+    ) : Call
+
+    @Serializable
+    @SerialName("EditTask")
+    data class EditTask(val id: String, val change: TaskChange) : Call
+
+    @Serializable
+    @SerialName("MoveTask")
+    data class MoveTask(val id: String, val state: String, val before: String? = null) : Call
+
+    @Serializable
+    @SerialName("ToggleDone")
+    data class ToggleDone(val id: String) : Call
+
+    @Serializable
+    @SerialName("Comment")
+    data class Comment(val task: String, val body: String, val parent: String? = null) : Call
+
+    @Serializable
+    @SerialName("React")
+    data class React(val comment: String, val reaction: Reaction, val on: Boolean) : Call
+
+    @Serializable
+    @SerialName("LoadOlderComments")
+    data class LoadOlderComments(val task: String) : Call
+
+    @Serializable
+    @SerialName("StartTimer")
+    data class StartTimer(val task: String) : Call
+
+    @Serializable
+    @SerialName("StopTimer")
+    data object StopTimer : Call
+
+    @Serializable
+    @SerialName("LogMinutes")
+    data class LogMinutes(val task: String, val minutes: Int, val day: Int, val note: String = "") : Call
+
+    @Serializable
+    @SerialName("EditEntry")
+    data class EditEntry(val id: String, val minutes: Int, val note: String) : Call
+
+    @Serializable
+    @SerialName("DeleteEntry")
+    data class DeleteEntry(val id: String) : Call
+
+    @Serializable
+    @SerialName("SubmitWeek")
+    data class SubmitWeek(val monday: Int) : Call
+
+    @Serializable
+    @SerialName("WithdrawWeek")
+    data class WithdrawWeek(val monday: Int) : Call
+
+    @Serializable
+    @SerialName("DecideWeek")
+    data class DecideWeek(val user: String, val monday: Int, val approve: Boolean, val note: String = "") : Call
+
+    @Serializable
+    @SerialName("MoveMilestone")
+    data class MoveMilestone(val id: String, val day: Int) : Call
+
+    /** Replies with the id of the chat. */
+    @Serializable
+    @SerialName("OpenDirect")
+    data class OpenDirect(val user: String) : Call
+
+    /** Replies with its id. */
+    @Serializable
+    @SerialName("CreateChannel")
+    data class CreateChannel(val name: String, val private: Boolean, val members: List<String>) : Call
+
+    /** [text] names a person as "@Rohan", with their id in [mentions]; [thread] is the message it answers. */
+    @Serializable
+    @SerialName("SendMessage")
+    data class SendMessage(
+        val channel: String,
+        val thread: String? = null,
+        val text: String,
+        val mentions: List<String> = emptyList(),
+        val files: List<String> = emptyList(),
+        val task: String? = null,
+    ) : Call
+
+    @Serializable
+    @SerialName("EditMessage")
+    data class EditMessage(val id: String, val text: String, val mentions: List<String> = emptyList()) : Call
+
+    @Serializable
+    @SerialName("DeleteMessage")
+    data class DeleteMessage(val id: String) : Call
+
+    @Serializable
+    @SerialName("ReactMessage")
+    data class ReactMessage(val id: String, val emoji: String, val on: Boolean) : Call
+
+    @Serializable
+    @SerialName("DecideMessage")
+    data class DecideMessage(val id: String, val on: Boolean) : Call
+
+    /** Replies with the new task's id. */
+    @Serializable
+    @SerialName("TaskFromMessage")
+    data class TaskFromMessage(val id: String, val project: String) : Call
+
+    @Serializable
+    @SerialName("ReadChat")
+    data class ReadChat(val channel: String) : Call
+
+    @Serializable
+    @SerialName("Typing")
+    data class Typing(val channel: String, val thread: String? = null) : Call
+
+    @Serializable
+    @SerialName("NotifyChat")
+    data class NotifyChat(val channel: String, val notify: Notify) : Call
+
+    @Serializable
+    @SerialName("LoadOlderMessages")
+    data class LoadOlderMessages(val channel: String, val thread: String? = null) : Call
+
+    /** Replies with the [File][com.loomis.mobile.ui.model.File]; the copy at [path] may go then. */
+    @Serializable
+    @SerialName("Upload")
+    data class Upload(val channel: String, val name: String, val path: String) : Call
+
+    /** Replies with a link that works for a few minutes. */
+    @Serializable
+    @SerialName("FileLink")
+    data class FileLink(val id: String) : Call
+
+    /** Replies with the id of the task with this key, or nothing while it may still arrive. */
+    @Serializable
+    @SerialName("FindTask")
+    data class FindTask(val key: String) : Call
+
+    /** Replies with what one gets by email in this workspace, once [choices] are saved if there are any. */
+    @Serializable
+    @SerialName("Email")
+    data class Email(val choices: EmailChoices? = null) : Call
+
+    /** All news about the task is read: its page is open. */
+    @Serializable
+    @SerialName("ReadTask")
+    data class ReadTask(val task: String) : Call
+
+    @Serializable
+    @SerialName("ReadInbox")
+    data class ReadInbox(val ids: List<String>, val read: Boolean) : Call
+
+    @Serializable
+    @SerialName("CreateProject")
+    data class CreateProject(val name: String, val key: String? = null, val color: String) : Call
+
+    @Serializable
+    @SerialName("Undo")
+    data object Undo : Call
+}
+
+@Serializable
+sealed interface TaskChange {
+    @Serializable
+    @SerialName("Title")
+    data class Title(val value: String) : TaskChange
+
+    @Serializable
+    @SerialName("Description")
+    data class Description(val value: String) : TaskChange
+
+    @Serializable
+    @SerialName("Priority")
+    data class SetPriority(val value: Priority) : TaskChange
+
+    @Serializable
+    @SerialName("Assignee")
+    data class Assignee(val value: String?) : TaskChange
+
+    @Serializable
+    @SerialName("Labels")
+    data class Labels(val value: List<String>) : TaskChange
+
+    @Serializable
+    @SerialName("Due")
+    data class Due(val value: Int?) : TaskChange
+
+    @Serializable
+    @SerialName("Start")
+    data class Start(val value: Int?) : TaskChange
+
+    @Serializable
+    @SerialName("Estimate")
+    data class Estimate(val value: Int?) : TaskChange
+
+    @Serializable
+    @SerialName("Archived")
+    data class Archived(val value: Boolean) : TaskChange
+}
+
+@Serializable
+data class Reply(
+    val error: String? = null,
+    val value: JsonElement = JsonNull,
+    val undo: Boolean = false,
+) {
+    fun <T> read(shape: DeserializationStrategy<T>): T? =
+        if (error == null && value != JsonNull) LoomisJson.decodeFromJsonElement(shape, value) else null
+}
+
+@Serializable
+sealed interface Screen {
+    @Serializable
+    @SerialName("Home")
+    data object Home : Screen
+
+    @Serializable
+    @SerialName("Tasks")
+    data object Tasks : Screen
+
+    @Serializable
+    @SerialName("Projects")
+    data object Projects : Screen
+
+    @Serializable
+    @SerialName("Project")
+    data class Project(val id: String, val facts: Boolean = false) : Screen
+
+    @Serializable
+    @SerialName("Task")
+    data class Task(val id: String) : Screen
+
+    @Serializable
+    @SerialName("Timeline")
+    data class Timeline(val id: String) : Screen
+
+    @Serializable
+    @SerialName("Inbox")
+    data object Inbox : Screen
+
+    @Serializable
+    @SerialName("Chats")
+    data object Chats : Screen
+
+    /** A channel, or the answers to one message in it. */
+    @Serializable
+    @SerialName("Chat")
+    data class Chat(val channel: String, val thread: String? = null) : Screen
+
+    @Serializable
+    @SerialName("Reports")
+    data object Reports : Screen
+
+    @Serializable
+    @SerialName("Time")
+    data object Time : Screen
+
+    @Serializable
+    @SerialName("Compose")
+    data object Compose : Screen
+}
+
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+@Serializable
+@JsonClassDiscriminator("state")
+sealed interface Session {
+    @Serializable
+    @SerialName("SignedOut")
+    data class SignedOut(val server: String, val hosted: String, val reason: String? = null) : Session
+
+    @Serializable
+    @SerialName("SignedIn")
+    data class SignedIn(
+        val server: String,
+        val workspace: String,
+        val workspaceName: String,
+        val me: Person,
+        val workspaces: List<WorkspaceChoice>,
+        val link: Link,
+        val waiting: Int,
+        /** Unread activity, chats with something unread, and weeks that wait for a yes. */
+        val unread: Int,
+        val chats: Int,
+        val approvals: Int,
+        /** False until the workspace first arrives. */
+        val loaded: Boolean,
+    ) : Session
+}
+
+sealed interface Event {
+    data class SessionChanged(val session: Session) : Event
+    data class Home(val data: HomeData) : Event
+    data class Tasks(val data: TasksData) : Event
+    data class Projects(val data: ProjectsData) : Event
+    data class Project(val data: ProjectData) : Event
+    data class Task(val data: TaskData) : Event
+    data class Timeline(val data: TimelineData) : Event
+    data class Inbox(val data: InboxData) : Event
+    data class Chats(val data: ChatsData) : Event
+    data class Chat(val data: ChatData) : Event
+    data class Reports(val data: ReportsData) : Event
+    data class Time(val data: TimeData) : Event
+    data class Compose(val data: ComposeData) : Event
+    data class Gone(val screen: Screen) : Event
+    data class Notice(val text: String) : Event
+
+    companion object {
+        /** The data sits beside the tag, so the tag picks the shape. Null for an event this app does not know. */
+        fun parse(json: String): Event? {
+            val body = LoomisJson.parseToJsonElement(json)
+            fun <T> read(shape: DeserializationStrategy<T>) = LoomisJson.decodeFromJsonElement(shape, body)
+            return when (body.jsonObject["t"]?.jsonPrimitive?.content) {
+                "Session" -> SessionChanged(read(Session.serializer()))
+                "Home" -> Home(read(HomeData.serializer()))
+                "Tasks" -> Tasks(read(TasksData.serializer()))
+                "Projects" -> Projects(read(ProjectsData.serializer()))
+                "Project" -> Project(read(ProjectData.serializer()))
+                "Task" -> Task(read(TaskData.serializer()))
+                "Timeline" -> Timeline(read(TimelineData.serializer()))
+                "Inbox" -> Inbox(read(InboxData.serializer()))
+                "Chats" -> Chats(read(ChatsData.serializer()))
+                "Chat" -> Chat(read(ChatData.serializer()))
+                "Reports" -> Reports(read(ReportsData.serializer()))
+                "Time" -> Time(read(TimeData.serializer()))
+                "Compose" -> Compose(read(ComposeData.serializer()))
+                "Gone" -> Gone(LoomisJson.decodeFromJsonElement(Screen.serializer(), body.jsonObject.getValue("screen")))
+                "Notice" -> Notice(body.jsonObject.getValue("text").jsonPrimitive.content)
+                else -> null
+            }
+        }
+    }
+}

@@ -1,21 +1,24 @@
 //! What each screen shows, read from the local copy of the workspace.
-use std::collections::HashMap;
+use std::{cell::OnceCell, collections::HashMap};
 
-use client::{Hit, Model};
+use client::{Hit, Model, Unread};
 use domain::{
-    Action, DAY_TARGET_MINUTES, Day, DueGroup as Due, FocusRange, IssueId, MembershipStatus,
-    ProjectId, REACTIONS, StatusCategory, Target, UserId, WorkflowStateId, can, can_create_project,
-    can_track_time, health, home_counts, leaf_progress, progress_percent, progress_step,
-    shown_health, week_hours, week_start,
+    Action, ChannelId, Day, DueGroup as Due, Health, IssueId, MembershipStatus, ProjectId,
+    REACTIONS, StatusCategory, Target, UserId, WorkflowStateId, can, can_create_project,
+    can_track_time, health, leaf_progress, progress_percent, progress_step, shown_health,
 };
-use protocol::{IssueRow, LabelRow, NotificationKind, ProjectRow, StateRow};
+use protocol::{IssueRow, LabelRow, MessageRow, ProjectRow, StateRow};
 
 use crate::message::{
-    Column, Comment, ComposeData, ComposeProject, DueGroup, Entry, Event, HomeData, InboxData,
-    InboxItem, InboxKind, Label, Options, Person, Progress, ProjectCard, ProjectData, ProjectRef,
-    ProjectsData, ReactionCount, Screen, SearchHits, State, Task, TaskData, TaskGroup, TasksData,
-    TimeData, TimeDay, Timer, Week,
+    Column, Comment, ComposeData, ComposeProject, DueGroup, Event, Label, Options, Person,
+    Progress, ProjectCard, ProjectData, ProjectRef, ProjectsData, ReactionCount, Screen,
+    SearchHits, State, Task, TaskData, TaskGroup, TasksData,
 };
+
+mod chat;
+mod home;
+mod reports;
+mod time;
 
 /// How many finished tasks a list shows.
 const DONE_SHOWN: usize = 30;
@@ -25,13 +28,19 @@ const HITS: usize = 30;
 
 /// The model with what every screen looks up, worked out once per round of drawing.
 pub(crate) struct View<'a> {
-    model: &'a Model,
+    pub(crate) model: &'a Model,
     pub(crate) today: Day,
     states: HashMap<WorkflowStateId, &'a StateRow>,
     slots: HashMap<UserId, usize>,
     /// Each parent's sub-tasks, finished and counted.
     subtasks: HashMap<IssueId, (u32, u32)>,
     timing: Option<IssueId>,
+    /// Every project's tasks, archived ones too, gone over once for all that asks by project.
+    issues: OnceCell<HashMap<ProjectId, Vec<&'a IssueRow>>>,
+    unread: OnceCell<HashMap<ChannelId, Unread>>,
+    last: OnceCell<HashMap<ChannelId, &'a MessageRow>>,
+    /// Who has which `@handle`.
+    handles: OnceCell<HashMap<String, UserId>>,
 }
 
 impl<'a> View<'a> {
@@ -55,6 +64,10 @@ impl<'a> View<'a> {
             slots: users.into_iter().zip(0..).collect(),
             subtasks,
             timing: model.running_timer().map(|entry| entry.issue),
+            issues: OnceCell::new(),
+            unread: OnceCell::new(),
+            last: OnceCell::new(),
+            handles: OnceCell::new(),
         }
     }
 
@@ -63,13 +76,21 @@ impl<'a> View<'a> {
             Screen::Home => Event::Home(Box::new(self.home())),
             Screen::Tasks => Event::Tasks(self.tasks()),
             Screen::Projects => Event::Projects(self.projects()),
-            Screen::Project { id } => self
+            Screen::Project { id, .. } => self
                 .project(id)
                 .map_or(Event::Gone { screen }, Event::Project),
             Screen::Task { id } => self
                 .task_data(id)
                 .map_or(Event::Gone { screen }, |data| Event::Task(Box::new(data))),
+            Screen::Timeline { id } => self
+                .timeline(id)
+                .map_or(Event::Gone { screen }, Event::Timeline),
             Screen::Inbox => Event::Inbox(self.inbox()),
+            Screen::Chats => Event::Chats(self.chats()),
+            Screen::Chat { channel, thread } => self
+                .chat_data(channel, thread)
+                .map_or(Event::Gone { screen }, |data| Event::Chat(Box::new(data))),
+            Screen::Reports => Event::Reports(self.reports()),
             Screen::Time => Event::Time(self.time()),
             Screen::Compose => Event::Compose(self.compose()),
         }
@@ -82,6 +103,24 @@ impl<'a> View<'a> {
             name: member.name.clone(),
             slot: self.slots.get(&user).copied().unwrap_or(0),
         })
+    }
+
+    /// `project`'s tasks in no order, archived ones and those in triage too.
+    fn all_issues(&self, project: ProjectId) -> &[&'a IssueRow] {
+        let issues = self.issues.get_or_init(|| {
+            let mut issues: HashMap<ProjectId, Vec<&IssueRow>> = HashMap::new();
+            for issue in self.model.issues() {
+                issues.entry(issue.project).or_default().push(issue);
+            }
+            issues
+        });
+        issues.get(&project).map_or(&[], Vec::as_slice)
+    }
+
+    /// Those of them that boards and figures show.
+    fn issues(&self, project: ProjectId) -> impl Iterator<Item = &'a IssueRow> {
+        let issues = self.all_issues(project).iter().copied();
+        issues.filter(|issue| !issue.archived && !issue.triage)
     }
 
     /// Whether this person may do `action` in `project`, on a task of `assignee`'s if one is
@@ -117,10 +156,11 @@ impl<'a> View<'a> {
 
     /// The tasks in `state`, in board order.
     pub(crate) fn column(&self, state: WorkflowStateId) -> Vec<&'a IssueRow> {
-        let mut tasks: Vec<_> = self
-            .model
-            .issues()
-            .filter(|issue| issue.state == state && !issue.archived && !issue.triage)
+        let project = self.states.get(&state).map(|state| state.project);
+        let mut tasks: Vec<_> = project
+            .into_iter()
+            .flat_map(|project| self.issues(project))
+            .filter(|issue| issue.state == state)
             .collect();
         tasks.sort_by(|a, b| a.sort_key.cmp(&b.sort_key).then(a.id.cmp(&b.id)));
         tasks
@@ -180,63 +220,6 @@ impl<'a> View<'a> {
         })
     }
 
-    fn timer(&self) -> Option<Timer> {
-        let entry = self.model.running_timer()?;
-        let issue = self.model.issue(entry.issue)?;
-        Some(Timer {
-            entry: entry.id,
-            task: issue.id,
-            key: issue_key(self.model.project(issue.project)?, issue),
-            title: issue.title.clone(),
-            started_ms: entry.started_ms,
-        })
-    }
-
-    fn week(&self) -> Week {
-        let entries: Vec<_> = self
-            .model
-            .my_entries()
-            .map(|entry| (entry.day, entry.minutes, entry.billable))
-            .collect();
-        let week = week_hours(&entries, self.today);
-        Week {
-            monday: week.monday,
-            days: week.days,
-            total: week.total,
-            billable: week.billable,
-            today: week.today,
-            day_target: DAY_TARGET_MINUTES,
-        }
-    }
-
-    fn home(&self) -> HomeData {
-        let mine: Vec<_> = self
-            .model
-            .mine()
-            .filter_map(|issue| Some((self.category(issue)?, issue.due)))
-            .collect();
-        let counts = home_counts(&mine, self.today);
-        let me = self.model.member(self.model.me());
-        let name = me.map_or("", |me| me.name.as_str());
-        HomeData {
-            today: self.today,
-            name: name.split_whitespace().next().unwrap_or(name).to_owned(),
-            open: counts.open,
-            soon: counts.soon,
-            overdue: counts.overdue,
-            focus: self
-                .open()
-                .into_iter()
-                .filter(|issue| FocusRange::Week.holds(issue.due, self.today))
-                .filter_map(|issue| self.task(issue))
-                .collect(),
-            timer: self.timer(),
-            week: self.week(),
-            projects: self.cards(),
-            can_track: self.tracks(),
-        }
-    }
-
     fn tasks(&self) -> TasksData {
         let open = self.open();
         let groups = Due::ALL
@@ -269,21 +252,26 @@ impl<'a> View<'a> {
         }
     }
 
-    fn cards(&self) -> Vec<ProjectCard> {
+    /// The open projects in the order every list has them.
+    fn live(&self) -> Vec<&'a ProjectRow> {
         let mut projects: Vec<_> = self.model.projects().filter(|p| !p.archived).collect();
         projects.sort_by(|a, b| a.name.cmp(&b.name).then(a.key.cmp(&b.key)));
-        projects.into_iter().map(|row| self.card(row)).collect()
+        projects
     }
 
-    fn card(&self, row: &ProjectRow) -> ProjectCard {
+    /// How far a project is, and how it does.
+    fn state_of_play(&self, row: &ProjectRow) -> (Progress, Option<Health>) {
         let issues: Vec<_> = self
-            .model
-            .issues()
-            .filter(|issue| issue.project == row.id && !issue.archived && !issue.triage)
+            .issues(row.id)
             .filter_map(|issue| Some((issue.id, issue.parent, self.category(issue)?)))
             .collect();
         let (done, total) = leaf_progress(&issues);
         let worked_out = health(row.start, row.target, self.today, done, total);
+        (progress(done, total), shown_health(row.health, worked_out))
+    }
+
+    fn card(&self, row: &ProjectRow) -> ProjectCard {
+        let (progress, health) = self.state_of_play(row);
         let mut team: Vec<_> = self
             .model
             .members()
@@ -294,8 +282,8 @@ impl<'a> View<'a> {
         team.sort_unstable();
         ProjectCard {
             project: project_ref(row),
-            progress: progress(done, total),
-            health: shown_health(row.health, worked_out),
+            progress,
+            health,
             target: row.target,
             people: team.len(),
             team: team
@@ -308,7 +296,7 @@ impl<'a> View<'a> {
 
     fn projects(&self) -> ProjectsData {
         ProjectsData {
-            projects: self.cards(),
+            projects: self.live().into_iter().map(|row| self.card(row)).collect(),
             can_create: self
                 .model
                 .actor(None)
@@ -333,6 +321,7 @@ impl<'a> View<'a> {
                         .collect(),
                 })
                 .collect(),
+            standing: self.standing(row),
             can_create_task: self.may(id, None, Action::CreateIssue),
         })
     }
@@ -380,6 +369,7 @@ impl<'a> View<'a> {
             options: self.options(issue.project),
             comments: self.comments(id),
             comments_loaded: history.is_some(),
+            news: history.is_some() && !self.model.unread_about(id).is_empty(),
             older_comments: history.is_some_and(client::History::has_older),
             can_comment: self.may(issue.project, issue.assignee, Action::Comment),
         })
@@ -417,90 +407,13 @@ impl<'a> View<'a> {
             .collect()
     }
 
-    fn inbox(&self) -> InboxData {
-        InboxData {
-            items: self
-                .model
-                .inbox()
-                .into_iter()
-                .filter_map(|row| {
-                    Some(InboxItem {
-                        id: row.id,
-                        kind: match row.kind {
-                            NotificationKind::Mention => InboxKind::Mention,
-                            NotificationKind::Assigned => InboxKind::Assigned,
-                            _ => return None,
-                        },
-                        actor: row.actor.and_then(|user| self.person(user)),
-                        task: self.known(row.issue)?,
-                        created_ms: row.created_ms,
-                        read: row.read,
-                    })
-                })
-                .collect(),
-            unread: self.model.unread(),
-        }
-    }
-
-    fn time(&self) -> TimeData {
-        let since = week_start(self.today).plus(-7);
-        let mut rows: Vec<_> = self
-            .model
-            .my_entries()
-            .filter(|entry| entry.day >= since)
-            .collect();
-        rows.sort_by_key(|entry| std::cmp::Reverse((entry.day, entry.id)));
-        let mut days: Vec<TimeDay> = Vec::new();
-        for row in rows {
-            let Some(issue) = self.model.issue(row.issue) else {
-                continue;
-            };
-            let Some(project) = self.model.project(row.project) else {
-                continue;
-            };
-            let entry = Entry {
-                id: row.id,
-                task: row.issue,
-                key: issue_key(project, issue),
-                title: issue.title.clone(),
-                color: project.color.clone(),
-                minutes: row.minutes.into(),
-                note: row.note.clone(),
-                billable: row.billable,
-                locked: self.model.week_locked(row.day),
-            };
-            match days.last_mut().filter(|day| day.day == row.day) {
-                Some(day) => {
-                    day.minutes += entry.minutes;
-                    day.entries.push(entry);
-                }
-                None => days.push(TimeDay {
-                    day: row.day,
-                    minutes: entry.minutes,
-                    entries: vec![entry],
-                }),
-            }
-        }
-        TimeData {
-            today: self.today,
-            timer: self.timer(),
-            week: self.week(),
-            days,
-            can_track: self.tracks(),
-        }
-    }
-
     fn compose(&self) -> ComposeData {
-        let mut projects: Vec<_> = self
-            .model
-            .projects()
-            .filter(|row| self.may(row.id, None, Action::CreateIssue))
-            .collect();
-        projects.sort_by(|a, b| a.name.cmp(&b.name).then(a.key.cmp(&b.key)));
         ComposeData {
             today: self.today,
-            projects: projects
+            projects: self
+                .live()
                 .into_iter()
+                .filter(|row| self.may(row.id, None, Action::CreateIssue))
                 .map(|row| ComposeProject {
                     project: project_ref(row),
                     options: self.options(row.id),
@@ -512,6 +425,7 @@ impl<'a> View<'a> {
     pub(crate) fn search(&self, query: &str) -> SearchHits {
         let mut hits = SearchHits {
             projects: Vec::new(),
+            people: self.found_people(query),
             tasks: Vec::new(),
         };
         for hit in self.model.search(query, HITS) {

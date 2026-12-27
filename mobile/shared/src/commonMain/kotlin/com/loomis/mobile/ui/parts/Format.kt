@@ -1,0 +1,136 @@
+package com.loomis.mobile.ui.parts
+
+import com.loomis.mobile.ui.model.Person
+import com.loomis.mobile.ui.model.Priority
+import com.loomis.mobile.ui.model.Reaction
+import kotlin.math.abs
+import kotlin.time.Clock
+
+private val WEEKDAYS = listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+private val MONTHS = listOf(
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+
+const val DAY_MS = 86_400_000L
+
+/** 0 is Monday. 1970-01-01 was a Thursday. */
+internal fun weekday(day: Int): Int = (day + 3).mod(7)
+
+internal fun weekdayName(day: Int): String = WEEKDAYS[weekday(day)]
+
+/** Year, month 1 to 12 and day of the month of an epoch day (Hinnant's civil_from_days). */
+internal fun civil(day: Int): Triple<Int, Int, Int> {
+    val shifted = day + 719_468
+    val era = shifted.floorDiv(146_097)
+    val dayOfEra = shifted - era * 146_097
+    val yearOfEra = (dayOfEra - dayOfEra / 1460 + dayOfEra / 36_524 - dayOfEra / 146_096) / 365
+    val dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100)
+    val shiftedMonth = (5 * dayOfYear + 2) / 153
+    val month = if (shiftedMonth < 10) shiftedMonth + 3 else shiftedMonth - 9
+    return Triple(yearOfEra + era * 400 + if (month <= 2) 1 else 0, month, dayOfYear - (153 * shiftedMonth + 2) / 5 + 1)
+}
+
+/** "Friday, December 11". */
+internal fun longDay(day: Int): String {
+    val (_, month, date) = civil(day)
+    return "${weekdayName(day)}, ${MONTHS[month - 1]} $date"
+}
+
+/** "Dec 11", with the year when it is another one and not near. */
+internal fun shortDay(day: Int, today: Int): String {
+    val (year, month, date) = civil(day)
+    val short = "${MONTHS[month - 1].take(3)} $date"
+    return if (year == civil(today).first || abs(day - today) < 183) short else "$short, $year"
+}
+
+/** "Today", "Tomorrow", else the date. */
+internal fun dueDay(day: Int, today: Int): String = when (day - today) {
+    0 -> "Today"
+    1 -> "Tomorrow"
+    else -> shortDay(day, today)
+}
+
+/** The same words within a sentence: "today", but "Dec 11". */
+internal val String.inside: String
+    get() = if (this == "Today" || this == "Tomorrow" || this == "Yesterday" || this == "Now") lowercase() else this
+
+/** "Dec 7 – 13", "Nov 30 – Dec 6". */
+internal fun weekSpan(monday: Int, today: Int): String {
+    val sunday = monday + 6
+    val end = if (civil(monday).second == civil(sunday).second) "${civil(sunday).third}" else shortDay(sunday, today)
+    return "${shortDay(monday, today)} – $end"
+}
+
+/** "5h 12m", "0h 45m": the same width for every length, so columns of them line up. */
+internal fun hm(minutes: Int): String = "${minutes / 60}h ${(minutes % 60).toString().padStart(2, '0')}m"
+
+/** "8h", "7h 30m": a target, where nothing lines up. */
+internal fun target(minutes: Int): String = if (minutes % 60 == 0) "${minutes / 60}h" else hm(minutes)
+
+internal fun spokenDuration(minutes: Int): String = when {
+    minutes < 60 -> count(minutes, "minute")
+    minutes % 60 == 0 -> count(minutes / 60, "hour")
+    else -> "${count(minutes / 60, "hour")} ${count(minutes % 60, "minute")}"
+}
+
+/** "0:42:26". */
+internal fun clock(seconds: Long): String {
+    fun two(n: Long) = n.toString().padStart(2, '0')
+    return "${seconds / 3600}:${two(seconds / 60 % 60)}:${two(seconds % 60)}"
+}
+
+internal fun nowMs(): Long = Clock.System.now().toEpochMilliseconds()
+
+/** "Now", "9:42 am", "Yesterday", "Dec 9". */
+internal fun moment(ms: Long, here: Here, now: Long = nowMs()): String {
+    val local = here.local(ms)
+    val day = local.floorDiv(DAY_MS).toInt()
+    val today = here.local(now).floorDiv(DAY_MS).toInt()
+    if (now - ms < 60_000) return "Now"
+    if (day == today - 1) return "Yesterday"
+    if (day != today) return shortDay(day, today)
+    val minutes = (local.mod(DAY_MS) / 60_000).toInt()
+    val hour = minutes / 60
+    val end = (minutes % 60).toString().padStart(2, '0')
+    if (here.fullDay) return "$hour:$end"
+    return "${(hour + 11) % 12 + 1}:$end ${if (hour < 12) "am" else "pm"}"
+}
+
+/** "412 KB", "1.8 MB". */
+internal fun fileSize(bytes: Long): String {
+    val kb = (bytes + 1023) / 1024
+    if (kb < 1000) return "$kb KB"
+    val tenths = (bytes * 10 + 524_288) / 1_048_576
+    return "${tenths / 10}.${tenths % 10} MB"
+}
+
+internal fun count(n: Int, what: String): String = if (n == 1) "1 $what" else "$n ${what}s"
+
+internal val Person.first: String get() = name.substringBefore(' ')
+
+/** The first name, or the whole one where [people] holds two of it. */
+internal fun Person.among(people: List<Person>): String = if (people.count { it.first == first } > 1) name else first
+
+internal fun initials(name: String): String =
+    name.split(' ').filter { it.isNotBlank() }.let { words ->
+        when (words.size) {
+            0 -> "?"
+            1 -> words[0].take(2)
+            else -> "${words.first().first()}${words.last().first()}"
+        }
+    }.uppercase()
+
+internal val Priority.label: String
+    get() = if (this == Priority.None) "No priority" else name
+
+/** The six reactions people can give, as the desktop shows them. */
+internal val Reaction.emoji: String
+    get() = when (this) {
+        Reaction.ThumbsUp -> "👍"
+        Reaction.Heart -> "❤️"
+        Reaction.Party -> "🎉"
+        Reaction.Laugh -> "😄"
+        Reaction.Eyes -> "👀"
+        Reaction.Thanks -> "🙏"
+    }

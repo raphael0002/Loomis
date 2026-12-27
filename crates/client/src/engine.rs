@@ -5,7 +5,10 @@
 //! outbox, so they survive a restart and go out in order once Loomis reconnects (P2-M08).
 use std::{
     collections::{HashSet, VecDeque},
-    sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError},
+    sync::{
+        Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
+        atomic::{AtomicI64, Ordering},
+    },
     thread::JoinHandle,
     time::Duration,
 };
@@ -47,6 +50,9 @@ const FIRST_RETRY: Duration = Duration::from_millis(250);
 const LAST_RETRY: Duration = Duration::from_secs(30);
 /// The server pings every 30 s; silence this long means the link is dead.
 const IDLE_LIMIT: Duration = Duration::from_secs(75);
+/// The server pings every 30 seconds; by the clock on the wall, which runs on while a phone sleeps
+/// and `Instant` stands still, a longer silence means the connection may be gone.
+const QUIET_MS: i64 = 45_000;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a change looks whether the frame reading the model is done.
 const WRITE_RETRY: Duration = Duration::from_micros(500);
@@ -97,6 +103,8 @@ pub struct Status {
     pub trouble: Option<Trouble>,
     /// This computer's disk refused the last save: waiting changes would not survive a restart.
     pub unsaved: bool,
+    /// The server has answered this connection: what is not in the model now is not there.
+    pub current: bool,
     pub version: u64,
 }
 
@@ -130,6 +138,8 @@ struct Shared {
     /// Written only through `Shared::model`, which never queues for the lock.
     model: RwLock<Model>,
     status: watch::Sender<Status>,
+    /// When the server was last heard, in milliseconds since 1970.
+    heard_ms: AtomicI64,
 }
 
 impl Shared {
@@ -158,8 +168,33 @@ impl Shared {
         self.status.send_if_modified(|status| {
             let modified = (status.connection, status.trouble) != (connection, trouble);
             (status.connection, status.trouble) = (connection, trouble);
+            status.current &= connection == Connection::Online;
             modified
         });
+    }
+
+    /// Notes that the server was heard, and gives that moment.
+    fn heard(&self) -> Instant {
+        self.heard_ms.store(crate::now_ms(), Ordering::Relaxed);
+        Instant::now()
+    }
+
+    /// Whether the connection has been silent for so long that nothing may count as current.
+    fn doubt(&self) -> bool {
+        let quiet = crate::now_ms() - self.heard_ms.load(Ordering::Relaxed) > QUIET_MS;
+        let doubt = quiet && self.status.borrow().connection == Connection::Online;
+        if doubt {
+            self.status
+                .send_if_modified(|status| std::mem::replace(&mut status.current, false));
+        }
+        doubt
+    }
+
+    // ponytail: a catch-up in several parts counts from its first; the server would have to say
+    // which part is the last.
+    fn current(&self) {
+        self.status
+            .send_if_modified(|status| !std::mem::replace(&mut status.current, true));
     }
 
     fn unsaved(&self, unsaved: bool) {
@@ -176,6 +211,8 @@ enum Command {
     Token(String),
     /// Connect now instead of waiting.
     Retry,
+    /// Connect anew: the connection may have died while the phone slept.
+    Renew,
     /// Load this issue's history now and again after each reconnect or snapshot; `None` stops.
     Watch(Option<IssueId>),
     /// Load the watched issue's comments older than this one. Dropped while offline: connecting
@@ -259,7 +296,11 @@ impl Engine {
     pub fn retry(&self) {
         if let Some(commands) = &self.commands {
             // A closed channel means the thread is gone; there is nothing left to connect.
-            let _ = commands.send(Command::Retry);
+            let _ = commands.send(if self.shared.doubt() {
+                Command::Renew
+            } else {
+                Command::Retry
+            });
         }
     }
 
@@ -285,11 +326,13 @@ impl Engine {
             connection: Connection::Connecting,
             trouble: None,
             unsaved: false,
+            current: false,
             version: 0,
         });
         let shared = Arc::new(Shared {
             model: RwLock::new(model),
             status,
+            heard_ms: AtomicI64::new(0),
         });
         let (commands, inbox) = mpsc::unbounded_channel();
         let (rejected, rejections) = mpsc::unbounded_channel();
@@ -882,7 +925,7 @@ impl SyncTask {
                         self.token = token;
                         return true;
                     }
-                    Some(Command::Retry) => {
+                    Some(Command::Retry | Command::Renew) => {
                         self.shared.connection(Connection::Connecting, None);
                         return true;
                     }
@@ -956,6 +999,7 @@ impl SyncTask {
                 (Err(_), _) => return (why_closed(&mut socket).await, false),
             }
         }
+        self.shared.heard();
         self.shared.connection(Connection::Online, None);
         self.serve(&mut socket).await
     }
@@ -996,6 +1040,7 @@ impl SyncTask {
                 Some(Command::Token(token)) => self.token = token,
                 Some(
                     Command::Retry
+                    | Command::Renew
                     | Command::Older(..)
                     | Command::Messages(..)
                     | Command::Typing(..),
@@ -1018,11 +1063,11 @@ impl SyncTask {
     /// Handles traffic until the connection ends; sets `answered` on the first server message.
     async fn exchange(&mut self, socket: &mut Socket, answered: &mut bool) -> Ended {
         let mut snapshot: Vec<Row> = Vec::new();
-        let mut heard = Instant::now();
+        let mut heard = self.shared.heard();
         loop {
             tokio::select! {
                 frame = socket.next() => {
-                    heard = Instant::now();
+                    heard = self.shared.heard();
                     let message = match frame {
                         Some(Ok(Message::Binary(bytes))) => bytes,
                         Some(Ok(Message::Close(frame))) => {
@@ -1064,6 +1109,7 @@ impl SyncTask {
                     None => return Ended::Stop,
                     Some(Command::Token(token)) => self.token = token,
                     Some(Command::Retry) => {}
+                    Some(Command::Renew) => return Ended::Closed(Some(CLOSE_GOING_AWAY)),
                     // The greeting may have sent it already, and the server may even have
                     // answered it: a refused write has no receipt, so sending it again could
                     // apply what the UI already took back.
@@ -1252,6 +1298,7 @@ impl SyncTask {
                 };
                 self.saved(applied)?;
                 self.shared.model().apply(&fresh, up_to);
+                self.shared.current();
                 self.look = true;
                 if self.insights.touch(&fresh) {
                     self.shared.changed();
@@ -1267,6 +1314,7 @@ impl SyncTask {
                 let replaced = self.cache.replace(&rows, up_to);
                 self.saved(replaced)?;
                 self.shared.model().replace(rows, up_to);
+                self.shared.current();
                 self.asked.clear();
                 self.paged.clear();
                 self.look = true;

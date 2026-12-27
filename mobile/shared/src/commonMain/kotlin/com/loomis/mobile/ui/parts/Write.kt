@@ -1,0 +1,111 @@
+package com.loomis.mobile.ui.parts
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.exclude
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameMillis
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.max
+import com.loomis.mobile.ui.screens.placed
+import com.loomis.mobile.ui.theme.Corners
+import com.loomis.mobile.ui.theme.LoomisTheme
+import com.loomis.mobile.ui.theme.Strong
+import com.loomis.mobile.ui.theme.type
+
+/** What the words below are about, over the field they are written in. */
+@Composable
+internal fun AboutBar(title: String, text: String, cancel: String, onCancel: () -> Unit) {
+    val colors = LoomisTheme.colors
+    Entering {
+        Row(
+            Modifier.arrives().padding(start = 14.dp, end = 14.dp, top = 6.dp).fillMaxWidth().background(colors.soft, Corners.Control).padding(start = 16.dp, top = 4.dp, end = 4.dp, bottom = 4.dp),
+            Arrangement.spacedBy(10.dp),
+            Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = type(13.5f, Strong))
+                Text(text.replace('\n', ' '), color = colors.quiet, style = type(13.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            IconAction(Icons.Close, cancel, onCancel, size = 18.dp)
+        }
+    }
+}
+
+/** Puts the cursor in the field once it is [asked] for and no sheet is open: until then the keyboard would belong to that. */
+@Composable
+internal fun FocusOnce(asked: MutableState<Boolean>, sheet: Boolean, focus: FocusRequester) {
+    val keys = LocalSoftwareKeyboardController.current
+    LaunchedEffect(asked.value, sheet) {
+        if (!asked.value || sheet) return@LaunchedEffect
+        withFrameMillis { }
+        focus.requestFocus()
+        keys?.show()
+        asked.value = false
+    }
+}
+
+/** The field at the bottom of a page and the button that sends it. It stands clear of the phone's own bar. */
+@Composable
+internal fun WriteBar(
+    words: TextFieldState,
+    hint: String,
+    ready: Boolean,
+    onSend: () -> Unit,
+    modifier: Modifier = Modifier,
+    focus: FocusRequester = remember { FocusRequester() },
+    gap: Dp = 8.dp,
+    start: @Composable () -> Unit = {},
+) {
+    val under = WindowInsets.navigationBars.exclude(WindowInsets.ime).asPaddingValues().calculateBottomPadding()
+    Row(modifier.padding(bottom = max(14.dp, under)), Arrangement.spacedBy(gap), Alignment.Bottom) {
+        start()
+        SoftField(words, hint, Modifier.weight(1f).focusRequester(focus))
+        SendButton(ready && words.text.isNotBlank(), "Send", onSend)
+    }
+}
+
+/** A named set of choices in a form, side by side and off the edges of the sheet. */
+@Composable
+internal fun Group(name: String, content: @Composable RowScope.() -> Unit) = Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+    Quiet(name, Modifier.semantics { heading() })
+    Row(
+        Modifier.layoutOut(20.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp),
+        Arrangement.spacedBy(8.dp),
+        content = content,
+    )
+}
+
+/** Reaches [out] past the padding it stands in, on both sides. */
+internal fun Modifier.layoutOut(out: Dp): Modifier = layout { measurable, limits ->
+    val more = out.roundToPx()
+    val placed = measurable.measure(limits.copy(minWidth = limits.maxWidth + 2 * more, maxWidth = limits.maxWidth + 2 * more))
+    layout(limits.maxWidth, placed.height) { placed.place(-more, 0) }
+}

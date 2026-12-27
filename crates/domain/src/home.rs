@@ -53,6 +53,14 @@ pub fn progress_percent(done: u32, total: u32) -> u8 {
     u8::try_from(percent).unwrap_or(100)
 }
 
+/// Unfinished work never shows more than this on a Timeline.
+const NEARLY_DONE: u8 = 95;
+
+/// How full a task's bar on a Timeline is: all of it only once the task is done.
+pub fn bar_percent(done: bool, percent: u8) -> u8 {
+    if done { 100 } else { percent.min(NEARLY_DONE) }
+}
+
 /// A task's progress (UX-06 D9): its counted sub-issues, `subs` as done and counted, when it has
 /// any; else its own status.
 pub fn task_percent(subs: (u32, u32), own: Option<StatusCategory>) -> u8 {

@@ -1,0 +1,591 @@
+package com.loomis.mobile.ui.screens
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.loomis.mobile.core.Call
+import com.loomis.mobile.core.Screen
+import com.loomis.mobile.core.TaskChange
+import com.loomis.mobile.ui.model.Comment
+import com.loomis.mobile.ui.model.DueGroup
+import com.loomis.mobile.ui.model.Priority
+import com.loomis.mobile.ui.model.Reaction
+import com.loomis.mobile.ui.model.StatusCategory
+import com.loomis.mobile.ui.model.Task
+import com.loomis.mobile.ui.model.TaskData
+import com.loomis.mobile.ui.parts.AboutBar
+import com.loomis.mobile.ui.parts.Avatar
+import com.loomis.mobile.ui.parts.Edit
+import com.loomis.mobile.ui.parts.Field
+import com.loomis.mobile.ui.parts.FocusOnce
+import com.loomis.mobile.ui.parts.Heading
+import com.loomis.mobile.ui.parts.IconAction
+import com.loomis.mobile.ui.parts.Icons
+import com.loomis.mobile.ui.parts.LinkRow
+import com.loomis.mobile.ui.parts.LocalActions
+import com.loomis.mobile.ui.parts.LocalHere
+import com.loomis.mobile.ui.parts.LocalPhone
+import com.loomis.mobile.ui.parts.OneLine
+import com.loomis.mobile.ui.parts.Plain
+import com.loomis.mobile.ui.parts.Quiet
+import com.loomis.mobile.ui.parts.Sheet
+import com.loomis.mobile.ui.parts.SheetRow
+import com.loomis.mobile.ui.parts.SheetRows
+import com.loomis.mobile.ui.parts.Square
+import com.loomis.mobile.ui.parts.StatusMark
+import com.loomis.mobile.ui.parts.TextAction
+import com.loomis.mobile.ui.parts.Tick
+import com.loomis.mobile.ui.parts.Watch
+import com.loomis.mobile.ui.parts.WriteBar
+import com.loomis.mobile.ui.parts.clock
+import com.loomis.mobile.ui.parts.count
+import com.loomis.mobile.ui.parts.dueDay
+import com.loomis.mobile.ui.parts.dueWord
+import com.loomis.mobile.ui.parts.elapsedSeconds
+import com.loomis.mobile.ui.parts.emoji
+import com.loomis.mobile.ui.parts.first
+import com.loomis.mobile.ui.parts.hm
+import com.loomis.mobile.ui.parts.inside
+import com.loomis.mobile.ui.parts.label
+import com.loomis.mobile.ui.parts.layoutOut
+import com.loomis.mobile.ui.parts.marked
+import com.loomis.mobile.ui.parts.moment
+import com.loomis.mobile.ui.parts.moves
+import com.loomis.mobile.ui.parts.press
+import com.loomis.mobile.ui.parts.rememberEdit
+import com.loomis.mobile.ui.parts.rememberOnce
+import com.loomis.mobile.ui.parts.round
+import com.loomis.mobile.ui.parts.shakes
+import com.loomis.mobile.ui.parts.shortDay
+import com.loomis.mobile.ui.parts.snug
+import com.loomis.mobile.ui.parts.tap
+import com.loomis.mobile.ui.parts.tone
+import com.loomis.mobile.ui.theme.Corners
+import com.loomis.mobile.ui.theme.Glide
+import com.loomis.mobile.ui.theme.LocalHaptics
+import com.loomis.mobile.ui.theme.LocalReducedMotion
+import com.loomis.mobile.ui.theme.LoomisTheme
+import com.loomis.mobile.ui.theme.Medium
+import com.loomis.mobile.ui.theme.StepGreen
+import com.loomis.mobile.ui.theme.Strong
+import com.loomis.mobile.ui.theme.mono
+import com.loomis.mobile.ui.theme.type
+import kotlinx.coroutines.delay
+
+/** One task: what it is, how it stands, its steps and what people say about it. */
+@Composable
+internal fun TaskPage(id: String) {
+    Watch(Screen.Task(id))
+    val go = LocalGo.current
+    val actions = LocalActions.current
+    val haptics = LocalHaptics.current
+    val recent = LocalRecent.current
+    val open by actions.loomis.openTasks.collectAsStateWithLifecycle()
+    val data = open[id]
+    val list = rememberLazyListState()
+    val words = rememberTextFieldState()
+    val focus = remember { FocusRequester() }
+    val sending = rememberOnce()
+    var reply by rememberSaveable { mutableStateOf<String?>(null) }
+    var about by remember { mutableStateOf<Comment?>(null) }
+    var sent by remember { mutableStateOf(false) }
+    val write = remember { mutableStateOf(false) }
+    FocusOnce(write, about != null, focus)
+    LaunchedEffect(data?.news) {
+        // What shows first can be from an earlier visit. It counts as read only once its comments are here again.
+        while (data?.news == true) {
+            actions.loomis.call(Call.ReadTask(id))
+            delay(1_000)
+        }
+    }
+    LaunchedEffect(data?.task) {
+        val task = data?.task ?: return@LaunchedEffect
+        recent.removeAll { it.id == id }
+        recent.add(0, task)
+        if (recent.size > 8) recent.removeAt(recent.lastIndex)
+    }
+    LaunchedEffect(data?.comments?.size) {
+        if (sent) list.animateScrollToItem(list.layoutInfo.totalItemsCount)
+        sent = false
+    }
+    Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground).imePadding()) {
+        PageHead(end = {
+            if (data != null) IconAction(Icons.More, "More actions", { go.open(Over.Menu(data.task, page = true, data.archived)) })
+        }) { Text(data?.task?.key.orEmpty(), Modifier.weight(1f), LoomisTheme.colors.quiet, fontFamily = mono, style = type(14f)) }
+        OfflineBanner()
+        if (data == null) {
+            Skeleton()
+            return@Column
+        }
+        Details(data, list, Modifier.weight(1f)) { if (data.canComment) about = it }
+        if (!data.canComment) return@Column Spacer(Modifier.navigationBarsPadding())
+        data.comments.find { it.id == reply }?.let { AboutBar("Reply to ${it.author?.first ?: "a former member"}", it.body, "Cancel reply") { reply = null } }
+        WriteBar(
+            words,
+            "Write a comment",
+            !sending.busy,
+            {
+                val text = words.text.trim().toString()
+                val parent = reply
+                if (!sending.busy) {
+                    sent = parent == null
+                    words.clearText()
+                    reply = null
+                    val back = {
+                        sent = false
+                        if (words.text.isEmpty()) {
+                            words.setTextAndPlaceCursorAtEnd(text)
+                            reply = parent
+                        }
+                    }
+                    sending.send(Call.Comment(id, text, parent), failed = back) { haptics.confirm() }
+                }
+            },
+            Modifier.topline().padding(start = 14.dp, end = 14.dp, top = 10.dp),
+            focus,
+        )
+    }
+    about?.let { comment ->
+        CommentSheet(comment, {
+            reply = comment.parent ?: comment.id
+            write.value = true
+        }) { about = null }
+    }
+}
+
+@Composable
+private fun Modifier.topline(): Modifier {
+    val color = LoomisTheme.colors.line
+    return drawBehind { drawLine(color, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) }
+}
+
+@Composable
+private fun Details(data: TaskData, list: LazyListState, modifier: Modifier, onComment: (Comment) -> Unit) {
+    val task = data.task
+    val go = LocalGo.current
+    val actions = LocalActions.current
+    val colors = LoomisTheme.colors
+    fun save(edit: Edit, text: String, change: TaskChange) = actions.send(Call.EditTask(task.id, change), task = task.id, failed = edit::refuse) { edit.saved(text) }
+    LazyColumn(modifier.fillMaxWidth(), list, PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 24.dp)) {
+        item("title") {
+            val title = rememberEdit(task.title)
+            val save = { text: String -> save(title, text, TaskChange.Title(text)) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Square(colors.chosen(task.project.color), size = 10.dp)
+                Quiet(if (data.archived) "${task.project.name}, archived" else task.project.name)
+            }
+            Column(Modifier.padding(top = 2.dp, bottom = 12.dp).snug(27f, 1.16f).shakes(actions.refused[task.id])) {
+                Editable(title, task.title, "Title", task.canEdit, type(27f, Strong, -0.03f, 1.16f).copy(lineBreak = LineBreak.Heading), oneLine = true, onSave = save)
+                NotSaved(title, task.title, save)
+            }
+        }
+        item("act") { Acts(data) }
+        item("facts") { Facts(data) }
+        item("description") {
+            Description(data.description, if (task.canEdit) "Add a description" else "No description", task.canEdit) { edit, text -> save(edit, text, TaskChange.Description(text)) }
+        }
+        linked("Part of", listOfNotNull(data.parent), go)
+        linked("Waiting for", data.blockedBy, go)
+        if (data.subtasks.isNotEmpty() || task.canEdit) {
+            item("steps") {
+                Row(Modifier.padding(top = 24.dp, bottom = 4.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    Heading("Steps")
+                    val steps = task.subtasks
+                    if (steps.total > 0) {
+                        val part by animateFloatAsState(steps.done.toFloat() / steps.total, if (LocalReducedMotion.current) snap() else tween(350, easing = Glide))
+                        Box(Modifier.weight(1f).height(8.dp).clip(round(4)).background(colors.track)) {
+                            Box(Modifier.fillMaxHeight().fillMaxWidth(part).background(StepGreen, round(4)))
+                        }
+                        Quiet("${steps.done} of ${steps.total}")
+                    }
+                }
+            }
+            items(data.subtasks, key = { "step ${it.id}" }) { StepRow(it, moves()) }
+            if (task.canEdit && !data.archived) item("add") { AddStep(task) }
+        }
+        item("comments") { Heading("Comments", Modifier.padding(top = 24.dp, bottom = 8.dp)) }
+        if (data.olderComments) {
+            item("older") { TextAction("Show older", { actions.send(Call.LoadOlderComments(task.id)) }, Modifier.offset(x = (-12).dp)) }
+        }
+        if (data.commentsLoaded && data.comments.isEmpty()) item("none") { Quiet("No comments yet.", size = 14.5f) }
+        items(threaded(data.comments), key = { it.id }) { CommentRow(it, data.canComment, { onComment(it) }, moves()) }
+    }
+}
+
+/** Replies right under what they answer. */
+internal fun threaded(comments: List<Comment>): List<Comment> {
+    val known = comments.mapTo(HashSet()) { it.id }
+    val (replies, roots) = comments.partition { it.parent != null && it.parent in known }
+    val byParent = replies.groupBy { it.parent }
+    fun under(comment: Comment): List<Comment> = listOf(comment) + byParent[comment.id].orEmpty().flatMap(::under)
+    return roots.flatMap(::under)
+}
+
+private fun LazyListScope.linked(title: String, tasks: List<Task>, go: Go) {
+    if (tasks.isEmpty()) return
+    item(title) { Heading(title, Modifier.padding(top = 24.dp, bottom = 4.dp)) }
+    items(tasks, key = { "$title ${it.id}" }) { task ->
+        LinkRow(task.title, "${task.key}, ${task.state.name.lowercase()}", { go.task(task.id) }, Modifier.layoutOut(20.dp), 58.dp) { StatusMark(task.state, size = 22.dp) }
+    }
+}
+
+/** Where the task stands and the timer: the two things done most, side by side. */
+@Composable
+private fun Acts(data: TaskData) {
+    val go = LocalGo.current
+    val actions = LocalActions.current
+    val colors = LoomisTheme.colors
+    val task = data.task
+    val home by actions.loomis.home.collectAsStateWithLifecycle()
+    val timer = home?.timer?.takeIf { it.task == task.id }
+    val tone = task.state.tone()
+    // With large text the two do not fit side by side.
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        maxItemsInEachRow = if (LocalDensity.current.fontScale > 1.3f) 1 else 2,
+    ) {
+        val fill by animateColorAsState(tone.fill, tween(200))
+        ActButton(fill, tone.text, "Status: ${task.state.name}. Change", task.canEdit, Modifier.weight(1f), { go.open(Over.Edit(task, Field.Status)) }) {
+            StatusMark(task.state, size = 18.dp, color = tone.text)
+            OneLine(task.state.name, style = type(15f, Strong), color = tone.text)
+        }
+        if (task.canTrack) {
+            val run by animateColorAsState(if (timer != null) colors.deep(task.project.color) else colors.track, tween(200))
+            val ink = if (timer != null) Color.White else colors.text
+            ActButton(run, ink, if (timer != null) "Stop the timer" else "Start timer", true, Modifier.weight(1f), {
+                if (timer != null) actions.stopTimer(timer) else actions.startTimer(task.id)
+            }) {
+                Icon(if (timer != null) Icons.Stop else Icons.Play, null, Modifier.size(14.dp), tint = ink)
+                OneLine(if (timer != null) clock(elapsedSeconds(timer.startedMs)) else "Start timer", style = type(15f, Strong, figures = true), color = ink)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActButton(fill: Color, ink: Color, label: String, enabled: Boolean, modifier: Modifier, onClick: () -> Unit, content: @Composable RowScope.() -> Unit) = Row(
+    modifier.press(onClick, Corners.Control, enabled).clearAndSetSemantics {
+        contentDescription = label
+        role = Role.Button
+        if (enabled) onClick { onClick(); true }
+    }.background(fill, Corners.Control).heightIn(min = 52.dp).padding(horizontal = 12.dp),
+    Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally),
+    Alignment.CenterVertically,
+    content = content,
+)
+
+private class Fact(val name: String, val value: String, val color: Color, val onClick: (() -> Unit)?)
+
+/** What is known about the task, two to a row. */
+@Composable
+private fun Facts(data: TaskData) {
+    val go = LocalGo.current
+    val colors = LoomisTheme.colors
+    val task = data.task
+    val edit = { field: Field -> if (task.canEdit) ({ go.open(Over.Edit(task, field)) }) else null }
+    val (due, tint) = task.dueWord(data.today, false)
+    val facts = listOf(
+        Fact("Assignee", task.assignee?.name ?: "Nobody", colors.text, edit(Field.Assignee)),
+        Fact("Due", if (task.dueGroup == DueGroup.Overdue) "Overdue, ${shortDay(task.due ?: data.today, data.today)}" else due, if (tint == colors.quiet) colors.text else tint, edit(Field.Due)),
+        Fact("Time logged", hm(data.loggedMinutes), colors.text, if (task.canTrack) ({ go.logTime(task.id) }) else null),
+        Fact("Project", task.project.name, colors.text) { go.open(Over.Facts(task.project)) },
+        Fact("Priority", task.priority.label, if (task.priority == Priority.Urgent) colors.bad.text else colors.text, edit(Field.Priority)),
+        Fact("Starts", data.start?.let { dueDay(it, data.today) } ?: "No date", colors.text, edit(Field.Start)),
+        Fact("Labels", task.labels.joinToString { it.name }.ifEmpty { "None" }, colors.text, edit(Field.Labels)),
+    )
+    Column(Modifier.padding(top = 14.dp), Arrangement.spacedBy(8.dp)) {
+        facts.chunked(2).forEach { pair ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                pair.forEach { fact ->
+                    val act = fact.onClick
+                    Column(
+                        Modifier.weight(1f).then(if (act != null) Modifier.press(act, Corners.Control, label = "Change") else Modifier.semantics(mergeDescendants = true) { })
+                            .background(colors.soft, Corners.Control).heightIn(min = 62.dp).padding(horizontal = 14.dp, vertical = 9.dp),
+                        Arrangement.Center,
+                    ) {
+                        Quiet(fact.name, size = 12.5f)
+                        Text(fact.value, color = fact.color, style = type(15.5f, Medium, figures = true), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A step is a task of its own: the box finishes it, its words open it. */
+@Composable
+private fun StepRow(step: Task, modifier: Modifier) {
+    val go = LocalGo.current
+    val actions = LocalActions.current
+    val colors = LoomisTheme.colors
+    val wasDone = step.state.category == StatusCategory.Done
+    val done = actions.finishing[step.id] ?: wasDone
+    Row(modifier.fillMaxWidth().shakes(actions.refused[step.id]).height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.press({ actions.toggleDone(step, wasDone) }, enabled = step.canEdit, role = Role.Checkbox).semantics {
+                contentDescription = "Mark ${step.title} done"
+                toggleableState = ToggleableState(done)
+            }.width(38.dp).fillMaxHeight().heightIn(min = 50.dp),
+            Alignment.CenterStart,
+        ) { Tick(done, shape = round(9)) }
+        Box(
+            Modifier.weight(1f).tap({ go.task(step.id) }, label = "Open", onHold = { go.open(Over.Menu(step)) }).heightIn(min = 50.dp).padding(vertical = 8.dp),
+            Alignment.CenterStart,
+        ) { Text(step.title, color = if (done) colors.quiet else colors.text, style = type(15.5f), textDecoration = if (done) TextDecoration.LineThrough else null) }
+    }
+}
+
+/** Writes the next step where it will stand; the field stays open for the one after. */
+@Composable
+private fun AddStep(task: Task) {
+    val colors = LoomisTheme.colors
+    val haptics = LocalHaptics.current
+    val sending = rememberOnce()
+    var text by rememberSaveable { mutableStateOf("") }
+    Row(Modifier.fillMaxWidth().heightIn(min = 50.dp), Arrangement.spacedBy(13.dp), Alignment.CenterVertically) {
+        Box(Modifier.size(25.dp).border(2.dp, colors.edge, round(9)), Alignment.Center) { Icon(Icons.Plus, null, Modifier.size(14.dp), tint = colors.quiet) }
+        Plain(text, { text = it }, "Add a step", type(15.5f), Modifier.weight(1f).padding(vertical = 12.dp), onDone = {
+            val step = text.trim()
+            if (step.isNotEmpty() && !sending.busy) {
+                text = ""
+                sending.send(Call.CreateTask(task.project.id, step, parent = task.id), failed = { if (text.isEmpty()) text = step }) { haptics.confirm() }
+            }
+        })
+    }
+}
+
+/** Reads as finished text; a tap turns it into the text as typed. */
+@Composable
+private fun Description(value: String, hint: String, canEdit: Boolean, onSave: (Edit, String) -> Unit) {
+    val edit = rememberEdit(value)
+    val save = { text: String -> onSave(edit, text) }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    val colors = LoomisTheme.colors
+    val style = type(15.5f, line = 1.55f)
+    Column(Modifier.padding(top = 10.dp)) {
+        if (editing) {
+            val focus = remember { FocusRequester() }
+            LaunchedEffect(Unit) { focus.requestFocus() }
+            Editable(edit, value, hint, true, style, Modifier.focusRequester(focus), onLeft = { editing = false }, onSave = save)
+        } else {
+            val shown = edit.typed
+            Text(
+                if (shown.isBlank()) AnnotatedString(hint) else marked(shown),
+                Modifier.fillMaxWidth().then(if (canEdit) Modifier.tap({ editing = true }, Corners.Small, label = "Edit description") else Modifier).heightIn(min = 48.dp).padding(vertical = 10.dp),
+                if (shown.isBlank()) colors.quiet else colors.text2,
+                style = style,
+            )
+            NotSaved(edit, value, save)
+        }
+    }
+}
+
+/** A refused edit keeps its words, says so, and offers both ways out. */
+@Composable
+private fun NotSaved(edit: Edit, value: String, onSave: (String) -> Unit) {
+    if (!edit.refused) return
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("Not saved", Modifier.weight(1f), LoomisTheme.colors.bad.text, style = type(14f, Medium))
+        TextAction("Discard", { edit.discard(value) })
+        TextAction("Try again", { onSave(edit.typed.trim()) })
+    }
+}
+
+/** Text that is edited where it stands; it saves when the person leaves it. */
+@Composable
+private fun Editable(
+    edit: Edit,
+    value: String,
+    hint: String,
+    enabled: Boolean,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+    oneLine: Boolean = false,
+    onLeft: () -> Unit = {},
+    onSave: (String) -> Unit,
+) {
+    val focus = LocalFocusManager.current
+    val colors = LoomisTheme.colors
+    var editing by remember { mutableStateOf(false) }
+    val leave by rememberUpdatedState { edit.left(value, needs = oneLine)?.let(onSave) }
+    // Also when the app goes to the back, where Android may end it.
+    LifecycleStartEffect(Unit) { onStopOrDispose { if (editing) leave() } }
+    BasicTextField(
+        edit.words,
+        modifier.fillMaxWidth().heightIn(min = if (enabled) 48.dp else 0.dp).onFocusChanged {
+            if (editing && !it.isFocused) {
+                leave()
+                onLeft()
+            }
+            editing = it.isFocused
+        }.onPreviewKeyEvent {
+            val done = oneLine && it.key == Key.Enter
+            if (done && it.type == KeyEventType.KeyDown) focus.clearFocus()
+            done
+        }.semantics { contentDescription = hint }.padding(vertical = 4.dp),
+        enabled = enabled,
+        inputTransformation = if (oneLine) NoBreaks else null,
+        textStyle = style.copy(color = colors.text),
+        keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = if (oneLine) ImeAction.Done else ImeAction.Default),
+        onKeyboardAction = if (oneLine) KeyboardActionHandler { focus.clearFocus() } else null,
+        cursorBrush = SolidColor(colors.accent),
+        decorator = { field ->
+            Box(contentAlignment = Alignment.CenterStart) {
+                if (edit.typed.isEmpty()) Text(hint, color = colors.quiet, style = style)
+                field()
+            }
+        },
+    )
+}
+
+/** A title may wrap but holds no line breaks. */
+private val NoBreaks = InputTransformation {
+    val text = asCharSequence()
+    if ('\n' in text) replace(0, length, text.toString().replace('\n', ' '))
+}
+
+@Composable
+private fun CommentRow(comment: Comment, canComment: Boolean, onAbout: () -> Unit, modifier: Modifier) {
+    val actions = LocalActions.current
+    val haptics = LocalHaptics.current
+    val colors = LoomisTheme.colors
+    Row(
+        modifier.fillMaxWidth().padding(start = if (comment.parent != null) 40.dp else 0.dp)
+            .then(if (canComment && !comment.deleted) Modifier.tap(onAbout, Corners.Control, label = "Reply or react", onHold = onAbout) else Modifier)
+            .padding(vertical = 9.dp),
+        Arrangement.spacedBy(12.dp),
+    ) {
+        Avatar(comment.author, size = 34.dp)
+        Column(Modifier.weight(1f)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(comment.author?.first ?: "Former member", Modifier.weight(1f, fill = false).alignByBaseline(), maxLines = 1, overflow = TextOverflow.Ellipsis, style = type(14f, Strong))
+                Quiet(moment(comment.createdMs, LocalHere.current) + if (comment.edited) ", edited" else "", Modifier.alignByBaseline(), 12.5f)
+            }
+            Text(
+                if (comment.deleted) AnnotatedString("This comment was removed") else marked(comment.body),
+                Modifier.padding(top = 2.dp),
+                if (comment.deleted) colors.quiet else colors.text2,
+                style = type(15f),
+            )
+            if (comment.reactions.isNotEmpty() && !comment.deleted) {
+                FlowRow(Modifier.padding(top = 6.dp), Arrangement.spacedBy(5.dp), Arrangement.spacedBy(5.dp)) {
+                    comment.reactions.forEach { seen ->
+                        key(seen.reaction) {
+                            EmojiPill(seen.emoji, seen.count, seen.mine, canComment) {
+                                haptics.toggle(!seen.mine)
+                                actions.send(Call.React(comment.id, seen.reaction, !seen.mine))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommentSheet(comment: Comment, onReply: () -> Unit, onClosed: () -> Unit) {
+    val actions = LocalActions.current
+    val haptics = LocalHaptics.current
+    val phone = LocalPhone.current
+    Sheet("${comment.author?.first ?: "Former member"}, ${moment(comment.createdMs, LocalHere.current).inside}", onClosed) { close ->
+        val mine = Reaction.entries.associateWith { reaction -> comment.reactions.any { it.reaction == reaction && it.mine } }
+        EmojiRow(mine.map { (reaction, on) -> reaction.emoji to on }) { emoji ->
+            val reaction = Reaction.entries.first { it.emoji == emoji }
+            val on = mine[reaction] != true
+            haptics.toggle(on)
+            actions.send(Call.React(comment.id, reaction, on))
+            close()
+        }
+        SheetRows {
+            SheetRow("Reply") { close(); onReply() }
+            SheetRow("Copy text") {
+                close()
+                phone.copy(comment.body)
+                actions.say("Copied")
+            }
+        }
+    }
+}

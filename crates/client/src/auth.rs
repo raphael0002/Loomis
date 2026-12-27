@@ -8,8 +8,8 @@ use domain::{AttachmentId, ImportFormat, ProjectId, UserId, WorkspaceId};
 use protocol::{
     ApiTokenRow, AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, EmailChoices,
     ImportDone, ImportRequest, InviteLink, InviteLinkChange, MadeApiToken, Me, MyWorkspace,
-    NewApiToken, NewWorkspace, PeopleReport, PersonReport, Provider, RefreshRequest, SessionRow,
-    SignInRequest, Tokens,
+    NewApiToken, NewWorkspace, PeopleReport, PersonReport, Provider, PushDevice, RefreshRequest,
+    SessionRow, SignInRequest, Tokens,
 };
 use reqwest::{StatusCode, Url, header::CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
@@ -227,6 +227,20 @@ impl Auth {
             .send()
             .await?;
         Ok(check(response)?.json().await?)
+    }
+
+    /// Tells the server where Firebase reaches this app; `None` when nothing should any more.
+    pub async fn push_device(
+        &self,
+        access_token: &str,
+        token: Option<String>,
+    ) -> Result<(), AuthError> {
+        let url = self.url("push-device")?;
+        let request = match token {
+            Some(token) => self.http.put(url).json(&PushDevice { token }),
+            None => self.http.delete(url),
+        };
+        check(request.bearer_auth(access_token).send().await?).map(drop)
     }
 
     /// Uploads `bytes` as a file on `issue`; its row then arrives through sync.
