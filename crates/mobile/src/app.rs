@@ -137,7 +137,7 @@ enum Mail {
     Token(u64, String),
     Workspaces(u64, Vec<WorkspaceChoice>),
     /// The server was told where to reach the app, and whether that got through.
-    Told(u64, Reach, bool),
+    Told(u64, Reach, String, bool),
     Ended(u64),
 }
 
@@ -287,10 +287,12 @@ impl Desk {
                     account.workspaces = workspaces;
                 }
             }
-            Mail::Told(round, reach, got) => {
+            Mail::Told(round, reach, access, got) => {
                 if round == self.round {
                     self.telling = false;
-                    let newer = self.reach.as_ref() != Some(&reach);
+                    // A token replaced meanwhile is refused, and the new one came while this ran.
+                    let replaced = self.account.as_ref().is_some_and(|a| a.access != access);
+                    let newer = self.reach.as_ref() != Some(&reach) || (!got && replaced);
                     // One that failed may have arrived all the same.
                     self.told = got.then_some(reach);
                     if newer {
@@ -546,7 +548,7 @@ impl Desk {
                 Reach::Nowhere => None,
             };
             let got = site.auth.push_device(&access, token).await.is_ok();
-            let _ = mail.send(Mail::Told(round, reach, got));
+            let _ = mail.send(Mail::Told(round, reach, access, got));
         });
     }
 
