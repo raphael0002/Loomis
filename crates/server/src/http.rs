@@ -22,7 +22,8 @@ use axum::{
 };
 use domain::{CHAT_FILE_MAX_BYTES, UserId, WorkspaceId};
 use protocol::{
-    AuthConfig, EmailChoices, MAX_FRAME, Me, Provider, RefreshRequest, SignInRequest, Tokens,
+    AuthConfig, EmailChoices, MAX_FRAME, Me, Provider, RefreshRequest, SignInNumber, SignInRequest,
+    StatementRequest, Tokens,
 };
 use serde::Deserialize;
 use sqlx::PgPool;
@@ -31,7 +32,7 @@ use uuid::Uuid;
 
 use crate::{
     audit::By,
-    auth::{self, AuthError, OidcProvider},
+    auth::{self, AccountSheet, AuthError, OidcProvider},
     db,
     files::{self, Signer},
     limit::{self, Limiter},
@@ -93,6 +94,8 @@ pub async fn serve(
     let auth = Router::new()
         .route("/auth/config", get(auth_config))
         .route("/auth/sign-in", post(sign_in))
+        .route("/auth/google", post(google_sign_in))
+        .route("/auth/google/number", post(google_number))
         .route("/auth/refresh", post(refresh))
         .route("/auth/sign-out", post(sign_out))
         .route("/auth/me", get(me))
@@ -375,7 +378,35 @@ async fn auth_config(
         client_id: chosen.client_id.clone(),
         available: state.providers.iter().map(|p| p.kind).collect(),
         redirect: chosen.redirect.clone(),
+        app_client_id: chosen.sheet.as_ref().map(|sheet| sheet.client_id.clone()),
     }))
+}
+
+fn sheet(state: &AppState) -> Result<&AccountSheet, AuthError> {
+    let google = provider(state, Some(Provider::Google))?;
+    google.sheet.as_ref().ok_or(AuthError::NotConfigured)
+}
+
+async fn google_number(State(state): State<AppState>) -> Result<Json<SignInNumber>, AuthError> {
+    sheet(&state)?;
+    let nonce = auth::new_number(&state.signer, auth::unix_now())?;
+    Ok(Json(SignInNumber { nonce }))
+}
+
+async fn google_sign_in(
+    State(state): State<AppState>,
+    Json(request): Json<StatementRequest>,
+) -> Result<Json<Tokens>, AuthError> {
+    let sheet = sheet(&state)?;
+    let AppState {
+        pool,
+        hub,
+        http,
+        signer,
+        ..
+    } = &state;
+    let signed = auth::sign_in_with_statement(pool, hub, http, signer, sheet, &request);
+    Ok(Json(signed.await?))
 }
 
 async fn sign_in(
