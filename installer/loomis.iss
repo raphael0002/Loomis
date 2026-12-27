@@ -1,53 +1,508 @@
-; Installs Loomis for one person, without admin rights. Their data in %LOCALAPPDATA%\Loomis stays
-; when it is uninstalled. Built by .github/workflows/release.yml, which runs webrtc.sh before:
+; Installs Loomis for one person, without admin rights, in one window. Built by
+; .github/workflows/release.yml with Inno Setup 6.7, which runs webrtc.sh before:
 ;   iscc /DVersion=0.1.0 installer\loomis.iss
+; Its pictures (art) are the sign-in screen's own wall and mark, under the theme change's round front.
+;
+; On the command line, besides Inno Setup's own words:
+;   /VERYSILENT        no window; Loomis is not opened afterwards
+;   /TASKS=desktop     with it, an icon on the desktop as well
+;   /REOPEN=<profile>  opens Loomis with that profile afterwards, also when nothing was installed;
+;                      the app's own updates pass it (crates/client/src/update.rs)
+; The uninstaller leaves %LOCALAPPDATA%\Loomis and the sign-ins, unless its box is ticked or it is
+; given /REMOVEDATA.
+;
+; For trials beside a person's own Loomis: /DTrial gives it another name and other places, /DExe and
+; /DNotices another program to install, and /DOpenWith words for starting it.
 #ifndef Version
   #error Pass /DVersion=x.y.z
 #endif
+#ifndef Exe
+  #define Exe "..\target\release\loomis.exe"
+#endif
+#ifndef Notices
+  #define Notices "..\target\webrtc\win-x64-release\LICENSE.md"
+#endif
+#ifndef OpenWith
+  #define OpenWith ""
+#endif
+#if FileSize(Exe) <= 0
+  #error There is no program at Exe
+#endif
+#ifdef Trial
+  #define Name "Loomis Trial"
+  #define Guid "{5E1B8B1C-3C0B-4B7E-8E0B-6D3B0C1F7A55}"
+  #define Notifier "Loomis.Trial"
+  #define Scheme "loomis-trial"
+#else
+  #define Name "Loomis"
+  #define Guid "{7B0C5C0E-6B0B-4E0B-9D0F-2A9C1B6E4F31}"
+  #define Notifier "Loomis.Desktop"
+  #define Scheme "loomis"
+#endif
+
+#define Uninstalls "Software\Microsoft\Windows\CurrentVersion\Uninstall\" + Guid + "_is1"
 
 [Setup]
-AppId={{7B0C5C0E-6B0B-4E0B-9D0F-2A9C1B6E4F31}
-AppName=Loomis
+AppId={{#Guid}
+AppName={#Name}
 AppVersion={#Version}
-AppVerName=Loomis {#Version}
+AppVerName={#Name} {#Version}
 AppPublisher=Loomis
 VersionInfoVersion={#Version}
-DefaultDirName={autopf}\Loomis
+DefaultDirName={autopf}\{#Name}
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+DisableWelcomePage=no
 DisableDirPage=yes
 DisableProgramGroupPage=yes
-CloseApplications=yes
-WizardStyle=modern
+DisableReadyPage=yes
+DisableFinishedPage=yes
+; Done below, in the normal way, so that nothing is lost.
+CloseApplications=no
 SetupIconFile=..\crates\app\assets\app.ico
 UninstallDisplayIcon={app}\Loomis.exe
 Compression=lzma2/max
 SolidCompression=yes
 OutputDir=..\target\installer
 OutputBaseFilename=Loomis-Setup-{#Version}
+; `bg` of crates/app/src/ui/tokens.rs. Windows' high contrast turns all of it off.
+WizardStyle=modern dynamic windows11 excludelightcontrols hidebevels
+WizardBackColor=#ffffff
+WizardBackColorDynamicDark=#09090b
+WizardBackImageFile=art\start-light-*.png
+WizardBackImageFileDynamicDark=art\start-dark-*.png
+WizardImageFile=
+WizardSmallImageFile=
 
-[Tasks]
-Name: desktop; Description: "Put Loomis on the desktop"; Flags: unchecked
+[Messages]
+SetupWindowTitle=%1
+UninstallAppFullTitle=%1
 
 [Files]
-Source: "..\target\release\loomis.exe"; DestDir: "{app}"; DestName: "Loomis.exe"; Flags: ignoreversion
+Source: "{#Exe}"; DestDir: "{app}"; DestName: "Loomis.exe"; Flags: ignoreversion
 Source: "..\crates\app\assets\app.ico"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\target\webrtc\win-x64-release\LICENSE.md"; DestDir: "{app}"; DestName: "Third-party notices.md"; Flags: ignoreversion
+Source: "{#Notices}"; DestDir: "{app}"; DestName: "Third-party notices.md"; Flags: ignoreversion
+; The uninstaller has no pictures of its own.
+Source: "art\start-light-200.png"; DestDir: "{app}\art"; DestName: "light.png"; Flags: ignoreversion
+Source: "art\start-dark-200.png"; DestDir: "{app}\art"; DestName: "dark.png"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Loomis"; Filename: "{app}\Loomis.exe"
-Name: "{autodesktop}\Loomis"; Filename: "{app}\Loomis.exe"; Tasks: desktop
+Name: "{autoprograms}\{#Name}"; Filename: "{app}\Loomis.exe"; Parameters: "{#OpenWith}"
+Name: "{autodesktop}\{#Name}"; Filename: "{app}\Loomis.exe"; Parameters: "{#OpenWith}"; Check: WantsIcon
 
 ; The name and icon Windows shows on a notification (views/inbox.rs).
 [Registry]
-Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Loomis.Desktop"; ValueType: string; ValueName: "DisplayName"; ValueData: "Loomis"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Loomis.Desktop"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\app.ico"
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#Notifier}"; ValueType: string; ValueName: "DisplayName"; ValueData: "{#Name}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#Notifier}"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\app.ico"
 
 ; Links in emails open the app (crates/app/src/links.rs).
-Root: HKCU; Subkey: "Software\Classes\loomis"; ValueType: string; ValueData: "URL:Loomis"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\loomis"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
-Root: HKCU; Subkey: "Software\Classes\loomis\shell\open\command"; ValueType: string; ValueData: """{app}\Loomis.exe"" --open ""%1"""
+Root: HKCU; Subkey: "Software\Classes\{#Scheme}"; ValueType: string; ValueData: "URL:{#Name}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\{#Scheme}"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\{#Scheme}\shell\open\command"; ValueType: string; ValueData: """{app}\Loomis.exe"" --open ""%1"""
 
-[Run]
-Filename: "{app}\Loomis.exe"; Description: "Open Loomis"; Flags: nowait postinstall skipifsilent
+[Code]
+type
+  TFound = (Nothing, Older, Same, Newer);
+
+var
+  Found: TFound;
+  { Loomis.exe is in Folder: known before Inno Setup lets a script ask for its app folder. }
+  FoundVersion, Folder: String;
+  Line, Note, Problem: TNewStaticText;
+  OnDesktop: TNewCheckBox;
+  Installed: Boolean;
+
+const
+  WM_CLOSE = $0010;
+  PROCESS_QUERY_LIMITED_INFORMATION = $1000;
+
+function FindWindowEx(Parent, After: HWND; ClassName, Title: Cardinal): HWND;
+external 'FindWindowExW@user32.dll stdcall';
+
+function IsWindowVisible(Window: HWND): BOOL;
+external 'IsWindowVisible@user32.dll stdcall';
+
+function GetWindowThreadProcessId(Window: HWND; var Process: DWORD): DWORD;
+external 'GetWindowThreadProcessId@user32.dll stdcall';
+
+function OpenProcess(Access: DWORD; Inherit: BOOL; Process: DWORD): THandle;
+external 'OpenProcess@kernel32.dll stdcall';
+
+function QueryFullProcessImageName(Process: THandle; Flags: DWORD; Name: String; var Size: DWORD): BOOL;
+external 'QueryFullProcessImageNameW@kernel32.dll stdcall';
+
+function CloseHandle(Handle: THandle): BOOL;
+external 'CloseHandle@kernel32.dll stdcall';
+
+function ProgramOf(Window: HWND): String;
+var
+  Id, Size: DWORD;
+  Process: THandle;
+begin
+  Result := '';
+  GetWindowThreadProcessId(Window, Id);
+  Process := OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, Id);
+  if Process = 0 then
+    exit;
+  Size := 1024;
+  SetLength(Result, Size);
+  if QueryFullProcessImageName(Process, 0, Result, Size) then
+    SetLength(Result, Size)
+  else
+    Result := '';
+  CloseHandle(Process);
+end;
+
+{ Whether nobody runs or reads the file, so that it can be replaced. }
+function IsFree(const Name: String): Boolean;
+var
+  Stream: TFileStream;
+begin
+  Result := not FileExists(Name);
+  if Result then
+    exit;
+  try
+    Stream := TFileStream.Create(Name, fmOpenReadWrite or fmShareExclusive);
+    Stream.Free;
+    Result := True;
+  except
+  end;
+end;
+
+{ Closes the windows of the installed Loomis as their Close button does, and waits until it has
+  saved and ended. False when it has not after 20 seconds. }
+function CloseLoomis: Boolean;
+var
+  Window: HWND;
+  Exe: String;
+  Tries: Integer;
+begin
+  Exe := AddBackslash(Folder) + 'Loomis.exe';
+  Result := IsFree(Exe);
+  if Result then
+    exit;
+  Window := FindWindowEx(0, 0, 0, 0);
+  while Window <> 0 do begin
+    if IsWindowVisible(Window) then
+      if CompareText(ProgramOf(Window), Exe) = 0 then
+        PostMessage(Window, WM_CLOSE, 0, 0);
+    Window := FindWindowEx(0, Window, 0, 0);
+  end;
+  for Tries := 1 to 100 do begin
+    Sleep(200);
+    Result := IsFree(Exe);
+    if Result then
+      exit;
+  end;
+end;
+
+function InitializeSetup: Boolean;
+var
+  Had, Brings: Int64;
+begin
+  Found := Nothing;
+  RegQueryStringValue(HKA, '{#Uninstalls}', 'InstallLocation', Folder);
+  if RegQueryStringValue(HKA, '{#Uninstalls}', 'DisplayVersion', FoundVersion)
+    and StrToVersion(FoundVersion, Had) and StrToVersion('{#Version}', Brings) then
+    case ComparePackedVersion(Had, Brings) of
+      0: Found := Same;
+      1: Found := Newer;
+    else
+      Found := Older;
+    end;
+  Result := not (WizardSilent and (Found = Newer));
+  if not Result then
+    Log('Loomis ' + FoundVersion + ' is installed, which is newer than {#Version}. Nothing was changed.');
+end;
+
+{ A line of text across the window, its middle at Share of the height in thousandths. }
+function TextAt(const Form: TSetupForm; const Share, Lines: Integer; const Size: Integer; const Caption: String): TNewStaticText;
+begin
+  Result := TNewStaticText.Create(Form);
+  Result.Parent := Form;
+  Result.AutoSize := False;
+  Result.WordWrap := True;
+  Result.Alignment := taCenter;
+  Result.ShowAccelChar := False;
+  Result.Font.Size := Size;
+  Result.Left := Form.ClientWidth div 6;
+  Result.Width := Form.ClientWidth - 2 * Result.Left;
+  Result.Height := ScaleY(2 * Size) * Lines;
+  Result.Top := MulDiv(Form.ClientHeight, Share, 1000) - Result.Height div 2;
+  Result.Caption := Caption;
+end;
+
+procedure PlaceButton(const Form: TSetupForm; const Button: TNewButton);
+begin
+  Button.Width := ScaleX(176);
+  Button.Height := ScaleY(34);
+  Button.Left := (Form.ClientWidth - Button.Width) div 2;
+  Button.Top := MulDiv(Form.ClientHeight, 645, 1000) - Button.Height div 2;
+end;
+
+procedure PlaceBox(const Form: TSetupForm; const Box: TNewCheckBox; const Caption: String);
+begin
+  Box.Parent := Form;
+  Box.Caption := Caption;
+  Box.Height := ScaleY(20);
+  Box.Width := ScaleX(28) + Form.CalculateButtonWidth([Caption]) - ScaleX(16);
+  Box.Left := (Form.ClientWidth - Box.Width) div 2;
+  Box.Top := MulDiv(Form.ClientHeight, 760, 1000) - Box.Height div 2;
+end;
+
+procedure InitializeWizard;
+var
+  Name: TNewStaticText;
+begin
+  Folder := WizardDirValue;
+  { Everything stands on the window itself; the pages behind it only turn. }
+  WizardForm.OuterNotebook.Visible := False;
+  WizardForm.BackButton.Left := -WizardForm.Width;
+  WizardForm.BackButton.TabStop := False;
+  { Out of sight, but Esc still presses it. }
+  WizardForm.CancelButton.Left := -WizardForm.Width;
+  WizardForm.CancelButton.TabStop := False;
+
+  Name := TextAt(WizardForm, 435, 1, 18, 'Loomis');
+  Name.Font.Name := 'Segoe UI Semibold';
+  Line := TextAt(WizardForm, 520, 2, 10, 'Projects, time and budget');
+  case Found of
+    Older: Line.Caption := 'Loomis ' + FoundVersion + ' is on this computer.' + #13#10 + 'Your work and your sign-in stay as they are.';
+    Same: Line.Caption := 'Loomis ' + FoundVersion + ' is installed.' + #13#10 + 'Repair puts its files back; your work and your sign-in stay.';
+    Newer: Line.Caption := 'Loomis ' + FoundVersion + ' is on this computer, which is newer than this {#Version}. It stays, as an older one could not read its data.';
+  end;
+  Note := TextAt(WizardForm, 850, 1, 9, 'For you only. No admin rights needed.');
+  Note.Visible := Found <> Newer;
+  Problem := TextAt(WizardForm, 775, 3, 9, '');
+  Problem.Visible := False;
+
+  PlaceButton(WizardForm, WizardForm.NextButton);
+  OnDesktop := TNewCheckBox.Create(WizardForm);
+  PlaceBox(WizardForm, OnDesktop, 'Icon on the desktop');
+  OnDesktop.Checked := True;
+  OnDesktop.Visible := Found = Nothing;
+
+  WizardForm.ProgressGauge.Parent := WizardForm;
+  WizardForm.ProgressGauge.Width := ScaleX(300);
+  WizardForm.ProgressGauge.Height := ScaleY(6);
+  WizardForm.ProgressGauge.Left := (WizardForm.ClientWidth - WizardForm.ProgressGauge.Width) div 2;
+  WizardForm.ProgressGauge.Top := WizardForm.NextButton.Top + (WizardForm.NextButton.Height - WizardForm.ProgressGauge.Height) div 2;
+  WizardForm.ProgressGauge.Visible := False;
+end;
+
+procedure ShowProblem(const Text: String);
+begin
+  Problem.Caption := Text;
+  Problem.Visible := True;
+  OnDesktop.Visible := False;
+  Note.Visible := False;
+  WizardForm.NextButton.Caption := 'Try again';
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+var
+  Installs: Boolean;
+begin
+  { Inno Setup presses Next itself then, and only where it can be seen. }
+  Installs := CurPageID = wpInstalling;
+  if WizardSilent then begin
+    { /SILENT still shows the window. }
+    WizardForm.ProgressGauge.Visible := True;
+    WizardForm.NextButton.Left := -WizardForm.Width;
+    OnDesktop.Visible := False;
+    exit;
+  end;
+  WizardForm.ProgressGauge.Visible := Installs;
+  WizardForm.NextButton.Visible := CurPageID = wpWelcome;
+  if Installs then begin
+    Problem.Visible := False;
+    OnDesktop.Visible := False;
+    if Found = Nothing then
+      Line.Caption := 'Installing…'
+    else if Found = Older then
+      Line.Caption := 'Updating to {#Version}…'
+    else
+      Line.Caption := 'Repairing…';
+  end
+  else if CurPageID = wpPreparing then
+    ShowProblem(WizardForm.PreparingLabel.Caption)
+  else
+    case Found of
+      Older: WizardForm.NextButton.Caption := 'Update to {#Version}';
+      Same: WizardForm.NextButton.Caption := 'Repair';
+      Newer: WizardForm.NextButton.Caption := 'Close';
+    else
+      WizardForm.NextButton.Caption := 'Install';
+    end;
+end;
+
+{ Why it cannot be installed now, or nothing. }
+function Obstacle: String;
+var
+  Free, All: Int64;
+begin
+  Result := '';
+  if not CloseLoomis then
+    Result := 'Loomis is still open, or another program is using it. Close it, then try again. Nothing was changed.'
+  else if GetSpaceOnDisk64(ExtractFileDrive(Folder), Free, All) and (Free < {#FileSize(Exe)} * 2) then
+    Result := 'There is not enough room on this computer. Loomis needs ' + IntToStr({#FileSize(Exe)} * 2 div 1048576) + ' MB. Nothing was changed.';
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Why: String;
+begin
+  Result := True;
+  if WizardSilent or (CurPageID <> wpWelcome) then
+    exit;
+  if Found = Newer then begin
+    WizardForm.Close;
+    Result := False;
+    exit;
+  end;
+  WizardForm.NextButton.Enabled := False;
+  WizardForm.Update;
+  Why := Obstacle;
+  WizardForm.NextButton.Enabled := True;
+  Result := Why = '';
+  if not Result then
+    ShowProblem(Why);
+end;
+
+{ An update leaves the desktop as it is. }
+function WantsIcon: Boolean;
+begin
+  if WizardSilent then
+    Result := CompareText(ExpandConstant('{param:TASKS|}'), 'desktop') = 0
+  else
+    Result := (Found = Nothing) and OnDesktop.Checked;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  if WizardSilent then
+    Result := Obstacle;
+end;
+
+procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
+begin
+  Confirm := CurPageID = wpInstalling;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    Installed := True;
+end;
+
+{ Opens Loomis: after an install with a window, and after every update that the app started, even
+  one that failed. }
+procedure DeinitializeSetup;
+var
+  Exe, Profile, Words: String;
+  Code, At: Integer;
+begin
+  Profile := ExpandConstant('{param:REOPEN|}');
+  for At := 1 to Length(Profile) do
+    if Pos(Profile[At], 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_') = 0 then
+      exit;
+  if (Profile = '') and (WizardSilent or not Installed) then
+    exit;
+  Words := '{#OpenWith}';
+  if Profile <> '' then
+    Words := Trim('--profile ' + Profile + ' ' + Words);
+  Exe := AddBackslash(Folder) + 'Loomis.exe';
+  { The Loomis that asked for the update has closed: it opens again even when another one hangs. }
+  if FileExists(Exe) and (CloseLoomis or (Profile <> '')) then
+    Exec(Exe, Words, '', SW_SHOWNORMAL, ewNoWait, Code);
+end;
+
+function HasWord(const Word: String): Boolean;
+var
+  At: Integer;
+begin
+  Result := False;
+  for At := 1 to ParamCount do
+    if CompareText(ParamStr(At), Word) = 0 then
+      Result := True;
+end;
+
+{ Asks in a window like the installer's. The uninstaller then starts itself again without its own
+  questions: they cannot be changed. }
+function InitializeUninstall: Boolean;
+var
+  Form: TSetupForm;
+  Picture: TBitmapImage;
+  Name, Text, Trouble: TNewStaticText;
+  Button: TNewButton;
+  Data: TNewCheckBox;
+  Words: String;
+  Code: Integer;
+begin
+  Folder := ExpandConstant('{app}');
+  if UninstallSilent then begin
+    Result := CloseLoomis;
+    exit;
+  end;
+  Result := False;
+  Form := CreateCustomForm(ScaleX(596), ScaleY(432), True, True);
+  { Inno Setup 6.7 scales it once more here, though its manual asks for a scaled size. }
+  if Form.ClientWidth > ScaleX(600) then begin
+    Form.Free;
+    Form := CreateCustomForm(596, 432, True, True);
+  end;
+  try
+    Form.Caption := '{#Name}';
+    if not HighContrastActive then begin
+      Picture := TBitmapImage.Create(Form);
+      Picture.Parent := Form;
+      Picture.SetBounds(0, 0, Form.ClientWidth, Form.ClientHeight);
+      Picture.Stretch := True;
+      try
+        if IsDarkInstallMode then
+          Picture.PngImage.LoadFromFile(ExpandConstant('{app}\art\dark.png'))
+        else
+          Picture.PngImage.LoadFromFile(ExpandConstant('{app}\art\light.png'));
+      except
+        Picture.Visible := False;
+      end;
+    end;
+    Name := TextAt(Form, 435, 1, 18, 'Remove Loomis?');
+    Name.Font.Name := 'Segoe UI Semibold';
+    Text := TextAt(Form, 520, 2, 10, 'Your work stays on the server.' + #13#10 + 'You can install Loomis again at any time.');
+    Trouble := TextAt(Form, 865, 3, 9, 'Your sign-in, your settings and what was not sent to the server yet stay on this computer unless you tick this.');
+    Button := TNewButton.Create(Form);
+    Button.Parent := Form;
+    Button.Caption := 'Uninstall';
+    Button.ModalResult := mrOk;
+    PlaceButton(Form, Button);
+    Data := TNewCheckBox.Create(Form);
+    PlaceBox(Form, Data, 'Also remove my local data');
+    while Form.ShowModal = mrOk do begin
+      if CloseLoomis then begin
+        Words := '/SILENT /NORESTART';
+        if Data.Checked then
+          Words := Words + ' /REMOVEDATA';
+        Exec(ExpandConstant('{uninstallexe}'), Words, '', SW_SHOWNORMAL, ewNoWait, Code);
+        exit;
+      end;
+      Trouble.Caption := 'Loomis is still open, or another program is using it. Close it, then try again. Nothing was changed.';
+      Button.Caption := 'Try again';
+    end;
+  finally
+    Form.Free;
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Code: Integer;
+begin
+#ifndef Trial
+  if (CurUninstallStep = usUninstall) and HasWord('/REMOVEDATA') then
+    Exec(ExpandConstant('{app}\Loomis.exe'), '--forget-sign-ins', '', SW_HIDE, ewWaitUntilTerminated, Code);
+#endif
+  if (CurUninstallStep = usPostUninstall) and HasWord('/REMOVEDATA') then
+    DelTree(ExpandConstant('{localappdata}\{#Name}'), True, True, True);
+end;
