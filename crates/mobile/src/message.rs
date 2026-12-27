@@ -6,7 +6,7 @@ use domain::{
     MilestoneId, NotificationId, Notify, Priority, ProjectId, Reaction, StatusCategory,
     TimeEntryId, UserId, WorkflowStateId, WorkspaceId,
 };
-use protocol::Provider;
+use protocol::{EmailChoices, Provider};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,6 +216,19 @@ pub enum Call {
     FileLink {
         id: AttachmentId,
     },
+    /// Replies with the id of the task with this key, or nothing while it may still arrive.
+    FindTask {
+        key: String,
+    },
+    /// Replies with what this person gets by email here, once `choices` are saved if there are any.
+    Email {
+        #[serde(default)]
+        choices: Option<EmailChoices>,
+    },
+    /// All news about the task is read: its page is open.
+    ReadTask {
+        task: IssueId,
+    },
     ReadInbox {
         ids: Vec<NotificationId>,
         read: bool,
@@ -338,7 +351,7 @@ pub enum Session {
         waiting: usize,
         /// Unread activity: tasks and messages.
         unread: usize,
-        /// Channels with something unread.
+        /// Channels with something unread, and unread activity that is not in one.
         chats: usize,
         /// Weeks that wait for this person's yes.
         approvals: usize,
@@ -647,6 +660,8 @@ pub struct TaskData {
     pub comments: Vec<Comment>,
     /// False until the server sent them.
     pub comments_loaded: bool,
+    /// Something about it is new to this person, and is here to be read.
+    pub news: bool,
     pub older_comments: bool,
     pub can_comment: bool,
 }
@@ -697,6 +712,25 @@ pub enum InboxKind {
     Named,
     /// Someone answered their message.
     Answered,
+    /// On a task that is theirs.
+    Commented,
+    /// It has another status.
+    Moved,
+    PullOpened,
+    PullMerged,
+    PullClosed,
+    /// A week that this person may decide on.
+    WeekSent,
+    /// Their own week.
+    WeekApproved,
+    WeekReturned,
+}
+
+/// A timesheet week and how it stands now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WeekRef {
+    pub monday: Day,
+    pub approval: WeekApproval,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -706,10 +740,11 @@ pub struct InboxItem {
     pub kind: InboxKind,
     /// `None` for an integration.
     pub actor: Option<Person>,
-    /// What it is about: a task, or for `Named` and `Answered` a message.
+    /// What it is about: a task, a message or a week.
     pub task: Option<Task>,
     pub message: Option<Place>,
-    /// The comment or message in one line, empty when it is not here yet.
+    pub week: Option<WeekRef>,
+    /// The comment, message or note in one line, empty when there is none here.
     pub text: String,
     pub created_ms: i64,
     pub read: bool,

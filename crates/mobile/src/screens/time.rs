@@ -108,12 +108,7 @@ impl View<'_> {
             .collect();
         let me = self.model.me();
         let sent = self.model.week_approval(me, monday);
-        let approval = match sent.map(|week| week.status) {
-            Some(Approval::Submitted) => WeekApproval::Sent,
-            Some(Approval::Approved) => WeekApproval::Approved,
-            Some(Approval::Rejected) => WeekApproval::Returned,
-            Some(Approval::Withdrawn) | None => WeekApproval::Open,
-        };
+        let approval = approval(sent);
         let returned = sent.filter(|_| approval == WeekApproval::Returned);
         TimeWeek {
             monday,
@@ -174,5 +169,14 @@ impl View<'_> {
                 })
             })
             .collect()
+    }
+}
+
+pub(super) fn approval(week: Option<&WeekApprovalRow>) -> WeekApproval {
+    match week.map(|week| week.status) {
+        Some(Approval::Submitted) => WeekApproval::Sent,
+        Some(Approval::Approved) => WeekApproval::Approved,
+        Some(Approval::Rejected) => WeekApproval::Returned,
+        Some(Approval::Withdrawn) | None => WeekApproval::Open,
     }
 }

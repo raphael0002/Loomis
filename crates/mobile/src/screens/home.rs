@@ -2,12 +2,14 @@
 use std::cmp::Reverse;
 
 use domain::{Action, FocusRange, home_counts};
-use protocol::{ChatNoticeKind, ChatNoticeRow, NotificationKind, NotificationRow};
+use protocol::{
+    ChatNoticeKind, ChatNoticeRow, NotificationKind, NotificationRow, WeekNoticeKind, WeekNoticeRow,
+};
 
-use super::View;
+use super::{View, time::approval};
 use crate::{
     mentions::first_name,
-    message::{HomeData, InboxData, InboxItem, InboxKind, Need, Person, Place},
+    message::{HomeData, InboxData, InboxItem, InboxKind, Need, Person, Place, WeekRef},
 };
 
 impl View<'_> {
@@ -90,22 +92,21 @@ impl View<'_> {
             .collect()
     }
 
-    pub(super) fn inbox(&self) -> InboxData {
+    pub(crate) fn inbox(&self) -> InboxData {
         let tasks = self.model.inbox().into_iter();
         let notices = self.model.chat_notices().into_iter();
         let mut items: Vec<_> = tasks
             .filter_map(|row| self.about_task(row))
             .chain(notices.filter_map(|row| self.about_message(row)))
+            .chain(
+                self.model
+                    .week_notices()
+                    .filter_map(|row| self.about_week(row)),
+            )
             .collect();
         items.sort_by_key(|item| Reverse((item.created_ms, item.id)));
-        InboxData {
-            items,
-            unread: self.unread_activity(),
-        }
-    }
-
-    pub(crate) fn unread_activity(&self) -> usize {
-        self.model.unread() + self.model.unread_chat_notices()
+        let unread = items.iter().filter(|item| !item.read).count();
+        InboxData { items, unread }
     }
 
     fn about_task(&self, row: &NotificationRow) -> Option<InboxItem> {
@@ -115,16 +116,17 @@ impl View<'_> {
             kind: match row.kind {
                 NotificationKind::Mention => InboxKind::Mention,
                 NotificationKind::Assigned => InboxKind::Assigned,
-                NotificationKind::Comment
-                | NotificationKind::Moved
-                | NotificationKind::PullOpened
-                | NotificationKind::PullMerged
-                | NotificationKind::PullClosed
-                | NotificationKind::Unknown => return None,
+                NotificationKind::Comment => InboxKind::Commented,
+                NotificationKind::Moved => InboxKind::Moved,
+                NotificationKind::PullOpened => InboxKind::PullOpened,
+                NotificationKind::PullMerged => InboxKind::PullMerged,
+                NotificationKind::PullClosed => InboxKind::PullClosed,
+                NotificationKind::Unknown => return None,
             },
             actor: row.actor.and_then(|user| self.person(user)),
             task: Some(self.known(row.issue)?),
             message: None,
+            week: None,
             text: comment
                 .filter(|comment| !comment.archived)
                 .map_or_else(String::new, |comment| one_line(&comment.body_md)),
@@ -152,9 +154,35 @@ impl View<'_> {
                     .map_or_else(|| "a channel".into(), |channel| self.chat_name(channel)),
                 thread: row.thread,
             }),
+            week: None,
             text: message.map_or_else(String::new, |message| self.said(message)),
             created_ms: row.created_ms,
             read: self.model.notice_read(row),
+        })
+    }
+
+    fn about_week(&self, row: &WeekNoticeRow) -> Option<InboxItem> {
+        let kind = match row.kind {
+            WeekNoticeKind::Submitted => InboxKind::WeekSent,
+            WeekNoticeKind::Approved => InboxKind::WeekApproved,
+            WeekNoticeKind::Rejected => InboxKind::WeekReturned,
+            WeekNoticeKind::Unknown => return None,
+        };
+        let week = self.model.week_approval(row.owner, row.week_start);
+        let returned = week.filter(|_| kind == InboxKind::WeekReturned);
+        Some(InboxItem {
+            id: row.id,
+            kind,
+            actor: self.person(row.actor),
+            task: None,
+            message: None,
+            week: Some(WeekRef {
+                monday: row.week_start,
+                approval: approval(week),
+            }),
+            text: returned.map_or_else(String::new, |week| one_line(&week.note)),
+            created_ms: row.created_ms,
+            read: row.read,
         })
     }
 }

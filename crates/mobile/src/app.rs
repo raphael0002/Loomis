@@ -5,7 +5,7 @@ use std::{
     hash::{Hash as _, Hasher as _},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use client::{
@@ -16,7 +16,7 @@ use domain::{
     AttachmentId, CHAT_FILE_MAX_BYTES, ChannelId, MessageId, TYPING_MS, UserId, WorkspaceId,
     attachment_name, is_program,
 };
-use protocol::{AttachTo, Me, MessageScope, Op, Provider, RejectCode, Tokens};
+use protocol::{AttachTo, EmailChoices, Me, MessageScope, Op, Provider, RejectCode, Tokens};
 use serde_json::Value;
 use tokio::{
     runtime::Runtime,
@@ -79,12 +79,13 @@ impl App {
             before: None,
             screens: Vec::new(),
             sent: HashMap::new(),
-            typing: None,
+            again: None,
             undo: Vec::new(),
             away: true,
             reach: None,
             told: None,
             telling: false,
+            choosing: None,
         };
         std::thread::Builder::new()
             .name("loomis".into())
@@ -176,6 +177,16 @@ struct Live {
     insights: Vec<InsightsOf>,
     /// The message above the open thread, once it was asked for on this connection.
     asked: Option<MessageId>,
+    /// Since when everything here is as the server has it.
+    current: Option<Instant>,
+}
+
+impl Live {
+    /// What is not here by now does not exist. A long catch-up comes in parts, and the first one
+    /// already looks current.
+    fn settled(&self) -> bool {
+        self.current.is_some_and(|since| since.elapsed() >= SETTLES)
+    }
 }
 
 impl Drop for Live {
@@ -203,8 +214,8 @@ struct Desk {
     screens: Vec<Screen>,
     /// A digest of what was last sent for each screen; `None` is the session.
     sent: HashMap<Option<Screen>, u64>,
-    /// Draws again when whoever is typing may have stopped.
-    typing: Option<AbortHandle>,
+    /// Draws again when whoever is typing may have stopped, or a missing page is surely gone.
+    again: Option<AbortHandle>,
     undo: Vec<Vec<Op>>,
     /// No window of the app is in front, as at a start that only a notification caused.
     away: bool,
@@ -213,6 +224,8 @@ struct Desk {
     reach: Option<Reach>,
     told: Option<Reach>,
     telling: bool,
+    /// The last request about email on its way.
+    choosing: Option<JoinHandle<()>>,
 }
 
 /// Where notifications for this app go.
@@ -491,6 +504,7 @@ impl Desk {
             chat: None,
             insights: Vec::new(),
             asked: None,
+            current: None,
         });
         self.reason = None;
         self.undo.clear();
@@ -616,8 +630,12 @@ impl Desk {
     /// Sends the session and every watched screen that reads differently from what was sent.
     fn publish(&mut self) {
         // Asked before the rows are read: the answer may arrive in between.
-        let current = self.live.as_ref();
-        let current = current.is_some_and(|live| live.engine.watch().borrow().current);
+        let mut settled = false;
+        if let Some(live) = &mut self.live {
+            let current = live.engine.watch().borrow().current;
+            live.current = current.then(|| live.current.unwrap_or_else(Instant::now));
+            settled = live.settled();
+        }
         let events: Vec<(Option<Screen>, Event)> =
             if let (Some(live), Some(account)) = (&self.live, &self.account) {
                 let model = live.engine.model();
@@ -634,13 +652,17 @@ impl Desk {
                 };
                 vec![(None, Event::Session(session))]
             };
-        let typing = events
-            .iter()
-            .any(|(_, event)| matches!(event, Event::Chat(chat) if !chat.typing.is_empty()));
-        self.look_again(typing);
+        let any = |of: fn(&Event) -> bool| events.iter().any(|(_, event)| of(event));
+        let missing = !settled && any(|event| matches!(event, Event::Gone { .. }));
+        let typing = any(|event| matches!(event, Event::Chat(chat) if !chat.typing.is_empty()));
+        self.look_again(if missing {
+            Some(SETTLES)
+        } else {
+            typing.then(|| Duration::from_millis(TYPING_MS.unsigned_abs()))
+        });
         for (screen, event) in events {
             // A page opened from a notification can be here before its rows are.
-            if matches!(event, Event::Gone { .. }) && !current {
+            if matches!(event, Event::Gone { .. }) && !settled {
                 continue;
             }
             let Ok(bytes) = serde_json::to_vec(&event) else {
@@ -655,18 +677,18 @@ impl Desk {
         }
     }
 
-    /// Nothing arrives when someone stops typing, so the time it lasts decides.
-    fn look_again(&mut self, typing: bool) {
-        if let Some(waiting) = self.typing.take() {
+    /// Nothing arrives when someone stops typing or a page stays missing, so time decides.
+    fn look_again(&mut self, after: Option<Duration>) {
+        if let Some(waiting) = self.again.take() {
             waiting.abort();
         }
-        if typing {
+        if let Some(after) = after {
             let mail = self.mail.clone();
             let task = self.runtime.spawn(async move {
-                tokio::time::sleep(Duration::from_millis(TYPING_MS.unsigned_abs())).await;
+                tokio::time::sleep(after).await;
                 let _ = mail.send(Mail::Changed);
             });
-            self.typing = Some(task.abort_handle());
+            self.again = Some(task.abort_handle());
         }
     }
 
@@ -782,6 +804,7 @@ impl Desk {
                 path,
             } => self.read_file(id, channel, name, path).err().map(Err),
             Call::FileLink { id: file } => self.file_link(id, file).err().map(Err),
+            Call::Email { choices } => self.email(id, choices).err().map(Err),
             other => Some(self.act(other)),
         }
     }
@@ -850,6 +873,44 @@ impl Desk {
         Ok(())
     }
 
+    /// One after the other: each request holds every choice, and the last one stays.
+    fn email(&mut self, id: i64, choices: Option<EmailChoices>) -> Result<(), String> {
+        let account = self.account.as_ref().ok_or(SIGN_IN)?;
+        let workspace = self.live.as_ref().ok_or(SIGN_IN)?.last.workspace;
+        let (site, access) = (Arc::clone(&account.site), account.access.clone());
+        let (mail, wake) = (self.mail.clone(), Arc::clone(&account.wake));
+        let before = self.choosing.take();
+        self.choosing = Some(self.runtime.spawn(async move {
+            if let Some(before) = before {
+                let _ = before.await;
+            }
+            let got = match choices {
+                Some(choices) => {
+                    let saved = site.auth.choose_email(&access, workspace, choices).await;
+                    saved.map(|()| choices)
+                }
+                None => site.auth.email_choices(&access, workspace).await,
+            };
+            let what = if choices.is_some() {
+                "were not changed"
+            } else {
+                "did not load"
+            };
+            let answer = match got {
+                Ok(choices) => done(choices),
+                Err(AuthError::Server(401)) => {
+                    wake.notify_one();
+                    Err(format!(
+                        "Your email choices {what}: your sign-in had to be renewed. Try again."
+                    ))
+                }
+                Err(_) => Err(format!("Your email choices {what}: {NO_ANSWER}.")),
+            };
+            let _ = mail.send(Mail::Answer(id, answer));
+        }));
+        Ok(())
+    }
+
     fn sign_in(&mut self, id: i64, server: &str, provider: Provider) -> Result<(), String> {
         if self.account.is_some() || self.signing_in.is_some() {
             return Err("A sign-in is already under way.".into());
@@ -894,6 +955,10 @@ impl Desk {
                 let model = live.engine.model();
                 done(View::new(&model).search(&query))
             }
+            Call::FindTask { key } => match live.engine.model().issue_by_key(&key) {
+                None if live.settled() => Err("That task is no longer here.".into()),
+                found => done(found),
+            },
             Call::LoadOlderComments { task } => {
                 live.engine.load_older(task);
                 Ok(DONE)
@@ -908,6 +973,15 @@ impl Desk {
             Call::Typing { channel, thread } => {
                 live.engine.typing(channel, thread);
                 Ok(DONE)
+            }
+            Call::ReadTask { task } => {
+                let model = live.engine.model();
+                if model.history(task).is_none() {
+                    return Ok(DONE);
+                }
+                let ids = model.unread_about(task);
+                drop(model);
+                self.act(Call::ReadInbox { ids, read: true })
             }
             Call::ReadChat { channel } => {
                 let open = self.open_chat().filter(|(open, _)| *open == channel);
@@ -1034,6 +1108,10 @@ impl Desk {
 }
 
 fn session(live: &Live, account: &Account, view: &View) -> Session {
+    let inbox = view.inbox();
+    // A mention counts with its chat.
+    let new = inbox.items.iter().filter(|item| !item.read);
+    let elsewhere = new.filter(|item| item.message.is_none()).count();
     let status = *live.engine.watch().borrow();
     let model = view.model;
     let name = model.workspace().map(|row| row.name.clone());
@@ -1056,8 +1134,8 @@ fn session(live: &Live, account: &Account, view: &View) -> Session {
         },
         loaded: model.member(model.me()).is_some(),
         waiting: model.waiting(),
-        unread: view.unread_activity(),
-        chats: view.unread_chats().len(),
+        unread: inbox.unread,
+        chats: view.unread_chats().len() + elsewhere,
         approvals: view.sent_weeks().len(),
     }
 }
@@ -1099,6 +1177,9 @@ fn read_file(name: &str, path: &Path) -> Result<Vec<u8>, &'static str> {
 }
 
 const TOO_BIG: &str = "files can be at most 50 MB";
+/// How long the parts of a catch-up may be apart.
+const SETTLES: Duration = Duration::from_secs(2);
+
 const NO_ANSWER: &str = "the server could not be reached";
 
 fn not_added(name: &str, why: &str) -> String {

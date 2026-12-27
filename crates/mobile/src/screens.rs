@@ -369,6 +369,7 @@ impl<'a> View<'a> {
             options: self.options(issue.project),
             comments: self.comments(id),
             comments_loaded: history.is_some(),
+            news: history.is_some() && !self.model.unread_about(id).is_empty(),
             older_comments: history.is_some_and(client::History::has_older),
             can_comment: self.may(issue.project, issue.assignee, Action::Comment),
         })
