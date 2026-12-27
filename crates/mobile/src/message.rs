@@ -2,10 +2,11 @@
 //! arrive on their own. A day is its number since 1970-01-01, times are milliseconds since then,
 //! and every rule (who may edit, what is late) is worked out here: the app only draws it.
 use domain::{
-    CommentId, Day, Health, IssueId, LabelId, NotificationId, Priority, ProjectId, Reaction,
-    StatusCategory, TimeEntryId, UserId, WorkflowStateId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, CommentId, Day, Health, IssueId, LabelId, MessageId,
+    MilestoneId, NotificationId, Notify, Priority, ProjectId, Reaction, StatusCategory,
+    TimeEntryId, UserId, WorkflowStateId, WorkspaceId,
 };
-use protocol::Provider;
+use protocol::{EmailChoices, Provider};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +31,11 @@ pub enum Call {
     /// The app went to the background, or came back.
     Away {
         away: bool,
+    },
+    /// Where Firebase reaches this app, for whoever is signed in; none turns notifications off.
+    Push {
+        #[serde(default)]
+        token: Option<String>,
     },
     /// Sends these screens now and whenever something on them changes, and no others.
     Watch {
@@ -97,8 +103,131 @@ pub enum Call {
         task: IssueId,
         text: String,
     },
+    /// As the stepper on the sheet gives it, without anything to read.
+    LogMinutes {
+        task: IssueId,
+        minutes: u32,
+        day: Day,
+        #[serde(default)]
+        note: String,
+    },
+    EditEntry {
+        id: TimeEntryId,
+        minutes: u32,
+        note: String,
+    },
     DeleteEntry {
         id: TimeEntryId,
+    },
+    /// Sends the caller's week for approval.
+    SubmitWeek {
+        monday: Day,
+    },
+    /// Takes a sent week back to change it.
+    WithdrawWeek {
+        monday: Day,
+    },
+    DecideWeek {
+        user: UserId,
+        monday: Day,
+        approve: bool,
+        /// Why it goes back.
+        #[serde(default)]
+        note: String,
+    },
+    MoveMilestone {
+        id: MilestoneId,
+        day: Day,
+    },
+    /// Replies with the channel's id; opens the one that is there already.
+    OpenDirect {
+        user: UserId,
+    },
+    /// Replies with the new channel's id.
+    CreateChannel {
+        name: String,
+        private: bool,
+        members: Vec<UserId>,
+    },
+    SendMessage {
+        channel: ChannelId,
+        /// The message it answers.
+        #[serde(default)]
+        thread: Option<MessageId>,
+        text: String,
+        /// Whom each "@Rohan" in `text` means, in the order of the text.
+        #[serde(default)]
+        mentions: Vec<UserId>,
+        #[serde(default)]
+        files: Vec<AttachmentId>,
+        /// The task whose card it carries.
+        #[serde(default)]
+        task: Option<IssueId>,
+    },
+    EditMessage {
+        id: MessageId,
+        text: String,
+        #[serde(default)]
+        mentions: Vec<UserId>,
+    },
+    DeleteMessage {
+        id: MessageId,
+    },
+    ReactMessage {
+        id: MessageId,
+        emoji: String,
+        on: bool,
+    },
+    DecideMessage {
+        id: MessageId,
+        on: bool,
+    },
+    /// Makes a task of a message and puts its card there; replies with the task's id.
+    TaskFromMessage {
+        id: MessageId,
+        project: ProjectId,
+    },
+    /// Everything in the channel is read.
+    ReadChat {
+        channel: ChannelId,
+    },
+    Typing {
+        channel: ChannelId,
+        #[serde(default)]
+        thread: Option<MessageId>,
+    },
+    NotifyChat {
+        channel: ChannelId,
+        notify: Notify,
+    },
+    LoadOlderMessages {
+        channel: ChannelId,
+        #[serde(default)]
+        thread: Option<MessageId>,
+    },
+    /// Sends the file at `path` on this phone up for a message in `channel`, and replies with its
+    /// `File`. The app removes its copy once it has the answer.
+    Upload {
+        channel: ChannelId,
+        name: String,
+        path: String,
+    },
+    /// Replies with a link to the file that works for a few minutes.
+    FileLink {
+        id: AttachmentId,
+    },
+    /// Replies with the id of the task with this key, or nothing while it may still arrive.
+    FindTask {
+        key: String,
+    },
+    /// Replies with what this person gets by email here, once `choices` are saved if there are any.
+    Email {
+        #[serde(default)]
+        choices: Option<EmailChoices>,
+    },
+    /// All news about the task is read: its page is open.
+    ReadTask {
+        task: IssueId,
     },
     ReadInbox {
         ids: Vec<NotificationId>,
@@ -147,12 +276,27 @@ pub enum Screen {
     Projects,
     Project {
         id: ProjectId,
+        /// Whether how long the budget lasts is shown too. The server takes a second between two
+        /// of these reports, and other changes wait for it.
+        #[serde(default)]
+        facts: bool,
     },
     Task {
         id: IssueId,
     },
+    Timeline {
+        id: ProjectId,
+    },
     Inbox,
+    Chats,
+    /// A channel, or the answers to one message in it.
+    Chat {
+        channel: ChannelId,
+        #[serde(default)]
+        thread: Option<MessageId>,
+    },
     Time,
+    Reports,
     /// What the new-task sheet offers.
     Compose,
 }
@@ -166,8 +310,12 @@ pub enum Event {
     Projects(ProjectsData),
     Project(ProjectData),
     Task(Box<TaskData>),
+    Timeline(TimelineData),
     Inbox(InboxData),
+    Chats(ChatsData),
+    Chat(Box<ChatData>),
     Time(TimeData),
+    Reports(ReportsData),
     Compose(ComposeData),
     /// A watched project or task that is gone, or was never this person's to see.
     Gone {
@@ -201,8 +349,12 @@ pub enum Session {
         loaded: bool,
         /// Changes the server has not answered yet.
         waiting: usize,
-        /// Unread in the Inbox.
+        /// Unread activity: tasks and messages.
         unread: usize,
+        /// Channels with something unread, and unread activity that is not in one.
+        chats: usize,
+        /// Weeks that wait for this person's yes.
+        approvals: usize,
     },
 }
 
@@ -303,7 +455,10 @@ pub struct Timer {
     pub task: IssueId,
     pub key: String,
     pub title: String,
+    pub project: ProjectRef,
     pub started_ms: Option<i64>,
+    /// On the task so far, without this run.
+    pub logged_minutes: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -334,8 +489,78 @@ pub struct HomeData {
     pub focus: Vec<Task>,
     pub timer: Option<Timer>,
     pub week: Week,
-    pub projects: Vec<ProjectCard>,
+    /// Today's minutes by project, in the projects' order.
+    pub split: Vec<Slice>,
+    /// What waits for this person, most pressing first.
+    pub needs: Vec<Need>,
     pub can_track: bool,
+}
+
+/// Minutes that went into one project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Slice {
+    pub project: ProjectRef,
+    pub minutes: u32,
+}
+
+/// One card of "Needs you".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t")]
+pub enum Need {
+    /// Weeks to approve, by the people who sent them.
+    Weeks { people: Vec<Person> },
+    /// The newest unread mention or answer.
+    Word { item: Box<InboxItem> },
+    /// A task that ends after the milestone it belongs to.
+    Late { risk: Risk, project: ProjectRef },
+    /// A project past its budget.
+    Budget { standing: Standing },
+}
+
+/// A milestone that a task runs past.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Risk {
+    pub milestone: Milestone,
+    /// The one that ends last.
+    pub task: IssueId,
+    pub title: String,
+    pub ends: Day,
+    /// How many run past it, this one too.
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Milestone {
+    pub id: MilestoneId,
+    pub name: String,
+    pub day: Day,
+}
+
+/// How a project stands, for its sheet and for Reports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Standing {
+    pub project: ProjectRef,
+    pub health: Option<Health>,
+    /// Percent of the budget used, past 100 too. `None` without a budget this person may see.
+    pub used: Option<u32>,
+    /// "$18,420 of $32,000", or in hours.
+    pub budget: Option<String>,
+    pub lasts: Option<Lasts>,
+    /// The next milestone from today on.
+    pub next: Option<Milestone>,
+    pub progress: Progress,
+    pub target: Option<Day>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t")]
+pub enum Lasts {
+    UsedUp,
+    Until {
+        day: Day,
+    },
+    /// Nothing went lately.
+    Open,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -380,7 +605,31 @@ pub struct ProjectData {
     pub card: ProjectCard,
     /// Every status in board order, each with its tasks in board order.
     pub columns: Vec<Column>,
+    pub standing: Standing,
     pub can_create_task: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineData {
+    pub today: Day,
+    pub project: ProjectRef,
+    /// Open and recently finished tasks with dates, earliest first.
+    pub bars: Vec<Bar>,
+    /// By day.
+    pub milestones: Vec<Milestone>,
+    /// The first milestone that a task runs past, and `None` when everything fits.
+    pub risk: Option<Risk>,
+    pub can_plan: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bar {
+    pub task: Task,
+    pub start: Day,
+    pub end: Day,
+    /// How much of the bar is filled.
+    pub percent: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -411,6 +660,8 @@ pub struct TaskData {
     pub comments: Vec<Comment>,
     /// False until the server sent them.
     pub comments_loaded: bool,
+    /// Something about it is new to this person, and is here to be read.
+    pub news: bool,
     pub older_comments: bool,
     pub can_comment: bool,
 }
@@ -454,8 +705,32 @@ pub struct InboxData {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InboxKind {
+    /// On a task.
     Mention,
     Assigned,
+    /// In a message.
+    Named,
+    /// Someone answered their message.
+    Answered,
+    /// On a task that is theirs.
+    Commented,
+    /// It has another status.
+    Moved,
+    PullOpened,
+    PullMerged,
+    PullClosed,
+    /// A week that this person may decide on.
+    WeekSent,
+    /// Their own week.
+    WeekApproved,
+    WeekReturned,
+}
+
+/// A timesheet week and how it stands now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WeekRef {
+    pub monday: Day,
+    pub approval: WeekApproval,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -465,9 +740,138 @@ pub struct InboxItem {
     pub kind: InboxKind,
     /// `None` for an integration.
     pub actor: Option<Person>,
-    pub task: Task,
+    /// What it is about: a task, a message or a week.
+    pub task: Option<Task>,
+    pub message: Option<Place>,
+    pub week: Option<WeekRef>,
+    /// The comment, message or note in one line, empty when there is none here.
+    pub text: String,
     pub created_ms: i64,
     pub read: bool,
+}
+
+/// Where a message stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    pub channel: ChannelId,
+    pub name: String,
+    pub thread: Option<MessageId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatsData {
+    /// The newest word first.
+    pub chats: Vec<Chat>,
+    /// Whom this person may write to, by name.
+    pub people: Vec<Colleague>,
+    pub can_create: bool,
+}
+
+/// A channel or a direct chat as lists and headers show it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Chat {
+    pub id: ChannelId,
+    pub kind: ChannelKind,
+    /// The other person's name in a direct one.
+    pub name: String,
+    pub topic: String,
+    pub person: Option<Person>,
+    pub online: bool,
+    pub people: usize,
+    pub last: Option<LastWord>,
+    pub unread: usize,
+    pub notify: Notify,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastWord {
+    /// First name; empty in a direct chat.
+    pub author: String,
+    pub mine: bool,
+    /// One line; "Sent a file" or "Shared WEB-12" when it has no words.
+    pub text: String,
+    pub created_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Colleague {
+    pub person: Person,
+    /// Their title, or the name of their role.
+    pub role: String,
+    pub online: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatData {
+    pub chat: Chat,
+    /// Which answers these are, as the screen asked; `None` for the channel itself.
+    pub thread: Option<MessageId>,
+    /// The message they answer, once it is here.
+    pub root: Option<Message>,
+    /// Oldest first.
+    pub messages: Vec<Message>,
+    /// False until the server sent them.
+    pub loaded: bool,
+    pub older: bool,
+    /// First names of those writing now.
+    pub typing: Vec<String>,
+    /// Who can be mentioned here, by name.
+    pub people: Vec<Person>,
+    pub can_post: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "separate facts the app draws"
+)]
+pub struct Message {
+    pub id: MessageId,
+    pub author: Option<Person>,
+    pub mine: bool,
+    /// People stand in it by first name: "@Rohan".
+    pub text: String,
+    /// Whom `text` names, in the order it does, repeats too: an edit starts from these.
+    pub mentions: Vec<UserId>,
+    /// The message it passes on: who said it, and what.
+    pub shared: Option<Quote>,
+    pub created_ms: i64,
+    pub edited: bool,
+    pub deleted: bool,
+    pub decided: bool,
+    /// The server has not answered yet.
+    pub sending: bool,
+    pub task: Option<Task>,
+    pub files: Vec<File>,
+    pub reactions: Vec<EmojiCount>,
+    pub replies: u32,
+    pub can_edit: bool,
+    pub can_delete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Quote {
+    pub author: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct File {
+    pub id: AttachmentId,
+    pub name: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmojiCount {
+    pub emoji: String,
+    pub count: usize,
+    pub mine: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -475,17 +879,80 @@ pub struct InboxItem {
 pub struct TimeData {
     pub today: Day,
     pub timer: Option<Timer>,
-    pub week: Week,
-    /// This week and the one before, newest day first; days without time are left out.
-    pub days: Vec<TimeDay>,
+    /// This week and the four before it, newest first.
+    pub weeks: Vec<TimeWeek>,
     pub can_track: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeWeek {
+    pub monday: Day,
+    pub total: u32,
+    /// Minutes that fill this person's usual week.
+    pub target: u32,
+    /// Monday to Sunday, always seven.
+    pub days: Vec<TimeDay>,
+    pub approval: WeekApproval,
+    /// The reason it came back.
+    pub note: String,
+    /// Whether it may be sent now.
+    pub can_submit: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WeekApproval {
+    Open,
+    Sent,
+    Approved,
+    Returned,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimeDay {
     pub day: Day,
     pub minutes: u32,
+    pub split: Vec<Slice>,
     pub entries: Vec<Entry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportsData {
+    pub today: Day,
+    /// Sent weeks this person decides on, the longest waiting first.
+    pub approvals: Vec<SentWeek>,
+    pub can_approve: bool,
+    /// The first day of each of the last eight weeks, oldest first; the last one ends today.
+    pub weeks: Vec<Day>,
+    /// Finished, Hours, and Spent for finance members; empty until the server sent them. Spent
+    /// comes last and has no values until every project's cost is here.
+    pub measures: Vec<Measure>,
+    pub projects: Vec<Standing>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentWeek {
+    pub user: Person,
+    pub monday: Day,
+    /// What they wrote with it; empty for nothing. Their hours never reach this phone.
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MeasureKind {
+    Finished,
+    Hours,
+    Spent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Measure {
+    pub kind: MeasureKind,
+    /// One per week: tasks, minutes, or money spent so far in minor units.
+    pub values: Vec<i64>,
+    /// The same as people read them: "21", "129h", "$45.5k".
+    pub shown: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -495,7 +962,7 @@ pub struct Entry {
     pub task: IssueId,
     pub key: String,
     pub title: String,
-    pub color: String,
+    pub project: ProjectRef,
     pub minutes: u32,
     pub note: String,
     pub billable: bool,
@@ -519,5 +986,6 @@ pub struct ComposeProject {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchHits {
     pub projects: Vec<ProjectRef>,
+    pub people: Vec<Colleague>,
     pub tasks: Vec<Task>,
 }

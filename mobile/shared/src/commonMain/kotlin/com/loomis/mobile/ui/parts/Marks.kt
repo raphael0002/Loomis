@@ -1,0 +1,166 @@
+package com.loomis.mobile.ui.parts
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.material3.toPath
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.loomis.mobile.ui.model.Health
+import com.loomis.mobile.ui.model.Person
+import com.loomis.mobile.ui.model.Priority
+import com.loomis.mobile.ui.model.State
+import com.loomis.mobile.ui.model.StatusCategory
+import com.loomis.mobile.ui.theme.DoneGreen
+import com.loomis.mobile.ui.theme.LoomisTheme
+import com.loomis.mobile.ui.theme.Strong
+import com.loomis.mobile.ui.theme.Tone
+import com.loomis.mobile.ui.theme.moving
+
+
+/** The desktop draws a status named for review as its own mark; the category is the same. */
+internal val State.review: Boolean
+    get() = category == StatusCategory.InProgress && name.contains("review", ignoreCase = true)
+
+@Composable
+internal fun State.tone(): Tone = LoomisTheme.colors.status(category, review)
+
+private val Half = PathParser().parsePathString("M12 7a5 5 0 0 1 0 10z").toPath()
+private val ThreeQuarters = PathParser().parsePathString("M12 7a5 5 0 1 1-5 5h5z").toPath()
+
+/** The status of a task: a dashed ring, half full, three quarters, full. */
+@Composable
+fun StatusMark(state: State, modifier: Modifier = Modifier, size: Dp = 19.dp, color: Color = state.tone().mark) {
+    Canvas(modifier.size(size)) {
+        val dash = if (state.category == StatusCategory.Todo || state.category == StatusCategory.Backlog) {
+            PathEffect.dashPathEffect(floatArrayOf(3f, if (state.category == StatusCategory.Backlog) 6.4f else 3.2f))
+        } else {
+            null
+        }
+        scale(this.size.minDimension / 24f, Offset.Zero) {
+            val middle = Offset(12f, 12f)
+            drawCircle(color, 9f, middle, style = Stroke(2.2f, pathEffect = dash))
+            when (state.category) {
+                StatusCategory.InProgress -> drawPath(if (state.review) ThreeQuarters else Half, color)
+                StatusCategory.Done -> drawCircle(color, 6f, middle)
+                StatusCategory.Canceled -> {
+                    drawLine(color, Offset(9f, 9f), Offset(15f, 15f), 2.2f, StrokeCap.Round)
+                    drawLine(color, Offset(15f, 9f), Offset(9f, 15f), 2.2f, StrokeCap.Round)
+                }
+                StatusCategory.Backlog, StatusCategory.Todo -> Unit
+            }
+        }
+    }
+}
+
+/** The empty ring that takes a tick. */
+@Composable
+fun Tick(on: Boolean, modifier: Modifier = Modifier, shape: Shape = CircleShape) {
+    val fill by animateColorAsState(if (on) DoneGreen else DoneGreen.copy(alpha = 0f), moving.fastEffectsSpec())
+    Box(
+        modifier.size(25.dp).pops(on).background(fill, shape).border(2.dp, if (on) DoneGreen else LoomisTheme.colors.faint, shape),
+        Alignment.Center,
+    ) { if (on) Icon(Icons.Tick, null, Modifier.size(14.dp), tint = Color.White) }
+}
+
+/** Bars that fill with importance; urgent is a filled square with a mark, never colour alone. */
+@Composable
+fun PriorityBars(priority: Priority, modifier: Modifier = Modifier) {
+    val color = LoomisTheme.colors.priority(priority)
+    val empty = LoomisTheme.colors.faint
+    Canvas(modifier.size(18.dp)) {
+        val unit = size.minDimension / 18f
+        if (priority == Priority.Urgent) {
+            drawRoundRect(color, Offset(1.5f * unit, 1.5f * unit), Size(15f * unit, 15f * unit), CornerRadius(4f * unit))
+            drawLine(Color.White, Offset(9f * unit, 5f * unit), Offset(9f * unit, 9.6f * unit), 2f * unit, StrokeCap.Round)
+            drawCircle(Color.White, 1.2f * unit, Offset(9f * unit, 12.8f * unit))
+            return@Canvas
+        }
+        val filled = when (priority) {
+            Priority.High -> 3
+            Priority.Medium -> 2
+            Priority.Low -> 1
+            else -> 0
+        }
+        repeat(3) { i ->
+            val height = (5f + 4f * i) * unit
+            drawRoundRect(
+                color = if (i < filled) color else empty,
+                topLeft = Offset((2f + 5f * i) * unit, 16f * unit - height),
+                size = Size(3.6f * unit, height),
+                cornerRadius = CornerRadius(1.4f * unit),
+            )
+        }
+    }
+}
+
+/** Letters in a shape, sized to it and not to the text setting: the name is said beside it. */
+@Composable
+fun Letters(text: String, fill: Color, color: Color, modifier: Modifier = Modifier, size: Dp = 36.dp, shape: Shape = CircleShape, scale: Float = 0.33f) {
+    Box(modifier.size(size).background(fill, shape).clearAndSetSemantics { }, Alignment.Center) {
+        val letters = with(LocalDensity.current) { (size * scale).toSp() }
+        Text(text, color = color, fontSize = letters, lineHeight = letters, fontWeight = Strong, maxLines = 1, softWrap = false)
+    }
+}
+
+@Composable
+fun Avatar(person: Person?, modifier: Modifier = Modifier, size: Dp = 28.dp) {
+    if (person == null) {
+        val quiet = LoomisTheme.colors.quiet
+        Box(modifier.size(size).border(1.5.dp, LoomisTheme.colors.faint, CircleShape), Alignment.Center) {
+            Icon(Icons.Person, null, Modifier.size(size * 0.55f), tint = quiet)
+        }
+        return
+    }
+    val (fill, text) = LoomisTheme.colors.avatar(person.slot)
+    Letters(initials(person.name), fill, text, modifier, size, scale = if (size < 40.dp) 0.35f else 0.32f)
+}
+
+/** The small square in a project's colour. */
+@Composable
+fun Square(color: Color, modifier: Modifier = Modifier, size: Dp = 8.dp) = Box(modifier.size(size).background(color, round(if (size < 12.dp) 3 else 4)))
+
+@Composable
+fun Dot(color: Color, modifier: Modifier = Modifier, size: Dp = 12.dp) = Box(modifier.size(size).background(color, CircleShape))
+
+/** A quiet track and the part of it that is full. */
+@Composable
+fun Meter(part: Float, color: Color, modifier: Modifier = Modifier) {
+    Box(modifier.height(8.dp).clip(round(4)).background(LoomisTheme.colors.track)) {
+        Box(Modifier.fillMaxHeight().fillMaxWidth(part.coerceIn(0f, 1f)).fills().background(color, round(4)))
+    }
+}
+
+internal val Health.label: String
+    get() = when (this) {
+        Health.OnTrack -> "On track"
+        Health.AtRisk -> "At risk"
+        Health.OffTrack -> "Off track"
+    }

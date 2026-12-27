@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE notifications SET mail_at = NULL WHERE mail_at <= now() AND (read_at IS NOT NULL OR user_id <> ALL($1))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1262cfb9ae6bb6584344f6e138875ec6e2ad36598b96e1c5ae4f68da6d61bafc"
+}

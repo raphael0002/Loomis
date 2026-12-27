@@ -1,0 +1,370 @@
+package com.loomis.mobile.ui.parts
+
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SelectableDates
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.loomis.mobile.ui.model.Options
+import com.loomis.mobile.ui.model.Person
+import com.loomis.mobile.ui.model.Priority
+import com.loomis.mobile.ui.model.ProjectRef
+import com.loomis.mobile.ui.theme.Corners
+import com.loomis.mobile.ui.theme.LocalHaptics
+import com.loomis.mobile.ui.theme.LoomisTheme
+import com.loomis.mobile.ui.theme.Medium
+import com.loomis.mobile.ui.theme.Scrim
+import com.loomis.mobile.ui.theme.Strong
+import com.loomis.mobile.ui.theme.moving
+import com.loomis.mobile.ui.theme.type
+import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+
+/** A bottom sheet. `close` slides it away before `onClosed` removes it. */
+@Composable
+fun Sheet(title: String?, onClosed: () -> Unit, content: @Composable ColumnScope.(close: () -> Unit) -> Unit) {
+    val state = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))
+    val scope = rememberCoroutineScope()
+    val open = LocalActions.current.sheets
+    val here = remember { OpenSheet() }
+    DisposableEffect(open) {
+        open += here
+        onDispose { open -= here }
+    }
+    // Once it is on its way out nothing on it can be pressed, so a double tap acts once.
+    var closing by remember { mutableStateOf(false) }
+    var gone by remember { mutableStateOf(false) }
+    val finish = {
+        if (!gone) {
+            gone = true
+            onClosed()
+        }
+    }
+    val close: () -> Unit = {
+        if (!closing) {
+            closing = true
+            open -= here
+            scope.launch { state.hide() }.invokeOnCompletion { finish() }
+        }
+    }
+    val tall = with(LocalDensity.current) { (LocalWindowInfo.current.containerSize.height * 0.88f).toDp() }
+    ModalBottomSheet(
+        finish,
+        Modifier.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (closing) event.changes.forEach { it.consume() }
+                }
+            }
+        },
+        sheetState = state,
+        shape = Corners.Sheet,
+        containerColor = LoomisTheme.colors.card,
+        scrimColor = Scrim,
+        contentWindowInsets = { WindowInsets() },
+        dragHandle = {
+            Box(Modifier.fillMaxWidth().height(28.dp), Alignment.Center) {
+                Box(Modifier.size(40.dp, 5.dp).background(LoomisTheme.colors.faint, round(3)))
+            }
+        },
+    ) {
+        Column(Modifier.heightIn(max = tall).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
+            if (title != null) {
+                Text(title, Modifier.padding(start = 22.dp, end = 22.dp, top = 4.dp, bottom = 12.dp).semantics { heading() }, style = type(21f, Strong, -0.025f, 1.25f))
+            }
+            here.refusal?.let { Trouble(it, Modifier.padding(horizontal = 20.dp).padding(bottom = 12.dp)) }
+            Column(Modifier.animateContentSize(moving.defaultSpatialSpec())) { content(close) }
+        }
+    }
+}
+
+/** What a sheet asks for, which scrolls, above the button that does it, which the keyboard never covers. */
+@Composable
+internal fun ColumnScope.Form(act: @Composable () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 18.dp),
+        Arrangement.spacedBy(18.dp),
+        content = content,
+    )
+    val card = LoomisTheme.colors.card
+    Box(
+        Modifier.drawBehind {
+            val tall = 18.dp.toPx()
+            drawRect(Brush.verticalGradient(listOf(card.copy(alpha = 0f), card), -tall, 0f), Offset(0f, -tall), Size(size.width, tall))
+        }.padding(start = 20.dp, end = 20.dp, bottom = 22.dp),
+    ) { act() }
+}
+
+/** The rows of a sheet, which scroll once they are many. */
+@Composable
+internal fun SheetRows(content: @Composable ColumnScope.() -> Unit) =
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 10.dp, end = 10.dp, bottom = 22.dp), content = content)
+
+/** One row of a sheet: something to do, to pick, to turn on, or just to read when it has no [onClick]. */
+@Composable
+internal fun SheetRow(
+    text: String,
+    detail: String? = null,
+    end: String? = null,
+    chosen: Boolean = false,
+    turned: Boolean? = null,
+    color: Color = LoomisTheme.colors.text,
+    mark: (@Composable () -> Unit)? = null,
+    onClick: (() -> Unit)?,
+) {
+    val colors = LoomisTheme.colors
+    val acts = when {
+        onClick == null -> Modifier.semantics(mergeDescendants = true) { }
+        turned != null -> Modifier.tap(onClick, Corners.Control, role = Role.Switch).semantics { toggleableState = ToggleableState(turned) }
+        else -> Modifier.tap(onClick, Corners.Control).semantics { selected = chosen }
+    }
+    Row(
+        Modifier.fillMaxWidth().then(acts).heightIn(min = 54.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+        Arrangement.spacedBy(13.dp),
+        Alignment.CenterVertically,
+    ) {
+        mark?.invoke()
+        Column(Modifier.weight(if (end != null) 1.2f else 1f)) {
+            Text(text, color = color, style = type(16f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!detail.isNullOrEmpty()) Text(detail, color = colors.quiet, style = type(13f))
+        }
+        if (end != null) Text(end, Modifier.weight(1f), colors.quiet, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis, style = type(14f, figures = true))
+        if (turned != null) Knob(turned)
+        if (chosen) Icon(Icons.Check, null, Modifier.size(20.dp), tint = colors.accent)
+    }
+}
+
+class Option<T>(val value: T, val text: String, val detail: String? = null, val mark: @Composable () -> Unit)
+
+/** Pick one, or several with [several]. The search field shows once the list is long. */
+@Composable
+fun <T> Picker(
+    title: String,
+    options: List<Option<T>>,
+    chosen: Set<T>,
+    onPick: (T) -> Unit,
+    onClosed: () -> Unit,
+    several: Boolean = false,
+) {
+    val haptics = LocalHaptics.current
+    val query = rememberTextFieldState()
+    Sheet(title, onClosed) { close ->
+        if (options.size > 8) SoftField(query, "Search", Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 8.dp), one = true)
+        val words = query.text.trim().toString()
+        val shown = options.filter { it.text.contains(words, ignoreCase = true) || it.detail?.contains(words, ignoreCase = true) == true }
+        LazyColumn(
+            Modifier.fillMaxWidth().weight(1f, fill = false),
+            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = if (several) 8.dp else 22.dp),
+        ) {
+            items(shown) { option ->
+                SheetRow(option.text, option.detail, chosen = option.value in chosen, mark = option.mark) {
+                    haptics.tick()
+                    onPick(option.value)
+                    if (!several) close()
+                }
+            }
+            if (shown.isEmpty()) {
+                item { Quiet(if (words.isEmpty()) "Nothing here yet." else "Nothing matches “$words”.", Modifier.padding(12.dp), 15f) }
+            }
+        }
+        if (several) MainButton("Done", close, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp))
+    }
+}
+
+@Composable
+internal fun ProjectMark(project: ProjectRef) = Square(LoomisTheme.colors.chosen(project.color), size = 12.dp)
+
+internal fun peopleOptions(people: List<Person>): List<Option<String?>> =
+    people.map { Option<String?>(it.id, it.name) { Avatar(it, size = 36.dp) } } + Option(null, "Nobody") { Avatar(null, size = 36.dp) }
+
+/** What a picker is open for. */
+enum class Field { Status, Priority, Assignee, Labels, Start, Due }
+
+/** What a task has now, as the pickers show and change it. */
+@Serializable
+data class Draft(
+    val state: String? = null,
+    val priority: Priority = Priority.None,
+    val assignee: String? = null,
+    val labels: Set<String> = emptySet(),
+    val due: Int? = null,
+    val start: Int? = null,
+)
+
+/** The pickers a task has, for a new task and for an existing one. */
+@Composable
+fun FieldPicker(field: Field, options: Options, today: Int, draft: Draft, onChange: (Draft) -> Unit, onClosed: () -> Unit) {
+    when (field) {
+        Field.Status -> Picker(
+            "Status",
+            options.states.map { Option(it.id, it.name) { StatusMark(it) } },
+            setOfNotNull(draft.state),
+            { onChange(draft.copy(state = it)) },
+            onClosed,
+        )
+        Field.Priority -> Picker(
+            "How urgent is it?",
+            Priority.entries.map { Option(it, it.label) { PriorityBars(it) } },
+            setOf(draft.priority),
+            { onChange(draft.copy(priority = it)) },
+            onClosed,
+        )
+        Field.Assignee -> Picker("Who is doing this?", peopleOptions(options.people), setOf(draft.assignee), { onChange(draft.copy(assignee = it)) }, onClosed)
+        Field.Labels -> Picker(
+            "Labels",
+            options.labels.map { label -> Option(label.id, label.name) { Dot(LoomisTheme.colors.chosen(label.color)) } },
+            draft.labels,
+            { onChange(draft.copy(labels = if (it in draft.labels) draft.labels - it else draft.labels + it)) },
+            onClosed,
+            several = true,
+        )
+        Field.Start -> DaySheet("When does it start?", draft.start, today, { onChange(draft.copy(start = it)) }, onClosed)
+        Field.Due -> DaySheet("When is it due?", draft.due, today, { onChange(draft.copy(due = it)) }, onClosed)
+    }
+}
+
+/** The days people mean when they say when, with their names. */
+internal fun likelyDays(today: Int): List<Pair<String, Int>> {
+    val monday = today + 7 - weekday(today)
+    val friday = today + (4 - weekday(today)).mod(7)
+    val next = if (friday > today + 1 && weekday(today) < 4) "Friday" to friday else "Next Friday" to friday + if (friday > today + 1) 0 else 7
+    return listOf("Today" to today, "Tomorrow" to today + 1, "Monday" to monday, next, "In two weeks" to today + 14)
+        .distinctBy { it.second }.sortedBy { it.second }
+}
+
+/** The likely days first, then the calendar. */
+@Composable
+internal fun DaySheet(title: String, chosen: Int?, today: Int, onPick: (Int?) -> Unit, onClosed: () -> Unit, past: Boolean = false) {
+    val haptics = LocalHaptics.current
+    // Time is logged on days that were, so there the calendar is all there is.
+    var calendar by remember { mutableStateOf(past) }
+    Sheet(title, onClosed) { close ->
+        val pick: (Int?) -> Unit = {
+            haptics.tick()
+            onPick(it)
+            close()
+        }
+        if (calendar) {
+            val state = rememberDatePickerState((chosen ?: today) * DAY_MS, selectableDates = if (past) Until(today) else DatePickerDefaults.AllDates)
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                DatePicker(
+                    state,
+                    title = null,
+                    headline = null,
+                    showModeToggle = false,
+                    colors = DatePickerDefaults.colors(
+                        containerColor = Clear,
+                        todayContentColor = LoomisTheme.colors.accent,
+                        todayDateBorderColor = LoomisTheme.colors.accent,
+                    ),
+                )
+                MainButton(
+                    "Set date",
+                    { pick(state.selectedDateMillis?.let { (it / DAY_MS).toInt() }) },
+                    Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp),
+                    enabled = state.selectedDateMillis != null,
+                )
+            }
+        } else {
+            SheetRows {
+                likelyDays(today).forEach { (name, day) -> SheetRow(name, end = shortDay(day, today), chosen = day == chosen) { pick(day) } }
+                SheetRow("Another date", end = chosen?.takeIf { day -> likelyDays(today).none { it.second == day } }?.let { shortDay(it, today) }) { calendar = true }
+                SheetRow("No date", chosen = chosen == null) { pick(null) }
+            }
+        }
+    }
+}
+
+private class Until(private val last: Int) : SelectableDates {
+    override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis / DAY_MS <= last
+}
+
+/** Asks once before something that cannot be taken back. */
+@Composable
+internal fun Confirm(title: String, text: String, yes: String, onYes: () -> Unit, onClosed: () -> Unit) {
+    val colors = LoomisTheme.colors
+    Sheet(title, onClosed) { close ->
+        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
+            Text(text, Modifier.padding(start = 2.dp, bottom = 8.dp), colors.text2, style = type(15.5f, line = 1.5f))
+            MainButton("Keep it", close)
+            Box(
+                Modifier.fillMaxWidth().press({ close(); onYes() }, CircleShape).background(colors.bad.fill, CircleShape).heightIn(min = 56.dp).padding(horizontal = 20.dp),
+                Alignment.Center,
+            ) { Text(yes, color = colors.bad.text, style = type(16f, Strong)) }
+        }
+    }
+}
+
+/** The sheet a page has open. Another one asked for from within it waits until that has gone. */
+@Stable
+internal class Sheets<T : Any> {
+    var open by mutableStateOf<T?>(null)
+        private set
+    private var next: T? = null
+
+    fun show(sheet: T) = if (open == null) open = sheet else next = sheet
+
+    fun closed() {
+        open = next
+        next = null
+    }
+}

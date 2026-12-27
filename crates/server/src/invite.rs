@@ -98,7 +98,7 @@ pub(crate) async fn mail(
         email,
         link: &crate::mail::invite_link(token),
     });
-    crate::mail::queue(tx, workspace, email, message).await
+    crate::mail::queue(tx, workspace, email, message, None).await
 }
 
 pub(crate) fn new_token() -> Result<String, DbError> {

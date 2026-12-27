@@ -192,8 +192,6 @@ pub(super) struct Chat {
     /// Pictures this device sent, drawn from its own bytes.
     pictures: HashMap<AttachmentId, Arc<Image>>,
     typing: Option<Task<()>>,
-    away: Option<Task<()>>,
-    _window: Subscription,
 }
 
 /// What waits for this person: the badge on Inbox, and each tab's own.
@@ -345,9 +343,6 @@ impl Chat {
                 cx.notify();
             }
         });
-        let seen = cx.observe_window_activation(window, |this, window, cx| {
-            this.window_seen(window, cx);
-        });
         Self {
             tab: Tab::Messages,
             tabs: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
@@ -384,8 +379,6 @@ impl Chat {
             dialog: None,
             pictures: HashMap::new(),
             typing: None,
-            away: None,
-            _window: seen,
         }
     }
 
@@ -768,12 +761,9 @@ impl Workspace {
 
     /// The window comes to the front or leaves it: messages count as read only in front, and
     /// others see this person as away after a while.
-    fn window_seen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let seen = window.is_window_active();
-        let Some(chat) = &mut self.chat else {
-            return;
-        };
-        chat.away = if seen {
+    /// Wherever they are in the app: their phone stays quiet until then.
+    pub(super) fn window_seen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.away = if window.is_window_active() {
             self.engine.set_away(false);
             None
         } else {
@@ -1361,9 +1351,11 @@ impl Workspace {
             let tasks = model.inbox().into_iter().filter(|row| !row.read);
             let chat = model.chat_notices().into_iter();
             let chat = chat.filter(|row| !model.notice_read(row));
+            let weeks = model.week_notices().filter(|row| !row.read);
             let ids: Vec<NotificationId> = tasks
                 .map(|row| row.id)
                 .chain(chat.map(|row| row.id))
+                .chain(weeks.map(|row| row.id))
                 .collect();
             ops.extend(
                 ids.chunks(domain::READ_BATCH_MAX)

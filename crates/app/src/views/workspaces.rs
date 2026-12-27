@@ -1,7 +1,7 @@
 //! The workspaces this person is in: the list, going to another one, making one and renaming the
 //! open one. The server says which there are; until it answers, only the open one is known.
-use client::{AuthError, Prefs};
-use domain::{WorkspaceId, can_create_workspace, can_run_workspace, workspace_name};
+use client::{AuthError, Connection, Prefs};
+use domain::{WorkspaceId, can_create_workspace, can_run_workspace, week_start, workspace_name};
 use gpui_kit::{
     AnyView, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Rgba, Role, SharedString,
     Subscription, Window, actions,
@@ -11,9 +11,13 @@ use gpui_kit::{
 };
 use protocol::{MyWorkspace, Op};
 
-use super::{CreateWorkspace, Dismiss, FocusNext, FocusPrevious, Workspace, WorkspaceEvent};
+use super::{
+    CreateWorkspace, Dismiss, FocusNext, FocusPrevious, Workspace, WorkspaceEvent, chat::Tab,
+    planning::today,
+};
 use crate::{
     icons::Icon,
+    links::{To, Waiting},
     scale::px,
     theme::{self, Mode},
     ui::{
@@ -119,10 +123,76 @@ impl Workspace {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.know_workspaces(me.workspaces, cx);
                     this.renew_workspace_menu(window, cx);
+                    this.follow_link(window, cx);
                 });
             }
         })
         .detach();
+    }
+
+    /// One more look for the place of the link that waits.
+    pub(crate) fn look_for_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let loaded = {
+            let model = self.engine.model();
+            model.member(model.me()).is_some()
+        };
+        if loaded && self.connection == Connection::Online {
+            let waiting = cx.global_mut::<Waiting>();
+            waiting.looks = waiting.looks.saturating_add(1);
+        }
+        self.follow_link(window, cx);
+    }
+
+    /// Goes where the link that waits leads, once this device knows the place.
+    pub(super) fn follow_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let waiting = cx.try_global::<Waiting>();
+        let waiting = waiting.and_then(|link| Some((link.link.clone()?, link.looks)));
+        let Some((link, looks)) = waiting else {
+            return;
+        };
+        let over = looks >= Waiting::LOOKS;
+        if link.workspace != self.engine.workspace() {
+            if self.workspaces.iter().any(|to| to.id == link.workspace) {
+                return self.go_to_workspace(link.workspace, window, cx);
+            }
+            if over {
+                cx.global_mut::<Waiting>().link = None;
+                self.show_toast("That link is for a workspace you are not in.", cx);
+            }
+            return;
+        }
+        let monday = week_start(today());
+        match link.to {
+            To::Inbox => {
+                self.open_inbox(window, cx);
+                self.show_chat_tab(Tab::Activity, window, cx);
+            }
+            To::Chat => {
+                self.open_inbox(window, cx);
+                self.show_chat_tab(Tab::Messages, window, cx);
+            }
+            To::Timesheet => self.open_week(monday, false, window, cx),
+            To::Approvals => self.open_week(monday, true, window, cx),
+            To::Task(key) => {
+                let found = {
+                    let model = self.engine.model();
+                    let id = model.issue_by_key(&key);
+                    id.and_then(|id| Some((id, model.issue(id)?.project)))
+                };
+                match found {
+                    Some((issue, project)) => {
+                        self.close_inbox(window, cx);
+                        self.select_project(project, window, cx);
+                        self.open_panel(issue, window, cx);
+                    }
+                    None if over => {
+                        self.show_toast(format!("{key} is archived, or not yours to see."), cx);
+                    }
+                    None => return,
+                }
+            }
+        }
+        cx.global_mut::<Waiting>().link = None;
     }
 
     /// Opens another workspace in this window.

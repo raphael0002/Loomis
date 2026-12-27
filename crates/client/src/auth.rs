@@ -6,10 +6,10 @@ use std::{collections::HashMap, io, time::Duration};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{AttachmentId, ImportFormat, ProjectId, UserId, WorkspaceId};
 use protocol::{
-    ApiTokenRow, AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, ImportDone,
-    ImportRequest, InviteLink, InviteLinkChange, MadeApiToken, Me, MyWorkspace, NewApiToken,
-    NewWorkspace, PeopleReport, PersonReport, Provider, RefreshRequest, SessionRow, SignInRequest,
-    Tokens,
+    ApiTokenRow, AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, EmailChoices,
+    ImportDone, ImportRequest, InviteLink, InviteLinkChange, MadeApiToken, Me, MyWorkspace,
+    NewApiToken, NewWorkspace, PeopleReport, PersonReport, Provider, PushDevice, RefreshRequest,
+    SessionRow, SignInRequest, Tokens,
 };
 use reqwest::{StatusCode, Url, header::CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
@@ -18,10 +18,14 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::mpsc,
+    time::Instant,
 };
 use uuid::Uuid;
 
 const CALLBACK_TIMEOUT: Duration = Duration::from_mins(5);
+/// How long a finished sign-in keeps looking for the server, and the pause between two tries.
+const REDEEM_FOR: Duration = Duration::from_mins(1);
+const REDEEM_PAUSE: Duration = Duration::from_millis(500);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Leaves time to ask again within the server's 30 seconds for a lost reply.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -169,7 +173,24 @@ impl Auth {
             nonce,
             device_name: device_name.into(),
         };
-        self.post("auth/sign-in", &request).await
+        self.redeem(&request).await
+    }
+
+    /// Trades the browser's code for tokens. A phone can cut an app off from the network while the
+    /// browser is in front of it, so a request that fails on the way is sent again until the app
+    /// is back. A code works once: sent again after it did arrive, it is refused.
+    async fn redeem(&self, request: &SignInRequest) -> Result<Tokens, AuthError> {
+        let started = Instant::now();
+        loop {
+            match self.post("auth/sign-in", request).await {
+                Err(AuthError::Http(error))
+                    if !error.is_decode() && started.elapsed() < REDEEM_FOR =>
+                {
+                    tokio::time::sleep(REDEEM_PAUSE).await;
+                }
+                answer => return answer,
+            }
+        }
     }
 
     /// Trades the refresh token for a new pair; the old refresh token stops working, after a
@@ -206,6 +227,20 @@ impl Auth {
             .send()
             .await?;
         Ok(check(response)?.json().await?)
+    }
+
+    /// Tells the server where Firebase reaches this app; `None` when nothing should any more.
+    pub async fn push_device(
+        &self,
+        access_token: &str,
+        token: Option<String>,
+    ) -> Result<(), AuthError> {
+        let url = self.url("push-device")?;
+        let request = match token {
+            Some(token) => self.http.put(url).json(&PushDevice { token }),
+            None => self.http.delete(url),
+        };
+        check(request.bearer_auth(access_token).send().await?).map(drop)
     }
 
     /// Uploads `bytes` as a file on `issue`; its row then arrives through sync.
@@ -407,6 +442,28 @@ impl Auth {
         let url = self.url(&format!("workspaces/{workspace}/invite-link"))?;
         let request = self.http.put(url).bearer_auth(access_token).json(&change);
         Ok(check(request.send().await?)?.json().await?)
+    }
+
+    /// What the caller wants email about in `workspace`.
+    pub async fn email_choices(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+    ) -> Result<EmailChoices, AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/email"))?;
+        let response = self.http.get(url).bearer_auth(access_token).send().await?;
+        Ok(check(response)?.json().await?)
+    }
+
+    pub async fn choose_email(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        choices: EmailChoices,
+    ) -> Result<(), AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/email"))?;
+        let request = self.http.put(url).bearer_auth(access_token).json(&choices);
+        check(request.send().await?).map(drop)
     }
 
     /// The caller's own API tokens in `workspace`, the oldest first, revoked ones too.

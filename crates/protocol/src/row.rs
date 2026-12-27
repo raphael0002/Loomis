@@ -92,6 +92,7 @@ pub enum Row {
     Message(MessageRow),
     SavedMessage(SavedMessageRow),
     ChatNotice(ChatNoticeRow),
+    WeekNotice(WeekNoticeRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -329,6 +330,14 @@ pub enum NotificationKind {
     Mention,
     /// Made an issue's assignee by someone else.
     Assigned,
+    /// Someone commented on an issue of theirs, or one they commented on.
+    Comment,
+    /// An issue of theirs has another status.
+    Moved,
+    /// A pull request names an issue of theirs.
+    PullOpened,
+    PullMerged,
+    PullClosed,
     /// A kind from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -345,10 +354,40 @@ pub struct NotificationRow {
     pub issue: IssueId,
     /// The issue's project, so visibility checks need no issue lookup.
     pub project: ProjectId,
-    /// The comment that mentions them; `None` for an assignment.
+    /// The comment it is about, if any.
     pub comment: Option<CommentId>,
     /// `None` for an integration.
     pub actor: Option<UserId>,
+    /// Server time, milliseconds since 1970.
+    pub created_ms: i64,
+    pub read: bool,
+}
+
+/// What happened to a timesheet week.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WeekNoticeKind {
+    /// Handed in; told to who may decide it.
+    Submitted,
+    /// Decided; told to its person.
+    Approved,
+    Rejected,
+    /// A kind from a newer server; clients skip it.
+    #[serde(other)]
+    Unknown,
+}
+
+/// An Inbox entry about a timesheet week: read and unread through `Op::ReadNotifications`, like
+/// the ones about tasks. Its own row, as older apps know only entries that name a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WeekNoticeRow {
+    pub id: NotificationId,
+    /// Who it is for; only they get it.
+    pub user: UserId,
+    pub kind: WeekNoticeKind,
+    /// Whose week, and its Monday.
+    pub owner: UserId,
+    pub week_start: Day,
+    pub actor: UserId,
     /// Server time, milliseconds since 1970.
     pub created_ms: i64,
     pub read: bool,

@@ -113,7 +113,8 @@ impl Model {
     }
 
     /// The live issue a word like `web-12` names.
-    fn issue_by_key(&self, word: &str) -> Option<IssueId> {
+    /// The open task written as `WEB-12`, in any case.
+    pub fn issue_by_key(&self, word: &str) -> Option<IssueId> {
         let (key, number) = word.rsplit_once('-')?;
         // 0 is a pending issue that has no number yet.
         let number: u32 = number.parse().ok().filter(|n| *n != 0)?;

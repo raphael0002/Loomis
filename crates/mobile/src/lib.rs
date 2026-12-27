@@ -3,6 +3,7 @@
 #[cfg(target_os = "android")]
 mod android;
 mod app;
+mod mentions;
 mod message;
 mod screens;
 mod vault;

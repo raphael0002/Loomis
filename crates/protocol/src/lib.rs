@@ -15,9 +15,9 @@ mod row;
 
 pub use auth::{
     ApiTokenRow, AttachTo, AttachmentLink, AuditEntry, AuditKind, AuditPage, AuditQuery,
-    AuthConfig, ImportDone, ImportRequest, InviteLink, InviteLinkChange, MadeApiToken, Me,
-    MyWorkspace, NewApiToken, NewWorkspace, Provider, RefreshRequest, SessionRow, SignInRequest,
-    Tokens,
+    AuthConfig, EmailChoices, ImportDone, ImportRequest, InviteLink, InviteLinkChange,
+    MadeApiToken, Me, MyWorkspace, NewApiToken, NewWorkspace, PUSH_TOKEN_MAX, Provider, PushDevice,
+    RefreshRequest, SessionRow, SignInRequest, Tokens,
 };
 pub use chat::{
     ChannelMemberRow, ChannelNotifyRow, ChannelReadRow, ChannelRow, ChatNoticeKind, ChatNoticeRow,
@@ -48,5 +48,6 @@ pub use row::{
     MilestoneLinkRow, MilestoneRow, NotificationKind, NotificationRow, ProjectCostRow,
     ProjectMemberRow, ProjectProfitRow, ProjectRow, PurgedRow, RateRow, ReactionRow, RecurringRow,
     RepoRow, RoleRow, Row, StateRow, TemplateRow, TimeEntryRow, TimeSource, TimeZoneRow, ViewRow,
-    WebhookKind, WebhookRow, WeekApprovalRow, WorkspaceRow, usual_week,
+    WebhookKind, WebhookRow, WeekApprovalRow, WeekNoticeKind, WeekNoticeRow, WorkspaceRow,
+    usual_week,
 };

@@ -8,6 +8,7 @@ mod components;
 mod export;
 mod icons;
 mod keys;
+mod links;
 mod motion;
 mod paths;
 mod scale;
@@ -43,15 +44,26 @@ struct Args {
     profile: String,
     server: Option<String>,
     theme: Option<theme::Mode>,
+    /// A `loomis://` link the system hands over.
+    open: Option<String>,
 }
 
 /// `--profile <name>` keeps a separate sign-in and cache (two windows side by side);
-/// `--server <url>` picks the Loomis server, over the one saved on the sign-in screen; `--theme light|dark` overrides Windows' choice.
+/// `--server <url>` picks the Loomis server, over the one saved on the sign-in screen; `--theme light|dark` overrides Windows' choice. `--open <link>`, alone, follows a `loomis://` link.
 fn args() -> Result<Args, String> {
     let mut profile = DEFAULT_PROFILE.to_owned();
     let mut server = String::new();
     let mut theme = String::new();
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    // The text of a link comes from outside: nothing after it may count as an option.
+    if args.next_if(|arg| arg == "--open").is_some() {
+        return Ok(Args {
+            profile,
+            server: None,
+            theme: None,
+            open: args.next(),
+        });
+    }
     while let Some(arg) = args.next() {
         let slot = match arg.as_str() {
             "--profile" => &mut profile,
@@ -81,6 +93,7 @@ fn args() -> Result<Args, String> {
         profile,
         server,
         theme,
+        open: None,
     })
 }
 
@@ -129,6 +142,11 @@ fn prepare(args: &Args) -> Result<Ready, String> {
     match lock.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {
+            if let Some(url) = &args.open
+                && links::leave(&dir, url).is_ok()
+            {
+                std::process::exit(0);
+            }
             return Err(format!(
                 "Loomis is already open with the \"{}\" profile. Switch to that window, or start \
                  another with --profile <name>.",
@@ -138,6 +156,10 @@ fn prepare(args: &Args) -> Result<Ready, String> {
         Err(std::fs::TryLockError::Error(error)) => {
             return Err(format!("Loomis could not lock its profile folder: {error}"));
         }
+    }
+    if let Some(url) = &args.open {
+        links::leave(&dir, url)
+            .map_err(|error| format!("Loomis could not write to its profile folder: {error}"))?;
     }
     // A saved address that no longer works gives way to the default: the sign-in screen, where
     // it can be changed, must always open.
@@ -240,7 +262,18 @@ fn main() {
         Ok((args, ready)) => (Some(ready.lock), Ok((args, ready.profile, ready.runtime))),
         Err(message) => (None, Err(message)),
     };
-    application().with_assets(theme::Assets).run(move |cx| {
+    let app = application().with_assets(theme::Assets);
+    #[cfg(target_os = "macos")]
+    if let Ok((_, profile, _)) = &ready {
+        let dir = profile.dir.clone();
+        app.on_open_urls(move |urls| {
+            // One that cannot be left is lost; the email still names its page.
+            if let Some(url) = urls.first() {
+                links::leave(&dir, url).ok();
+            }
+        });
+    }
+    app.run(move |cx| {
         theme::init(cx);
         views::bind_keys(cx);
         tray::install(cx);
@@ -259,7 +292,10 @@ fn main() {
                     format!("Loomis ({})", args.profile)
                 };
                 open(cx, title, (1280., 800.), move |window, cx| {
-                    cx.new(|cx| Shell::new(profile, window, cx))
+                    cx.new(|cx| {
+                        Shell::watch_links(profile.dir.clone(), window, cx);
+                        Shell::new(profile, window, cx)
+                    })
                 });
             }
             Err(message) => open(cx, "Loomis".to_owned(), (520., 220.), move |_, cx| {

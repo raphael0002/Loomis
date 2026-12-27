@@ -46,6 +46,9 @@ pub(crate) const FOCUS_RING: Rgba = argb(0x6366F1FF);
 /// The Inbox's kind badges, the same in both themes (`Inbox.dc.html:181`).
 pub(crate) const KIND_MENTION: Rgba = argb(0x6366F1FF);
 pub(crate) const KIND_ASSIGNED: Rgba = argb(0x0D9488FF);
+pub(crate) const KIND_COMMENT: Rgba = argb(0x0284C7FF);
+pub(crate) const KIND_PULL: Rgba = argb(0x7C3AEDFF);
+pub(crate) const KIND_WEEK: Rgba = argb(0x4D7C0FFF);
 /// A status change in the Inbox's conversation (`EV.status`, `Inbox.dc.html:184`).
 pub(crate) const EVENT_STATUS: Rgba = argb(0xD97706FF);
 

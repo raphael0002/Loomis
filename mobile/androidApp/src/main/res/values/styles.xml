@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ground">#FFFFFF</color>
+    <color name="mark">#5B5BD6</color>
+    <color name="brand">#5B5BD6</color>
+    <style name="Theme.Loomis" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@drawable/window</item>
+    </style>
+</resources>

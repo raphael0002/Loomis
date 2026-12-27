@@ -1,8 +1,8 @@
-//! Configuration from environment variables. Never logged: it holds the database password and
-//! the sign-in client secrets.
+//! Configuration from environment variables. Never logged: it holds the database
+//! password, the sign-in client secrets and the Firebase key.
 use std::net::SocketAddr;
 
-use crate::auth::OidcProvider;
+use crate::{auth::OidcProvider, push::Firebase};
 
 pub struct Config {
     pub database_url: String,
@@ -16,6 +16,9 @@ pub struct Config {
     /// GitHub sign-in; off unless `GITHUB_CLIENT_ID` is set. `GITHUB_REDIRECT_URL` is the
     /// exact callback registered there, which the desktop then reuses.
     pub github: Option<OidcProvider>,
+    /// Phone notifications; off unless `FIREBASE_SERVICE_ACCOUNT` holds the content of the
+    /// project's key file, as it is or in base64.
+    pub firebase: Option<Firebase>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -69,6 +72,11 @@ impl Config {
             (None, None) => None,
             (None, Some(_)) => return Err(ConfigError::Missing("MICROSOFT_CLIENT_ID")),
         };
+        let firebase = get("FIREBASE_SERVICE_ACCOUNT")
+            .map(|key| {
+                Firebase::from_key(&key).ok_or(ConfigError::Invalid("FIREBASE_SERVICE_ACCOUNT"))
+            })
+            .transpose()?;
         #[cfg(feature = "dev-oidc")]
         let google = match get("DEV_OIDC_URL") {
             Some(url) if google.is_none() && listen.ip().is_loopback() => {
@@ -86,6 +94,7 @@ impl Config {
             google,
             microsoft,
             github,
+            firebase,
         })
     }
 }

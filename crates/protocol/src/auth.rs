@@ -50,6 +50,15 @@ pub struct SignInRequest {
     pub device_name: String,
 }
 
+/// Longest token of a phone's app a server keeps.
+pub const PUSH_TOKEN_MAX: usize = 4096;
+
+/// `PUT /push-device`: where Firebase reaches the app this person is signed in to.
+#[derive(Serialize, Deserialize)]
+pub struct PushDevice {
+    pub token: String,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct RefreshRequest {
     pub refresh_token: String,
@@ -202,6 +211,20 @@ pub struct SessionRow {
     pub last_used_ms: i64,
     /// The one that asked.
     pub current: bool,
+}
+
+/// `GET` and `PUT /workspaces/{workspace}/email`: what the caller wants email about, for notices
+/// they did not read in time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four switches, as the page shows them"
+)]
+pub struct EmailChoices {
+    pub tasks: bool,
+    pub chat: bool,
+    pub github: bool,
+    pub timesheets: bool,
 }
 
 /// `POST /workspaces`: a new workspace, owned by the caller. The answer is its `MyWorkspace`.

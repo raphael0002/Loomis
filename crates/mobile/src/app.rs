@@ -3,17 +3,20 @@
 use std::{
     collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash as _, Hasher as _},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use client::{
-    Auth, AuthError, Cache, Config, Connection, Ended, Engine, HOSTED_SERVER, LastSession,
-    OUTBOX_MAX, TokenStore, Trouble, address, cache_path, forget, keep_fresh,
+    Auth, AuthError, Cache, Config, Connection, Ended, Engine, HOSTED_SERVER, InsightsOf,
+    LastSession, OUTBOX_MAX, TokenStore, Trouble, address, cache_path, forget, keep_fresh,
 };
-use domain::{UserId, WorkspaceId};
-use protocol::{Me, Op, Provider, RejectCode, Tokens};
+use domain::{
+    AttachmentId, CHAT_FILE_MAX_BYTES, ChannelId, MessageId, TYPING_MS, UserId, WorkspaceId,
+    attachment_name, is_program,
+};
+use protocol::{AttachTo, EmailChoices, Me, MessageScope, Op, Provider, RejectCode, Tokens};
 use serde_json::Value;
 use tokio::{
     runtime::Runtime,
@@ -22,10 +25,13 @@ use tokio::{
 };
 
 use crate::{
-    message::{Call, Event, Link, Person, Reply, Screen, Session, WorkspaceChoice},
+    message::{Call, Event, File, Link, Person, Reply, Screen, Session, WorkspaceChoice},
     screens::View,
     vault,
-    writes::{create_project, create_task, ops},
+    writes::{
+        back, create_channel, create_project, create_task, may_upload, open_direct, ops, read_chat,
+        task_from_message,
+    },
 };
 
 /// How often a screen is read again though nothing arrived: the day may have turned.
@@ -73,7 +79,13 @@ impl App {
             before: None,
             screens: Vec::new(),
             sent: HashMap::new(),
+            again: None,
             undo: Vec::new(),
+            away: true,
+            reach: None,
+            told: None,
+            telling: false,
+            choosing: None,
         };
         std::thread::Builder::new()
             .name("loomis".into())
@@ -116,12 +128,16 @@ fn done(value: impl serde::Serialize) -> Answer {
 enum Mail {
     Call(i64, Call),
     Answer(i64, Answer),
+    /// A file read from this phone, for a message to a channel.
+    File(i64, ChannelId, String, Vec<u8>),
     /// Something on a screen may have changed.
     Changed,
     /// The numbers say which sign-in or session it is about: one given up is ignored.
     SignedIn(u64, i64, Result<Box<SignedIn>, String>),
     Token(u64, String),
     Workspaces(u64, Vec<WorkspaceChoice>),
+    /// The server was told where to reach the app, and whether that got through.
+    Told(u64, Reach, String, bool),
     Ended(u64),
 }
 
@@ -156,6 +172,21 @@ struct Live {
     engine: Engine,
     last: LastSession,
     watching: AbortHandle,
+    /// What the engine was told is on screen.
+    chat: Option<(ChannelId, Option<MessageId>)>,
+    insights: Vec<InsightsOf>,
+    /// The message above the open thread, once it was asked for on this connection.
+    asked: Option<MessageId>,
+    /// Since when everything here is as the server has it.
+    current: Option<Instant>,
+}
+
+impl Live {
+    /// What is not here by now does not exist. A long catch-up comes in parts, and the first one
+    /// already looks current.
+    fn settled(&self) -> bool {
+        settles_in(self.current) == Some(Duration::ZERO)
+    }
 }
 
 impl Drop for Live {
@@ -183,7 +214,26 @@ struct Desk {
     screens: Vec<Screen>,
     /// A digest of what was last sent for each screen; `None` is the session.
     sent: HashMap<Option<Screen>, u64>,
+    /// Draws again when whoever is typing may have stopped, or a missing page is surely gone.
+    again: Option<AbortHandle>,
     undo: Vec<Vec<Op>>,
+    /// No window of the app is in front, as at a start that only a notification caused.
+    away: bool,
+    /// Where Firebase reaches this app, once Kotlin has said; what the server of this sign-in last
+    /// took of it, once that is known; and whether it is being told.
+    reach: Option<Reach>,
+    told: Option<Reach>,
+    telling: bool,
+    /// The last request about email on its way.
+    choosing: Option<JoinHandle<()>>,
+}
+
+/// Where notifications for this app go.
+#[derive(Clone, PartialEq)]
+enum Reach {
+    At(String),
+    /// They are turned off.
+    Nowhere,
 }
 
 impl Desk {
@@ -196,6 +246,7 @@ impl Desk {
             while let Ok(mail) = inbox.try_recv() {
                 self.handle(mail);
             }
+            self.load();
             self.publish();
         }
     }
@@ -208,6 +259,11 @@ impl Desk {
                 }
             }
             Mail::Answer(id, answer) => self.answer(id, answer),
+            Mail::File(id, channel, name, bytes) => {
+                if let Err(error) = self.send_file(id, channel, name, bytes) {
+                    self.answer(id, Err(error));
+                }
+            }
             Mail::Changed => self.notices(),
             Mail::SignedIn(round, id, result) => {
                 if round == self.round && self.signing_in.take().is_some() {
@@ -223,11 +279,25 @@ impl Desk {
                     account.access = token;
                     // With each one: a token replaced at once is refused the list.
                     self.load_workspaces();
+                    self.tell_reach();
                 }
             }
             Mail::Workspaces(round, workspaces) => {
                 if let Some(account) = self.account.as_mut().filter(|_| round == self.round) {
                     account.workspaces = workspaces;
+                }
+            }
+            Mail::Told(round, reach, access, got) => {
+                if round == self.round {
+                    self.telling = false;
+                    // A token replaced meanwhile is refused, and the new one came while this ran.
+                    let replaced = self.account.as_ref().is_some_and(|a| a.access != access);
+                    let newer = self.reach.as_ref() != Some(&reach) || (!got && replaced);
+                    // One that failed may have arrived all the same.
+                    self.told = got.then_some(reach);
+                    if newer {
+                        self.tell_reach();
+                    }
                 }
             }
             Mail::Ended(round) if round == self.round => {
@@ -355,6 +425,7 @@ impl Desk {
         (refresh, expires_in): (String, u32),
     ) {
         self.round += 1;
+        (self.told, self.telling) = (None, false);
         let (mail, round) = (self.mail.clone(), self.round);
         let wake = Arc::new(Notify::new());
         let (here, woken) = (Arc::clone(&site), Arc::clone(&wake));
@@ -409,6 +480,7 @@ impl Desk {
             .map_err(client::EngineError::from)
             .and_then(|store| Engine::start(config, store))
             .map_err(|e| format!("Loomis cannot open its local copy: {e}"))?;
+        engine.set_away(self.away);
         let mut status = engine.watch();
         let (mail, wake) = (self.mail.clone(), Arc::clone(&account.wake));
         let watching = self.runtime.spawn(async move {
@@ -431,6 +503,10 @@ impl Desk {
             engine,
             last,
             watching: watching.abort_handle(),
+            chat: None,
+            insights: Vec::new(),
+            asked: None,
+            current: None,
         });
         self.reason = None;
         self.undo.clear();
@@ -450,6 +526,29 @@ impl Desk {
             if let Ok(me) = site.auth.me(&access).await {
                 let _ = mail.send(Mail::Workspaces(round, choices(&me)));
             }
+        });
+    }
+
+    /// Tells the server where to reach this app, unless it knows: one request at a time, so an
+    /// older one cannot win. What did not get through is told again with the next access token, or
+    /// when the app comes to the front.
+    fn tell_reach(&mut self) {
+        let (Some(account), Some(reach)) = (&self.account, &self.reach) else {
+            return;
+        };
+        if self.telling || account.access.is_empty() || self.told.as_ref() == Some(reach) {
+            return;
+        }
+        self.telling = true;
+        let (site, access) = (Arc::clone(&account.site), account.access.clone());
+        let (mail, round, reach) = (self.mail.clone(), self.round, reach.clone());
+        self.runtime.spawn(async move {
+            let token = match &reach {
+                Reach::At(token) => Some(token.clone()),
+                Reach::Nowhere => None,
+            };
+            let got = site.auth.push_device(&access, token).await.is_ok();
+            let _ = mail.send(Mail::Told(round, reach, access, got));
         });
     }
 
@@ -532,14 +631,40 @@ impl Desk {
 
     /// Sends the session and every watched screen that reads differently from what was sent.
     fn publish(&mut self) {
-        let mut events = vec![(None, Event::Session(self.session()))];
-        if let Some(live) = &self.live {
-            let model = live.engine.model();
-            let view = View::new(&model);
-            let screens = self.screens.iter();
-            events.extend(screens.map(|&screen| (Some(screen), view.screen(screen))));
+        // Asked before the rows are read: the answer may arrive in between.
+        let mut wait = None;
+        if let Some(live) = &mut self.live {
+            let current = live.engine.watch().borrow().current;
+            live.current = current.then(|| live.current.unwrap_or_else(Instant::now));
+            wait = settles_in(live.current);
         }
+        let settled = wait == Some(Duration::ZERO);
+        let events: Vec<(Option<Screen>, Event)> =
+            if let (Some(live), Some(account)) = (&self.live, &self.account) {
+                let model = live.engine.model();
+                let view = View::new(&model);
+                let session = Event::Session(session(live, account, &view));
+                let screens = self.screens.iter();
+                let screens = screens.map(|&screen| (Some(screen), view.screen(screen)));
+                std::iter::once((None, session)).chain(screens).collect()
+            } else {
+                let session = Session::SignedOut {
+                    server: self.server(),
+                    hosted: HOSTED_SERVER.into(),
+                    reason: self.reason.clone(),
+                };
+                vec![(None, Event::Session(session))]
+            };
+        let any = |of: fn(&Event) -> bool| events.iter().any(|(_, event)| of(event));
+        let missing = !settled && any(|event| matches!(event, Event::Gone { .. }));
+        let typing = any(|event| matches!(event, Event::Chat(chat) if !chat.typing.is_empty()));
+        let stops = typing.then(|| Duration::from_millis(TYPING_MS.unsigned_abs()));
+        self.look_again(wait.filter(|_| missing).or(stops));
         for (screen, event) in events {
+            // A page opened from a notification can be here before its rows are.
+            if matches!(event, Event::Gone { .. }) && !settled {
+                continue;
+            }
             let Ok(bytes) = serde_json::to_vec(&event) else {
                 continue;
             };
@@ -552,50 +677,66 @@ impl Desk {
         }
     }
 
-    fn session(&self) -> Session {
-        let (Some(live), Some(account)) = (&self.live, &self.account) else {
-            return Session::SignedOut {
-                server: self.server(),
-                hosted: HOSTED_SERVER.into(),
-                reason: self.reason.clone(),
-            };
-        };
-        let status = *live.engine.watch().borrow();
-        let model = live.engine.model();
-        let workspace = live.engine.workspace();
-        let name = model.workspace().map(|row| row.name.clone());
-        let name = name.unwrap_or_else(|| live.last.workspace_name.clone());
-        Session::SignedIn {
-            server: account.site.server.clone(),
-            workspace,
-            workspace_name: name,
-            me: View::new(&model).person(model.me()).unwrap_or(Person {
-                id: live.last.user,
-                name: live.last.user_name.clone(),
-                slot: 0,
-            }),
-            workspaces: account.workspaces.clone(),
-            link: match (status.connection, status.trouble) {
-                (Connection::Online, _) => Link::Online,
-                (_, Some(Trouble::TooOld)) => Link::TooOld,
-                (_, Some(Trouble::Removed)) => Link::Removed,
-                (Connection::Offline, _) => Link::Offline,
-                (Connection::Connecting | Connection::NeedsAuth, _) => Link::Connecting,
-            },
-            loaded: model.member(model.me()).is_some(),
-            waiting: model.waiting(),
-            unread: model.unread(),
+    /// Nothing arrives when someone stops typing or a page stays missing, so time decides.
+    fn look_again(&mut self, after: Option<Duration>) {
+        if let Some(waiting) = self.again.take() {
+            waiting.abort();
+        }
+        if let Some(after) = after {
+            let mail = self.mail.clone();
+            let task = self.runtime.spawn(async move {
+                tokio::time::sleep(after).await;
+                let _ = mail.send(Mail::Changed);
+            });
+            self.again = Some(task.abort_handle());
         }
     }
 
-    /// Keeps the open task's comments loaded.
-    fn follow(&self) {
-        let open = self.screens.iter().rev().find_map(|screen| match screen {
+    /// Keeps the open task's comments and the open chat loaded.
+    fn follow(&mut self) {
+        let task = self.screens.iter().rev().find_map(|screen| match screen {
             Screen::Task { id } => Some(*id),
             _ => None,
         });
-        if let Some(live) = &self.live {
-            live.engine.open_thread(open);
+        let chat = self.open_chat();
+        if let Some(live) = &mut self.live {
+            live.engine.open_thread(task);
+            if live.chat != chat {
+                live.chat = chat;
+                live.asked = None;
+                let (channel, thread) = chat.unzip();
+                live.engine.open_chat(channel, thread.flatten());
+            }
+        }
+    }
+
+    /// The chat on top, with the message whose answers it shows.
+    fn open_chat(&self) -> Option<(ChannelId, Option<MessageId>)> {
+        self.screens.iter().rev().find_map(|screen| match screen {
+            Screen::Chat { channel, thread } => Some((*channel, *thread)),
+            _ => None,
+        })
+    }
+
+    /// Asks for what the screens show and nobody sends by itself: figures, and the message above
+    /// an open thread.
+    fn load(&mut self) {
+        let Some(live) = &mut self.live else {
+            return;
+        };
+        let wanted = insights(&self.screens, live);
+        if live.insights != wanted {
+            live.engine.open_insights(wanted.iter().copied());
+            live.insights = wanted;
+        }
+        let online = live.engine.watch().borrow().connection == Connection::Online;
+        let root = live.chat.and_then(|(_, thread)| thread);
+        let missing = root.filter(|root| live.engine.model().message(*root).is_none());
+        if !online {
+            live.asked = None;
+        } else if missing.is_some() && live.asked != missing {
+            live.asked = missing;
+            live.engine.load_messages(missing.into_iter().collect());
         }
     }
 
@@ -634,6 +775,22 @@ impl Desk {
                 self.close(None);
                 Some(Ok(DONE))
             }
+            Call::Away { away } => {
+                self.away = away;
+                if let Some(live) = &self.live {
+                    live.engine.set_away(away);
+                    if !away {
+                        live.engine.retry();
+                        self.tell_reach();
+                    }
+                }
+                Some(Ok(DONE))
+            }
+            Call::Push { token } => {
+                self.reach = Some(token.map_or(Reach::Nowhere, Reach::At));
+                self.tell_reach();
+                Some(Ok(DONE))
+            }
             Call::Watch { screens } => {
                 self.sent
                     .retain(|sent, _| sent.is_none_or(|sent| screens.contains(&sent)));
@@ -641,8 +798,116 @@ impl Desk {
                 self.follow();
                 Some(Ok(DONE))
             }
+            Call::Upload {
+                channel,
+                name,
+                path,
+            } => self.read_file(id, channel, name, path).err().map(Err),
+            Call::FileLink { id: file } => self.file_link(id, file).err().map(Err),
+            Call::Email { choices } => self.email(id, choices).err().map(Err),
             other => Some(self.act(other)),
         }
+    }
+
+    /// Reads a file beside this thread; `send_file` takes it from there.
+    fn read_file(
+        &self,
+        id: i64,
+        channel: ChannelId,
+        name: String,
+        path: String,
+    ) -> Result<(), String> {
+        may_upload(&self.live.as_ref().ok_or(SIGN_IN)?.engine, channel)?;
+        let mail = self.mail.clone();
+        self.runtime.spawn_blocking(move || {
+            let read = read_file(&name, Path::new(&path));
+            let _ = mail.send(match read {
+                Ok(bytes) => Mail::File(id, channel, name, bytes),
+                Err(why) => Mail::Answer(id, Err(not_added(&name, why))),
+            });
+        });
+        Ok(())
+    }
+
+    fn send_file(
+        &self,
+        id: i64,
+        channel: ChannelId,
+        name: String,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        let live = self.live.as_ref().ok_or(SIGN_IN)?;
+        // Another workspace may be open by now.
+        may_upload(&live.engine, channel)?;
+        let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        let to = AttachTo::Channel(channel);
+        let sent = live.engine.upload(to, name.clone(), bytes);
+        let mail = self.mail.clone();
+        self.runtime.spawn(async move {
+            let answer = match sent.await {
+                Ok(Ok(file)) => done(File {
+                    id: file,
+                    name: attachment_name(&name),
+                    size,
+                }),
+                Ok(Err(error)) => Err(not_added(&name, upload_error(&error))),
+                Err(_) => Err(not_added(&name, NO_ANSWER)),
+            };
+            let _ = mail.send(Mail::Answer(id, answer));
+        });
+        Ok(())
+    }
+
+    fn file_link(&self, id: i64, file: AttachmentId) -> Result<(), String> {
+        let live = self.live.as_ref().ok_or(SIGN_IN)?;
+        let link = live.engine.attachment_link(file);
+        let mail = self.mail.clone();
+        self.runtime.spawn(async move {
+            let answer = match link.await {
+                Ok(Ok(url)) => done(url.as_str()),
+                Ok(Err(AuthError::Server(403 | 404))) => Err("That file is gone.".into()),
+                Ok(Err(_)) | Err(_) => Err(format!("The file did not open: {NO_ANSWER}.")),
+            };
+            let _ = mail.send(Mail::Answer(id, answer));
+        });
+        Ok(())
+    }
+
+    /// One after the other: each request holds every choice, and the last one stays.
+    fn email(&mut self, id: i64, choices: Option<EmailChoices>) -> Result<(), String> {
+        let account = self.account.as_ref().ok_or(SIGN_IN)?;
+        let workspace = self.live.as_ref().ok_or(SIGN_IN)?.last.workspace;
+        let (site, access) = (Arc::clone(&account.site), account.access.clone());
+        let (mail, wake) = (self.mail.clone(), Arc::clone(&account.wake));
+        let before = self.choosing.take();
+        self.choosing = Some(self.runtime.spawn(async move {
+            if let Some(before) = before {
+                let _ = before.await;
+            }
+            let got = match choices {
+                Some(choices) => {
+                    let saved = site.auth.choose_email(&access, workspace, choices).await;
+                    saved.map(|()| choices)
+                }
+                None => site.auth.email_choices(&access, workspace).await,
+            };
+            let what = if choices.is_some() {
+                "were not changed"
+            } else {
+                "did not load"
+            };
+            let answer = match got {
+                Ok(choices) => done(choices),
+                Err(error) => {
+                    if matches!(error, AuthError::Server(401)) {
+                        wake.notify_one();
+                    }
+                    Err(no_choices(what, &error))
+                }
+            };
+            let _ = mail.send(Mail::Answer(id, answer));
+        }));
+        Ok(())
     }
 
     fn sign_in(&mut self, id: i64, server: &str, provider: Provider) -> Result<(), String> {
@@ -684,21 +949,63 @@ impl Desk {
                 live.engine.retry();
                 Ok(DONE)
             }
-            Call::Away { away } => {
-                live.engine.set_away(away);
-                if !away {
-                    live.engine.retry();
-                }
-                Ok(DONE)
-            }
             Call::SwitchWorkspace { id } => self.switch(id),
             Call::Search { query } => {
                 let model = live.engine.model();
                 done(View::new(&model).search(&query))
             }
+            Call::FindTask { key } => match live.engine.model().issue_by_key(&key) {
+                None if live.settled() => Err("That task is no longer here.".into()),
+                found => done(found),
+            },
             Call::LoadOlderComments { task } => {
                 live.engine.load_older(task);
                 Ok(DONE)
+            }
+            Call::LoadOlderMessages { channel, thread } => {
+                live.engine.load_older_messages(&match thread {
+                    Some(root) => MessageScope::Thread { root },
+                    None => MessageScope::Channel { channel },
+                });
+                Ok(DONE)
+            }
+            Call::Typing { channel, thread } => {
+                live.engine.typing(channel, thread);
+                Ok(DONE)
+            }
+            Call::ReadTask { task } => {
+                let model = live.engine.model();
+                if model.history(task).is_none() {
+                    return Ok(DONE);
+                }
+                let ids = model.unread_about(task);
+                drop(model);
+                self.act(Call::ReadInbox { ids, read: true })
+            }
+            Call::ReadChat { channel } => {
+                let open = self.open_chat().filter(|(open, _)| *open == channel);
+                let thread = open.and_then(|(_, thread)| thread);
+                let ops = read_chat(&live.engine, channel, thread);
+                self.edit(ops)
+            }
+            Call::OpenDirect { user } => {
+                let (id, ops) = open_direct(&live.engine, user)?;
+                self.mutate(ops)?;
+                done(id)
+            }
+            Call::CreateChannel {
+                name,
+                private,
+                members,
+            } => {
+                let (id, op) = create_channel(&live.engine, &name, private, members)?;
+                let Done { undo, .. } = self.edit(vec![op])?;
+                Ok(Done { undo, ..done(id)? })
+            }
+            Call::TaskFromMessage { id, project } => {
+                let (task, ops) = task_from_message(&live.engine, id, project)?;
+                self.mutate(ops)?;
+                done(task)
             }
             Call::Undo => {
                 let step = self.undo.last().ok_or("Nothing to undo.")?.clone();
@@ -766,7 +1073,9 @@ impl Desk {
         // Read before applying: the inverse puts back what the rows show now.
         let mut undo: Vec<Op> = {
             let model = live.engine.model();
-            ops.iter().filter_map(|op| model.inverse(op)).collect()
+            ops.iter()
+                .filter_map(|op| model.inverse(op).or_else(|| back(&model, op)))
+                .collect()
         };
         self.mutate(ops)?;
         undo.reverse();
@@ -794,6 +1103,110 @@ impl Desk {
                 .map_err(|e| format!("That could not be saved: {e}."))?;
         }
         Ok(())
+    }
+}
+
+fn session(live: &Live, account: &Account, view: &View) -> Session {
+    let inbox = view.inbox();
+    // A mention counts with its chat.
+    let new = inbox.items.iter().filter(|item| !item.read);
+    let elsewhere = new.filter(|item| item.message.is_none()).count();
+    let status = *live.engine.watch().borrow();
+    let model = view.model;
+    let name = model.workspace().map(|row| row.name.clone());
+    Session::SignedIn {
+        server: account.site.server.clone(),
+        workspace: live.engine.workspace(),
+        workspace_name: name.unwrap_or_else(|| live.last.workspace_name.clone()),
+        me: view.person(model.me()).unwrap_or(Person {
+            id: live.last.user,
+            name: live.last.user_name.clone(),
+            slot: 0,
+        }),
+        workspaces: account.workspaces.clone(),
+        link: match (status.connection, status.trouble) {
+            (Connection::Online, _) => Link::Online,
+            (_, Some(Trouble::TooOld)) => Link::TooOld,
+            (_, Some(Trouble::Removed)) => Link::Removed,
+            (Connection::Offline, _) => Link::Offline,
+            (Connection::Connecting | Connection::NeedsAuth, _) => Link::Connecting,
+        },
+        loaded: model.member(model.me()).is_some(),
+        waiting: model.waiting(),
+        unread: inbox.unread,
+        chats: view.unread_chats().len() + elsewhere,
+        approvals: view.sent_weeks().len(),
+    }
+}
+
+/// The reports `screens` read: all of them on Reports, a project's own on its page.
+fn insights(screens: &[Screen], live: &Live) -> Vec<InsightsOf> {
+    if screens.contains(&Screen::Reports) {
+        let model = live.engine.model();
+        let mut projects: Vec<_> = model.projects().filter(|row| !row.archived).collect();
+        projects.sort_by_key(|row| row.id);
+        let projects = projects.into_iter().map(|row| InsightsOf::Project(row.id));
+        return std::iter::once(InsightsOf::Workspace)
+            .chain(projects)
+            .collect();
+    }
+    let projects = screens.iter().filter_map(|screen| match screen {
+        Screen::Project { id, facts: true } => Some(InsightsOf::Project(*id)),
+        _ => None,
+    });
+    projects.collect()
+}
+
+/// The bytes of a file a message may carry, or why it may not.
+fn read_file(name: &str, path: &Path) -> Result<Vec<u8>, &'static str> {
+    const UNREAD: &str = "it could not be read";
+    let size = std::fs::metadata(path).map_err(|_| UNREAD)?.len();
+    // Before reading: a video can be larger than the phone's memory.
+    if usize::try_from(size).map_or(true, |size| size > CHAT_FILE_MAX_BYTES) {
+        return Err(TOO_BIG);
+    }
+    let bytes = std::fs::read(path).map_err(|_| UNREAD)?;
+    if bytes.is_empty() {
+        return Err("it is empty");
+    }
+    if is_program(name, &bytes) {
+        return Err("programs cannot be sent");
+    }
+    Ok(bytes)
+}
+
+const TOO_BIG: &str = "files can be at most 50 MB";
+/// How long the parts of a catch-up may be apart.
+const SETTLES: Duration = Duration::from_secs(2);
+
+/// How long until what is still missing does not exist; `None` while not up to date.
+fn settles_in(current: Option<Instant>) -> Option<Duration> {
+    current.map(|since| SETTLES.saturating_sub(since.elapsed()))
+}
+
+const NO_ANSWER: &str = "the server could not be reached";
+
+fn no_choices(what: &str, error: &AuthError) -> String {
+    let why = match error {
+        AuthError::Server(401) => "your sign-in had to be renewed. Try again",
+        AuthError::Server(404) => "this server is older than the app and needs an update",
+        _ => NO_ANSWER,
+    };
+    format!("Your email choices {what}: {why}.")
+}
+
+fn not_added(name: &str, why: &str) -> String {
+    format!("“{name}” was not added: {why}.")
+}
+
+fn upload_error(error: &AuthError) -> &'static str {
+    match error {
+        AuthError::Server(413) => TOO_BIG,
+        AuthError::Server(403 | 404) => "you cannot add files here",
+        AuthError::Server(415) => "this kind of file cannot be sent",
+        AuthError::Server(401) => "your session is being renewed, try again",
+        AuthError::Server(_) => "the server did not take it",
+        _ => NO_ANSWER,
     }
 }
 

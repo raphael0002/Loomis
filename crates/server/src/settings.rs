@@ -11,8 +11,8 @@ use domain::{
     csv_cell, workspace_name, workspace_slug,
 };
 use protocol::{
-    AuditEntry, AuditPage, AuditQuery, InviteLink, InviteLinkChange, MyWorkspace, NewWorkspace,
-    RejectCode, SessionRow,
+    AuditEntry, AuditPage, AuditQuery, EmailChoices, InviteLink, InviteLinkChange, MyWorkspace,
+    NewWorkspace, RejectCode, SessionRow,
 };
 use uuid::Uuid;
 
@@ -22,7 +22,7 @@ use crate::{
     auth,
     db::{self, DbError, Tx},
     http::{AppState, Authenticated},
-    invite, mail,
+    invite, mail, notices,
 };
 
 const AUDIT_PAGE: usize = 50;
@@ -253,6 +253,33 @@ pub(crate) async fn end_session(
     } else {
         Err(ApiError::NotFound)
     }
+}
+
+pub(crate) async fn email_choices(
+    State(state): State<AppState>,
+    session: Authenticated,
+    Path(workspace): Path<WorkspaceId>,
+) -> Result<Json<EmailChoices>, ApiError> {
+    let mut tx = db::begin_read(&state.pool, workspace).await?;
+    db::acting(&mut tx, session.user, Some(session.id))
+        .await?
+        .ok_or(ApiError::NotMember)?;
+    Ok(Json(notices::choices(&mut tx, session.user).await?))
+}
+
+pub(crate) async fn choose_email(
+    State(state): State<AppState>,
+    session: Authenticated,
+    Path(workspace): Path<WorkspaceId>,
+    Json(choices): Json<EmailChoices>,
+) -> Result<StatusCode, ApiError> {
+    let mut tx = db::begin_write(&state.pool, workspace).await?;
+    db::acting(&mut tx, session.user, Some(session.id))
+        .await?
+        .ok_or(ApiError::NotMember)?;
+    notices::choose(&mut tx, workspace, session.user, choices).await?;
+    tx.commit().await.map_err(DbError::from)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub(crate) async fn create_workspace(

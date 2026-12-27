@@ -1,12 +1,15 @@
 //! Inbox writes: notifying someone, and a person marking their own notifications read.
 use domain::{
-    CommentId, IssueId, NotificationId, ProjectId, READ_BATCH_MAX, UserId, notified_assignee,
+    CommentId, Day, IssueId, NotificationId, ProjectId, READ_BATCH_MAX, UserId, notified_assignee,
 };
-use protocol::{IssueRow, NotificationRow, RejectCode, Row};
+use protocol::{IssueRow, NotificationRow, RejectCode, Row, WeekNoticeRow};
 use uuid::Uuid;
 
 use super::{MutationError, Write, reject};
-use crate::db::NotificationRecord;
+use crate::{
+    db::NotificationRecord,
+    notices::{self, Notice},
+};
 
 /// What a notification points at.
 pub(super) struct About {
@@ -27,30 +30,17 @@ impl Write {
         if self.quiet {
             return Ok(());
         }
-        let inserted = sqlx::query_as!(
-            NotificationRecord,
-            r#"INSERT INTO notifications (id, workspace_id, user_id, kind, issue_id, comment_id,
-                   actor_id)
-               VALUES ($1, $2, $3, $4, $5, $6, $7)
-               ON CONFLICT DO NOTHING
-               RETURNING id, user_id, kind, issue_id AS "issue_id!", $8::uuid AS "project_id!", comment_id,
-                   actor_id, (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
-                   read_at IS NOT NULL AS "read!""#,
-            Uuid::now_v7(),
-            self.workspace.as_uuid(),
-            user.as_uuid(),
+        let notice = Notice {
+            user,
             kind,
-            about.issue.as_uuid(),
-            about.comment.map(CommentId::as_uuid),
-            self.actor.user.as_uuid(),
-            about.project.as_uuid()
-        )
-        .fetch_optional(&mut *self.tx)
-        .await?;
-        let Some(record) = inserted else {
+            issue: about.issue,
+            project: about.project,
+            comment: about.comment,
+            actor: Some(self.actor.user),
+        };
+        let Some(row) = notices::add(&mut self.tx, self.workspace, &notice).await? else {
             return Ok(());
         };
-        let row = NotificationRow::from(record);
         let id = row.id.as_uuid();
         self.log(about.project, Row::Notification(row), id, "insert")
             .await
@@ -104,6 +94,76 @@ impl Write {
         self.notify(user, "assigned", about).await
     }
 
+    /// Tells whose task it is that it has another status. Someone it was just assigned to heard.
+    pub(super) async fn notify_moved(
+        &mut self,
+        before: Option<&IssueRow>,
+        after: &IssueRow,
+    ) -> Result<(), MutationError> {
+        if self.quiet || before.is_none_or(|before| before.state == after.state) {
+            return Ok(());
+        }
+        let told: Vec<UserId> = (after.assignee.into_iter())
+            .filter(|_| before.and_then(|before| before.assignee) != after.assignee)
+            .collect();
+        let actor = Some(self.actor.user);
+        for user in notices::owners(&mut self.tx, after.id, false, actor, &told).await? {
+            let about = About {
+                issue: after.id,
+                project: after.project,
+                comment: None,
+            };
+            self.notify(user, "moved", about).await?;
+        }
+        Ok(())
+    }
+
+    /// Tells `users` about `owner`'s week.
+    pub(super) async fn notify_week(
+        &mut self,
+        users: &[UserId],
+        kind: &str,
+        week: (UserId, Day),
+    ) -> Result<(), MutationError> {
+        for &user in users {
+            let actor = self.actor.user;
+            let rows =
+                notices::add_week(&mut self.tx, self.workspace, user, kind, week, actor).await?;
+            self.log_weeks(rows).await?;
+        }
+        Ok(())
+    }
+
+    async fn log_weeks(&mut self, rows: Vec<WeekNoticeRow>) -> Result<(), MutationError> {
+        for row in rows {
+            let id = row.id.as_uuid();
+            self.log_in(None, Row::WeekNotice(row), id).await?;
+        }
+        Ok(())
+    }
+
+    /// As `read_chat_notices`, for notices about weeks.
+    async fn read_week_notices(&mut self, ids: &[Uuid], read: bool) -> Result<(), MutationError> {
+        let user = self.actor.user;
+        let changed = sqlx::query_scalar!(
+            "UPDATE notifications SET read_at = CASE WHEN $3 THEN now() END \
+             WHERE id = ANY($1) AND user_id = $2 AND week_user IS NOT NULL \
+               AND (read_at IS NOT NULL) <> $3 \
+             RETURNING id",
+            ids,
+            user.as_uuid(),
+            read
+        )
+        .fetch_all(&mut *self.tx)
+        .await?;
+        let mut rows = notices::week_rows(&mut self.tx, user, Some(&changed)).await?;
+        if rows.is_empty() && self.changes.is_empty() {
+            rows = notices::week_rows(&mut self.tx, user, Some(ids)).await?;
+            rows.truncate(1);
+        }
+        self.log_weeks(rows).await
+    }
+
     /// Marks the caller's own notifications; anyone else's ids match nothing, nor do mentions in
     /// deleted comments, which have left the Inbox.
     pub(super) async fn read_notifications(
@@ -116,6 +176,7 @@ impl Write {
         }
         self.read_chat_notices(ids, read).await?;
         let ids: Vec<Uuid> = ids.iter().map(|id| id.as_uuid()).collect();
+        self.read_week_notices(&ids, read).await?;
         let updated = sqlx::query_as!(
             NotificationRecord,
             r#"UPDATE notifications n

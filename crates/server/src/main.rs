@@ -55,10 +55,16 @@ fn run() -> Result<(), BoxError> {
             .into_iter()
             .chain(config.microsoft)
             .chain(config.github);
-        let serving = server::serve(listener, pool.clone(), providers, async move {
-            shutdown_signal().await;
-            let _ = stopping.send(());
-        });
+        let serving = server::serve(
+            listener,
+            pool.clone(),
+            providers,
+            config.firebase,
+            async move {
+                shutdown_signal().await;
+                let _ = stopping.send(());
+            },
+        );
         // Draining waits for every open connection; long-lived sockets must not hold exit hostage.
         let deadline = async {
             if stopped.await.is_ok() {

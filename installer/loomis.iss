@@ -43,5 +43,10 @@ Name: "{autodesktop}\Loomis"; Filename: "{app}\Loomis.exe"; Tasks: desktop
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Loomis.Desktop"; ValueType: string; ValueName: "DisplayName"; ValueData: "Loomis"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Loomis.Desktop"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\app.ico"
 
+; Links in emails open the app (crates/app/src/links.rs).
+Root: HKCU; Subkey: "Software\Classes\loomis"; ValueType: string; ValueData: "URL:Loomis"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\loomis"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\loomis\shell\open\command"; ValueType: string; ValueData: """{app}\Loomis.exe"" --open ""%1"""
+
 [Run]
 Filename: "{app}\Loomis.exe"; Description: "Open Loomis"; Flags: nowait postinstall skipifsilent

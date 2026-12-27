@@ -12,7 +12,7 @@ use crate::{scale::px, ui::tokens::PageColors};
 /// An answer, and the request for it that is still out.
 pub(super) struct Asked<T> {
     pub(super) got: Got<T>,
-    asking: Option<Task<()>>,
+    pub(super) asking: Option<Task<()>>,
 }
 
 pub(super) enum Got<T> {
@@ -75,6 +75,7 @@ impl Workspace {
             return;
         };
         match people.section {
+            Section::Preferences if people.email.wanted(online) => self.ask_email(cx),
             Section::Members if invites && people.link.wanted(online) => self.ask_link(cx),
             Section::Security if people.devices.wanted(online) => self.ask_devices(cx),
             Section::AuditLog if people.log.found.wanted(online) => {

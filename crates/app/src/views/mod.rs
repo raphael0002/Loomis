@@ -300,6 +300,8 @@ pub(crate) struct Workspace {
     narrow: bool,
     /// The People screen, shown instead of the issues while open.
     people: Option<people::People>,
+    /// Email choices on their way to the server; they outlive the page they were made on.
+    saving_email: usize,
     /// People, what they logged and finished, shown instead of the issues while open.
     work: Option<people::work::Screen>,
     /// Settings' Roles, with the changes not saved yet.
@@ -361,6 +363,8 @@ pub(crate) struct Workspace {
     lost: bool,
     /// Last connection state seen, so `NeedsAuth` is reported once per refusal.
     connection: Connection,
+    /// Runs while the window is not in front, to say this person is away.
+    away: Option<Task<()>>,
     _bridge: Task<()>,
 }
 
@@ -407,6 +411,8 @@ impl Workspace {
             this.page_focus().focus(window, cx);
         })
         .detach();
+        cx.observe_window_activation(window, Self::window_seen)
+            .detach();
         // The cache is loaded already: show it now, not on the first network event.
         let selected = (engine.model().projects().filter(|p| !p.archived))
             .map(|p| p.id)
@@ -443,6 +449,7 @@ impl Workspace {
             peek: false,
             narrow: false,
             people: None,
+            saving_email: 0,
             work: None,
             roles: people::Roles::default(),
             inbox: None,
@@ -475,6 +482,7 @@ impl Workspace {
             drawn: None,
             lost,
             connection,
+            away: None,
             _bridge: bridge,
         }
     }
@@ -608,6 +616,7 @@ impl Workspace {
             self.load_workspaces(window, cx);
         }
         self.connection = connection;
+        self.follow_link(window, cx);
         let model = self.engine.model();
         if let Some(me) = model.member(model.me()) {
             self.user_name = me.name.clone().into();

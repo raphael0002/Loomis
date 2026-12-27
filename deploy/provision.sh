@@ -65,7 +65,8 @@ fi
 [[ -z $(tail -c1 /etc/loomis/server.env) ]] || echo >>/etc/loomis/server.env
 for key in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET MICROSOFT_CLIENT_ID MICROSOFT_CLIENT_SECRET \
 	MICROSOFT_TENANT GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET GITHUB_REDIRECT_URL \
-	LOOMIS_PUBLIC_URL RESEND_API_KEY MAIL_FROM ALERT_EMAIL; do
+	LOOMIS_PUBLIC_URL RESEND_API_KEY MAIL_FROM ALERT_EMAIL \
+	FIREBASE_SERVICE_ACCOUNT; do
 	grep -q "^$key=" /etc/loomis/server.env || echo "$key=" >>/etc/loomis/server.env
 done
 if [[ ! -e /etc/loomis/backup.env ]]; then
@@ -144,7 +145,7 @@ systemctl enable loomis-server
 cat <<'NEXT'
 Provisioned. Still to do by hand:
   1. Add the CI deploy key to /home/deploy/.ssh/authorized_keys.
-  2. Fill /etc/loomis/server.env (sign-in clients, GitHub, mail) and caddy.env (domain); restart caddy.
+  2. Fill /etc/loomis/server.env (sign-in clients, GitHub, mail, the Firebase key in base64) and caddy.env (domain); restart caddy.
      LOOMIS_PUBLIC_URL is https:// and that domain: invite links in mail start with it.
      ALERT_EMAIL is told when a backup, a restore test or WAL archiving fails; it needs the mail
      settings too. A whole VM that is down needs an outside uptime check on /healthz.

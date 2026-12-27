@@ -1,0 +1,207 @@
+package com.loomis.mobile.ui.parts
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.unit.dp
+import com.loomis.mobile.core.Call
+import com.loomis.mobile.core.Loomis
+import com.loomis.mobile.core.Reply
+import com.loomis.mobile.core.Screen
+import com.loomis.mobile.core.TaskChange
+import com.loomis.mobile.ui.model.Task
+import com.loomis.mobile.ui.model.Timer
+import com.loomis.mobile.ui.theme.Haptics
+import com.loomis.mobile.ui.theme.Look
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** This phone's own choices, kept by whatever small store the platform gives. */
+class Prefs(read: (String) -> String?, private val write: (String, String) -> Unit) {
+    private var lookState by mutableStateOf(Look.entries.find { it.name == read("look") } ?: Look.System)
+    private var hapticsState by mutableStateOf(read("haptics") != "off")
+
+    var look: Look
+        get() = lookState
+        set(value) {
+            lookState = value
+            write("look", value.name)
+        }
+
+    var haptics: Boolean
+        get() = hapticsState
+        set(value) {
+            hapticsState = value
+            write("haptics", if (value) "on" else "off")
+        }
+}
+
+/** A file the person chose, copied to where the core can read it. */
+class Picked(val name: String, val path: String)
+
+/** What only the platform can do. */
+interface Phone {
+    fun copy(text: String)
+    fun photo(then: (Picked) -> Unit)
+    fun file(then: (Picked) -> Unit)
+
+    /** The page behind the phone's own bars is dark, whatever the look. */
+    fun lightBars(on: Boolean)
+
+    /** Null where this app has no way to get them. */
+    val alerts: Alerts?
+}
+
+/** Notifications while the app is closed. */
+interface Alerts {
+    val on: Boolean
+
+    /** The person has not said yet whether they want them. */
+    val unasked: Boolean
+
+    /** Asks for the phone's permission where that is needed. */
+    fun turn(on: Boolean)
+}
+
+val LocalPhone = staticCompositionLocalOf<Phone> { error("no Phone") }
+
+/** The workspace's day and the phone's own clock, read again whenever the app comes to the front. [local] moves a moment to local time. */
+class Here(val today: Int, val hour: Int, val fullDay: Boolean, val local: (Long) -> Long)
+
+val LocalHere = staticCompositionLocalOf<Here> { error("no Here") }
+
+/** A sheet that is open over the page. What is refused meanwhile is said on it: the page lies behind. */
+internal class OpenSheet {
+    var refusal by mutableStateOf<String?>(null)
+}
+
+/** What just happened, said at the top for a moment. */
+class Toast(val text: String, val undo: Boolean)
+
+/** Sends changes, says what was refused, and offers Undo. */
+class Actions(val loomis: Loomis, private val scope: CoroutineScope, private val haptics: Haptics) {
+    internal val sheets = mutableListOf<OpenSheet>()
+
+    var toast by mutableStateOf<Toast?>(null)
+        private set
+
+    /** Goes up with every change that went through, for what is asked once and not watched. */
+    var changes by mutableIntStateOf(0)
+        private set
+
+    /** Tasks finished a moment ago: they stay in place until their tick has been seen. */
+    val finishing = mutableStateMapOf<String, Boolean>()
+
+    /** How often a change to a task was refused; a new number shakes it. */
+    val refused = mutableStateMapOf<String, Int>()
+
+    fun send(call: Call, done: String? = null, task: String? = null, failed: () -> Unit = {}, then: (Reply) -> Unit = {}) {
+        sheets.lastOrNull()?.refusal = null
+        scope.launch {
+            val reply = loomis.call(call)
+            val error = reply.error
+            if (error != null) {
+                if (task != null) refused[task] = (refused[task] ?: 0) + 1
+                failed()
+                refuse(error)
+            } else {
+                // Undo takes back the newest change, so an older offer would now undo the wrong one.
+                if (done != null) say(done, undo = reply.undo) else if (reply.undo) dropUndo()
+                changes++
+                then(reply)
+            }
+        }
+    }
+
+    fun refuse(text: String) {
+        haptics.reject()
+        sheets.lastOrNull()?.let { it.refusal = text } ?: say(text)
+    }
+
+    fun toggleDone(task: Task, wasDone: Boolean) {
+        if (finishing.containsKey(task.id)) return
+        if (wasDone) haptics.toggle(false) else haptics.confirm()
+        finishing[task.id] = !wasDone
+        send(Call.ToggleDone(task.id), if (wasDone) "${task.key} is open again" else "Done. Nice work", task.id)
+        scope.launch {
+            delay(TICK_MS)
+            finishing.remove(task.id)
+        }
+    }
+
+    fun setDue(task: Task, day: Int?, today: Int) =
+        send(Call.EditTask(task.id, TaskChange.Due(day)), if (day == null) "Due date removed" else "Due ${dueDay(day, today).inside}", task.id)
+
+    fun startTimer(task: String) {
+        haptics.toggle(true)
+        send(Call.StartTimer(task), "Timer started", task)
+    }
+
+    fun stopTimer(timer: Timer) {
+        haptics.toggle(false)
+        val saved = timer.startedMs?.let { savedMinutes(it, nowMs()) }
+        send(Call.StopTimer, if (saved == null) "Under a minute, not saved" else "${hm(saved)} saved to ${timer.key}")
+    }
+
+    fun say(text: String, undo: Boolean = false) {
+        toast = Toast(text, undo)
+    }
+
+    fun undo() {
+        toast = null
+        send(Call.Undo)
+    }
+
+    fun hush(seen: Toast) {
+        if (toast === seen) toast = null
+    }
+
+    fun dropUndo() {
+        if (toast?.undo == true) toast = null
+    }
+
+    private companion object {
+        const val TICK_MS = 650L
+    }
+}
+
+val LocalActions = staticCompositionLocalOf<Actions> { error("no Actions") }
+
+/** What the open screens show, so Rust sends that and nothing else. */
+class Watching {
+    internal val screens = mutableStateListOf<Screen>()
+}
+
+val LocalWatching = staticCompositionLocalOf { Watching() }
+
+@Composable
+fun Watch(screen: Screen) {
+    val watching = LocalWatching.current
+    DisposableEffect(watching, screen) {
+        watching.screens += screen
+        onDispose { watching.screens -= screen }
+    }
+}
+
+/** Height the bar and what floats above it cover; pages keep that much room under their last row. */
+val LocalBottomSpace = compositionLocalOf { 0.dp }
+
+/** Keeps showing the old list while a finished task shows its tick, then lets the row leave. */
+@Composable
+fun <T> held(value: T): T {
+    val finishing = LocalActions.current.finishing
+    val kept = remember { Kept(value) }
+    if (finishing.isEmpty()) kept.value = value
+    return kept.value
+}
+
+private class Kept<T>(var value: T)

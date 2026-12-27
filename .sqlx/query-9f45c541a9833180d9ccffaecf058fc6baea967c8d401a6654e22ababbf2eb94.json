@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE channel_members cm SET mailed_up_to = c.message_counter FROM channels c WHERE c.id = cm.channel_id AND c.kind = 'direct' AND cm.user_id = $1 AND cm.mailed_up_to < c.message_counter",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9f45c541a9833180d9ccffaecf058fc6baea967c8d401a6654e22ababbf2eb94"
+}
