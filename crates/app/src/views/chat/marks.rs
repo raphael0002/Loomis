@@ -65,7 +65,7 @@ impl Format {
             Self::Struck => hint("Strike through, Ctrl+Shift+X"),
             Self::Code => hint("Code, Ctrl+E"),
             Self::Hidden => hint("Hide until pressed, Ctrl+Shift+H"),
-            Self::Link => hint("Link, Ctrl+Shift+U"),
+            Self::Link => hint("Link, Ctrl+Shift+K"),
         }
     }
 

@@ -119,7 +119,7 @@ pub(super) fn bindings() -> [KeyBinding; 7] {
         keys::bind("ctrl-shift-x", Strike, writes),
         keys::bind("ctrl-e", MarkCode, writes),
         keys::bind("ctrl-shift-h", HideText, writes),
-        keys::bind("ctrl-shift-u", LinkText, writes),
+        keys::bind("ctrl-shift-k", LinkText, writes),
     ]
 }
 
