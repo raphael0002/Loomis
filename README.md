@@ -50,7 +50,7 @@ Get the latest version from the **[Releases page](https://github.com/raphael0002
 | **Windows** 10, 11 (64-bit) | `Loomis-Setup-<version>.exe` | Installs for you alone, no administrator needed |
 | **Windows**, portable | `Loomis-<version>-portable.exe` | One file, nothing installed |
 | **macOS** 12 or newer | `Loomis-<version>.dmg` | Apple silicon and Intel in one app |
-| **Android** 8 or newer | `Loomis-<version>.apk` | Allow your browser to install apps when Android asks |
+| **Android** 8 or newer, 64-bit | `Loomis-<version>.apk` | Allow your browser to install apps when Android asks |
 
 <details>
 <summary><b>Your system warns about an unknown developer?</b></summary>

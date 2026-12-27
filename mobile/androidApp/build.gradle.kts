@@ -5,6 +5,12 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+/** The workspace's version, so that the phone app always has the desktop's. */
+val shipped: String = Regex("""(?m)^version = "(\d+\.\d+\.\d+)"""")
+    .find(providers.fileContents(layout.projectDirectory.file("../../Cargo.toml")).asText.get())!!
+    .groupValues[1]
+val keystore: String? = providers.environmentVariable("LOOMIS_KEYSTORE").orNull
+
 android {
     namespace = "com.loomis.mobile.app"
     compileSdk {
@@ -15,8 +21,10 @@ android {
         applicationId = "com.loomis.mobile"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = shipped.split(".").fold(0) { code, part -> code * 100 + part.toInt() }
+        versionName = shipped
+        // Libraries bring files for more processors than the Rust core is built for.
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         firebase()?.forEach { (name, value) -> resValue("string", name, value) }
     }
 
@@ -24,8 +32,19 @@ android {
         resValues = true
     }
 
+    // Without a key the release build stays unsigned.
+    if (keystore != null) {
+        signingConfigs.create("release") {
+            storeFile = file(keystore)
+            storePassword = providers.environmentVariable("LOOMIS_KEYSTORE_PASSWORD").get()
+            keyAlias = providers.environmentVariable("LOOMIS_KEY_ALIAS").get()
+            keyPassword = storePassword
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "keep-rules.pro")
