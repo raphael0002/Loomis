@@ -21,6 +21,8 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant, via gpui-kit" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names, via gpui-kit" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, via gpui-kit" },
+    # A vulnerability, only in GPUI's Linux desktop part, which no build of Loomis contains.
+    { id = "RUSTSEC-2026-0724", reason = "zbus, via gpui-kit" },
 ]
 
 [licenses]
