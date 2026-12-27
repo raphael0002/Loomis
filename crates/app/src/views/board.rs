@@ -3,7 +3,11 @@
 //! the same board of every project's tasks: its columns are what a status is in any project, and
 //! its cards keep the page's own order.
 use crate::components::priority::bars as priority_bars;
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 use crate::scale::px;
 use client::Engine;
@@ -11,9 +15,16 @@ use domain::{
     Day, IssueId, Priority, ProjectId, SortKey, StatusCategory, UserId, WorkflowStateId, place,
 };
 use gpui_kit::{
-    AnimationExt, AnyElement, Div, DragMoveEvent, FocusHandle, FontWeight, Rgba, Role,
+    Along, AnimationExt, AnyElement, Axis, Div, DragMoveEvent, FocusHandle, FontWeight,
+    HitboxBehavior, OngoingScroll, Pixels, Point, Rgba, Role, ScrollEvent, ScrollHandle,
     ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, canvas,
-    component::tooltip::Tooltip, div, prelude::*, relative, svg, uniform_list,
+    component::{
+        scroll::{Scrollbar, ScrollbarMode},
+        tooltip::Tooltip,
+    },
+    div, point,
+    prelude::*,
+    relative, svg, uniform_list,
 };
 use protocol::{GitKind, IssueRow, Op};
 
@@ -249,12 +260,66 @@ impl Render for DraggedCard {
     }
 }
 
+/// What one scroll moves: a column's cards up and down, the board sideways, or the page the
+/// board stands on up and down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mover {
+    Column(GroupKey),
+    Board,
+    Page,
+}
+
+/// How long a pause ends a scroll. Until then it keeps what it moves, whatever comes under the
+/// pointer or reaches its end.
+const PAUSE: Duration = Duration::from_millis(250);
+
+/// The scroll under way.
+#[derive(Default)]
+struct Wheel {
+    /// Keeps slanted fingers to one direction.
+    lock: OngoingScroll,
+    held: Option<(Mover, Axis, Instant)>,
+}
+
+/// What a scroll along `axis` moves. `column` is the column under the pointer when it has more
+/// cards than fit. It and `board` come with whether they can still go the way of the scroll.
+/// `held` is what the scroll under way has moved so far.
+fn mover(axis: Axis, column: Option<(GroupKey, bool)>, board: bool, held: Option<Mover>) -> Mover {
+    if axis == Axis::Horizontal {
+        return Mover::Board;
+    }
+    let left = |held: &Mover| match held {
+        Mover::Column(key) => column.is_none_or(|(under, _)| under != *key),
+        Mover::Board | Mover::Page => false,
+    };
+    if let Some(held) = held.filter(|held| !left(held)) {
+        return held;
+    }
+    match column {
+        Some((key, true)) => Mover::Column(key),
+        None if board => Mover::Board,
+        _ => Mover::Page,
+    }
+}
+
+/// Where `by` takes `handle` along `axis`; `None` when it is at that end already.
+fn moved(handle: &ScrollHandle, axis: Axis, by: Pixels) -> Option<Point<Pixels>> {
+    let now = handle.offset();
+    let end = -handle.max_offset().along(axis);
+    let to = now.apply_along(axis, |at| (at + by).clamp(end, Pixels::ZERO));
+    ((to.along(axis) - now.along(axis)).abs() >= gpui_kit::px(0.5)).then_some(to)
+}
+
 pub(super) struct Board {
     built: Option<Built>,
     columns: Vec<Column>,
     lookup: Option<Lookup>,
     /// Kept by column across rebuilds, so each keeps its scroll position.
     scrolls: HashMap<GroupKey, UniformListScrollHandle>,
+    /// The board's own scroll, sideways, and that of the page around it, up and down.
+    across: ScrollHandle,
+    pub(super) page: ScrollHandle,
+    wheel: Wheel,
     cards: HashMap<IssueId, FocusHandle>,
     active: Option<IssueId>,
     /// First card on the board: the Tab stop while none is active.
@@ -281,6 +346,9 @@ impl Board {
             columns: Vec::new(),
             lookup: None,
             scrolls: HashMap::new(),
+            across: ScrollHandle::new(),
+            page: ScrollHandle::new(),
+            wheel: Wheel::default(),
             cards: HashMap::new(),
             active: None,
             first: None,
@@ -290,6 +358,61 @@ impl Board {
             edge: None,
             autoscroll: None,
         }
+    }
+
+    /// The scroll of the column at `at` and that column, when it has more cards than fit.
+    fn long_column(&self, at: Point<Pixels>) -> Option<(GroupKey, ScrollHandle)> {
+        self.columns
+            .iter()
+            .filter(|column| !column.cards.is_empty())
+            .find_map(|column| {
+                let scroll = self.scrolls.get(&column.key)?.0.borrow();
+                let list = scroll.base_handle.bounds();
+                let over = (list.left()..list.right()).contains(&at.x) && at.y < list.bottom();
+                let long = scroll.base_handle.max_offset().y >= gpui_kit::px(1.);
+                (over && long).then(|| (column.key, scroll.base_handle.clone()))
+            })
+    }
+
+    /// Moves the one thing `event` is for; returns whether anything moved.
+    fn turn(&mut self, event: &ScrollEvent, line: Pixels, now: Instant) -> bool {
+        let mut delta = event.delta.pixel_delta(line);
+        // Windows does this for a mouse, not for a touchpad.
+        if event.modifiers.shift && delta.x == Pixels::ZERO {
+            delta = point(delta.y, Pixels::ZERO);
+        }
+        if event.delta.precise() {
+            self.wheel.lock.filter(&mut delta, event.touch_phase);
+        }
+        let axis = if delta.x.abs() > delta.y.abs() {
+            Axis::Horizontal
+        } else {
+            Axis::Vertical
+        };
+        let by = delta.along(axis);
+        if by == Pixels::ZERO {
+            return false;
+        }
+        let column = self.long_column(event.position);
+        let room = |handle: &ScrollHandle, axis| moved(handle, axis, by).is_some();
+        let under = column
+            .as_ref()
+            .map(|(key, scroll)| (*key, room(scroll, Axis::Vertical)));
+        let held = (self.wheel.held)
+            .filter(|(_, along, last)| *along == axis && now.duration_since(*last) < PAUSE)
+            .map(|(held, ..)| held);
+        let mover = mover(axis, under, room(&self.across, Axis::Horizontal), held);
+        self.wheel.held = Some((mover, axis, now));
+        let (handle, axis) = match (mover, &column) {
+            (Mover::Column(_), Some((_, scroll))) => (scroll, Axis::Vertical),
+            (Mover::Column(_) | Mover::Page, _) => (&self.page, Axis::Vertical),
+            (Mover::Board, _) => (&self.across, Axis::Horizontal),
+        };
+        let to = moved(handle, axis, by);
+        if let Some(to) = to {
+            handle.set_offset(to);
+        }
+        to.is_some()
     }
 
     /// Forgets a drag that ended: no gap, no slide, no scrolling.
@@ -896,6 +1019,32 @@ impl Workspace {
     }
 }
 
+/// Takes the wheel over the board before anything on it does: GPUI hands one turn to every
+/// scrolling area under the pointer, and a column and the board would move at once.
+fn wheel_layer(cx: &Context<Workspace>) -> impl IntoElement {
+    let this = cx.weak_entity();
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            let line = window.line_height();
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if !phase.bubble() || !hitbox.should_handle_scroll(window) {
+                    return;
+                }
+                cx.stop_propagation();
+                let _ = this.update(cx, |this, cx| {
+                    if this.board.turn(event, line, Instant::now()) {
+                        cx.notify();
+                    }
+                });
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+}
+
 /// The columns, side by side; the board scrolls sideways when they do not fit.
 pub(super) fn body(this: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElement {
     let p = theme::palette(cx);
@@ -907,12 +1056,11 @@ pub(super) fn body(this: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
         .map(|index| column(this, index, &p, cx))
         .collect();
     // The header's 16 px bottom and these 2 px make the design's 18 px gap (`Main.dc.html:44`).
-    div()
+    let across = &this.board.across;
+    let row = div()
         .id("board")
         .debug_selector(|| "board".to_owned())
-        .flex_1()
-        .min_h(px(super::list::BODY_MIN))
-        .min_w_0()
+        .size_full()
         .flex()
         .items_start()
         .gap(px(14.))
@@ -920,7 +1068,21 @@ pub(super) fn body(this: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
         .pt(px(2.))
         .pb(px(32.))
         .overflow_x_scroll()
-        .children(columns)
+        .track_scroll(across)
+        .children(columns);
+    // In the empty strip under the columns; it draws nothing when they fit.
+    let bar = Scrollbar::horizontal(across)
+        .id("board-sideways")
+        .mode(ScrollbarMode::Always);
+    div()
+        .relative()
+        .flex_1()
+        .min_h(px(super::list::BODY_MIN))
+        .min_w_0()
+        .child(row)
+        .child(bar)
+        // Last: what is painted last hears of the wheel first. An open menu comes before it.
+        .child(wheel_layer(cx))
         .into_any_element()
 }
 

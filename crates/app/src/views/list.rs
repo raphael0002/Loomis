@@ -100,7 +100,7 @@ impl Entry {
 }
 
 /// Which group an issue falls in; on the board, which column.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum GroupKey {
     State(WorkflowStateId),
     Priority(Priority),
@@ -1693,7 +1693,9 @@ pub(super) fn render(
     let picked = list.chosen.len();
     let card = card.child(header).children(view_bar::naming(this));
     if this.layout == Layout::Board {
-        return card.child(board::body(this, cx));
+        return card
+            .track_scroll(&this.board.page)
+            .child(board::body(this, cx));
     }
     card.when(count == 0 && has_target, |card| {
         let text = match (searched, filtered) {
@@ -1773,15 +1775,15 @@ pub(super) fn table(
         .flex_col()
         .child(head)
         .child(rows);
-    let mut across = div()
+    let across = div()
         .id("table-across")
         .flex_1()
         .min_h_0()
         .flex()
         .flex_col()
-        .overflow_x_scroll();
-    // The wheel goes down the rows, not sideways too.
-    across.style().restrict_scroll_to_axis = Some(true);
+        .overflow_x_scroll()
+        // The wheel goes down the rows, not sideways too.
+        .restrict_scroll_to_axis();
     card.child(across.child(columns))
         .children(ui::corners(14., page.b1, p.surface))
 }

@@ -1141,6 +1141,7 @@ fn table(
                 .id("report-scroll")
                 .w_full()
                 .overflow_x_scroll()
+                .restrict_scroll_to_axis()
                 .child(
                     div()
                         .min_w(px(460.))

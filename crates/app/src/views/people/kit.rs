@@ -329,19 +329,24 @@ pub(in crate::views) fn table(
     page: &PageColors,
 ) -> Div {
     card(page).overflow_hidden().child(
-        div().id(id).w_full().overflow_x_scroll().child(
-            div()
-                .min_w(px(width))
-                .debug_selector(move || format!("{id}-columns"))
-                .child(head)
-                .child(
-                    div()
-                        .id(label)
-                        .role(Role::List)
-                        .aria_label(label)
-                        .children(rows),
-                ),
-        ),
+        div()
+            .id(id)
+            .w_full()
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .child(
+                div()
+                    .min_w(px(width))
+                    .debug_selector(move || format!("{id}-columns"))
+                    .child(head)
+                    .child(
+                        div()
+                            .id(label)
+                            .role(Role::List)
+                            .aria_label(label)
+                            .children(rows),
+                    ),
+            ),
     )
 }
 
