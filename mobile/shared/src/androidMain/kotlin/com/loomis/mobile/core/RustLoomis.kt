@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -19,6 +20,7 @@ import kotlinx.serialization.SerializationException
 class RustLoomis(context: Context, open: (Intent) -> Unit, private val signInEnded: (Boolean) -> Unit) : EventLoomis() {
     private val waiting = ConcurrentHashMap<Long, CompletableDeferred<Reply>>()
     private val lastId = AtomicLong()
+    private val signingIn = AtomicInteger()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     init {
@@ -39,7 +41,13 @@ class RustLoomis(context: Context, open: (Intent) -> Unit, private val signInEnd
     override suspend fun call(call: Call): Reply {
         if (call !is Call.SignIn) return ask(call)
         // Android may take the window away while the browser is in front. Signing in goes on without it.
-        return scope.async { ask(call).also { signInEnded(it.error == null) } }.await()
+        signingIn.incrementAndGet()
+        return scope.async {
+            val reply = ask(call)
+            // The core refuses a second sign-in at once; the first is still under way then.
+            if (signingIn.decrementAndGet() == 0 || reply.error == null) signInEnded(reply.error == null)
+            reply
+        }.await()
     }
 
     private suspend fun ask(call: Call): Reply {
