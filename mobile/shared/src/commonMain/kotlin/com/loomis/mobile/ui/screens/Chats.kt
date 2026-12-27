@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,11 +38,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Screen
+import com.loomis.mobile.core.Spot
 import com.loomis.mobile.ui.model.ChannelKind
 import com.loomis.mobile.ui.model.Chat
 import com.loomis.mobile.ui.model.InboxItem
 import com.loomis.mobile.ui.model.InboxKind
 import com.loomis.mobile.ui.model.Task
+import com.loomis.mobile.ui.model.WeekApproval
 import com.loomis.mobile.ui.parts.Actions
 import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.ChipButton
@@ -73,6 +76,7 @@ import com.loomis.mobile.ui.parts.rememberOnce
 import com.loomis.mobile.ui.parts.round
 import com.loomis.mobile.ui.parts.tap
 import com.loomis.mobile.ui.parts.tone
+import com.loomis.mobile.ui.parts.weekSpan
 import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
@@ -90,22 +94,49 @@ internal val InboxItem.said: String
             InboxKind.Mention, InboxKind.Named -> "$who mentioned you"
             InboxKind.Assigned -> "$who assigned you a task"
             InboxKind.Answered -> "$who replied to you"
+            InboxKind.Commented -> "$who commented on ${task?.key}"
+            InboxKind.Moved -> "$who moved ${task?.key} to ${task?.state?.name}"
+            InboxKind.PullOpened -> "Pull request opened for ${task?.key}"
+            InboxKind.PullMerged -> "Pull request merged for ${task?.key}"
+            InboxKind.PullClosed -> "Pull request closed for ${task?.key}"
+            InboxKind.WeekSent -> "$who sent a week for approval"
+            InboxKind.WeekApproved -> "$who approved your week"
+            InboxKind.WeekReturned -> "$who sent back your week"
         }
     }
 
+/** The words themselves, or else what they are about. */
+internal fun InboxItem.about(today: Int): String {
+    if (text.isNotEmpty()) return text
+    if (week == null) return task?.title.orEmpty()
+    val now = when (week.approval) {
+        WeekApproval.Sent -> "waits for you"
+        WeekApproval.Approved -> "approved"
+        WeekApproval.Returned -> "sent back"
+        WeekApproval.Open -> "taken back"
+    }
+    val span = weekSpan(week.monday, today)
+    return if (kind == InboxKind.WeekSent) "$span, $now" else span
+}
+
 internal fun InboxItem.open(go: Go, actions: Actions) {
     if (!read) actions.send(Call.ReadInbox(listOf(id), true))
-    if (message != null) go.chat(message.channel, message.thread) else if (task != null) go.task(task.id)
+    when {
+        message != null -> go.chat(message.channel, message.thread)
+        task != null -> go.task(task.id)
+        kind == InboxKind.WeekSent -> go.spot(Spot.Approvals)
+        else -> go.spot(Spot.Timesheet, week?.monday)
+    }
 }
 
 /** Who one can write to, and what happened meanwhile. */
 @Composable
-internal fun ChatsScreen() {
+internal fun ChatsScreen(place: Place) {
     val go = LocalGo.current
     val actions = LocalActions.current
     val session = LocalSession.current
     val here = LocalHere.current
-    var activity by rememberSaveable { mutableStateOf(false) }
+    val activity = place.activity
     Watch(if (activity) Screen.Inbox else Screen.Chats)
     val chats by actions.loomis.chats.collectAsStateWithLifecycle()
     val inbox by actions.loomis.inbox.collectAsStateWithLifecycle()
@@ -114,7 +145,7 @@ internal fun ChatsScreen() {
             Segments(
                 listOf(false to "Messages", true to if (session.unread > 0) "Activity ${session.unread}" else "Activity"),
                 activity,
-                { activity = it },
+                { place.activity = it },
                 Modifier.padding(start = 20.dp, end = 20.dp, bottom = 18.dp),
             )
         }
@@ -124,9 +155,9 @@ internal fun ChatsScreen() {
                 item("wait") { Skeleton() }
                 return@TabPage
             }
-            if (data.items.isEmpty()) item("none") { Message(Icons.Bell, "Nothing new", "Mentions, replies and tasks given to you show up here.") }
+            if (data.items.isEmpty()) item("none") { Message(Icons.Bell, "Nothing new", "What happens on your tasks, messages and timesheets shows up here.") }
             items(data.items, key = { it.id }) { item ->
-                ActivityRow(item, moment(item.createdMs, here), { item.open(go, actions) }, moves()) {
+                ActivityRow(item, moment(item.createdMs, here), here.today, { item.open(go, actions) }, moves()) {
                     actions.send(Call.ReadInbox(listOf(item.id), !item.read), if (item.read) "Marked as unread" else "Marked as read")
                 }
             }
@@ -227,7 +258,7 @@ private fun ChatRow(chat: Chat, here: Here, onOpen: () -> Unit, modifier: Modifi
 }
 
 @Composable
-private fun ActivityRow(item: InboxItem, at: String, onOpen: () -> Unit, modifier: Modifier, onHold: () -> Unit) {
+private fun ActivityRow(item: InboxItem, at: String, today: Int, onOpen: () -> Unit, modifier: Modifier, onHold: () -> Unit) {
     Row(
         modifier.fillMaxWidth().tap(onOpen, holdLabel = if (item.read) "Mark as unread" else "Mark as read", onHold = onHold)
             .semantics { if (!item.read) stateDescription = "New" }
@@ -235,10 +266,15 @@ private fun ActivityRow(item: InboxItem, at: String, onOpen: () -> Unit, modifie
         Arrangement.spacedBy(14.dp),
         Alignment.CenterVertically,
     ) {
-        Avatar(item.actor, size = 42.dp)
+        if (item.actor == null && item.kind.name.startsWith("Pull")) {
+            val colors = LoomisTheme.colors
+            Box(Modifier.size(42.dp).background(colors.track, CircleShape), Alignment.Center) { Icon(Icons.GitHub, null, Modifier.size(21.dp), tint = colors.text2) }
+        } else {
+            Avatar(item.actor, size = 42.dp)
+        }
         Column(Modifier.weight(1f)) {
             Text(item.said, style = type(15f, if (item.read) Medium else Strong), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(item.text.ifEmpty { item.task?.title.orEmpty() }.replace('\n', ' '), color = LoomisTheme.colors.quiet, style = type(13.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(item.about(today).replace('\n', ' '), color = LoomisTheme.colors.quiet, style = type(13.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Quiet(at, size = 12.5f)

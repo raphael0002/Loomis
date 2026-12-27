@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -110,6 +111,12 @@ internal fun TimeScreen(place: Place) {
     val data by actions.loomis.time.collectAsStateWithLifecycle()
     val sheets = remember { Sheets<TimeOver>() }
     val time = data
+    LaunchedEffect(place.day, time?.weeks) {
+        val asked = place.day ?: return@LaunchedEffect
+        if (time == null || time.weeks.any { asked in it.monday..it.monday + 6 }) return@LaunchedEffect
+        place.day = null
+        actions.say("That week is too old to show here")
+    }
     val day = place.day ?: time?.today ?: 0
     val week = time?.weeks?.let { weeks -> weeks.find { day in it.monday..it.monday + 6 } ?: weeks.firstOrNull() }
     TabPage("Time", loaded = time != null && LocalSession.current.loaded, fresh = week?.monday ?: 0) {

@@ -28,6 +28,7 @@ import com.loomis.mobile.core.Loomis
 import com.loomis.mobile.core.News
 import com.loomis.mobile.core.Session
 import com.loomis.mobile.core.Target
+import com.loomis.mobile.core.link
 import com.loomis.mobile.core.target
 import com.loomis.mobile.ui.parts.Alerts
 import kotlinx.coroutines.CoroutineScope
@@ -151,7 +152,7 @@ internal class AppAlerts(private val app: LoomisApplication) {
 
     private fun channels() = shade.createNotificationChannels(
         listOf(
-            NotificationChannel(INBOX, "Inbox", NotificationManager.IMPORTANCE_HIGH).apply { description = "Mentions, and tasks assigned to you" },
+            NotificationChannel(INBOX, "Inbox", NotificationManager.IMPORTANCE_HIGH).apply { description = "What happens on your tasks and timesheets" },
             NotificationChannel(MESSAGES, "Messages", NotificationManager.IMPORTANCE_HIGH).apply { description = "Direct messages and channels you follow" },
         ),
     )
@@ -201,15 +202,19 @@ private const val WORKSPACE = "workspace"
 private const val TASK = "task"
 private const val CHANNEL = "channel"
 private const val THREAD = "thread"
+private const val SPOT = "spot"
+private const val DAY = "day"
 
 private fun Intent.put(about: Target) =
     putExtra(WORKSPACE, about.workspace).putExtra(TASK, about.task).putExtra(CHANNEL, about.channel).putExtra(THREAD, about.thread)
+        .putExtra(SPOT, about.spot?.word).putExtra(DAY, about.day)
 
-/** The page a tapped notification leads to. Opened again from the list of recent apps, it is an old one. */
+/** The page a tapped notification or link leads to. Opened again from the list of recent apps, it is an old one. */
 internal val Intent.target: Target?
     get() = if (flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) null
+    else if (action == Intent.ACTION_VIEW) dataString?.let(::link)
     else try {
-        target(getStringExtra(WORKSPACE), getStringExtra(TASK), getStringExtra(CHANNEL), getStringExtra(THREAD))
+        target(getStringExtra(WORKSPACE), getStringExtra(TASK), getStringExtra(CHANNEL), getStringExtra(THREAD), getStringExtra(SPOT), getIntExtra(DAY, -1).takeIf { it >= 0 })
     } catch (_: BadParcelableException) {
         // Any app can open this one, with extras only it knows.
         null

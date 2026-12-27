@@ -151,6 +151,7 @@ import com.loomis.mobile.ui.theme.StepGreen
 import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.mono
 import com.loomis.mobile.ui.theme.type
+import kotlinx.coroutines.delay
 
 /** One task: what it is, how it stands, its steps and what people say about it. */
 @Composable
@@ -171,6 +172,13 @@ internal fun TaskPage(id: String) {
     var sent by remember { mutableStateOf(false) }
     val write = remember { mutableStateOf(false) }
     FocusOnce(write, about != null, focus)
+    LaunchedEffect(data?.news) {
+        // What shows first can be from an earlier visit. It counts as read only once its comments are here again.
+        while (data?.news == true) {
+            actions.loomis.call(Call.ReadTask(id))
+            delay(1_000)
+        }
+    }
     LaunchedEffect(data?.task) {
         val task = data?.task ?: return@LaunchedEffect
         recent.removeAll { it.id == id }
@@ -532,7 +540,7 @@ private fun CommentRow(comment: Comment, canComment: Boolean, onAbout: () -> Uni
         Avatar(comment.author, size = 34.dp)
         Column(Modifier.weight(1f)) {
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(comment.author?.first ?: "Former member", Modifier.alignByBaseline(), style = type(14f, Strong))
+                Text(comment.author?.first ?: "Former member", Modifier.weight(1f, fill = false).alignByBaseline(), maxLines = 1, overflow = TextOverflow.Ellipsis, style = type(14f, Strong))
                 Quiet(moment(comment.createdMs, LocalHere.current) + if (comment.edited) ", edited" else "", Modifier.alignByBaseline(), 12.5f)
             }
             Text(

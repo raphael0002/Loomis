@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Session
+import com.loomis.mobile.core.Spot
 import com.loomis.mobile.ui.model.Link
 import com.loomis.mobile.ui.model.ProjectRef
 import com.loomis.mobile.ui.model.Task
@@ -82,6 +83,7 @@ enum class TaskView(val title: String) { Mine("Mine"), Board("Board"), Timeline(
 /** The sheets that any page can open. */
 sealed interface Over {
     data object Account : Over
+    data object Email : Over
     data class Make(val time: Boolean) : Over
     data class Menu(val task: Task, val page: Boolean = false, val archived: Boolean = false) : Over
     data class Edit(val task: Task, val field: Field) : Over
@@ -102,6 +104,7 @@ interface Go {
     fun timer()
     fun tab(tab: Tab)
     fun project(id: String, view: TaskView)
+    fun spot(spot: Spot, day: Int? = null)
 
     /** One sheet at a time: from within another, it waits until that one has gone. */
     fun open(over: Over)

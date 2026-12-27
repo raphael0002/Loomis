@@ -3,6 +3,7 @@ package com.loomis.mobile.core
 import com.loomis.mobile.ui.model.ChatData
 import com.loomis.mobile.ui.model.ChatsData
 import com.loomis.mobile.ui.model.ComposeData
+import com.loomis.mobile.ui.model.EmailChoices
 import com.loomis.mobile.ui.model.HomeData
 import com.loomis.mobile.ui.model.InboxData
 import com.loomis.mobile.ui.model.Link
@@ -220,6 +221,21 @@ sealed interface Call {
     @Serializable
     @SerialName("FileLink")
     data class FileLink(val id: String) : Call
+
+    /** Replies with the id of the task with this key, or nothing while it may still arrive. */
+    @Serializable
+    @SerialName("FindTask")
+    data class FindTask(val key: String) : Call
+
+    /** Replies with what one gets by email in this workspace, once [choices] are saved if there are any. */
+    @Serializable
+    @SerialName("Email")
+    data class Email(val choices: EmailChoices? = null) : Call
+
+    /** All news about the task is read: its page is open. */
+    @Serializable
+    @SerialName("ReadTask")
+    data class ReadTask(val task: String) : Call
 
     @Serializable
     @SerialName("ReadInbox")

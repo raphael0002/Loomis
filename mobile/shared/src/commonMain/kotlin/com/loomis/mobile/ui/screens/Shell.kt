@@ -94,6 +94,7 @@ import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Loomis
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.core.Session
+import com.loomis.mobile.core.Spot
 import com.loomis.mobile.core.Target
 import com.loomis.mobile.ui.model.Task
 import com.loomis.mobile.ui.parts.Actions
@@ -236,6 +237,8 @@ private fun firstScreenReady(loomis: Loomis, session: Session?): Boolean {
 private const val HOME_MS = 250L
 private const val WORKSPACES_MS = 10_000L
 private const val ASK_MS = 1_500L
+private const val LOOKS = 20
+private const val LOOK_MS = 500L
 
 @Composable
 private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateFlow<Target?>) {
@@ -272,6 +275,19 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
                 place.project = id
                 place.view = view
                 tab(Tab.Tasks)
+            }
+            override fun spot(spot: Spot, day: Int?) {
+                when (spot) {
+                    Spot.Inbox, Spot.Chat -> {
+                        place.activity = spot == Spot.Inbox
+                        tab(Tab.Chat)
+                    }
+                    Spot.Timesheet -> {
+                        tab(Tab.Time)
+                        place.day = day?.takeIf { here.today !in it..it + 6 }
+                    }
+                    Spot.Approvals -> tab(Tab.Reports)
+                }
             }
             override fun open(over: Over) = openSheet(over)
             override fun logTime(task: String, day: Int?) {
@@ -323,13 +339,32 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
             // Opened there, this starts over. Right after a start the other workspaces are not known yet.
             if (session.workspaces.none { it.id == to.workspace }) delay(WORKSPACES_MS)
             val refused = loomis.call(Call.SwitchWorkspace(to.workspace)).error ?: return@LaunchedEffect
-            tapped.value = null
+            if (!tapped.compareAndSet(to, null)) return@LaunchedEffect
             return@LaunchedEffect actions.refuse(refused)
         }
-        tapped.value = null
+        var task = to.task
+        if (to.key != null) {
+            // What this phone does not have yet may still be on its way.
+            for (look in 1..LOOKS) {
+                val reply = loomis.call(Call.FindTask(to.key))
+                task = reply.read(String.serializer())
+                if (task != null) break
+                if (reply.error == null && look < LOOKS) {
+                    delay(LOOK_MS)
+                    continue
+                }
+                if (!tapped.compareAndSet(to, null)) return@LaunchedEffect
+                return@LaunchedEffect actions.refuse(reply.error ?: "${to.key} is not on this phone yet. Check your connection and try again")
+            }
+        }
+        // Another may have been tapped meanwhile.
+        if (!tapped.compareAndSet(to, null)) return@LaunchedEffect
         if (sheets.open != null) sheets.closed()
-        val channel = to.channel
-        if (channel != null) go.chat(channel, to.thread) else to.task?.let(go::task)
+        when {
+            to.channel != null -> go.chat(to.channel, to.thread)
+            to.spot != null -> go.spot(to.spot, to.day)
+            task != null -> go.task(task)
+        }
     }
     val alerts = LocalPhone.current.alerts
     LaunchedEffect(session.loaded) {
@@ -356,6 +391,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
             when (val sheet = sheets.open) {
                 null -> Unit
                 Over.Account -> AccountSheet(prefs, closed)
+                Over.Email -> EmailSheet(closed)
                 is Over.Make -> MakeSheet(sheet.time, taskDraft, timeDraft, place.day, closed)
                 is Over.Menu -> TaskMenu(sheet.task, sheet.page, sheet.archived, closed)
                 is Over.Edit -> EditSheet(sheet.task, sheet.field, closed)
@@ -373,7 +409,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
 
 /** Where a person is among the tabs. */
 @Stable
-internal class Place(tab: Tab = Tab.Today, view: TaskView = TaskView.Mine, project: String? = null) {
+internal class Place(tab: Tab = Tab.Today, view: TaskView = TaskView.Mine, project: String? = null, activity: Boolean = false) {
     private var shown by mutableStateOf(tab)
     var tab: Tab
         get() = shown
@@ -384,13 +420,16 @@ internal class Place(tab: Tab = Tab.Today, view: TaskView = TaskView.Mine, proje
     var view by mutableStateOf(view)
     var project by mutableStateOf(project)
 
+    /** Chat shows what happened instead of the chats. */
+    var activity by mutableStateOf(activity)
+
     /** The day in view on Time, where time is logged from there. */
     var day by mutableStateOf<Int?>(null)
 
     companion object {
         val Saver = listSaver<Place, String>(
-            { listOf(it.tab.name, it.view.name, it.project.orEmpty()) },
-            { (tab, view, project) -> Place(Tab.valueOf(tab), TaskView.valueOf(view), project.ifEmpty { null }) },
+            { listOf(it.tab.name, it.view.name, it.project.orEmpty(), it.activity.toString()) },
+            { (tab, view, project, activity) -> Place(Tab.valueOf(tab), TaskView.valueOf(view), project.ifEmpty { null }, activity.toBoolean()) },
         )
     }
 }
@@ -448,7 +487,7 @@ private fun Main(place: Place) {
                     when (place.tab) {
                         Tab.Today -> TodayScreen()
                         Tab.Tasks -> TasksScreen(place)
-                        Tab.Chat -> ChatsScreen()
+                        Tab.Chat -> ChatsScreen(place)
                         Tab.Time -> TimeScreen(place)
                         Tab.Reports -> ReportsScreen()
                     }

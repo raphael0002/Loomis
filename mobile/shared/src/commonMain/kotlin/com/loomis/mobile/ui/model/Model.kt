@@ -21,9 +21,9 @@ enum class Reaction { ThumbsUp, Heart, Party, Laugh, Eyes, Thanks }
 @Serializable
 enum class DueGroup { Overdue, Today, Week, Later, Undated }
 
-/** The first two are about a task, the others about a message. */
+/** Named and Answered are about a message, those with a week about that, the others about a task. */
 @Serializable
-enum class InboxKind { Mention, Assigned, Named, Answered }
+enum class InboxKind { Mention, Assigned, Named, Answered, Commented, Moved, PullOpened, PullMerged, PullClosed, WeekSent, WeekApproved, WeekReturned }
 
 @Serializable
 enum class ChannelKind { Public, Private, Client, Direct }
@@ -249,6 +249,7 @@ data class TaskData(
     val options: Options,
     val comments: List<Comment>,
     val commentsLoaded: Boolean,
+    val news: Boolean,
     val olderComments: Boolean,
     val canComment: Boolean,
 )
@@ -281,10 +282,19 @@ data class InboxItem(
     val actor: Person? = null,
     val task: Task? = null,
     val message: Place? = null,
+    val week: WeekRef? = null,
     val text: String,
     val createdMs: Long,
     val read: Boolean,
 )
+
+/** A timesheet week and how it stands now. */
+@Serializable
+data class WeekRef(val monday: Int, val approval: WeekApproval)
+
+/** What comes by email when it was not read here. */
+@Serializable
+data class EmailChoices(val tasks: Boolean, val chat: Boolean, val github: Boolean, val timesheets: Boolean)
 
 /** Where a message stands. */
 @Serializable

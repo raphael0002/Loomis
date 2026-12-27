@@ -13,7 +13,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -23,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.loomis.mobile.core.Call
+import com.loomis.mobile.ui.model.EmailChoices
 import com.loomis.mobile.ui.model.Link
 import com.loomis.mobile.ui.parts.Alerts
 import com.loomis.mobile.ui.parts.Confirm
@@ -31,7 +34,9 @@ import com.loomis.mobile.ui.parts.Letters
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalPhone
 import com.loomis.mobile.ui.parts.MainButton
+import com.loomis.mobile.ui.parts.Message
 import com.loomis.mobile.ui.parts.Prefs
+import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SheetRows
@@ -45,6 +50,7 @@ import com.loomis.mobile.ui.theme.type
 
 @Composable
 internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
+    val go = LocalGo.current
     val session = LocalSession.current
     val actions = LocalActions.current
     val haptics = LocalHaptics.current
@@ -92,8 +98,54 @@ internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
                     alerts.turn(!alerts.on)
                 }
             }
+            SheetRow("Email", "What you get when you have not read it here") {
+                go.open(Over.Email)
+                close()
+            }
             SheetRow("Server", session.server.substringAfter("://"), session.link.said, onClick = null)
             SheetRow("Sign out", color = colors.bad.text) { if (session.waiting > 0) asking = true else actions.send(Call.SignOut) }
+        }
+    }
+}
+
+/** What comes by email from this workspace. A switch moves at once, and back when the server did not take it. */
+@Composable
+internal fun EmailSheet(onClosed: () -> Unit) {
+    val actions = LocalActions.current
+    val haptics = LocalHaptics.current
+    var saved by remember { mutableStateOf<EmailChoices?>(null) }
+    var wanted by remember { mutableStateOf<EmailChoices?>(null) }
+    var failed by remember { mutableStateOf<String?>(null) }
+    var tries by remember { mutableIntStateOf(0) }
+    LaunchedEffect(tries) {
+        val got = actions.loomis.call(Call.Email())
+        failed = got.error
+        saved = got.read(EmailChoices.serializer())
+        wanted = saved
+    }
+    Sheet("Email", onClosed) { _ ->
+        val problem = failed
+        if (problem != null) {
+            return@Sheet Message(Icons.Offline, "Not loaded", problem, action = "Try again") {
+                failed = null
+                tries++
+            }
+        }
+        SheetRows {
+            Quiet("Sent when you have not read it in the app.", Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp), 14.5f)
+            val now = wanted
+            @Composable
+            fun Choice(name: String, detail: String, on: Boolean?, turn: EmailChoices.(Boolean) -> EmailChoices) =
+                SheetRow(name, detail, turned = on, onClick = if (now == null || on == null) null else ({
+                    haptics.toggle(!on)
+                    val next = now.turn(!on)
+                    wanted = next
+                    actions.send(Call.Email(next), failed = { if (wanted == next) wanted = saved }) { saved = next }
+                }))
+            Choice("Tasks", "Mentions, assignments, comments and moves", now?.tasks) { copy(tasks = it) }
+            Choice("Messages", "Direct messages, mentions and replies", now?.chat) { copy(chat = it) }
+            Choice("Pull requests", "Opened, merged and closed for your tasks", now?.github) { copy(github = it) }
+            Choice("Timesheets", "Weeks to decide, and decisions on yours", now?.timesheets) { copy(timesheets = it) }
         }
     }
 }
