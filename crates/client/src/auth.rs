@@ -8,8 +8,8 @@ use domain::{AttachmentId, ImportFormat, ProjectId, UserId, WorkspaceId};
 use protocol::{
     ApiTokenRow, AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, EmailChoices,
     ImportDone, ImportRequest, InviteLink, InviteLinkChange, JoinVoice, MadeApiToken, Me,
-    MyWorkspace, NewApiToken, NewWorkspace, PeopleReport, PersonReport, Provider, PushDevice,
-    RefreshRequest, SessionRow, SignInRequest, Tokens, VoicePass,
+    ModerateCall, MyWorkspace, NewApiToken, NewWorkspace, PeopleReport, PersonReport, Provider,
+    PushDevice, RefreshRequest, SessionRow, SignInRequest, Tokens, VoicePass,
 };
 use reqwest::{StatusCode, Url, header::CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
@@ -254,6 +254,19 @@ impl Auth {
         let request = self.http.post(url).json(&ask);
         let response = request.bearer_auth(access_token).send().await?;
         Ok(check(response)?.json().await?)
+    }
+
+    /// Does something to someone in a call. The server answers 403 when this person may not, 404
+    /// when the other is not in that call or may not join the one to move to, 409 when that is
+    /// full and 503 without voice.
+    pub async fn moderate_call(
+        &self,
+        access_token: &str,
+        ask: ModerateCall,
+    ) -> Result<(), AuthError> {
+        let url = self.url("voice/moderate")?;
+        let request = self.http.post(url).json(&ask);
+        check(request.bearer_auth(access_token).send().await?).map(drop)
     }
 
     /// Uploads `bytes` as a file on `issue`; its row then arrives through sync.

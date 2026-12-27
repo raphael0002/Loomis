@@ -77,6 +77,16 @@ const GROUPS: [(&str, &[(Permission, &str)]); 5] = [
                 Permission::TellEveryone,
                 "Tell a whole channel with @everyone",
             ),
+            (Permission::CallPeople, "Call people"),
+            (Permission::ShareScreen, "Share a screen or camera"),
+            (
+                Permission::ModerateCalls,
+                "Mute, move and disconnect others in calls",
+            ),
+            (
+                Permission::ModeratePeople,
+                "Time people out, ban them from channels and delete messages",
+            ),
         ],
     ),
     (

@@ -13,13 +13,13 @@ use domain::{
     TimeEntryId, UserId, VIEWS_MAX, ViewId, WebhookId, WorkflowStateId,
 };
 use protocol::{
-    Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, CalendarRow, Change, ChannelRow,
-    ChatNoticeRow, CommentRow, CycleRow, DependencyRow, ExpenseRow, GitLinkRow, InvitationRow,
-    IssuePatch, IssueRow, LabelRow, MemberRow, MessageFile, MessageRow, MilestoneLinkRow,
-    MilestoneRow, Mutation, NotificationRow, Op, ProjectCostRow, ProjectMemberRow, ProjectPatch,
-    ProjectProfitRow, ProjectRow, RateRow, RecurringRow, RepoRow, RoleRow, Row, SavedMessageRow,
-    Set, StateRow, TemplateRow, TimeEntryRow, ViewRow, WebhookRow, WeekApprovalRow, WeekNoticeRow,
-    WorkspaceRow,
+    Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, CalendarRow, Change, ChannelBanRow,
+    ChannelRow, ChatNoticeRow, CommentRow, CycleRow, DependencyRow, ExpenseRow, GitLinkRow,
+    InvitationRow, IssuePatch, IssueRow, LabelRow, MemberRow, MessageFile, MessageRow,
+    MilestoneLinkRow, MilestoneRow, Mutation, NotificationRow, Op, ProjectCostRow,
+    ProjectMemberRow, ProjectPatch, ProjectProfitRow, ProjectRow, RateRow, RecurringRow, RepoRow,
+    RoleRow, Row, SavedMessageRow, Set, StateRow, TemplateRow, TimeEntryRow, TimeOutRow, ViewRow,
+    WebhookRow, WeekApprovalRow, WeekNoticeRow, WorkspaceBanRow, WorkspaceRow,
 };
 use uuid::Uuid;
 
@@ -29,6 +29,7 @@ mod chat;
 mod github;
 mod inbox;
 mod insights;
+mod moderation;
 mod money;
 mod people;
 mod planning;
@@ -42,6 +43,8 @@ use chat::Hears;
 pub use chat::{Delivery, Replied, Unread};
 pub(crate) use insights::touches;
 pub use insights::{Insights, InsightsOf};
+pub use moderation::Moved;
+use moderation::Stands;
 pub use search::Hit;
 pub use thread::History;
 pub(crate) use thread::Page;
@@ -99,8 +102,11 @@ struct Rows {
     /// Absent from servers before it existed.
     workspace: Option<WorkspaceRow>,
     channels: HashMap<ChannelId, ChannelRow>,
-    /// With whether each was chosen to write.
-    channel_members: HashMap<(ChannelId, UserId), bool>,
+    channel_members: HashMap<(ChannelId, UserId), Stands>,
+    /// Lifted and ended ones stay with their row.
+    channel_bans: HashMap<(ChannelId, UserId), ChannelBanRow>,
+    time_outs: HashMap<UserId, TimeOutRow>,
+    workspace_bans: HashMap<UserId, WorkspaceBanRow>,
     /// How far this user has read, and the other person of each direct channel.
     channel_reads: HashMap<(ChannelId, UserId), i64>,
     channel_notify: HashMap<ChannelId, Hears>,
@@ -272,6 +278,7 @@ impl Rows {
             | Row::Message(_)
             | Row::SavedMessage(_)
             | Row::ChatNotice(_) => self.put_chat(row),
+            Row::TimeOut(_) | Row::ChannelBan(_) | Row::WorkspaceBan(_) => self.put_moderation(row),
             Row::WeekNotice(notice) => {
                 self.week_notices.insert(notice.id, notice);
                 Some(Entity::Inbox)
@@ -287,6 +294,7 @@ enum Entity {
     Project(ProjectId),
     Issue(IssueId),
     View(ViewId),
+    /// A member, with their ban from the workspace.
     Member(UserId),
     Role(RoleId),
     Invitation(InvitationId),
@@ -318,7 +326,8 @@ enum Entity {
     TimeZone,
     Workspace,
     Repo(RepoId),
-    /// A channel with its people, and what this user read and hears of it.
+    TimeOut(UserId),
+    /// A channel with its people and bans, and what this user read and hears of it.
     Channel(ChannelId),
     Message(MessageId),
     Saved(MessageId),
@@ -364,7 +373,12 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         | Op::SetLead { user, .. }
         | Op::SignOutMember { user }
         | Op::SetWeekHours { user, .. }
+        | Op::BanFromWorkspace { user, .. }
         | Op::SetFinanceAccess { user, .. } => Some(Entity::Member(*user)),
+        Op::TimeOut { user, .. } => Some(Entity::TimeOut(*user)),
+        Op::BanFromChannel { channel, .. }
+        | Op::SetChannelManager { channel, .. }
+        | Op::SetCallPlaces { channel, .. } => Some(Entity::Channel(*channel)),
         Op::SetProfile { .. } => Some(Entity::Member(me)),
         Op::SaveRole { id, .. } => Some(Entity::Role(*id)),
         Op::Invite { id, .. } | Op::ResendInvitation { id } | Op::CancelInvitation { id, .. } => {
@@ -633,6 +647,11 @@ impl Model {
             }),
             Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => self.workspace_inverse(op),
             chat_change!() => self.chat_inverse(op),
+            Op::TimeOut { .. }
+            | Op::BanFromChannel { .. }
+            | Op::BanFromWorkspace { .. }
+            | Op::SetChannelManager { .. }
+            | Op::SetCallPlaces { .. } => self.moderation_inverse(op),
             Op::CreateProject { .. }
             | Op::CreateIssue { .. }
             // An empty conversation is in nobody's way, and what was sent or read stays so.
@@ -1028,7 +1047,15 @@ impl Model {
             Entity::Member(_)
             | Entity::Role(_)
             | Entity::Invitation(_)
-            | Entity::ProjectMember(..) => self.restore_person(entity),
+            | Entity::ProjectMember(..)
+            | Entity::TimeOut(_)
+            | Entity::Channel(_)
+            | Entity::Message(_)
+            | Entity::Saved(_) => {
+                self.restore_person(entity);
+                self.restore_chat(entity);
+                self.restore_moderation(entity);
+            }
             Entity::Comment(id) => {
                 let confirmed = self.confirmed.comments.get(&id).cloned();
                 restore(&mut self.shown.comments, id, confirmed);
@@ -1043,19 +1070,12 @@ impl Model {
                 shown.chat_notices.clone_from(&confirmed.chat_notices);
                 shown.week_notices.clone_from(&confirmed.week_notices);
             }
-            Entity::Channel(_) | Entity::Message(_) | Entity::Saved(_) => self.restore_chat(entity),
-            Entity::Label(id) => {
-                let confirmed = self.confirmed.labels.get(&id).cloned();
-                restore(&mut self.shown.labels, id, confirmed);
-            }
+            Entity::Label(id) => restore_map(&mut self.shown.labels, &self.confirmed.labels, id),
             Entity::Milestone(id) => {
                 let confirmed = self.confirmed.milestones.get(&id).cloned();
                 restore(&mut self.shown.milestones, id, confirmed);
             }
-            Entity::Cycle(id) => {
-                let confirmed = self.confirmed.cycles.get(&id).cloned();
-                restore(&mut self.shown.cycles, id, confirmed);
-            }
+            Entity::Cycle(id) => restore_map(&mut self.shown.cycles, &self.confirmed.cycles, id),
             Entity::Attachment(id) => {
                 let confirmed = self.confirmed.attachments.get(&id).cloned();
                 restore(&mut self.shown.attachments, id, confirmed);
@@ -1326,6 +1346,11 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
             Op::ReadChannel { .. },
             Op::PostMessage { .. }
         ) => chat::apply_op(me, rows, op),
+        Op::TimeOut { .. }
+        | Op::BanFromChannel { .. }
+        | Op::BanFromWorkspace { .. }
+        | Op::SetChannelManager { .. }
+        | Op::SetCallPlaces { .. } => moderation::apply_op(me, rows, op),
         Op::Unknown => {}
     }
 }

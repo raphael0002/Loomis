@@ -18,7 +18,11 @@ use protocol::{
     MessageRow, MessageScope, Op, Row, SavedMessageRow, SharedMessage,
 };
 
-use super::{Entity, Model, Rows, keep, restore, restore_map};
+use super::{
+    Entity, Model, Rows, keep,
+    moderation::{Calls, Stands},
+    restore, restore_map,
+};
 
 /// Most messages asked for by id at once, as the server allows.
 const EXACTLY_MAX: usize = 50;
@@ -53,6 +57,7 @@ pub(super) struct Chat {
     online: HashMap<UserId, Online>,
     /// The voice channel each person is in who is in one.
     voices: HashMap<UserId, ChannelId>,
+    pub(super) calls: Calls,
     /// The server this device is connected to has voice channels.
     voice_offered: bool,
 }
@@ -86,6 +91,7 @@ impl Chat {
             typing: live.typing,
             online: live.online,
             voices: live.voices,
+            calls: live.calls,
             voice_offered: live.voice_offered,
             ..Self::of(rows)
         };
@@ -95,6 +101,7 @@ impl Chat {
         self.typing.clear();
         self.online.clear();
         self.voices.clear();
+        self.calls = Calls::default();
         self.voice_offered = false;
         // An answer that was on its way will not come.
         let reaches = self.channels.values_mut().chain(self.threads.values_mut());
@@ -234,13 +241,17 @@ impl Model {
     /// `ChannelRow::writers` is `Writers::Chosen`; whoever made it or runs the workspace writes
     /// without being one of them.
     pub fn chosen_writers(&self, channel: ChannelId) -> Vec<UserId> {
-        self.people_of(channel, |writes| writes)
+        self.people_of(channel, |stands| stands.writes)
     }
 
-    fn people_of(&self, channel: ChannelId, pick: impl Fn(bool) -> bool) -> Vec<UserId> {
+    pub(super) fn people_of(
+        &self,
+        channel: ChannelId,
+        pick: impl Fn(Stands) -> bool,
+    ) -> Vec<UserId> {
         let members = self.shown.channel_members.iter();
         let mut people: Vec<UserId> = members
-            .filter(|&(&(of, _), &writes)| of == channel && pick(writes))
+            .filter(|&(&(of, _), &stands)| of == channel && pick(stands))
             .map(|(&(_, user), _)| user)
             .collect();
         people.sort_unstable();
@@ -254,10 +265,14 @@ impl Model {
         Some(self.room_of(self.channel(channel)?, self.me))
     }
 
-    fn room_of(&self, channel: &ChannelRow, user: UserId) -> Room {
-        let writes = self.shown.channel_members.get(&(channel.id, user)).copied();
-        let chosen = writes == Some(true) || channel.creator == Some(user);
-        Room::new(channel.kind, writes.is_some()).written_by(channel.writers, chosen)
+    pub(super) fn room_of(&self, channel: &ChannelRow, user: UserId) -> Room {
+        let inside = self.shown.channel_members.get(&(channel.id, user)).copied();
+        let stands = inside.unwrap_or_default();
+        let made = channel.creator == Some(user);
+        Room::new(channel.kind, inside.is_some())
+            .written_by(channel.writers, stands.writes || made)
+            .managed(stands.manager || made)
+            .banned(self.shown.is_banned(channel.id, user))
     }
 
     /// Whether this person is in a channel.
@@ -617,6 +632,7 @@ impl Model {
             Some(channel) => self.chat.voices.insert(user, channel),
             None => self.chat.voices.remove(&user),
         };
+        self.chat.calls.placed(self.me, user, channel);
     }
 
     pub(crate) const fn offer_voice(&mut self) {
@@ -956,8 +972,11 @@ impl Rows {
             ))),
             Row::ChannelMember(member) => {
                 let key = (member.channel, member.user);
-                let writes = (!member.removed).then_some(member.writes);
-                restore(&mut self.channel_members, key, writes);
+                let stands = (!member.removed).then_some(Stands {
+                    writes: member.writes,
+                    manager: member.manager,
+                });
+                restore(&mut self.channel_members, key, stands);
                 Some(Entity::Channel(member.channel))
             }
             Row::ChannelRead(read) => {
@@ -1050,6 +1069,7 @@ pub(super) fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
                 archived: false,
                 writers: Writers::Everyone,
                 voice: *voice,
+                call_places: None,
             });
             for &user in members.iter().chain([&me]) {
                 rows.join(*id, user);
@@ -1067,6 +1087,7 @@ pub(super) fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
                 archived: false,
                 writers: Writers::Everyone,
                 voice: false,
+                call_places: None,
             });
             rows.join(id, me);
             rows.join(id, *user);
@@ -1151,9 +1172,9 @@ fn change_channel(rows: &mut Rows, op: &Op) {
             if let Some(row) = rows.channels.get_mut(channel) {
                 row.writers = *writers;
             }
-            for ((of, user), writes) in &mut rows.channel_members {
+            for ((of, user), stands) in &mut rows.channel_members {
                 if of == channel {
-                    *writes = people.contains(user);
+                    stands.writes = people.contains(user);
                 }
             }
         }

@@ -494,6 +494,12 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
         Row::SavedMessage(saved) => Some(("saved_message", saved.message.as_uuid())),
         Row::ChatNotice(notice) => Some(("chat_notice", notice.id.as_uuid())),
         Row::WeekNotice(notice) => Some(("week_notice", notice.id.as_uuid())),
+        Row::TimeOut(row) => Some(("time_out", row.user.as_uuid())),
+        Row::ChannelBan(row) => {
+            let id = pair(row.channel.as_uuid(), row.user.as_uuid());
+            Some(("channel_ban", id))
+        }
+        Row::WorkspaceBan(row) => Some(("workspace_ban", row.user.as_uuid())),
         // One per workspace, and each workspace has its own cache.
         Row::Currency(_) => Some(("currency", Uuid::nil())),
         Row::TimeZone(_) => Some(("time_zone", Uuid::nil())),

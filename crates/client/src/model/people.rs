@@ -120,7 +120,7 @@ impl Rows {
                     member.lead = *lead;
                 }
             }
-            Op::ArchiveMember { user, archived } => {
+            Op::ArchiveMember { user, archived, .. } => {
                 if let Some(member) = self.members.get_mut(user) {
                     member.status = if *archived {
                         MembershipStatus::Archived
@@ -324,6 +324,7 @@ impl Model {
             rights: held.rights.held(held.kind, member.finance),
             project_role: project.and_then(|project| self.project_role(project, member.user)),
             status: member.status,
+            timed_out: self.time_out(member.user).is_some(),
         }
     }
 
@@ -364,6 +365,7 @@ impl Model {
             Op::ArchiveMember { user, .. } => Some(Op::ArchiveMember {
                 user: *user,
                 archived: self.member(*user)?.status == MembershipStatus::Archived,
+                reason: String::new(),
             }),
             Op::SaveRole { id, .. } => {
                 let was = self.role(*id)?;
