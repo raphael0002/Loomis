@@ -459,7 +459,7 @@ fn row(
     let speaking = this.calls.speaking(entry.id);
     let people = entry.talking.iter();
     let talking: Vec<_> = people
-        .map(|(user, who)| talker(*user, who, speaking.contains(user), p))
+        .map(|(user, who)| talker(*user, who, speaking.contains_key(user), p))
         .collect();
     let id = entry.id;
     let selector = format!("channel-{}", entry.name);

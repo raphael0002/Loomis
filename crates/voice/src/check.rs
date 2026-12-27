@@ -129,13 +129,13 @@ async fn run(
 
 /// `LiveKit` measures only a voice that is sent, so the test sends it to itself, within this
 /// computer, and does not play it.
-struct Line {
+pub(crate) struct Line {
     from: PeerConnection,
     to: PeerConnection,
 }
 
 impl Line {
-    async fn open(voice: &LocalAudioTrack) -> Result<Self, RtcError> {
+    pub(crate) async fn open(voice: &LocalAudioTrack) -> Result<Self, RtcError> {
         let runtime = LkRuntime::instance();
         let factory = runtime.pc_factory();
         let line = Self {

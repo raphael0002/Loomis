@@ -5,6 +5,7 @@ mod check;
 mod sound;
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     io,
     sync::{Mutex, PoisonError},
     thread,
@@ -35,16 +36,46 @@ pub struct Setup {
     /// Whether they may speak; without it no microphone is opened.
     pub speak: bool,
     pub muted: bool,
+    pub talking: Talking,
     /// Hears nobody. Nobody hears them either, so that nobody talks to people they cannot hear.
     pub deaf: bool,
     /// The devices to use, by their id; `None` leaves it to the computer.
     pub microphone: Option<String>,
     pub speaker: Option<String>,
+    /// How loud others are played, in percent of how they send; who is not named, as they send.
+    /// At 0 nothing of them is sent here.
+    pub volumes: BTreeMap<UserId, u16>,
+}
+
+/// The loudest a person can be made, in percent.
+pub const LOUDEST: u16 = 200;
+
+/// When the microphone is heard.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Talking {
+    #[default]
+    Always,
+    /// Only while the talk key is held.
+    Key { held: bool },
 }
 
 impl Setup {
     pub fn silent(&self) -> bool {
-        !self.speak || self.muted || self.deaf
+        !self.speak
+            || self.muted
+            || self.deaf
+            || matches!(self.talking, Talking::Key { held: false })
+    }
+
+    /// Whether the microphone runs although nobody hears it: starting one takes a moment, with
+    /// Bluetooth a long one, and a talk key would lose the first word.
+    fn ready(&self) -> bool {
+        self.speak && !self.muted && !self.deaf && matches!(self.talking, Talking::Key { .. })
+    }
+
+    fn volume(&self, person: Option<UserId>) -> u16 {
+        let set = person.and_then(|person| self.volumes.get(&person));
+        set.map_or(100, |volume| *volume.min(&LOUDEST))
     }
 }
 
@@ -52,8 +83,20 @@ impl Setup {
 pub struct State {
     pub stage: Stage,
     pub microphone: Microphone,
-    /// Who speaks at this moment, this person included.
-    pub speaking: Vec<UserId>,
+    /// Who speaks at this moment and how loud, from 1 to 3; this person included.
+    pub speaking: BTreeMap<UserId, u8>,
+    /// Whose connection is bad, this person included.
+    pub weak: BTreeSet<UserId>,
+    /// How the way to the call server is, once measured.
+    pub connection: Option<Connection>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Connection {
+    /// Milliseconds there and back.
+    pub delay: u16,
+    /// Percent of the voices of others that got lost on the way here since the last look.
+    pub loss: u8,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

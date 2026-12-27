@@ -26,6 +26,11 @@ pub struct RtcAudioTrack {
 
 impl RtcAudioTrack {
     media_stream_track!();
+
+    /// Loomis: how loud a remote track is played, from 0 to 10; 1 as it was sent.
+    pub fn set_volume(&self, volume: f64) {
+        self.handle.set_volume(volume);
+    }
 }
 
 impl Debug for RtcAudioTrack {

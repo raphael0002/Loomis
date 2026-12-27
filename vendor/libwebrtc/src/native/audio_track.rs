@@ -27,6 +27,11 @@ pub struct RtcAudioTrack {
 impl RtcAudioTrack {
     impl_media_stream_track!(audio_to_media);
 
+    /// Loomis: how loud a remote track is played, from 0 to 10; 1 as it was sent.
+    pub fn set_volume(&self, volume: f64) {
+        self.sys_handle.set_volume(volume.clamp(0.0, 10.0));
+    }
+
     pub fn sys_handle(&self) -> SharedPtr<sys_at::ffi::MediaStreamTrack> {
         audio_to_media(self.sys_handle.clone())
     }

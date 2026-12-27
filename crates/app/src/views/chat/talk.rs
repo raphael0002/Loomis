@@ -467,7 +467,7 @@ fn call(
         more => format!("{} people are in the call", more.len()),
     };
     let faces = people.iter().take(FACES).map(|(user, who)| {
-        let speaks = speaking.contains(user);
+        let speaks = speaking.contains_key(user);
         let state = if speaks { ", speaking" } else { "" };
         div()
             .id(SharedString::from(format!("call-face-{user}")))

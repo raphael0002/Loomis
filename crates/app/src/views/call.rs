@@ -1,6 +1,9 @@
 //! The call of a voice channel: joining it, coming back when it is lost, its controls at the
 //! sidebar's foot on every page, and the microphone test of Settings.
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 use client::{AuthError, Connection, SoundDevice, now_ms};
 use domain::{ChannelId, UserId};
@@ -222,9 +225,10 @@ impl Calls {
     }
 
     /// Who speaks in `channel`, as far as this app hears it.
-    pub(super) fn speaking(&self, channel: ChannelId) -> &[UserId] {
+    pub(super) fn speaking(&self, channel: ChannelId) -> &BTreeMap<UserId, u8> {
+        static NOBODY: BTreeMap<UserId, u8> = BTreeMap::new();
         let here = self.current.as_ref().filter(|call| call.channel == channel);
-        here.map_or(&[], |call| &call.state.speaking)
+        here.map_or(&NOBODY, |call| &call.state.speaking)
     }
 
     const fn silent(&self) -> bool {
@@ -346,6 +350,7 @@ impl Workspace {
             deaf: self.calls.deaf,
             microphone: id(self.prefs.microphone()),
             speaker: id(self.prefs.speaker()),
+            ..Setup::default()
         }
     }
 

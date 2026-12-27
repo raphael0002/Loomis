@@ -1,14 +1,19 @@
 //! One call, from joining to leaving.
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    time::Duration,
+};
 
 use domain::UserId;
 use livekit::{
     DisconnectReason,
     options::AudioEncoding,
     prelude::{
-        LocalAudioTrack, LocalTrack, Participant, RemoteTrackPublication, Room, RoomEvent,
-        RoomOptions, TrackKind, TrackPublishOptions, TrackSid, TrackSource,
+        ConnectionQuality, LocalAudioTrack, LocalTrack, Participant, RemoteTrack,
+        RemoteTrackPublication, Room, RoomEvent, RoomOptions, TrackKind, TrackPublishOptions,
+        TrackSid, TrackSource,
     },
+    webrtc::stats::RtcStats,
 };
 use protocol::VoicePass;
 use tokio::{
@@ -17,11 +22,13 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::{End, Microphone, Setup, Stage, State, sound::Sound};
+use crate::{Connection, End, Microphone, Setup, Stage, State, check::Line, sound::Sound};
 
 /// Where a network blocks calls, joining would go on for more than a minute without an error.
 const JOIN_LIMIT: Duration = Duration::from_secs(20);
 const LEAVE_LIMIT: Duration = Duration::from_secs(3);
+const READY_LIMIT: Duration = Duration::from_secs(5);
+const STATS_LIMIT: Duration = Duration::from_millis(500);
 /// How often the devices and the voices of the others are looked at.
 const LOOK: Duration = Duration::from_secs(2);
 /// Looks without somebody's voice before it is asked for again, and without the own microphone
@@ -90,8 +97,11 @@ struct Talk<'a> {
     state: &'a watch::Sender<State>,
     /// This person's voice, once a microphone was there to send it.
     voice: Option<LocalAudioTrack>,
+    /// Keeps the microphone running for the talk key.
+    ready: Option<Line>,
     missing: Missing,
     stopped: Stopped,
+    lost: Lost,
 }
 
 impl<'a> Talk<'a> {
@@ -115,8 +125,10 @@ impl<'a> Talk<'a> {
             setup,
             state,
             voice: None,
+            ready: None,
             missing: Missing::default(),
             stopped: Stopped::default(),
+            lost: Lost::default(),
         };
         talk.apply().await;
         talk.state.send_modify(|state| state.stage = Stage::In);
@@ -126,17 +138,28 @@ impl<'a> Talk<'a> {
     /// Makes the call as the setup says now.
     async fn apply(&mut self) {
         let setup = self.setup.borrow_and_update().clone();
-        self.sound.follow(&setup);
-        for publication in self.voices() {
-            publication.set_enabled(!setup.deaf);
-        }
+        // First, because a talk key is waited for.
         match &self.voice {
             Some(voice) if setup.silent() => voice.mute(),
             Some(voice) => voice.unmute(),
-            None if setup.speak && self.sound.has_microphone() => {
-                self.speak(setup.silent()).await;
-            }
             None => {}
+        }
+        self.sound.follow(&setup);
+        for (person, publication) in self.voices() {
+            play(&publication, person, &setup);
+        }
+        if self.voice.is_none() && setup.speak && self.sound.has_microphone() {
+            self.speak(setup.silent()).await;
+        }
+        if !setup.ready() {
+            self.ready = None;
+        } else if self.ready.is_none() && self.voice.is_some() {
+            let running = LocalAudioTrack::create_audio_track("ready", self.sound.source());
+            // Without it the key works as well, only slower.
+            self.ready = timeout(READY_LIMIT, Line::open(&running))
+                .await
+                .ok()
+                .and_then(Result::ok);
         }
     }
 
@@ -208,7 +231,8 @@ impl<'a> Talk<'a> {
     async fn look(&mut self) {
         self.apply().await;
         self.look_at_microphone();
-        for publication in self.voices() {
+        self.look_at_connection().await;
+        for (_, publication) in self.voices() {
             // A voice that was never sent is not missing.
             let heard = publication.is_muted() || publication.track().is_some();
             if let Some(subscribed) = self.missing.next(publication.sid(), heard) {
@@ -217,12 +241,46 @@ impl<'a> Talk<'a> {
         }
     }
 
-    fn voices(&self) -> Vec<RemoteTrackPublication> {
+    async fn look_at_connection(&mut self) {
+        // A connection that is gone has no numbers, and must not hold up the call.
+        let Ok(Ok(stats)) = timeout(STATS_LIMIT, self.room.get_stats()).await else {
+            return;
+        };
+        let mut delay = None;
+        let (mut came, mut missed) = (0, 0);
+        for stat in stats.subscriber_stats.iter().chain(&stats.publisher_stats) {
+            match stat {
+                RtcStats::CandidatePair(pair) if pair.candidate_pair.nominated => {
+                    let seconds = pair.candidate_pair.current_round_trip_time;
+                    let took = Duration::try_from_secs_f64(seconds).unwrap_or_default();
+                    delay = delay.max(Some(u16::try_from(took.as_millis()).unwrap_or(u16::MAX)));
+                }
+                RtcStats::InboundRtp(voice) => {
+                    came += voice.received.packets_received;
+                    missed += u64::try_from(voice.received.packets_lost).unwrap_or(0);
+                }
+                _ => {}
+            }
+        }
+        let loss = self.lost.look(came, missed);
+        let connection = delay.map(|delay| Connection { delay, loss });
+        self.state.send_if_modified(|state| {
+            let changed = state.connection != connection;
+            state.connection = connection;
+            changed
+        });
+    }
+
+    fn voices(&self) -> Vec<(Option<UserId>, RemoteTrackPublication)> {
         let people = self.room.remote_participants();
         people
             .values()
-            .flat_map(|person| person.track_publications().into_values())
-            .filter(|publication| publication.kind() == TrackKind::Audio)
+            .flat_map(|somebody| {
+                let who = id(somebody.identity().as_str());
+                let sent = somebody.track_publications().into_values();
+                sent.map(move |publication| (who, publication))
+            })
+            .filter(|(_, publication)| publication.kind() == TrackKind::Audio)
             .collect()
     }
 
@@ -230,21 +288,48 @@ impl<'a> Talk<'a> {
     fn hear(&mut self, event: RoomEvent) -> Option<End> {
         match event {
             RoomEvent::ActiveSpeakersChanged { speakers } => {
-                // They come by loudness, which changes all the time.
-                let mut speaking: Vec<UserId> = speakers.iter().filter_map(person).collect();
-                speaking.sort_unstable();
+                let speaking: BTreeMap<_, _> = speakers
+                    .iter()
+                    .filter_map(|who| Some((person(who)?, loudness(who.audio_level()))))
+                    .collect();
                 self.state.send_if_modified(|state| {
                     let changed = state.speaking != speaking;
                     state.speaking = speaking;
                     changed
                 });
             }
-            RoomEvent::TrackSubscribed { publication, .. } => {
-                publication.set_enabled(!self.setup.borrow().deaf);
+            RoomEvent::TrackSubscribed {
+                publication,
+                participant,
+                ..
+            } => {
+                let who = id(participant.identity().as_str());
+                play(&publication, who, &self.setup.borrow());
+            }
+            RoomEvent::ConnectionQualityChanged {
+                quality,
+                participant,
+            } => {
+                let bad = matches!(quality, ConnectionQuality::Poor | ConnectionQuality::Lost);
+                if let Some(who) = person(&participant) {
+                    self.state.send_if_modified(|state| {
+                        if bad {
+                            state.weak.insert(who)
+                        } else {
+                            state.weak.remove(&who)
+                        }
+                    });
+                }
+            }
+            RoomEvent::ParticipantDisconnected(somebody) => {
+                if let Some(who) = id(somebody.identity().as_str()) {
+                    self.state.send_if_modified(|state| state.weak.remove(&who));
+                }
             }
             RoomEvent::Reconnecting => self.state.send_modify(|state| {
                 state.stage = Stage::Reconnecting;
                 state.speaking.clear();
+                state.connection = None;
             }),
             RoomEvent::Reconnected => {
                 self.state.send_modify(|state| state.stage = Stage::In);
@@ -258,8 +343,46 @@ impl<'a> Talk<'a> {
 
 /// The server names everyone in a call by their id.
 fn person(participant: &Participant) -> Option<UserId> {
-    let id = Uuid::parse_str(participant.identity().as_str()).ok()?;
-    Some(UserId::from_uuid(id))
+    id(participant.identity().as_str())
+}
+
+fn id(identity: &str) -> Option<UserId> {
+    Uuid::parse_str(identity).ok().map(UserId::from_uuid)
+}
+
+/// Plays somebody's voice as the setup says.
+fn play(voice: &RemoteTrackPublication, who: Option<UserId>, setup: &Setup) {
+    let volume = setup.volume(who);
+    voice.set_enabled(!setup.deaf && volume > 0);
+    if let Some(RemoteTrack::Audio(track)) = voice.track() {
+        track.rtc_track().set_volume(f64::from(volume) / 100.);
+    }
+}
+
+/// `level` as the server measures it, 0 to 1, in the three steps that are shown.
+fn loudness(level: f32) -> u8 {
+    match level {
+        ..0.05 => 1,
+        0.05..0.2 => 2,
+        _ => 3,
+    }
+}
+
+/// How much of the voices got lost, from what has come and what was lost in the whole call.
+#[derive(Default)]
+struct Lost {
+    came: u64,
+    lost: u64,
+}
+
+impl Lost {
+    /// Percent since the last look. Who leaves takes their numbers along, so they can fall.
+    fn look(&mut self, came: u64, lost: u64) -> u8 {
+        let new = lost.saturating_sub(self.lost);
+        let all = came.saturating_sub(self.came) + new;
+        *self = Self { came, lost };
+        u8::try_from((new * 100).checked_div(all).unwrap_or(0)).unwrap_or(100)
+    }
 }
 
 fn end(reason: DisconnectReason) -> End {
