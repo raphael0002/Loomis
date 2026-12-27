@@ -5,19 +5,22 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
 
 /** The real thing: calls and events cross to Rust as JSON. Make one per process. */
-class RustLoomis(context: Context, open: (Intent) -> Unit, private val signedIn: () -> Unit) : EventLoomis() {
+class RustLoomis(context: Context, open: (Intent) -> Unit, private val signInEnded: (Boolean) -> Unit) : EventLoomis() {
     private val waiting = ConcurrentHashMap<Long, CompletableDeferred<Reply>>()
     private val lastId = AtomicLong()
+    private val signingIn = AtomicInteger()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     init {
@@ -36,14 +39,24 @@ class RustLoomis(context: Context, open: (Intent) -> Unit, private val signedIn:
     }
 
     override suspend fun call(call: Call): Reply {
+        if (call !is Call.SignIn) return ask(call)
+        // Android may take the window away while the browser is in front. Signing in goes on without it.
+        signingIn.incrementAndGet()
+        return scope.async {
+            val reply = ask(call)
+            // The core refuses a second sign-in at once; the first is still under way then.
+            if (signingIn.decrementAndGet() == 0 || reply.error == null) signInEnded(reply.error == null)
+            reply
+        }.await()
+    }
+
+    private suspend fun ask(call: Call): Reply {
         val id = lastId.incrementAndGet()
         val answer = CompletableDeferred<Reply>()
         waiting[id] = answer
         try {
             Native.call(id, LoomisJson.encodeToString(Call.serializer(), call).encodeToByteArray())
-            val reply = answer.await()
-            if (call is Call.SignIn && reply.error == null) signedIn()
-            return reply
+            return answer.await()
         } finally {
             waiting.remove(id)
         }
