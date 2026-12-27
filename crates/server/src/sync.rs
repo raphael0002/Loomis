@@ -12,8 +12,8 @@ use std::{
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use domain::{ChannelId, IssueId, Online, ProjectId, UserId, WorkspaceId};
 use protocol::{
-    Change, ClientMessage, Envelope, Mutation, PROTOCOL_VERSION, ProtocolError, RejectCode, Row,
-    ServerMessage, TimeZoneRow, decode, decode_row, encode, encode_row,
+    Change, ClientMessage, Envelope, Mutation, Op, PROTOCOL_VERSION, ProtocolError, RejectCode,
+    Row, ServerMessage, TimeZoneRow, decode, decode_row, encode, encode_row,
 };
 use sqlx::PgPool;
 use tokio::{
@@ -37,6 +37,7 @@ use crate::{
     presence::{Board, Move, Seen},
     push::{self, News},
     view::View,
+    voice::{self, LiveKit},
 };
 
 /// Committed batches a connection may fall behind by before it is told to reconnect.
@@ -75,6 +76,8 @@ pub(crate) struct Hub {
     next_socket: AtomicU64,
     /// What is committed, for phones; none when they are not notified.
     phones: Option<mpsc::Sender<News>>,
+    /// What carries the calls; none when this server has no voice.
+    voice: Option<Arc<LiveKit>>,
 }
 
 /// An admitted socket's id and the signal that pushes it out.
@@ -168,14 +171,19 @@ impl Writer {
 }
 
 impl Hub {
-    pub(crate) fn new(phones: Option<mpsc::Sender<News>>) -> Self {
+    pub(crate) fn new(phones: Option<mpsc::Sender<News>>, voice: Option<Arc<LiveKit>>) -> Self {
         Self {
             workspaces: Mutex::new(HashMap::new()),
             revoked: broadcast::channel(LIVE_BUFFER).0,
             sockets: Mutex::new(HashMap::new()),
             next_socket: AtomicU64::new(0),
             phones,
+            voice,
         }
+    }
+
+    pub(crate) fn voice(&self) -> Option<&Arc<LiveKit>> {
+        self.voice.as_ref()
     }
 
     /// Admits one more socket for `user`, pushing out their oldest past `SOCKETS_PER_USER`.
@@ -228,6 +236,23 @@ impl Hub {
     /// How present each person is who is online in `workspace`.
     pub(crate) fn online(&self, workspace: WorkspaceId) -> HashMap<UserId, Online> {
         self.channel(workspace).presence.online()
+    }
+
+    /// The voice channel of each person in `workspace` who is in one.
+    pub(crate) fn talking(&self, workspace: WorkspaceId) -> HashMap<UserId, ChannelId> {
+        self.channel(workspace).presence.talking()
+    }
+
+    /// How many people are in calls, over all workspaces.
+    pub(crate) fn in_calls(&self) -> usize {
+        let workspaces = self
+            .workspaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        workspaces
+            .values()
+            .map(|channel| channel.presence.talking().len())
+            .sum()
     }
 
     /// Closes every socket opened with `session`.
@@ -287,6 +312,8 @@ pub(crate) struct Connection {
     told: HashMap<UserId, IssueId>,
     /// How present this client was last told each person is; absent means offline.
     online: HashMap<UserId, Online>,
+    /// Which voice channel this client was last told each person is in; absent means none.
+    voices: HashMap<UserId, ChannelId>,
     /// When this client was last sent a report, to pace the next.
     reported: Option<Instant>,
     /// When the messages so far would have ended, sent one every `PACE`.
@@ -327,6 +354,7 @@ impl Connection {
             looking: None,
             told: HashMap::new(),
             online: HashMap::new(),
+            voices: HashMap::new(),
             reported: None,
             paid: Instant::now(),
             report: None,
@@ -342,6 +370,10 @@ impl Connection {
                 End::Close(CLOSE_INTERNAL, "internal error")
             }
         };
+        // Signed out or no longer a member: not in a call either.
+        if matches!(end, End::Close(CLOSE_POLICY, _)) {
+            self.end_call();
+        }
         if let End::Close(code, reason) = end {
             let frame = CloseFrame {
                 code,
@@ -446,6 +478,7 @@ impl Connection {
         if !self.reload_view().await? {
             return Ok(Some(End::Close(CLOSE_POLICY, "membership ended")));
         }
+        self.check_call().await?;
         let Some(cursor) = self.cursor else {
             return Ok(None);
         };
@@ -464,6 +497,40 @@ impl Connection {
             return self.catch_up(socket, None).await;
         }
         Ok(None)
+    }
+
+    /// Takes the member out of the call they are in from here, once they may not be there.
+    async fn check_call(&self) -> Result<(), SyncError> {
+        let channel = self.hub.channel(self.workspace);
+        if let Some(place) = channel.presence.talks_at(self.slot.id, self.user)
+            && !self.may_talk(place).await?
+        {
+            self.end_call();
+        }
+        Ok(())
+    }
+
+    async fn may_talk(&self, channel: ChannelId) -> Result<bool, SyncError> {
+        let Some(voice) = &self.hub.voice else {
+            return Ok(false);
+        };
+        // Taken out, which their app may not have noticed: only a new pass brings them back.
+        if voice.is_barred((self.workspace, channel), self.user) {
+            return Ok(false);
+        }
+        let mut tx = db::begin_read(&self.pool, self.workspace).await?;
+        let access = voice::access(&mut tx, self.user, Some(self.session), channel).await?;
+        tx.commit().await?;
+        Ok(access.is_some())
+    }
+
+    fn end_call(&self) {
+        let presence = &self.hub.channel(self.workspace).presence;
+        let place = presence.talks_at(self.slot.id, self.user);
+        if let (Some(voice), Some(place)) = (&self.hub.voice, place) {
+            presence.talk(self.slot.id, self.user, None);
+            voice.put_out((self.workspace, place), self.user);
+        }
     }
 
     /// Re-reads what the member may see; `false` when they are no longer an active member.
@@ -560,6 +627,18 @@ impl Connection {
                 channel.presence.set_online(self.slot.id, self.user, online);
                 Ok(None)
             }
+            ClientMessage::Voice { channel: place } => {
+                // Asked anew: `self.view` may not know yet the channel they just made.
+                let place = match place {
+                    Some(place) if self.may_talk(place).await? => Some(place),
+                    _ => None,
+                };
+                let ended = channel.presence.talk(self.slot.id, self.user, place);
+                if let (Some(voice), Some(ended)) = (&self.hub.voice, ended) {
+                    voice.put_out((self.workspace, ended), self.user);
+                }
+                Ok(None)
+            }
             // From newer clients.
             ClientMessage::Unknown => Ok(None),
         }
@@ -651,7 +730,27 @@ impl Connection {
                 };
                 send(socket, typing).await
             }
+            Move::Talks(user, channel) => self.relay_voice(socket, user, channel).await,
         }
+    }
+
+    /// Tells the client which voice channel someone is in, when that changed for it; one it may
+    /// not read is none.
+    async fn relay_voice(
+        &mut self,
+        socket: &mut WebSocket,
+        user: UserId,
+        channel: Option<ChannelId>,
+    ) -> Result<(), SyncError> {
+        let channel = channel.filter(|&channel| self.view.sees_channel(channel));
+        if self.cursor.is_none() || self.voices.get(&user).copied() == channel {
+            return Ok(());
+        }
+        match channel {
+            Some(channel) => self.voices.insert(user, channel),
+            None => self.voices.remove(&user),
+        };
+        send(socket, ServerMessage::Voice { user, channel }).await
     }
 
     /// Tells the client how present someone else is, when that changed for it; someone it may not
@@ -700,8 +799,8 @@ impl Connection {
         .await
     }
 
-    /// Brings the client's picture of who is online and who looks at what up to date, after it
-    /// caught up or missed moves.
+    /// Brings the client's picture of who is online, looks at what and is in which call up to
+    /// date, after it caught up or missed moves.
     async fn retell(&mut self, socket: &mut WebSocket, channel: &Channel) -> Result<(), SyncError> {
         let current = channel.presence.current();
         let gone: Vec<UserId> = self
@@ -729,6 +828,12 @@ impl Connection {
             let online = now.get(&user).copied().unwrap_or_default();
             self.relay_online(socket, user, online).await?;
         }
+        let talking = channel.presence.talking();
+        let known = self.voices.keys().chain(talking.keys()).copied();
+        for user in known.collect::<HashSet<_>>() {
+            let channel = talking.get(&user).copied();
+            self.relay_voice(socket, user, channel).await?;
+        }
         Ok(())
     }
 
@@ -738,6 +843,13 @@ impl Connection {
         mutation: Mutation,
     ) -> Result<ServerMessage, SyncError> {
         let id = mutation.id;
+        if self.hub.voice.is_none() && matches!(mutation.op, Op::CreateChannel { voice: true, .. })
+        {
+            return Ok(ServerMessage::Reject {
+                mutation: id,
+                code: RejectCode::Invalid,
+            });
+        }
         // Held across commit and publish: publish order is commit order.
         let write = channel.write.lock().await;
         match mutate::apply(
@@ -798,6 +910,10 @@ impl Connection {
             && let Some(end) = self.refresh_view(socket).await?
         {
             return Ok(Some(end));
+        }
+        let archives = |change: &Change| matches!(&change.row, Row::Channel(row) if row.archived);
+        if batch.iter().any(archives) {
+            self.check_call().await?;
         }
         // A snapshot just sent may hold this batch already.
         let Some(cursor) = self.cursor.filter(|&cursor| cursor < last.sync_id) else {
@@ -869,6 +985,9 @@ impl Connection {
             channel
                 .presence
                 .set_online(self.slot.id, self.user, Online::Active);
+            if self.hub.voice.is_some() {
+                send(socket, ServerMessage::VoiceOffered).await?;
+            }
             self.retell(socket, &channel).await?;
         }
         Ok(end)

@@ -3,7 +3,7 @@
 use domain::{
     AttachmentId, ChannelId, ChannelKind, DELETED_MESSAGE_DAYS, FILES_PER_MESSAGE_MAX, IssueId,
     MAIL_AFTER_MINUTES, MENTIONS_MAX, MessageId, NotificationId, Notify, Room, UserId,
-    can_add_to_channel, can_create_channel, can_delete_message, can_edit_message,
+    can_add_to_channel, can_create_channel, can_delete_message, can_edit_message, can_have_voice,
     can_manage_channel, can_mark_message, can_open_direct, can_post, can_read_channel,
     can_remove_from_channel, can_restore_message, channel_name, channel_topic, direct_channel,
     is_direct, message_emoji, message_text,
@@ -51,8 +51,9 @@ impl Write {
                 name,
                 topic,
                 members,
+                voice,
             } => {
-                self.create_channel(id, kind, (&name, &topic), &members)
+                self.create_channel(id, (kind, voice), (&name, &topic), &members)
                     .await
             }
             Op::UpdateChannel {
@@ -159,7 +160,7 @@ impl Write {
     async fn create_channel(
         &mut self,
         id: ChannelId,
-        kind: ChannelKind,
+        (kind, voice): (ChannelKind, bool),
         (name, topic): (&str, &str),
         members: &[UserId],
     ) -> Result<(), MutationError> {
@@ -169,7 +170,10 @@ impl Write {
         let name = channel_name(name).map_err(|_| reject(RejectCode::Invalid))?;
         let topic = channel_topic(topic).map_err(|_| reject(RejectCode::Invalid))?;
         // A direct channel's id is worked out from its people: taking it would lock them out.
-        if is_direct(id) || members.len() > domain::CHANNEL_START_MAX {
+        if is_direct(id)
+            || members.len() > domain::CHANNEL_START_MAX
+            || (voice && !can_have_voice(kind))
+        {
             return Err(reject(RejectCode::Invalid));
         }
         let mut people = members.to_vec();
@@ -183,14 +187,15 @@ impl Write {
             }
         }
         sqlx::query!(
-            "INSERT INTO channels (workspace_id, id, kind, name, topic, creator_id) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
+            "INSERT INTO channels (workspace_id, id, kind, name, topic, creator_id, voice) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
             self.workspace.as_uuid(),
             id.as_uuid(),
             chat::channel_kind_sql(kind),
             name,
             topic,
-            self.actor.user.as_uuid()
+            self.actor.user.as_uuid(),
+            voice
         )
         .execute(&mut *self.tx)
         .await?;

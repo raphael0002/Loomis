@@ -50,6 +50,10 @@ pub(super) struct Chat {
     /// When each person was last heard typing, and where.
     typing: HashMap<(ChannelId, UserId), (Option<MessageId>, i64)>,
     online: HashMap<UserId, Online>,
+    /// The voice channel each person is in who is in one.
+    voices: HashMap<UserId, ChannelId>,
+    /// The server this device is connected to has voice channels.
+    voice_offered: bool,
 }
 
 impl Chat {
@@ -80,6 +84,8 @@ impl Chat {
         *self = Self {
             typing: live.typing,
             online: live.online,
+            voices: live.voices,
+            voice_offered: live.voice_offered,
             ..Self::of(rows)
         };
     }
@@ -87,6 +93,8 @@ impl Chat {
     pub(super) fn forget_live(&mut self) {
         self.typing.clear();
         self.online.clear();
+        self.voices.clear();
+        self.voice_offered = false;
         // An answer that was on its way will not come.
         let reaches = self.channels.values_mut().chain(self.threads.values_mut());
         for reach in reaches {
@@ -488,6 +496,34 @@ impl Model {
         self.chat.online.insert(user, online);
     }
 
+    /// Who is in the call of a voice channel, in a stable order; nobody while this device is
+    /// offline.
+    pub fn in_voice(&self, channel: ChannelId) -> Vec<UserId> {
+        let people = self.chat.voices.iter();
+        let mut people: Vec<UserId> = people
+            .filter(|&(_, &of)| of == channel)
+            .map(|(&user, _)| user)
+            .collect();
+        people.sort_unstable();
+        people
+    }
+
+    /// Whether voice channels can be made and joined now.
+    pub const fn voice_offered(&self) -> bool {
+        self.chat.voice_offered
+    }
+
+    pub(crate) fn see_voice(&mut self, user: UserId, channel: Option<ChannelId>) {
+        match channel {
+            Some(channel) => self.chat.voices.insert(user, channel),
+            None => self.chat.voices.remove(&user),
+        };
+    }
+
+    pub(crate) const fn offer_voice(&mut self) {
+        self.chat.voice_offered = true;
+    }
+
     /// A file this device sent since it started.
     pub fn uploaded_file(&self, id: AttachmentId) -> Option<&MessageFile> {
         self.confirmed.uploads.get(&id)
@@ -878,6 +914,7 @@ pub(super) fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
             name,
             topic,
             members,
+            voice,
         } => {
             rows.channels.entry(*id).or_insert_with(|| ChannelRow {
                 id: *id,
@@ -887,6 +924,7 @@ pub(super) fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
                 creator: Some(me),
                 created_ms: made_ms(id.as_uuid()),
                 archived: false,
+                voice: *voice,
             });
             for &user in members.iter().chain([&me]) {
                 rows.join(*id, user);
@@ -902,6 +940,7 @@ pub(super) fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
                 creator: Some(me),
                 created_ms: crate::now_ms(),
                 archived: false,
+                voice: false,
             });
             rows.join(id, me);
             rows.join(id, *user);

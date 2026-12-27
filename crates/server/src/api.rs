@@ -59,6 +59,10 @@ pub(crate) enum ApiError {
     NotFound,
     Invalid(&'static str),
     Rejected(RejectCode),
+    /// As many people are in the voice channel as fit.
+    Full,
+    /// This server has no voice, or `LiveKit` does not answer.
+    NoVoice,
     Auth(AuthError),
     Db(DbError),
 }
@@ -97,6 +101,11 @@ impl IntoResponse for ApiError {
             Self::NotFound => (StatusCode::NOT_FOUND, "not found".to_owned()),
             Self::Invalid(what) => (StatusCode::BAD_REQUEST, format!("invalid {what}")),
             Self::Rejected(code) => (StatusCode::BAD_REQUEST, format!("rejected: {code:?}")),
+            Self::Full => (StatusCode::CONFLICT, "full".to_owned()),
+            Self::NoVoice => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "voice is not available".to_owned(),
+            ),
             Self::Auth(error) => {
                 tracing::warn!(%error, "api sign-in failed");
                 (StatusCode::UNAUTHORIZED, "unauthorized".to_owned())

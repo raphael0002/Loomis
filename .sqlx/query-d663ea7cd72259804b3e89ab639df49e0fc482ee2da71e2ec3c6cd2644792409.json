@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.kind, EXISTS (SELECT 1 FROM channel_members cm\n               WHERE cm.channel_id = c.id AND cm.user_id = $2) AS \"member!\"\n           FROM channels c WHERE c.id = $1 AND c.voice AND c.archived_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "channels",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "member!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "d663ea7cd72259804b3e89ab639df49e0fc482ee2da71e2ec3c6cd2644792409"
+}

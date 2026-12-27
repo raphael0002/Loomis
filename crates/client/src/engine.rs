@@ -228,6 +228,8 @@ enum Command {
     Typing(ChannelId, Option<MessageId>),
     /// Away from this computer, or back.
     Away(bool),
+    /// In this voice channel, or in none.
+    Voice(Option<ChannelId>),
 }
 
 /// The conversation and the thread on screen.
@@ -360,6 +362,7 @@ impl Engine {
             watching: None,
             chat: OpenChat::default(),
             away: false,
+            voice: None,
             typed: None,
             asked: HashSet::new(),
             paged: HashSet::new(),
@@ -522,6 +525,12 @@ impl Engine {
     /// Call when this user has not touched the computer for a while, and when they are back.
     pub fn set_away(&self, away: bool) {
         self.tell(Command::Away(away));
+    }
+
+    /// Call once this device is in the call of a voice channel, and when it left. While
+    /// disconnected it is kept, as the call goes on.
+    pub fn set_voice(&self, channel: Option<ChannelId>) {
+        self.tell(Command::Voice(channel));
     }
 
     /// A closed channel means the thread is gone; there is nothing left to tell.
@@ -726,6 +735,8 @@ struct SyncTask {
     insights: Watch,
     chat: OpenChat,
     away: bool,
+    /// The voice channel this device is in.
+    voice: Option<ChannelId>,
     /// Where and when others last heard that this person types.
     typed: Option<(ChannelId, Option<MessageId>, Instant)>,
     /// Messages asked for by id on this connection.
@@ -932,6 +943,7 @@ impl SyncTask {
                     Some(Command::Older(..) | Command::Messages(..) | Command::Typing(..)) => {}
                     Some(Command::Chat(chat)) => self.chat = chat,
                     Some(Command::Away(away)) => self.away = away,
+                    Some(Command::Voice(channel)) => self.voice = channel,
                     Some(Command::Watch(issue)) => self.watching = issue,
                     Some(Command::Insights(scopes)) => self.insights.watch(scopes),
                     // Pending in the model; sent with the others once connected.
@@ -976,6 +988,12 @@ impl SyncTask {
         greeting.extend(self.chat.scopes(&self.shared.read()));
         if self.away {
             greeting.push(ClientMessage::Here { away: true });
+        }
+        // The call went on without this connection.
+        if self.voice.is_some() {
+            greeting.push(ClientMessage::Voice {
+                channel: self.voice,
+            });
         }
         (self.typed, self.look) = (None, false);
         self.asked.clear();
@@ -1047,6 +1065,7 @@ impl SyncTask {
                 ) => {}
                 Some(Command::Chat(chat)) => self.chat = chat,
                 Some(Command::Away(away)) => self.away = away,
+                Some(Command::Voice(channel)) => self.voice = channel,
                 Some(Command::Send(mutation)) => self.keep(&mutation),
                 Some(Command::Watch(issue)) => self.watching = issue,
                 Some(Command::Insights(scopes)) => self.insights.watch(scopes),
@@ -1144,19 +1163,14 @@ impl SyncTask {
                             return why_closed(socket).await;
                         }
                     }
-                    Some(
-                        command @ (Command::Chat(_)
-                        | Command::Messages(..)
-                        | Command::Typing(..)
-                        | Command::Away(_)),
-                    ) => {
-                        if self.tell_chat(socket, command).await.is_err() {
-                            return why_closed(socket).await;
-                        }
-                    }
                     Some(Command::Insights(scopes)) => {
                         self.insights.watch(scopes);
                         if self.ask_insights(socket).await.is_err() {
+                            return why_closed(socket).await;
+                        }
+                    }
+                    Some(command) => {
+                        if self.tell_chat(socket, command).await.is_err() {
                             return why_closed(socket).await;
                         }
                     }
@@ -1228,6 +1242,10 @@ impl SyncTask {
             Command::Away(away) if self.away != away => {
                 self.away = away;
                 ClientMessage::Here { away }
+            }
+            Command::Voice(channel) => {
+                self.voice = channel;
+                ClientMessage::Voice { channel }
             }
             _ => return Ok(()),
         };
@@ -1360,7 +1378,9 @@ impl SyncTask {
             ServerMessage::Presence { user, viewing } => self.shared.model().see(user, viewing),
             message @ (ServerMessage::Messages { .. }
             | ServerMessage::Typing { .. }
-            | ServerMessage::Online { .. }) => self.receive_chat(message)?,
+            | ServerMessage::Online { .. }
+            | ServerMessage::VoiceOffered
+            | ServerMessage::Voice { .. }) => self.receive_chat(message)?,
             ServerMessage::Unknown => return Ok(Received::Other),
         }
         self.shared.changed();
@@ -1394,6 +1414,8 @@ impl SyncTask {
                 self.shared.model().hear_typing(channel, thread, user, now);
             }
             ServerMessage::Online { user, online } => self.shared.model().see_online(user, online),
+            ServerMessage::VoiceOffered => self.shared.model().offer_voice(),
+            ServerMessage::Voice { user, channel } => self.shared.model().see_voice(user, channel),
             _ => {}
         }
         Ok(())

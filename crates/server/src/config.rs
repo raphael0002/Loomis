@@ -1,8 +1,8 @@
 //! Configuration from environment variables. Never logged: it holds the database
-//! password, the sign-in client secrets and the Firebase key.
+//! password, the sign-in client secrets, the Firebase key and `LiveKit`'s secret.
 use std::net::SocketAddr;
 
-use crate::{auth::OidcProvider, push::Firebase};
+use crate::{auth::OidcProvider, push::Firebase, voice::LiveKit};
 
 pub struct Config {
     pub database_url: String,
@@ -19,6 +19,9 @@ pub struct Config {
     /// Phone notifications; off unless `FIREBASE_SERVICE_ACCOUNT` holds the content of the
     /// project's key file, as it is or in base64.
     pub firebase: Option<Firebase>,
+    /// Voice channels; off unless `LIVEKIT_URL`, where the apps connect, `LIVEKIT_API_URL`, where
+    /// this server asks, `LIVEKIT_KEY` and `LIVEKIT_SECRET` are all set.
+    pub livekit: Option<LiveKit>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -77,6 +80,24 @@ impl Config {
                 Firebase::from_key(&key).ok_or(ConfigError::Invalid("FIREBASE_SERVICE_ACCOUNT"))
             })
             .transpose()?;
+        let livekit = [
+            "LIVEKIT_URL",
+            "LIVEKIT_API_URL",
+            "LIVEKIT_KEY",
+            "LIVEKIT_SECRET",
+        ]
+        .map(get);
+        let livekit = match livekit {
+            [Some(url), Some(api), Some(key), Some(secret)] => Some(
+                LiveKit::new(&url, &api, key, secret)
+                    .ok_or(ConfigError::Invalid("LIVEKIT_URL or LIVEKIT_API_URL"))?,
+            ),
+            [None, None, None, None] => None,
+            _ => {
+                tracing::warn!("not every LIVEKIT setting is set: there are no voice channels");
+                None
+            }
+        };
         #[cfg(feature = "dev-oidc")]
         let google = match get("DEV_OIDC_URL") {
             Some(url) if google.is_none() && listen.ip().is_loopback() => {
@@ -95,6 +116,7 @@ impl Config {
             microsoft,
             github,
             firebase,
+            livekit,
         })
     }
 }

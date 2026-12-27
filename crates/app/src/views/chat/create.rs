@@ -343,6 +343,7 @@ impl Workspace {
             name,
             topic,
             members,
+            voice: false,
         };
         if self.send(vec![op], cx) {
             self.close_chat_popup(window, cx);

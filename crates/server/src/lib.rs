@@ -25,6 +25,7 @@ mod recurring;
 mod settings;
 mod sync;
 mod view;
+mod voice;
 mod webhooks;
 
 pub use auth::{OidcProvider, purge_sessions};
@@ -35,4 +36,5 @@ pub use jobs::{run_due_jobs, run_due_jobs_with};
 pub use mail::Mailer;
 pub use mutate::{Applied, Imported, MutationError, apply, import};
 pub use push::Firebase;
+pub use voice::LiveKit;
 pub use webhooks::HookReach;

@@ -60,6 +60,7 @@ fn run() -> Result<(), BoxError> {
             pool.clone(),
             providers,
             config.firebase,
+            config.livekit,
             async move {
                 shutdown_signal().await;
                 let _ = stopping.send(());

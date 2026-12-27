@@ -33,6 +33,8 @@ pub const UNSENT_FILES_MAX: i64 = 100;
 pub const UNSENT_BYTES_MAX: i64 = 1024 * 1024 * 1024;
 /// How long "is typing" stays after the last word of it.
 pub const TYPING_MS: i64 = 6_000;
+/// Most people in one voice channel at once.
+pub const VOICE_MAX: usize = 25;
 
 /// Who a channel is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -104,6 +106,17 @@ pub fn can_post(actor: &Actor, room: Room) -> bool {
 /// Making a channel. A direct one opens with [`can_open_direct`] instead.
 pub fn can_create_channel(actor: &Actor, kind: ChannelKind) -> bool {
     kind != ChannelKind::Direct && !actor.kind.guest() && allowed(actor, Permission::CreateChannels)
+}
+
+/// Whether a channel of this kind can be a voice channel. Who reads one may listen, and who may
+/// write in it may speak: [`can_read_channel`] and [`can_post`].
+pub const fn can_have_voice(kind: ChannelKind) -> bool {
+    !matches!(kind, ChannelKind::Direct)
+}
+
+/// Whether one more person fits into a voice channel beside the `others` in it.
+pub const fn voice_has_room(others: usize) -> bool {
+    others < VOICE_MAX
 }
 
 /// Beginning conversations at all: a guest answers, but does not begin one.

@@ -47,6 +47,11 @@ pub enum ClientMessage {
     Here {
         away: bool,
     },
+    /// The voice channel this person talks in on this device, or that they left; in memory only.
+    /// Said again after each reconnect while the call goes on.
+    Voice {
+        channel: Option<ChannelId>,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -123,6 +128,14 @@ pub enum ServerMessage {
     Online {
         user: UserId,
         online: Online,
+    },
+    /// This server has voice channels. Sent after connecting.
+    VoiceOffered,
+    /// Which voice channel someone is in, this person too; none once they left. After connecting,
+    /// one for each person in a channel this one reads.
+    Voice {
+        user: UserId,
+        channel: Option<ChannelId>,
     },
     #[serde(other)]
     Unknown,
