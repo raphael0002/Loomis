@@ -27,12 +27,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.loomis.mobile.core.Event
 import com.loomis.mobile.ui.model.HomeData
 import com.loomis.mobile.ui.model.Need
 import com.loomis.mobile.ui.parts.Figure
@@ -77,6 +79,7 @@ internal fun TodayScreen() {
     val here = LocalHere.current
     val go = LocalGo.current
     val data by LocalActions.current.loomis.home.collectAsStateWithLifecycle()
+    val update by LocalActions.current.loomis.update.collectAsStateWithLifecycle()
     val home = held(data)
     TabPage(null, loaded = home != null && session.loaded) {
         if (home == null) return@TabPage
@@ -86,6 +89,7 @@ internal fun TodayScreen() {
                 Title("${greeting(here.hour)}, ${session.me.first}")
             }
         }
+        update?.let { item("update") { NewVersion(it, Modifier.arrives()) } }
         if (home.canTrack) item("day") { Day(home) }
         if (home.needs.isNotEmpty()) {
             item("needs") {
@@ -106,6 +110,21 @@ internal fun TodayScreen() {
             TaskRow(task, home.today, { go.task(task.id) }, { go.open(Over.Menu(task)) }, moves())
         }
         item("hint") { SwipeHint() }
+    }
+}
+
+/** A newer Loomis is out. Its page has the file; Android then asks before it installs. */
+@Composable
+private fun NewVersion(update: Event.Update, modifier: Modifier) {
+    val browser = LocalUriHandler.current
+    Row(
+        modifier.padding(start = 20.dp, end = 20.dp, top = 22.dp).fillMaxWidth()
+            .background(LoomisTheme.colors.track, Corners.Card).padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+        Arrangement.spacedBy(12.dp),
+        Alignment.CenterVertically,
+    ) {
+        Text("Loomis ${update.version} is out", Modifier.weight(1f), style = type(15f, Medium))
+        SmallButton("Get it", { browser.openUri(update.page) })
     }
 }
 

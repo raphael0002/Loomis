@@ -33,6 +33,9 @@ interface Loomis {
     val reports: StateFlow<ReportsData?>
     val compose: StateFlow<ComposeData?>
 
+    /** A newer version of this app, once one was found. */
+    val update: StateFlow<Event.Update?>
+
     /** What was opened, so going back to it shows it at once. */
     val openProjects: StateFlow<Map<String, ProjectData>>
     val openTimelines: StateFlow<Map<String, TimelineData>>
@@ -60,6 +63,7 @@ abstract class EventLoomis : Loomis {
     final override val time = MutableStateFlow<TimeData?>(null)
     final override val reports = MutableStateFlow<ReportsData?>(null)
     final override val compose = MutableStateFlow<ComposeData?>(null)
+    final override val update = MutableStateFlow<Event.Update?>(null)
     final override val openProjects = MutableStateFlow<Map<String, ProjectData>>(emptyMap())
     final override val openTimelines = MutableStateFlow<Map<String, TimelineData>>(emptyMap())
     final override val openTasks = MutableStateFlow<Map<String, TaskData>>(emptyMap())
@@ -88,6 +92,7 @@ abstract class EventLoomis : Loomis {
             is Event.Reports -> reports.value = event.data
             is Event.Time -> time.value = event.data
             is Event.Compose -> compose.value = event.data
+            is Event.Update -> update.value = event
             is Event.Gone -> {
                 when (val screen = event.screen) {
                     is Screen.Project -> openProjects.update { it - screen.id }

@@ -5,16 +5,17 @@ use std::{
     hash::{Hash as _, Hasher as _},
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use client::{
     Auth, AuthError, Cache, Config, Connection, Ended, Engine, HOSTED_SERVER, InsightsOf,
-    LastSession, OUTBOX_MAX, TokenStore, Trouble, address, cache_path, forget, keep_fresh,
+    LastSession, OUTBOX_MAX, TokenStore, Trouble, Updates, Way, address, cache_path, forget,
+    keep_fresh,
 };
 use domain::{
-    AttachmentId, CHAT_FILE_MAX_BYTES, ChannelId, MessageId, TYPING_MS, UserId, WorkspaceId,
-    attachment_name, is_program,
+    AttachmentId, CHAT_FILE_MAX_BYTES, ChannelId, MessageId, TYPING_MS, UPDATE_LOOK_EVERY, UserId,
+    WorkspaceId, attachment_name, is_program,
 };
 use protocol::{AttachTo, EmailChoices, Me, MessageScope, Op, Provider, RejectCode, Tokens};
 use serde_json::Value;
@@ -86,12 +87,20 @@ impl App {
             told: None,
             telling: false,
             choosing: None,
+            updates: None,
+            looked: None,
         };
         std::thread::Builder::new()
             .name("loomis".into())
             .spawn(move || desk.run(inbox))
             .map_err(|e| format!("Loomis could not start: {e}"))?;
         Ok(Self { mail })
+    }
+
+    /// From now on, looks once a day whether `updates` has a newer version, while the app is in
+    /// front.
+    pub fn follow_updates(&self, updates: Updates) {
+        let _ = self.mail.send(Mail::Updates(updates));
     }
 
     /// Takes a `Call` as JSON; `Host::reply` gets the answer under the same `id`.
@@ -132,6 +141,7 @@ enum Mail {
     File(i64, ChannelId, String, Vec<u8>),
     /// Something on a screen may have changed.
     Changed,
+    Updates(Updates),
     /// The numbers say which sign-in or session it is about: one given up is ignored.
     SignedIn(u64, i64, Result<Box<SignedIn>, String>),
     Token(u64, String),
@@ -226,6 +236,9 @@ struct Desk {
     telling: bool,
     /// The last request about email on its way.
     choosing: Option<JoinHandle<()>>,
+    updates: Option<Updates>,
+    /// When it last looked for a newer version. After a failure it tries again the next day.
+    looked: Option<SystemTime>,
 }
 
 /// Where notifications for this app go.
@@ -248,7 +261,37 @@ impl Desk {
             }
             self.load();
             self.publish();
+            self.look_for_update();
         }
+    }
+
+    fn look_for_update(&mut self) {
+        let (Some(updates), Some(account)) = (&self.updates, &self.account) else {
+            return;
+        };
+        let looked = self.looked.and_then(|looked| looked.elapsed().ok());
+        if self.away || looked.is_some_and(|ago| ago < UPDATE_LOOK_EVERY) {
+            return;
+        }
+        self.looked = Some(SystemTime::now());
+        let (updates, server) = (updates.clone(), account.site.server.clone());
+        let host = Arc::clone(&self.host);
+        self.runtime.spawn(async move {
+            let Ok(Some(found)) = updates.look(&server).await else {
+                return;
+            };
+            // The server's turn first: nothing this person can do yet.
+            if matches!(found.way, Way::ServerFirst(_)) {
+                return;
+            }
+            let event = Event::Update {
+                version: found.version.to_string(),
+                page: found.page,
+            };
+            if let Ok(event) = serde_json::to_vec(&event) {
+                host.event(&event);
+            }
+        });
     }
 
     fn handle(&mut self, mail: Mail) {
@@ -264,6 +307,7 @@ impl Desk {
                     self.answer(id, Err(error));
                 }
             }
+            Mail::Updates(updates) => self.updates = Some(updates),
             Mail::Changed => self.notices(),
             Mail::SignedIn(round, id, result) => {
                 if round == self.round && self.signing_in.take().is_some() {
