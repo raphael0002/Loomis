@@ -8,7 +8,7 @@ use client::{
     address, cache_path, forget, keep_fresh, prefs_path,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, Div, Entity, FocusHandle, FontWeight, Role, SharedString,
+    Animation, AnimationExt as _, App, Div, Entity, FocusHandle, FontWeight, Role, SharedString,
     Subscription, Task, TimedTransformation, Transformation, Window,
     component::{
         Sizable as _,
@@ -209,20 +209,24 @@ impl Shell {
                 let look = cx
                     .background_executor()
                     .spawn(async move { links::take(&dir) });
-                let link = look.await;
-                if link.is_none() && !waits {
+                let left = look.await;
+                if left.is_none() && !waits {
                     continue;
                 }
                 let followed = this.update_in(cx, |this, window, cx| {
-                    if link.is_some() {
-                        window.activate_window();
+                    if left.is_some() {
+                        to_front(window, cx);
+                    }
+                    if let Some(links::Left::Page(link)) = left {
+                        let link = Some(link);
                         cx.set_global(links::Waiting { link, looks: 0 });
                     }
                     // Before a sign-in it waits for the workspace to open.
                     if let Screen::Ready { workspace, .. } = &this.screen {
                         workspace.update(cx, |workspace, cx| workspace.look_for_link(window, cx));
                     }
-                    cx.global::<links::Waiting>().link.is_some()
+                    cx.try_global::<links::Waiting>()
+                        .is_some_and(|waiting| waiting.link.is_some())
                 });
                 let Ok(still) = followed else {
                     return;
@@ -553,6 +557,7 @@ impl Shell {
             let reason = "Your account is not in a workspace yet. Ask an admin to invite you.";
             return self.show_sign_in(Some(reason.into()), window, cx);
         };
+        to_front(window, cx);
         let last = LastSession {
             workspace: workspace.id,
             user: me.user,
@@ -635,6 +640,13 @@ impl Shell {
         .detach();
         self.show_sign_in(reason, window, cx);
     }
+}
+
+/// Brings the window in front of the browser. Windows may only flash it in the taskbar; on a Mac
+/// the app has to come forward too.
+fn to_front(window: &Window, cx: &App) {
+    cx.activate(true);
+    window.activate_window();
 }
 
 fn no_answer(server: &str, answered: bool) -> SharedString {
