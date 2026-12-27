@@ -13,7 +13,7 @@ use super::{ToggleCall, ToggleMicrophone, ToggleSound, Workspace};
 
 mod bar;
 
-pub(super) use bar::{bar, rail};
+pub(super) use bar::{bar, card, rail};
 
 /// Lost calls tried again in a row, each after a longer wait.
 const TRIES: u32 = 5;

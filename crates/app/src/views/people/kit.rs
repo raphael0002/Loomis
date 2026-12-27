@@ -75,7 +75,7 @@ pub(in crate::views) fn section(
 
 /// Parts of a section side by side where each has room for a setting and its control on one line,
 /// else under each other.
-pub(super) fn columns(
+pub(in crate::views) fn columns(
     left: impl IntoIterator<Item = Div>,
     right: impl IntoIterator<Item = Div>,
 ) -> Div {

@@ -41,6 +41,7 @@ mod timeline;
 mod timesheet;
 mod title_bar;
 mod triage;
+mod updates;
 mod view_bar;
 mod workspaces;
 
@@ -290,6 +291,8 @@ pub(crate) struct Workspace {
     /// The `@` being completed in a comment or message.
     mention: Option<mention::Mention>,
     palette: Option<palette::Shown>,
+    /// The app's updates; none in tests and in builds that no release matches.
+    updates: Option<updates::Following>,
     /// This device's sidebar width, hidden state, pins and recent issues.
     prefs: Prefs,
     /// The sidebar width now, kept in `prefs` when a drag ends.
@@ -448,6 +451,7 @@ impl Workspace {
             picker: None,
             mention: None,
             palette: None,
+            updates: None,
             width: prefs.width().map_or(sidebar::WIDTH, sidebar::clamp),
             fold: None,
             prefs,
