@@ -106,6 +106,42 @@ pub enum Op {
     ArchiveMember {
         user: UserId,
         archived: bool,
+        /// Why; they see it when they sign in.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        reason: String,
+    },
+    /// They write, react, speak and ring nowhere until then; `None` lifts it.
+    TimeOut {
+        user: UserId,
+        /// Server time, milliseconds since 1970: `domain::can_time_out_until`.
+        until_ms: Option<i64>,
+        reason: String,
+    },
+    /// Out of a channel and its call, and not in again until it is lifted (`on: false`).
+    BanFromChannel {
+        channel: ChannelId,
+        user: UserId,
+        on: bool,
+        reason: String,
+    },
+    /// Suspends a member and refuses invitations to their email, until then or until it is lifted
+    /// (`on: false`), which lets them back in.
+    BanFromWorkspace {
+        user: UserId,
+        on: bool,
+        until_ms: Option<i64>,
+        reason: String,
+    },
+    /// Lets someone in a channel moderate it and its calls too, or no longer.
+    SetChannelManager {
+        channel: ChannelId,
+        user: UserId,
+        on: bool,
+    },
+    /// Most people in the call of a voice channel; `None` for `domain::VOICE_MAX`.
+    SetCallPlaces {
+        channel: ChannelId,
+        most: Option<u8>,
     },
     /// `None` takes the member out of the project.
     SetProjectRole {

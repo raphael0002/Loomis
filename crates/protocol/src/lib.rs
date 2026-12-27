@@ -9,15 +9,16 @@ mod codec;
 mod envelope;
 mod insights;
 mod message;
+mod moderation;
 mod mutation;
 mod people;
 mod row;
 
 pub use auth::{
     ApiTokenRow, AttachTo, AttachmentLink, AuditEntry, AuditKind, AuditPage, AuditQuery,
-    AuthConfig, EmailChoices, ImportDone, ImportRequest, InviteLink, InviteLinkChange,
-    MadeApiToken, Me, MyWorkspace, NewApiToken, NewWorkspace, PUSH_TOKEN_MAX, Provider, PushDevice,
-    RefreshRequest, SessionRow, SignInRequest, Tokens,
+    AuthConfig, ClosedWorkspace, EmailChoices, ImportDone, ImportRequest, InviteLink,
+    InviteLinkChange, MadeApiToken, Me, MyWorkspace, NewApiToken, NewWorkspace, PUSH_TOKEN_MAX,
+    Provider, PushDevice, RefreshRequest, SessionRow, SignInRequest, Tokens,
 };
 pub use chat::{
     ChannelMemberRow, ChannelNotifyRow, ChannelReadRow, ChannelRow, ChatNoticeKind, ChatNoticeRow,
@@ -34,6 +35,9 @@ pub use insights::{
     Series, StatusTime,
 };
 pub use message::{Change, ClientMessage, RejectCode, ServerMessage};
+pub use moderation::{
+    CallAction, CallNow, ChannelBanRow, InCall, ModerateCall, TimeOutRow, WorkspaceBanRow,
+};
 pub use mutation::{
     Assignee, CyclePatch, IssuePatch, LinkState, Mutation, Op, PlanDates, ProjectPatch, Secret,
     Set, TriageAction,

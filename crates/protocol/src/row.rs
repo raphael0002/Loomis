@@ -10,8 +10,8 @@ use domain::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ChannelMemberRow, ChannelNotifyRow, ChannelReadRow, ChannelRow, ChatNoticeRow, LinkState,
-    MessageRow, Provider, SavedMessageRow,
+    ChannelBanRow, ChannelMemberRow, ChannelNotifyRow, ChannelReadRow, ChannelRow, ChatNoticeRow,
+    LinkState, MessageRow, Provider, SavedMessageRow, TimeOutRow, WorkspaceBanRow,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +93,9 @@ pub enum Row {
     SavedMessage(SavedMessageRow),
     ChatNotice(ChatNoticeRow),
     WeekNotice(WeekNoticeRow),
+    TimeOut(TimeOutRow),
+    ChannelBan(ChannelBanRow),
+    WorkspaceBan(WorkspaceBanRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,

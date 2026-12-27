@@ -25,6 +25,9 @@ pub struct ChannelRow {
     /// People talk in it. It holds messages as any other, which is all an older app shows.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub voice: bool,
+    /// Most people in its call, where that is fewer than `domain::VOICE_MAX`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_places: Option<u8>,
 }
 
 /// `POST /voice/join`: a pass into a voice channel.
@@ -51,6 +54,9 @@ pub struct ChannelMemberRow {
     /// Chosen to write where [`Writers::Chosen`] do.
     #[serde(default)]
     pub writes: bool,
+    /// Named to moderate the channel and its calls, as whoever made it does without this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manager: bool,
 }
 
 /// How far someone has read; only they get it, and in a direct channel the other person too.

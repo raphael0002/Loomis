@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    ActivityRow, CommentRow, MessageRow, MessageScope, Mutation, ReactionRow, Report, Row,
+    ActivityRow, CallNow, CommentRow, InCall, MessageRow, MessageScope, Mutation, ReactionRow,
+    Report, Row,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +52,18 @@ pub enum ClientMessage {
     /// Said again after each reconnect while the call goes on.
     Voice {
         channel: Option<ChannelId>,
+    },
+    /// How this person is in the call that `Voice` named, right after it and at each change; in
+    /// memory only. An app that sends it also follows `ServerMessage::Moved`.
+    CallState {
+        muted: bool,
+        sound_off: bool,
+    },
+    /// What the call in this channel is about, from whoever may speak there; empty takes it away.
+    /// In memory only, and gone when the call is over.
+    CallAbout {
+        channel: ChannelId,
+        about: String,
     },
     #[serde(other)]
     Unknown,
@@ -136,6 +149,18 @@ pub enum ServerMessage {
     Voice {
         user: UserId,
         channel: Option<ChannelId>,
+    },
+    /// How someone is in their call, this person too: when they come in and at each change.
+    InCall(InCall),
+    /// When a call begins, when it changes what it is about, and when it is over. After
+    /// connecting, one for each call in a channel this person reads.
+    Call(CallNow),
+    /// Someone moved this person: ask for a pass into `to` and join it. Whoever does not within a
+    /// few seconds is only disconnected.
+    Moved {
+        from: ChannelId,
+        to: ChannelId,
+        by: UserId,
     },
     #[serde(other)]
     Unknown,
