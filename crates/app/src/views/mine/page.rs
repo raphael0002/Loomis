@@ -510,7 +510,8 @@ pub(super) fn render(
     let compose = div().children(compose_bar(this, p, window, cx));
     let main = list::frame().size_full().child(top).child(compose);
     let main = if layout == Layout::Board {
-        main.child(board::body(this, cx))
+        main.track_scroll(&this.board.page)
+            .child(board::body(this, cx))
     } else {
         let bulk = if picked > 0 {
             let more = bulk_actions(this, p, window, cx)?;

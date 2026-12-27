@@ -243,6 +243,7 @@ fn toolbar(
     let tabs = segmented::track("audit-kinds", "Entries shown", size, p.mode)
         .max_w_full()
         .overflow_x_scroll()
+        .restrict_scroll_to_axis()
         .children(tabs);
     let find = kit::field_box(page)
         .w(px(220.))
