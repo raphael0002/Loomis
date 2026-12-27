@@ -62,7 +62,7 @@ fun news(data: Map<String, String>): News? {
         "week_approved" -> if (by == null) "Your week was approved" else "$by approved your week"
         "week_rejected" -> if (by == null) "Your week was sent back" else "$by sent back your week"
         "reply" -> if (by == null) "New reply" else "New reply from $by"
-        "message" -> if (by == null) "New message" else "New message from $by"
+        "message" -> if (data["shout"] != null) "${by ?: "Someone"} wrote to you and others in a chat" else if (by == null) "New message" else "New message from $by"
         else -> return null
     }
     val workspace = data["workspace"]

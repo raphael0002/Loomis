@@ -1,20 +1,23 @@
 //! Chats, one of them, and the people to write to.
-use std::{cmp::Reverse, collections::HashMap};
+use std::{cmp::Reverse, collections::HashMap, sync::Arc};
 
-use client::Delivery;
+use client::{Delivery, format};
 use domain::{
-    ChannelKind, MESSAGE_EMOJI, MembershipStatus, MessageId, Online, Room, UserId,
-    can_create_channel, can_delete_message, can_edit_message, can_open_direct, can_post,
+    ChannelId, ChannelKind, MESSAGE_EMOJI, MembershipStatus, MessageId, Online, Room,
+    SHOUT_ASKS_ABOVE, Shout, UserId, Writers, can_create_channel, can_delete_message,
+    can_edit_message, can_manage_channel, can_mark_message, can_open_direct, can_post, can_shout,
     mention_handle,
 };
-use protocol::{ChannelRow, MessageRow, MessageScope};
+use protocol::{ChannelRow, MessageEvent, MessageFile, MessageRow, MessageScope, SharedMessage};
 
-use super::{View, home::one_line};
+use super::View;
 use crate::{
     mentions::{Named, first_name, to_names},
     message::{
-        Chat, ChatData, ChatsData, Colleague, EmojiCount, File, LastWord, Message, Person, Quote,
+        Chat, ChatData, ChatsData, Colleague, EmojiCount, File, Kept, KeptData, LastWord, Message,
+        Person, Place, Quote, Reacted, Replied, RepliedState, ShoutSize, WhoWrites,
     },
+    rich::Text,
 };
 
 /// How a direct channel is called whose other person left.
@@ -40,6 +43,7 @@ impl View<'_> {
                 .model
                 .actor(None)
                 .is_some_and(|me| can_create_channel(&me, ChannelKind::Private)),
+            saved: self.model.saved_messages().len(),
         }
     }
 
@@ -47,6 +51,8 @@ impl View<'_> {
         let last = self.last.get_or_init(|| self.model.last_messages());
         let other = self.model.direct_with(row.id);
         let unread = self.unread_chats().get(&row.id);
+        let room = self.model.room(row.id).filter(|_| !row.archived);
+        let me = self.model.actor(None);
         Chat {
             id: row.id,
             kind: row.kind,
@@ -67,6 +73,11 @@ impl View<'_> {
             }),
             unread: unread.map_or(0, |unread| unread.messages.max(unread.to_me)),
             notify: self.model.channel_notify(row.id),
+            muted_until: self.model.muted_until(row.id),
+            quiet: self.model.is_quiet(row.id),
+            draft: self.model.has_draft(row.id),
+            joined: room.is_some_and(|room| room.member),
+            can_post: me.zip(room).is_some_and(|(me, room)| can_post(&me, room)),
         }
     }
 
@@ -154,15 +165,26 @@ impl View<'_> {
                 self.model.messages(channel),
             ),
         };
-        let mut people: Vec<_> = self
-            .model
-            .channel_readers(channel)
-            .into_iter()
-            .filter_map(|user| self.person(user))
-            .collect();
-        people.sort_by(by_name);
+        let me = self.model.actor(None).filter(|_| !row.archived);
+        let new = self.model.first_unread(channel);
         let typing = self.model.typing(channel, thread, client::now_ms());
         Some(ChatData {
+            chosen: row.writers == Writers::Chosen,
+            pins: self.model.pins(channel).len(),
+            news: new.map_or(0, |first| self.new_since(first)),
+            first_new: new.map(|first| first.id),
+            shout: me
+                .as_ref()
+                .filter(|me| can_shout(me, place))
+                .map(|_| self.shout_size(channel)),
+            writers: me
+                .as_ref()
+                .filter(|me| can_manage_channel(me, place, row.creator))
+                .map(|_| WhoWrites {
+                    everyone: row.writers == Writers::Everyone,
+                    people: self.model.chosen_writers(channel),
+                    members: self.people(self.model.channel_members(channel)),
+                }),
             chat: self.chat(row),
             thread,
             root: root.map(|root| self.message(root, place, row.archived)),
@@ -173,17 +195,91 @@ impl View<'_> {
             loaded: self.model.is_loaded(&scope),
             older: self.model.has_older_messages(&scope),
             typing: typing.into_iter().map(|user| self.first(user)).collect(),
-            people,
-            can_post: !row.archived
-                && self
-                    .model
-                    .actor(None)
-                    .is_some_and(|me| can_post(&me, place)),
+            people: self.people(self.model.channel_readers(channel)),
+            can_post: me.is_some_and(|me| can_post(&me, place)),
+            // They wait beside the model.
+            going: Vec::new(),
         })
     }
 
+    fn people(&self, users: Vec<UserId>) -> Vec<Person> {
+        let people = users.into_iter().filter_map(|user| self.person(user));
+        let mut people: Vec<_> = people.collect();
+        people.sort_by(by_name);
+        people
+    }
+
+    /// How many messages of others stand in a channel from `first` on.
+    fn new_since(&self, first: &MessageRow) -> usize {
+        let messages = self.model.messages(first.channel).into_iter();
+        messages
+            .filter(|row| row.number >= first.number && row.author != self.model.me())
+            .filter(|row| !row.deleted && row.event.is_none())
+            .count()
+    }
+
+    fn shout_size(&self, channel: ChannelId) -> ShoutSize {
+        let mut others = self.model.channel_members(channel);
+        others.retain(|user| *user != self.model.me());
+        ShoutSize {
+            everyone: others.len(),
+            here: others
+                .iter()
+                .filter(|user| Shout::Here.reaches(self.model.online(**user)))
+                .count(),
+            asks_above: SHOUT_ASKS_ABOVE,
+        }
+    }
+
+    /// The pinned messages of a channel, the last pinned first.
+    pub(super) fn pins(&self, channel: ChannelId) -> Option<KeptData> {
+        self.model.channel(channel)?;
+        let pins = self.model.pins(channel).into_iter();
+        Some(KeptData {
+            channel: Some(channel),
+            items: pins.filter_map(|row| self.kept(row)).collect(),
+        })
+    }
+
+    /// What this person keeps for later. One that is not here yet is being asked for.
+    pub(super) fn saved(&self) -> KeptData {
+        let saved = self.model.saved_messages().into_iter();
+        let rows = saved.filter_map(|saved| self.model.message(saved.message));
+        KeptData {
+            channel: None,
+            items: rows.filter_map(|row| self.kept(row)).collect(),
+        }
+    }
+
+    fn kept(&self, row: &MessageRow) -> Option<Kept> {
+        let channel = self.model.channel(row.channel)?;
+        let room = self.model.room(row.channel)?;
+        Some(Kept {
+            message: self.message(row, room, channel.archived),
+            place: self.place(channel, row.thread, row.id),
+        })
+    }
+
+    pub(crate) fn place(
+        &self,
+        channel: &ChannelRow,
+        thread: Option<MessageId>,
+        message: MessageId,
+    ) -> Place {
+        Place {
+            channel: channel.id,
+            name: self.chat_name(channel),
+            thread,
+            message: Some(message),
+        }
+    }
+
     fn message(&self, row: &MessageRow, room: Room, archived: bool) -> Message {
+        let live = !row.deleted && row.event.is_none();
         let me = self.model.actor(None).filter(|_| !row.deleted && !archived);
+        let may = |rule: fn(&domain::Actor, Room) -> bool| {
+            live && me.as_ref().is_some_and(|me| rule(me, room))
+        };
         let (text, mentions) = self.shown_text(&row.text, &row.mentions);
         let mut reactions: Vec<_> = row
             .reactions
@@ -196,7 +292,9 @@ impl View<'_> {
             .collect();
         reactions.sort_by_key(|reaction| {
             let mut known = MESSAGE_EMOJI.iter();
-            known.position(|emoji| *emoji == reaction.emoji)
+            let place = known.position(|emoji| *emoji == reaction.emoji);
+            // The others stay in the order they came.
+            place.unwrap_or(MESSAGE_EMOJI.len())
         });
         Message {
             id: row.id,
@@ -204,38 +302,128 @@ impl View<'_> {
             mine: row.author == self.model.me(),
             text,
             mentions,
-            shared: row.shared.as_ref().map(|shared| Quote {
-                author: self
-                    .model
-                    .member(shared.author)
-                    .map_or(LEFT, |member| &member.name)
-                    .to_owned(),
-                text: self.shown_text(&shared.text, &[]).0,
-            }),
+            body: self.text(row).blocks.clone(),
+            said: self.said(row),
+            large: format::only_emoji(&row.text),
+            event: row.event.map(|event| self.happened(row, event)),
+            reply: self.reply(row),
+            shared: row.shared.as_ref().map(|shared| self.quote(shared)),
             created_ms: row.created_ms,
             edited: row.edited_ms.is_some(),
             deleted: row.deleted,
             decided: row.decided.is_some(),
+            pinned: row.pinned.is_some(),
+            saved: self.model.is_saved(row.id),
             sending: self.model.delivery(row) == Delivery::Sending,
             task: row.card.and_then(|card| self.known(card)),
-            files: row
-                .files
-                .iter()
-                .map(|file| File {
-                    id: file.id,
-                    name: file.name.clone(),
-                    size: file.size,
-                })
-                .collect(),
+            files: files(&row.files),
             reactions,
             replies: row.replies,
-            can_edit: me
-                .as_ref()
-                .is_some_and(|me| can_edit_message(me, room, row.author)),
+            can_edit: live
+                && me
+                    .as_ref()
+                    .is_some_and(|me| can_edit_message(me, room, row.author)),
             can_delete: me
                 .as_ref()
                 .is_some_and(|me| can_delete_message(me, room, row.author)),
+            can_answer: may(can_post),
+            can_mark: may(can_mark_message),
+            can_forward: self.passes_on(row).is_some(),
         }
+    }
+
+    /// Which message goes along when `row` is forwarded. A forward without words of its own is
+    /// its original, for whoever may still read that.
+    pub(crate) fn passes_on(&self, row: &MessageRow) -> Option<MessageId> {
+        if row.deleted || row.event.is_some() {
+            return None;
+        }
+        let Some(shared) = row.shared.as_ref().filter(|_| row.text.is_empty()) else {
+            return Some(row.id);
+        };
+        let deleted = self.model.message(shared.id).is_some_and(|row| row.deleted);
+        let there = self.model.channel(shared.channel).is_some() && !deleted;
+        there.then_some(shared.id)
+    }
+
+    /// What an event says: "Ravi pinned a message".
+    fn happened(&self, row: &MessageRow, event: MessageEvent) -> String {
+        match event {
+            MessageEvent::Pin if row.author == self.model.me() => "You pinned a message".into(),
+            MessageEvent::Pin => format!("{} pinned a message", self.first(row.author)),
+            // From a newer version: what the server says of it.
+            MessageEvent::Unknown => row.text.clone(),
+        }
+    }
+
+    fn reply(&self, row: &MessageRow) -> Option<Replied> {
+        let id = row.reply_to?;
+        let (state, to) = match self.model.replied(row) {
+            client::Replied::None => return None,
+            client::Replied::Here(to) => (RepliedState::Here, Some(to)),
+            client::Replied::Deleted => (RepliedState::Deleted, None),
+            client::Replied::Unknown => (RepliedState::Loading, None),
+        };
+        Some(Replied {
+            id,
+            state,
+            author: to.and_then(|to| self.person(to.author)),
+            text: to.map_or_else(String::new, |to| self.replied_to(to)),
+        })
+    }
+
+    fn replied_to(&self, row: &MessageRow) -> String {
+        if row.files.is_empty() || !self.text(row).line.is_empty() {
+            return self.said(row);
+        }
+        let pictures = row.files.iter().all(|file| file.mime.starts_with("image/"));
+        if pictures { "Photo" } else { "File" }.into()
+    }
+
+    fn quote(&self, shared: &SharedMessage) -> Quote {
+        let author = self.model.member(shared.author);
+        let place = self.model.channel(shared.channel).map(|channel| {
+            let original = self.model.message(shared.id);
+            self.place(channel, original.and_then(|row| row.thread), shared.id)
+        });
+        Quote {
+            id: shared.id,
+            author: author.map_or(LEFT, |member| &member.name).to_owned(),
+            text: self.shown_text(&shared.text, &[]).0,
+            body: self.read(&shared.text, &[], false).blocks.clone(),
+            created_ms: shared.created_ms,
+            files: files(&shared.files),
+            place,
+        }
+    }
+
+    /// Who answered `row` with what, the most used emoji first.
+    pub(crate) fn reacted(&self, row: &MessageRow) -> Vec<Reacted> {
+        let reactions = row.reactions.iter().map(|reaction| Reacted {
+            emoji: reaction.emoji.clone(),
+            people: self.people(reaction.users.clone()),
+        });
+        let mut reactions: Vec<_> = reactions.collect();
+        reactions.sort_by_key(|reaction| Reverse(reaction.people.len()));
+        reactions
+    }
+
+    fn read(&self, text: &str, mentions: &[UserId], shout: bool) -> Arc<Text> {
+        self.texts.read(
+            text,
+            shout,
+            self.model.me(),
+            |handle| {
+                let user = self.whom(handle, mentions)?;
+                Some((user, self.named(user)?.name))
+            },
+            |key| self.model.issue_by_key(key),
+        )
+    }
+
+    /// The text of `row` as the app draws it.
+    fn text(&self, row: &MessageRow) -> Arc<Text> {
+        self.read(&row.text, &row.mentions, row.shout.is_some())
     }
 
     /// `user` as a message's text names them.
@@ -254,6 +442,19 @@ impl View<'_> {
         if !text.contains('@') {
             return (text.to_owned(), Vec::new());
         }
+        to_names(text, |handle| {
+            let user = self.whom(handle, mentions)?;
+            Some((user, self.named(user)?.name))
+        })
+    }
+
+    /// Whom `handle` means in a message that mentions `mentions`.
+    fn whom(&self, handle: &str, mentions: &[UserId]) -> Option<UserId> {
+        let mut mentioned = mentions.iter().filter_map(|id| self.named(*id));
+        let person = mentioned.find(|person| person.handle.as_deref() == Some(handle));
+        if let Some(person) = person {
+            return Some(person.user);
+        }
         let handles = self.handles.get_or_init(|| {
             let mut members: Vec<_> = self.model.members().collect();
             // The one who joined first has a handle that two share.
@@ -263,21 +464,14 @@ impl View<'_> {
                 .filter_map(|member| Some((mention_handle(&member.email)?, member.user)))
                 .collect()
         });
-        let mentioned: Vec<_> = mentions.iter().filter_map(|id| self.named(*id)).collect();
-        to_names(text, |handle| {
-            let mut mentioned = mentioned.iter();
-            let person = mentioned.find(|person| person.handle.as_deref() == Some(handle));
-            let user = person.map(|person| person.user);
-            let user = user.or_else(|| handles.get(handle).copied())?;
-            Some((user, self.named(user)?.name))
-        })
+        handles.get(handle).copied()
     }
 
     /// A message in one line, also when it has no words.
     pub(crate) fn said(&self, row: &MessageRow) -> String {
-        let text = one_line(&self.shown_text(&row.text, &row.mentions).0);
-        if !text.is_empty() {
-            return text;
+        let text = self.text(row);
+        if !text.line.is_empty() {
+            return text.line.clone();
         }
         if !row.files.is_empty() {
             return "Sent a file".into();
@@ -291,9 +485,23 @@ impl View<'_> {
         }
         let shared = row.shared.as_ref();
         shared.map_or_else(String::new, |shared| {
-            one_line(&self.shown_text(&shared.text, &[]).0)
+            let text = self.read(&shared.text, &[], false);
+            if text.line.is_empty() {
+                "Forwarded a message".into()
+            } else {
+                text.line.clone()
+            }
         })
     }
+}
+
+fn files(files: &[MessageFile]) -> Vec<File> {
+    let files = files.iter().map(|file| File {
+        id: file.id,
+        name: file.name.clone(),
+        size: file.size,
+    });
+    files.collect()
 }
 
 fn by_name(a: &Person, b: &Person) -> std::cmp::Ordering {

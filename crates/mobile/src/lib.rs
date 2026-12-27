@@ -5,7 +5,10 @@ mod android;
 mod app;
 mod mentions;
 mod message;
+mod parcels;
+mod rich;
 mod screens;
+mod smile;
 mod vault;
 mod writes;
 

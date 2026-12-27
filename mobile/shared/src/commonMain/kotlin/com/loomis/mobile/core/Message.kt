@@ -6,6 +6,7 @@ import com.loomis.mobile.ui.model.ComposeData
 import com.loomis.mobile.ui.model.EmailChoices
 import com.loomis.mobile.ui.model.HomeData
 import com.loomis.mobile.ui.model.InboxData
+import com.loomis.mobile.ui.model.KeptData
 import com.loomis.mobile.ui.model.Link
 import com.loomis.mobile.ui.model.Notify
 import com.loomis.mobile.ui.model.Person
@@ -15,10 +16,13 @@ import com.loomis.mobile.ui.model.ProjectsData
 import com.loomis.mobile.ui.model.Provider
 import com.loomis.mobile.ui.model.Reaction
 import com.loomis.mobile.ui.model.ReportsData
+import com.loomis.mobile.ui.model.Shout
 import com.loomis.mobile.ui.model.TaskData
 import com.loomis.mobile.ui.model.TasksData
 import com.loomis.mobile.ui.model.TimeData
 import com.loomis.mobile.ui.model.TimelineData
+import com.loomis.mobile.ui.model.Tone
+import com.loomis.mobile.ui.model.Unsent
 import com.loomis.mobile.ui.model.WorkspaceChoice
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerialName
@@ -163,7 +167,10 @@ sealed interface Call {
     @SerialName("CreateChannel")
     data class CreateChannel(val name: String, val private: Boolean, val members: List<String>) : Call
 
-    /** [text] names a person as "@Rohan", with their id in [mentions]; [thread] is the message it answers. */
+    /**
+     * [text] names a person as "@Rohan", with their id in [mentions]; [thread] is the message under
+     * which it answers, [replyTo] the one it is about, whose author hears nothing when [quiet].
+     */
     @Serializable
     @SerialName("SendMessage")
     data class SendMessage(
@@ -171,8 +178,10 @@ sealed interface Call {
         val thread: String? = null,
         val text: String,
         val mentions: List<String> = emptyList(),
-        val files: List<String> = emptyList(),
         val task: String? = null,
+        val replyTo: String? = null,
+        val quiet: Boolean = false,
+        val shout: Shout? = null,
     ) : Call
 
     @Serializable
@@ -191,6 +200,61 @@ sealed interface Call {
     @SerialName("DecideMessage")
     data class DecideMessage(val id: String, val on: Boolean) : Call
 
+    @Serializable
+    @SerialName("PinMessage")
+    data class PinMessage(val id: String, val on: Boolean) : Call
+
+    @Serializable
+    @SerialName("SaveMessage")
+    data class SaveMessage(val id: String, val on: Boolean) : Call
+
+    @Serializable
+    @SerialName("UnreadFrom")
+    data class UnreadFrom(val id: String) : Call
+
+    /** [people] are those without a chat yet. */
+    @Serializable
+    @SerialName("ForwardMessage")
+    data class ForwardMessage(val id: String, val chats: List<String>, val people: List<String> = emptyList(), val note: String = "") : Call
+
+    /** Replies with its [Place][com.loomis.mobile.ui.model.Place], or nothing while it may still arrive. */
+    @Serializable
+    @SerialName("FindMessage")
+    data class FindMessage(val id: String) : Call
+
+    /** Replies with a list of [Reacted][com.loomis.mobile.ui.model.Reacted]. */
+    @Serializable
+    @SerialName("WhoReacted")
+    data class WhoReacted(val id: String) : Call
+
+    /** Replies with the [EmojiBook][com.loomis.mobile.ui.model.EmojiBook], once [tone] is kept if there is one. */
+    @Serializable
+    @SerialName("Emoji")
+    data class Emoji(val tone: Tone? = null) : Call
+
+    /** Replies with a list of [Emoji][com.loomis.mobile.ui.model.Emoji]. */
+    @Serializable
+    @SerialName("FindEmoji")
+    data class FindEmoji(val query: String) : Call
+
+    /** Replies with a list of emoji. */
+    @Serializable
+    @SerialName("OftenUsed")
+    data object OftenUsed : Call
+
+    @Serializable
+    @SerialName("UsedEmoji")
+    data class UsedEmoji(val emoji: String) : Call
+
+    /** Replies with what is [Unsent] there, if anything. */
+    @Serializable
+    @SerialName("Draft")
+    data class Draft(val channel: String, val thread: String? = null) : Call
+
+    @Serializable
+    @SerialName("SaveDraft")
+    data class SaveDraft(val channel: String, val thread: String? = null, val draft: Unsent) : Call
+
     /** Replies with the new task's id. */
     @Serializable
     @SerialName("TaskFromMessage")
@@ -208,14 +272,40 @@ sealed interface Call {
     @SerialName("NotifyChat")
     data class NotifyChat(val channel: String, val notify: Notify) : Call
 
+    /** Null tells of it again. */
+    @Serializable
+    @SerialName("MuteChat")
+    data class MuteChat(val channel: String, val untilMs: Long? = null) : Call
+
+    @Serializable
+    @SerialName("SetWriters")
+    data class SetWriters(val channel: String, val everyone: Boolean, val people: List<String>) : Call
+
     @Serializable
     @SerialName("LoadOlderMessages")
     data class LoadOlderMessages(val channel: String, val thread: String? = null) : Call
 
-    /** Replies with the [File][com.loomis.mobile.ui.model.File]; the copy at [path] may go then. */
+    /** Sends the file at [path], now or once there is a connection. Loomis takes it over and keeps it with its reply until then. */
     @Serializable
-    @SerialName("Upload")
-    data class Upload(val channel: String, val name: String, val path: String) : Call
+    @SerialName("SendFile")
+    data class SendFile(
+        val channel: String,
+        val thread: String? = null,
+        val name: String,
+        val path: String,
+        val replyTo: String? = null,
+        val quiet: Boolean = false,
+    ) : Call
+
+    /** Tries a file that was not sent again. */
+    @Serializable
+    @SerialName("RetryFile")
+    data class RetryFile(val id: String) : Call
+
+    /** Takes a file back that was not sent yet. Replies with an [Unsent] of what it replied to. */
+    @Serializable
+    @SerialName("CancelFile")
+    data class CancelFile(val id: String) : Call
 
     /** Replies with a link that works for a few minutes. */
     @Serializable
@@ -338,6 +428,15 @@ sealed interface Screen {
     @SerialName("Chat")
     data class Chat(val channel: String, val thread: String? = null) : Screen
 
+    /** The pinned messages of a chat that is open too. */
+    @Serializable
+    @SerialName("Pins")
+    data class Pins(val channel: String) : Screen
+
+    @Serializable
+    @SerialName("Saved")
+    data object Saved : Screen
+
     @Serializable
     @SerialName("Reports")
     data object Reports : Screen
@@ -389,6 +488,7 @@ sealed interface Event {
     data class Inbox(val data: InboxData) : Event
     data class Chats(val data: ChatsData) : Event
     data class Chat(val data: ChatData) : Event
+    data class Kept(val data: KeptData) : Event
     data class Reports(val data: ReportsData) : Event
     data class Time(val data: TimeData) : Event
     data class Compose(val data: ComposeData) : Event
@@ -411,6 +511,7 @@ sealed interface Event {
                 "Inbox" -> Inbox(read(InboxData.serializer()))
                 "Chats" -> Chats(read(ChatsData.serializer()))
                 "Chat" -> Chat(read(ChatData.serializer()))
+                "Kept" -> Kept(read(KeptData.serializer()))
                 "Reports" -> Reports(read(ReportsData.serializer()))
                 "Time" -> Time(read(TimeData.serializer()))
                 "Compose" -> Compose(read(ComposeData.serializer()))

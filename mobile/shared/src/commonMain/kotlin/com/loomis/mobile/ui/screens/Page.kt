@@ -90,6 +90,7 @@ sealed interface Over {
     data class Share(val task: Task) : Over
     data class Facts(val project: ProjectRef) : Over
     data object People : Over
+    data object Saved : Over
     data object NewChannel : Over
     data object NewProject : Over
     data object Switch : Over
@@ -99,7 +100,9 @@ sealed interface Over {
 /** Where the screens can send a person. */
 interface Go {
     fun task(id: String)
-    fun chat(channel: String, thread: String? = null)
+
+    /** [at] is the message to show there. */
+    fun chat(channel: String, thread: String? = null, at: String? = null)
     fun search()
     fun timer()
     fun tab(tab: Tab)

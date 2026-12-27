@@ -44,6 +44,20 @@ object Icons {
     val Microsoft = Projects
     val GitHub = stroke("M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 9a9 9 0 0 1-9 9")
 
+    val Reply = stroke("M9 7L4 12l5 5M4 12h10a6 6 0 0 1 6 6v1")
+    val Forward = stroke("M15 7l5 5l-5 5M20 12H10a6 6 0 0 0-6 6v1")
+    val Copy = stroke("M9 9h11v11H9zM5 15H4V4h11v1")
+    val Link = stroke("M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.8 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7")
+    val Pin = stroke("M12 17v5M9 4h6l-.6 6l3.6 3.5V17H6v-3.5L9.6 10z")
+    val Unread = stroke("M4 6h9M4 12h16M4 18h16M19 7a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3z")
+    val Keep = stroke("M7 4h10a1 1 0 0 1 1 1v16l-6-4l-6 4V5a1 1 0 0 1 1-1z")
+    val Pencil = stroke("M4 20l1-4.5L16.5 4a2 2 0 0 1 3 0l.5.5a2 2 0 0 1 0 3L8.5 19z")
+    val Bin = stroke("M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3")
+    val Smile = stroke("M12 21a9 9 0 1 0 0-18a9 9 0 1 0 0 18zM8.5 14a4.5 4.5 0 0 0 7 0M9 9.5h.01M15 9.5h.01")
+    val Mute = stroke("M6 16V11a6 6 0 0 1 1-3.3M10 5.3A6 6 0 0 1 18 11v4M16 18H4.5L6 16M10 21h4M4 4l16 16")
+    val Threads = stroke("M20 11a7 7 0 0 1-10 6.3L4 19l1.5-4.5A7 7 0 1 1 20 11zM9 9h7M9 13h4")
+    val People = stroke("M9 11a3.5 3.5 0 1 0 0-7a3.5 3.5 0 1 0 0 7zM2.5 20c.8-3.5 3.3-5 6.5-5s5.7 1.5 6.5 5M16 4.3a3.5 3.5 0 0 1 0 6.4M18.5 15.5c1.6.8 2.6 2.2 3 4.5")
+
     val Symbol = fill(SYMBOL, grid = 256f)
 }
 

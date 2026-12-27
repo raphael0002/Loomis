@@ -90,6 +90,12 @@ internal fun moment(ms: Long, here: Here, now: Long = nowMs()): String {
     if (now - ms < 60_000) return "Now"
     if (day == today - 1) return "Yesterday"
     if (day != today) return shortDay(day, today)
+    return timeOf(ms, here)
+}
+
+/** "9:42 am", or "9:42" on a phone that counts to 24. */
+internal fun timeOf(ms: Long, here: Here): String {
+    val local = here.local(ms)
     val minutes = (local.mod(DAY_MS) / 60_000).toInt()
     val hour = minutes / 60
     val end = (minutes % 60).toString().padStart(2, '0')

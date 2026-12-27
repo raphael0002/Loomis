@@ -3,8 +3,10 @@ package com.loomis.mobile.core
 import com.loomis.mobile.ui.model.ChatData
 import com.loomis.mobile.ui.model.ChatsData
 import com.loomis.mobile.ui.model.ComposeData
+import com.loomis.mobile.ui.model.EmojiBook
 import com.loomis.mobile.ui.model.HomeData
 import com.loomis.mobile.ui.model.InboxData
+import com.loomis.mobile.ui.model.KeptData
 import com.loomis.mobile.ui.model.ProjectData
 import com.loomis.mobile.ui.model.ProjectsData
 import com.loomis.mobile.ui.model.ReportsData
@@ -12,6 +14,8 @@ import com.loomis.mobile.ui.model.TaskData
 import com.loomis.mobile.ui.model.TasksData
 import com.loomis.mobile.ui.model.TimeData
 import com.loomis.mobile.ui.model.TimelineData
+import com.loomis.mobile.ui.model.Tone
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -20,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 
 /** All the screens know: what to draw, and how to ask for a change. Null means not loaded yet. */
 interface Loomis {
@@ -39,6 +44,12 @@ interface Loomis {
     val openTasks: StateFlow<Map<String, TaskData>>
     val openChats: StateFlow<Map<Screen.Chat, ChatData>>
 
+    /** The pinned messages of a channel by its id, and under null those saved for later. */
+    val kept: StateFlow<Map<String?, KeptData>>
+
+    /** Every emoji in the chosen skin tone, once [readEmoji] was called. */
+    val emoji: StateFlow<EmojiBook?>
+
     /** Watched projects, tasks and chats that no longer exist for this person. */
     val gone: Flow<Screen>
 
@@ -47,6 +58,9 @@ interface Loomis {
 
     fun watch(screens: List<Screen>)
     suspend fun call(call: Call): Reply
+
+    /** Fills [emoji] the first time, and again for another [tone]. Returns what went wrong. */
+    suspend fun readEmoji(tone: Tone?): String?
 }
 
 /** Keeps the newest of every event; the sources differ only in where events and answers come from. */
@@ -64,9 +78,29 @@ abstract class EventLoomis : Loomis {
     final override val openTimelines = MutableStateFlow<Map<String, TimelineData>>(emptyMap())
     final override val openTasks = MutableStateFlow<Map<String, TaskData>>(emptyMap())
     final override val openChats = MutableStateFlow<Map<Screen.Chat, ChatData>>(emptyMap())
+    final override val kept = MutableStateFlow<Map<String?, KeptData>>(emptyMap())
     final override val gone = MutableSharedFlow<Screen>(0, 16, BufferOverflow.DROP_OLDEST)
     private val unheard = Channel<String>(16, BufferOverflow.DROP_OLDEST)
     final override val notices = unheard.receiveAsFlow()
+
+    final override val emoji = MutableStateFlow<EmojiBook?>(null)
+
+    final override suspend fun readEmoji(tone: Tone?): String? {
+        if (tone == null && emoji.value != null) return null
+        val reply = call(Call.Emoji(tone))
+        // Thousands of them take longer than a frame.
+        val book = withContext(Dispatchers.Default) { reply.read(EmojiBook.serializer())?.let(::drawn) }
+        if (book != null) emoji.value = book
+        return reply.error
+    }
+
+    /** Whether this phone has a picture for [glyph]; an older one shows an empty box for a newer emoji. */
+    protected abstract fun draws(glyph: String): Boolean
+
+    private fun drawn(book: EmojiBook) = book.copy(
+        often = book.often.filter(::draws),
+        groups = book.groups.map { group -> group.copy(emoji = group.emoji.filter { draws(it.glyph) }) },
+    )
 
     protected fun accept(event: Event) {
         when (event) {
@@ -85,6 +119,7 @@ abstract class EventLoomis : Loomis {
             is Event.Inbox -> inbox.value = event.data
             is Event.Chats -> chats.value = event.data
             is Event.Chat -> openChats.update { it + (Screen.Chat(event.data.chat.id, event.data.thread) to event.data) }
+            is Event.Kept -> kept.update { it + (event.data.channel to event.data) }
             is Event.Reports -> reports.value = event.data
             is Event.Time -> time.value = event.data
             is Event.Compose -> compose.value = event.data
@@ -116,5 +151,6 @@ abstract class EventLoomis : Loomis {
         openTimelines.value = emptyMap()
         openTasks.value = emptyMap()
         openChats.value = emptyMap()
+        kept.value = emptyMap()
     }
 }

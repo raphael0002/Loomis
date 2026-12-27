@@ -2,6 +2,7 @@ package com.loomis.mobile.core
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Paint
 import android.os.Build
 import android.util.Log
 import java.util.concurrent.ConcurrentHashMap
@@ -37,6 +38,8 @@ class RustLoomis(context: Context, open: (Intent) -> Unit, private val signInEnd
         // Undispatched, so two watches in a row reach Rust in the order they were made.
         scope.launch(start = CoroutineStart.UNDISPATCHED) { call(Call.Watch(screens)) }
     }
+
+    override fun draws(glyph: String) = Paint().hasGlyph(glyph)
 
     override suspend fun call(call: Call): Reply {
         if (call !is Call.SignIn) return ask(call)

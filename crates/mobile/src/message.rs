@@ -3,7 +3,7 @@
 //! and every rule (who may edit, what is late) is worked out here: the app only draws it.
 use domain::{
     AttachmentId, ChannelId, ChannelKind, CommentId, Day, Health, IssueId, LabelId, MessageId,
-    MilestoneId, NotificationId, Notify, Priority, ProjectId, Reaction, StatusCategory,
+    MilestoneId, NotificationId, Notify, Priority, ProjectId, Reaction, Shout, StatusCategory,
     TimeEntryId, UserId, WorkflowStateId, WorkspaceId,
 };
 use protocol::{EmailChoices, Provider};
@@ -163,6 +163,14 @@ pub enum Call {
         /// The task whose card it carries.
         #[serde(default)]
         task: Option<IssueId>,
+        /// The message it replies to, in the same place.
+        #[serde(default)]
+        reply_to: Option<MessageId>,
+        /// Whoever wrote that one is not told.
+        #[serde(default)]
+        quiet: bool,
+        #[serde(default)]
+        shout: Option<Shout>,
     },
     EditMessage {
         id: MessageId,
@@ -182,6 +190,66 @@ pub enum Call {
         id: MessageId,
         on: bool,
     },
+    PinMessage {
+        id: MessageId,
+        on: bool,
+    },
+    /// Keeps a message for later.
+    SaveMessage {
+        id: MessageId,
+        on: bool,
+    },
+    /// The channel is unread from this message on.
+    UnreadFrom {
+        id: MessageId,
+    },
+    /// Passes a message on, with `note` above it.
+    ForwardMessage {
+        id: MessageId,
+        #[serde(default)]
+        chats: Vec<ChannelId>,
+        /// Those without a direct chat yet get one.
+        #[serde(default)]
+        people: Vec<UserId>,
+        #[serde(default)]
+        note: String,
+    },
+    /// Replies with the `Place` of a message, or nothing while it may still arrive.
+    FindMessage {
+        id: MessageId,
+    },
+    /// Replies with a list of `Reacted`: who answered a message with what.
+    WhoReacted {
+        id: MessageId,
+    },
+    /// Replies with the `EmojiBook`, once `tone` is kept if there is one.
+    Emoji {
+        #[serde(default)]
+        tone: Option<Tone>,
+    },
+    /// Replies with a list of `Emoji`, the best match first.
+    FindEmoji {
+        query: String,
+    },
+    /// Replies with the emoji this person uses most, the most used first.
+    OftenUsed,
+    /// An emoji went into a text; one that a message was answered with counts by itself.
+    UsedEmoji {
+        emoji: String,
+    },
+    /// Replies with the `Draft` of a chat, if something unsent is kept there.
+    Draft {
+        channel: ChannelId,
+        #[serde(default)]
+        thread: Option<MessageId>,
+    },
+    /// Keeps on this phone what was written and not sent; nothing written takes it away.
+    SaveDraft {
+        channel: ChannelId,
+        #[serde(default)]
+        thread: Option<MessageId>,
+        draft: Draft,
+    },
     /// Makes a task of a message and puts its card there; replies with the task's id.
     TaskFromMessage {
         id: MessageId,
@@ -200,17 +268,46 @@ pub enum Call {
         channel: ChannelId,
         notify: Notify,
     },
+    /// Nothing about the channel is told until then; unset, it is told again.
+    MuteChat {
+        channel: ChannelId,
+        #[serde(default)]
+        until_ms: Option<i64>,
+    },
+    /// Who writes in a channel: everyone, or `people` of it.
+    SetWriters {
+        channel: ChannelId,
+        everyone: bool,
+        #[serde(default)]
+        people: Vec<UserId>,
+    },
     LoadOlderMessages {
         channel: ChannelId,
         #[serde(default)]
         thread: Option<MessageId>,
     },
-    /// Sends the file at `path` on this phone up for a message in `channel`, and replies with its
-    /// `File`. The app removes its copy once it has the answer.
-    Upload {
+    /// Sends the file at `path` on this phone as a message of its own, now or once there is a
+    /// connection. Loomis takes the file over; until it is sent the chat shows it in `going`.
+    #[serde(rename_all = "camelCase")]
+    SendFile {
         channel: ChannelId,
+        #[serde(default)]
+        thread: Option<MessageId>,
         name: String,
         path: String,
+        #[serde(default)]
+        reply_to: Option<MessageId>,
+        /// Whom it replies to is not told.
+        #[serde(default)]
+        quiet: bool,
+    },
+    /// Tries a file in `going` again.
+    RetryFile {
+        id: MessageId,
+    },
+    /// Takes a file in `going` back. Replies with a `Draft` of what it replied to.
+    CancelFile {
+        id: MessageId,
     },
     /// Replies with a link to the file that works for a few minutes.
     FileLink {
@@ -295,6 +392,12 @@ pub enum Screen {
         #[serde(default)]
         thread: Option<MessageId>,
     },
+    /// A channel's pinned messages; the channel has to be open too.
+    Pins {
+        channel: ChannelId,
+    },
+    /// The messages this person keeps for later.
+    Saved,
     Time,
     Reports,
     /// What the new-task sheet offers.
@@ -314,6 +417,7 @@ pub enum Event {
     Inbox(InboxData),
     Chats(ChatsData),
     Chat(Box<ChatData>),
+    Kept(KeptData),
     Time(TimeData),
     Reports(ReportsData),
     Compose(ComposeData),
@@ -712,6 +816,8 @@ pub enum InboxKind {
     Named,
     /// Someone answered their message.
     Answered,
+    /// A message told everyone in its channel.
+    Shouted,
     /// On a task that is theirs.
     Commented,
     /// It has another status.
@@ -756,6 +862,8 @@ pub struct Place {
     pub channel: ChannelId,
     pub name: String,
     pub thread: Option<MessageId>,
+    /// The message itself.
+    pub message: Option<MessageId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -766,11 +874,17 @@ pub struct ChatsData {
     /// Whom this person may write to, by name.
     pub people: Vec<Colleague>,
     pub can_create: bool,
+    /// How many messages are kept for later.
+    pub saved: usize,
 }
 
 /// A channel or a direct chat as lists and headers show it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "separate facts the app draws"
+)]
 pub struct Chat {
     pub id: ChannelId,
     pub kind: ChannelKind,
@@ -783,6 +897,15 @@ pub struct Chat {
     pub last: Option<LastWord>,
     pub unread: usize,
     pub notify: Notify,
+    /// Nothing about it is told until then.
+    pub muted_until: Option<i64>,
+    /// Nothing about it is told now, for a while or for good.
+    pub quiet: bool,
+    /// Something was written here and not sent.
+    pub draft: bool,
+    /// This person is in it, and it is not archived.
+    pub joined: bool,
+    pub can_post: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -806,6 +929,10 @@ pub struct Colleague {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "separate facts the app draws"
+)]
 pub struct ChatData {
     pub chat: Chat,
     /// Which answers these are, as the screen asked; `None` for the channel itself.
@@ -822,6 +949,61 @@ pub struct ChatData {
     /// Who can be mentioned here, by name.
     pub people: Vec<Person>,
     pub can_post: bool,
+    /// Only chosen people write here.
+    pub chosen: bool,
+    /// How many messages are pinned.
+    pub pins: usize,
+    /// How many messages here this person has not read, muted or not, and the first of them.
+    pub news: usize,
+    pub first_new: Option<MessageId>,
+    /// Whom `@everyone` and `@here` tell, for someone who may write them.
+    pub shout: Option<ShoutSize>,
+    /// Who writes here, for someone who may change that.
+    pub writers: Option<WhoWrites>,
+    /// This person's files that are not sent yet.
+    pub going: Vec<Going>,
+}
+
+/// A file on its way into a chat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Going {
+    /// The id of its message to be.
+    pub id: MessageId,
+    pub name: String,
+    /// Why it was not sent, until it is tried again.
+    pub error: Option<String>,
+}
+
+/// How many people a message to all of them tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShoutSize {
+    pub everyone: usize,
+    pub here: usize,
+    /// Telling more than this asks first.
+    pub asks_above: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WhoWrites {
+    pub everyone: bool,
+    pub people: Vec<UserId>,
+    /// Who can be chosen, by name.
+    pub members: Vec<Person>,
+}
+
+/// Pinned messages of a channel, or those kept for later without one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptData {
+    pub channel: Option<ChannelId>,
+    /// The last pinned or kept first.
+    pub items: Vec<Kept>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    pub message: Message,
+    pub place: Place,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -838,12 +1020,24 @@ pub struct Message {
     pub text: String,
     /// Whom `text` names, in the order it does, repeats too: an edit starts from these.
     pub mentions: Vec<UserId>,
+    /// `text` as it is drawn.
+    pub body: Vec<Block>,
+    /// All of the message in one line, for where only that fits; hidden words stay hidden.
+    pub said: String,
+    /// It is a few emoji and nothing else, which show large.
+    pub large: bool,
+    /// What happened, for a line that nobody wrote: "Ravi pinned a message".
+    pub event: Option<String>,
+    pub reply: Option<Replied>,
     /// The message it passes on: who said it, and what.
     pub shared: Option<Quote>,
     pub created_ms: i64,
     pub edited: bool,
     pub deleted: bool,
     pub decided: bool,
+    pub pinned: bool,
+    /// Kept for later.
+    pub saved: bool,
     /// The server has not answered yet.
     pub sending: bool,
     pub task: Option<Task>,
@@ -852,12 +1046,147 @@ pub struct Message {
     pub replies: u32,
     pub can_edit: bool,
     pub can_delete: bool,
+    /// Reply to it, and answer it with an emoji.
+    pub can_answer: bool,
+    /// Pin it, mark it as a decision, make a task of it.
+    pub can_mark: bool,
+    pub can_forward: bool,
+}
+
+/// The message that one replies to, as it is now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Replied {
+    pub id: MessageId,
+    pub state: RepliedState,
+    pub author: Option<Person>,
+    /// One line; "Photo" or "File" when it has no words.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RepliedState {
+    Here,
+    Deleted,
+    /// It was asked for.
+    Loading,
+}
+
+/// A part of a message's text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t")]
+pub enum Block {
+    Text {
+        spans: Vec<Span>,
+    },
+    Quote {
+        spans: Vec<Span>,
+    },
+    List {
+        /// The first number, for a list that has them.
+        from: Option<u32>,
+        items: Vec<Vec<Span>>,
+    },
+    Code {
+        language: String,
+        text: String,
+    },
+}
+
+/// Words that look alike, and what a press on them opens. What is not so is left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "separate facts the app draws"
+)]
+pub struct Span {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bold: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub italic: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub struck: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub code: bool,
+    /// Shown once it is pressed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// The address it opens. One that is not `text` itself is shown before it opens: words can lie.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<IssueId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<MessageId>,
+    /// It names someone, and `me` whether that is this person.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub me: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Quote {
+    pub id: MessageId,
     pub author: String,
     pub text: String,
+    pub body: Vec<Block>,
+    pub created_ms: Option<i64>,
+    pub files: Vec<File>,
+    /// Where it stands, for someone who reads that channel.
+    pub place: Option<Place>,
+}
+
+/// What was written in a chat and not sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Draft {
+    /// With first names, as in a message.
+    pub text: String,
+    pub mentions: Vec<UserId>,
+    pub reply_to: Option<MessageId>,
+    pub quiet: bool,
+}
+
+/// Everyone who answered a message with one emoji.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reacted {
+    pub emoji: String,
+    pub people: Vec<Person>,
+}
+
+/// The skin of the hands and people among emoji.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Tone {
+    None,
+    Light,
+    MediumLight,
+    Medium,
+    MediumDark,
+    Dark,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Emoji {
+    pub glyph: String,
+    pub name: String,
+    /// What stands for it in a text, between colons.
+    pub code: String,
+}
+
+/// Every emoji there is, in the chosen skin tone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmojiBook {
+    pub tone: Tone,
+    pub often: Vec<String>,
+    pub groups: Vec<EmojiGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmojiGroup {
+    pub name: String,
+    pub emoji: Vec<Emoji>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,5 +1,6 @@
 package com.loomis.mobile.ui.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -21,9 +22,9 @@ enum class Reaction { ThumbsUp, Heart, Party, Laugh, Eyes, Thanks }
 @Serializable
 enum class DueGroup { Overdue, Today, Week, Later, Undated }
 
-/** Named and Answered are about a message, those with a week about that, the others about a task. */
+/** Named, Answered and Shouted are about a message, those with a week about that, the others about a task. */
 @Serializable
-enum class InboxKind { Mention, Assigned, Named, Answered, Commented, Moved, PullOpened, PullMerged, PullClosed, WeekSent, WeekApproved, WeekReturned }
+enum class InboxKind { Mention, Assigned, Named, Answered, Shouted, Commented, Moved, PullOpened, PullMerged, PullClosed, WeekSent, WeekApproved, WeekReturned }
 
 @Serializable
 enum class ChannelKind { Public, Private, Client, Direct }
@@ -298,10 +299,10 @@ data class EmailChoices(val tasks: Boolean, val chat: Boolean, val github: Boole
 
 /** Where a message stands. */
 @Serializable
-data class Place(val channel: String, val name: String, val thread: String? = null)
+data class Place(val channel: String, val name: String, val thread: String? = null, val message: String? = null)
 
 @Serializable
-data class ChatsData(val chats: List<Chat>, val people: List<Colleague>, val canCreate: Boolean)
+data class ChatsData(val chats: List<Chat>, val people: List<Colleague>, val canCreate: Boolean, val saved: Int = 0)
 
 /** A channel, or a direct chat with [person]. */
 @Serializable
@@ -316,6 +317,14 @@ data class Chat(
     val last: LastWord? = null,
     val unread: Int,
     val notify: Notify,
+    val mutedUntil: Long? = null,
+    /** Nothing about it is told now, for a while or for good. */
+    val quiet: Boolean = false,
+    /** Something was written here and not sent. */
+    val draft: Boolean = false,
+    /** This person is in it. */
+    val joined: Boolean = false,
+    val canPost: Boolean = false,
 )
 
 @Serializable
@@ -335,8 +344,43 @@ data class ChatData(
     val typing: List<String>,
     val people: List<Person>,
     val canPost: Boolean,
+    /** Only chosen people write here. */
+    val chosen: Boolean = false,
+    val pins: Int = 0,
+    /** How many messages were not read yet, and the first of them. */
+    val news: Int = 0,
+    val firstNew: String? = null,
+    /** Null when this person cannot tell everyone, or not change who writes. */
+    val shout: ShoutSize? = null,
+    val writers: WhoWrites? = null,
+    /** This person's files that are not sent yet. */
+    val going: List<Going> = emptyList(),
 )
 
+/** A file on its way into a chat, or the [error] that keeps it. */
+@Serializable
+data class Going(val id: String, val name: String, val error: String? = null)
+
+/** Everyone in a channel, or those who are here now. */
+@Serializable
+enum class Shout { Everyone, Here }
+
+/** How many people each tells; more than [asksAbove] asks first. */
+@Serializable
+data class ShoutSize(val everyone: Int, val here: Int, val asksAbove: Int)
+
+@Serializable
+data class WhoWrites(val everyone: Boolean, val people: List<String>, val members: List<Person>)
+
+/** Pinned messages of [channel], or those saved for later without one. */
+@Serializable
+data class KeptData(val channel: String? = null, val items: List<Kept>)
+
+@Serializable
+data class Kept(val message: Message, val place: Place)
+
+/** Equal ones are drawn once, though every change to a chat brings new copies. */
+@Immutable
 @Serializable
 data class Message(
     val id: String,
@@ -345,11 +389,22 @@ data class Message(
     val text: String,
     /** Whom the text names, in its order and as often. */
     val mentions: List<String> = emptyList(),
+    /** [text] as it is drawn. */
+    val body: List<Block> = emptyList(),
+    /** All of it in one line, for where only that fits. Hidden words stay hidden. */
+    val said: String = "",
+    /** A few emoji and nothing else. */
+    val large: Boolean = false,
+    /** What happened, for a line that nobody wrote. */
+    val event: String? = null,
+    val reply: Replied? = null,
     val shared: Quote? = null,
     val createdMs: Long,
     val edited: Boolean,
     val deleted: Boolean,
     val decided: Boolean,
+    val pinned: Boolean = false,
+    val saved: Boolean = false,
     val sending: Boolean,
     val task: Task? = null,
     val files: List<File>,
@@ -357,11 +412,92 @@ data class Message(
     val replies: Int,
     val canEdit: Boolean,
     val canDelete: Boolean,
+    /** Reply and react. */
+    val canAnswer: Boolean = false,
+    /** Pin it, decide it, make a task of it. */
+    val canMark: Boolean = false,
+    val canForward: Boolean = false,
 )
 
-/** A message passed on: who said it, and what. */
+/** What a message replies to, as that is now. */
 @Serializable
-data class Quote(val author: String, val text: String)
+data class Replied(val id: String, val state: RepliedState, val author: Person? = null, val text: String = "")
+
+@Serializable
+enum class RepliedState { Here, Deleted, Loading }
+
+/** A part of a message's text. */
+@Serializable
+sealed interface Block {
+    @Serializable
+    @SerialName("Text")
+    data class Text(val spans: List<Span>) : Block
+
+    @Serializable
+    @SerialName("Quote")
+    data class Quote(val spans: List<Span>) : Block
+
+    /** Numbered from [from] on, or with dots without it. */
+    @Serializable
+    @SerialName("List")
+    data class Items(val from: Int? = null, val items: List<List<Span>>) : Block
+
+    @Serializable
+    @SerialName("Code")
+    data class Code(val language: String = "", val text: String) : Block
+}
+
+/** Words that look alike, and what a press on them opens. */
+@Serializable
+data class Span(
+    val text: String,
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val struck: Boolean = false,
+    val code: Boolean = false,
+    val hidden: Boolean = false,
+    /** An address that is not [text] itself is shown before it opens. */
+    val link: String? = null,
+    val task: String? = null,
+    val message: String? = null,
+    /** It names someone, and [me] this person. */
+    val person: Boolean = false,
+    val me: Boolean = false,
+)
+
+/** A message passed on: who said it, what, and where it stands for someone who reads there. */
+@Serializable
+data class Quote(
+    val id: String = "",
+    val author: String,
+    val text: String,
+    val body: List<Block> = emptyList(),
+    val createdMs: Long? = null,
+    val files: List<File> = emptyList(),
+    val place: Place? = null,
+)
+
+/** What was written in a chat and not sent. */
+@Serializable
+data class Unsent(val text: String = "", val mentions: List<String> = emptyList(), val replyTo: String? = null, val quiet: Boolean = false)
+
+/** Who answered a message with one emoji. */
+@Serializable
+data class Reacted(val emoji: String, val people: List<Person>)
+
+/** The skin of the hands and people among emoji, with a hand in it. */
+@Serializable
+enum class Tone(val hand: String) { None("✋"), Light("✋🏻"), MediumLight("✋🏼"), Medium("✋🏽"), MediumDark("✋🏾"), Dark("✋🏿") }
+
+@Serializable
+data class Emoji(val glyph: String, val name: String, val code: String)
+
+/** Every emoji, in the chosen [tone]. */
+@Serializable
+data class EmojiBook(val tone: Tone, val often: List<String>, val groups: List<EmojiGroup>)
+
+@Serializable
+data class EmojiGroup(val name: String, val emoji: List<Emoji>)
 
 @Serializable
 data class File(val id: String, val name: String, val size: Long)
