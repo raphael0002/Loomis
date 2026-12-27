@@ -4,7 +4,7 @@
 use sha2::{Digest, Sha256};
 use std::{path::Path, time::Duration};
 
-use domain::{IssueId, PlanItem, UserId};
+use domain::{ChannelId, IssueId, MessageId, PlanItem, UserId};
 use protocol::{
     BudgetKind, Change, Mutation, ProtocolError, Row, decode_mutation, decode_row, encode_mutation,
     encode_row,
@@ -12,11 +12,18 @@ use protocol::{
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
+use crate::{
+    device::{Changed, Device, Draft, Used},
+    emoji::Tone,
+};
+
 /// Bump when the tables change or `Row` gains a kind or field this build stores. Older caches are
 /// dropped and refilled, so what an older build skipped as unknown is fetched again.
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 /// Another app instance may hold the write lock briefly.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Stands for the channel itself where a draft names its thread.
+const NO_THREAD: [u8; 16] = [0; 16];
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -51,10 +58,17 @@ impl Cache {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         // Kept, like the owner, when the rows are dropped: rows can be fetched again, writes made
-        // offline cannot.
+        // offline and what this person began to write cannot.
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY, id BLOB NOT NULL UNIQUE,
-                                                payload BLOB NOT NULL);",
+                                                payload BLOB NOT NULL);
+             CREATE TABLE IF NOT EXISTS drafts (channel BLOB NOT NULL, thread BLOB NOT NULL,
+                 text TEXT NOT NULL, reply_to BLOB, quiet INTEGER NOT NULL,
+                 PRIMARY KEY (channel, thread)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS emoji_used (glyph TEXT PRIMARY KEY, uses INTEGER NOT NULL,
+                 last_ms INTEGER NOT NULL) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS emoji_tone (one INTEGER PRIMARY KEY CHECK (one = 1),
+                 tone INTEGER NOT NULL);",
         )?;
         Ok(Self { conn })
     }
@@ -108,7 +122,9 @@ impl Cache {
         if unsent {
             // Overwritten with zeros, so nothing deleted is left in the file.
             cache.conn.execute_batch(
-                "PRAGMA secure_delete = ON; DELETE FROM rows; DELETE FROM meta WHERE key <> 'user';",
+                "PRAGMA secure_delete = ON; DELETE FROM rows; DELETE FROM drafts;
+                 DELETE FROM emoji_used; DELETE FROM emoji_tone;
+                 DELETE FROM meta WHERE key <> 'user';",
             )?;
         }
         Ok(unsent)
@@ -126,7 +142,10 @@ impl Cache {
             return Ok(());
         }
         self.replace(&[], 0)?;
-        self.conn.execute("DELETE FROM outbox", [])?;
+        self.conn.execute_batch(
+            "DELETE FROM outbox; DELETE FROM drafts; DELETE FROM emoji_used;
+             DELETE FROM emoji_tone;",
+        )?;
         self.conn.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('user', ?1)",
             [user.as_uuid().as_bytes().as_slice()],
@@ -223,6 +242,49 @@ impl Cache {
         Ok((queued, lost))
     }
 
+    /// What this person began to write here, and their emoji.
+    pub(crate) fn device(&self) -> Result<Device, CacheError> {
+        let mut device = Device::default();
+        let mut drafts = self
+            .conn
+            .prepare("SELECT channel, thread, text, reply_to, quiet FROM drafts")?;
+        let mut rows = drafts.query([])?;
+        while let Some(row) = rows.next()? {
+            let message = |id| MessageId::from_uuid(Uuid::from_bytes(id));
+            let channel = ChannelId::from_uuid(Uuid::from_bytes(row.get(0)?));
+            let thread = Some(row.get(1)?).filter(|id| *id != NO_THREAD);
+            let draft = Draft {
+                text: row.get(2)?,
+                reply_to: row.get::<_, Option<_>>(3)?.map(message),
+                quiet: row.get(4)?,
+            };
+            device.load_draft((channel, thread.map(message)), draft);
+        }
+        let mut emoji = self
+            .conn
+            .prepare("SELECT glyph, uses, last_ms FROM emoji_used")?;
+        let mut rows = emoji.query([])?;
+        while let Some(row) = rows.next()? {
+            let (uses, last_ms) = (row.get(1)?, row.get(2)?);
+            device.load_used(&row.get::<_, String>(0)?, Used { uses, last_ms });
+        }
+        let tone = self
+            .conn
+            .query_row("SELECT tone FROM emoji_tone", [], |row| row.get(0))
+            .optional()?;
+        device.load_tone(Tone::from_number(tone.unwrap_or(0)));
+        Ok(device)
+    }
+
+    /// Writes what changed on this device, all or nothing.
+    pub(crate) fn keep_device(&mut self, changes: &[Changed]) -> Result<(), CacheError> {
+        let tx = self.conn.transaction()?;
+        for change in changes {
+            keep_change(&tx, change)?;
+        }
+        Ok(tx.commit()?)
+    }
+
     /// Replaces everything with a snapshot taken at `up_to`.
     pub(crate) fn replace(&mut self, rows: &[Row], up_to: i64) -> Result<(), CacheError> {
         let tx = self.conn.transaction()?;
@@ -237,6 +299,41 @@ impl Cache {
         )?;
         Ok(tx.commit()?)
     }
+}
+
+fn keep_change(tx: &Transaction<'_>, change: &Changed) -> Result<(), CacheError> {
+    match change {
+        Changed::Draft((channel, thread), draft) => {
+            let channel = channel.as_uuid().into_bytes();
+            let thread = thread.map_or(NO_THREAD, |id| id.as_uuid().into_bytes());
+            match draft {
+                Some(draft) => tx.execute(
+                    "INSERT OR REPLACE INTO drafts (channel, thread, text, reply_to, quiet)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        channel,
+                        thread,
+                        draft.text,
+                        draft.reply_to.map(|id| id.as_uuid().into_bytes()),
+                        draft.quiet
+                    ],
+                )?,
+                None => tx.execute(
+                    "DELETE FROM drafts WHERE channel = ?1 AND thread = ?2",
+                    params![channel, thread],
+                )?,
+            }
+        }
+        Changed::Used(glyph, used) => tx.execute(
+            "INSERT OR REPLACE INTO emoji_used (glyph, uses, last_ms) VALUES (?1, ?2, ?3)",
+            params![glyph, used.uses, used.last_ms],
+        )?,
+        Changed::Tone(tone) => tx.execute(
+            "INSERT OR REPLACE INTO emoji_tone (one, tone) VALUES (1, ?1)",
+            [tone.number()],
+        )?,
+    };
+    Ok(())
 }
 
 fn upsert(tx: &Transaction<'_>, row: &Row) -> Result<(), CacheError> {
@@ -256,6 +353,20 @@ fn upsert(tx: &Transaction<'_>, row: &Row) -> Result<(), CacheError> {
     let Some((kind, id)) = key(row) else {
         return Ok(());
     };
+    if let Row::ChannelRead(read) = row
+        && !read.back
+    {
+        // As the model has it: reading goes back only when someone marked a message unread.
+        let kept: Option<Vec<u8>> = tx
+            .prepare_cached("SELECT payload FROM rows WHERE kind = ?1 AND id = ?2")?
+            .query_row(params![kind, id.as_bytes().as_slice()], |row| row.get(0))
+            .optional()?;
+        if let Some(Ok(Row::ChannelRead(kept))) = kept.map(|kept| decode_row(&kept))
+            && kept.up_to > read.up_to
+        {
+            return Ok(());
+        }
+    }
     tx.prepare_cached("INSERT OR REPLACE INTO rows (kind, id, payload) VALUES (?1, ?2, ?3)")?
         .execute(params![kind, id.as_bytes().as_slice(), encode_row(row)?])?;
     Ok(())

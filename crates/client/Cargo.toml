@@ -13,6 +13,7 @@ getrandom.workspace = true
 jiff.workspace = true
 keyring-core.workspace = true
 domain.workspace = true
+emojis.workspace = true
 protocol.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true

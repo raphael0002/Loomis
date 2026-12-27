@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    Actor, ChannelId, DomainError, MembershipStatus, Permission, RoleKind, UserId, allowed,
-    can_run_workspace,
+    Actor, ChannelId, DomainError, MembershipStatus, MessageId, Permission, RoleKind, UserId,
+    allowed, can_run_workspace,
 };
 
 /// Longest message, in characters.
@@ -31,6 +31,18 @@ pub const UNSENT_FILE_DAYS: i32 = 7;
 pub const UNSENT_FILES_MAX: i64 = 100;
 /// The bytes of those together: two messages full of the largest files.
 pub const UNSENT_BYTES_MAX: i64 = 1024 * 1024 * 1024;
+/// Most different emoji on one message.
+pub const REACTIONS_PER_MESSAGE_MAX: usize = 20;
+/// Most pinned messages of one channel.
+pub const PINS_MAX: i64 = 250;
+/// Most channels and people a message is passed on to at once.
+pub const FORWARD_MAX: usize = 5;
+/// Telling more people than this at once asks first.
+pub const SHOUT_ASKS_ABOVE: usize = 10;
+/// How long one person's messages in a row go under one heading.
+pub const GROUPED_MS: i64 = 7 * 60 * 1000;
+/// How far ahead a channel can be muted: a year.
+pub const MUTE_MAX_MS: i64 = 366 * 24 * 60 * 60 * 1000;
 /// How long "is typing" stays after the last word of it.
 pub const TYPING_MS: i64 = 6_000;
 
@@ -68,6 +80,33 @@ impl Notify {
     }
 }
 
+/// Who writes in a channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub enum Writers {
+    /// The people chosen for it, whoever made it and whoever runs the workspace.
+    Chosen,
+    /// Whoever reads it.
+    #[default]
+    #[serde(other)]
+    Everyone,
+}
+
+/// Whom a message tells besides the people it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Shout {
+    /// Everyone in the channel.
+    Everyone,
+    /// Those of them who are online.
+    Here,
+}
+
+impl Shout {
+    /// Whether it tells someone who is `online` like this; being away is not being here.
+    pub const fn reaches(self, online: Online) -> bool {
+        matches!(self, Self::Everyone) || matches!(online, Online::Active)
+    }
+}
+
 /// Whether a person is online, never stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 pub enum Online {
@@ -82,6 +121,28 @@ pub enum Online {
 pub struct Room {
     pub kind: ChannelKind,
     pub member: bool,
+    /// They are among those who write, which is everyone unless [`Writers::Chosen`].
+    pub writes: bool,
+}
+
+impl Room {
+    /// One where everybody writes.
+    pub const fn new(kind: ChannelKind, member: bool) -> Self {
+        Self {
+            kind,
+            member,
+            writes: true,
+        }
+    }
+
+    /// `chosen` is whether this person was chosen to write or made the channel.
+    #[must_use]
+    pub fn written_by(self, writers: Writers, chosen: bool) -> Self {
+        Self {
+            writes: writers == Writers::Everyone || chosen,
+            ..self
+        }
+    }
 }
 
 /// Reading a channel, its people and its files. A guest reads only what is meant for guests, also
@@ -99,6 +160,14 @@ pub fn can_read_channel(actor: &Actor, room: Room) -> bool {
 pub fn can_post(actor: &Actor, room: Room) -> bool {
     can_read_channel(actor, room)
         && (room.kind != ChannelKind::Public || allowed(actor, Permission::PostPublicly))
+        && (room.writes || can_run_workspace(actor))
+}
+
+/// Telling everyone in a channel at once.
+pub fn can_shout(actor: &Actor, room: Room) -> bool {
+    can_post(actor, room)
+        && room.kind != ChannelKind::Direct
+        && allowed(actor, Permission::TellEveryone)
 }
 
 /// Making a channel. A direct one opens with [`can_open_direct`] instead.
@@ -185,6 +254,17 @@ pub fn can_see_online(actor: &Actor, shares_channel: bool) -> bool {
     actor.status == MembershipStatus::Active && (!actor.kind.guest() || shares_channel)
 }
 
+/// Whether a message in `thread`, or in the channel itself, may reply to `to`, which is in
+/// `its_thread`: both stand in the same place, and a thread begins with the message it is about.
+pub fn can_reply(thread: Option<MessageId>, to: MessageId, its_thread: Option<MessageId>) -> bool {
+    its_thread == thread || thread == Some(to)
+}
+
+/// Whether a channel can be muted until then.
+pub const fn can_mute(until_ms: i64, now_ms: i64) -> bool {
+    until_ms <= now_ms.saturating_add(MUTE_MAX_MS)
+}
+
 /// Set in the id of every direct channel. In others this bit belongs to the time they were made,
 /// and stays unset for thousands of years.
 const DIRECT: u128 = 1 << 127;
@@ -261,15 +341,16 @@ pub fn channel_topic(raw: &str) -> Result<&str, DomainError> {
     }
 }
 
-/// What a message can be answered with, in the picker's order; the first three are the quick ones.
+/// What a message is answered with until this person has their own favourites; the first three are
+/// the quick ones. Any other emoji works too, see [`message_emoji`].
 pub const MESSAGE_EMOJI: [&str; 32] = [
     "👍", "✅", "🎉", "❤️", "😄", "👀", "🙏", "🚀", "💯", "🔥", "👏", "🤔", "😅", "😮", "😢", "💡",
     "⭐", "⚠️", "❌", "➕", "📌", "📎", "📅", "⏰", "🐛", "🧪", "🎨", "💰", "📈", "☕", "🌱", "🏁",
 ];
 
-/// `raw` if it is one of [`MESSAGE_EMOJI`].
+/// The emoji `raw` is, as it is stored.
 pub fn message_emoji(raw: &str) -> Option<&'static str> {
-    MESSAGE_EMOJI.into_iter().find(|&emoji| emoji == raw)
+    emojis::get(raw).map(emojis::Emoji::as_str)
 }
 
 /// Endings a computer runs when the file is opened.

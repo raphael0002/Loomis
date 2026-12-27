@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(DISTINCT emoji) AS \"others!\" FROM message_reactions\n                   WHERE message_id = $1 AND emoji <> $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "others!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "fd74391d95d90ec922084d937662e77a09e8cf12521b1e301c64153751f3c03a"
+}

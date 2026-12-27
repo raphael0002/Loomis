@@ -1,6 +1,7 @@
 //! Chat on the wire: channels, their people, messages, and what is only live.
 use domain::{
-    AttachmentId, ChannelId, ChannelKind, IssueId, MessageId, NotificationId, Notify, UserId,
+    AttachmentId, ChannelId, ChannelKind, IssueId, MessageId, NotificationId, Notify, Shout,
+    UserId, Writers,
 };
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +18,8 @@ pub struct ChannelRow {
     pub created_ms: i64,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default)]
+    pub writers: Writers,
 }
 
 /// Someone in a channel; everyone who reads the channel gets it.
@@ -26,6 +29,9 @@ pub struct ChannelMemberRow {
     pub user: UserId,
     #[serde(default)]
     pub removed: bool,
+    /// Chosen to write where [`Writers::Chosen`] do.
+    #[serde(default)]
+    pub writes: bool,
 }
 
 /// How far someone has read; only they get it, and in a direct channel the other person too.
@@ -35,6 +41,9 @@ pub struct ChannelReadRow {
     pub user: UserId,
     /// The number of the last message they read; 0 for none.
     pub up_to: i64,
+    /// They marked it unread from there: it counts although it is lower than before.
+    #[serde(default)]
+    pub back: bool,
 }
 
 /// What someone hears about a channel; only they get it.
@@ -43,6 +52,9 @@ pub struct ChannelNotifyRow {
     pub channel: ChannelId,
     pub user: UserId,
     pub notify: Notify,
+    /// Until then they hear nothing about it. Server time, milliseconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muted_until_ms: Option<i64>,
 }
 
 /// A message with everything on it, so one row always shows it as it is now. A deleted one keeps
@@ -59,6 +71,14 @@ pub struct MessageRow {
     /// The message this one answers, itself not an answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<MessageId>,
+    /// The message it replies to: in the same channel, and in the same thread if it is in one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<MessageId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shout: Option<Shout>,
+    /// What happened, for a line that nobody wrote; `text` says it for apps that do not know it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<MessageEvent>,
     /// Server time, milliseconds since 1970.
     pub created_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,6 +128,8 @@ impl MessageRow {
             text: String::new(),
             edited_ms: None,
             deleted: true,
+            reply_to: None,
+            shout: None,
             mentions: Vec::new(),
             files: Vec::new(),
             card: None,
@@ -118,6 +140,16 @@ impl MessageRow {
             ..self
         }
     }
+}
+
+/// Something that happened in a channel. It tells nobody and counts as nothing unread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MessageEvent {
+    /// The author pinned the message in `reply_to`.
+    Pin,
+    /// An event from a newer server.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A file on a message (metadata only; bytes come through a signed link).
@@ -139,7 +171,7 @@ pub struct Mark {
 /// Everyone who answered a message with one emoji.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageReaction {
-    /// One of `domain::MESSAGE_EMOJI`.
+    /// One `domain::message_emoji` knows.
     pub emoji: String,
     pub users: Vec<UserId>,
 }
@@ -153,6 +185,12 @@ pub struct SharedMessage {
     pub author: UserId,
     /// What it said when it was passed on.
     pub text: String,
+    /// When it was written. Server time, milliseconds since 1970; `None` from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_ms: Option<i64>,
+    /// Its files; whoever reads the message that passes it on may open them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<MessageFile>,
 }
 
 /// A message someone keeps for later; only they get it.
@@ -173,6 +211,8 @@ pub enum ChatNoticeKind {
     Mention,
     /// It answers their message.
     Reply,
+    /// It tells everyone in the channel, or those who are online.
+    Shout,
     /// A kind from a newer server.
     #[serde(other)]
     Unknown,

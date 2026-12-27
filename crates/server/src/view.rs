@@ -168,13 +168,14 @@ impl View {
             Row::Channel(channel) => self.sees_channel(channel.id),
             Row::ChannelMember(member) => self.sees_channel(member.channel),
             Row::Message(message) => self.sees_channel(message.channel),
-            // Private to its person; in a direct channel the other one sees what was read.
+            // Private to its person; in a direct channel the other one sees what was read, but not
+            // that it was marked unread.
             Row::ChannelRead(read) => {
                 let other = self
                     .channels
                     .get(&read.channel)
                     .and_then(|&(_, other)| other);
-                (read.user == self.actor.user || other == Some(read.user))
+                (read.user == self.actor.user || (other == Some(read.user) && !read.back))
                     && self.sees_channel(read.channel)
             }
             Row::ChannelNotify(row) => self.owns_in(row.user, row.channel),
@@ -392,7 +393,8 @@ async fn channels(
     user: UserId,
 ) -> Result<HashMap<ChannelId, (Room, Option<UserId>)>, DbError> {
     let found = sqlx::query!(
-        r#"SELECT c.id, c.kind, cm.user_id IS NOT NULL AS "member!",
+        r#"SELECT c.id, c.kind, c.writers, cm.user_id IS NOT NULL AS "member!",
+               c.creator_id = $1 OR coalesce(cm.writes, false) AS "chosen!",
                CASE c.first_id WHEN $1 THEN c.second_id ELSE c.first_id END AS other
            FROM channels c
            LEFT JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = $1
@@ -402,10 +404,8 @@ async fn channels(
     .fetch_all(&mut **tx)
     .await?;
     let channels = found.into_iter().map(|channel| {
-        let room = Room {
-            kind: chat::channel_kind(&channel.kind)?,
-            member: channel.member,
-        };
+        let room = Room::new(chat::channel_kind(&channel.kind)?, channel.member)
+            .written_by(chat::writers(&channel.writers)?, channel.chosen);
         let other = channel.other.map(UserId::from_uuid);
         Ok((ChannelId::from_uuid(channel.id), (room, other)))
     });

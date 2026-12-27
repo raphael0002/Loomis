@@ -1158,6 +1158,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "domain",
+ "emojis",
  "futures-util",
  "getrandom 0.4.4",
  "jiff 1.1.1",
@@ -1781,6 +1782,7 @@ dependencies = [
 name = "domain"
 version = "0.2.1"
 dependencies = [
+ "emojis",
  "proptest",
  "serde",
  "thiserror 2.0.21",
@@ -1850,6 +1852,15 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "vswhom",
  "winreg",
+]
+
+[[package]]
+name = "emojis"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "589871e639330783bc20ad89d32ac1b049e02c273d96c907ca27478c8bc674a2"
+dependencies = [
+ "phf 0.13.1",
 ]
 
 [[package]]

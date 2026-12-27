@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT c.kind, c.creator_id, c.archived_at IS NOT NULL AS \"archived!\",\n                   EXISTS (SELECT 1 FROM channel_members cm\n                           WHERE cm.channel_id = c.id AND cm.user_id = $2) AS \"member!\"\n               FROM channels c WHERE c.id = $1",
+  "query": "SELECT c.kind, c.creator_id, c.writers, c.archived_at IS NOT NULL AS \"archived!\",\n                   cm.user_id IS NOT NULL AS \"member!\", coalesce(cm.writes, false) AS \"chosen!\"\n               FROM channels c\n               LEFT JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = $2\n               WHERE c.id = $1",
   "describe": {
     "columns": [
       {
@@ -27,13 +27,30 @@
       },
       {
         "ordinal": 2,
+        "name": "writers",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "channels",
+            "name": "writers"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "archived!",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "member!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "chosen!",
         "type_info": "Bool",
         "origin": "Expression"
       }
@@ -47,9 +64,11 @@
     "nullable": [
       false,
       false,
+      false,
+      null,
       null,
       null
     ]
   },
-  "hash": "7093e40622a7db1dd1f32659bc4c50761ca45390754858581e2025512eb66c40"
+  "hash": "d6065d5882cfa3fa28df3408342ea3f9b841a0a9ec5e79ee7da44fdcd33b4b45"
 }

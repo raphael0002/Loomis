@@ -27,9 +27,12 @@ impl Write {
                 name,
                 description,
                 rights,
+                known,
             } => {
-                self.save_role(id, copy_of, name.trim(), description.trim(), rights)
-                    .await
+                // An app that does not say knows what the first one with roles did.
+                let known = known.unwrap_or(Permission::FIRST);
+                let words = (name.trim(), description.trim());
+                self.save_role(id, copy_of, words, rights, known).await
             }
             Op::AssignRole { user, role } => {
                 let role = self.role(role).await?;
@@ -116,9 +119,9 @@ impl Write {
         &mut self,
         id: RoleId,
         copy_of: Option<RoleId>,
-        name: &str,
-        description: &str,
+        (name, description): (&str, &str),
         rights: Rights,
+        known: usize,
     ) -> Result<(), MutationError> {
         let fits = !name.is_empty()
             && name.chars().count() <= ROLE_NAME_MAX
@@ -126,11 +129,13 @@ impl Write {
         if !fits {
             return Err(reject(RejectCode::Invalid));
         }
-        let (kind, old) = if let Some(copied) = copy_of {
-            (self.role(copied).await?.kind.copied(), Rights::default())
+        let from = self.role(copy_of.unwrap_or(id)).await?;
+        // What the app does not know stays as it is.
+        let rights = rights.as_known(known, &from.rights);
+        let (kind, old) = if copy_of.is_some() {
+            (from.kind.copied(), Rights::default())
         } else {
-            let role = self.role(id).await?;
-            (role.kind, role.rights)
+            (from.kind, from.rights)
         };
         if !can_save_role(&self.actor.rights, kind, &old, &rights) {
             return Err(reject(RejectCode::Forbidden));

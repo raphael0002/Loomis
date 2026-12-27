@@ -6,7 +6,8 @@
 use std::{
     collections::{HashSet, VecDeque},
     sync::{
-        Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
+        Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
+        TryLockError,
         atomic::{AtomicI64, Ordering},
     },
     thread::JoinHandle,
@@ -43,6 +44,8 @@ use uuid::Uuid;
 use crate::{
     auth::{Auth, AuthError, mime_for},
     cache::{Cache, CacheError},
+    device::{Device, Draft},
+    emoji::Tone,
     model::{InsightsOf, Model, Page, touches},
 };
 
@@ -135,6 +138,7 @@ pub enum EngineError {
 }
 
 struct Shared {
+    device: Arc<Mutex<Device>>,
     /// Written only through `Shared::model`, which never queues for the lock.
     model: RwLock<Model>,
     status: watch::Sender<Status>,
@@ -158,6 +162,10 @@ impl Shared {
 
     fn read(&self) -> RwLockReadGuard<'_, Model> {
         self.model.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn device(&self) -> MutexGuard<'_, Device> {
+        self.device.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn changed(&self) {
@@ -228,6 +236,8 @@ enum Command {
     Typing(ChannelId, Option<MessageId>),
     /// Away from this computer, or back.
     Away(bool),
+    /// Something of `Shared::device` changed, for the cache.
+    Keep,
 }
 
 /// The conversation and the thread on screen.
@@ -316,7 +326,9 @@ impl Engine {
             cache.replace(&[], 0)?;
             (Vec::new(), 0)
         };
-        let mut model = Model::new(config.user, rows, cursor);
+        // As with the outbox: what cannot be read must not keep the app from opening.
+        let device = Arc::new(Mutex::new(cache.device().unwrap_or_default()));
+        let mut model = Model::on(Arc::clone(&device), config.user, rows, cursor);
         // A damaged outbox must not keep the app from opening; its writes are lost either way.
         let (queued, lost) = cache.queued().unwrap_or((Vec::new(), true));
         for mutation in queued {
@@ -330,6 +342,7 @@ impl Engine {
             version: 0,
         });
         let shared = Arc::new(Shared {
+            device,
             model: RwLock::new(model),
             status,
             heard_ms: AtomicI64::new(0),
@@ -517,6 +530,53 @@ impl Engine {
     /// Call as this user types a message: others see it, at most every few seconds.
     pub fn typing(&self, channel: ChannelId, thread: Option<MessageId>) {
         self.tell(Command::Typing(channel, thread));
+    }
+
+    /// What this person began to write in a channel, or in a thread of it, on this device.
+    pub fn draft(&self, channel: ChannelId, thread: Option<MessageId>) -> Option<Draft> {
+        self.shared.device().draft((channel, thread))
+    }
+
+    /// Keeps what this person has written so far, for this device only; `None`, or a draft with
+    /// neither text nor a message it replies to, once it is sent or given up. Cheap enough for
+    /// every letter: the disk is written elsewhere.
+    pub fn save_draft(&self, channel: ChannelId, thread: Option<MessageId>, draft: Option<Draft>) {
+        let mark = self.on_device(|device| device.set_draft((channel, thread), draft));
+        if mark {
+            self.shared.changed();
+        }
+    }
+
+    /// The emoji this person uses most, most used first, filled up with common ones; in their
+    /// skin tone.
+    pub fn often_used(&self) -> Vec<String> {
+        self.shared.device().often_used()
+    }
+
+    /// Counts `glyph` for [`Engine::often_used`]: call when it is picked or reacted with.
+    pub fn used_emoji(&self, glyph: &str) {
+        self.on_device(|device| device.use_emoji(glyph, crate::now_ms()));
+    }
+
+    /// The skin tone this person picked on this device.
+    pub fn tone(&self) -> Tone {
+        self.shared.device().tone()
+    }
+
+    pub fn set_tone(&self, tone: Tone) {
+        self.on_device(|device| device.set_tone(tone));
+    }
+
+    /// Changes what this device keeps, and has the sync thread write it down.
+    fn on_device<T>(&self, change: impl FnOnce(&mut Device) -> T) -> T {
+        let (done, tell) = {
+            let mut device = self.shared.device();
+            (change(&mut device), device.tells())
+        };
+        if tell {
+            self.tell(Command::Keep);
+        }
+        done
     }
 
     /// Call when this user has not touched the computer for a while, and when they are back.
@@ -823,6 +883,18 @@ impl SyncTask {
         result
     }
 
+    /// Writes down what changed on this device. What the disk refuses goes along with the next.
+    fn keep_device(&mut self) {
+        let changes = self.shared.device().take_unkept();
+        if changes.is_empty() {
+            return;
+        }
+        let kept = self.cache.keep_device(&changes);
+        if self.saved(kept).is_err() {
+            self.shared.device().not_kept(&changes);
+        }
+    }
+
     /// Takes an answered write out of the outbox. Should the disk refuse, it is sent again on
     /// the next start and answered again: an applied one by its receipt, a refused one refused.
     fn answered(&mut self, mutation: Uuid) {
@@ -851,6 +923,7 @@ impl SyncTask {
 
     /// On close: writes still in the channel go to the outbox, to be sent on the next start.
     fn keep_the_rest(&mut self) {
+        self.keep_device();
         while let Ok(command) = self.inbox.try_recv() {
             if let Command::Send(mutation) = command {
                 self.keep(&mutation);
@@ -930,6 +1003,7 @@ impl SyncTask {
                         return true;
                     }
                     Some(Command::Older(..) | Command::Messages(..) | Command::Typing(..)) => {}
+                    Some(Command::Keep) => self.keep_device(),
                     Some(Command::Chat(chat)) => self.chat = chat,
                     Some(Command::Away(away)) => self.away = away,
                     Some(Command::Watch(issue)) => self.watching = issue,
@@ -1045,6 +1119,7 @@ impl SyncTask {
                     | Command::Messages(..)
                     | Command::Typing(..),
                 ) => {}
+                Some(Command::Keep) => self.keep_device(),
                 Some(Command::Chat(chat)) => self.chat = chat,
                 Some(Command::Away(away)) => self.away = away,
                 Some(Command::Send(mutation)) => self.keep(&mutation),
@@ -1144,19 +1219,14 @@ impl SyncTask {
                             return why_closed(socket).await;
                         }
                     }
-                    Some(
-                        command @ (Command::Chat(_)
-                        | Command::Messages(..)
-                        | Command::Typing(..)
-                        | Command::Away(_)),
-                    ) => {
-                        if self.tell_chat(socket, command).await.is_err() {
-                            return why_closed(socket).await;
-                        }
-                    }
                     Some(Command::Insights(scopes)) => {
                         self.insights.watch(scopes);
                         if self.ask_insights(socket).await.is_err() {
+                            return why_closed(socket).await;
+                        }
+                    }
+                    Some(command) => {
+                        if self.tell_chat(socket, command).await.is_err() {
                             return why_closed(socket).await;
                         }
                     }
@@ -1169,6 +1239,13 @@ impl SyncTask {
     /// Hands on notifications this device sees for the first time, or renewed, unread.
     fn announce(&self, fresh: &[Change]) {
         let model = self.shared.read();
+        let told: HashSet<MessageId> = fresh
+            .iter()
+            .filter_map(|change| match &change.row {
+                Row::ChatNotice(notice) => Some(notice.message),
+                _ => None,
+            })
+            .collect();
         for change in fresh {
             let known = match &change.row {
                 Row::Notification(row) if !row.read => {
@@ -1183,7 +1260,7 @@ impl SyncTask {
                 let _ = self.arrived.send(change.row.clone());
             }
             if let Row::Message(message) = &change.row
-                && model.rings(message)
+                && model.rings(message, told.contains(&message.id))
             {
                 let _ = self.rang.send(message.clone());
             }
@@ -1204,6 +1281,10 @@ impl SyncTask {
     /// Sends what a chat command asks for; none of it is kept for later.
     async fn tell_chat(&mut self, socket: &mut Socket, command: Command) -> Result<(), Unsent> {
         let message = match command {
+            Command::Keep => {
+                self.keep_device();
+                return Ok(());
+            }
             Command::Chat(chat) => {
                 let same = self.chat == chat;
                 self.chat = chat;

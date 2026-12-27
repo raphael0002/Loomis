@@ -3,7 +3,7 @@
 //! titles, no message text, no money. Nothing waits for it, and what a restart loses is still in
 //! the Inbox.
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     convert::Infallible,
     sync::Arc,
     time::{Duration, Instant},
@@ -387,7 +387,10 @@ async fn pushes(
 
 /// An answer rings through its notice, if at all.
 const fn new_to_channel(message: &MessageRow) -> bool {
-    message.thread.is_none() && message.edited_ms.is_none() && !message.deleted
+    message.thread.is_none()
+        && message.event.is_none()
+        && message.edited_ms.is_none()
+        && !message.deleted
 }
 
 async fn ring(tx: &mut Tx, row: &Row) -> Result<Option<Ring>, DbError> {
@@ -417,6 +420,11 @@ async fn ring(tx: &mut Tx, row: &Row) -> Result<Option<Ring>, DbError> {
             let kind = match row.kind {
                 ChatNoticeKind::Mention => "mention",
                 ChatNoticeKind::Reply => "reply",
+                // Phones of version 0.2 say nothing for a kind they do not know.
+                ChatNoticeKind::Shout => {
+                    data.insert("shout", "true".into());
+                    "message"
+                }
                 ChatNoticeKind::Unknown => return Ok(None),
             };
             data.insert("kind", kind.into());
@@ -474,26 +482,28 @@ async fn task(tx: &mut Tx, issue: IssueId) -> Result<String, DbError> {
 }
 
 /// Who hears every message of this one's channel and has not read it, and whether the channel is
-/// between two people. Those it mentions hear of it through their notice.
+/// between two people. Those it mentions, answers or shouts to hear of it through their notice.
 async fn listeners(tx: &mut Tx, message: &MessageRow) -> Result<(Vec<UserId>, bool), DbError> {
     let members = sqlx::query!(
-        "SELECT cm.user_id, cm.notify, c.kind FROM channel_members cm \
-         JOIN channels c ON c.id = cm.channel_id \
-         WHERE cm.channel_id = $1 AND cm.user_id <> $2 AND cm.read_up_to < $3",
+        r#"SELECT cm.user_id, cm.notify, c.kind,
+               coalesce(cm.muted_until > now(), false) AS "muted!"
+           FROM channel_members cm JOIN channels c ON c.id = cm.channel_id
+           WHERE cm.channel_id = $1 AND cm.user_id <> $2 AND cm.read_up_to < $3
+             AND NOT EXISTS (SELECT 1 FROM notifications n
+                             WHERE n.message_id = $4 AND n.user_id = cm.user_id)"#,
         message.channel.as_uuid(),
         message.author.as_uuid(),
-        message.number
+        message.number,
+        message.id.as_uuid()
     )
     .fetch_all(&mut **tx)
     .await?;
-    let mentioned: HashSet<UserId> = message.mentions.iter().copied().collect();
     let mut users = Vec::with_capacity(members.len());
     let mut direct = false;
     for member in members {
         direct = chat::channel_kind(&member.kind)? == ChannelKind::Direct;
-        let user = UserId::from_uuid(member.user_id);
-        if chat::notify(&member.notify)?.rings(false) && !mentioned.contains(&user) {
-            users.push(user);
+        if chat::hears(&member.notify, member.muted)?.rings(false) {
+            users.push(UserId::from_uuid(member.user_id));
         }
     }
     Ok((users, direct))

@@ -1,0 +1,37 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT pinned_at IS NOT NULL AS \"pinned!\",\n                   (SELECT count(*) FROM messages p\n                    WHERE p.channel_id = m.channel_id AND p.pinned_at IS NOT NULL\n                      AND p.deleted_at IS NULL) AS \"pins!\",\n                   EXISTS (SELECT 1 FROM messages e\n                           WHERE e.reply_to = m.id AND e.event = 'pin') AS \"told!\"\n               FROM messages m WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "pinned!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "pins!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "told!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "89b0a3d3cd424e8797edd581cf9ae3e1874d5c3220560e05096c7102ac70a8c6"
+}

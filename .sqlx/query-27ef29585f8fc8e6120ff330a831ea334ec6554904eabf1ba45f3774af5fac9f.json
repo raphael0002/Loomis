@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT notify, (extract(epoch FROM muted_until) * 1000)::bigint AS muted_until_ms FROM channel_members WHERE channel_id = $1 AND user_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "notify",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "channel_members",
+            "name": "notify"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "muted_until_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "27ef29585f8fc8e6120ff330a831ea334ec6554904eabf1ba45f3774af5fac9f"
+}

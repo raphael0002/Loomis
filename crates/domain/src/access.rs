@@ -38,13 +38,15 @@ pub enum Permission {
     ManageMembers,
     ManageRoles,
     ReadAudit,
+    /// Writing to everyone in a channel at once.
+    TellEveryone,
     /// A permission from a newer version; it grants nothing here.
     #[serde(other)]
     Unknown,
 }
 
 impl Permission {
-    pub const COUNT: usize = 15;
+    pub const COUNT: usize = 16;
     pub const ALL: [Self; Self::COUNT] = [
         Self::SeeProjects,
         Self::EditTasks,
@@ -61,7 +63,10 @@ impl Permission {
         Self::ManageMembers,
         Self::ManageRoles,
         Self::ReadAudit,
+        Self::TellEveryone,
     ];
+    /// What an app knows that does not say: the permissions of version 0.2.
+    pub const FIRST: usize = 15;
 
     /// The levels it can have, least first.
     pub const fn levels(self) -> &'static [Level] {
@@ -78,7 +83,8 @@ impl Permission {
             | Self::CreateChannels
             | Self::ManageMembers
             | Self::ManageRoles
-            | Self::ReadAudit => &[No, All],
+            | Self::ReadAudit
+            | Self::TellEveryone => &[No, All],
             Self::Unknown => &[No],
         }
     }
@@ -98,6 +104,7 @@ impl Permission {
                 | Self::ManageMembers
                 | Self::ManageRoles
                 | Self::ReadAudit
+                | Self::TellEveryone
         )
     }
 }
@@ -128,6 +135,18 @@ impl Rights {
             *slot = level;
         }
         self
+    }
+
+    /// These levels as an app means them that knows the first `known` permissions: the others stay
+    /// as they are in `old`.
+    #[must_use]
+    pub fn as_known(self, known: usize, old: &Self) -> Self {
+        Permission::ALL
+            .into_iter()
+            .skip(known)
+            .fold(self, |rights, permission| {
+                rights.with(permission, old.level(permission))
+            })
     }
 
     /// Every permission with its level, in `Permission::ALL` order.
@@ -262,13 +281,13 @@ impl RoleKind {
                 return Self::Owner.rights().with(Permission::ManageBilling, No);
             }
             Self::TeamLead => [
-                Team, Team, All, All, Team, Team, Team, No, No, No, All, All, No, No, No,
+                Team, Team, All, All, Team, Team, Team, No, No, No, All, All, No, No, No, All,
             ],
             Self::Member => [
-                Team, Team, All, No, Own, No, Own, No, No, No, All, All, No, No, No,
+                Team, Team, All, No, Own, No, Own, No, No, No, All, All, No, No, No, No,
             ],
             Self::Guest => [
-                Team, Own, No, No, No, No, No, No, No, No, No, No, No, No, No,
+                Team, Own, No, No, No, No, No, No, No, No, No, No, No, No, No, No,
             ],
             Self::Custom | Self::CustomGuest => [No; Permission::COUNT],
         })

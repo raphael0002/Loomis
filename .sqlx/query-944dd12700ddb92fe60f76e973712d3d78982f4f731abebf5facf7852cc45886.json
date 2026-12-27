@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT f.channel_id AS \"channel_id!\", f.uploader_id, f.message_id,\n               m.deleted_at IS NOT NULL AS \"deleted!\"\n           FROM attachments f LEFT JOIN messages m ON m.id = f.message_id\n           WHERE f.id = $1 AND f.channel_id IS NOT NULL",
+  "query": "SELECT f.channel_id AS \"channel_id!\", f.uploader_id, f.message_id,\n               m.deleted_at IS NOT NULL AS \"deleted!\",\n               ARRAY(SELECT DISTINCT p.channel_id FROM messages p\n                     WHERE p.shared_id = m.id AND p.deleted_at IS NULL) AS \"passed_to!\"\n           FROM attachments f LEFT JOIN messages m ON m.id = f.message_id\n           WHERE f.id = $1 AND f.channel_id IS NOT NULL",
   "describe": {
     "columns": [
       {
@@ -41,6 +41,12 @@
         "name": "deleted!",
         "type_info": "Bool",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "passed_to!",
+        "type_info": "UuidArray",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -52,8 +58,9 @@
       true,
       false,
       true,
+      null,
       null
     ]
   },
-  "hash": "363c48f7be859d8b0a31cd1461ab45c879708a21bbc6d70de600b09926206815"
+  "hash": "944dd12700ddb92fe60f76e973712d3d78982f4f731abebf5facf7852cc45886"
 }

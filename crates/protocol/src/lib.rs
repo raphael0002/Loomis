@@ -21,7 +21,8 @@ pub use auth::{
 };
 pub use chat::{
     ChannelMemberRow, ChannelNotifyRow, ChannelReadRow, ChannelRow, ChatNoticeKind, ChatNoticeRow,
-    Mark, MessageFile, MessageReaction, MessageRow, MessageScope, SavedMessageRow, SharedMessage,
+    Mark, MessageEvent, MessageFile, MessageReaction, MessageRow, MessageScope, SavedMessageRow,
+    SharedMessage,
 };
 pub use codec::{
     MAX_DEPTH, MAX_FRAME, ProtocolError, decode, decode_mutation, decode_row, encode,

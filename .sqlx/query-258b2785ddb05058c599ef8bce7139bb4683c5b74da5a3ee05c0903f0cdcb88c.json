@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT m.id, m.channel_id, m.author_id, m.number, m.thread_id, m.body, m.card_id,\n               (extract(epoch FROM m.created_at) * 1000)::bigint AS \"created_ms!\",\n               (extract(epoch FROM m.edited_at) * 1000)::bigint AS edited_ms,\n               m.deleted_at IS NOT NULL AS \"deleted!\",\n               m.pinned_by, (extract(epoch FROM m.pinned_at) * 1000)::bigint AS pinned_ms,\n               m.decided_by, (extract(epoch FROM m.decided_at) * 1000)::bigint AS decided_ms,\n               s.id AS \"shared_id?\", s.channel_id AS \"shared_channel?\",\n               s.author_id AS \"shared_author?\", m.shared_body,\n               ARRAY(SELECT user_id FROM message_mentions WHERE message_id = m.id\n                     ORDER BY user_id) AS \"mentions!\",\n               (SELECT count(*) FROM messages a\n                WHERE a.thread_id = m.id AND a.deleted_at IS NULL) AS \"replies!\",\n               (SELECT (extract(epoch FROM max(a.created_at)) * 1000)::bigint FROM messages a\n                WHERE a.thread_id = m.id AND a.deleted_at IS NULL) AS last_reply_ms,\n               ARRAY(SELECT a.author_id FROM messages a\n                     WHERE a.thread_id = m.id AND a.deleted_at IS NULL\n                     GROUP BY a.author_id ORDER BY min(a.number) LIMIT 5) AS \"repliers!\"\n           FROM messages m\n           LEFT JOIN messages s ON s.id = m.shared_id AND s.deleted_at IS NULL\n           WHERE m.id = ANY($1) ORDER BY m.number",
+  "query": "SELECT m.id, m.channel_id, m.author_id, m.number, m.thread_id, m.body, m.card_id,\n               (extract(epoch FROM m.created_at) * 1000)::bigint AS \"created_ms!\",\n               (extract(epoch FROM m.edited_at) * 1000)::bigint AS edited_ms,\n               m.deleted_at IS NOT NULL AS \"deleted!\",\n               m.pinned_by, (extract(epoch FROM m.pinned_at) * 1000)::bigint AS pinned_ms,\n               m.decided_by, (extract(epoch FROM m.decided_at) * 1000)::bigint AS decided_ms,\n               s.id AS \"shared_id?\", s.channel_id AS \"shared_channel?\",\n               s.author_id AS \"shared_author?\", m.shared_body,\n               (extract(epoch FROM s.created_at) * 1000)::bigint AS shared_ms,\n               m.reply_to, m.shout, m.event,\n               ARRAY(SELECT user_id FROM message_mentions WHERE message_id = m.id\n                     ORDER BY user_id) AS \"mentions!\",\n               (SELECT count(*) FROM messages a\n                WHERE a.thread_id = m.id AND a.deleted_at IS NULL\n                  AND a.event IS NULL) AS \"replies!\",\n               (SELECT (extract(epoch FROM max(a.created_at)) * 1000)::bigint FROM messages a\n                WHERE a.thread_id = m.id AND a.deleted_at IS NULL\n                  AND a.event IS NULL) AS last_reply_ms,\n               ARRAY(SELECT a.author_id FROM messages a\n                     WHERE a.thread_id = m.id AND a.deleted_at IS NULL AND a.event IS NULL\n                     GROUP BY a.author_id ORDER BY min(a.number) LIMIT 5) AS \"repliers!\"\n           FROM messages m\n           LEFT JOIN messages s ON s.id = m.shared_id AND s.deleted_at IS NULL\n           WHERE m.id = ANY($1) ORDER BY m.number",
   "describe": {
     "columns": [
       {
@@ -178,24 +178,63 @@
       },
       {
         "ordinal": 18,
+        "name": "shared_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 19,
+        "name": "reply_to",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "reply_to"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "shout",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "shout"
+          }
+        }
+      },
+      {
+        "ordinal": 21,
+        "name": "event",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "event"
+          }
+        }
+      },
+      {
+        "ordinal": 22,
         "name": "mentions!",
         "type_info": "UuidArray",
         "origin": "Expression"
       },
       {
-        "ordinal": 19,
+        "ordinal": 23,
         "name": "replies!",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 20,
+        "ordinal": 24,
         "name": "last_reply_ms",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 21,
+        "ordinal": 25,
         "name": "repliers!",
         "type_info": "UuidArray",
         "origin": "Expression"
@@ -226,10 +265,14 @@
       false,
       true,
       null,
+      true,
+      true,
+      true,
+      null,
       null,
       null,
       null
     ]
   },
-  "hash": "96467ff6deda007b828a0aaf2a0c3c4d3d43ad1b8492e09bb19cdbebc55e2790"
+  "hash": "258b2785ddb05058c599ef8bce7139bb4683c5b74da5a3ee05c0903f0cdcb88c"
 }
