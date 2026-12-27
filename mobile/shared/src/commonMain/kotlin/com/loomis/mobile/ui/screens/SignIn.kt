@@ -74,7 +74,7 @@ private enum class Step { Ways, Address, Waiting }
 /** An address as people say it. The core completes and checks what was typed. */
 private fun serverName(address: String) = address.substringAfter("://").trimEnd('/')
 
-/** The ways in at the hosted server, or at the team's own; then the browser. */
+/** The ways in at the hosted server, or at the team's own; then Google's sheet or a page of the browser. */
 @Composable
 internal fun SignInScreen(loomis: Loomis, session: Session.SignedOut) {
     val scope = rememberCoroutineScope()
@@ -175,7 +175,7 @@ internal fun SignInScreen(loomis: Loomis, session: Session.SignedOut) {
                             TextAction("Back", { step = Step.Ways }, Modifier.align(Alignment.CenterHorizontally))
                         }
                         Step.Waiting -> {
-                            Lead("Finish signing in in your browser, then come back here.")
+                            Lead("Finish signing in on the page that opened. Loomis goes on by itself.")
                             Waiting(Modifier.align(Alignment.CenterHorizontally).padding(vertical = 28.dp))
                             TextAction("Cancel", ::cancel, Modifier.align(Alignment.CenterHorizontally))
                         }

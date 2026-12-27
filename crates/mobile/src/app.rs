@@ -48,12 +48,27 @@ const ASK_MAX: usize = 50;
 /// How many emoji a search shows.
 const EMOJI_FOUND: usize = 60;
 
+/// What came of Google's account sheet.
+pub enum GoogleSheet {
+    /// An account was picked: who it is, signed by Google (an ID token).
+    Statement(String),
+    /// The person closed it.
+    Closed,
+    /// This phone cannot show it: no Google services, or no account.
+    Unavailable,
+}
+
 /// What the phone does for Rust. Called from Rust's own threads.
 pub trait Host: Send + Sync + 'static {
     fn reply(&self, id: i64, reply: &[u8]);
     fn event(&self, event: &[u8]);
     /// Opens `url` in the browser; false when it could not.
     fn browse(&self, url: &str) -> bool;
+    /// Shows Google's account sheet over the app and waits for the person. The statement is to be
+    /// made for `client_id` and hold `nonce`.
+    fn google_sheet(&self, _client_id: &str, _nonce: &str) -> GoogleSheet {
+        GoogleSheet::Unavailable
+    }
     fn secret(&self, key: &str) -> Option<String>;
     /// Keeps a secret, or drops it with `None`; false when it could not.
     fn keep(&self, key: &str, value: Option<&str>) -> bool;
@@ -117,6 +132,7 @@ impl App {
 
 const SIGN_IN: &str = "Sign in first.";
 const FILE_SENT: &str = "That file is already sent.";
+const CANCELED: &str = "Sign-in canceled.";
 
 type Answer = Result<Done, String>;
 
@@ -812,7 +828,7 @@ impl Desk {
             Call::CancelSignIn => {
                 if let Some((waiting, task)) = self.signing_in.take() {
                     task.abort();
-                    self.answer(waiting, Err("Sign-in canceled.".into()));
+                    self.answer(waiting, Err(CANCELED.into()));
                 }
                 Some(Ok(DONE))
             }
@@ -1065,12 +1081,22 @@ impl Desk {
                     Err(std::io::Error::other("no browser opened"))
                 }
             };
-            let signed = async {
-                let tokens = site.auth.sign_in(provider, &device, open).await?;
-                let me = site.auth.me(&tokens.access_token).await?;
-                Ok((tokens, me))
+            let sheet = match provider {
+                Provider::Google => ask_google(&site.auth, &host).await,
+                Provider::Microsoft | Provider::GitHub => Ok(GoogleSheet::Unavailable),
             };
-            let result = match signed.await {
+            let signed = match sheet {
+                Ok(GoogleSheet::Statement(id_token)) => {
+                    site.auth.sign_in_with_statement(id_token, &device).await
+                }
+                Ok(GoogleSheet::Unavailable) => site.auth.sign_in(provider, &device, open).await,
+                Ok(GoogleSheet::Closed) => {
+                    let _ = mail.send(Mail::SignedIn(round, id, Err(CANCELED.into())));
+                    return;
+                }
+                Err(error) => Err(error),
+            };
+            let result = match signed {
                 Ok((tokens, me)) => Ok(Box::new(SignedIn { site, tokens, me })),
                 Err(error) => Err(sign_in_error(&error)),
             };
@@ -1403,6 +1429,17 @@ fn choices(me: &Me) -> Vec<WorkspaceChoice> {
             name: space.name.clone(),
         })
         .collect()
+}
+
+/// Shows Google's account sheet, if both the server and this phone can.
+async fn ask_google(auth: &Auth, host: &Arc<dyn Host>) -> Result<GoogleSheet, AuthError> {
+    let Some((client_id, nonce)) = auth.google_sheet().await? else {
+        return Ok(GoogleSheet::Unavailable);
+    };
+    let host = Arc::clone(host);
+    // It waits for the person, so not on a thread the rest needs.
+    let shown = tokio::task::spawn_blocking(move || host.google_sheet(&client_id, &nonce));
+    Ok(shown.await.unwrap_or(GoogleSheet::Unavailable))
 }
 
 fn sign_in_error(error: &AuthError) -> String {
