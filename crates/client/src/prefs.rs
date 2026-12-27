@@ -38,6 +38,14 @@ pub struct TimerCarry {
     pub paused: bool,
 }
 
+/// A microphone or loudspeaker picked for calls. Its name is kept to show it while it is not
+/// plugged in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoundDevice {
+    pub id: String,
+    pub name: String,
+}
+
 pub struct Prefs {
     conn: Connection,
     timer_carry: Option<TimerCarry>,
@@ -51,6 +59,9 @@ pub struct Prefs {
     dark: Option<bool>,
     /// `None` until it is switched here.
     reduce_motion: Option<bool>,
+    /// `None` leaves it to the computer.
+    microphone: Option<SoundDevice>,
+    speaker: Option<SoundDevice>,
     /// In pinning order, with pinning time. Folders from older builds are ignored.
     pins: Vec<(Pin, i64)>,
 }
@@ -67,6 +78,8 @@ impl Prefs {
              CREATE TABLE IF NOT EXISTS pins (kind TEXT NOT NULL, target BLOB NOT NULL,
                  project BLOB NOT NULL, folder TEXT NOT NULL, at INTEGER NOT NULL,
                  PRIMARY KEY (kind, target)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS sound (kind TEXT PRIMARY KEY, id TEXT NOT NULL,
+                 name TEXT NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS timer_carry (one INTEGER PRIMARY KEY CHECK (one = 1),
                  issue BLOB NOT NULL, seconds INTEGER NOT NULL, paused INTEGER NOT NULL);",
         )?;
@@ -103,6 +116,19 @@ impl Prefs {
             .unwrap_or(1.0);
         let dark = setting("dark")?.filter(|dark| *dark >= 0.0);
         let reduce_motion = setting("reduce_motion")?;
+        let sound = |kind: &str| {
+            conn.query_row(
+                "SELECT id, name FROM sound WHERE kind = ?1",
+                [kind],
+                |row| {
+                    Ok(SoundDevice {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                    })
+                },
+            )
+            .optional()
+        };
         let mut prefs = Self {
             timer_carry,
             width,
@@ -111,6 +137,8 @@ impl Prefs {
             zoom,
             dark: dark.map(|dark| dark != 0.0),
             reduce_motion: reduce_motion.map(|on| on != 0.0),
+            microphone: sound("microphone")?,
+            speaker: sound("speaker")?,
             pins: load_pins(&conn)?,
             conn,
         };
@@ -177,6 +205,28 @@ impl Prefs {
         Ok(())
     }
 
+    /// The microphone picked for calls; `None` leaves it to the computer.
+    pub fn microphone(&self) -> Option<&SoundDevice> {
+        self.microphone.as_ref()
+    }
+
+    pub fn set_microphone(&mut self, device: Option<SoundDevice>) -> Result<(), CacheError> {
+        self.set_sound("microphone", device.as_ref())?;
+        self.microphone = device;
+        Ok(())
+    }
+
+    /// The loudspeaker picked for calls; `None` leaves it to the computer.
+    pub fn speaker(&self) -> Option<&SoundDevice> {
+        self.speaker.as_ref()
+    }
+
+    pub fn set_speaker(&mut self, device: Option<SoundDevice>) -> Result<(), CacheError> {
+        self.set_sound("speaker", device.as_ref())?;
+        self.speaker = device;
+        Ok(())
+    }
+
     /// Turns the auto timer on or off, for this and later runs.
     pub fn set_auto_timer(&mut self, on: bool) -> Result<(), CacheError> {
         self.set("auto_timer", f64::from(u8::from(on)))?;
@@ -191,6 +241,8 @@ impl Prefs {
         self.set_zoom(other.zoom)?;
         self.set_hidden(other.hidden)?;
         self.set_auto_timer(other.auto_timer)?;
+        self.set_microphone(other.microphone.clone())?;
+        self.set_speaker(other.speaker.clone())?;
         if let Some(width) = other.width {
             self.set_width(width)?;
         }
@@ -276,6 +328,19 @@ impl Prefs {
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
             params![key, value],
         )?;
+        Ok(())
+    }
+
+    fn set_sound(&self, kind: &str, device: Option<&SoundDevice>) -> Result<(), CacheError> {
+        match device {
+            Some(device) => self.conn.execute(
+                "INSERT OR REPLACE INTO sound (kind, id, name) VALUES (?1, ?2, ?3)",
+                params![kind, device.id, device.name],
+            )?,
+            None => self
+                .conn
+                .execute("DELETE FROM sound WHERE kind = ?1", [kind])?,
+        };
         Ok(())
     }
 

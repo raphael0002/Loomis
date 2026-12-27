@@ -310,6 +310,9 @@ impl Engine {
     pub fn start(config: Config, mut cache: Cache) -> Result<Self, EngineError> {
         let url = sync_url(&config.server, config.workspace)?;
         let auth = Auth::new(&config.server).map_err(|_| EngineError::BadUrl)?;
+        // The desktop app has two TLS libraries in it, and ends at the first secure connection
+        // when none is picked. An error means that one is.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         cache.claim(config.user)?;
         // A cache this build cannot read is refilled by a snapshot instead of blocking startup.
         let (rows, cursor) = if let Ok(loaded) = cache.load() {

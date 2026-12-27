@@ -305,7 +305,7 @@ fn current_mark(id: ElementId, p: &theme::Palette) -> impl IntoElement {
 }
 
 /// Shows `text` beside the pointer after a moment.
-fn tip(control: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div> {
+pub(super) fn tip(control: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div> {
     let text = text.into();
     control.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
 }
@@ -621,6 +621,7 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .flex_none()
         .flex()
         .flex_col()
+        .children(super::call::bar(this, &p, cx))
         .child(
             div()
                 .pt(px(2.))

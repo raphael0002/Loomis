@@ -439,7 +439,7 @@ fn about(
                 .child(text)
         };
         let edit = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
-            this.open_channel_dialog(Some(channel), window, cx);
+            this.edit_channel(channel, window, cx);
         };
         let client = details.kind == ChannelKind::Client;
         section("About", &page)

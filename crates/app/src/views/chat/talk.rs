@@ -8,7 +8,8 @@ use std::{
 use domain::{ChannelId, ChannelKind, Day, MessageId, Notify, TYPING_MS, UserId};
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, Div, ExternalPaths, FollowMode, FontWeight,
-    ListAlignment, ListOffset, ListState, Role, SharedString, Window, div, prelude::*,
+    ListAlignment, ListOffset, ListState, Role, SharedString, Stateful, Window, div, prelude::*,
+    transparent_black,
 };
 use protocol::{MessageScope, Op};
 
@@ -267,6 +268,7 @@ struct Title {
     name: String,
     line: String,
     kind: ChannelKind,
+    voice: bool,
     other: Option<(Who, domain::Online)>,
     people: Vec<Who>,
     count: usize,
@@ -295,6 +297,7 @@ fn title(model: &client::Model, chat: &Chat, channel: ChannelId) -> Option<Title
         name: channel_title(model, row),
         line,
         kind: row.kind,
+        voice: row.voice,
         other: other.map(|user| (who(model, &chat.slots, user), online(model, user))),
         people: faces.map(|user| who(model, &chat.slots, *user)).collect(),
         count: members.len(),
@@ -303,11 +306,109 @@ fn title(model: &client::Model, chat: &Chat, channel: ChannelId) -> Option<Title
     })
 }
 
-pub(super) const fn kind_icon(kind: ChannelKind) -> Icon {
+pub(super) const fn kind_icon(kind: ChannelKind, voice: bool) -> Icon {
     match kind {
+        _ if voice => Icon::Voice,
         ChannelKind::Private => Icon::DatesLocked,
         ChannelKind::Public | ChannelKind::Client | ChannelKind::Direct => Icon::Hash,
     }
+}
+
+/// Faces in the strip over a voice channel; the rest is a number.
+const FACES: usize = 6;
+
+/// `face` with a ring around it while that person speaks. The ring's room is always there.
+pub(super) fn ringed(face: Div, speaks: bool, page: &PageColors) -> Div {
+    div()
+        .flex_none()
+        .rounded_full()
+        .border_2()
+        .border_color(if speaks {
+            page.ok_fg
+        } else {
+            transparent_black().into()
+        })
+        .p(px(1.))
+        .child(face)
+}
+
+/// Who is in the call of the open voice channel, and Join or Leave.
+fn call(
+    this: &Workspace,
+    channel: ChannelId,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let speaking = this.calls.speaking(channel);
+    let people: Vec<(UserId, Who)> = this.chat.as_ref().map_or_else(Vec::new, |chat| {
+        let model = this.engine.model();
+        let users = model.in_voice(channel).into_iter();
+        users
+            .map(|user| (user, who(&model, &chat.slots, user)))
+            .collect()
+    });
+    let names: Vec<&str> = people.iter().map(|(_, who)| who.first()).collect();
+    let text = match names.as_slice() {
+        [] => "Nobody is in the call".to_owned(),
+        [one] => format!("{one} is in the call"),
+        [one, two] => format!("{one} and {two} are in the call"),
+        more => format!("{} people are in the call", more.len()),
+    };
+    let faces = people.iter().take(FACES).map(|(user, who)| {
+        let speaks = speaking.contains(user);
+        let state = if speaks { ", speaking" } else { "" };
+        div()
+            .id(SharedString::from(format!("call-face-{user}")))
+            .role(Role::Image)
+            .aria_label(format!("{}{state}", who.name))
+            .child(ringed(who.face(26., 9.5, p), speaks, &page))
+    });
+    let more = people.len().saturating_sub(FACES);
+    div()
+        .id("chat-call")
+        .debug_selector(|| "chat-call".to_owned())
+        .role(Role::Group)
+        .aria_label("Call")
+        .flex_none()
+        .min_h(px(56.))
+        .pl(px(24.))
+        .pr(px(16.))
+        .py(px(9.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .border_b_1()
+        .border_color(page.b1)
+        .bg(page.soft)
+        .when(!people.is_empty(), |row| {
+            row.child(div().flex_none().flex().gap(px(2.)).children(faces).when(
+                more > 0,
+                |faces| {
+                    faces.child(
+                        div()
+                            .pl(px(4.))
+                            .self_center()
+                            .text_size(px(12.5))
+                            .text_color(page.mu)
+                            .child(format!("+{more}")),
+                    )
+                },
+            ))
+        })
+        .child(
+            div()
+                .id("chat-call-who")
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.))
+                .text_color(page.tx2)
+                .child(text),
+        )
+        .child(this.join_button(channel, &page, cx))
 }
 
 /// What stands beside a channel's name when a client reads it too.
@@ -340,6 +441,7 @@ pub(super) fn pane(
     let title = title(&this.engine.model(), this.chat.as_ref()?, channel)?;
     let label = format!("Conversation, {}", title.name);
     let head = header(&title, room, details, p, cx);
+    let call = title.voice.then(|| call(this, channel, p, cx));
     let log = log(this, Side::Log, p, cx)?;
     let typing = typing(this, Side::Log, p);
     let composer = this.writing(Side::Log, room.tight, p, window, cx);
@@ -362,6 +464,7 @@ pub(super) fn pane(
                 }
             }))
             .child(head)
+            .children(call)
             .child(log)
             .child(typing)
             .children(composer)
@@ -468,7 +571,7 @@ fn named(title: &Title, room: Room, page: &PageColors) -> Div {
                 .items_center()
                 .gap(px(7.))
                 .when(title.other.is_none(), |row| {
-                    row.child(ui::icon(kind_icon(title.kind), 17., page.mu))
+                    row.child(ui::icon(kind_icon(title.kind, title.voice), 17., page.mu))
                 })
                 .child(
                     div()

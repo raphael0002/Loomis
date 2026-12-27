@@ -3,6 +3,7 @@
 mod backlog;
 mod board;
 mod budget;
+mod call;
 mod chat;
 mod commands;
 mod confirm;
@@ -199,7 +200,10 @@ actions!(
         SetProjectHealth,
         ArchiveProject,
         RestoreProject,
-        ImportTasks
+        ImportTasks,
+        ToggleCall,
+        ToggleMicrophone,
+        ToggleSound
     ]
 );
 
@@ -311,6 +315,8 @@ pub(crate) struct Workspace {
     /// The chat on the Inbox: kept while the Inbox is closed, with every draft.
     chat: Option<chat::Chat>,
     chat_counts: chat::Counted,
+    /// The call of a voice channel this person is in, on every page.
+    calls: call::Calls,
     /// Time & budget, shown instead of the issues while open.
     budget: Option<budget::Budget>,
     /// The open rate, budget or expense form, over any page.
@@ -455,6 +461,7 @@ impl Workspace {
             inbox: None,
             chat: None,
             chat_counts: chat::Counted::default(),
+            calls: call::Calls::new(),
             budget: None,
             form: None,
             insights: None,
@@ -623,6 +630,7 @@ impl Workspace {
         }
         drop(model);
         self.timer_changed(cx);
+        self.follow_calls(cx);
         if self.drawn != Some(status) {
             cx.notify();
         }
@@ -2032,6 +2040,7 @@ fn screen_actions(
         time_zone::actions,
         inbox::actions,
         chat::actions,
+        call::actions,
         budget::actions,
         insights::actions,
         planning::actions,

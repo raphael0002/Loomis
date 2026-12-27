@@ -6,8 +6,8 @@ use domain::{
     CHANNEL_START_MAX, ChannelId, ChannelKind, DomainError, MessageId, RoleKind, Room, UserId,
 };
 use gpui_kit::{
-    AnyElement, Div, Entity, Focusable, FontWeight, Role, SharedString, Stateful, Subscription,
-    Toggled, Window,
+    AnyElement, Div, Entity, FocusHandle, Focusable, FontWeight, Role, SharedString, Stateful,
+    Subscription, Toggled, Window,
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
@@ -18,6 +18,8 @@ use uuid::Uuid;
 
 use super::{Place, Workspace, avatar_slots, who};
 use crate::{
+    components::segmented::{self, Size},
+    icons::Icon,
     scale::px,
     theme,
     ui::{
@@ -57,6 +59,9 @@ pub(super) struct Dialog {
     topic: Entity<InputState>,
     filter: Entity<InputState>,
     kind: ChannelKind,
+    /// People talk in it.
+    voice: bool,
+    types: [FocusHandle; 2],
     people: HashSet<UserId>,
     /// What was written when it was refused, and why.
     wrong: Option<([SharedString; 2], String)>,
@@ -177,18 +182,38 @@ impl Workspace {
     }
 
     pub(super) fn new_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.make_channel(false, window, cx);
+    }
+
+    /// The New channel dialog, on Text or on Voice.
+    pub(super) fn make_channel(
+        &mut self,
+        voice: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let actor = self.engine.model().actor(None);
         let may = |kind| actor.is_some_and(|actor| domain::can_create_channel(&actor, kind));
         if !may(ChannelKind::Public) {
             return self.show_toast("Your role cannot make channels.", cx);
         }
-        self.open_channel_dialog(None, window, cx);
+        self.show_channel_dialog(None, voice, window, cx);
     }
 
-    /// New channel, or the name and topic of `editing`.
-    pub(super) fn open_channel_dialog(
+    /// The name and topic of `channel`.
+    pub(super) fn edit_channel(
+        &mut self,
+        channel: ChannelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_channel_dialog(Some(channel), false, window, cx);
+    }
+
+    fn show_channel_dialog(
         &mut self,
         editing: Option<ChannelId>,
+        voice: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -251,6 +276,8 @@ impl Workspace {
                 topic,
                 filter,
                 kind,
+                voice,
+                types: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
                 people: HashSet::new(),
                 wrong: None,
                 _events: events,
@@ -283,7 +310,7 @@ impl Workspace {
         let Some(dialog) = self.chat.as_ref().and_then(|chat| chat.dialog.as_ref()) else {
             return;
         };
-        let (editing, kind) = (dialog.editing, dialog.kind);
+        let (editing, kind, voice) = (dialog.editing, dialog.kind, dialog.voice);
         let members: Vec<UserId> = dialog.people.iter().copied().collect();
         let raw = dialog.name.read(cx).value();
         let topic = dialog.topic.read(cx).value();
@@ -343,12 +370,19 @@ impl Workspace {
             name,
             topic,
             members,
-            voice: false,
+            voice,
         };
         if self.send(vec![op], cx) {
             self.close_chat_popup(window, cx);
             self.open_channel(id, window, cx);
         }
+    }
+
+    fn set_channel_voice(&mut self, voice: bool, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.chat.as_mut().and_then(|chat| chat.dialog.as_mut()) {
+            dialog.voice = voice;
+        }
+        cx.notify();
     }
 
     fn choose_person(&mut self, user: UserId, cx: &mut Context<Self>) {
@@ -411,6 +445,9 @@ pub(super) fn layer(
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title),
         )
+        .when(new && this.engine.model().voice_offered(), |body| {
+            body.child(types(dialog, &p, cx))
+        })
         .child(labelled(
             "Name",
             field(
@@ -463,6 +500,35 @@ pub(super) fn layer(
         stays: true,
     };
     Some(shown.show(&dialog.ends, body, &page, window, cx))
+}
+
+/// Text or Voice, and what that means.
+fn types(dialog: &Dialog, p: &theme::Palette, cx: &mut Context<Workspace>) -> Div {
+    let line = if dialog.voice {
+        "People talk here, and write beside it."
+    } else {
+        "People write here."
+    };
+    let choices = [("Text", Icon::Hash, false), ("Voice", Icon::Voice, true)];
+    let tabs = choices.into_iter().zip(&dialog.types);
+    let tabs: Vec<_> = tabs
+        .map(|((name, icon, voice), focus)| {
+            let on = dialog.voice == voice;
+            let page = tokens::page(p.mode);
+            let id = SharedString::from(format!("channel-type-{}", name.to_lowercase()));
+            segmented::tab(id, name, on, focus, Size::Large, p.mode)
+                .flex_1()
+                .on_click(cx.listener(move |this, _, _, cx| this.set_channel_voice(voice, cx)))
+                .child(ui::icon(icon, 14., if on { page.tx } else { page.mu }))
+                .child(name)
+        })
+        .collect();
+    let page = tokens::page(p.mode);
+    labelled(
+        "Type",
+        segmented::track("channel-type", "Type", Size::Large, p.mode).children(tabs),
+    )
+    .child(div().text_size(px(12.5)).text_color(page.mu).child(line))
 }
 
 fn labelled(name: &'static str, field: impl IntoElement) -> Div {

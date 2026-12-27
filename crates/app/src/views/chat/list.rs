@@ -12,7 +12,7 @@ use super::{
     Room, Tab, Who, Workspace, channel_title, decisions, head,
     menus::{Act, Kind},
     online, online_name, place_name,
-    talk::{client_pill, kind_icon},
+    talk::{client_pill, kind_icon, ringed},
     tool, who, with_presence,
 };
 use crate::{
@@ -39,21 +39,24 @@ pub(super) enum Section {
     Directs,
     /// Public channels this person is not in.
     More,
+    Voice,
 }
 
 impl Section {
-    const ALL: [Self; 3] = [Self::Channels, Self::Directs, Self::More];
+    const ALL: [Self; 4] = [Self::Channels, Self::Voice, Self::Directs, Self::More];
 
     const fn name(self) -> &'static str {
         match self {
             Self::Channels => "Channels",
             Self::Directs => "Direct messages",
             Self::More => "More channels",
+            Self::Voice => "Voice",
         }
     }
 }
 
 /// A channel or a person in the list.
+#[expect(clippy::struct_excessive_bools, reason = "independent marks of a row")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Entry {
     id: ChannelId,
@@ -67,6 +70,9 @@ struct Entry {
     /// Some of it is meant for this person.
     to_me: bool,
     muted: bool,
+    voice: bool,
+    /// Who is in its call.
+    talking: Vec<(UserId, Who)>,
 }
 
 impl Entry {
@@ -79,6 +85,14 @@ impl Entry {
             }
             None if self.kind == ChannelKind::Private => label.push_str(", private"),
             None => {}
+        }
+        if self.voice {
+            label.push_str(", voice channel");
+        }
+        match self.talking.len() {
+            0 => {}
+            1 => label.push_str(", 1 person in the call"),
+            count => label.extend([", ", &count.to_string(), " people in the call"]),
         }
         if self.muted {
             label.push_str(", muted");
@@ -100,14 +114,17 @@ pub(super) struct Listed {
     channels: Vec<Entry>,
     directs: Vec<Entry>,
     more: Vec<Entry>,
+    voice: Vec<Entry>,
     /// The channel last written in: the one to open first.
     newest: Option<ChannelId>,
 }
 
 impl Listed {
     pub(super) fn first(&self) -> Option<ChannelId> {
-        let all = || self.channels.iter().chain(&self.directs).chain(&self.more);
-        (self.newest).or_else(|| all().next().map(|entry| entry.id))
+        let mut all = Section::ALL
+            .into_iter()
+            .flat_map(|section| self.of(section));
+        self.newest.or_else(|| all.next().map(|entry| entry.id))
     }
 
     fn of(&self, section: Section) -> &[Entry] {
@@ -115,6 +132,7 @@ impl Listed {
             Section::Channels => &self.channels,
             Section::Directs => &self.directs,
             Section::More => &self.more,
+            Section::Voice => &self.voice,
         }
     }
 }
@@ -133,12 +151,18 @@ pub(super) fn read(model: &client::Model, slots: &HashMap<UserId, usize>) -> Lis
             more: waits.more,
             to_me: waits.to_me > 0 || other.is_some(),
             muted: model.channel_notify(row.id) == Notify::Nothing,
+            voice: row.voice,
+            talking: (model.in_voice(row.id).into_iter())
+                .map(|user| (user, who(model, slots, user)))
+                .collect(),
         }
     };
     let mut listed = Listed::default();
     for row in model.channels() {
         let member = model.room(row.id).is_some_and(|room| room.member);
-        let to = if member {
+        let to = if row.voice {
+            &mut listed.voice
+        } else if member {
             &mut listed.channels
         } else {
             &mut listed.more
@@ -148,7 +172,7 @@ pub(super) fn read(model: &client::Model, slots: &HashMap<UserId, usize>) -> Lis
     let directs = model.directs().into_iter();
     listed.directs = directs.map(|(row, _)| entry(row)).collect();
     let written = model.last_written();
-    let newest = listed.channels.iter();
+    let newest = listed.channels.iter().chain(&listed.voice);
     let newest = newest.max_by_key(|entry| written.get(&entry.id).copied());
     listed.newest = newest.map(|entry| entry.id);
     listed
@@ -266,6 +290,7 @@ fn channels(
     cx: &mut Context<Workspace>,
 ) -> Vec<AnyElement> {
     let may_start = this.may_start();
+    let voice = this.engine.model().voice_offered();
     let Some(chat) = &mut this.chat else {
         return Vec::new();
     };
@@ -276,14 +301,22 @@ fn channels(
     let mut parts = Vec::new();
     for section in Section::ALL {
         let entries = listed.of(section);
-        if entries.is_empty() && (section == Section::More || !may_start) {
+        let stays = match section {
+            Section::Channels | Section::Directs => may_start,
+            Section::Voice => may_start && voice,
+            Section::More => false,
+        };
+        if entries.is_empty() && !stays {
             continue;
         }
         let open = !chat.closed.contains(&section);
         // A closed section still shows what waits, and where one is.
         let rows: Vec<&Entry> = entries
             .iter()
-            .filter(|entry| open || entry.unread > 0 || chat.open == Some(entry.id))
+            .filter(|entry| {
+                let busy = entry.unread > 0 || !entry.talking.is_empty();
+                open || busy || chat.open == Some(entry.id)
+            })
             .collect();
         shown.extend(rows.iter().map(|entry| entry.id));
         parts.push((section, open, rows));
@@ -374,11 +407,10 @@ fn section_head(
         )
         .child(div().flex_1())
         .when(may_start && section != Section::More, |head| {
-            let direct = section == Section::Directs;
-            let (id, label) = if direct {
-                ("chat-new-direct", "New message")
-            } else {
-                ("chat-new-channel", "New channel")
+            let (id, label) = match section {
+                Section::Directs => ("chat-new-direct", "New message"),
+                Section::Voice => ("chat-new-voice", "New voice channel"),
+                Section::Channels | Section::More => ("chat-new-channel", "New channel"),
             };
             head.child(
                 tool(
@@ -387,10 +419,10 @@ fn section_head(
                     (Icon::PlusThin, 14.),
                     p,
                     move |this, window, cx| {
-                        if direct {
+                        if section == Section::Directs {
                             this.new_message(window, cx);
                         } else {
-                            this.new_channel(window, cx);
+                            this.make_channel(section == Section::Voice, window, cx);
                         }
                     },
                     cx,
@@ -412,6 +444,11 @@ fn row(
         return div().into_any_element();
     };
     let focus = chat.place(row_name(entry.id), cx).tab_stop(stop);
+    let speaking = this.calls.speaking(entry.id);
+    let people = entry.talking.iter();
+    let talking: Vec<_> = people
+        .map(|(user, who)| talker(*user, who, speaking.contains(user), p))
+        .collect();
     let id = entry.id;
     let selector = format!("channel-{}", entry.name);
     let page = tokens::page(p.mode);
@@ -448,7 +485,7 @@ fn row(
                         with_presence(who.face(24., 9., p), *online, behind, &page)
                             .into_any_element()
                     }
-                    None => ui::icon(kind_icon(entry.kind), 15., page.mu).into_any_element(),
+                    None => ui::icon(kind_icon(entry.kind, entry.voice), 15., page.mu).into_any_element(),
                 })
                 .child(
                     div()
@@ -478,7 +515,35 @@ fn row(
                 })
                 .when(unread, |row| row.child(badge(entry, &page))),
         )
+        .children(talking)
         .into_any_element()
+}
+
+/// Someone in the call of the channel above.
+fn talker(user: UserId, who: &Who, speaks: bool, p: &Palette) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let state = if speaks { ", speaking" } else { "" };
+    div()
+        .id(SharedString::from(format!("chat-talker-{user}")))
+        .role(Role::ListItem)
+        .aria_label(format!("{} in the call{state}", who.name))
+        .h(px(28.))
+        // Under the channel's name.
+        .pl(px(32.))
+        .pr(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(7.))
+        .child(ringed(who.face(20., 7.6, p), speaks, &page))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.5))
+                .text_color(if speaks { page.tx } else { page.tx3 })
+                .child(who.name.clone()),
+        )
 }
 
 fn badge(entry: &Entry, page: &PageColors) -> Div {

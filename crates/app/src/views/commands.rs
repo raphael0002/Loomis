@@ -21,9 +21,10 @@ use super::{
     ReactToComment, ReadAll, RemoveExpense, RemoveRate, RenameProject, ReplyToComment,
     RestoreProject, SaveAsTemplate, SaveView, SendToTriage, SetBilling, SetHoursBudget,
     SetMilestoneTarget, SetMoneyBudget, SetProjectDates, SetProjectHealth, SetProjectLead,
-    ToggleArchived, ToggleAutoTimer, ToggleChosen, ToggleDone, ToggleExpenseBillable,
-    ToggleFinance, ToggleLayout, TogglePin, ToggleRead, ToggleSidebar, ToggleTheme, ToggleTimer,
-    TriageAccept, TriageDecline, Undo, WithdrawWeek, ZoomIn, ZoomOut, ZoomReset,
+    ToggleArchived, ToggleAutoTimer, ToggleCall, ToggleChosen, ToggleDone, ToggleExpenseBillable,
+    ToggleFinance, ToggleLayout, ToggleMicrophone, TogglePin, ToggleRead, ToggleSidebar,
+    ToggleSound, ToggleTheme, ToggleTimer, TriageAccept, TriageDecline, Undo, WithdrawWeek, ZoomIn,
+    ZoomOut, ZoomReset,
     chat::{
         self, CopyMessageLink, MakeTask, MarkDecision, MessageMenu, NewChannel, NewMessage,
         OpenDecisions, PinMessage, SaveMessage, SearchMessages, ShareMessage, ToggleDetails,
@@ -80,7 +81,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 141] = [
+pub(super) static COMMANDS: [Command; 144] = [
     command!("Create task", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Import tasks", ImportTasks, ["alt-i"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
@@ -173,6 +174,9 @@ pub(super) static COMMANDS: [Command; 141] = [
     command!("Mark read or unread", ToggleRead, ["u"], scope: Inbox, listed: false),
     command!("New message", NewMessage, ["n"], scope: Inbox, listed: true),
     command!("New channel", NewChannel, ["shift-n"], scope: Inbox, listed: true),
+    command!("Join or leave the call", ToggleCall, ["ctrl-shift-j"], scope: Anywhere, listed: true),
+    command!("Mute or unmute your microphone", ToggleMicrophone, ["ctrl-shift-u"], scope: Anywhere, listed: true),
+    command!("Turn the sound of the call off or on", ToggleSound, ["ctrl-shift-d"], scope: Anywhere, listed: true),
     command!("Write a message", WriteMessage, ["m"], scope: Inbox, listed: true),
     command!("Search messages", SearchMessages, ["/"], scope: Inbox, listed: true),
     command!("Show or hide channel details", ToggleDetails, ["i"], scope: Inbox, listed: true),
@@ -225,7 +229,7 @@ pub(super) static COMMANDS: [Command; 141] = [
 ];
 
 /// The commands Settings lists under each heading; every other listed one is under Tasks.
-const HEADINGS: [(&str, &[&str]); 4] = [
+const HEADINGS: [(&str, &[&str]); 5] = [
     (
         "Go to",
         &[
@@ -269,6 +273,14 @@ const HEADINGS: [(&str, &[&str]); 4] = [
             "Zoom in",
             "Zoom out",
             "Actual size",
+        ],
+    ),
+    (
+        "Calls",
+        &[
+            "Join or leave the call",
+            "Mute or unmute your microphone",
+            "Turn the sound of the call off or on",
         ],
     ),
     (

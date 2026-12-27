@@ -12,7 +12,7 @@ use super::{
         ChangeCurrency, ChangeTimeZone, Workspace,
         menu::{self, Side, Text},
     },
-    Open, WALK, calendar, email, kit, with_menu,
+    Open, WALK, calendar, email, kit, sound, with_menu,
 };
 use crate::{
     scale::{ZOOMS, Zoom, px},
@@ -257,7 +257,9 @@ pub(super) fn preferences(
     let looks = kit::paged(p, |page| looks(page, cx));
     let behavior = kit::paged(p, |page| behavior(this, page, window, cx));
     let email = kit::paged(p, |page| email::part(this, page, cx));
-    kit::section("Preferences", line, None, p).child(kit::columns([looks, email], [behavior]))
+    let voice = kit::paged(p, |page| sound::part(this, page, window, cx));
+    let right = [Some(behavior), voice].into_iter().flatten();
+    kit::section("Preferences", line, None, p).child(kit::columns([looks, email], right))
 }
 
 fn looks(page: &PageColors, cx: &App) -> Div {

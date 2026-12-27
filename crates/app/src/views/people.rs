@@ -18,6 +18,7 @@ mod rates;
 mod roles;
 mod sections;
 mod security;
+mod sound;
 pub(super) mod work;
 
 use std::collections::HashMap;
@@ -41,6 +42,7 @@ use super::workspaces::NameField;
 use super::{
     ArchivePerson, ChangeProjectRole, ChangeRole, CopyInvite, InvitePeople, OpenPeople, OpenRates,
     ToggleFinance, Workspace,
+    call::Line,
     confirm::{self, Question},
     menu::{self, Menu, Side},
     panel::Aim,
@@ -83,6 +85,8 @@ enum Open {
     Zoom,
     /// When an unused sign-in ends.
     Idle,
+    /// The microphones or the loudspeakers.
+    Sound(Line),
 }
 
 pub(super) struct People {
@@ -110,6 +114,9 @@ pub(super) struct People {
     email: Asked<EmailChoices>,
     link: Asked<InviteLink>,
     connecting: Option<Connecting>,
+    /// What was plugged in when a list of devices last opened.
+    sound: voice::Devices,
+    looking: Option<gpui_kit::Task<()>>,
     _find: Subscription,
 }
 
@@ -219,6 +226,7 @@ pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> State
 
 impl Workspace {
     pub(super) fn open_people(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.calls.stop_test();
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
         self.close_insights(window, cx);
@@ -257,6 +265,8 @@ impl Workspace {
                 log: Log::new(window, cx),
                 devices: Asked::default(),
                 email: Asked::default(),
+                sound: voice::Devices::default(),
+                looking: None,
                 link: Asked::default(),
                 connecting: None,
                 _find: typed,
@@ -309,6 +319,7 @@ impl Workspace {
     /// True if Settings was open; the issues come back.
     pub(super) fn close_people(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.save_profile(cx);
+        self.calls.stop_test();
         if self.people.take().is_none() {
             return false;
         }
@@ -383,6 +394,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.calls.stop_test();
         let mut listed = self.sections().into_iter();
         if let Some(people) = &mut self.people {
             people.section = section;
