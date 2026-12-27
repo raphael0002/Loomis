@@ -16,7 +16,7 @@ pub enum Call {
     Providers {
         server: String,
     },
-    /// Opens the browser, and replies once the person is in.
+    /// Opens Google's account sheet or the browser, and replies once the person is in.
     SignIn {
         server: String,
         provider: Provider,

@@ -9,5 +9,5 @@ mod screens;
 mod vault;
 mod writes;
 
-pub use app::{App, Host};
+pub use app::{App, GoogleSheet, Host};
 pub use message::*;

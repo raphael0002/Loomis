@@ -9,7 +9,7 @@ use protocol::{
     ApiTokenRow, AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, EmailChoices,
     ImportDone, ImportRequest, InviteLink, InviteLinkChange, JoinVoice, MadeApiToken, Me,
     MyWorkspace, NewApiToken, NewWorkspace, PeopleReport, PersonReport, Provider, PushDevice,
-    RefreshRequest, SessionRow, SignInRequest, Tokens, VoicePass,
+    RefreshRequest, SessionRow, SignInNumber, SignInRequest, StatementRequest, Tokens, VoicePass,
 };
 use reqwest::{StatusCode, Url, header::CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
@@ -94,6 +94,18 @@ impl Auth {
     /// The OAuth client id this server uses with `provider`: the desktop app signs in to GitHub
     /// with the same app to list and hook repos.
     pub async fn client_id(&self, provider: Provider) -> Result<String, AuthError> {
+        let config = self.config(provider).await?;
+        if config.provider == provider {
+            Ok(config.client_id)
+        } else {
+            Err(AuthError::Denied(format!(
+                "this server does not sign in with {}",
+                provider.name()
+            )))
+        }
+    }
+
+    async fn config(&self, provider: Provider) -> Result<AuthConfig, AuthError> {
         let name = match provider {
             Provider::Google => "google",
             Provider::Microsoft => "microsoft",
@@ -101,14 +113,7 @@ impl Auth {
         };
         let mut url = self.url("auth/config")?;
         url.query_pairs_mut().append_pair("provider", name);
-        let config: AuthConfig = check(self.http.get(url).send().await?)?.json().await?;
-        if config.provider == provider {
-            Ok(config.client_id)
-        } else {
-            Err(AuthError::Denied(format!(
-                "this server does not sign in with {name}"
-            )))
-        }
+        Ok(check(self.http.get(url).send().await?)?.json().await?)
     }
 
     /// The providers this server signs in with, default first.
@@ -131,14 +136,7 @@ impl Auth {
         device_name: &str,
         open_browser: impl FnOnce(&str) -> io::Result<()>,
     ) -> Result<(Tokens, Me), AuthError> {
-        let name = match provider {
-            Provider::Google => "google",
-            Provider::Microsoft => "microsoft",
-            Provider::GitHub => "github",
-        };
-        let mut url = self.url("auth/config")?;
-        url.query_pairs_mut().append_pair("provider", name);
-        let config: AuthConfig = check(self.http.get(url).send().await?)?.json().await?;
+        let config = self.config(provider).await?;
         // GitHub matches its callback as an exact string, so the server says which one: the
         // client listens on its port and sends it unchanged. Others take any loopback port.
         let (listener, redirect_uri) = if let Some(uri) = &config.redirect {
@@ -174,19 +172,47 @@ impl Auth {
             nonce,
             device_name: device_name.into(),
         };
-        let signed = self.redeem(&request).await;
+        let signed = self.redeem("auth/sign-in", &request).await;
         // A page that waited too long has answered already.
         let _ = tell.send(Ending::of(signed.as_ref().map(|(_, me)| me)));
         signed
     }
 
-    /// Trades the browser's code for tokens. A phone can cut an app off from the network while the
-    /// browser is in front of it, so a request that fails on the way is sent again until the app
-    /// is back. A code works once: sent again after it did arrive, it is refused.
-    async fn redeem(&self, request: &SignInRequest) -> Result<(Tokens, Me), AuthError> {
+    /// What Google's account sheet on Android needs to sign in to this server: whom the statement is
+    /// for and the one-time number it has to hold. None when this server cannot take one.
+    pub async fn google_sheet(&self) -> Result<Option<(String, String)>, AuthError> {
+        let config = self.config(Provider::Google).await?;
+        let Some(client_id) = config.app_client_id else {
+            return Ok(None);
+        };
+        let number: SignInNumber = self.post("auth/google/number", &()).await?;
+        Ok(Some((client_id, number.nonce)))
+    }
+
+    /// Signs in with the statement that sheet gave.
+    pub async fn sign_in_with_statement(
+        &self,
+        id_token: String,
+        device_name: &str,
+    ) -> Result<(Tokens, Me), AuthError> {
+        let request = StatementRequest {
+            id_token,
+            device_name: device_name.into(),
+        };
+        self.redeem("auth/google", &request).await
+    }
+
+    /// Trades the browser's code, or Google's statement, for tokens. A phone can cut an app off from
+    /// the network while the browser is in front of it, so a request that fails on the way is sent
+    /// again until the app is back. Each works once: sent again after it did arrive, it is refused.
+    async fn redeem(
+        &self,
+        path: &str,
+        request: &impl Serialize,
+    ) -> Result<(Tokens, Me), AuthError> {
         let started = Instant::now();
         let tokens: Tokens = loop {
-            match self.post("auth/sign-in", request).await {
+            match self.post(path, request).await {
                 Err(AuthError::Http(error))
                     if !error.is_decode() && started.elapsed() < REDEEM_FOR =>
                 {
