@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.2.1"
@@ -87,3 +88,9 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# LiveKit's crates cannot set how loud one person is played. The copies in vendor/ are those of
+# crates.io without what only Linux builds use, plus `set_volume` on an audio track.
+[patch.crates-io]
+libwebrtc = { path = "vendor/libwebrtc" }
+webrtc-sys = { path = "vendor/webrtc-sys" }
