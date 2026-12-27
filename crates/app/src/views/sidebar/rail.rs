@@ -406,6 +406,7 @@ pub(super) fn render(
     let create = this.sidebar.keyed(&"rail-create".into(), cx);
     let pages = pages(this, &p, window, cx);
     let shortcuts = shortcuts(this, &p, window, cx);
+    let call = super::super::call::rail(this, &p, cx);
     let timer = timer(this, &p, cx);
     div()
         .id("rail")
@@ -453,6 +454,7 @@ pub(super) fn render(
             cx,
         ))
         .child(workspaces(this, &p, cx))
+        .children(call)
         .child(timer)
         .child(account(this, &p, cx))
 }

@@ -238,6 +238,8 @@ enum Command {
     Away(bool),
     /// Something of `Shared::device` changed, for the cache.
     Keep,
+    /// In this voice channel, or in none.
+    Voice(Option<ChannelId>),
 }
 
 /// The conversation and the thread on screen.
@@ -318,6 +320,9 @@ impl Engine {
     pub fn start(config: Config, mut cache: Cache) -> Result<Self, EngineError> {
         let url = sync_url(&config.server, config.workspace)?;
         let auth = Auth::new(&config.server).map_err(|_| EngineError::BadUrl)?;
+        // The desktop app has two TLS libraries in it, and ends at the first secure connection
+        // when none is picked. An error means that one is.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         cache.claim(config.user)?;
         // A cache this build cannot read is refilled by a snapshot instead of blocking startup.
         let (rows, cursor) = if let Ok(loaded) = cache.load() {
@@ -373,6 +378,7 @@ impl Engine {
             watching: None,
             chat: OpenChat::default(),
             away: false,
+            voice: None,
             typed: None,
             asked: HashSet::new(),
             paged: HashSet::new(),
@@ -584,6 +590,12 @@ impl Engine {
         self.tell(Command::Away(away));
     }
 
+    /// Call once this device is in the call of a voice channel, and when it left. While
+    /// disconnected it is kept, as the call goes on.
+    pub fn set_voice(&self, channel: Option<ChannelId>) {
+        self.tell(Command::Voice(channel));
+    }
+
     /// A closed channel means the thread is gone; there is nothing left to tell.
     fn tell(&self, command: Command) {
         if let Some(commands) = &self.commands {
@@ -786,6 +798,8 @@ struct SyncTask {
     insights: Watch,
     chat: OpenChat,
     away: bool,
+    /// The voice channel this device is in.
+    voice: Option<ChannelId>,
     /// Where and when others last heard that this person types.
     typed: Option<(ChannelId, Option<MessageId>, Instant)>,
     /// Messages asked for by id on this connection.
@@ -1006,6 +1020,7 @@ impl SyncTask {
                     Some(Command::Keep) => self.keep_device(),
                     Some(Command::Chat(chat)) => self.chat = chat,
                     Some(Command::Away(away)) => self.away = away,
+                    Some(Command::Voice(channel)) => self.voice = channel,
                     Some(Command::Watch(issue)) => self.watching = issue,
                     Some(Command::Insights(scopes)) => self.insights.watch(scopes),
                     // Pending in the model; sent with the others once connected.
@@ -1050,6 +1065,12 @@ impl SyncTask {
         greeting.extend(self.chat.scopes(&self.shared.read()));
         if self.away {
             greeting.push(ClientMessage::Here { away: true });
+        }
+        // The call went on without this connection.
+        if self.voice.is_some() {
+            greeting.push(ClientMessage::Voice {
+                channel: self.voice,
+            });
         }
         (self.typed, self.look) = (None, false);
         self.asked.clear();
@@ -1122,6 +1143,7 @@ impl SyncTask {
                 Some(Command::Keep) => self.keep_device(),
                 Some(Command::Chat(chat)) => self.chat = chat,
                 Some(Command::Away(away)) => self.away = away,
+                Some(Command::Voice(channel)) => self.voice = channel,
                 Some(Command::Send(mutation)) => self.keep(&mutation),
                 Some(Command::Watch(issue)) => self.watching = issue,
                 Some(Command::Insights(scopes)) => self.insights.watch(scopes),
@@ -1310,6 +1332,10 @@ impl SyncTask {
                 self.away = away;
                 ClientMessage::Here { away }
             }
+            Command::Voice(channel) => {
+                self.voice = channel;
+                ClientMessage::Voice { channel }
+            }
             _ => return Ok(()),
         };
         send(socket, message).await
@@ -1441,7 +1467,9 @@ impl SyncTask {
             ServerMessage::Presence { user, viewing } => self.shared.model().see(user, viewing),
             message @ (ServerMessage::Messages { .. }
             | ServerMessage::Typing { .. }
-            | ServerMessage::Online { .. }) => self.receive_chat(message)?,
+            | ServerMessage::Online { .. }
+            | ServerMessage::VoiceOffered
+            | ServerMessage::Voice { .. }) => self.receive_chat(message)?,
             ServerMessage::Unknown => return Ok(Received::Other),
         }
         self.shared.changed();
@@ -1475,6 +1503,8 @@ impl SyncTask {
                 self.shared.model().hear_typing(channel, thread, user, now);
             }
             ServerMessage::Online { user, online } => self.shared.model().see_online(user, online),
+            ServerMessage::VoiceOffered => self.shared.model().offer_voice(),
+            ServerMessage::Voice { user, channel } => self.shared.model().see_voice(user, channel),
             _ => {}
         }
         Ok(())

@@ -284,7 +284,7 @@ pub(crate) async fn channel_rows(
     only: Option<ChannelId>,
 ) -> Result<Vec<ChannelRow>, DbError> {
     let found = sqlx::query!(
-        r#"SELECT id, kind, name, topic, creator_id, writers, archived_at IS NOT NULL AS "archived!",
+        r#"SELECT id, kind, name, topic, creator_id, writers, voice, archived_at IS NOT NULL AS "archived!",
                (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!"
            FROM channels WHERE $1::uuid IS NULL OR id = $1 ORDER BY created_at"#,
         only.map(ChannelId::as_uuid)
@@ -301,6 +301,7 @@ pub(crate) async fn channel_rows(
             created_ms: channel.created_ms,
             archived: channel.archived,
             writers: writers(&channel.writers)?,
+            voice: channel.voice,
         })
     });
     rows.collect()

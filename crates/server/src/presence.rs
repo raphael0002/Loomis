@@ -1,4 +1,4 @@
-//! Who is online, who is typing and who has which issue open, per workspace. In memory only: never
+//! Who is online, who is typing, who is in which voice channel and who has which issue open, per workspace. In memory only: never
 //! written to PostgreSQL, gone when the server restarts, rebuilt as clients reconnect.
 use std::{
     collections::HashMap,
@@ -38,6 +38,8 @@ pub(crate) enum Move {
         channel: ChannelId,
         thread: Option<MessageId>,
     },
+    /// In this voice channel now, or in none.
+    Talks(UserId, Option<ChannelId>),
 }
 
 pub(crate) struct Board {
@@ -46,6 +48,9 @@ pub(crate) struct Board {
     now: Mutex<HashMap<u64, Seen>>,
     /// Also by socket; a person is as present as on the device where they are most.
     here: Mutex<HashMap<u64, (UserId, Online)>>,
+    /// The voice channel each person is in and the socket that said so last: a person is in one
+    /// call, on one device.
+    talks: Mutex<HashMap<UserId, (u64, ChannelId)>>,
 }
 
 impl Board {
@@ -54,6 +59,7 @@ impl Board {
             moves: broadcast::channel(BUFFER).0,
             now: Mutex::new(HashMap::new()),
             here: Mutex::new(HashMap::new()),
+            talks: Mutex::new(HashMap::new()),
         }
     }
 
@@ -117,9 +123,53 @@ impl Board {
         self.moves.send(typing).ok();
     }
 
-    /// A closed socket stops looking, and its person is no longer there.
+    /// Records the voice channel the person at `socket` is in, or that they left it; what another
+    /// of their devices said since stays. Returns the other channel another device was in.
+    pub(crate) fn talk(
+        &self,
+        socket: u64,
+        user: UserId,
+        channel: Option<ChannelId>,
+    ) -> Option<ChannelId> {
+        let mut talks = self.talks.lock().unwrap_or_else(PoisonError::into_inner);
+        let was = talks.get(&user).copied();
+        match channel {
+            Some(channel) => {
+                talks.insert(user, (socket, channel));
+            }
+            None if was.is_some_and(|(of, _)| of == socket) => {
+                talks.remove(&user);
+            }
+            None => return None,
+        }
+        if was.map(|(_, channel)| channel) != channel {
+            // Under the lock, and maybe to no one, as in `set`.
+            self.moves.send(Move::Talks(user, channel)).ok();
+        }
+        was.filter(|&(of, before)| of != socket && Some(before) != channel)
+            .map(|(_, before)| before)
+    }
+
+    /// The voice channel `user` is in from `socket`.
+    pub(crate) fn talks_at(&self, socket: u64, user: UserId) -> Option<ChannelId> {
+        let talks = self.talks.lock().unwrap_or_else(PoisonError::into_inner);
+        let &(of, channel) = talks.get(&user)?;
+        (of == socket).then_some(channel)
+    }
+
+    /// The voice channel of each person who is in one.
+    pub(crate) fn talking(&self) -> HashMap<UserId, ChannelId> {
+        let talks = self.talks.lock().unwrap_or_else(PoisonError::into_inner);
+        let people = talks.iter();
+        people
+            .map(|(&user, &(_, channel))| (user, channel))
+            .collect()
+    }
+
+    /// A closed socket stops looking and talking, and its person is no longer there.
     pub(crate) fn leave(&self, socket: u64, user: UserId) {
         self.set_online(socket, user, Online::Offline);
+        self.talk(socket, user, None);
         let was = self
             .now
             .lock()

@@ -28,10 +28,13 @@ insta = "=1.49.0"
 jiff = "=1.1.1"
 jni = "=0.22.4"
 keyring-core = "=1.1.0"
+livekit = { version = "=0.15.0", features = ["rustls-tls-native-roots"] }
 notify-rust = { version = "=4.19.0", default-features = false }
 proptest = "=1.12.0"
 protocol = { path = "crates/protocol" }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "json", "form"] }
+# LiveKit brings a second TLS library beside ours; this picks which one is used.
+rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
 rustls-native-certs = "=0.8.5"
 rusqlite = { version = "=0.43.0", features = ["bundled"] }
 rmp-serde = "=1.3.1"
@@ -47,6 +50,7 @@ tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "env-filter", "ansi"] }
 tray-icon = { version = "=0.28.0", default-features = false }
 uuid = { version = "=1.29.3", default-features = false, features = ["std", "serde"] }
+voice = { path = "crates/voice" }
 windows-native-keyring-store = "=1.1.0"
 
 [workspace.lints.rust]

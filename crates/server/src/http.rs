@@ -39,6 +39,7 @@ use crate::{
     push::{self, Firebase},
     sync::{Connection, Hub},
     view::View,
+    voice::{self, LiveKit},
 };
 
 /// A page's button; with the class `press` it follows the light or dark theme.
@@ -60,12 +61,13 @@ pub(crate) struct AppState {
 
 /// Serves until `shutdown` resolves, then drains in-flight requests. Sign-in offers `providers`
 /// in order, the first being the default; none turns sign-in off. Without `firebase` no phone is
-/// notified.
+/// notified, without `livekit` there are no voice channels.
 pub async fn serve(
     listener: TcpListener,
     pool: PgPool,
     providers: impl IntoIterator<Item = OidcProvider>,
     firebase: Option<Firebase>,
+    livekit: Option<LiveKit>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
     let (news, committed) = push::queue();
@@ -74,7 +76,10 @@ pub async fn serve(
         started: Instant::now(),
         providers: providers.into_iter().collect(),
         http: auth::http_client().map_err(std::io::Error::other)?,
-        hub: Arc::new(Hub::new(firebase.is_some().then_some(news))),
+        hub: Arc::new(Hub::new(
+            firebase.is_some().then_some(news),
+            livekit.map(Arc::new),
+        )),
         signer: Arc::new(Signer::new()?),
     };
     let (auth_limit, sync_limit, files_limit, hooks_limit, api_limit, join_limit) = (
@@ -114,14 +119,7 @@ pub async fn serve(
             limited,
         ));
     let api = api_routes(Arc::clone(&api_limit));
-    // GitHub signs each delivery; the limit, and the handler's own caps on size, time and large
-    // bodies at once, bound what an unsigned flood costs.
-    let hooks = Router::new()
-        .route("/github/{repo}", post(crate::github::hook))
-        .route_layer(middleware::from_fn_with_state(
-            Arc::clone(&hooks_limit),
-            limited,
-        ));
+    let hooks = hook_routes(Arc::clone(&hooks_limit));
     let join = join_routes(Arc::clone(&join_limit));
     let limits = [
         auth_limit,
@@ -140,6 +138,7 @@ pub async fn serve(
             None => std::future::pending().await,
         }
     };
+    let looking = voice::work(state.pool.clone(), Arc::clone(&state.hub));
     let app = Router::new()
         .route("/healthz", get(healthz))
         .route("/metrics", get(metrics))
@@ -167,6 +166,7 @@ pub async fn serve(
         never = housekeeping => match never {},
         never = jobs => match never {},
         never = pushing => match never {},
+        never = looking => match never {},
     }
 }
 
@@ -214,6 +214,7 @@ fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
             get(crate::settings::email_choices).put(crate::settings::choose_email),
         )
         .route("/push-device", put(push::register).delete(push::unregister))
+        .route("/voice/join", post(voice::join))
         .route(
             "/workspaces/{workspace}/invite-link",
             get(crate::settings::invite_link).put(crate::settings::change_invite_link),
@@ -222,6 +223,14 @@ fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
             "/workspaces/{workspace}/audit/export",
             get(crate::settings::audit_export),
         )
+        .route_layer(middleware::from_fn_with_state(limit, limited))
+}
+
+/// What GitHub calls. It signs each delivery; the limit, and the handler's own caps on size, time
+/// and large bodies at once, bound what an unsigned flood costs.
+fn hook_routes(limit: Arc<Limiter>) -> Router<AppState> {
+    Router::new()
+        .route("/github/{repo}", post(crate::github::hook))
         .route_layer(middleware::from_fn_with_state(limit, limited))
 }
 
@@ -318,12 +327,21 @@ async fn metrics(
     if limit::client_key(peer, &headers).is_some() {
         return StatusCode::NOT_FOUND.into_response();
     }
+    let voice = state.hub.voice().map_or_else(String::new, |livekit| {
+        format!(
+            "# TYPE loomis_voice_people gauge\nloomis_voice_people {}\n\
+             # TYPE loomis_voice_failed_joins_total counter\n\
+             loomis_voice_failed_joins_total {}\n",
+            state.hub.in_calls(),
+            livekit.failed(),
+        )
+    });
     let body = format!(
         "# TYPE loomis_up gauge\nloomis_up 1\n\
          # TYPE loomis_uptime_seconds gauge\nloomis_uptime_seconds {}\n\
          # TYPE loomis_db_connections gauge\n\
          loomis_db_connections{{state=\"idle\"}} {}\n\
-         loomis_db_connections{{state=\"open\"}} {}\n",
+         loomis_db_connections{{state=\"open\"}} {}\n{voice}",
         state.started.elapsed().as_secs(),
         state.pool.num_idle(),
         state.pool.size(),

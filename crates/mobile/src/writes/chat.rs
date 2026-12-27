@@ -490,6 +490,7 @@ pub(crate) fn create_channel(
         name,
         topic: String::new(),
         members,
+        voice: false,
     };
     Ok((id, op))
 }

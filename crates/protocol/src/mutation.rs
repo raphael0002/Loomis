@@ -542,6 +542,9 @@ pub enum Op {
         topic: String,
         #[serde(default)]
         members: Vec<UserId>,
+        /// Refused by a server without voice.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        voice: bool,
     },
     /// Changed fields only; absent = unchanged. `archived: false` is the Undo of archiving.
     UpdateChannel {

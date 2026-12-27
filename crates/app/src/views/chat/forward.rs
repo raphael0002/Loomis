@@ -45,6 +45,7 @@ struct Place {
     /// "#design", or a person's name.
     name: String,
     kind: ChannelKind,
+    voice: bool,
     person: Option<Who>,
 }
 
@@ -74,6 +75,7 @@ fn places(model: &client::Model, message: &MessageRow) -> Vec<Place> {
             to: To::Person(user),
             name: person.name.clone(),
             kind: ChannelKind::Direct,
+            voice: false,
             person: Some(person),
         }
     };
@@ -92,6 +94,7 @@ fn places(model: &client::Model, message: &MessageRow) -> Vec<Place> {
             to: To::Channel(row.id),
             name: format!("#{}", channel_title(model, row)),
             kind: row.kind,
+            voice: row.voice,
             person: None,
         }))
         .chain(others.into_iter().map(|m| person(m.user)))
@@ -519,7 +522,7 @@ fn row(
         .on_click(cx.listener(move |this, _, _, cx| this.choose_place(to, cx)))
         .child(match &place.person {
             Some(person) => person.face(26., 9.5, p),
-            None => channel_mark(place.kind, &page),
+            None => channel_mark(place, &page),
         })
         .child(
             div()
@@ -540,7 +543,7 @@ fn row(
         .child(menu::tick(on, &page))
 }
 
-fn channel_mark(kind: ChannelKind, page: &PageColors) -> Div {
+fn channel_mark(place: &Place, page: &PageColors) -> Div {
     div()
         .size(px(26.))
         .flex_none()
@@ -549,7 +552,7 @@ fn channel_mark(kind: ChannelKind, page: &PageColors) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(ui::icon(kind_icon(kind), 13., page.tx3))
+        .child(ui::icon(kind_icon(place.kind, place.voice), 13., page.tx3))
 }
 
 /// What goes along: who wrote it, and how it begins.

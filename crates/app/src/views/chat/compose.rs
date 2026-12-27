@@ -1550,7 +1550,7 @@ fn join_bar(
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    let text = format!("You are looking at #{name}. Join to write and to hear what is new.");
+    let text = format!("You are looking at #{name}. Join to write and to follow what is new.");
     let page = tokens::page(p.mode);
     let join = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
         this.join_channel(channel, cx);

@@ -1,9 +1,11 @@
 //! Chat on the wire: channels, their people, messages, and what is only live.
 use domain::{
     AttachmentId, ChannelId, ChannelKind, IssueId, MessageId, NotificationId, Notify, Shout,
-    UserId, Writers,
+    UserId, WorkspaceId, Writers,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::Secret;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelRow {
@@ -20,6 +22,23 @@ pub struct ChannelRow {
     pub archived: bool,
     #[serde(default)]
     pub writers: Writers,
+    /// People talk in it. It holds messages as any other, which is all an older app shows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub voice: bool,
+}
+
+/// `POST /voice/join`: a pass into a voice channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinVoice {
+    pub workspace: WorkspaceId,
+    pub channel: ChannelId,
+}
+
+/// Where the call is and what lets this person in, for one minute.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoicePass {
+    pub url: String,
+    pub pass: Secret,
 }
 
 /// Someone in a channel; everyone who reads the channel gets it.

@@ -629,6 +629,15 @@ impl Workspace {
         self.write_message(Side::Log, window, cx);
     }
 
+    /// The voice channel on the screen.
+    pub(super) fn open_voice(&self) -> Option<ChannelId> {
+        self.inbox.as_ref()?;
+        let open = self.chat.as_ref()?.open?;
+        let model = self.engine.model();
+        let voice = model.channel(open).is_some_and(|row| row.voice);
+        voice.then_some(open)
+    }
+
     /// The conversation on the screen is `channel`'s.
     fn turn_to(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         let new_after = self.engine.model().read_up_to(channel);

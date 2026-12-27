@@ -7,9 +7,9 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{AttachmentId, ImportFormat, ProjectId, UserId, WorkspaceId};
 use protocol::{
     ApiTokenRow, AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, EmailChoices,
-    ImportDone, ImportRequest, InviteLink, InviteLinkChange, MadeApiToken, Me, MyWorkspace,
-    NewApiToken, NewWorkspace, PeopleReport, PersonReport, Provider, PushDevice, RefreshRequest,
-    SessionRow, SignInRequest, Tokens,
+    ImportDone, ImportRequest, InviteLink, InviteLinkChange, JoinVoice, MadeApiToken, Me,
+    MyWorkspace, NewApiToken, NewWorkspace, PeopleReport, PersonReport, Provider, PushDevice,
+    RefreshRequest, SessionRow, SignInRequest, Tokens, VoicePass,
 };
 use reqwest::{StatusCode, Url, header::CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
@@ -241,6 +241,19 @@ impl Auth {
             None => self.http.delete(url),
         };
         check(request.bearer_auth(access_token).send().await?).map(drop)
+    }
+
+    /// A pass into the call of a voice channel, good for one minute. The server answers 404 when
+    /// this person may not be there, 409 when it is full and 503 without voice.
+    pub async fn join_voice(
+        &self,
+        access_token: &str,
+        ask: JoinVoice,
+    ) -> Result<VoicePass, AuthError> {
+        let url = self.url("voice/join")?;
+        let request = self.http.post(url).json(&ask);
+        let response = request.bearer_auth(access_token).send().await?;
+        Ok(check(response)?.json().await?)
     }
 
     /// Uploads `bytes` as a file on `issue`; its row then arrives through sync.
