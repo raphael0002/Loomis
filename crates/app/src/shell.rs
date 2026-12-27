@@ -512,12 +512,7 @@ impl Shell {
         let profile = Arc::clone(&self.profile);
         let signing_in = self.profile.runtime.spawn(async move {
             let device = device_name();
-            let tokens = profile
-                .auth
-                .sign_in(provider, &device, open_browser)
-                .await?;
-            let me = profile.auth.me(&tokens.access_token).await?;
-            Ok::<_, AuthError>((tokens, me))
+            profile.auth.sign_in(provider, &device, open_browser).await
         });
         let abort = signing_in.abort_handle();
         let bridge = cx.spawn_in(window, async move |this, cx| {

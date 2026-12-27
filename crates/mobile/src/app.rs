@@ -926,12 +926,7 @@ impl Desk {
                     Err(std::io::Error::other("no browser opened"))
                 }
             };
-            let signed = async {
-                let tokens = site.auth.sign_in(provider, &device, open).await?;
-                let me = site.auth.me(&tokens.access_token).await?;
-                Ok((tokens, me))
-            };
-            let result = match signed.await {
+            let result = match site.auth.sign_in(provider, &device, open).await {
                 Ok((tokens, me)) => Ok(Box::new(SignedIn { site, tokens, me })),
                 Err(error) => Err(sign_in_error(&error)),
             };
