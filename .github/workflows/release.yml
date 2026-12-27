@@ -6,6 +6,9 @@ name: release
 # ANDROID_KEY_ALIAS (the one key every version is signed with), and GOOGLE_SERVICES_JSON for
 # notifications.
 # The repository variable LOOMIS_SERVER_URL, if set, replaces the hosted server the app starts with.
+# Apps update themselves only with both of these (ADR 0014): the variable LOOMIS_UPDATE_KEYS, the
+# public keys the app trusts with a comma between them, and the secret LOOMIS_UPDATE_KEY, the private
+# half of one. Without them the app tells about a new version and opens the Releases page.
 on:
   push:
     tags: ["v*"]
@@ -16,6 +19,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  LOOMIS_UPDATE_KEYS: ${{ vars.LOOMIS_UPDATE_KEYS }}
 
 jobs:
   windows:
@@ -44,22 +48,34 @@ jobs:
           cargo build --release --locked -p app
       - name: Installer
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$env:VERSION" installer\loomis.iss
+          # For the checks: the same program under a newer number, and what people had before.
+          foreach ($version in $env:VERSION, '999.0.0') {
+            $to = if ($version -eq $env:VERSION) { "$PWD\target\installer" } else { "$PWD\target\check" }
+            & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$version" "/O$to" installer\loomis.iss
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          gh release download v0.2.0 --pattern Loomis-Setup-0.2.0.exe --dir target\check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: It installs, and uninstalls
+      - name: It installs, updates, repairs, and uninstalls
         shell: pwsh
         run: |
-          $setup = "target\installer\Loomis-Setup-$env:VERSION.exe"
+          $setup = "$PWD\target\installer\Loomis-Setup-$env:VERSION.exe"
           if ((Get-Item $setup).Length -gt 30MB) { throw "the installer is over 30 MB" }
-          $quiet = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
-          $run = Start-Process $setup $quiet -Wait -PassThru
-          if ($run.ExitCode) { throw "setup ended with $($run.ExitCode)" }
-          $app = "$env:LOCALAPPDATA\Programs\Loomis"
-          if ((Get-FileHash "$app\Loomis.exe").Hash -ne (Get-FileHash target\release\loomis.exe).Hash) { throw "another Loomis.exe was installed" }
-          Start-Process "$app\unins000.exe" $quiet -Wait
-          foreach ($try in 1..20) { if (Test-Path "$app\Loomis.exe") { Start-Sleep 1 } }
-          if (Test-Path "$app\Loomis.exe") { throw "uninstalling left Loomis.exe" }
+          .\installer\check.ps1 -Setup $setup -Version $env:VERSION -Program target\release\loomis.exe `
+            -Older "$PWD\target\check\Loomis-Setup-0.2.0.exe" -Newer "$PWD\target\check\Loomis-Setup-999.0.0.exe"
+      - name: Sign the update
+        env:
+          LOOMIS_UPDATE_KEY: ${{ secrets.LOOMIS_UPDATE_KEY }}
+        run: |
+          if [ -z "$LOOMIS_UPDATE_KEY" ]; then
+            echo "::notice::No LOOMIS_UPDATE_KEY: apps only tell about this version"
+            exit 0
+          fi
+          server=$(cargo metadata --no-deps --format-version 1 | jq -er '.metadata.loomis["server-needed"]' | tr -d '\r')
+          bash installer/sign-update.sh "target/installer/Loomis-Setup-$VERSION.exe" "$VERSION" "$server"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -68,7 +84,10 @@ jobs:
           cp target/webrtc/win-x64-release/LICENSE.md target/installer/Loomis-third-party-notices.md
           cd target/installer
           sha256sum -- *.exe > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Loomis $VERSION" --generate-notes -- *.exe *.md SHA256SUMS.txt
+          shopt -s nullglob
+          signed=(Loomis-update.tx[t])
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Loomis $VERSION" --generate-notes -- \
+            *.exe *.md SHA256SUMS.txt "${signed[@]}"
 
   macos:
     name: macOS disk image
@@ -118,10 +137,14 @@ jobs:
           mount=$(mktemp -d)
           hdiutil attach "target/installer/Loomis-$VERSION.dmg" -nobrowse -readonly -mountpoint "$mount"
           cp -R "$mount/Loomis.app" /Applications/
-          hdiutil detach "$mount"
+          mkdir screenshots
+          test -f "$mount/.background.tiff"
+          open "$mount"
+          sleep 5
+          screencapture -x screenshots/disk.png
+          hdiutil detach "$mount" -force
           codesign --verify --strict /Applications/Loomis.app
           lipo /Applications/Loomis.app/Contents/MacOS/Loomis -verify_arch arm64 x86_64
-          mkdir screenshots
           for theme in light dark; do
             open -n /Applications/Loomis.app --args --profile "$theme" --theme "$theme"
             sleep 15
