@@ -11,7 +11,7 @@ use domain::{
     can_delete_comment, can_edit_comment, comment_body,
 };
 use gpui_kit::{
-    AnyElement, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle,
+    AnyElement, Bounds, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle,
     ImageSource, Pixels, Point, Resource, Role, SharedString, Stateful, StyledText, Subscription,
     Window,
     component::{
@@ -28,8 +28,9 @@ use protocol::{ActivityField, ActivityRow, CommentRow, IssueRow, Op};
 use uuid::Uuid;
 
 use super::{
-    CommentOnIssue, DeleteComment, EditComment, ReactToComment, ReplyToComment, Workspace,
+    CommentOnIssue, DeleteComment, EditComment, ReactToComment, ReplyToComment, Workspace, chat,
     confirm::{self, Question},
+    emoji::{self, Closed, EmojiPicker, Picked, ToneSet},
     mention,
     panel::{Aim, priority_label, type_label},
     picker::{Choice, Picker, Value},
@@ -61,7 +62,15 @@ pub(super) struct Thread {
     tabs: [FocusHandle; 2],
     /// Each comment's list item, kept so focus survives redraws.
     items: HashMap<CommentId, FocusHandle>,
+    emoji: Option<Emoji>,
     _events: Subscription,
+}
+
+/// The emoji for the comment being written, at the button that opened them.
+struct Emoji {
+    picker: Entity<EmojiPicker>,
+    at: Bounds<Pixels>,
+    _events: [Subscription; 3],
 }
 
 /// What Ctrl+Enter in the composer does.
@@ -131,6 +140,7 @@ impl Thread {
                 cx.focus_handle().tab_stop(true),
             ],
             items: HashMap::new(),
+            emoji: None,
             _events: events,
         }
     }
@@ -199,6 +209,63 @@ impl Workspace {
                 .update(cx, |composer, cx| composer.focus(window, cx));
         }
         cx.notify();
+    }
+
+    fn open_comment_emoji(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = spots::pressed(window)
+            .or_else(|| spots::held(&window.focused(cx)?))
+            .unwrap_or_default();
+        let (often, tone) = (self.engine.often_used(), self.engine.tone());
+        let picker = cx.new(|cx| EmojiPicker::new(&often, tone, window, cx));
+        let events = [
+            cx.subscribe_in(&picker, window, |this, _, picked: &Picked, window, cx| {
+                this.write_emoji(picked, window, cx);
+            }),
+            cx.subscribe_in(&picker, window, |this, _, _: &Closed, window, cx| {
+                this.close_comment_emoji(window, cx);
+            }),
+            cx.subscribe(&picker, |this, _, tone: &ToneSet, _| {
+                this.engine.set_tone(tone.0);
+            }),
+        ];
+        if let Some(panel) = &mut self.panel {
+            panel.thread.emoji = Some(Emoji {
+                picker,
+                at,
+                _events: events,
+            });
+        }
+        cx.notify();
+    }
+
+    /// Puts `picked` where the cursor is in the comment.
+    fn write_emoji(&mut self, picked: &Picked, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &self.panel else {
+            return;
+        };
+        let glyph = picked.glyph.clone();
+        self.engine.used_emoji(&glyph);
+        panel
+            .thread
+            .composer
+            .update(cx, |composer, cx| composer.replace(glyph, window, cx));
+        if !picked.more {
+            self.close_comment_emoji(window, cx);
+        }
+    }
+
+    /// True if the comment's emoji picker was open; the comment gets the keyboard back.
+    pub(super) fn close_comment_emoji(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let panel = self.panel.as_mut();
+        let open = panel.is_some_and(|panel| panel.thread.emoji.take().is_some());
+        if open {
+            self.focus_composer(window, cx);
+        }
+        open
     }
 
     /// Shows the conversation's Comments or Activity.
@@ -925,6 +992,14 @@ fn comments_tab(
 }
 
 /// The composer: a bordered card that turns the focus colour while typing, the field, then
+/// The emoji picker of the comment, over the page.
+pub(super) fn layer(this: &Workspace, window: &Window) -> Option<AnyElement> {
+    let emoji = this.panel.as_ref()?.thread.emoji.as_ref()?;
+    let popup = spots::popup(emoji.at, emoji::WIDTH, emoji.picker.clone(), window);
+    let popup = gpui_kit::deferred(popup).with_priority(1);
+    Some(popup.into_any_element())
+}
+
 /// "Ctrl Enter to send" and the button, faded until there is something to send.
 fn composer(
     thread: &Thread,
@@ -982,6 +1057,14 @@ fn composer(
                                 .text_color(page.mu)
                                 .child(keys::hint("Ctrl Enter to send")),
                         )
+                        .child(chat::tool(
+                            "comment-emoji",
+                            "Emoji",
+                            (Icon::Emoji, 16.),
+                            p,
+                            Workspace::open_comment_emoji,
+                            cx,
+                        ))
                         .when(thread.mode != Mode::New, |footer| {
                             footer.child(
                                 ui::sheet_button("comment-cancel", "Cancel", false, p)

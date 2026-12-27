@@ -73,6 +73,10 @@ const GROUPS: [(&str, &[(Permission, &str)]); 5] = [
         &[
             (Permission::PostPublicly, "Post in public channels"),
             (Permission::CreateChannels, "Create channels"),
+            (
+                Permission::TellEveryone,
+                "Tell a whole channel with @everyone",
+            ),
         ],
     ),
     (
@@ -412,6 +416,7 @@ impl Workspace {
             name: draft.name.trim().to_owned(),
             description: draft.about.trim().to_owned(),
             rights: draft.rights,
+            known: Some(Permission::COUNT),
         };
         // Roles are never deleted, so a new one has no way back.
         let (sent, step) = self.apply(vec![op], cx);

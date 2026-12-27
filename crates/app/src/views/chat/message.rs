@@ -3,23 +3,25 @@
 use crate::keys::hint;
 use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
-use client::Delivery;
+use client::{Connection, Delivery, Replied};
 use domain::{
-    AttachmentId, ChannelId, Day, IssueId, MESSAGE_EMOJI, MessageId, StatusCategory, UserId,
+    AttachmentId, ChannelId, Day, IssueId, MessageId, REACTIONS_PER_MESSAGE_MAX, Shout,
+    StatusCategory, UserId,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, Div, Entity, FontWeight, Image, ObjectFit, Rgba,
-    Role, SharedString, Stateful, Toggled, Window, component::input::TextareaState, div, img,
-    prelude::*, relative, transparent_black,
+    Animation, AnimationExt as _, AnyElement, App, Div, Entity, FontWeight, Image, MouseButton,
+    MouseDownEvent, MouseUpEvent, ObjectFit, Rgba, Role, SharedString, Stateful, Toggled, Window,
+    component::input::TextareaState, div, img, prelude::*, relative, transparent_black,
 };
-use protocol::{IssueRow, MessageFile, MessageRow, Op};
+use protocol::{IssueRow, MessageEvent, MessageFile, MessageRow, Op};
 
 use super::{
     Chat, Side, Spot, Who, Workspace,
+    compose::joins,
     menus::{Act, Kind},
     read::Line,
     talk,
-    text::{self, Rich},
+    text::{self, Drawn, Said},
     tool, who,
 };
 use crate::{
@@ -33,6 +35,7 @@ use crate::{
         tokens::{self, PageColors},
     },
     views::{
+        confirm::{self, Question},
         mine,
         panel::Property,
         planning::{chat_clock_at, date_text, day_at, day_heading, issue_key, size_text, today},
@@ -61,11 +64,42 @@ struct Reaction {
     names: String,
 }
 
+/// What another message said, passed on.
 struct Shared {
     id: MessageId,
+    /// Who wrote it, where this person may read it, and when.
     from: String,
-    text: Rich,
+    /// They may read it where it was written.
+    known: bool,
+    files: Vec<MessageFile>,
 }
+
+/// The message another one replies to, in a line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Original {
+    Here {
+        id: MessageId,
+        who: Who,
+        text: String,
+    },
+    Deleted,
+    /// It is being asked for.
+    Unknown(MessageId),
+}
+
+/// What a message says, read once for each state of the model.
+pub(super) struct Reading {
+    text: Said,
+    shared: Option<Said>,
+    original: Option<Original>,
+}
+
+/// A hidden part of a text someone opened: the message, whether it is in what the message passes
+/// on, and its place there.
+pub(super) type Opened = (MessageId, bool, usize);
+
+/// Most names a list of who reacted says before it counts the rest.
+const NAMES: usize = 12;
 
 /// The status of a message that goes once there is a connection.
 const WAITS: &str = "Waiting for a connection";
@@ -80,6 +114,8 @@ struct Marks {
 /// What this person may do with a message.
 struct Rights {
     answer: bool,
+    /// Write an answer to it in this place; a reaction needs less.
+    reply: bool,
     mark: bool,
 }
 
@@ -90,7 +126,9 @@ struct Shown {
     time: String,
     deleted: bool,
     marks: Marks,
-    text: Rich,
+    said: Rc<Reading>,
+    /// The hidden parts that show, of the text and of what it passes on.
+    opened: [Vec<usize>; 2],
     shared: Option<Shared>,
     files: Vec<MessageFile>,
     card: Option<Card>,
@@ -106,15 +144,41 @@ struct Shown {
     may: Rights,
 }
 
-/// The text of `message` with its people and tasks.
-pub(super) fn rich(model: &client::Model, raw: &str, mentions: &[UserId]) -> Rich {
+/// The text of a message with its people and tasks; `shout` when it tells the whole channel.
+pub(super) fn rich(
+    model: &client::Model,
+    raw: &str,
+    mentions: &[UserId],
+    shout: Option<Shout>,
+) -> Said {
     let person = |handle: &str| {
+        if shout.is_some_and(|shout| shout_name(shout) == handle) {
+            return Some((handle.to_owned(), true));
+        }
         let mut people = mentions.iter().filter_map(|user| model.member(*user));
         let found = people.find(|m| domain::mention_handle(&m.email).as_deref() == Some(handle))?;
         let first = super::conversation::first_name(&found.name).to_owned();
         Some((first, found.user == model.me()))
     };
     text::read(raw, person, |key| task_named(model, key))
+}
+
+/// What tells a whole channel, written after `@`.
+pub(in crate::views) const fn shout_name(shout: Shout) -> &'static str {
+    match shout {
+        Shout::Everyone => "everyone",
+        Shout::Here => "here",
+    }
+}
+
+/// All a message says as text, with its hidden parts and the addresses its words lead to.
+pub(super) fn whole_text(model: &client::Model, message: &MessageRow) -> String {
+    own_text(model, message).whole()
+}
+
+/// What its author wrote in it.
+pub(super) fn own_text(model: &client::Model, message: &MessageRow) -> Said {
+    rich(model, &message.text, &message.mentions, message.shout)
 }
 
 /// The task behind a key like "WEB-102".
@@ -132,21 +196,126 @@ pub(in crate::views) fn summary(model: &client::Model, message: &MessageRow) -> 
     if message.deleted {
         return "This message was deleted".to_owned();
     }
-    let text = rich(model, &message.text, &message.mentions).plain();
+    if message.event == Some(MessageEvent::Pin) {
+        return "Pinned a message".to_owned();
+    }
+    let text = one_line(&rich(
+        model,
+        &message.text,
+        &message.mentions,
+        message.shout,
+    ));
     if !text.is_empty() {
-        return text.split_whitespace().collect::<Vec<_>>().join(" ");
+        return text;
     }
-    if let Some(shared) = &message.shared {
-        return rich(model, &shared.text, &[]).plain();
+    let shared = message.shared.as_ref();
+    let text = shared.map(|shared| one_line(&rich(model, &shared.text, &[], None)));
+    if let Some(text) = text.filter(|text| !text.is_empty()) {
+        return text;
     }
-    if let [file, rest @ ..] = message.files.as_slice() {
+    let files = shared.map_or(&[][..], |shared| &shared.files);
+    if let [file, rest @ ..] = [&message.files, files].concat().as_slice() {
         return match rest.len() {
             0 => file.name.clone(),
             more => format!("{} and {more} more", file.name),
         };
     }
     let card = message.card.and_then(|id| model.issue(id));
-    card.map_or_else(String::new, |issue| issue.title.clone())
+    match (card, shared) {
+        (Some(issue), _) => issue.title.clone(),
+        (None, Some(_)) => "Forwarded a message".to_owned(),
+        (None, None) => String::new(),
+    }
+}
+
+/// `said` in one line, without what its author hid.
+fn one_line(said: &Said) -> String {
+    let text = said.plain(|_| false);
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// What a reply to message `id` shows of it.
+pub(super) fn replied_to(
+    model: &client::Model,
+    slots: &HashMap<UserId, usize>,
+    id: MessageId,
+) -> Original {
+    match model.message(id) {
+        Some(first) if !first.deleted => quoted(model, slots, first),
+        None if !model.is_absent(id) => Original::Unknown(id),
+        _ => Original::Deleted,
+    }
+}
+
+/// `first` in a line; without text it is called a photo or a file.
+fn quoted(model: &client::Model, slots: &HashMap<UserId, usize>, first: &MessageRow) -> Original {
+    Original::Here {
+        id: first.id,
+        who: who(model, slots, first.author),
+        text: match first.files.first() {
+            Some(file) if first.text.is_empty() && is_picture(file) => "photo".to_owned(),
+            Some(_) if first.text.is_empty() => "file".to_owned(),
+            _ => summary(model, first),
+        },
+    }
+}
+
+/// The message `message` replies to.
+fn original(
+    model: &client::Model,
+    slots: &HashMap<UserId, usize>,
+    message: &MessageRow,
+) -> Option<Original> {
+    Some(match model.replied(message) {
+        Replied::None => return None,
+        Replied::Deleted => Original::Deleted,
+        Replied::Unknown => Original::Unknown(message.reply_to?),
+        Replied::Here(first) => quoted(model, slots, first),
+    })
+}
+
+fn reading(model: &client::Model, slots: &HashMap<UserId, usize>, message: &MessageRow) -> Reading {
+    let shared = message.shared.as_ref();
+    Reading {
+        text: rich(model, &message.text, &message.mentions, message.shout),
+        shared: shared.map(|shared| rich(model, &shared.text, &[], None)),
+        original: original(model, slots, message),
+    }
+}
+
+impl Chat {
+    /// What `message` says, read again only when the model changed.
+    fn read_message(
+        &mut self,
+        model: &client::Model,
+        version: u64,
+        message: &MessageRow,
+    ) -> Rc<Reading> {
+        let id = message.id;
+        let before = self.readings.get(&id);
+        if let Some((at, reading)) = before
+            && *at == version
+        {
+            return Rc::clone(reading);
+        }
+        let now = Rc::new(reading(model, &self.slots, message));
+        // Another text hides other words: they must not show at once.
+        if before.is_some_and(|(_, was)| was.text != now.text) {
+            self.opened.retain(|(of, ..)| *of != id);
+        }
+        self.readings.insert(id, (version, Rc::clone(&now)));
+        now
+    }
+}
+
+/// "Asha, Ravi and 3 more".
+fn names_of(names: Vec<String>) -> String {
+    let more = names.len().saturating_sub(NAMES);
+    let text = names.into_iter().take(NAMES).collect::<Vec<_>>().join(", ");
+    match more {
+        0 => text,
+        more => format!("{text} and {more} more"),
+    }
 }
 
 fn card(model: &client::Model, slots: &HashMap<UserId, usize>, issue: &IssueRow) -> Option<Card> {
@@ -169,7 +338,7 @@ fn card(model: &client::Model, slots: &HashMap<UserId, usize>, issue: &IssueRow)
 }
 
 /// "9:42 am", or its day for one written earlier than today.
-fn when(ms: i64) -> String {
+pub(super) fn when(ms: i64) -> String {
     let (day, today) = (day_at(ms), today());
     if day == today {
         chat_clock_at(ms)
@@ -178,19 +347,27 @@ fn when(ms: i64) -> String {
     }
 }
 
-fn read(this: &Workspace, chat: &Chat, side: Side, id: MessageId, last: bool) -> Option<Shown> {
+fn read(this: &mut Workspace, (side, id): Spot, last: bool) -> Option<Shown> {
+    let status = *this.engine.watch().borrow();
     let model = this.engine.model();
     let message = model.message(id)?;
+    let chat = this.chat.as_mut()?;
+    let said = chat.read_message(&model, status.version, message);
+    let opened = [false, true].map(|shared| {
+        let opened = chat.opened.iter().filter(|o| (o.0, o.1) == (id, shared));
+        opened.map(|(.., at)| *at).collect()
+    });
     let slots = &chat.slots;
     let me = model.me();
     let room = model.room(message.channel)?;
     let actor = model.actor(None);
     let answer = actor.is_some_and(|actor| domain::can_post(&actor, room));
+    let reply = answer && !actor.is_some_and(|actor| joins(&actor, room, side == Side::Thread));
     let mark = actor.is_some_and(|actor| domain::can_mark_message(&actor, room));
     let mine = message.author == me;
     let delivery = model.delivery(message);
     let sending = mine && delivery == Delivery::Sending;
-    let offline = this.engine.watch().borrow().connection != client::Connection::Online;
+    let offline = status.connection != Connection::Online;
     let newest = mine && last && !message.deleted;
     let status = match delivery {
         _ if sending && offline => Some(WAITS),
@@ -211,27 +388,25 @@ fn read(this: &Workspace, chat: &Chat, side: Side, id: MessageId, last: bool) ->
         emoji: reaction.emoji.clone(),
         count: reaction.users.len(),
         mine: reaction.users.contains(&me),
-        names: reaction
-            .users
-            .iter()
-            .map(name)
-            .collect::<Vec<_>>()
-            .join(", "),
+        names: names_of(reaction.users.iter().map(name).collect()),
     });
     let shared = message.shared.as_ref().map(|shared| {
         let author = who(&model, slots, shared.author);
-        let from = match model.channel(shared.channel) {
-            Some(_) => format!(
-                "{} {}",
-                author.first(),
-                super::place_name(&model, shared.channel)
-            ),
-            None => author.name,
+        let known = model.channel(shared.channel).is_some();
+        let mut from = if known {
+            let place = super::place_name(&model, shared.channel);
+            format!("{} {place}", author.first())
+        } else {
+            author.name
         };
+        if let Some(at) = shared.created_ms {
+            from.extend([" · ", &when(at)]);
+        }
         Shared {
             id: shared.id,
             from,
-            text: rich(&model, &shared.text, &[]),
+            known,
+            files: shared.files.clone(),
         }
     });
     let issue = message.card.and_then(|id| model.issue(id));
@@ -247,7 +422,8 @@ fn read(this: &Workspace, chat: &Chat, side: Side, id: MessageId, last: bool) ->
             pinned: message.pinned.is_some(),
             decided: message.decided.is_some(),
         },
-        text: rich(&model, &message.text, &message.mentions),
+        said,
+        opened,
         shared,
         files: message.files.clone(),
         hidden_card: message.card.is_some() && card.is_none(),
@@ -263,17 +439,29 @@ fn read(this: &Workspace, chat: &Chat, side: Side, id: MessageId, last: bool) ->
         last_reply: message.last_reply_ms.map_or_default(when),
         status,
         sending,
-        may: Rights { answer, mark },
+        may: Rights {
+            answer,
+            reply,
+            mark,
+        },
     })
 }
 
 impl Shown {
     fn label(&self) -> String {
         let mut label = format!("{}, {}", self.who.name, self.time);
+        match &self.said.original {
+            Some(Original::Here { who, text, .. }) => {
+                label.extend([", replying to ", &who.name, ", ", text]);
+            }
+            Some(Original::Deleted) => label.push_str(", replying to a deleted message"),
+            Some(Original::Unknown(_)) => label.push_str(", a reply"),
+            None => {}
+        }
         if self.marks.edited {
             label.push_str(", edited");
         }
-        let text = self.text.plain();
+        let text = self.said.text.plain(|at| self.opened[0].contains(&at));
         if self.deleted {
             label.push_str(": this message was deleted");
         } else if !text.is_empty() {
@@ -286,7 +474,14 @@ impl Shown {
             label.push_str(". Pinned");
         }
         if let Some(shared) = &self.shared {
-            label.extend([". Shared from ", &shared.from, ": ", &shared.text.plain()]);
+            label.extend([". Forwarded from ", &shared.from]);
+            if let Some(said) = &self.said.shared {
+                let text = said.plain(|at| self.opened[1].contains(&at));
+                label.extend([": ", &text]);
+            }
+            for file in &shared.files {
+                label.extend([". File ", &file.name]);
+            }
         }
         for file in &self.files {
             label.extend([". File ", &file.name]);
@@ -345,6 +540,7 @@ pub(super) fn line(
             replies_line(text, &tokens::page(p.mode)).into_any_element()
         }
         Line::Message { id, head } => message(this, (side, id), (head, last), &p, window, cx),
+        Line::Event(id) => event(this, (side, id), last, &p, window, cx),
     }
 }
 
@@ -409,19 +605,246 @@ fn replies_line(text: String, page: &PageColors) -> Stateful<Div> {
         .child(rule(page.b1))
 }
 
-/// A press on a task, a link or another message in a text.
-pub(super) fn opener(cx: &mut Context<Workspace>) -> text::Open {
+/// A press on a task, a link, another message or a hidden part of a text; `of` says whose text it
+/// is, and whether that message only passes it on.
+fn opener(of: (MessageId, bool), cx: &mut Context<Workspace>) -> text::Open {
     let this = cx.weak_entity();
     Rc::new(move |mark, window, cx| {
         let mark = mark.clone();
         // The window may be on its way out; a press then does nothing.
-        let _ = this.update(cx, |this, cx| match mark {
-            text::Mark::Task(issue) => this.open_task(issue, window, cx),
-            text::Mark::Message(id) => this.go_to_message(id, window, cx),
-            text::Mark::Link(url) if shell::browsable(&url) => cx.open_url(&url),
-            _ => {}
+        let _ = this.update(cx, |this, cx| {
+            if let text::Mark::Hidden(at) = mark {
+                this.open_hidden([(of.0, of.1, at)], cx);
+            } else {
+                this.follow_mark(mark, window, cx);
+            }
         });
     })
+}
+
+/// The line over a reply: who wrote the message it answers, and what. Its height stays the same
+/// while that message is on its way.
+fn reply_line(
+    original: &Original,
+    (side, id): Spot,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let page = tokens::page(p.mode);
+    let face = side.face().0;
+    let curve = div().w(px(face)).h_full().flex_none().relative().child(
+        div()
+            .absolute()
+            .left(px(face / 2. - 1.))
+            .right(px(-8.))
+            .top(px(9.))
+            .bottom(px(-1.))
+            .border_l_2()
+            .border_t_2()
+            .border_color(page.b4)
+            .rounded_tl(px(7.)),
+    );
+    let line = div()
+        .h(px(20.))
+        .mb(px(1.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(curve);
+    let (first, who, text) = match original {
+        Original::Unknown(_) => {
+            return line.child(
+                div()
+                    .debug_selector(|| "chat-reply-waits".to_owned())
+                    .w(px(190.))
+                    .h(px(9.))
+                    .rounded_full()
+                    .bg(page.hov),
+            );
+        }
+        Original::Deleted => {
+            return line.child(
+                div()
+                    .text_size(px(12.5))
+                    .italic()
+                    .text_color(page.mu)
+                    .child("This message was deleted"),
+            );
+        }
+        Original::Here { id, who, text } => (*id, who, text),
+    };
+    let (hov, ink) = (page.hov, page.tx);
+    line.child(
+        div()
+            .id(SharedString::from(format!(
+                "chat-reply-to-{}-{id}",
+                side.name()
+            )))
+            .debug_selector(|| "chat-reply-line".to_owned())
+            .role(Role::Button)
+            .aria_label(format!("Reply to {}: {text}. Go to it", who.name))
+            .tab_index(0)
+            .min_w_0()
+            .h(px(20.))
+            .pl(px(3.))
+            .pr(px(6.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(transparent_black())
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(px(12.5))
+            .text_color(page.mu)
+            .cursor_pointer()
+            .hover(move |line| line.bg(hov).text_color(ink))
+            .focus_visible(|line| line.border_color(tokens::FOCUS_RING))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.jump_from((side, id), first, window, cx);
+            }))
+            .child(who.face(16., 7., p))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(page.tx2)
+                    .child(who.first().to_owned()),
+            )
+            .child(div().min_w_0().truncate().child(text.clone())),
+    )
+}
+
+/// What was done in the channel, when, and with which message.
+fn read_event(this: &Workspace, id: MessageId) -> Option<(String, String, Option<MessageId>)> {
+    let model = this.engine.model();
+    let message = model.message(id)?;
+    let by = if message.author == model.me() {
+        "You".to_owned()
+    } else {
+        who(&model, &this.chat.as_ref()?.slots, message.author).name
+    };
+    let done = match message.event {
+        Some(MessageEvent::Pin) => format!("{by} pinned a message"),
+        _ => format!("{by}: {}", summary(&model, message)),
+    };
+    Some((done, chat_clock_at(message.created_ms), message.reply_to))
+}
+
+/// "Ravi pinned a message": something done in the channel. Pressing it goes to that message.
+fn event(
+    this: &mut Workspace,
+    spot: Spot,
+    last: bool,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let (side, id) = spot;
+    let read = read_event(this, id);
+    let (Some((done, time, about)), Some(chat)) = (read, &mut this.chat) else {
+        return div().into_any_element();
+    };
+    let focus = chat.row(spot, cx).tab_stop(last);
+    let menu = chat.menu_on() == Some(spot);
+    let active = chat.hovered == Some(spot) || menu || focus.contains_focused(window, cx);
+    let page = tokens::page(p.mode);
+    let (hov, ink) = (page.hov, page.tx);
+    let text = div()
+        .id(SharedString::from(format!(
+            "chat-event-{}-{id}",
+            side.name()
+        )))
+        .debug_selector(|| "chat-event".to_owned())
+        .min_w_0()
+        .h(px(24.))
+        .px(px(6.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(transparent_black())
+        .flex()
+        .items_center()
+        .child(div().min_w_0().truncate().child(done.clone()))
+        .when_some(about, |text, about| {
+            text.role(Role::Button)
+                .aria_label(format!("{done}. Go to it"))
+                .tab_index(0)
+                .cursor_pointer()
+                .hover(move |text| text.bg(hov).text_color(ink))
+                .focus_visible(|text| text.border_color(tokens::FOCUS_RING))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.jump_from(spot, about, window, cx);
+                }))
+        });
+    div()
+        .id(SharedString::from(format!("chat-{}-{id}", side.name())))
+        .debug_selector(move || format!("message-{}-{id}", side.name()))
+        .key_context("Comment Message")
+        .role(Role::Article)
+        .aria_label(format!("{done}, {time}"))
+        .track_focus(&focus)
+        .relative()
+        .mt(px(6.))
+        .py(px(1.))
+        .px(px(side.pad() - 1.))
+        .border_1()
+        .border_color(transparent_black())
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(12.5))
+        .text_color(page.mu)
+        .when(active, |row| row.bg(page.row_hov))
+        .focus_visible(|row| row.rounded(px(8.)).border_color(tokens::FOCUS_RING))
+        .child(spots::spot(Some(&focus)))
+        .on_hover(hovers(spot, cx))
+        .on_mouse_down(MouseButton::Right, menu_on_right(spot, cx))
+        .child(
+            div()
+                .w(px(side.face().0))
+                .flex_none()
+                .flex()
+                .justify_center()
+                .child(ui::icon(Icon::Pin, 13., page.mu)),
+        )
+        .child(text)
+        .when(active, |row| {
+            row.child(div().flex_none().text_size(px(11.5)).child(time))
+        })
+        .into_any_element()
+}
+
+/// The pointer is on the message at `spot`.
+fn hovers(spot: Spot, cx: &Context<Workspace>) -> impl Fn(&bool, &mut Window, &mut App) + use<> {
+    let this = cx.weak_entity();
+    move |over, _, cx| {
+        let over = *over;
+        // The window may be on its way out; nothing shows a hover then.
+        let _ = this.update(cx, |this, cx| {
+            if let Some(chat) = &mut this.chat
+                && over
+                && chat.hovered != Some(spot)
+            {
+                chat.hovered = Some(spot);
+                cx.notify();
+            }
+        });
+    }
+}
+
+fn menu_on_right(
+    spot: Spot,
+    cx: &Context<Workspace>,
+) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + use<> {
+    let this = cx.weak_entity();
+    move |event, window, cx| {
+        let at = event.position;
+        // The window may be on its way out; no menu opens then.
+        let _ = this.update(cx, |this, cx| {
+            this.open_chat_menu(Kind::Message, Some(spot), window, cx);
+            this.chat_menu_at(at);
+        });
+    }
 }
 
 fn message(
@@ -433,8 +856,13 @@ fn message(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let (side, id) = spot;
-    let shown = (this.chat.as_ref()).and_then(|chat| read(this, chat, side, id, last));
-    let (Some(shown), Some(chat)) = (shown, &mut this.chat) else {
+    let Some(shown) = read(this, spot, last) else {
+        return div().into_any_element();
+    };
+    if let Some(Original::Unknown(first)) = shown.said.original {
+        this.ask_original(first, cx);
+    }
+    let Some(chat) = &mut this.chat else {
         return div().into_any_element();
     };
     let focus = chat.row(spot, cx).tab_stop(last);
@@ -444,18 +872,19 @@ fn message(
     let still = cx.reduce_motion();
     let rises = chat.log(side).rises(id, cx.background_executor().now());
     let editor = chat.editing.get(&spot).map(|edit| edit.input.clone());
+    let forwarded = shown.shared.iter().flat_map(|shared| &shared.files);
     let pictures: HashMap<AttachmentId, Arc<Image>> = shown
         .files
         .iter()
+        .chain(forwarded)
         .filter_map(|file| Some((file.id, Arc::clone(chat.pictures.get(&file.id)?))))
         .collect();
     let key = SharedString::from(format!("chat-{}-{id}", side.name()));
+    let answers = shown.may.reply && !shown.deleted && !shown.sending && editor.is_none();
     let row = {
         let page = tokens::page(p.mode);
-        let pad = match side {
-            Side::Log => 24.,
-            Side::Thread => 16.,
-        };
+        let above = shown.said.original.as_ref().filter(|_| !shown.deleted);
+        let above = above.map(|first| reply_line(first, spot, p, cx));
         let body = body(
             &shown,
             spot,
@@ -477,35 +906,29 @@ fn message(
             .pt(px(if head { 11. } else { 1. }))
             .pb(px(3.))
             // The frame that turns into the ring takes 1 px of the room at each side.
-            .px(px(pad - 1.))
+            .px(px(side.pad() - 1.))
             .border_1()
             .border_color(transparent_black())
-            .flex()
-            .gap(px(12.))
             .when(active, |row| row.bg(page.row_hov))
             .when(flashing, |row| row.child(flash(&key, page.info_bg, still)))
             .child(spots::spot(Some(&focus)))
-            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                if let Some(chat) = &mut this.chat
-                    && *over
-                    && chat.hovered != Some(spot)
-                {
-                    chat.hovered = Some(spot);
-                    cx.notify();
-                }
-            }))
-            .on_mouse_down(
-                gpui_kit::MouseButton::Right,
-                cx.listener(move |this, event: &gpui_kit::MouseDownEvent, window, cx| {
-                    this.open_chat_menu(Kind::Message, Some(spot), window, cx);
-                    this.chat_menu_at(event.position);
+            .on_hover(hovers(spot, cx))
+            .on_mouse_down(MouseButton::Right, menu_on_right(spot, cx))
+            // What can be pressed in it keeps its own clicks.
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                    if event.click_count == 2 && answers {
+                        this.act(spot, Act::Reply, window, cx);
+                    }
                 }),
             )
             .focus_visible(|row| row.rounded(px(8.)).border_color(tokens::FOCUS_RING))
-            .child(body.0)
-            .child(body.1);
+            .children(above)
+            .child(div().flex().gap(px(12.)).child(body.0).child(body.1));
         let tools = active && !shown.deleted && !shown.sending;
-        div().child(row.when(tools, |row| row.child(toolbar(&shown, spot, p, cx))))
+        let tools = tools.then(|| toolbar(&shown, this.engine.often_used(), spot, p, cx));
+        div().child(row.children(tools))
     };
     if rises {
         motion::rise_over(SharedString::from(format!("{key}-in")), row, 0, 220).into_any_element()
@@ -540,10 +963,7 @@ fn body(
     cx: &mut Context<Workspace>,
 ) -> (AnyElement, Div) {
     let page = tokens::page(p.mode);
-    let (face, face_text) = match spot.0 {
-        Side::Log => (36., 12.),
-        Side::Thread => (30., 10.5),
-    };
+    let (face, face_text) = spot.0.face();
     let left = if head {
         shown.who.face(face, face_text, p).into_any_element()
     } else {
@@ -580,24 +1000,22 @@ fn body(
     }
     let text = match editor {
         Some(input) => Some(super::compose::editor(spot, &input, p, window, cx).into_any_element()),
-        None => (!shown.text.text.is_empty()).then(|| {
+        None => (!shown.said.text.is_empty()).then(|| {
             let ink = if shown.sending { page.mu } else { page.tx };
             let id = SharedString::from(format!("chat-text-{}-{}", spot.0.name(), shown.id));
-            text::draw(id, &shown.text, &page, opener(cx))
+            let drawn = Drawn {
+                page: &page,
+                shown: &|at| shown.opened[0].contains(&at),
+                open: opener((shown.id, false), cx),
+            };
+            text::draw(&id, &shown.said.text, &drawn, p, cx)
                 .text_size(px(14.))
                 .line_height(relative(1.55))
                 .text_color(ink)
                 .into_any_element()
         }),
     };
-    let images = shown.files.iter().filter(|file| is_picture(file));
-    let images: Vec<_> = images
-        .map(|file| picture(file, pictures.get(&file.id), spot.0, p, cx))
-        .collect();
-    let files: Vec<_> = (shown.files.iter())
-        .filter(|file| !is_picture(file))
-        .map(|file| file_button(file, spot.0, p, cx))
-        .collect();
+    let (images, files) = attached(&shown.files, pictures, spot.0, p, cx);
     let column = column
         .children(text)
         .when(shown.marks.edited && !head, |column| {
@@ -607,12 +1025,10 @@ fn body(
             shown
                 .shared
                 .as_ref()
-                .map(|shared| passed_on(shared, spot, &page, cx)),
+                .map(|shared| passed_on(shown, shared, spot, pictures, p, cx)),
         )
         .children(images)
-        .when(!files.is_empty(), |column| {
-            column.child(div().flex().flex_wrap().gap(px(8.)).children(files))
-        })
+        .children(files)
         .children(shown.card.as_ref().map(|card| task_card(card, spot, p, cx)))
         .when(shown.hidden_card, |column| {
             column.child(small("It links a task you cannot see.", &page))
@@ -629,6 +1045,26 @@ fn body(
                 })
         }));
     (left, column)
+}
+
+/// Pictures under each other, then the other files side by side.
+fn attached(
+    files: &[MessageFile],
+    pictures: &HashMap<AttachmentId, Arc<Image>>,
+    side: Side,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> (Vec<Stateful<Div>>, Option<Div>) {
+    let images = files.iter().filter(|file| is_picture(file));
+    let images = images.map(|file| picture(file, pictures.get(&file.id), side, p, cx));
+    let images = images.collect();
+    let others: Vec<_> = (files.iter())
+        .filter(|file| !is_picture(file))
+        .map(|file| file_button(file, side, p, cx))
+        .collect();
+    let others =
+        (!others.is_empty()).then(|| div().flex().flex_wrap().gap(px(8.)).children(others));
+    (images, others)
 }
 
 fn small(text: &'static str, page: &PageColors) -> Div {
@@ -678,51 +1114,85 @@ fn tag(shown: &Shown, page: &PageColors) -> Option<Div> {
     )
 }
 
-/// What another message said, passed on here; pressing it goes to that message.
+/// What another message said, passed on here with its files; pressing it goes to that message, for
+/// someone who may read it there.
 fn passed_on(
+    shown: &Shown,
     shared: &Shared,
     (side, within): Spot,
-    page: &PageColors,
+    pictures: &HashMap<AttachmentId, Arc<Image>>,
+    p: &Palette,
     cx: &mut Context<Workspace>,
-) -> Stateful<Div> {
+) -> Div {
+    let page = tokens::page(p.mode);
     let id = shared.id;
     let hov = page.hov;
-    div()
-        .id(SharedString::from(format!(
-            "chat-shared-{}-{within}",
-            side.name()
-        )))
-        .role(Role::Button)
-        .aria_label(format!("{}. Go to the message", shared.from))
-        .max_w(px(520.))
+    let name = |part: &str| SharedString::from(format!("chat-{part}-{}-{within}", side.name()));
+    let from = div()
+        .text_size(px(12.))
+        .text_color(page.mu)
+        .child(shared.from.clone());
+    let text = shown.said.shared.as_ref().filter(|said| !said.is_empty());
+    let text = text.map(|said| {
+        let drawn = Drawn {
+            page: &page,
+            shown: &|at| shown.opened[1].contains(&at),
+            open: opener((within, true), cx),
+        };
+        text::draw(&name("shared-text"), said, &drawn, p, cx)
+            .text_size(px(13.))
+            .line_height(relative(1.5))
+            .text_color(page.tx2)
+    });
+    let (images, files) = attached(&shared.files, pictures, side, p, cx);
+    let block = div()
+        .id(name("shared"))
+        .debug_selector(|| "chat-forwarded".to_owned())
         .px(px(12.))
         .py(px(8.))
-        .border_l_3()
-        .border_color(page.b4)
+        .border_1()
+        .border_color(transparent_black())
         .rounded_r(px(8.))
         .flex()
         .flex_col()
+        .gap(px(4.))
+        .child(from)
+        .children(text)
+        .children(images)
+        .children(files);
+    let block = if shared.known {
+        block
+            .role(Role::Button)
+            .aria_label(format!("{}. Go to the message", shared.from))
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(move |block| block.bg(hov))
+            .focus_visible(|block| block.border_color(tokens::FOCUS_RING))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.go_to_message(id, window, cx);
+            }))
+    } else {
+        block
+            .role(Role::Group)
+            .aria_label(format!("Forwarded from {}", shared.from))
+    };
+    div()
+        .max_w(px(520.))
+        .flex()
+        .flex_col()
         .gap(px(3.))
-        .cursor_pointer()
-        .hover(move |block| block.bg(hov))
-        .on_click(cx.listener(move |this, _, window, cx| this.go_to_message(id, window, cx)))
         .child(
             div()
+                .flex()
+                .items_center()
+                .gap(px(5.))
                 .text_size(px(12.))
                 .text_color(page.mu)
-                .child(shared.from.clone()),
+                .child(ui::icon(Icon::Share, 12., page.mu))
+                .child("Forwarded"),
         )
-        .child(
-            text::draw(
-                SharedString::from(format!("chat-shared-text-{}-{within}", side.name())),
-                &shared.text,
-                page,
-                opener(cx),
-            )
-            .text_size(px(13.))
-            .line_height(relative(1.5))
-            .text_color(page.tx2),
-        )
+        .child(div().border_l_3().border_color(page.b4).child(block))
 }
 
 fn is_picture(file: &MessageFile) -> bool {
@@ -794,6 +1264,7 @@ fn file_button(
         .on_click({
             let name = name.clone();
             cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
                 this.open_attachment(id, name.clone(), window, cx);
             })
         })
@@ -873,7 +1344,10 @@ fn picture(
         .cursor_pointer()
         .hover(move |card| card.border_color(page.b4).shadow(shadow))
         .focus_visible(|card| card.border_color(tokens::FOCUS_RING))
-        .on_click(cx.listener(move |this, _, window, cx| press(this, window, cx)))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            press(this, window, cx);
+        }))
         .child(art)
         .child(
             div()
@@ -997,7 +1471,10 @@ fn task_card(
         .cursor_pointer()
         .hover(move |card| card.border_color(page.b4).shadow(shadow))
         .focus_visible(|card| card.border_color(tokens::FOCUS_RING))
-        .on_click(cx.listener(move |this, _, window, cx| this.open_task(issue, window, cx)))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.open_task(issue, window, cx);
+        }))
         .child(
             div()
                 .flex()
@@ -1077,6 +1554,14 @@ fn reactions(
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(names.clone()).build(window, cx)
             })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_chat_menu(Kind::Reacted, Some(spot), window, cx);
+                    this.chat_menu_at(event.position);
+                }),
+            )
             .h(px(26.))
             .px(px(8.))
             .rounded_full()
@@ -1096,6 +1581,7 @@ fn reactions(
                     .hover(move |pill| pill.border_color(page.b4))
                     .focus_visible(|pill| pill.border_color(tokens::FOCUS_RING))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
                         this.toggle_emoji(id, emoji.clone(), cx);
                     }))
             })
@@ -1175,7 +1661,10 @@ fn answers(shown: &Shown, p: &Palette, cx: &mut Context<Workspace>) -> Option<Di
         .cursor_pointer()
         .hover(move |button| button.bg(page.hov))
         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
-        .on_click(cx.listener(move |this, _, window, cx| this.open_answers(id, window, cx)))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.open_answers(id, window, cx);
+        }))
         .child(div().flex().children(faces))
         .child(
             div()
@@ -1193,7 +1682,7 @@ fn answers(shown: &Shown, p: &Palette, cx: &mut Context<Workspace>) -> Option<Di
 
 /// One of the reactions a click gives at once.
 fn quick_emoji(
-    (at, emoji): (usize, &'static str),
+    (at, emoji): (usize, String),
     (side, id): Spot,
     page: &PageColors,
     cx: &mut Context<Workspace>,
@@ -1215,22 +1704,29 @@ fn quick_emoji(
         .text_size(px(14.))
         .cursor_pointer()
         .hover(move |button| button.bg(hov))
+        .child(emoji.clone())
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.toggle_emoji(id, emoji.to_owned(), cx);
+            cx.stop_propagation();
+            this.toggle_emoji(id, emoji.clone(), cx);
         }))
-        .child(emoji)
         .into_any_element()
 }
 
 /// What the pointer finds over a message: quick reactions, then the rest of what can be done.
-fn toolbar(shown: &Shown, spot: Spot, p: &Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {
+fn toolbar(
+    shown: &Shown,
+    quick: Vec<String>,
+    spot: Spot,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
     let page = tokens::page(p.mode);
     let (side, id) = spot;
     let name = |part: &str| SharedString::from(format!("chat-{part}-{}-{id}", side.name()));
     let mut parts: Vec<AnyElement> = Vec::new();
     if shown.may.answer {
-        let quick = MESSAGE_EMOJI.iter().take(3).enumerate();
-        parts.extend(quick.map(|(at, emoji)| quick_emoji((at, emoji), spot, &page, cx)));
+        let quick = quick.into_iter().take(3).enumerate();
+        parts.extend(quick.map(|quick| quick_emoji(quick, spot, &page, cx)));
         parts.push(
             tool(
                 name("emoji"),
@@ -1245,6 +1741,8 @@ fn toolbar(shown: &Shown, spot: Spot, p: &Palette, cx: &mut Context<Workspace>) 
             .size(px(28.))
             .into_any_element(),
         );
+        let line = div().w(px(1.)).h(px(18.)).mx(px(3.)).my(px(5.));
+        parts.push(line.bg(page.b1).into_any_element());
     }
     let mut act = |part: &str, label: &'static str, icon: Icon, act: Act| {
         tool(
@@ -1258,9 +1756,15 @@ fn toolbar(shown: &Shown, spot: Spot, p: &Palette, cx: &mut Context<Workspace>) 
         .size(px(28.))
         .into_any_element()
     };
-    if shown.may.answer && side == Side::Log {
-        parts.push(act("reply", "Reply in thread, R", Icon::Reply, Act::Reply));
+    if shown.may.reply {
+        parts.push(act("reply", "Reply, R", Icon::Reply, Act::Reply));
     }
+    parts.push(act(
+        "forward",
+        hint("Forward, Shift+S"),
+        Icon::Share,
+        Act::Share,
+    ));
     if shown.may.mark && side == Side::Log {
         parts.push(act(
             "task",
@@ -1291,15 +1795,8 @@ fn toolbar(shown: &Shown, spot: Spot, p: &Palette, cx: &mut Context<Workspace>) 
         .top(px(-14.))
         .occlude()
         // The rows behind must not take the pointer from this one.
-        .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-            if let Some(chat) = &mut this.chat
-                && *over
-                && chat.hovered != Some(spot)
-            {
-                chat.hovered = Some(spot);
-                cx.notify();
-            }
-        }))
+        .on_hover(hovers(spot, cx))
+        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .p(px(3.))
         .rounded(px(10.))
         .bg(page.menu)
@@ -1314,16 +1811,120 @@ fn toolbar(shown: &Shown, spot: Spot, p: &Palette, cx: &mut Context<Workspace>) 
 impl Workspace {
     /// Answers `id` with `emoji`, or takes the answer back.
     pub(super) fn toggle_emoji(&mut self, id: MessageId, emoji: String, cx: &mut Context<Self>) {
-        let on = {
+        let (on, full) = {
             let model = self.engine.model();
             let me = model.me();
-            let reactions = model.message(id).map(|message| &message.reactions);
-            !reactions.is_some_and(|all| {
-                all.iter()
-                    .any(|r| r.emoji == emoji && r.users.contains(&me))
-            })
+            let Some(message) = model.message(id) else {
+                return;
+            };
+            let same = message.reactions.iter().find(|r| r.emoji == emoji);
+            (
+                same.is_none_or(|reaction| !reaction.users.contains(&me)),
+                same.is_none() && message.reactions.len() >= REACTIONS_PER_MESSAGE_MAX,
+            )
         };
+        if full {
+            let text = format!(
+                "A message can have {REACTIONS_PER_MESSAGE_MAX} different reactions. Use one that \
+                 is there."
+            );
+            return self.show_toast(text, cx);
+        }
+        if on {
+            self.engine.used_emoji(&emoji);
+        }
         self.edit(vec![Op::ReactToMessage { id, emoji, on }], cx);
+    }
+
+    /// Asks for the message a reply on the screen answers, together with the others of this draw.
+    pub(super) fn ask_original(&mut self, id: MessageId, cx: &mut Context<Self>) {
+        let online = self.engine.watch().borrow().connection == Connection::Online;
+        let Some(chat) = &mut self.chat else {
+            return;
+        };
+        if !online {
+            // What was asked for may be lost: it is asked for again once they are back.
+            chat.asked.clear();
+            return;
+        }
+        if !chat.asked.insert(id) {
+            return;
+        }
+        chat.asking.push(id);
+        if chat.asking.len() > 1 {
+            return;
+        }
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            // The window may be gone; nobody waits for them then.
+            let _ = this.update(cx, |this, _| {
+                if let Some(chat) = &mut this.chat {
+                    let ids = std::mem::take(&mut chat.asking);
+                    this.engine.load_messages(ids);
+                }
+            });
+        });
+    }
+
+    /// Shows hidden parts of texts.
+    pub(super) fn open_hidden(
+        &mut self,
+        parts: impl IntoIterator<Item = Opened>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(chat) = &mut self.chat {
+            chat.opened.extend(parts);
+        }
+        cx.notify();
+    }
+
+    /// Goes where a part of a text leads. Words that may lie about it are asked about first.
+    pub(super) fn follow_mark(
+        &mut self,
+        mark: text::Mark,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match mark {
+            text::Mark::Task(issue) => self.open_task(issue, window, cx),
+            text::Mark::Message(id) => self.go_to_message(id, window, cx),
+            text::Mark::Link(url) if shell::browsable(&url) => cx.open_url(&url),
+            text::Mark::Words(url) if shell::browsable(&url) => {
+                let question = Question {
+                    title: "Open this link?".to_owned(),
+                    text: format!("It goes to {url}"),
+                    verb: "Open link",
+                    icon: Icon::Link,
+                };
+                let yes = move |_: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                    cx.open_url(&url);
+                };
+                confirm::ask(question, yes, window, cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// The first link that shows in the text of message `id`, which is on the screen, and the hidden parts
+    /// of it that are closed.
+    pub(super) fn text_offers(&self, id: MessageId) -> (Option<text::Mark>, Vec<Opened>) {
+        let read = self.chat.as_ref();
+        let Some((chat, (_, said))) = read.and_then(|chat| Some((chat, chat.readings.get(&id)?)))
+        else {
+            return (None, Vec::new());
+        };
+        let mut link = None;
+        let mut closed = Vec::new();
+        for (shared, said) in [(false, Some(&said.text)), (true, said.shared.as_ref())] {
+            let Some(said) = said else {
+                continue;
+            };
+            let open = |at| chat.opened.contains(&(id, shared, at));
+            link = link.or_else(|| said.first_link(open).cloned());
+            let parts = (0..said.hidden()).map(|at| (id, shared, at));
+            closed.extend(parts.filter(|part| !chat.opened.contains(part)));
+        }
+        (link, closed)
     }
 
     /// The channel a message was written in.

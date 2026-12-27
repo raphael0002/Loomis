@@ -119,6 +119,7 @@ impl Workspace {
                     rights: role
                         .rights
                         .with(Permission::CreateProjects, level(role.kind)),
+                    known: Some(Permission::COUNT),
                 })
                 .collect()
         };

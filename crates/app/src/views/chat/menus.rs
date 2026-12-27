@@ -4,17 +4,24 @@ use crate::keys::hint;
 use std::time::Duration;
 
 use domain::{
-    Action, ChannelId, ChannelKind, IssueId, IssueType, MESSAGE_EMOJI, MessageId, Notify, Priority,
+    Action, ChannelId, ChannelKind, IssueId, IssueType, MessageId, Notify, PINS_MAX, Priority,
     ProjectId, TITLE_MAX, Target, can,
 };
 use gpui_kit::{
-    AnyElement, ClipboardItem, FocusHandle, Pixels, Point, Role, Stateful, TimedTransformation,
-    Transformation, Window, div, prelude::*, size, transparent_black,
+    AnyElement, ClipboardItem, Entity, FocusHandle, Pixels, Point, Stateful, Subscription,
+    TimedTransformation, Transformation, Window, div, prelude::*, size,
 };
 use protocol::Op;
 use uuid::Uuid;
 
-use super::{Side, Spot, Workspace, channel_title, create::Pick, message, text::MESSAGE_LINK};
+use super::{
+    Side, Spot, Workspace,
+    compose::joins,
+    create::Pick,
+    message,
+    pins::{self, PINS_WIDTH, REACTED_WIDTH},
+    text::MESSAGE_LINK,
+};
 use crate::{
     icons::Icon,
     scale::px,
@@ -25,19 +32,25 @@ use crate::{
         tokens::{self, PageColors},
     },
     views::{
-        ColumnLeft, ColumnRight,
         confirm::{self, Question},
+        emoji::{self, Closed, EmojiPicker, Picked, ToneSet},
         menu,
         panel::Aim,
         picker::{Picker, Value},
-        planning::plain,
+        planning::{chat_clock_at, day_at, day_text, ms_at, plain, today},
     },
 };
 
+/// The message's menu has room for its longest line.
+const MESSAGE_WIDTH: f32 = 264.;
 /// One turn of the arc.
 const SPIN: Duration = Duration::from_millis(900);
-/// Emoji in a row of the menu.
-const COLUMNS: usize = 8;
+
+/// The picker in the open menu, and what follows what it says.
+pub(super) struct Emoji {
+    picker: Entity<EmojiPicker>,
+    _events: [Subscription; 3],
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Kind {
@@ -47,6 +60,10 @@ pub(super) enum Kind {
     Message,
     /// The answers to a message.
     Emoji,
+    /// Who gave which answer.
+    Reacted,
+    /// The channel's pinned messages.
+    Pins,
     /// Emoji for the composer under one side.
     Write(Side),
     Attach(Side),
@@ -56,14 +73,21 @@ pub(super) enum Kind {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Act {
     Reply,
+    /// Opens the thread under it.
+    Thread,
     React,
+    Reacted,
     Task,
     Save,
     Share,
     Decide,
     Pin,
+    /// The channel counts as unread from it on.
+    Unread,
     CopyLink,
     CopyText,
+    OpenLink,
+    ShowHidden,
     Edit,
     Delete,
 }
@@ -80,6 +104,41 @@ pub(super) const fn notify_name(notify: Notify) -> &'static str {
         Notify::Mentions => "Mentions and replies",
         Notify::Nothing => "Nothing (muted)",
     }
+}
+
+/// Until when a channel is muted: "10:50 am", or "tomorrow, 8:00 am".
+fn until_text(ms: i64) -> String {
+    let (day, today, clock) = (day_at(ms), today(), chat_clock_at(ms));
+    if day == today {
+        clock
+    } else {
+        format!("{}, {clock}", day_text(day, today))
+    }
+}
+
+/// What this person hears of `channel` now.
+pub(super) fn heard_name(model: &client::Model, channel: ChannelId) -> String {
+    match model.muted_until(channel) {
+        Some(ms) => format!("Muted until {}", until_text(ms)),
+        None => notify_name(model.channel_notify(channel)).to_owned(),
+    }
+}
+
+const HOUR_MS: i64 = 60 * 60 * 1000;
+/// "Until tomorrow" is over at eight in the morning, in minutes.
+const MORNING: u16 = 8 * 60;
+
+/// How long a channel can be muted for, and when each is over.
+fn mutes(now_ms: i64) -> [(&'static str, i64); 3] {
+    let morning = ms_at(day_at(now_ms).plus(1), MORNING);
+    [
+        ("Mute for 1 hour", now_ms + HOUR_MS),
+        ("Mute for 8 hours", now_ms + 8 * HOUR_MS),
+        (
+            "Mute until tomorrow",
+            morning.unwrap_or(now_ms + 24 * HOUR_MS),
+        ),
+    ]
 }
 
 /// An arc that turns while something is on its way; still with Reduce motion.
@@ -112,13 +171,24 @@ impl Workspace {
                 let chat = self.chat.as_ref().and_then(|chat| chat.open);
                 let now = chat.map(|open| self.engine.model().channel_notify(open));
                 let at = NOTIFY.iter().position(|(notify, _)| Some(*notify) == now);
-                (NOTIFY.len(), at.unwrap_or(0))
+                let muted = chat.is_some_and(|o| self.engine.model().muted_until(o).is_some());
+                let more = if muted { 1 } else { mutes(0).len() };
+                let count = NOTIFY.len() + more;
+                (count, if muted { NOTIFY.len() } else { at.unwrap_or(0) })
             }
+            Kind::Pins => {
+                let model = self.engine.model();
+                let open = self.chat.as_ref().and_then(|chat| chat.open);
+                (open.map_or(0, |open| model.pins(open).len()), 0)
+            }
+            Kind::Reacted => (target.map_or(0, |(_, id)| pins::reacted_count(self, id)), 0),
             Kind::Message => (acts.len(), 0),
             Kind::Emoji if !acts.contains(&Act::React) => return,
-            Kind::Emoji | Kind::Write(_) => (MESSAGE_EMOJI.len(), 0),
+            // The picker takes the keyboard.
+            Kind::Emoji | Kind::Write(_) => (1, 0),
         };
-        if count == 0 {
+        // An empty list of pins says how to fill it.
+        if count == 0 && kind != Kind::Pins {
             return;
         }
         let back = window.focused(cx);
@@ -130,7 +200,64 @@ impl Workspace {
             chat.back = back;
             chat.menu.open(kind, count, focused, window, cx);
         }
+        if matches!(kind, Kind::Emoji | Kind::Write(_)) {
+            self.open_emoji(kind, window, cx);
+        }
         cx.notify();
+    }
+
+    fn open_emoji(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        let (often, tone) = (self.engine.often_used(), self.engine.tone());
+        let picker = cx.new(|cx| EmojiPicker::new(&often, tone, window, cx));
+        let events = [
+            cx.subscribe_in(
+                &picker,
+                window,
+                move |this, _, picked: &Picked, window, cx| {
+                    this.picked_emoji(kind, picked, window, cx);
+                },
+            ),
+            cx.subscribe_in(&picker, window, |this, _, _: &Closed, window, cx| {
+                this.close_chat_popup(window, cx);
+            }),
+            cx.subscribe(&picker, |this, _, tone: &ToneSet, _| {
+                this.engine.set_tone(tone.0);
+            }),
+        ];
+        if let Some(chat) = &mut self.chat {
+            chat.emoji = Some(Emoji {
+                picker,
+                _events: events,
+            });
+        }
+    }
+
+    /// Puts `picked` on the message, or into the one being written.
+    fn picked_emoji(
+        &mut self,
+        kind: Kind,
+        picked: &Picked,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.chat.as_ref().and_then(|chat| chat.target);
+        let finds = picked.more.then(|| window.focused(cx)).flatten();
+        if !picked.more {
+            self.close_chat_popup(window, cx);
+        }
+        match (kind, target) {
+            (Kind::Write(side), _) => {
+                if let Some(place) = self.writing_place(side) {
+                    self.engine.used_emoji(&picked.glyph);
+                    self.add_to_composer(place, &picked.glyph, false, window, cx);
+                }
+            }
+            (_, Some((_, id))) => self.toggle_emoji(id, picked.glyph.clone(), cx),
+            _ => {}
+        }
+        if let Some(finds) = finds {
+            finds.focus(window, cx);
+        }
     }
 
     /// The open menu goes to `at`, where the right button was pressed.
@@ -149,8 +276,11 @@ impl Workspace {
         let Some(chat) = &mut self.chat else {
             return false;
         };
-        let open = chat.menu.close().is_some() || chat.dialog.take().is_some();
+        let open = chat.menu.close().is_some()
+            || chat.dialog.take().is_some()
+            || chat.forward.take().is_some();
         if open {
+            chat.emoji = None;
             chat.target = None;
             if let Some(back) = chat.back.take() {
                 back.focus(window, cx);
@@ -170,13 +300,24 @@ impl Workspace {
             if message.deleted {
                 return Some(acts);
             }
+            let deletes = domain::can_delete_message(&actor, room, message.author);
+            if message.event.is_some() {
+                acts.extend(deletes.then_some(Act::Delete));
+                return Some(acts);
+            }
             let post = domain::can_post(&actor, room);
             let marks = domain::can_mark_message(&actor, room);
-            if post && side == Side::Log {
+            if post && !joins(&actor, room, side == Side::Thread) {
                 acts.push(Act::Reply);
+            }
+            if post && side == Side::Log {
+                acts.push(Act::Thread);
             }
             if post {
                 acts.push(Act::React);
+            }
+            if !message.reactions.is_empty() {
+                acts.push(Act::Reacted);
             }
             if marks && message.card.is_none() && !task_projects(&model).is_empty() {
                 acts.push(Act::Task);
@@ -186,16 +327,22 @@ impl Workspace {
             if marks {
                 acts.extend([Act::Decide, Act::Pin]);
             }
+            if room.member && message.thread.is_none() && message.number > 0 {
+                acts.push(Act::Unread);
+            }
             acts.push(Act::CopyLink);
+            let (link, closed) = self.text_offers(id);
+            acts.extend(link.map(|_| Act::OpenLink));
+            if !closed.is_empty() {
+                acts.push(Act::ShowHidden);
+            }
             if !message.text.is_empty() {
                 acts.push(Act::CopyText);
                 if domain::can_edit_message(&actor, room, message.author) {
                     acts.push(Act::Edit);
                 }
             }
-            if domain::can_delete_message(&actor, room, message.author) {
-                acts.push(Act::Delete);
-            }
+            acts.extend(deletes.then_some(Act::Delete));
             Some(acts)
         };
         allowed().unwrap_or_default()
@@ -233,7 +380,7 @@ impl Workspace {
             };
             return self.show_toast(text, cx);
         }
-        let (saved, pinned, decided, text) = {
+        let (saved, pinned, decided, channel) = {
             let model = self.engine.model();
             let Some(message) = model.message(id) else {
                 return;
@@ -242,12 +389,24 @@ impl Workspace {
                 model.is_saved(id),
                 message.pinned.is_some(),
                 message.decided.is_some(),
-                message::rich(&model, &message.text, &message.mentions).plain(),
+                message.channel,
             )
         };
         match act {
-            Act::Reply => self.open_answers(id, window, cx),
+            Act::Reply => self.answer_message(spot, window, cx),
+            Act::Thread => self.open_answers(id, window, cx),
             Act::React => self.open_chat_menu(Kind::Emoji, Some(spot), window, cx),
+            Act::Reacted => self.open_chat_menu(Kind::Reacted, Some(spot), window, cx),
+            Act::Unread => self.mark_unread(id, cx),
+            Act::OpenLink => {
+                if let (Some(link), _) = self.text_offers(id) {
+                    self.follow_mark(link, window, cx);
+                }
+            }
+            Act::ShowHidden => {
+                let (_, closed) = self.text_offers(id);
+                self.open_hidden(closed, cx);
+            }
             Act::Task => self.ask_task_project(id, window, cx),
             Act::Save => {
                 let said = if saved {
@@ -257,7 +416,7 @@ impl Workspace {
                 };
                 self.mark_message(Op::SaveMessage { id, on: !saved }, said, cx);
             }
-            Act::Share => self.ask_where_to_share(id, window, cx),
+            Act::Share => self.open_forward(id, window, cx),
             Act::Decide => {
                 let said = if decided {
                     "Removed from decisions"
@@ -267,6 +426,11 @@ impl Workspace {
                 self.mark_message(Op::DecideMessage { id, on: !decided }, said, cx);
             }
             Act::Pin => {
+                let count = self.engine.model().pins(channel).len();
+                if !pinned && i64::try_from(count).is_ok_and(|count| count >= PINS_MAX) {
+                    let text = format!("{PINS_MAX} messages are pinned here. Unpin one first.");
+                    return self.show_toast(text, cx);
+                }
                 let said = if pinned { "Unpinned" } else { "Pinned" };
                 self.mark_message(Op::PinMessage { id, on: !pinned }, said, cx);
             }
@@ -275,6 +439,11 @@ impl Workspace {
                 self.show_toast("Message link copied", cx);
             }
             Act::CopyText => {
+                let text = {
+                    let model = self.engine.model();
+                    model.message(id).map(|m| message::whole_text(&model, m))
+                };
+                let text = text.unwrap_or_default();
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 self.show_toast("Text copied", cx);
             }
@@ -284,10 +453,25 @@ impl Workspace {
     }
 
     /// Sends `op` and says what it did, with Undo.
-    fn mark_message(&mut self, op: Op, said: &'static str, cx: &mut Context<Self>) {
+    pub(super) fn mark_message(&mut self, op: Op, said: &'static str, cx: &mut Context<Self>) {
         if let Some(step) = self.edit(vec![op], cx) {
             self.show_undo(said, step, cx);
         }
+    }
+
+    /// The open channel counts as unread from message `id` on, though it is on the screen.
+    fn mark_unread(&mut self, id: MessageId, cx: &mut Context<Self>) {
+        let number = self.engine.model().message(id).map(|m| m.number);
+        if !self.send(vec![Op::UnreadFrom { id }], cx) {
+            return;
+        }
+        if let (Some(chat), Some(number)) = (&mut self.chat, number) {
+            chat.new_after = number - 1;
+            chat.new_seen = Some(number - 1);
+            chat.kept_unread = true;
+            chat.tried = None;
+        }
+        self.show_toast("Marked unread from here", cx);
     }
 
     fn ask_to_delete(&mut self, (side, id): Spot, window: &mut Window, cx: &mut Context<Self>) {
@@ -313,89 +497,6 @@ impl Workspace {
                 // Its row leaves the page and would take the keyboard with it.
                 this.write_message(side, window, cx);
             }
-        };
-        confirm::ask(question, yes, window, cx);
-    }
-
-    /// Where message `id` is passed on to: the channels and people this person may write to.
-    fn ask_where_to_share(&mut self, id: MessageId, window: &mut Window, cx: &mut Context<Self>) {
-        let choices = {
-            let model = self.engine.model();
-            let Some(actor) = model.actor(None) else {
-                return;
-            };
-            let from = model.message(id).map(|message| message.channel);
-            let directs = model.directs().into_iter().map(|(row, _)| row);
-            let all = model.channels().into_iter().chain(directs);
-            let open = all.filter(|row| {
-                let room = model.room(row.id);
-                Some(row.id) != from && room.is_some_and(|room| domain::can_post(&actor, room))
-            });
-            let choice = |row: &protocol::ChannelRow| {
-                let name = channel_title(&model, row);
-                let name = match row.kind {
-                    ChannelKind::Direct => name,
-                    _ => format!("#{name}"),
-                };
-                let mut choice = plain(name, Value::Channel(row.id));
-                if row.kind == ChannelKind::Client {
-                    choice.detail = Some("A client reads it");
-                }
-                choice
-            };
-            open.map(choice).collect::<Vec<_>>()
-        };
-        if choices.is_empty() {
-            return self.show_toast("There is nowhere else to share it yet.", cx);
-        }
-        self.show_picker(Aim::Chat(Pick::Share(id)), window, cx, |window, cx| {
-            Picker::new("Share to", choices, None, window, cx)
-        });
-    }
-
-    /// Passes message `id` on to `channel`; asks first when a client reads it there.
-    pub(super) fn share(
-        &mut self,
-        id: MessageId,
-        channel: ChannelId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (name, client) = {
-            let model = self.engine.model();
-            let Some(row) = model.channel(channel) else {
-                return;
-            };
-            (channel_title(&model, row), row.kind == ChannelKind::Client)
-        };
-        let send = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>, name: String| {
-            let op = Op::PostMessage {
-                id: super::message_id(),
-                channel,
-                thread: None,
-                text: String::new(),
-                mentions: Vec::new(),
-                files: Vec::new(),
-                card: None,
-                share: Some(id),
-            };
-            if this.send(vec![op], cx) {
-                this.show_toast(format!("Shared to {name}"), cx);
-            }
-        };
-        if !client {
-            return send(self, window, cx, name);
-        }
-        let question = Question {
-            title: format!("Share to #{name}?"),
-            text: "A client can see this channel. They will read the whole message and who wrote \
-                   it."
-            .to_owned(),
-            verb: "Share",
-            icon: Icon::Share,
-        };
-        let yes = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            send(this, window, cx, name);
         };
         confirm::ask(question, yes, window, cx);
     }
@@ -466,14 +567,15 @@ impl Workspace {
                 .zip(domain::start_state(&order))
                 .map(|(message, state)| (message::summary(&model, message), message, state))
                 .map(|(said, message, state)| {
-                    let text = message::rich(&model, &message.text, &message.mentions).plain();
+                    let own = message::own_text(&model, message);
                     let shared = message.shared.as_ref().map(|shared| shared.text.clone());
-                    let text = if text.is_empty() {
-                        shared.unwrap_or_default()
+                    let (words, text) = if own.is_empty() {
+                        let shared = shared.unwrap_or_default();
+                        (shared.clone(), shared)
                     } else {
-                        text
+                        (own.plain(|_| true), own.whole())
                     };
-                    let first = text.lines().find(|line| !line.trim().is_empty());
+                    let first = words.lines().find(|line| !line.trim().is_empty());
                     let title: String = first.map_or(said, |line| line.trim().to_owned());
                     let title: String = title.chars().take(TITLE_MAX).collect();
                     (title, text, state)
@@ -540,28 +642,8 @@ impl Workspace {
     }
 
     fn step_chat_menu(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        match self.chat.as_ref().and_then(|chat| chat.menu.kind()) {
-            Some(Kind::Emoji | Kind::Write(_)) => {
-                let by = isize::try_from(COLUMNS).unwrap_or(1);
-                self.step_emoji(if forward { by } else { -by }, window, cx);
-            }
-            _ => {
-                if let Some(chat) = &self.chat {
-                    chat.menu.step(forward, window, cx);
-                }
-            }
-        }
-    }
-
-    fn step_emoji(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(chat) = &self.chat else {
-            return;
-        };
-        let rows = chat.menu.rows();
-        let now = rows.iter().position(|row| row.is_focused(window));
-        let next = now.map_or(Some(0), |now| now.checked_add_signed(by));
-        if let Some(row) = next.and_then(|next| rows.get(next)) {
-            row.focus(window, cx);
+        if let Some(chat) = &self.chat {
+            chat.menu.step(forward, window, cx);
         }
     }
 
@@ -602,12 +684,20 @@ fn layer(
     let chat = this.chat.as_ref()?;
     let (kind, at, target) = (chat.menu.kind()?, chat.menu_at, chat.target);
     let rows = chat.menu.rows().to_vec();
-    let page = tokens::page(theme::palette(cx).mode);
+    if let Some(emoji) = &chat.emoji {
+        let popup = spots::popup(at, emoji::WIDTH, emoji.picker.clone(), window);
+        let popup = gpui_kit::deferred(popup).with_priority(1);
+        return Some(popup.into_any_element());
+    }
+    let p = theme::palette(cx);
+    let page = tokens::page(p.mode);
     let (width, panel) = match kind {
         Kind::New => (200., new_menu(&rows, &page, cx)),
-        Kind::Notify => (220., notify_menu(this, &rows, &page, cx)?),
-        Kind::Message => (228., message_menu(this, target?, &rows, &page, cx)),
-        Kind::Emoji | Kind::Write(_) => (288., emoji_menu(kind, target, &rows, &page, cx)),
+        Kind::Notify => (260., notify_menu(this, &rows, &page, cx)?),
+        Kind::Message => (MESSAGE_WIDTH, message_menu(this, target?, &rows, &page, cx)),
+        Kind::Emoji | Kind::Write(_) => return None,
+        Kind::Reacted => (REACTED_WIDTH, pins::reactions(this, target?, &rows, &p, cx)),
+        Kind::Pins => (PINS_WIDTH, pins::panel(this, &rows, &p, cx)),
         Kind::Attach(side) => (240., attach_menu(side, &rows, &page, cx)),
     };
     let panel = panel
@@ -623,9 +713,14 @@ fn layer(
     )
 }
 
-type Panel = Stateful<gpui_kit::Div>;
+pub(super) type Panel = Stateful<gpui_kit::Div>;
 
-fn surface(label: &'static str, width: f32, page: &PageColors, cx: &Context<Workspace>) -> Panel {
+pub(super) fn surface(
+    label: &'static str,
+    width: f32,
+    page: &PageColors,
+    cx: &Context<Workspace>,
+) -> Panel {
     menu::surface(label, label, width, page, Workspace::step_chat_menu, cx)
 }
 
@@ -673,7 +768,10 @@ fn notify_menu(
     cx: &mut Context<Workspace>,
 ) -> Option<Panel> {
     let open = this.chat.as_ref()?.open?;
-    let now = this.engine.model().channel_notify(open);
+    let (now, muted) = {
+        let model = this.engine.model();
+        (model.channel_notify(open), model.muted_until(open))
+    };
     let items = NOTIFY.iter().enumerate().map(|(at, (notify, name))| {
         let notify = *notify;
         let text = menu::Text {
@@ -689,12 +787,44 @@ fn notify_menu(
         ))
     });
     let items: Vec<_> = items.collect();
-    let panel = surface("Notify me about", 220., page, cx);
+    let quiet: Vec<(String, Option<i64>)> = match muted {
+        Some(ms) => vec![(format!("Unmute, muted until {}", until_text(ms)), None)],
+        None => mutes(client::now_ms())
+            .map(|(name, until)| (name.to_owned(), Some(until)))
+            .to_vec(),
+    };
+    let quiet = quiet.into_iter().enumerate().map(|(at, (name, until_ms))| {
+        let text = entry(
+            name,
+            if muted.is_some() {
+                Icon::Bell
+            } else {
+                Icon::Clock
+            },
+            "",
+        );
+        let id = format!("chat-mute-{at}");
+        menu::item(id, rows.get(items.len() + at), text, false, page).on_click(cx.listener(
+            move |this, _, window, cx| {
+                this.close_chat_popup(window, cx);
+                this.mute_channel(open, until_ms, cx);
+            },
+        ))
+    });
+    let quiet: Vec<_> = quiet.collect();
+    let panel = surface("Notify me about", 260., page, cx);
     Some(
         panel
             .child(menu::title("Notify me about", page))
-            .children(items),
+            .children(items)
+            .child(line(page))
+            .children(quiet),
     )
+}
+
+/// Between two kinds of rows.
+fn line(page: &PageColors) -> gpui_kit::Div {
+    div().h(px(1.)).mx(px(8.)).my(px(5.)).bg(page.b1)
 }
 
 fn attach_menu(
@@ -754,16 +884,21 @@ fn message_menu(
         )
     };
     let acts = this.acts(spot.0, spot.1);
-    let mut panel = surface("Message", 228., page, cx);
+    let mut panel = surface("Message", MESSAGE_WIDTH, page, cx);
     let mut parted = false;
     for (at, act) in acts.into_iter().enumerate() {
         let (name, icon, key) = match act {
-            Act::Reply => ("Reply in thread", Icon::Reply, "R"),
+            Act::Reply => ("Reply", Icon::Reply, "R"),
+            Act::Thread => ("Reply in thread", Icon::Chat, "H"),
+            Act::Reacted => ("See who reacted", Icon::User, ""),
+            Act::Unread => ("Mark unread from here", Icon::Bell, "U"),
+            Act::OpenLink => ("Open the link", Icon::Outward, ""),
+            Act::ShowHidden => ("Show hidden text", Icon::Eye, ""),
             Act::React => ("Add reaction", Icon::Emoji, hint("Shift+R")),
             Act::Task => ("Make a task from this", Icon::OpenTask, "T"),
             Act::Save if saved => ("Remove from saved", Icon::Bookmark, "S"),
             Act::Save => ("Save for later", Icon::Bookmark, "S"),
-            Act::Share => ("Share to…", Icon::Share, hint("Shift+S")),
+            Act::Share => ("Forward…", Icon::Share, hint("Shift+S")),
             Act::Decide if decided => ("Not a decision any more", Icon::Check, "D"),
             Act::Decide => ("Mark as a decision", Icon::Check, "D"),
             Act::Pin if pinned => ("Unpin", Icon::Pin, "P"),
@@ -774,7 +909,7 @@ fn message_menu(
             Act::Delete => ("Delete", Icon::Trash, hint("Shift+Del")),
         };
         if matches!(act, Act::Edit | Act::Delete) && !std::mem::replace(&mut parted, true) {
-            panel = panel.child(div().h(px(1.)).mx(px(8.)).my(px(5.)).bg(page.b1));
+            panel = panel.child(line(page));
         }
         let text = menu::Text {
             danger: act == Act::Delete,
@@ -792,66 +927,15 @@ fn message_menu(
     panel
 }
 
-fn emoji_menu(
-    kind: Kind,
-    target: Option<Spot>,
-    rows: &[FocusHandle],
-    page: &PageColors,
-    cx: &mut Context<Workspace>,
-) -> Panel {
-    let hov = page.hov;
-    let cells = MESSAGE_EMOJI.iter().enumerate().map(|(at, emoji)| {
-        div()
-            .id(("chat-emoji", at))
-            .debug_selector(move || format!("chat-emoji-{at}"))
-            .role(Role::MenuItem)
-            .aria_label(*emoji)
-            .when_some(rows.get(at), InteractiveElement::track_focus)
-            .size(px(32.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(transparent_black())
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(18.))
-            .cursor_pointer()
-            .hover(move |cell| cell.bg(hov))
-            .focus(move |cell| cell.bg(hov))
-            .focus_visible(|cell| cell.border_color(tokens::FOCUS_RING))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.close_chat_popup(window, cx);
-                match (kind, target) {
-                    (Kind::Write(side), _) => {
-                        if let Some(place) = this.writing_place(side) {
-                            this.add_to_composer(place, emoji, false, window, cx);
-                        }
-                    }
-                    (_, Some((_, id))) => this.toggle_emoji(id, (*emoji).to_owned(), cx),
-                    _ => {}
-                }
-            }))
-            .child(*emoji)
-    });
-    let cells: Vec<_> = cells.collect();
-    surface("Emoji", 288., page, cx)
-        .p(px(8.))
-        .flex()
-        .flex_wrap()
-        .gap(px(2.))
-        .on_action(cx.listener(|this, _: &ColumnLeft, window, cx| this.step_emoji(-1, window, cx)))
-        .on_action(cx.listener(|this, _: &ColumnRight, window, cx| this.step_emoji(1, window, cx)))
-        .children(cells)
-}
-
 /// What a menu or dialog of the chat draws over the page.
 pub(in crate::views) fn popups(
     this: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-) -> [Option<AnyElement>; 2] {
+) -> [Option<AnyElement>; 3] {
     [
         layer(this, window, cx),
         super::create::layer(this, window, cx),
+        super::forward::layer(this, window, cx),
     ]
 }
