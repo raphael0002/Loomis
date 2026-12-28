@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use domain::{
     Action, AttachmentId, Day, IssueId, LabelId, MilestoneId, PlanItem, ProjectId, SortKey, Target,
-    UserId, attachment_name, can, can_purge, creates_cycle, estimate, issue_labels, label_color,
-    label_name, milestone_name,
+    UserId, can, can_purge, creates_cycle, estimate, issue_labels, label_color, label_name,
+    milestone_name,
 };
 use protocol::{
     AttachmentRow, DependencyRow, IssuePatch, IssueRow, LabelRow, MilestoneRow, PurgedRow,
@@ -14,7 +14,10 @@ use protocol::{
 use uuid::Uuid;
 
 use super::{MutationError, Write, reject, visibility_only};
-use crate::db::{self, AttachmentRecord, MilestoneRecord};
+use crate::{
+    db::{self, AttachmentRecord, DbError, MilestoneRecord},
+    files,
+};
 
 /// The planning half of an issue patch, checked and in column types; `None` = unchanged.
 pub(super) struct Plan {
@@ -27,13 +30,13 @@ pub(super) struct Plan {
     pub(super) cycle: Option<Set<Uuid>>,
 }
 
-/// A file to attach, already read and size-checked by the caller.
+/// A file to attach, already received, and checked against the workspace's limits by the caller.
 pub(crate) struct NewAttachment {
     pub(crate) id: AttachmentId,
     pub(crate) to: protocol::AttachTo,
     pub(crate) name: String,
-    pub(crate) mime: String,
-    pub(crate) bytes: axum::body::Bytes,
+    pub(crate) is: domain::FileType,
+    pub(crate) content: files::Received,
 }
 
 impl Write {
@@ -414,6 +417,9 @@ impl Write {
     /// Stores a file on an issue the actor may comment on, or as a document of a project whose
     /// issues the actor may edit.
     pub(super) async fn attach(&mut self, file: NewAttachment) -> Result<(), MutationError> {
+        if domain::is_program(&file.name, &file.content.head) {
+            return Err(reject(RejectCode::Invalid));
+        }
         let (project, issue, assignee, action) = match file.to {
             protocol::AttachTo::Issue(issue) => {
                 let (project, assignee) = self.issue_owner(issue).await?;
@@ -432,12 +438,12 @@ impl Write {
         if !can(&actor, action, &target) {
             return Err(reject(RejectCode::Forbidden));
         }
-        let size = i64::try_from(file.bytes.len()).map_err(|_| reject(RejectCode::Invalid))?;
+        let content = self.enter_content(&file).await?;
         let record = sqlx::query_as!(
             AttachmentRecord,
             r#"INSERT INTO attachments (id, workspace_id, project_id, issue_id, filename, size,
-                   mime, uploader_id)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                   mime, uploader_id, content)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
                RETURNING id, issue_id, project_id AS "project_id!", filename, size, mime, uploader_id,
                    (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
                    false AS "archived!""#,
@@ -445,10 +451,11 @@ impl Write {
             self.workspace.as_uuid(),
             project.as_uuid(),
             issue.map(IssueId::as_uuid),
-            attachment_name(&file.name),
-            size,
-            file.mime,
-            self.actor.user.as_uuid()
+            file.name,
+            file.content.size,
+            file.is.mime,
+            self.actor.user.as_uuid(),
+            content.as_ref().map(|sha| &sha[..])
         )
         .fetch_one(&mut *self.tx)
         .await?;
@@ -457,12 +464,35 @@ impl Write {
         self.log(project, row, file.id.as_uuid(), "insert").await
     }
 
+    /// Enters what is in the file, if it goes to the folder: before the row that refers to it.
+    /// Returns what to refer to.
+    pub(super) async fn enter_content(
+        &mut self,
+        file: &NewAttachment,
+    ) -> Result<Option<files::Sha>, MutationError> {
+        let files::Held::Disk(arrived) = &file.content.held else {
+            return Ok(None);
+        };
+        let size = file.content.size;
+        files::enter(&mut self.tx, self.workspace, &file.is, size, &arrived.sha).await?;
+        Ok(Some(arrived.sha))
+    }
+
+    /// Puts what is in the file into the folder, or into the database if this server has none:
+    /// after the row it belongs to, so a refused one leaves nothing on the disk.
     pub(super) async fn store_bytes(&mut self, file: &NewAttachment) -> Result<(), MutationError> {
+        let bytes = match &file.content.held {
+            files::Held::Memory(bytes) => bytes,
+            files::Held::Disk(arrived) => {
+                let settled = arrived.settle(self.workspace, file.content.size).await;
+                return Ok(settled.map_err(DbError::Files)?);
+            }
+        };
         sqlx::query!(
             "INSERT INTO attachment_blobs (attachment_id, workspace_id, bytes) VALUES ($1, $2, $3)",
             file.id.as_uuid(),
             self.workspace.as_uuid(),
-            &file.bytes[..]
+            &bytes[..]
         )
         .execute(&mut *self.tx)
         .await?;
@@ -502,13 +532,18 @@ impl Write {
         let record = sqlx::query_as!(
             AttachmentRecord,
             r#"UPDATE attachments
-               SET archived_at = CASE WHEN $2 THEN COALESCE(archived_at, now()) END
+               SET archived_at = CASE WHEN $2 THEN COALESCE(archived_at, now()) END,
+                   archived_by = CASE
+                       WHEN $2 AND archived_at IS NULL THEN $3
+                       WHEN $2 THEN archived_by
+                   END
                WHERE id = $1
                RETURNING id, issue_id, project_id AS "project_id!", filename, size, mime, uploader_id,
                    (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
                    archived_at IS NOT NULL AS "archived!""#,
             id.as_uuid(),
-            archived
+            archived,
+            self.actor.user.as_uuid()
         )
         .fetch_one(&mut *self.tx)
         .await?;

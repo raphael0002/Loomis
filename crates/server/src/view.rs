@@ -134,6 +134,7 @@ impl View {
             Row::Milestone(milestone) => self.sees_project(milestone.project),
             Row::Attachment(attachment) => self.sees_project(attachment.project),
             Row::Purged(purged) => self.sees_project(purged.project),
+            Row::FilePurged(file) => self.sees_project(file.project),
             Row::Repo(repo) => self.sees_project(repo.project),
             Row::GitLink(link) => self.sees_project(link.project),
             Row::Cycle(cycle) => self.sees_project(cycle.project),
@@ -254,6 +255,7 @@ impl View {
             | Row::Milestone(_)
             | Row::Attachment(_)
             | Row::Purged(_)
+            | Row::FilePurged(_)
             | Row::TimeEntry(_)
             | Row::Rate(_)
             | Row::Budget(_)

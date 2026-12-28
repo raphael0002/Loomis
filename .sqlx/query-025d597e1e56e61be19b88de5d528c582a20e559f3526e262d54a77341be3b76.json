@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO attachments (id, workspace_id, project_id, issue_id, filename, size,\n                   mime, uploader_id)\n               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)\n               RETURNING id, issue_id, project_id AS \"project_id!\", filename, size, mime, uploader_id,\n                   (extract(epoch FROM created_at) * 1000)::bigint AS \"created_ms!\",\n                   false AS \"archived!\"",
+  "query": "INSERT INTO attachments (id, workspace_id, project_id, issue_id, filename, size,\n                   mime, uploader_id, content)\n               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)\n               RETURNING id, issue_id, project_id AS \"project_id!\", filename, size, mime, uploader_id,\n                   (extract(epoch FROM created_at) * 1000)::bigint AS \"created_ms!\",\n                   false AS \"archived!\"",
   "describe": {
     "columns": [
       {
@@ -102,7 +102,8 @@
         "Text",
         "Int8",
         "Text",
-        "Uuid"
+        "Uuid",
+        "Bytea"
       ]
     },
     "nullable": [
@@ -117,5 +118,5 @@
       null
     ]
   },
-  "hash": "ec34baeea7cdb01ec51a898379d1acbed2c9df56806e287694cb30e047a07e07"
+  "hash": "025d597e1e56e61be19b88de5d528c582a20e559f3526e262d54a77341be3b76"
 }

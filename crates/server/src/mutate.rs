@@ -152,7 +152,7 @@ pub(crate) async fn attach(
     file: NewAttachment,
 ) -> Result<Vec<Change>, MutationError> {
     let tx = match file.to {
-        protocol::AttachTo::Channel(_) => db::begin_job(pool, workspace).await?,
+        protocol::AttachTo::Channel(_) => db::begin_files(pool, workspace).await?,
         _ => db::begin_write(pool, workspace).await?,
     };
     let mut write = Write::start(tx, workspace, user, None).await?;

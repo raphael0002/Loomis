@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO file_settings (workspace_id, quality, max_bytes, kinds, trash_days, space_bytes) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (workspace_id) DO UPDATE SET quality = EXCLUDED.quality, max_bytes = EXCLUDED.max_bytes, kinds = EXCLUDED.kinds, trash_days = EXCLUDED.trash_days, space_bytes = EXCLUDED.space_bytes",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8",
+        "TextArray",
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3931560559dee129c721c55298a06643ee9433741f3fe29ae40f9143ef0e69e9"
+}

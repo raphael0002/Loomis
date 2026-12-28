@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT kind, picture, pages FROM file_contents WHERE sha256 = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "file_contents",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "picture",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "file_contents",
+            "name": "picture"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "pages",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "file_contents",
+            "name": "pages"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "09f35eb0fc9afa419b801b2b954f3d90d6f922edd0b7bbabfdf08c3150e45d31"
+}

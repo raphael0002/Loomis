@@ -172,6 +172,11 @@ impl Rows {
         }
     }
 
+    fn file_purged(&mut self, id: AttachmentId) -> Entity {
+        self.attachments.remove(&id);
+        Entity::Attachment(id)
+    }
+
     fn put(&mut self, row: Row) -> Option<Entity> {
         match row {
             Row::Project(project) => Some(Entity::Project(keep(
@@ -258,6 +263,7 @@ impl Rows {
                 self.purged(purged.issue);
                 Some(Entity::Issue(purged.issue))
             }
+            Row::FilePurged(file) => Some(self.file_purged(file.id)),
             Row::Channel(_)
             | Row::ChannelMember(_)
             | Row::ChannelRead(_)

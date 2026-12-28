@@ -253,6 +253,11 @@ fn upsert(tx: &Transaction<'_>, row: &Row) -> Result<(), CacheError> {
             |row| matches!(row, Row::Notification(n) if n.comment == Some(comment.id)),
         );
     }
+    if let Row::FilePurged(file) = row {
+        tx.prepare_cached("DELETE FROM rows WHERE kind = 'attachment' AND id = ?1")?
+            .execute([file.id.as_uuid().as_bytes().as_slice()])?;
+        return Ok(());
+    }
     let Some((kind, id)) = key(row) else {
         return Ok(());
     };
@@ -319,7 +324,9 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
             Some(("project_member", id))
         }
         // Threads load when an issue is opened, never from the cache.
-        Row::Comment(_) | Row::Reaction(_) | Row::Purged(_) | Row::Unknown => None,
+        Row::Comment(_) | Row::Reaction(_) | Row::Purged(_) | Row::FilePurged(_) | Row::Unknown => {
+            None
+        }
         Row::Notification(notification) => Some(("notification", notification.id.as_uuid())),
         Row::Label(label) => Some(("label", label.id.as_uuid())),
         Row::Milestone(milestone) => Some(("milestone", milestone.id.as_uuid())),

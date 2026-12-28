@@ -69,4 +69,6 @@ pub enum DomainError {
     InvalidExport,
     #[error("not an https address")]
     InvalidUrl,
+    #[error("not rules for files")]
+    InvalidFileRules,
 }

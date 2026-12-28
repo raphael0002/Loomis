@@ -93,6 +93,8 @@ pub enum Row {
     SavedMessage(SavedMessageRow),
     ChatNotice(ChatNoticeRow),
     WeekNotice(WeekNoticeRow),
+    /// A removed file that was erased for good; streamed with its project.
+    FilePurged(FilePurgedRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -482,6 +484,12 @@ pub struct AttachmentRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PurgedRow {
     pub issue: IssueId,
+    pub project: ProjectId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilePurgedRow {
+    pub id: AttachmentId,
     pub project: ProjectId,
 }
 

@@ -7,6 +7,7 @@ mod comment;
 mod cycles;
 mod day;
 mod error;
+mod files;
 mod gantt;
 mod github;
 mod home;
@@ -55,6 +56,12 @@ pub use cycles::{
 };
 pub use day::{Day, parse_day};
 pub use error::DomainError;
+pub use files::{
+    CopySize, DATABASE_FILE_MAX_BYTES, FILE_HEAD, FILE_MAX_BYTES, FILE_TEXT_MAX_BYTES, FileKind,
+    FileRefusal, FileRules, FileType, FileUse, PERSON_HOUR_BYTES, PICTURE_PIXELS_MAX, Quality,
+    can_change_file_rules, copy_size, disk_has_room, file_type, has_copies, has_words, may_store,
+    square_of,
+};
 pub use gantt::{Edge, Scale, Span, due_for, start_for, violated, would_cycle};
 pub use github::{
     GitEvent, HookHealth, IssueRef, Move, PullDelivery, PullState, automation, branch_name,

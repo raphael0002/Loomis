@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO file_contents (workspace_id, sha256, size, kind, picture, words) VALUES ($1, $2, 0, 'other', 'none', 'none') ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fe7b75098567ecbeb03ec8b016b194c0a2cdc56870a839e57834ab909c257266"
+}

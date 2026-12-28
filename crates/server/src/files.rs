@@ -1,24 +1,34 @@
-//! Attachments over HTTP: upload with a bearer token, ask for a short-lived signed link, then
-//! download through it. Links are signed with a key that lives only in this process's memory,
-//! so a restart ends every open link.
-use std::time::{SystemTime, UNIX_EPOCH};
+//! Files over HTTP: upload with a bearer token, and fetch one, a smaller copy of it or a page of
+//! it, each time asking again whether the caller may have it. A browser gets a short-lived signed
+//! link instead, signed with a key that lives only in this process's memory, so a restart ends
+//! every open link.
+use std::{
+    io::{self, SeekFrom},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use axum::{
     Json,
-    body::Bytes,
+    body::{Body, BodyDataStream, Bytes},
     extract::{Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{
-    ATTACHMENT_LINK_SECS, ATTACHMENT_MAX_BYTES, AttachmentId, ChannelId, IssueId, ProjectId,
-    UserId, WorkspaceId, attachment_mime,
+    ATTACHMENT_LINK_SECS, AttachmentId, ChannelId, FILE_HEAD, FILE_MAX_BYTES, FileKind,
+    FileRefusal, IssueId, ProjectId, UserId, WorkspaceId, attachment_name, file_type, has_copies,
+    has_words, may_store,
 };
+use futures_util::{StreamExt, stream};
 use hmac::{Hmac, KeyInit, Mac};
-use protocol::{AttachTo, AttachmentLink, RejectCode};
+use protocol::{AttachTo, AttachmentLink, FileCopy, FileDetails, FileState, RejectCode};
 use serde::Deserialize;
 use sha2::Sha256;
+use tokio::{
+    fs::File,
+    io::{AsyncReadExt, AsyncSeekExt},
+};
 
 use crate::{
     chat,
@@ -27,6 +37,33 @@ use crate::{
     mutate::{self, MutationError, NewAttachment},
     view::View,
 };
+
+mod engine;
+mod helper;
+mod pages;
+mod pictures;
+mod reader;
+mod rules;
+mod store;
+mod words;
+mod work;
+
+pub(crate) use engine::enter;
+pub use reader::help;
+pub(crate) use rules::{change_settings, settings};
+pub use store::{FileStore, StoreError};
+pub(crate) use store::{Held, Received, Sha};
+pub use work::run_due_file_work;
+pub(crate) use work::{erase_trash, work};
+
+use self::{
+    engine::{Wish, sha, store_failure},
+    helper::{HelperError, copy_name},
+    store::{Folder, PIECE, hex},
+};
+
+/// How long an upload may send nothing before it is given up.
+const SILENCE: Duration = Duration::from_secs(60);
 
 /// Signs download links.
 pub(crate) struct Signer {
@@ -95,56 +132,89 @@ pub(crate) struct UploadQuery {
 
 /// Stores the request body as a file on the issue, or as a project document; the row streams to
 /// clients through sync. One for a channel is on nothing until its message is sent.
+///
+/// Refuses with 400 a program, 413 a file that is too large, 415 a kind the workspace does not
+/// allow, 429 more than one person may upload in an hour, and 507 when there is no room.
 pub(crate) async fn upload(
     State(state): State<AppState>,
     session: Authenticated,
     Query(query): Query<UploadQuery>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<StatusCode, StatusCode> {
-    let mime = attachment_mime(
-        headers
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok()),
-    );
     let to = match (query.issue, query.project, query.channel) {
         (Some(issue), None, None) => AttachTo::Issue(issue),
         (None, Some(project), None) => AttachTo::Project(project),
         (None, None, Some(channel)) => AttachTo::Channel(channel),
         _ => return Err(StatusCode::BAD_REQUEST),
     };
-    let in_chat = query.channel.is_some();
-    if !in_chat && body.len() > ATTACHMENT_MAX_BYTES {
-        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    let mut body = body.into_data_stream();
+    let stored = take(&state, &session, query, to, &headers, &mut body).await;
+    if stored.is_err() {
+        tokio::spawn(let_finish(body));
     }
+    stored
+}
+
+/// Reads on for a while after a refusal. A connection that closes while the app still sends
+/// is broken to it, and it would never see why the file was refused.
+async fn let_finish(mut body: BodyDataStream) {
+    let largest = usize::try_from(FILE_MAX_BYTES).unwrap_or(usize::MAX);
+    let read = async {
+        let mut size = 0_usize;
+        while let Some(Ok(piece)) = body.next().await {
+            size = size.saturating_add(piece.len());
+            if size > largest {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(SILENCE, read).await.ok();
+}
+
+async fn take(
+    state: &AppState,
+    session: &Authenticated,
+    query: UploadQuery,
+    to: AttachTo,
+    headers: &HeaderMap,
+    body: &mut BodyDataStream,
+) -> Result<StatusCode, StatusCode> {
+    let workspace = query.workspace;
+    let header = |name| headers.get(name).and_then(|value| value.to_str().ok());
+    let declared = header(header::CONTENT_LENGTH)
+        .and_then(|length| length.parse().ok())
+        .unwrap_or(0);
+    // Strangers never queue on, or send a file to, a workspace they are not in; and what cannot
+    // be stored is refused before it is sent.
+    let largest = admit(state, workspace, session, None, declared).await?;
+    let received = receive(state, body, largest).await?;
+    let name = attachment_name(&query.name);
+    let is = file_type(&name, &received.head, header(header::CONTENT_TYPE));
+    // Again, now that it is known what it is, and what others sent meanwhile counts too.
+    // ponytail: uploads that end in the same instant may pass a limit together; count inside the
+    // transaction that enters the file if the limits ever have to be exact.
+    admit(state, workspace, session, Some(is.kind), received.size).await?;
     let file = NewAttachment {
         id: query.id,
         to,
-        name: query.name,
-        mime,
-        bytes: body,
+        name,
+        is,
+        content: received,
     };
-    // Strangers never queue on, or add a channel for, a workspace they are not in.
-    let mut tx = db::begin_read(&state.pool, query.workspace)
-        .await
-        .map_err(|error| internal(&error))?;
-    View::load(&mut tx, session.user, Some(session.id))
-        .await
-        .map_err(|error| internal(&error))?
-        .ok_or(StatusCode::FORBIDDEN)?;
-    tx.commit()
-        .await
-        .map_err(|error| internal(&DbError::from(error)))?;
     // Nobody is told of a chat file before its message, so it takes no turn among the writers.
-    let writer = if in_chat {
+    let writer = if query.channel.is_some() {
         None
     } else {
-        Some(state.hub.writer(query.workspace).await)
+        Some(state.hub.writer(workspace).await)
     };
-    match mutate::attach(&state.pool, query.workspace, session.user, file).await {
+    match mutate::attach(&state.pool, workspace, session.user, file).await {
         Ok(changes) => {
             if let Some(writer) = writer {
                 writer.publish(changes);
+            }
+            if let Some(folder) = &state.files.folder {
+                folder.helper.news.notify_one();
             }
             Ok(StatusCode::CREATED)
         }
@@ -159,8 +229,79 @@ pub(crate) async fn upload(
     }
 }
 
+/// Checks that the caller is a member and that a file of `size` bytes, of `kind` once that is
+/// known, may be stored. Returns how large it may be.
+async fn admit(
+    state: &AppState,
+    workspace: WorkspaceId,
+    session: &Authenticated,
+    kind: Option<FileKind>,
+    size: i64,
+) -> Result<i64, StatusCode> {
+    let mut tx = db::begin_read(&state.pool, workspace).await.or_500()?;
+    View::load(&mut tx, session.user, Some(session.id))
+        .await
+        .or_500()?
+        .ok_or(StatusCode::FORBIDDEN)?;
+    let mut rules = rules::rules(&mut tx).await.or_500()?;
+    let used = rules::used(&mut tx, &rules, session.user).await.or_500()?;
+    tx.commit().await.or_500()?;
+    if kind.is_none() {
+        rules.kinds = None;
+    }
+    let server = state.files.largest();
+    may_store(&rules, server, kind.unwrap_or(FileKind::Other), size, used).map_err(|refusal| {
+        match refusal {
+            FileRefusal::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            FileRefusal::Kind => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            FileRefusal::Space => StatusCode::INSUFFICIENT_STORAGE,
+            FileRefusal::Hour => StatusCode::TOO_MANY_REQUESTS,
+        }
+    })?;
+    // What was received already is on the disk, and counted by it.
+    if kind.is_none() && !state.files.has_room(size).await {
+        tracing::error!("an upload is refused: less than a tenth of the disk is free");
+        return Err(StatusCode::INSUFFICIENT_STORAGE);
+    }
+    Ok(rules.largest(server))
+}
+
+/// Takes the body piece by piece, so a large file never fills the memory. Whatever goes wrong,
+/// what came so far is removed.
+async fn receive(
+    state: &AppState,
+    body: &mut BodyDataStream,
+    largest: i64,
+) -> Result<Received, StatusCode> {
+    let mut incoming = state.files.receive().await.or_500()?;
+    let mut checked = 0;
+    loop {
+        let piece = tokio::time::timeout(SILENCE, body.next())
+            .await
+            .map_err(|_| StatusCode::REQUEST_TIMEOUT)?;
+        let Some(piece) = piece else { break };
+        // The connection broke.
+        let piece = piece.map_err(|_| StatusCode::BAD_REQUEST)?;
+        incoming.write(&piece).await.or_500()?;
+        if incoming.size > largest {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        // Others fill the disk at the same time, and not every upload says how long it is.
+        if incoming.size - checked > ROOM_EVERY {
+            checked = incoming.size;
+            if !state.files.has_room(0).await {
+                return Err(StatusCode::INSUFFICIENT_STORAGE);
+            }
+        }
+    }
+    incoming.finish().await.or_500()
+}
+
+/// How often, in bytes, an upload looks whether there is still room.
+const ROOM_EVERY: i64 = 8 * 1024 * 1024;
+
 #[derive(Deserialize)]
-pub(crate) struct LinkQuery {
+pub(crate) struct WorkspaceQuery {
     workspace: WorkspaceId,
 }
 
@@ -169,26 +310,10 @@ pub(crate) async fn link(
     State(state): State<AppState>,
     session: Authenticated,
     Path(id): Path<AttachmentId>,
-    Query(query): Query<LinkQuery>,
+    Query(query): Query<WorkspaceQuery>,
 ) -> Result<Json<AttachmentLink>, StatusCode> {
     let workspace = query.workspace;
-    let mut tx = db::begin_read(&state.pool, workspace)
-        .await
-        .map_err(|error| internal(&error))?;
-    let view = View::load(&mut tx, session.user, Some(session.id))
-        .await
-        .map_err(|error| internal(&error))?
-        .ok_or(StatusCode::FORBIDDEN)?;
-    let allowed = may_have(&mut tx, &view, id)
-        .await
-        .map_err(|error| internal(&error))?;
-    tx.commit()
-        .await
-        .map_err(|error| internal(&DbError::from(error)))?;
-    // An attachment in a project or channel the caller cannot see does not exist for them.
-    if !allowed {
-        return Err(StatusCode::NOT_FOUND);
-    }
+    find(&state, workspace, session.user, Some(session.id), id).await?;
     let (user, expires) = (
         session.user,
         now_secs().saturating_add(ATTACHMENT_LINK_SECS),
@@ -202,6 +327,52 @@ pub(crate) async fn link(
     Ok(Json(AttachmentLink {
         path: format!("/files/{id}?w={workspace}&u={user}&e={expires}&s={sig}"),
     }))
+}
+
+/// A file as it is stored.
+struct Found {
+    id: AttachmentId,
+    name: String,
+    mime: String,
+    size: u64,
+    /// Which content in the folder; `None` while it is in the database.
+    content: Option<Sha>,
+}
+
+/// A live file that `user` may have, and the transaction it was found in. One in a project or
+/// channel they cannot see does not exist for them.
+async fn find(
+    state: &AppState,
+    workspace: WorkspaceId,
+    user: UserId,
+    session: Option<uuid::Uuid>,
+    id: AttachmentId,
+) -> Result<(Tx, Found), StatusCode> {
+    let mut tx = db::begin_read(&state.pool, workspace).await.or_500()?;
+    let view = View::load(&mut tx, user, session)
+        .await
+        .or_500()?
+        .ok_or(StatusCode::FORBIDDEN)?;
+    if !may_have(&mut tx, &view, id).await.or_500()? {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let found = sqlx::query!(
+        "SELECT filename, mime, size, content FROM attachments \
+         WHERE id = $1 AND archived_at IS NULL",
+        id.as_uuid()
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .or_500()?
+    .ok_or(StatusCode::NOT_FOUND)?;
+    let found = Found {
+        id,
+        name: found.filename,
+        mime: found.mime,
+        size: u64::try_from(found.size).or_500()?,
+        content: found.content.as_deref().map(sha).transpose().or_500()?,
+    };
+    Ok((tx, found))
 }
 
 /// Whether `view`'s member may have the bytes of a live attachment.
@@ -233,6 +404,7 @@ pub(crate) async fn download(
     State(state): State<AppState>,
     Path(id): Path<AttachmentId>,
     Query(query): Query<FileQuery>,
+    headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
     let bearer = Bearer {
         workspace: query.w,
@@ -242,49 +414,333 @@ pub(crate) async fn download(
     if query.e < now_secs() || !state.signer.verify(id, &bearer, &query.s) {
         return Err(StatusCode::FORBIDDEN);
     }
-    let mut tx = db::begin_read(&state.pool, query.w)
-        .await
-        .map_err(|error| internal(&error))?;
-    let view = View::load(&mut tx, query.u, None)
-        .await
-        .map_err(|error| internal(&error))?
-        .ok_or(StatusCode::FORBIDDEN)?;
-    let allowed = may_have(&mut tx, &view, id)
-        .await
-        .map_err(|error| internal(&error))?;
-    if !allowed {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    let found = sqlx::query!(
-        "SELECT a.filename, a.mime, b.bytes FROM attachments a \
-         JOIN attachment_blobs b ON b.attachment_id = a.id \
-         WHERE a.id = $1 AND a.archived_at IS NULL",
-        id.as_uuid()
+    let (tx, found) = find(&state, query.w, query.u, None, id).await?;
+    original(&state, tx, query.w, &found, &headers, "private, no-store").await
+}
+
+/// `GET /attachments/{id}/file?workspace=`: the file itself, whole or a range of it.
+pub(crate) async fn file(
+    State(state): State<AppState>,
+    session: Authenticated,
+    Path(id): Path<AttachmentId>,
+    Query(query): Query<WorkspaceQuery>,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
+    let workspace = query.workspace;
+    let (tx, found) = find(&state, workspace, session.user, Some(session.id), id).await?;
+    original(&state, tx, workspace, &found, &headers, ASK_AGAIN).await
+}
+
+/// An app may keep what it got, but asks each time whether it still may show it.
+const ASK_AGAIN: &str = "private, no-cache";
+
+/// `GET /attachments/{id}/copy?workspace=&size=&square=&page=`: a picture made smaller, or a page
+/// of a PDF. 415 when there is none to be had, 503 when it is not ready yet: then ask again.
+pub(crate) async fn copy(
+    State(state): State<AppState>,
+    session: Authenticated,
+    Path(id): Path<AttachmentId>,
+    Query(query): Query<WorkspaceQuery>,
+    Query(copy): Query<FileCopy>,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
+    let workspace = query.workspace;
+    let (mut tx, found) = find(&state, workspace, session.user, Some(session.id), id).await?;
+    let Some(folder) = &state.files.folder else {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    };
+    let Some(content) = found.content else {
+        // Still on its way out of the database.
+        return Ok(not_yet());
+    };
+    let quality = rules::rules(&mut tx).await.or_500()?.quality;
+    let about = sqlx::query!(
+        "SELECT kind, picture, pages FROM file_contents WHERE sha256 = $1",
+        &content[..]
     )
-    .fetch_optional(&mut *tx)
+    .fetch_one(&mut *tx)
     .await
-    .map_err(|error| internal(&DbError::from(error)))?
-    .ok_or(StatusCode::NOT_FOUND)?;
-    tx.commit()
+    .or_500()?;
+    let kind = FileKind::parse(&about.kind).unwrap_or(FileKind::Other);
+    let copy = match (kind, about.picture.as_str()) {
+        (FileKind::Picture, "waiting" | "ready") => FileCopy { page: None, ..copy },
+        (FileKind::Pdf, "waiting") => return Ok(not_yet()),
+        (FileKind::Pdf, "ready") => {
+            let page = copy.page.unwrap_or(1);
+            let pages = about.pages.and_then(|pages| u32::try_from(pages).ok());
+            if page == 0 || pages.is_none_or(|pages| page > pages) {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            FileCopy {
+                page: Some(page),
+                ..copy
+            }
+        }
+        _ => return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE),
+    };
+    let name = copy_name(copy, quality);
+    let place = folder.copies(workspace, &content).join(&name);
+    let refused = place.with_extension("none");
+    if !tokio::fs::try_exists(&place).await.or_500()? {
+        if store::is_refused(&refused).await {
+            return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        }
+        // Nothing is read from the database while a helper runs.
+        tx.commit().await.or_500()?;
+        // A copy is far smaller than this.
+        if !folder.has_room(16 * 1024 * 1024).await {
+            return Err(StatusCode::INSUFFICIENT_STORAGE);
+        }
+        let Ok(turn) = folder.helper.turn().await else {
+            return Ok(not_yet());
+        };
+        // Whoever had the turn before may have asked for the same.
+        if !tokio::fs::try_exists(&place).await.or_500()? {
+            let wish = Wish {
+                kind,
+                quality,
+                copies: vec![copy],
+                words: false,
+            };
+            match folder.make(&turn, workspace, &content, wish).await {
+                Ok(_) => {}
+                Err(HelperError::Unreadable) if kind == FileKind::Picture => {
+                    store_failure(&state.pool, workspace, &content)
+                        .await
+                        .or_500()?;
+                    return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+                }
+                Err(HelperError::Unreadable | HelperError::Broken) => {
+                    // Remembered for a day, or everyone who opens it would hold up the others.
+                    store::mark(&refused).await.or_500()?;
+                    return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+                }
+                Err(HelperError::Busy) => return Ok(not_yet()),
+                Err(error @ HelperError::Io(_)) => return Err(internal(&error)),
+            }
+        }
+        tx = db::begin_read(&state.pool, workspace).await.or_500()?;
+    }
+    let made = File::open(&place).await.or_500()?;
+    let size = made.metadata().await.or_500()?.len();
+    if size == 0 {
+        // The original is no larger.
+        return original(&state, tx, workspace, &found, &headers, ASK_AGAIN).await;
+    }
+    tx.commit().await.or_500()?;
+    let about = About {
+        name: format!("{}.webp", found.name),
+        mime: "image/webp".to_owned(),
+        tag: format!("\"{}-{name}\"", hex(&content)),
+        cache: ASK_AGAIN,
+    };
+    send(Source::Disk(made), size, &about, &headers)
         .await
-        .map_err(|error| internal(&DbError::from(error)))?;
-    let octets = HeaderValue::from_static("application/octet-stream");
-    let content_type = HeaderValue::from_str(&found.mime).unwrap_or(octets);
+        .or_500()
+}
+
+/// Says to ask again in a moment.
+fn not_yet() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(header::RETRY_AFTER, "2")],
+    )
+        .into_response()
+}
+
+/// `GET /attachments/{id}/details?workspace=`: what is known about a file.
+pub(crate) async fn details(
+    State(state): State<AppState>,
+    session: Authenticated,
+    Path(id): Path<AttachmentId>,
+    Query(query): Query<WorkspaceQuery>,
+) -> Result<Json<FileDetails>, StatusCode> {
+    let (mut tx, found) = find(&state, query.workspace, session.user, Some(session.id), id).await?;
+    let Some(content) = found.content else {
+        let head = sqlx::query_scalar!(
+            r#"SELECT substring(bytes FROM 1 FOR $2) AS "head!" FROM attachment_blobs
+               WHERE attachment_id = $1"#,
+            id.as_uuid(),
+            i32::try_from(FILE_HEAD).unwrap_or(i32::MAX)
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .or_500()?
+        .unwrap_or_default();
+        let is = file_type(&found.name, &head, Some(&found.mime));
+        // In a server without a folder this stays so.
+        let state = |has: bool| {
+            if has && state.files.folder.is_some() {
+                FileState::Waiting
+            } else {
+                FileState::Never
+            }
+        };
+        return Ok(Json(FileDetails {
+            kind: is.kind,
+            size: found.size,
+            copies: state(has_copies(is.kind, &is.mime)),
+            words: state(has_words(is.kind)),
+            width: None,
+            height: None,
+            pages: None,
+            located: false,
+        }));
+    };
+    let about = sqlx::query!(
+        "SELECT kind, picture, words, width, height, pages, located FROM file_contents \
+         WHERE sha256 = $1",
+        &content[..]
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .or_500()?;
+    let number = |stored: Option<i32>| stored.and_then(|number| u32::try_from(number).ok());
+    Ok(Json(FileDetails {
+        kind: FileKind::parse(&about.kind).unwrap_or(FileKind::Other),
+        size: found.size,
+        copies: progress(&about.picture),
+        words: progress(&about.words),
+        width: number(about.width),
+        height: number(about.height),
+        pages: number(about.pages),
+        located: about.located,
+    }))
+}
+
+fn progress(stored: &str) -> FileState {
+    match stored {
+        "waiting" => FileState::Waiting,
+        "ready" => FileState::Ready,
+        "cut" => FileState::Cut,
+        "empty" => FileState::Empty,
+        "none" => FileState::Never,
+        _ => FileState::Failed,
+    }
+}
+
+/// Sends a stored file as it was uploaded.
+async fn original(
+    state: &AppState,
+    mut tx: Tx,
+    workspace: WorkspaceId,
+    found: &Found,
+    headers: &HeaderMap,
+    cache: &'static str,
+) -> Result<Response, StatusCode> {
+    let opened = match (&state.files.folder, &found.content) {
+        (Some(folder), Some(content)) => open(folder, workspace, content).await.or_500()?,
+        _ => None,
+    };
+    let (source, size, tag) = if let (Some(file), Some(content)) = (opened, &found.content) {
+        tx.commit().await.or_500()?;
+        (Source::Disk(file), found.size, hex(content))
+    } else {
+        // It is there yet, or still: files moved to the folder stay in the database for now.
+        let bytes = sqlx::query_scalar!(
+            "SELECT bytes FROM attachment_blobs WHERE attachment_id = $1",
+            found.id.as_uuid()
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .or_500()?;
+        tx.commit().await.or_500()?;
+        let Some(bytes) = bytes else {
+            tracing::error!(id = %found.id, "a file is missing from the files folder");
+            return Err(StatusCode::NOT_FOUND);
+        };
+        let size = u64::try_from(bytes.len()).or_500()?;
+        (Source::Memory(bytes.into()), size, found.id.to_string())
+    };
+    let about = About {
+        name: found.name.clone(),
+        mime: found.mime.clone(),
+        tag: format!("\"{tag}\""),
+        cache,
+    };
+    send(source, size, &about, headers).await.or_500()
+}
+
+async fn open(folder: &Folder, workspace: WorkspaceId, content: &Sha) -> io::Result<Option<File>> {
+    match File::open(folder.file(workspace, content)).await {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+enum Source {
+    Memory(Bytes),
+    Disk(File),
+}
+
+struct About {
+    name: String,
+    mime: String,
+    /// Names this very content, quotes included.
+    tag: String,
+    cache: &'static str,
+}
+
+/// Which part of a file is asked for.
+#[derive(Debug, PartialEq, Eq)]
+enum Part {
+    Whole,
+    /// From the first number up to, but without, the second.
+    Range(u64, u64),
+    Outside,
+}
+
+/// Reads a `Range` header. Only one range is served; asking for several, or in another way, gets
+/// the whole file, as the standard allows.
+fn part(header: &str, size: u64) -> Part {
+    let Some((from, to)) = header
+        .strip_prefix("bytes=")
+        .and_then(|range| range.trim().split_once('-'))
+    else {
+        return Part::Whole;
+    };
+    let (from, end) = match (from.parse::<u64>(), to.parse::<u64>()) {
+        (Ok(from), Ok(to)) if from <= to => (from, to.saturating_add(1).min(size)),
+        (Ok(from), Err(_)) if to.is_empty() => (from, size),
+        (Err(_), Ok(last)) if from.is_empty() => {
+            if last == 0 {
+                return Part::Outside;
+            }
+            (size.saturating_sub(last), size)
+        }
+        _ => return Part::Whole,
+    };
+    if from < end {
+        Part::Range(from, end)
+    } else {
+        Part::Outside
+    }
+}
+
+/// Answers with a file, always as a download that no browser runs.
+async fn send(
+    source: Source,
+    size: u64,
+    about: &About,
+    headers: &HeaderMap,
+) -> io::Result<Response> {
+    let asked = |name| headers.get(name).and_then(|value| value.to_str().ok());
+    let text = |value: &str| HeaderValue::from_str(value).map_err(io::Error::other);
     // Stored names hold no quotes or control characters; the RFC 5987 form carries the rest.
-    let ascii: String = found
-        .filename
+    let ascii: String = about
+        .name
         .chars()
         .map(|c| if c.is_ascii() { c } else { '_' })
         .collect();
     let disposition = format!(
         "attachment; filename=\"{ascii}\"; filename*=UTF-8''{}",
-        percent(&found.filename)
+        percent(&about.name)
     );
-    let disposition =
-        HeaderValue::from_str(&disposition).unwrap_or(HeaderValue::from_static("attachment"));
-    let headers = [
-        (header::CONTENT_TYPE, content_type),
-        (header::CONTENT_DISPOSITION, disposition),
+    let fixed = [
+        (header::ETAG, text(&about.tag)?),
+        (header::CACHE_CONTROL, HeaderValue::from_static(about.cache)),
+        (header::ACCEPT_RANGES, HeaderValue::from_static("bytes")),
         (
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
@@ -294,11 +750,69 @@ pub(crate) async fn download(
             HeaderValue::from_static("sandbox"),
         ),
         (
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("private, no-store"),
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_str(&disposition).unwrap_or(HeaderValue::from_static("attachment")),
+        ),
+        (
+            header::CONTENT_TYPE,
+            HeaderValue::from_str(&about.mime)
+                .unwrap_or(HeaderValue::from_static("application/octet-stream")),
         ),
     ];
-    Ok((headers, found.bytes).into_response())
+    let same = |tags: &str| tags.split(',').any(|tag| tag.trim() == about.tag);
+    if asked(header::IF_NONE_MATCH).is_some_and(same) {
+        return Ok((StatusCode::NOT_MODIFIED, fixed).into_response());
+    }
+    let range = asked(header::RANGE)
+        // Only a range of the content that the app already has a part of.
+        .filter(|_| asked(header::IF_RANGE).is_none_or(|tag| tag == about.tag))
+        .map_or(Part::Whole, |range| part(range, size));
+    let (status, from, end) = match range {
+        Part::Whole => (StatusCode::OK, 0, size),
+        Part::Range(from, end) => (StatusCode::PARTIAL_CONTENT, from, end),
+        Part::Outside => {
+            let of = [(header::CONTENT_RANGE, text(&format!("bytes */{size}"))?)];
+            return Ok((StatusCode::RANGE_NOT_SATISFIABLE, of).into_response());
+        }
+    };
+    let body = match source {
+        Source::Memory(bytes) => {
+            let at = |place: u64| usize::try_from(place).map_err(io::Error::other);
+            Body::from(bytes.slice(at(from)?..at(end)?))
+        }
+        Source::Disk(mut file) => {
+            file.seek(SeekFrom::Start(from)).await?;
+            Body::from_stream(pieces(file, end - from))
+        }
+    };
+    let mut answer = (status, fixed, body).into_response();
+    let sent = answer.headers_mut();
+    sent.insert(header::CONTENT_LENGTH, HeaderValue::from(end - from));
+    if status == StatusCode::PARTIAL_CONTENT {
+        let last = end - 1;
+        sent.insert(
+            header::CONTENT_RANGE,
+            text(&format!("bytes {from}-{last}/{size}"))?,
+        );
+    }
+    Ok(answer)
+}
+
+/// The next `left` bytes of a file, piece by piece.
+fn pieces(file: File, left: u64) -> impl futures_util::Stream<Item = io::Result<Bytes>> {
+    stream::try_unfold((file, left), |(mut file, left)| async move {
+        if left == 0 {
+            return Ok(None);
+        }
+        let mut piece = Vec::with_capacity(usize::try_from(left).unwrap_or(PIECE).min(PIECE));
+        let most = left.min(u64::try_from(PIECE).unwrap_or(left));
+        let read = (&mut file).take(most).read_to_end(&mut piece).await?;
+        let read = u64::try_from(read).unwrap_or(0);
+        if read == 0 {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        Ok(Some((Bytes::from(piece), (file, left - read))))
+    })
 }
 
 /// RFC 3986 percent-encoding of everything but unreserved characters.
@@ -326,6 +840,20 @@ fn rejected(code: RejectCode) -> StatusCode {
 }
 
 fn internal(error: &dyn std::fmt::Display) -> StatusCode {
-    tracing::error!(%error, "attachment request failed");
+    tracing::error!(%error, "file request failed");
     StatusCode::INTERNAL_SERVER_ERROR
 }
+
+/// Logs what went wrong and answers 500.
+trait OrInternal<T> {
+    fn or_500(self) -> Result<T, StatusCode>;
+}
+
+impl<T, E: std::fmt::Display> OrInternal<T> for Result<T, E> {
+    fn or_500(self) -> Result<T, StatusCode> {
+        self.map_err(|error| internal(&error))
+    }
+}
+
+#[cfg(test)]
+mod tests;

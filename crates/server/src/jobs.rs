@@ -41,7 +41,7 @@ pub(crate) async fn work(pool: PgPool, hub: Arc<Hub>) -> Infallible {
         ticks.tick().await;
         let mailer = crate::mail::Mailer::from_env();
         let online = |workspace| (started.elapsed() > SETTLED).then(|| hub.online(workspace));
-        if let Err(error) = run(&pool, mailer, HookReach::Public, online).await {
+        if let Err(error) = run(&pool, mailer, HookReach::Public, Some(&hub), online).await {
             tracing::warn!(%error, "job queue unavailable");
         }
     }
@@ -60,7 +60,7 @@ pub async fn run_due_jobs_with(
     mailer: crate::mail::Mailer,
     reach: HookReach,
 ) -> Result<u32, DbError> {
-    run(pool, mailer, reach, |_| Some(HashMap::new())).await
+    run(pool, mailer, reach, None, |_| Some(HashMap::new())).await
 }
 
 /// `online` says who is at a device in a workspace now, once that is known.
@@ -68,12 +68,13 @@ async fn run(
     pool: &PgPool,
     mailer: crate::mail::Mailer,
     reach: HookReach,
+    hub: Option<&Hub>,
     online: impl Fn(WorkspaceId) -> Option<HashMap<UserId, Online>>,
 ) -> Result<u32, DbError> {
     let mut ran = 0;
     while let Some(job) = claim(pool).await? {
         let outcome = match job.kind.as_str() {
-            "nightly" => nightly(pool, WorkspaceId::from_uuid(job.workspace_id)).await,
+            "nightly" => nightly(pool, WorkspaceId::from_uuid(job.workspace_id), hub).await,
             "webhooks" => {
                 let workspace = WorkspaceId::from_uuid(job.workspace_id);
                 crate::webhooks::deliver(pool, workspace, reach).await
@@ -191,7 +192,7 @@ pub(crate) async fn schedule_nightly(tx: &mut Tx, workspace: WorkspaceId) -> Res
 /// Then drops mutation receipts past `RECEIPT_DAYS`: they only stop a resent write from
 /// applying twice, and a device offline that long resends nothing it was not refused. GitHub
 /// delivery ids go after `DELIVERY_DAYS`, and deleted messages as `chat::purge` says.
-async fn nightly(pool: &PgPool, workspace: WorkspaceId) -> Result<(), DbError> {
+async fn nightly(pool: &PgPool, workspace: WorkspaceId, hub: Option<&Hub>) -> Result<(), DbError> {
     let mut tx = db::begin_job(pool, workspace).await?;
     let zone = db::time_zone(&mut tx).await?;
     replay::snapshots(&mut tx, &zone).await?;
@@ -235,5 +236,5 @@ async fn nightly(pool: &PgPool, workspace: WorkspaceId) -> Result<(), DbError> {
     .await?;
     crate::chat::purge(&mut tx).await?;
     tx.commit().await?;
-    Ok(())
+    crate::files::erase_trash(pool, workspace, hub).await
 }

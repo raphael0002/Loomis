@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE attachments SET content = $2 WHERE id = $1 AND content IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "490f27d4a945fa56e7a50e5e7b39bc5773c2fe8a31b30f719979a21f7f10dfcf"
+}
