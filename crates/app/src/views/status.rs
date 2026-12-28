@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use domain::{Choice as Chosen, ChosenStatus, Presence, QUICK_STATUS, Shown, parse_clock};
 use gpui_kit::{
-    AnyElement, App, Div, Entity, FocusHandle, Focusable as _, FontWeight, KeyBinding, Role,
-    SharedString, Stateful, Subscription, Toggled, Window, actions,
+    AnyElement, App, Div, Entity, FocusHandle, Focusable as _, FontWeight, KeyBinding, Pixels,
+    Role, ScrollHandle, SharedString, Stateful, Subscription, Toggled, Window, actions,
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
@@ -49,6 +49,8 @@ actions!(
 
 const CONTEXT: &str = "StatusCard";
 const WIDTH: f32 = 344.;
+/// What stays free over and under the card in a low window.
+const MARGIN: f32 = 8.;
 const HOUR_MS: i64 = 60 * 60 * 1000;
 
 /// How many rows the arrows walk in the card, but for the text's field.
@@ -188,6 +190,11 @@ pub(super) struct Card {
     keep: Option<Keep>,
     /// Save, or the cross that clears the text.
     button: FocusHandle,
+    scroll: ScrollHandle,
+    /// The highest the card may be in this window.
+    room: Pixels,
+    /// The part of the card that has the focus.
+    part: Option<usize>,
     _typed: Subscription,
 }
 
@@ -203,6 +210,9 @@ impl Card {
             text,
             keep: None,
             button: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            room: Pixels::ZERO,
+            part: None,
             _typed: typed,
         }
     }
@@ -225,6 +235,19 @@ fn text_state(this: &Workspace, cx: &App) -> (bool, bool) {
     (typed.trim() != stands, !stands.is_empty())
 }
 
+/// Which part of the card, from its top, the row at `row` is in.
+fn part_of(row: usize) -> usize {
+    match row {
+        ..QUICK => 2,
+        QUICK..CHOICES => 3,
+        CHOICES..QUIET => 5 + row - CHOICES,
+        QUIET..HIDDEN => 8,
+        HIDDEN..SEEN => 9,
+        SEEN..REST => 11,
+        _ => 13 + row - REST,
+    }
+}
+
 /// Down and Up through the text's field, its button and the rows.
 pub(super) fn step(
     this: &Workspace,
@@ -243,10 +266,32 @@ pub(super) fn step(
 }
 
 impl Workspace {
+    /// Before each draw: the open card is no higher than the window, and what the keys went to is
+    /// in view.
+    pub(super) fn fit_status(&mut self, window: &Window, cx: &App) {
+        self.status.room = window.viewport_size().height - px(2. * MARGIN);
+        let part = if !self.title_menu.is_open(Menu::Account) {
+            None
+        } else if self.status.text.focus_handle(cx).is_focused(window) {
+            Some(0)
+        } else if self.status.button.is_focused(window) {
+            Some(1)
+        } else {
+            let mut rows = self.title_menu.rows().iter();
+            rows.position(|row| row.is_focused(window)).map(part_of)
+        };
+        let moved = part != self.status.part && window.last_input_was_keyboard();
+        self.status.part = part;
+        if let Some(part) = part.filter(|_| moved) {
+            self.status.scroll.scroll_to_item(part);
+        }
+    }
+
     /// The card shows what stands, not what was typed the last time.
     pub(super) fn fill_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.engine.model().chosen_status().text;
         self.status.keep = None;
+        self.status.scroll.set_offset(gpui_kit::Point::default());
         self.status
             .text
             .update(cx, |field, cx| field.set_value(text, window, cx));
@@ -408,16 +453,21 @@ pub(super) fn card(this: &Workspace, face: Div, p: &Palette, cx: &Context<Worksp
         theme::Mode::Dark => (Icon::Sun, "Light theme"),
     };
     let row = |at, what, key, action| title_bar::menu_row(this, at, what, key, p, action, cx);
+    // `part_of` counts these.
     let panel = title_bar::surface("account-menu", "Account", WIDTH, p, cx)
+        .debug_selector(|| "account-menu".to_owned())
         .key_context(CONTEXT)
+        .max_h(this.status.room)
+        .overflow_y_scroll()
+        .track_scroll(&this.status.scroll)
         .child(who(this, face, &page))
         .child(field(this, &page, cx))
-        .when(changed || stands, |card| {
-            card.child(keeps(this, &chosen, &page, cx))
-        })
+        .child(div().when(changed || stands, |part| {
+            part.child(keeps(this, &chosen, &page, cx))
+        }))
         .child(quick(this, &chosen, &page, cx))
         .child(title_bar::rule(p))
-        .child(choices(this, &chosen, p, cx))
+        .children(choices(this, &chosen, p, cx))
         .child(title_bar::rule(p))
         .child(last_seen(this, &chosen, &page, cx))
         .child(title_bar::rule(p))
@@ -665,7 +715,12 @@ fn quick(
 }
 
 /// Automatic, Away, Do not disturb with its times, and Appear offline.
-fn choices(this: &Workspace, chosen: &ChosenStatus, p: &Palette, cx: &Context<Workspace>) -> Div {
+fn choices(
+    this: &Workspace,
+    chosen: &ChosenStatus,
+    p: &Palette,
+    cx: &Context<Workspace>,
+) -> [AnyElement; 5] {
     let page = tokens::page(p.mode);
     let row = |at: usize, choice: Chosen, presence, name: &'static str, sub: Option<String>| {
         let on = chosen.choice == choice;
@@ -705,46 +760,43 @@ fn choices(this: &Workspace, chosen: &ChosenStatus, p: &Palette, cx: &Context<Wo
         )
     };
     let ends = (chosen.until_ms).filter(|_| chosen.choice == Chosen::DoNotDisturb);
-    div()
-        .child(
-            row(
-                CHOICES,
-                Chosen::Automatic,
-                Presence::Online,
-                "Automatic",
-                Some("As your computer and phone say".to_owned()),
-            )
-            .on_click(set(Chosen::Automatic)),
+    [
+        row(
+            CHOICES,
+            Chosen::Automatic,
+            Presence::Online,
+            "Automatic",
+            Some("As your computer and phone say".to_owned()),
         )
-        .child(
-            row(CHOICES + 1, Chosen::Away, Presence::Away, "Away", None)
-                .on_click(set(Chosen::Away)),
+        .on_click(set(Chosen::Automatic))
+        .into_any_element(),
+        row(CHOICES + 1, Chosen::Away, Presence::Away, "Away", None)
+            .on_click(set(Chosen::Away))
+            .into_any_element(),
+        row(
+            CHOICES + 2,
+            Chosen::DoNotDisturb,
+            Presence::DoNotDisturb,
+            "Do not disturb",
+            Some(ends.map_or_else(
+                || "No sounds, notices or calls".to_owned(),
+                |end| format!("Until {}", until_text(end)),
+            )),
         )
-        .child(
-            row(
-                CHOICES + 2,
-                Chosen::DoNotDisturb,
-                Presence::DoNotDisturb,
-                "Do not disturb",
-                Some(ends.map_or_else(
-                    || "No sounds, notices or calls".to_owned(),
-                    |end| format!("Until {}", until_text(end)),
-                )),
-            )
-            .on_click(cx.listener(|this, _, window, cx| this.pick_quiet(window, cx)))
-            .child(ui::icon(Icon::Chevron, 12., page.mu)),
+        .on_click(cx.listener(|this, _, window, cx| this.pick_quiet(window, cx)))
+        .child(ui::icon(Icon::Chevron, 12., page.mu))
+        .into_any_element(),
+        quiet_times(this, &page, cx).into_any_element(),
+        row(
+            HIDDEN,
+            Chosen::AppearOffline,
+            Presence::Offline,
+            "Appear offline",
+            Some("Nobody sees you here, or what you change".to_owned()),
         )
-        .child(quiet_times(this, &page, cx))
-        .child(
-            row(
-                HIDDEN,
-                Chosen::AppearOffline,
-                Presence::Offline,
-                "Appear offline",
-                Some("Nobody sees you here, or what you change".to_owned()),
-            )
-            .on_click(set(Chosen::AppearOffline)),
-        )
+        .on_click(set(Chosen::AppearOffline))
+        .into_any_element(),
+    ]
 }
 
 /// How long Do not disturb is to last, one press each.

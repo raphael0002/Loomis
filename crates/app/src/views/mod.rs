@@ -1894,6 +1894,7 @@ impl Render for Workspace {
         self.follow_mutes(cx);
         spots::redraw();
         self.fit_sidebar(window);
+        self.fit_status(window, cx);
         let p = theme::palette(cx);
         // Every way of moving (clicks, keys, the palette) ends in a render: note the place here.
         self.history.visit(self.place());
