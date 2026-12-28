@@ -28,6 +28,7 @@ import com.loomis.mobile.ui.model.Shout
 import com.loomis.mobile.ui.model.StatusTexts
 import com.loomis.mobile.ui.model.TaskData
 import com.loomis.mobile.ui.model.TasksData
+import com.loomis.mobile.ui.model.Tie
 import com.loomis.mobile.ui.model.TimeData
 import com.loomis.mobile.ui.model.TimelineData
 import com.loomis.mobile.ui.model.Tone
@@ -160,6 +161,29 @@ sealed interface Call {
     @Serializable
     @SerialName("Comment")
     data class Comment(val task: String, val body: String, val parent: String? = null) : Call
+
+    @Serializable
+    @SerialName("EditComment")
+    data class EditComment(val id: String, val body: String) : Call
+
+    @Serializable
+    @SerialName("DeleteComment")
+    data class DeleteComment(val id: String) : Call
+
+    /** Replies with the new label's id. */
+    @Serializable
+    @SerialName("MakeLabel")
+    data class MakeLabel(val project: String, val name: String, val color: String) : Call
+
+    /** [task] can only start once [other] is done. */
+    @Serializable
+    @SerialName("WaitFor")
+    data class WaitFor(val task: String, val other: String, val on: Boolean) : Call
+
+    /** Replies with the tasks that [task] can still be tied to that way. */
+    @Serializable
+    @SerialName("TiesFor")
+    data class TiesFor(val task: String, val tie: Tie, val query: String) : Call
 
     @Serializable
     @SerialName("React")
@@ -526,6 +550,10 @@ sealed interface TaskChange {
     @Serializable
     @SerialName("Estimate")
     data class Estimate(val value: Int?) : TaskChange
+
+    @Serializable
+    @SerialName("Parent")
+    data class Parent(val value: String?) : TaskChange
 
     @Serializable
     @SerialName("Archived")

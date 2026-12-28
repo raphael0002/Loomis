@@ -44,7 +44,8 @@ use crate::{
     vault,
     writes::{
         GONE, UNEXPECTED, back, belong, create_channel, create_project, create_task, draft,
-        file_message, may_upload, open_direct, ops, read_chat, save_draft, task_from_message,
+        file_message, make_label, may_upload, open_direct, ops, read_chat, save_draft,
+        task_from_message, ties,
     },
 };
 
@@ -1558,6 +1559,12 @@ impl Desk {
             }
             Call::CreateProject { name, key, color } => {
                 let (id, op) = create_project(&live.engine, &name, key, color)?;
+                self.mutate(vec![op])?;
+                done(id)
+            }
+            Call::TiesFor { task, tie, query } => done(ties(&live.engine, task, tie, &query)),
+            call @ Call::MakeLabel { .. } => {
+                let (id, op) = make_label(&live.engine, call)?;
                 self.mutate(vec![op])?;
                 done(id)
             }

@@ -97,9 +97,12 @@ sealed interface Over {
     data class Portrait(val workspace: Boolean) : Over
     data object Status : Over
     data class Make(val time: Boolean) : Over
-    data class Menu(val task: Task, val page: Boolean = false, val archived: Boolean = false) : Over
+    data class Menu(val task: Task, val page: Boolean = false, val archived: Boolean = false, val parent: Task? = null) : Over
     data class Edit(val task: Task, val field: Field) : Over
     data class Share(val task: Task) : Over
+
+    /** Ties a task to another one, now a step of [parent]. */
+    data class Link(val task: Task, val parent: Task?) : Over
     data class Facts(val project: ProjectRef) : Over
 
     /** Which milestone or release a task is in. */

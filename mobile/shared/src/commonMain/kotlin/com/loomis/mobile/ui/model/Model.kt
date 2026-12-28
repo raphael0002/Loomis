@@ -329,7 +329,11 @@ data class TaskData(
     val canComment: Boolean,
     val milestone: PlanRef? = null,
     val release: PlanRef? = null,
+    val blocking: List<Task> = emptyList(),
 )
+
+/** How one task belongs to another: it is a step of it, waits for it, or holds it up. */
+enum class Tie { Parent, WaitsFor, Blocks }
 
 @Serializable
 data class Options(
@@ -338,6 +342,7 @@ data class Options(
     val people: List<Person>,
     val milestones: List<PlanRef> = emptyList(),
     val releases: List<PlanRef> = emptyList(),
+    val canLabel: Boolean = false,
 )
 
 @Serializable
@@ -350,6 +355,8 @@ data class Comment(
     val edited: Boolean,
     val deleted: Boolean,
     val reactions: List<ReactionCount>,
+    val canEdit: Boolean = false,
+    val canDelete: Boolean = false,
 )
 
 @Serializable

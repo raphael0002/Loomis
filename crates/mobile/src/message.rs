@@ -121,10 +121,40 @@ pub enum Call {
         #[serde(default)]
         parent: Option<CommentId>,
     },
+    /// Changes what this person wrote under a task.
+    EditComment {
+        id: CommentId,
+        body: String,
+    },
+    /// What answered it stays; its own place says that it is gone.
+    DeleteComment {
+        id: CommentId,
+    },
     React {
         comment: CommentId,
         reaction: Reaction,
         on: bool,
+    },
+    /// A label for the tasks of a project. Replies with its id.
+    MakeLabel {
+        project: ProjectId,
+        name: String,
+        /// `#RRGGBB`.
+        color: String,
+    },
+    /// `task` can only start once `other` is finished, or whenever it likes.
+    WaitFor {
+        task: IssueId,
+        other: IssueId,
+        on: bool,
+    },
+    /// Replies with a list of `Task`: those that `task` can still be tied to that way, by what
+    /// `query` says of them or else the newest first.
+    TiesFor {
+        task: IssueId,
+        tie: Tie,
+        #[serde(default)]
+        query: String,
     },
     LoadOlderComments {
         task: IssueId,
@@ -497,6 +527,17 @@ pub enum Call {
     Undo,
 }
 
+/// How one task belongs to another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Tie {
+    /// The other holds it as a step.
+    Parent,
+    /// It waits for the other.
+    WaitsFor,
+    /// The other waits for it.
+    Blocks,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t")]
 pub enum TaskChange {
@@ -537,6 +578,10 @@ pub enum TaskChange {
     },
     Release {
         value: Option<MilestoneId>,
+    },
+    /// The task it is a step of.
+    Parent {
+        value: Option<IssueId>,
     },
 }
 
@@ -1101,6 +1146,8 @@ pub struct TaskData {
     pub parent: Option<Task>,
     pub subtasks: Vec<Task>,
     pub blocked_by: Vec<Task>,
+    /// Those that wait for it.
+    pub blocking: Vec<Task>,
     pub logged_minutes: u32,
     pub options: Options,
     /// Oldest first.
@@ -1115,12 +1162,15 @@ pub struct TaskData {
 
 /// What a project's tasks can be set to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Options {
     pub states: Vec<State>,
     pub labels: Vec<Label>,
     pub people: Vec<Person>,
     pub milestones: Vec<PlanRef>,
     pub releases: Vec<PlanRef>,
+    /// Whether this person can add a label.
+    pub can_label: bool,
 }
 
 /// A milestone or release that a task can name.
@@ -1170,6 +1220,8 @@ pub struct Comment {
     pub created_ms: i64,
     pub edited: bool,
     pub deleted: bool,
+    pub can_edit: bool,
+    pub can_delete: bool,
     pub reactions: Vec<ReactionCount>,
 }
 

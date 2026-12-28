@@ -5,7 +5,8 @@ use client::{Hit, Model, Unread};
 use domain::{
     Action, ChannelId, Day, DueGroup as Due, Health, IssueId, MembershipStatus, MilestoneKind,
     ProjectId, REACTIONS, StatusCategory, Target, UserId, WorkflowStateId, can, can_create_project,
-    can_track_time, due_as, health, leaf_progress, progress_percent, progress_step, shown_health,
+    can_delete_comment, can_edit_comment, can_track_time, due_as, health, leaf_progress,
+    progress_percent, progress_step, shown_health,
 };
 use protocol::{IssueRow, LabelRow, MessageRow, ProjectRow, StateRow};
 
@@ -201,7 +202,7 @@ impl<'a> View<'a> {
         due_as(issue.due, issue.due_minute, (self.today, self.minute))
     }
 
-    fn task(&self, issue: &IssueRow) -> Option<Task> {
+    pub(crate) fn task(&self, issue: &IssueRow) -> Option<Task> {
         let project = self.model.project(issue.project)?;
         let state = self.states.get(&issue.state)?;
         let can_edit = self.may(issue.project, issue.assignee, Action::EditIssue);
@@ -233,6 +234,10 @@ impl<'a> View<'a> {
 
     fn known(&self, id: IssueId) -> Option<Task> {
         self.task(self.model.issue(id)?)
+    }
+
+    fn known_all(&self, ids: Vec<IssueId>) -> Vec<Task> {
+        ids.into_iter().filter_map(|id| self.known(id)).collect()
     }
 
     fn category(&self, issue: &IssueRow) -> Option<StatusCategory> {
@@ -384,6 +389,7 @@ impl<'a> View<'a> {
             people,
             milestones: self.plan_refs(project, MilestoneKind::Goal),
             releases: self.plan_refs(project, MilestoneKind::Release),
+            can_label: self.may(project, None, Action::CreateIssue),
         }
     }
 
@@ -406,15 +412,11 @@ impl<'a> View<'a> {
                 .filter(|issue| !issue.archived)
                 .filter_map(|issue| self.task(issue))
                 .collect(),
-            blocked_by: self
-                .model
-                .blockers(id)
-                .into_iter()
-                .filter_map(|blocker| self.known(blocker))
-                .collect(),
+            blocked_by: self.known_all(self.model.blockers(id)),
+            blocking: self.known_all(self.model.blocking(id)),
             logged_minutes: issue.logged_minutes,
             options: self.options(issue.project),
-            comments: self.comments(id),
+            comments: self.comments(issue),
             comments_loaded: history.is_some(),
             news: history.is_some() && !self.model.unread_about(id).is_empty(),
             older_comments: history.is_some_and(client::History::has_older),
@@ -422,10 +424,12 @@ impl<'a> View<'a> {
         })
     }
 
-    fn comments(&self, issue: IssueId) -> Vec<Comment> {
-        let mut reactions = self.model.reactions_on(issue);
+    fn comments(&self, issue: &IssueRow) -> Vec<Comment> {
+        let mut reactions = self.model.reactions_on(issue.id);
+        let me = self.model.actor(None);
+        let me = me.filter(|_| self.may(issue.project, issue.assignee, Action::Comment));
         self.model
-            .comments(issue)
+            .comments(issue.id)
             .into_iter()
             .map(|comment| {
                 let mut counts = reactions.remove(&comment.id).unwrap_or_default();
@@ -440,6 +444,9 @@ impl<'a> View<'a> {
                     created_ms: comment.created_ms,
                     edited: comment.edited,
                     deleted: comment.archived,
+                    can_edit: (me.as_ref()).is_some_and(|me| can_edit_comment(me, comment.author)),
+                    can_delete: (me.as_ref())
+                        .is_some_and(|me| can_delete_comment(me, comment.author)),
                     reactions: counts
                         .into_iter()
                         .map(|(reaction, count, mine)| ReactionCount {
