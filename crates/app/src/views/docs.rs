@@ -389,7 +389,7 @@ fn toolbar(
     };
     let trash = this.selected.and_then(|project| {
         let of = AttachTo::Project(project);
-        let count = this.trashed_files(of).len();
+        let count = this.engine.model().trashed(project, None).len();
         (count > 0).then(|| trash_button(count, of, &page, cx))
     });
     let search = kit::search_field(

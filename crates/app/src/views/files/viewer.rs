@@ -1,7 +1,12 @@
 //! The preview screen, one for tasks, chat and documents: a picture to zoom and move, the pages of
 //! a PDF below each other, a text, or a large card for what has no preview; the other files as a
 //! strip under it, and what is known about the file beside it.
-use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use client::{FileError, FilePart, Seen};
 use domain::{AttachmentId, ChannelId, CopySize, FileKind, IssueId, PICTURE_PIXELS_MAX, ProjectId};
@@ -27,6 +32,7 @@ pub(in crate::views) use draw::layer;
 
 /// The key context of the preview. Being a dialog too, it keeps the page's single keys away.
 pub(in crate::views) const CONTEXT: &str = "FilePreview";
+pub(super) const KEYS: &str = "FilePreview SettingsDialog";
 /// Room around the picture, and between two pages.
 const EDGE: f32 = 24.;
 const PAGE_GAP: f32 = 16.;
@@ -62,6 +68,7 @@ pub(in crate::views) struct Viewer {
     back: Option<FocusHandle>,
     /// Where the card is that it grows out of.
     card: Option<Bounds<Pixels>>,
+    opened: Instant,
     /// Counts the files opened, so each comes in once.
     turn: u64,
     /// `None` shows all of it.
@@ -153,6 +160,10 @@ impl Viewer {
         }
     }
 
+    pub(super) const fn focus(&self) -> &FocusHandle {
+        &self.ends.all
+    }
+
     pub(super) fn is_over(&self, now: &Over) -> bool {
         self.over == *now
     }
@@ -164,9 +175,7 @@ impl Viewer {
     /// The pictures go with the file they are of.
     fn clear(&mut self, cx: &mut gpui_kit::App) {
         for (_, (_, art)) in self.art.drain() {
-            if let Art::Here(image) = art {
-                image.remove_asset(cx);
-            }
+            art.release(cx);
         }
         self.text = None;
         self.zoom = None;
@@ -238,17 +247,15 @@ fn hold(pan: Point<Pixels>, shown: Size<Pixels>, room: Size<Pixels>) -> Point<Pi
     point(pan.x.clamp(-x, x), pan.y.clamp(-y, y))
 }
 
+/// The longest a copy's side can be, in its own points.
+#[expect(clippy::cast_precision_loss, reason = "a few thousand at most")]
+fn copy_side(size: CopySize) -> f32 {
+    size.pixels() as f32
+}
+
 /// Which copy is sharp when the longer side takes `points` of the screen.
 fn sharp(points: f32, item: &Item, about: Option<&FileDetails>) -> Key {
-    let side = |size: CopySize| {
-        // Sizes are far below what an f32 holds exactly.
-        #[expect(clippy::cast_precision_loss, reason = "a few thousand at most")]
-        let side = size.pixels() as f32;
-        side
-    };
-    // Copies do not move.
-    let moves = item.mime == "image/gif" && item.size <= DRAWN_MAX_BYTES;
-    if points <= side(CopySize::Screen) && !moves {
+    if points <= copy_side(CopySize::Screen) {
         return Key::Screen;
     }
     let drawable = about.is_some_and(|about| {
@@ -258,7 +265,11 @@ fn sharp(points: f32, item: &Item, about: Option<&FileDetails>) -> Key {
         u64::from(width) * u64::from(height) <= PICTURE_PIXELS_MAX
             && width.max(height) <= DRAWN_MAX_SIDE
     });
-    if points <= side(CopySize::Large) && !moves
+    // ponytail: these can hold thousands of pictures that GPUI would all keep in memory, so the
+    // server's copy of the first stands for them; playing them needs a decoder with a budget.
+    let moves = matches!(item.mime.as_str(), "image/gif" | "image/webp");
+    if points <= copy_side(CopySize::Large)
+        || moves
         || !drawable
         || item.size > DRAWN_MAX_BYTES
         || super::format_of(&item.mime).is_none()
@@ -288,7 +299,7 @@ impl Workspace {
         let from = match item.home {
             Home::Task(issue) => From::Task(issue),
             Home::Project(project) => From::Project(project),
-            Home::Chat => From::Chat(vec![item.clone()]),
+            Home::Chat(_) => From::Chat(vec![item.clone()]),
         };
         self.preview_among(item, from, window, cx);
     }
@@ -319,6 +330,7 @@ impl Workspace {
             ends,
             back,
             card,
+            opened: Instant::now(),
             turn,
             zoom: None,
             pan: Point::default(),
@@ -356,7 +368,7 @@ impl Workspace {
     }
 
     /// Lets the preview go when what it lies over does; the keyboard is with the new page.
-    pub(super) fn drop_viewer(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn drop_viewer(&mut self, cx: &mut gpui_kit::App) {
         if let Some(mut viewer) = self.files.viewer.take() {
             viewer.clear(cx);
         }
@@ -371,7 +383,14 @@ impl Workspace {
                 let files = model.documents(*project).into_iter();
                 files.map(Item::stored).collect()
             }
-            Some(From::Chat(files)) => files.clone(),
+            Some(From::Chat(files)) => {
+                let model = self.engine.model();
+                let there = |item: &&Item| match item.home {
+                    Home::Chat(on) => model.message(on).is_some_and(|message| !message.deleted),
+                    _ => true,
+                };
+                files.iter().filter(there).cloned().collect()
+            }
             None => Vec::new(),
         }
     }
@@ -422,10 +441,11 @@ impl Workspace {
         let Some(viewer) = &self.files.viewer else {
             return;
         };
-        let at = files.iter().position(|item| item.id == viewer.item.id);
-        let at = at.unwrap_or(viewer.at);
+        let here = files.iter().position(|item| item.id == viewer.item.id);
+        let at = here.unwrap_or(viewer.at);
         let next = if forward {
-            at.checked_add(1)
+            // The next one took the place of a file that is gone.
+            at.checked_add(usize::from(here.is_some()))
         } else {
             at.checked_sub(1)
         };
@@ -452,6 +472,7 @@ impl Workspace {
                 let viewer = this.files.viewer.as_mut();
                 if let Some(viewer) = viewer.filter(|viewer| viewer.turn == turn) {
                     let drawn = viewer.drawn;
+                    got.claim(cx);
                     viewer.art.insert(key, (drawn, got));
                     drop_far_pages(viewer, cx);
                     cx.notify();
@@ -677,8 +698,8 @@ fn drop_far_pages(viewer: &mut Viewer, cx: &mut gpui_kit::App) {
     let oldest = seen[seen.len() - PAGES_KEPT].min(viewer.drawn);
     viewer.art.retain(|key, (seen, art)| {
         let stays = !pages(key) || !here(art) || *seen >= oldest;
-        if let (false, Art::Here(image)) = (stays, &*art) {
-            Arc::clone(image).remove_asset(cx);
+        if !stays {
+            art.release(cx);
         }
         stays
     });

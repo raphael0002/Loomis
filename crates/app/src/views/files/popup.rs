@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use protocol::{AttachTo, Op};
 
-use super::{Act, Item, Workspace, card::tile, pressed};
+use super::{Act, Item, Workspace, card::tile, pressed, viewer::KEYS};
 use crate::{
     icons::Icon,
     keys,
@@ -55,6 +55,12 @@ enum What {
         _typed: Subscription,
     },
     Trash(AttachTo, ScrollHandle),
+}
+
+impl Dialog {
+    pub(super) const fn focus(&self) -> &FocusHandle {
+        &self.ends.all
+    }
 }
 
 impl Act {
@@ -232,7 +238,7 @@ impl Workspace {
         };
         let (id, done) = (item.id, format!("Erased {}.", item.name));
         let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-            if this.edit(vec![Op::EraseAttachment { id }], cx).is_some() {
+            if this.send(vec![Op::EraseAttachment { id }], cx) {
                 this.show_toast(done, cx);
             }
         };
@@ -283,6 +289,8 @@ fn menu_layer(
     let rows: Vec<_> = rows.collect();
     let panel = menu::surface("file-menu", open.item.name.clone(), WIDTH, &page, step, cx)
         .debug_selector(|| "file-menu".to_owned())
+        // The keys of the page under the preview stay quiet, as in the preview itself.
+        .when(this.files.viewer.is_some(), |panel| panel.key_context(KEYS))
         .on_mouse_down_out(cx.listener(|this, _, window, cx| {
             this.close_file_popup(window, cx);
         }))

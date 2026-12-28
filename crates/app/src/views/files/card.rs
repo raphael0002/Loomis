@@ -1,5 +1,5 @@
 //! A file as a card or a row, and the files of a task under its subtasks.
-use std::sync::Arc;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use domain::{AttachmentId, FileKind, IssueId};
 use gpui_kit::component::button::ButtonVariants as _;
@@ -384,13 +384,19 @@ pub(in crate::views) fn file_keys(
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let [gone, menu, saved, right] = [(); 4].map(|()| item.clone());
+    let place = Rc::new(Cell::new(Bounds::default()));
+    let drawn = Rc::clone(&place);
+    // Where the menu opens for a key.
+    let mark = canvas(move |at, _, _| drawn.set(at), |_, (), _, _| {});
     frame
+        .relative()
+        .child(mark.absolute().inset_0())
         .key_context(popup::CARD)
         .on_action(cx.listener(move |this, _: &DeleteFile, window, cx| {
             this.trash_file(&gone, window, cx);
         }))
         .on_action(cx.listener(move |this, _: &FileMenuKey, window, cx| {
-            this.open_file_menu(&menu, None, window, cx);
+            this.open_file_menu(&menu, Some(place.get()), window, cx);
         }))
         .on_action(cx.listener(move |_, _: &SaveFile, _, cx| Workspace::download(&saved, cx)))
         .on_mouse_down(

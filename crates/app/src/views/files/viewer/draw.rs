@@ -11,8 +11,8 @@ use gpui_kit::{
 use protocol::{FileDetails, FileState};
 
 use super::{
-    Art, CONTEXT, EDGE, Got, Item, Key, Missing, PAGE_GAP, Viewer, Workspace, actions, hold,
-    own_size, page_fit, points, sharp, shown,
+    Art, EDGE, Got, Item, KEYS, Key, Missing, PAGE_GAP, Viewer, Workspace, actions, copy_side,
+    hold, own_size, page_fit, points, sharp, shown,
 };
 use crate::{
     icons::Icon,
@@ -85,8 +85,9 @@ pub(in crate::views) fn layer(
         let line = "It was deleted, or you may no longer see it.";
         message(&item, "This file is not here any more", line, &page).into_any_element()
     };
-    let header = header(this, (&item, at, files.len()), &p, window, cx);
-    let nav = nav(at, files.len(), &page, cx);
+    let count = if found.is_some() { files.len() } else { 0 };
+    let header = header(this, (&item, at, count), &p, window, cx);
+    let nav = nav(at, found.is_some(), files.len(), &page, cx);
     let middle = div().flex_1().min_w_0().flex().flex_col().child(
         div()
             .relative()
@@ -97,7 +98,8 @@ pub(in crate::views) fn layer(
             .child(shown)
             .children(nav.into_iter().flatten()),
     );
-    let strip = (files.len() > 1).then(|| thumbs(this, &files, at, stage.size.width, &page, cx));
+    let strip =
+        (files.len() > 1).then(|| thumbs(this, &files, (at, found), stage.size.width, &page, cx));
     let details = open.then(|| details(this, &item, &page));
     let close = tool("file-close", "Close, Esc", Icon::X, &page)
         .track_focus(&last)
@@ -111,9 +113,9 @@ pub(in crate::views) fn layer(
     let root = div()
         .id("file-preview")
         .debug_selector(|| "file-preview".to_owned())
-        .key_context(format!("{CONTEXT} SettingsDialog").as_str())
+        .key_context(KEYS)
         .role(Role::Dialog)
-        .aria_label(place(&item, at, files.len()))
+        .aria_label(place(&item, at, count))
         .track_focus(&all)
         .occlude()
         .on_action(cx.listener(move |_, _: &FocusNext, window, cx| {
@@ -219,7 +221,8 @@ fn header(
         return div();
     };
     let first = viewer.ends.first.clone();
-    let zoom = zoom.filter(|_| zooms(viewer));
+    // None of it is for a file that is gone.
+    let zoom = zoom.filter(|_| zooms(viewer) && count > 0);
     let open = viewer.details;
     let name = div()
         .min_w_0()
@@ -271,10 +274,11 @@ fn header(
             }
         }));
     let zooming = zoom.map(|zoom| zoom_tools(zoom, &page, cx));
-    let download = if zooming.is_none() {
-        download.track_focus(&first)
-    } else {
-        download
+    let gone = count == 0;
+    let (download, about) = match (&zooming, gone) {
+        (_, true) => (download, about.track_focus(&first)),
+        (None, false) => (download.track_focus(&first), about),
+        (Some(_), false) => (download, about),
     };
     let zooming = zooming.map(|[out, now, larger]| {
         div()
@@ -299,8 +303,7 @@ fn header(
         .child(name)
         .children(zooming)
         .child(div().w(px(4.)))
-        .child(download)
-        .child(more)
+        .when(!gone, |bar| bar.child(download).child(more))
         .child(about)
 }
 
@@ -335,6 +338,7 @@ fn zoom_tools(zoom: f32, page: &PageColors, cx: &mut Context<Workspace>) -> [Sta
 /// ‹ and ›, at the sides of the stage; none at its ends.
 fn nav(
     at: usize,
+    here: bool,
     count: usize,
     page: &PageColors,
     cx: &mut Context<Workspace>,
@@ -366,7 +370,7 @@ fn nav(
     };
     [
         (at > 0).then(|| arrow(false)),
-        (at + 1 < count).then(|| arrow(true)),
+        (at + usize::from(here) < count).then(|| arrow(true)),
     ]
 }
 
@@ -385,7 +389,7 @@ fn around(at: usize, count: usize, width: f32) -> std::ops::Range<usize> {
 fn thumbs(
     this: &mut Workspace,
     files: &[Item],
-    at: usize,
+    (at, found): (usize, Option<usize>),
     width: Pixels,
     page: &PageColors,
     cx: &mut Context<Workspace>,
@@ -396,7 +400,7 @@ fn thumbs(
         .map(|(n, item)| {
             let art = card::tile(this, item, (THUMB - 6., 7.), page, cx);
             let to = item.clone();
-            let open = n == at;
+            let open = Some(n) == found;
             div()
                 .id(("file-thumb", n))
                 .debug_selector(move || format!("file-thumb-{n}"))
@@ -523,9 +527,10 @@ fn grow(shown: Div, turn: u64, from: Option<Bounds<Pixels>>, to: Bounds<Pixels>)
         .into_any_element()
 }
 
-/// Where the card was, seen from the stage.
+/// Where the card was, seen from the stage, while the preview opens; what is ready later just
+/// shows.
 fn card_on(viewer: &Viewer, stage: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
-    let card = viewer.card?;
+    let card = viewer.card.filter(|_| viewer.opened.elapsed() < GROW * 2)?;
     Some(Bounds::new(card.origin - stage.origin, card.size))
 }
 
@@ -543,7 +548,7 @@ fn picture(
     let known = about
         .as_ref()
         .and_then(|about| Some(points(about.width?, about.height?)));
-    let drawn = found.as_deref().map(own_size);
+    let drawn = found.as_deref().map(|image| at_least(own_size(image)));
     if let Some(viewer) = &mut this.files.viewer {
         viewer.own = known.or(drawn);
     }
@@ -608,6 +613,18 @@ fn picture(
         .child(drawn)
         .children(note);
     moves(stage, cx).into_any_element()
+}
+
+/// How large a picture is as far as a copy of `size` tells: one that fills its frame was made
+/// smaller, and shows as large as the stage until the sharper ones are here.
+fn at_least(copy: gpui_kit::Size<f32>) -> gpui_kit::Size<f32> {
+    let longest = copy.width.max(copy.height);
+    let full = [CopySize::Small, CopySize::Screen].map(copy_side);
+    if full.iter().any(|full| (longest - full).abs() < 0.5) {
+        let by = copy_side(CopySize::Large) / longest;
+        return copy.map(|side| side * by);
+    }
+    copy
 }
 
 /// Dragging moves the picture, the wheel zooms it, a double click shows its own size.
@@ -839,8 +856,8 @@ fn unready(
     if ready.is_some_and(|ready| ready != FileState::Waiting) {
         return nothing(item, None, page, cx);
     }
-    if about.is_none() && this.files.knows_nothing_of(item.id) {
-        return nothing(item, Some("Not on this device yet".into()), page, cx);
+    if let Some(why) = this.files.unknown(item.id) {
+        return nothing(item, Some(why), page, cx);
     }
     let Some(image) = small(this, item, window, cx) else {
         return waiting(page).into_any_element();
@@ -850,8 +867,7 @@ fn unready(
         Some(viewer) => viewer.stage.get(),
         None => return waiting(page).into_any_element(),
     };
-    let side = |side: gpui_kit::DevicePixels| u32::try_from(side.0).unwrap_or(1);
-    let own = points(side(image.size(0).width), side(image.size(0).height));
+    let own = own_size(&image);
     let sheet = shown(own, page_fit(own, stage.size, window), window);
     let left = (stage.size.width - sheet.width) / 2.;
     div()

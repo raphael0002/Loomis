@@ -407,7 +407,7 @@ fn read(this: &mut Workspace, (side, id): Spot, last: bool) -> Option<Shown> {
             id: shared.id,
             from,
             known,
-            files: items(&shared.files, Some(shared.author), shared.created_ms),
+            files: items(&shared.files, id, shared.author, shared.created_ms),
         }
     });
     let issue = message.card.and_then(|id| model.issue(id));
@@ -426,11 +426,7 @@ fn read(this: &mut Workspace, (side, id): Spot, last: bool) -> Option<Shown> {
         said,
         opened,
         shared,
-        files: items(
-            &message.files,
-            Some(message.author),
-            Some(message.created_ms),
-        ),
+        files: items(&message.files, id, message.author, Some(message.created_ms)),
         hidden_card: message.card.is_some() && card.is_none(),
         card,
         reactions: reactions.collect(),
@@ -1206,9 +1202,9 @@ fn is_picture(file: &MessageFile) -> bool {
     FileKind::of_type(&file.mime) == FileKind::Picture
 }
 
-fn items(files: &[MessageFile], by: Option<UserId>, at_ms: Option<i64>) -> Vec<Item> {
+fn items(files: &[MessageFile], on: MessageId, by: UserId, at_ms: Option<i64>) -> Vec<Item> {
     let files = files.iter();
-    files.map(|file| Item::said(file, by, at_ms)).collect()
+    files.map(|file| Item::said(file, on, by, at_ms)).collect()
 }
 
 /// Opens `file` in the preview, with the others of its message beside it.
@@ -1295,6 +1291,7 @@ fn file_button(
             cx.stop_propagation();
             open(this, window, cx);
         }))
+        .child(spots::spot(None))
         .child(tile)
         .child(
             div()
@@ -1370,6 +1367,7 @@ fn picture(
             cx.stop_propagation();
             press(this, window, cx);
         }))
+        .child(spots::spot(None))
         .child(art)
         .child(
             div()

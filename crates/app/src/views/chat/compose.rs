@@ -39,7 +39,7 @@ use crate::{
     },
     views::{
         confirm::{self, Question},
-        files::{on_clipboard, on_disk, percent},
+        files::{NO_FOLDERS, on_clipboard, on_disk, percent},
         mention,
         people::kit,
         planning::{issue_key, size_text},
@@ -71,6 +71,13 @@ pub(super) struct Reply {
 }
 
 /// A file on its way to the server, before its message is.
+impl Composer {
+    pub(super) fn sending(&self) -> usize {
+        let going = |file: &&Upload| matches!(file.state, Progress::Sending(_));
+        self.files.iter().filter(going).count()
+    }
+}
+
 struct Upload {
     key: Uuid,
     name: String,
@@ -582,7 +589,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.attach_files(place, on_disk(paths), window, cx);
+        let files = on_disk(paths);
+        if files.is_empty() {
+            return self.show_toast(NO_FOLDERS, cx);
+        }
+        self.attach_files(place, files, window, cx);
     }
 
     fn attach_files(

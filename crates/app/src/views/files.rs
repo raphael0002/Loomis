@@ -4,8 +4,8 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use client::{FileError, FilePart, FileSource, NewFile, TEXT_SHOWN_BYTES};
 use domain::{
-    Action, AttachmentId, CopySize, FileKind, IssueId, ProjectId, Target, UserId, can_change_file,
-    can_purge, disk_name, file_text, opens_outside,
+    Action, AttachmentId, CopySize, FileKind, IssueId, MessageId, ProjectId, Target, UserId,
+    can_change_file, can_purge, disk_name, file_text, opens_outside,
 };
 use gpui_kit::{
     App, Bounds, ClipboardEntry, ClipboardItem, ExternalPaths, FocusHandle, Image, ImageFormat,
@@ -15,7 +15,7 @@ use gpui_kit::{
 use protocol::{AttachTo, AttachmentRow, FileCopy, FileDetails, MessageFile, Op};
 use uuid::Uuid;
 
-use super::Workspace;
+use super::{Workspace, chat::Chat};
 use crate::{links, paths, scale::px, spots};
 
 mod card;
@@ -40,13 +40,15 @@ const fn art_kept(size: CopySize) -> usize {
     }
 }
 
+pub(super) const NO_FOLDERS: &str = "Drop files, not folders.";
+
 /// Where a file is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Home {
     Task(IssueId),
     Project(ProjectId),
     /// On a message; it goes with that.
-    Chat,
+    Chat(MessageId),
 }
 
 /// A file as the cards and the preview show it.
@@ -76,15 +78,15 @@ impl Item {
         }
     }
 
-    pub(super) fn said(file: &MessageFile, by: Option<UserId>, at_ms: Option<i64>) -> Self {
+    pub(super) fn said(file: &MessageFile, on: MessageId, by: UserId, at_ms: Option<i64>) -> Self {
         Self {
             id: file.id,
             name: file.name.clone().into(),
             size: file.size,
             kind: FileKind::of_type(&file.mime),
             mime: file.mime.clone(),
-            home: Home::Chat,
-            by,
+            home: Home::Chat(on),
+            by: Some(by),
             at_ms,
         }
     }
@@ -170,15 +172,24 @@ pub(super) struct Files {
     menu: Option<popup::OpenMenu>,
     dialog: Option<popup::Dialog>,
     pub(super) viewer: Option<Viewer>,
+    /// What was shown when it was last drawn.
+    over: Option<viewer::Over>,
 }
 
 enum About {
     Coming(#[expect(dead_code, reason = "dropping it stops the fetching")] Task<()>),
     Here(FileDetails),
-    None,
+    /// Why nothing is known.
+    None(SharedString),
 }
 
 impl Files {
+    /// What has the keyboard while something of a file lies over the page.
+    pub(super) fn over_page(&self) -> Option<&FocusHandle> {
+        let dialog = self.dialog.as_ref().map(popup::Dialog::focus);
+        dialog.or_else(|| self.viewer.as_ref().map(Viewer::focus))
+    }
+
     pub(super) fn focus(&mut self, id: Uuid, cx: &mut App) -> FocusHandle {
         let handle = self.focus.entry(id);
         handle
@@ -186,9 +197,12 @@ impl Files {
             .clone()
     }
 
-    /// The server was asked about it in vain.
-    fn knows_nothing_of(&self, id: AttachmentId) -> bool {
-        matches!(self.about.get(&id), Some(About::None))
+    /// Why nothing is known about it, once it was asked for in vain.
+    fn unknown(&self, id: AttachmentId) -> Option<SharedString> {
+        match self.about.get(&id) {
+            Some(About::None(why)) => Some(why.clone()),
+            _ => None,
+        }
     }
 
     fn about(&self, id: AttachmentId) -> Option<&FileDetails> {
@@ -278,7 +292,43 @@ pub(super) fn on_disk(paths: &[PathBuf]) -> Vec<(String, FileSource)> {
         .collect()
 }
 
+impl Art {
+    /// The same picture can be in the log and in the preview: it stays decoded until both let go.
+    fn claim(&self, cx: &mut App) {
+        if let Self::Here(image) = self {
+            image.claim_asset(cx);
+        }
+    }
+
+    fn release(&self, cx: &mut App) {
+        if let Self::Here(image) = self {
+            Arc::clone(image).release_asset(cx);
+        }
+    }
+}
+
 impl Workspace {
+    /// The window goes on without this workspace: its pictures leave the memory.
+    pub(super) fn let_go_of_pictures(&mut self, cx: &mut App) {
+        self.drop_viewer(cx);
+        for (_, art) in self.files.art.values() {
+            art.release(cx);
+        }
+    }
+
+    /// What leaving this workspace does to files that are being sent; nothing without any.
+    pub(super) fn files_on_the_way(&self) -> Option<String> {
+        let going = self.files.sending.iter();
+        let going = going.filter(|file| file.state == Way::Going).count();
+        match going + self.chat.as_ref().map_or(0, Chat::files_on_the_way) {
+            0 => None,
+            1 => Some("1 file is still being sent. It stops when you leave.".to_owned()),
+            n => Some(format!(
+                "{n} files are still being sent. They stop when you leave."
+            )),
+        }
+    }
+
     /// The small picture of `item`, asked for the first time it is drawn.
     pub(super) fn small_art(&mut self, item: &Item, cx: &mut Context<Self>) -> Option<&Art> {
         self.art(item, CopySize::Small, cx)
@@ -316,6 +366,7 @@ impl Workspace {
                 // The window may be gone.
                 let _ = this.update(cx, |this, cx| {
                     let drawn = this.files.drawn;
+                    got.claim(cx);
                     this.files.art.insert(key, (drawn, got));
                     this.drop_old_art(size, cx);
                     cx.notify();
@@ -344,8 +395,8 @@ impl Workspace {
         let oldest = seen[seen.len() - kept / 2].min(files.drawn.saturating_sub(1));
         files.art.retain(|(_, of), (seen, art)| {
             let stays = *of != size || *seen > oldest;
-            if let (false, Art::Here(image)) = (stays, &*art) {
-                Arc::clone(image).remove_asset(cx);
+            if !stays {
+                art.release(cx);
             }
             stays
         });
@@ -356,7 +407,7 @@ impl Workspace {
         let none = |art: &Art| matches!(art, Art::None(_));
         let art = &mut self.files.art;
         art.retain(|(of, _), (_, art)| *of != id || !none(art));
-        if matches!(self.files.about.get(&id), Some(About::None)) {
+        if matches!(self.files.about.get(&id), Some(About::None(_))) {
             self.files.about.remove(&id);
         }
         cx.notify();
@@ -368,7 +419,7 @@ impl Workspace {
         self.files.art.retain(|_, (_, art)| !now(art));
         self.files
             .about
-            .retain(|_, about| !matches!(about, About::None));
+            .retain(|_, about| !matches!(about, About::None(_)));
         if let Some(viewer) = &mut self.files.viewer {
             viewer.retry();
         }
@@ -389,7 +440,8 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 let about = match got {
                     Some(Ok(details)) => About::Here(details),
-                    _ => About::None,
+                    Some(Err(error)) => About::None(why(&error)),
+                    None => About::None("Loomis was stopped.".into()),
                 };
                 this.files.about.insert(id, about);
                 cx.notify();
@@ -414,7 +466,7 @@ impl Workspace {
                 None => return false,
             },
             Home::Project(project) => (project, None),
-            Home::Chat => return false,
+            Home::Chat(_) => return false,
         };
         let row = model.project(project).filter(|row| !row.archived);
         let (Some(row), Some(actor)) = (row, model.actor(Some(project))) else {
@@ -448,7 +500,7 @@ impl Workspace {
         if item.kind == FileKind::Text && item.size <= TEXT_SHOWN_BYTES {
             acts.push(Act::CopyText);
         }
-        if item.home != Home::Chat {
+        if !matches!(item.home, Home::Chat(_)) {
             acts.push(Act::CopyLink);
         }
         if changes {
@@ -491,7 +543,7 @@ impl Workspace {
 
     /// Moves a file to the trash; the toast takes it back.
     pub(super) fn trash_file(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
-        if item.home == Home::Chat {
+        if matches!(item.home, Home::Chat(_)) {
             return self.show_toast("Delete the message to take this file away.", cx);
         }
         if !self.may_change_file(item) {
@@ -663,7 +715,7 @@ impl Workspace {
         }
         let files = on_disk(paths.paths());
         if files.is_empty() {
-            return self.show_toast("Drop files, not folders.", cx);
+            return self.show_toast(NO_FOLDERS, cx);
         }
         self.send_files(to, files, cx);
     }
@@ -813,7 +865,7 @@ impl Workspace {
         self.select_project(project, window, cx);
         match item.home {
             Home::Task(issue) => self.open_panel(issue, window, cx),
-            Home::Project(_) | Home::Chat => self.open_docs(window, cx),
+            Home::Project(_) | Home::Chat(_) => self.open_docs(window, cx),
         }
         self.preview(&item, window, cx);
         true
@@ -841,10 +893,16 @@ pub(super) fn redraw(this: &mut Workspace, window: &Window, cx: &mut Context<Wor
     }
     this.files.drawn += 1;
     let now = viewer::Over::now(this);
+    // A dialog of the page would open behind it.
+    let asks = this.dialog.is_some() || this.issue_dialog.is_some();
     let viewer = this.files.viewer.as_ref();
-    if viewer.is_some_and(|viewer| !viewer.is_over(&now)) {
+    if viewer.is_some_and(|viewer| asks || !viewer.is_over(&now)) {
         this.drop_viewer(cx);
     }
+    if this.files.over.as_ref().is_some_and(|over| *over != now) {
+        (this.files.menu, this.files.dialog) = (None, None);
+    }
+    this.files.over = Some(now);
 }
 
 /// Where the control that opened something was drawn.

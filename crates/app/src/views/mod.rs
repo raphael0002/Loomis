@@ -460,9 +460,14 @@ impl Workspace {
         focus.focus(window, cx);
         // A focused row can scroll out of the list; the keyboard must keep working.
         cx.on_focus_lost(window, |this, window, cx| {
-            this.page_focus().focus(window, cx);
+            this.files
+                .over_page()
+                .unwrap_or_else(|| this.page_focus())
+                .clone()
+                .focus(window, cx);
         })
         .detach();
+        cx.on_release(Self::let_go_of_pictures).detach();
         cx.observe_window_activation(window, Self::window_seen)
             .detach();
         // The cache is loaded already: show it now, not on the first network event.
@@ -607,7 +612,7 @@ impl Workspace {
 
     /// Asks before signing out, which also deletes writes the server has not got yet.
     fn ask_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = match self.engine.model().waiting() {
+        let mut text = match self.engine.model().waiting() {
             0 => "You need to sign in again to use Loomis on this computer.".to_owned(),
             1 => "1 change has not reached the server yet. Signing out deletes it.".to_owned(),
             waiting => {
@@ -616,6 +621,9 @@ impl Workspace {
                 )
             }
         };
+        if let Some(files) = self.files_on_the_way() {
+            text.extend([" ", &files]);
+        }
         let question = confirm::Question {
             title: "Sign out of Loomis?".to_owned(),
             text,
@@ -1414,7 +1422,9 @@ impl Workspace {
             return;
         }
         if self.files.viewer.is_some() {
-            let over = self.close_palette(window, cx) || self.close_picker(window, cx);
+            let over = self.close_title_menu(window, cx)
+                || self.close_palette(window, cx)
+                || self.close_picker(window, cx);
             if !over {
                 self.close_viewer(window, cx);
             }

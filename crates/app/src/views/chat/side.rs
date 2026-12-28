@@ -18,6 +18,7 @@ use crate::{
     icons::Icon,
     motion,
     scale::px,
+    spots,
     theme::{self, Palette, StatusLook},
     ui::{
         self,
@@ -155,7 +156,7 @@ fn read(this: &Workspace, channel: ChannelId) -> Option<Details> {
     });
     let files = model.channel_files(channel).into_iter().take(LISTED);
     let files = files.map(|(message, file)| File {
-        item: Item::said(file, Some(message.author), Some(message.created_ms)),
+        item: Item::said(file, message.id, message.author, Some(message.created_ms)),
         line: format!(
             "{} · {}",
             who(&model, slots, message.author).first(),
@@ -675,6 +676,7 @@ fn files(
         .on_click(cx.listener(move |this, _, window, cx| {
             this.preview_among(&open, From::Chat(all.to_vec()), window, cx);
         }))
+        .child(spots::spot(None))
         .child(art)
         .child(two_lines(item.name.clone(), line.clone(), &page));
         file_keys(row, item, cx)

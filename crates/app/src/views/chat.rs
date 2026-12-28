@@ -383,6 +383,12 @@ struct Room {
 }
 
 impl Chat {
+    /// How many files are being sent for messages that are not sent yet.
+    pub(super) fn files_on_the_way(&self) -> usize {
+        let composers = self.composers.values();
+        composers.map(compose::Composer::sending).sum()
+    }
+
     fn new(habits: habits::Habits, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search messages"));
         let events = cx.subscribe_in(&search, window, |this, search, event, _, cx| {
