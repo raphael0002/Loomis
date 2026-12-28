@@ -10,7 +10,7 @@ use std::{
 use domain::{AttachmentId, WorkspaceId};
 use gpui_kit::Global;
 
-const FRONT: &str = "loomis://open";
+pub(crate) const FRONT: &str = "loomis://open";
 const OPEN: &str = "loomis://open/";
 const FILE: &str = "file-";
 /// How often the open window looks whether a link came.

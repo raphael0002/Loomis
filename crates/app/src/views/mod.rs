@@ -69,7 +69,7 @@ use gpui_kit::{
 };
 use protocol::{InvitationState, LinkState, MyWorkspace, Op, PlanDates, RejectCode};
 
-use crate::{icons::Icon, motion, spots, theme, ui, ui::tokens};
+use crate::{icons::Icon, motion, spots, theme, tray, ui, ui::tokens};
 use list::IssueList;
 use new_project::{NewProject, Submitted};
 
@@ -456,6 +456,38 @@ impl Workspace {
             this.minimised(!seen.is_visible(), window, cx);
         })
         .detach();
+        let this = cx.weak_entity();
+        cx.on_release(move |_, cx| tray::forget(&this, cx)).detach();
+    }
+
+    /// Someone closes the window; whether Loomis goes on without it. A call then moves to its small
+    /// window.
+    pub(crate) fn closed(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if !self.prefs.stays() {
+            return false;
+        }
+        self.minimised(true, window, cx);
+        // It is told again if it could not be kept.
+        if self.prefs.tell_stays().unwrap_or(true) {
+            let place = if crate::keys::MAC {
+                "Dock"
+            } else {
+                "system tray"
+            };
+            let text = format!(
+                "Loomis keeps running, so calls and messages still reach you. Open it or quit it \
+                 from the {place}."
+            );
+            inbox::notify(text.clone(), text, cx);
+        }
+        true
+    }
+
+    pub(in crate::views) fn toggle_stays(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = self.prefs.set_stays(!self.prefs.stays()) {
+            self.show_toast(format!("Loomis could not save that: {error}"), cx);
+        }
+        cx.notify();
     }
 
     pub(crate) fn new(

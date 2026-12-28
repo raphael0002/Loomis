@@ -3,15 +3,8 @@
 //! directly (its format is fixed since Win32), so no resource compiler is needed.
 use std::{env, error::Error, fs, path::PathBuf};
 
-/// Icon files, their group icon id, and the first image id (image ids are shared, so each
-/// group starts past the last).
-const ICONS: [(&str, u16, u16); 3] = [
-    ("assets/app.ico", 1, 1),
-    // White ink: for a dark taskbar.
-    ("assets/tray-light.ico", 2, 101),
-    // Near-black ink: for a light taskbar.
-    ("assets/tray-dark.ico", 3, 201),
-];
+/// The icon file, its group icon id, and the first image id.
+const ICON: (&str, u16, u16) = ("assets/app.ico", 1, 1);
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
 const LANG_EN_US: u16 = 0x0409;
@@ -23,11 +16,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     if !(windows && msvc) {
         return Ok(());
     }
-    let mut res = Vec::new();
-    for (path, group, first) in ICONS {
-        println!("cargo:rerun-if-changed={path}");
-        res.extend(icon_resources(&fs::read(path)?, path, group, first)?);
-    }
+    let (path, group, first) = ICON;
+    println!("cargo:rerun-if-changed={path}");
+    let res = icon_resources(&fs::read(path)?, path, group, first)?;
     let out = PathBuf::from(env::var("OUT_DIR")?).join("app.res");
     fs::write(&out, res)?;
     println!("cargo:rustc-link-arg-bins={}", out.display());

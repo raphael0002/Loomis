@@ -107,7 +107,13 @@ pub(crate) fn install(cx: &mut App) {
     cx.on_action(|_: &HideLoomis, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
-    cx.on_action(|_: &CloseWindow, cx| front(cx, |window, _| window.remove_window()));
+    cx.on_action(|_: &CloseWindow, cx| {
+        front(cx, |window, cx| {
+            if !crate::tray::takes(window, cx) {
+                window.remove_window();
+            }
+        });
+    });
     cx.on_action(|_: &Minimize, cx| front(cx, |window, _| window.minimize_window()));
     cx.on_action(|_: &ZoomWindow, cx| front(cx, |window, _| window.zoom_window()));
     cx.on_action(|_: &FullScreen, cx| front(cx, |window, _| window.toggle_fullscreen()));

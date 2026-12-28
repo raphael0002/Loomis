@@ -138,7 +138,8 @@ impl Workspace {
             let model = self.engine.model();
             model.member(model.me()).is_some()
         };
-        if loaded && self.connection == Connection::Online {
+        // Someone may only have asked for the window.
+        if loaded && self.connection == Connection::Online && cx.has_global::<Waiting>() {
             let waiting = cx.global_mut::<Waiting>();
             waiting.looks = waiting.looks.saturating_add(1);
         }

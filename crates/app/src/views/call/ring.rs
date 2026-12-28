@@ -32,7 +32,7 @@ use super::{
     seat::Rung,
 };
 use crate::{
-    busy,
+    busy, front,
     icons::Icon,
     keys::hint,
     motion,
@@ -287,8 +287,7 @@ impl Workspace {
                     Ok(Ok(())) => {
                         this.go_in(channel, cx);
                         this.open_channel(channel, window, cx);
-                        cx.activate(true);
-                        window.activate_window();
+                        front::bring(window, cx);
                     }
                     Ok(Err(AuthError::Server(_))) => this.show_toast("That call is over", cx),
                     _ => this.show_toast(Why::Offline.text(), cx),
@@ -309,8 +308,7 @@ impl Workspace {
             // Loomis may be closing.
             let _ = main.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |this, cx| this.open_channel(channel, window, cx));
-                cx.activate(true);
-                window.activate_window();
+                front::bring(window, cx);
             });
         });
         shows.detach();

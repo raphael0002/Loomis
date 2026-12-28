@@ -127,6 +127,10 @@ const
 
 function FindWindowEx(Parent, After: HWND; ClassName, Title: Cardinal): HWND;
 external 'FindWindowExW@user32.dll stdcall';
+function OpenEvent(Access: DWORD; Inherit: BOOL; Name: String): THandle;
+external 'OpenEventW@kernel32.dll stdcall';
+function SetEvent(Event: THandle): BOOL;
+external 'SetEvent@kernel32.dll stdcall';
 
 function IsWindowVisible(Window: HWND): BOOL;
 external 'IsWindowVisible@user32.dll stdcall';
@@ -178,19 +182,31 @@ begin
   end;
 end;
 
-{ Closes the windows of the installed Loomis as their Close button does, and waits until it has
-  saved and ended. False when it has not after 20 seconds. }
+{ Asks the installed Loomis to quit, and waits until it has saved and ended. One that is too old to
+  hear that is closed as its Close button does. False when it has not ended after 20 seconds. }
 function CloseLoomis: Boolean;
 var
   Window: HWND;
-  Exe: String;
+  Asks: THandle;
+  Exe, Name: String;
   Tries: Integer;
 begin
   Exe := AddBackslash(Folder) + 'Loomis.exe';
   Result := IsFree(Exe);
   if Result then
     exit;
-  Window := FindWindowEx(0, 0, 0, 0);
+  { The name is made in crates/app/src/front.rs too. }
+  Name := LowerCase(Exe);
+  StringChangeEx(Name, '\', '/', True);
+  Asks := OpenEvent(2, False, 'Local\Loomis-quit-' + Name);
+  if Asks <> 0 then begin
+    SetEvent(Asks);
+    CloseHandle(Asks);
+  end;
+  if Asks = 0 then
+    Window := FindWindowEx(0, 0, 0, 0)
+  else
+    Window := 0;
   while Window <> 0 do begin
     if IsWindowVisible(Window) then
       if CompareText(ProgramOf(Window), Exe) = 0 then

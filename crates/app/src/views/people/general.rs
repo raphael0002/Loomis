@@ -304,10 +304,22 @@ fn behavior(
     };
     let motion = kit::setting(name, line, false, page);
     let motion = motion.child(kit::switch("reduce-motion", name, on, page, press, cx));
-    kit::part(
-        "Behavior",
-        kit::card(page).child(size).child(motion).child(timer),
-    )
+    let (name, line) = (
+        "Keep running when closed",
+        if crate::keys::MAC {
+            "Loomis stays in the Dock, so calls and messages still reach you"
+        } else {
+            "Loomis stays in the system tray, so calls and messages still reach you"
+        },
+    );
+    let on = this.prefs.stays();
+    let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| {
+        this.toggle_stays(cx);
+    };
+    let stays = kit::setting(name, line, false, page);
+    let stays = stays.child(kit::switch("stays-open", name, on, page, press, cx));
+    let card = kit::card(page).child(size).child(motion).child(timer);
+    kit::part("Behavior", card.child(stays))
 }
 
 /// The app in small, in one mode.
