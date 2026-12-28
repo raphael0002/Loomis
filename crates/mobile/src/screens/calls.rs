@@ -49,6 +49,7 @@ impl View<'_> {
                 .collect(),
             rings_from: self.model.rings_from(),
             answers: SHORT_ANSWERS.map(str::to_owned).to_vec(),
+            ahead_ms: self.model.server_ahead_ms(),
         }
     }
 

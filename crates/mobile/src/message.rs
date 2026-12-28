@@ -1184,6 +1184,9 @@ pub struct CallsData {
     pub rings_from: RingsFrom,
     /// What can be said with one touch when declining.
     pub answers: Vec<String>,
+    /// How far the server's clock is ahead of this device's: push tells times by that one.
+    #[serde(default)]
+    pub ahead_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
