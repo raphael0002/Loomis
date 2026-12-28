@@ -139,7 +139,7 @@ pub use time::{
     seconds_clock_text, snapped_length, snapped_start, start_fits, swept, timer_totals, total_text,
 };
 pub use timeline::{Facts, IssueNow, Rewind, Was, longest_in_status, rewind, time_in_status};
-pub use update::{UPDATE_LOOK_EVERY, UpdateStep, Version, tells_of_update, update_step};
+pub use update::{UPDATE_LOOK_EVERY, UpdateStep, Version, server_matters, update_step};
 pub use view::{
     FILTER_MAX, Facets, Filter, Grouping, Layout, Order, Ranked, VIEW_NAME_MAX, VIEWS_MAX,
     priority_rank, view_name,

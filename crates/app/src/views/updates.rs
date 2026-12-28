@@ -1,6 +1,6 @@
 //! A new version on the screen: the card at the sidebar's foot, its button in the rail, Settings'
 //! About, and the way back to the same page after the restart.
-use domain::{ChannelId, IssueId, ProjectId, Version, tells_of_update};
+use domain::{ChannelId, IssueId, ProjectId, Version};
 use gpui_kit::{
     Context, Div, Entity, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*,
     transparent_black,
@@ -171,11 +171,8 @@ impl Workspace {
 
     /// The news the sidebar tells by itself: what one press brings.
     fn told(&self, cx: &Context<Self>) -> Option<News> {
-        /// Live status will say whether this person set it; until then nobody can.
-        const DO_NOT_DISTURB: bool = false;
-        let news = self.news(cx)?;
-        let useful = matches!(news, News::Out { .. } | News::Ready { .. });
-        (useful && tells_of_update(DO_NOT_DISTURB)).then_some(news)
+        self.news(cx)
+            .filter(|news| matches!(news, News::Out { .. } | News::Ready { .. }))
     }
 
     fn see_release(&mut self, page: &str, cx: &mut Context<Self>) {
@@ -193,11 +190,13 @@ impl Workspace {
             return;
         };
         let updater = updater.clone();
-        updater.update(cx, |updater, cx| {
-            // Without it the restart only ends on another page.
-            updater.keep_page(&page).ok();
-            updater.restart(cx);
-        });
+        let failed = updater.update(cx, |updater, cx| updater.restart(&page, cx));
+        cx.spawn(async move |this, cx| {
+            if let Some(why) = failed.await {
+                this.update(cx, |this, cx| this.show_toast(why, cx)).ok();
+            }
+        })
+        .detach();
     }
 
     /// The page shown now, one thing in a line.
@@ -420,14 +419,20 @@ fn updates(this: &Workspace, page: &PageColors, cx: &mut Context<Workspace>) -> 
         News::Trouble(trouble) => trouble.clone(),
         News::ServerFirst { version, needs } => format!(
             "Loomis {version} waits: your server needs version {needs} first. Tell whoever looks \
-             after it."
+             after it"
         )
         .into(),
         News::Out { version, .. } => format!("Loomis {version} is out").into(),
         News::Ready { version, .. } => {
-            format!("Loomis {version} is ready. A restart puts it in place.").into()
+            format!("Loomis {version} is ready. A restart puts it in place").into()
         }
     };
+    // What an earlier look found stands, and yet the last one failed.
+    let trouble = updater.trouble().filter(|trouble| **trouble != said);
+    let said = trouble.map_or_else(
+        || said.clone(),
+        |trouble| format!("{said}. {trouble}").into(),
+    );
     let open = |page: String| {
         move |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| this.see_release(&page, cx)
     };

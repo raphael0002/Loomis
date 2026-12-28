@@ -11,7 +11,7 @@ use std::{
 
 use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use domain::{UpdateStep, Version, update_step};
+use domain::{UpdateStep, Version, server_matters, update_step};
 use reqwest::{Response, StatusCode};
 use sha2::{Digest, Sha256};
 
@@ -50,8 +50,12 @@ pub enum UpdateError {
     Http(#[from] reqwest::Error),
     #[error("the answer was {0}")]
     Status(u16),
-    #[error("the update is not signed by Loomis, so it was not used")]
-    Signature,
+    /// This version is out, but not vouched for. No page is told: whoever replaced a release must
+    /// not get people sent to it.
+    #[error(
+        "Loomis {0} is out, but it is not signed with a key this Loomis knows, so it was not used"
+    )]
+    Signature(Version),
     #[error("the download is not the file that was signed, so it was deleted")]
     Changed,
     #[error("the update could not be saved or started: {0}")]
@@ -155,7 +159,11 @@ impl Updates {
         let Some((needs, installer)) = self.signed(version).await? else {
             return Ok(Some(update));
         };
-        let server = self.server_version(server).await?;
+        let server = if server_matters(needs) {
+            self.server_version(server).await?
+        } else {
+            None
+        };
         match update_step(self.running, version, Some(needs), server) {
             UpdateStep::Stay => return Ok(None),
             UpdateStep::ServerFirst(needs) => update.way = Way::ServerFirst(needs),
@@ -178,7 +186,7 @@ impl Updates {
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        let text = short(answered(response)?).await?;
+        let text = short(answered(response)?).await?.unwrap_or_default();
         Ok(std::str::from_utf8(&text)
             .ok()
             .and_then(|text| text.parse().ok()))
@@ -198,39 +206,40 @@ impl Updates {
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        let text = short(answered(response)?).await?;
-        let (needs, installer) = signed(&text, &self.keys).ok_or(UpdateError::Signature)?;
-        // The signed file of another release does not vouch for this one.
-        if installer.version != version {
-            return Err(UpdateError::Signature);
-        }
-        Ok(Some((needs, installer)))
+        let text = short(answered(response)?).await?.unwrap_or_default();
+        let signed = signed(&text, &self.keys)
+            // The signed file of another release does not vouch for this one.
+            .filter(|(_, installer)| installer.version == version)
+            .ok_or(UpdateError::Signature(version))?;
+        Ok(Some(signed))
     }
 
     fn file(&self, version: Version, name: &str) -> String {
         format!("{}/download/v{version}/{name}", self.releases)
     }
 
-    /// Fetches `installer` into `folder`, which holds nothing else, and returns where it is. What
-    /// does not match the signature is deleted; one that is there already is not fetched again.
+    /// Fetches `installer` into `folder` and returns where it is. What does not match the signature
+    /// is deleted; one that is there already is not fetched again. Others stay: one of them may be
+    /// started meanwhile (`clear_updates`). Only one fetch at a time may write there.
     pub async fn fetch(
         &self,
         installer: &Installer,
         folder: &Path,
     ) -> Result<PathBuf, UpdateError> {
         let whole = folder.join(installer.name());
-        if verified(&whole, installer).is_ok() {
+        if verify(&whole, installer).await.is_ok() {
             return Ok(whole);
         }
-        clear_updates(folder)?;
         fs::create_dir_all(folder)?;
         let part = folder.join("download.part");
         let got = match self.download(installer, &part).await {
-            Ok(()) => verified(&part, installer).map(drop),
+            Ok(()) => verify(&part, installer).await,
             Err(error) => Err(error),
         };
         if let Err(error) = got {
-            clear_updates(folder)?;
+            fs::remove_file(&part).ok();
+            // Only when nothing else is in it.
+            fs::remove_dir(folder).ok();
             return Err(error);
         }
         fs::rename(&part, &whole)?;
@@ -248,7 +257,7 @@ impl Updates {
                 .ok_or(UpdateError::Changed)?;
             file.write_all(&chunk)?;
         }
-        Ok(file.sync_all()?)
+        apart(move || Ok(file.sync_all()?)).await
     }
 }
 
@@ -258,8 +267,17 @@ fn is_installed(program: &Path) -> bool {
     cfg!(windows) && program.with_file_name("unins000.exe").exists()
 }
 
-/// Deletes what `fetch` left in `folder`.
-pub fn clear_updates(folder: &Path) -> io::Result<()> {
+/// Deletes what `fetch` left in `folder`, but for the file `kept`.
+pub fn clear_updates(folder: &Path, kept: Option<&Path>) -> io::Result<()> {
+    if let Some(kept) = kept {
+        for entry in fs::read_dir(folder)? {
+            let file = entry?.path();
+            if file != kept {
+                fs::remove_file(file)?;
+            }
+        }
+        return Ok(());
+    }
     match fs::remove_dir_all(folder) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
@@ -270,13 +288,31 @@ pub fn clear_updates(folder: &Path) -> io::Result<()> {
 /// window and opens Loomis again with `profile`, also when it could not install.
 pub fn start_update(file: &Path, installer: &Installer, profile: &str) -> Result<(), UpdateError> {
     // Held until it runs: on Windows nobody can change the file while it is.
-    let held = verified(file, installer)?;
+    let held = verified(file, installer).inspect_err(|error| {
+        if matches!(error, UpdateError::Changed) {
+            fs::remove_file(file).ok();
+        }
+    })?;
     Command::new(file)
         .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
         .arg(format!("/REOPEN={profile}"))
         .spawn()?;
     drop(held);
     Ok(())
+}
+
+/// Runs `work`, which keeps the disk busy, where it holds up nothing else.
+async fn apart(
+    work: impl FnOnce() -> Result<(), UpdateError> + Send + 'static,
+) -> Result<(), UpdateError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(io::Error::other)?
+}
+
+async fn verify(file: &Path, installer: &Installer) -> Result<(), UpdateError> {
+    let (file, installer) = (file.to_owned(), installer.clone());
+    apart(move || verified(&file, &installer).map(drop)).await
 }
 
 /// `file` open for reading, if it is what was signed.
@@ -367,16 +403,16 @@ fn answered(response: Response) -> Result<Response, UpdateError> {
     }
 }
 
-/// A small answer, whole.
-async fn short(mut response: Response) -> Result<Vec<u8>, UpdateError> {
+/// A small answer, whole; `None` when it is not small.
+async fn short(mut response: Response) -> Result<Option<Vec<u8>>, UpdateError> {
     let mut text = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         text.extend_from_slice(&chunk);
         if text.len() > SIGNED_MAX {
-            return Err(UpdateError::Signature);
+            return Ok(None);
         }
     }
-    Ok(text)
+    Ok(Some(text))
 }
 
 #[cfg(test)]

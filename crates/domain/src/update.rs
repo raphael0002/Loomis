@@ -63,10 +63,10 @@ pub fn update_step(
     }
 }
 
-/// Whether a new version is shown on its own to someone who set, or did not set, Do not disturb.
-/// Settings shows it either way.
-pub const fn tells_of_update(do_not_disturb: bool) -> bool {
-    !do_not_disturb
+/// Whether the server has to be asked for its version before a version that `needs` one that new is
+/// taken. Every server is as new as the ones that do not tell.
+pub fn server_matters(needs: Version) -> bool {
+    needs > SILENT_SERVER
 }
 
 #[cfg(test)]

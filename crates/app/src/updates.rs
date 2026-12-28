@@ -3,13 +3,14 @@
 use std::{
     fs, io,
     path::PathBuf,
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
-use client::{Installer, Update, Updates, Way, clear_updates, start_update};
+use client::{Installer, Update, UpdateError, Updates, Way, clear_updates, start_update};
 use domain::{UPDATE_LOOK_EVERY, Version};
-use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString};
-use tokio::runtime::Handle;
+use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Task};
+use tokio::{runtime::Handle, sync::Mutex, task::AbortHandle};
 
 use crate::shell::Profile;
 
@@ -32,7 +33,11 @@ pub(crate) struct Updater {
     runtime: Handle,
     /// When it last got an answer.
     looked: Option<SystemTime>,
-    busy: bool,
+    /// The look under way, and what waits for its answer.
+    look: Option<(AbortHandle, Task<()>)>,
+    /// Held by a look until it has really ended, so that two never write to one file.
+    writes: Arc<Mutex<()>>,
+    restarting: bool,
     trouble: Option<SharedString>,
     found: Option<Update>,
     /// The installer of `found`, once it is here.
@@ -80,7 +85,9 @@ impl Updater {
             profile: profile.name.clone(),
             runtime: profile.runtime.clone(),
             looked: None,
-            busy: false,
+            look: None,
+            writes: Arc::default(),
+            restarting: false,
             trouble: None,
             found: None,
             file: None,
@@ -125,7 +132,7 @@ impl Updater {
                 Way::Install(_) => {}
             }
         }
-        if self.busy {
+        if self.look.is_some() || self.restarting {
             News::Busy
         } else if let Some(trouble) = &self.trouble {
             News::Trouble(trouble.clone())
@@ -134,6 +141,11 @@ impl Updater {
         } else {
             News::Unknown
         }
+    }
+
+    /// Why the last look or restart failed.
+    pub(crate) fn trouble(&self) -> Option<&SharedString> {
+        self.trouble.as_ref()
     }
 
     /// Whether a day went by. After a failure it is due at once: the caller asks once an hour.
@@ -148,42 +160,45 @@ impl Updater {
 
     /// Looks for a newer version that works with `server`, and fetches it where it can.
     pub(crate) fn look(&mut self, server: String, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.look.is_some() || self.restarting {
             return;
         }
-        self.busy = true;
         self.trouble = None;
         cx.notify();
-        let (updates, folder) = (self.updates.clone(), self.dir.join("update"));
+        let (updates, folder) = (self.updates.clone(), self.folder());
+        let writes = Arc::clone(&self.writes);
         let work = self.runtime.spawn(async move {
+            let _writes = writes.lock().await;
             let found = updates.look(&server).await?;
             let file = match &found {
                 Some(Update {
                     way: Way::Install(installer),
                     ..
                 }) => Some((installer.clone(), updates.fetch(installer, &folder).await?)),
-                Some(_) => None,
-                None => {
-                    // What an update left behind. While its installer still ends, the next look
-                    // clears it.
-                    clear_updates(&folder).ok();
-                    None
-                }
+                _ => None,
             };
-            Ok::<_, client::UpdateError>((found, file))
+            Ok::<_, UpdateError>((found, file))
         });
-        cx.spawn(async move |this, cx| {
+        let stop = work.abort_handle();
+        let answer = cx.spawn(async move |this, cx| {
             let done = work.await;
             this.update(cx, |this, cx| {
-                this.busy = false;
+                this.look = None;
                 match done {
                     Ok(Ok((found, file))) => {
                         this.looked = Some(SystemTime::now());
                         (this.found, this.file) = (found, file);
+                        // Only now does nobody start an older one any more. What an installer that
+                        // still ends holds on to, the next look clears.
+                        let kept = this.file.as_ref().map(|(_, file)| &**file);
+                        clear_updates(&this.folder(), kept).ok();
                     }
                     Ok(Err(error)) => {
+                        if matches!(error, UpdateError::Signature(_)) {
+                            this.looked = Some(SystemTime::now());
+                        }
                         this.trouble = Some(trouble(&error));
-                        // What was found before stays, unless this look cleared it away.
+                        // What was found before stays, unless something else deleted it.
                         if this.file.as_ref().is_some_and(|(_, file)| !file.exists()) {
                             (this.found, this.file) = (None, None);
                         }
@@ -194,52 +209,71 @@ impl Updater {
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        });
+        self.look = Some((stop, answer));
     }
 
-    /// Keeps `page`, for the Loomis that opens after the restart.
-    pub(crate) fn keep_page(&self, page: &str) -> io::Result<()> {
-        fs::write(self.dir.join("page"), page)
+    /// Where installers are fetched to.
+    fn folder(&self) -> PathBuf {
+        self.dir.join("update")
     }
 
-    /// The page kept before a restart; it is taken once.
+    /// What was kept before a restart; it is taken once. After a while only its first line, which
+    /// names the update: an installer that died opened nothing and said nothing.
     pub(crate) fn take_page(&self) -> Option<String> {
         let file = self.dir.join("page");
         let kept = fs::metadata(&file).ok()?.modified().ok()?.elapsed();
-        let page = fs::read_to_string(&file).ok();
+        let mut page = fs::read_to_string(&file).ok()?;
         fs::remove_file(&file).ok()?;
-        page.filter(|_| kept.is_ok_and(|ago| ago < PAGE_KEEPS))
+        if kept.is_ok_and(|ago| ago >= PAGE_KEEPS) {
+            page.truncate(page.find('\n').unwrap_or(page.len()));
+        }
+        Some(page)
     }
 
-    /// Starts the installer that is here and closes Loomis, which the installer opens again.
-    pub(crate) fn restart(&mut self, cx: &mut Context<Self>) {
+    /// Starts the installer that is here and closes Loomis, which the installer opens again on
+    /// `page`. When that fails, says why, and the next look finds the update again.
+    pub(crate) fn restart(
+        &mut self,
+        page: &str,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<SharedString>> {
         let Some((installer, file)) = self.file.take() else {
-            return;
+            return Task::ready(None);
         };
-        self.busy = true;
+        if let Some((look, _)) = self.look.take() {
+            look.abort();
+        }
+        self.restarting = true;
         cx.notify();
+        let kept = self.dir.join("page");
+        // Without it the restart only ends on another page.
+        fs::write(&kept, page).ok();
         let profile = self.profile.clone();
         let started = cx.background_spawn(async move { start_update(&file, &installer, &profile) });
         cx.spawn(async move |this, cx| {
             let started = started.await;
             this.update(cx, |this, cx| {
-                this.busy = false;
-                match started {
-                    Ok(()) => cx.quit(),
-                    Err(error) => {
-                        this.found = None;
-                        this.trouble = Some(trouble(&error));
-                    }
-                }
+                this.restarting = false;
                 cx.notify();
+                let Err(error) = started else {
+                    cx.quit();
+                    return None;
+                };
+                fs::remove_file(&kept).ok();
+                (this.found, this.looked) = (None, None);
+                this.trouble = Some(trouble(&error));
+                this.trouble.clone()
             })
-            .ok();
+            .ok()
+            .flatten()
         })
-        .detach();
     }
 }
 
-fn trouble(error: &client::UpdateError) -> SharedString {
-    format!("Loomis could not update: {error}.").into()
+fn trouble(error: &UpdateError) -> SharedString {
+    match error {
+        UpdateError::Signature(_) => format!("{error}.").into(),
+        _ => format!("Loomis could not update: {error}.").into(),
+    }
 }
