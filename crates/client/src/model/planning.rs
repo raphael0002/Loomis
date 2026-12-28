@@ -257,6 +257,21 @@ impl Model {
         children
     }
 
+    /// A file of a task or project, removed or not.
+    pub fn attachment(&self, id: AttachmentId) -> Option<&AttachmentRow> {
+        self.shown.attachments.get(&id)
+    }
+
+    /// The files in the trash of a project, or of one of its tasks, by name.
+    pub fn trashed(&self, project: ProjectId, issue: Option<IssueId>) -> Vec<&AttachmentRow> {
+        let files = self.shown.attachments.values();
+        let mut files: Vec<_> = files
+            .filter(|a| a.archived && a.project == project && a.issue == issue)
+            .collect();
+        files.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
+        files
+    }
+
     /// The issue's attachments that are not removed, oldest first.
     pub fn attachments(&self, issue: IssueId) -> Vec<&AttachmentRow> {
         let mut files: Vec<_> = self
@@ -377,12 +392,6 @@ fn set_milestone_target(rows: &mut Rows, id: MilestoneId, target: Option<Day>) {
     }
 }
 
-fn archive_attachment(rows: &mut Rows, id: AttachmentId, archived: bool) {
-    if let Some(attachment) = rows.attachments.get_mut(&id) {
-        attachment.archived = archived;
-    }
-}
-
 /// The optimistic effect of making, changing, completing or reopening a cycle.
 fn change_cycle(rows: &mut Rows, op: &Op) {
     match op {
@@ -495,7 +504,19 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
         | Op::CompleteCycle { .. } => {
             change_cycle(rows, op);
         }
-        Op::ArchiveAttachment { id, archived } => archive_attachment(rows, *id, *archived),
+        Op::ArchiveAttachment { id, archived } => {
+            if let Some(file) = rows.attachments.get_mut(id) {
+                file.archived = *archived;
+            }
+        }
+        Op::RenameAttachment { id, name } => {
+            if let Some(file) = rows.attachments.get_mut(id) {
+                file.name.clone_from(name);
+            }
+        }
+        Op::EraseAttachment { id } => {
+            rows.attachments.remove(id);
+        }
         // Only the issue goes: its comments, files and notifications go with the server's row.
         Op::PurgeIssue { id } => purge(rows, *id),
         _ => {}

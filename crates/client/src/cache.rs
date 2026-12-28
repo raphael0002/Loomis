@@ -2,7 +2,10 @@
 //! with data before the network answers. The server stays the source of truth: a cache from an
 //! unknown schema is dropped and refilled by a snapshot.
 use sha2::{Digest, Sha256};
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use domain::{ChannelId, IssueId, MessageId, PlanItem, UserId};
 use protocol::{
@@ -128,6 +131,12 @@ impl Cache {
             )?;
         }
         Ok(unsent)
+    }
+
+    /// Where it lies; `None` in memory.
+    pub(crate) fn path(&self) -> Option<PathBuf> {
+        let path = self.conn.path().filter(|path| !path.is_empty())?;
+        Some(PathBuf::from(path))
     }
 
     /// Rows belong to one user: a cache last used by someone else is emptied first.

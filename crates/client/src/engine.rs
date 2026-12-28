@@ -5,6 +5,7 @@
 //! outbox, so they survive a restart and go out in order once Loomis reconnects (P2-M08).
 use std::{
     collections::{HashSet, VecDeque},
+    path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
         TryLockError,
@@ -20,8 +21,9 @@ use domain::{
 };
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
-    AttachTo, Change, ClientMessage, Envelope, MAX_FRAME, MessageFile, MessageRow, MessageScope,
-    Mutation, Op, PROTOCOL_VERSION, ProtocolError, RejectCode, Row, ServerMessage, decode, encode,
+    AttachTo, Change, ClientMessage, Envelope, FileDetails, MAX_FRAME, MessageFile, MessageRow,
+    MessageScope, Mutation, Op, PROTOCOL_VERSION, ProtocolError, RejectCode, Row, ServerMessage,
+    decode, encode,
 };
 use reqwest::Url;
 use tokio::{
@@ -46,6 +48,7 @@ use crate::{
     cache::{Cache, CacheError},
     device::{Device, Draft},
     emoji::Tone,
+    files::{FileError, FilePart, Files, Going, Job, NewFile, Seen, Shelf, SoFar},
     model::{InsightsOf, Model, Page, touches},
 };
 
@@ -360,15 +363,18 @@ impl Engine {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let files = Files {
-            auth: Arc::new(auth),
-            workspace: config.workspace,
-            token: Arc::new(Mutex::new(config.token.clone())),
-            runtime: runtime.handle().clone(),
-        };
+        let books = Shelf::beside(cache.path().as_deref());
+        let files = Files::new(
+            auth,
+            config.workspace,
+            config.token.clone(),
+            runtime.handle().clone(),
+            (shared.status.subscribe(), books.clone()),
+        );
         let mut task = SyncTask {
             shared: Arc::clone(&shared),
             cache,
+            books,
             url,
             token: config.token,
             inbox,
@@ -632,15 +638,6 @@ impl Engine {
     }
 }
 
-/// What calls outside the sync socket need, on the engine's runtime.
-struct Files {
-    auth: Arc<Auth>,
-    workspace: WorkspaceId,
-    /// The newest access token.
-    token: Arc<Mutex<String>>,
-    runtime: tokio::runtime::Handle,
-}
-
 impl Engine {
     /// Uploads `bytes` as a file on an issue or as a project document: its row arrives through sync
     /// like any change. Or for a message to a channel: put the id in `Op::PostMessage`. Several
@@ -667,6 +664,50 @@ impl Engine {
         })
     }
 
+    /// Sends `file` from where it lies: its row arrives through sync, as with `upload`.
+    pub fn send_file(&self, to: AttachTo, file: NewFile) -> Going {
+        let shared = Arc::clone(&self.shared);
+        let (tell, sent) = watch::channel(SoFar::default());
+        let done = self.files.job(async move |files| {
+            let size = files.send(to, &file, &tell).await?;
+            if matches!(to, AttachTo::Channel(_)) {
+                shared.model().uploaded(&MessageFile {
+                    id: file.id,
+                    mime: attachment_mime(Some(mime_for(&file.name))),
+                    name: attachment_name(&file.name),
+                    size,
+                });
+            }
+            Ok(())
+        });
+        Going { sent, done }
+    }
+
+    /// A part of a file to show: what this device kept of it when there is no connection.
+    pub fn file(&self, id: AttachmentId, part: FilePart) -> Job<Result<Seen, FileError>> {
+        self.files
+            .job(async move |files| files.part(id, part).await)
+    }
+
+    pub fn file_details(&self, id: AttachmentId) -> Job<Result<FileDetails, FileError>> {
+        self.files.job(async move |files| files.details(id).await)
+    }
+
+    /// Writes the file as it was uploaded to `to`.
+    pub fn save_file(&self, id: AttachmentId, to: PathBuf) -> Job<Result<(), FileError>> {
+        self.files.job(async move |files| files.save(id, &to).await)
+    }
+
+    /// A copy of the file for the program that opens its kind; never of a program.
+    pub fn file_for_program(
+        &self,
+        id: AttachmentId,
+        name: String,
+    ) -> Job<Result<PathBuf, FileError>> {
+        self.files
+            .job(async move |files| files.for_program(id, &name).await)
+    }
+
     /// A browser link to the attachment, valid for a few minutes.
     pub fn attachment_link(&self, id: AttachmentId) -> oneshot::Receiver<Result<Url, AuthError>> {
         self.ask(async move |auth, token, workspace| {
@@ -685,23 +726,12 @@ impl Engine {
         F: Future<Output = Result<T, AuthError>> + Send + 'static,
     {
         let (done, result) = oneshot::channel();
-        let (auth, workspace, token) = self.files.call();
-        let asked = request(auth, token, workspace);
+        let files = &self.files;
+        let asked = request(Arc::clone(&files.auth), files.token(), files.workspace);
         self.files.runtime.spawn(async move {
             let _ = done.send(asked.await);
         });
         result
-    }
-}
-
-impl Files {
-    fn call(&self) -> (Arc<Auth>, WorkspaceId, String) {
-        let token = self
-            .token
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        (Arc::clone(&self.auth), self.workspace, token)
     }
 }
 
@@ -787,6 +817,7 @@ fn random() -> u64 {
 struct SyncTask {
     shared: Arc<Shared>,
     cache: Cache,
+    books: Shelf,
     url: Url,
     token: String,
     inbox: mpsc::UnboundedReceiver<Command>,
@@ -1398,6 +1429,11 @@ impl SyncTask {
                 let cursor = self.shared.read().cursor();
                 let fresh: Vec<_> = changes.into_iter().filter(|c| c.sync_id > cursor).collect();
                 self.announce(&fresh);
+                for change in &fresh {
+                    if let Row::FilePurged(file) = &change.row {
+                        self.books.erase(file.id);
+                    }
+                }
                 let applied = {
                     let model = self.shared.read();
                     let cached = fresh.iter().filter(|change| model.caches(&change.row));
