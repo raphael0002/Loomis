@@ -7,16 +7,17 @@ use std::{
     time::Duration,
 };
 
-use domain::WorkspaceId;
+use domain::{AttachmentId, WorkspaceId};
 use gpui_kit::Global;
 
 const FRONT: &str = "loomis://open";
 const OPEN: &str = "loomis://open/";
+const FILE: &str = "file-";
 /// How often the open window looks whether a link came.
 pub(crate) const EVERY: Duration = Duration::from_millis(400);
 /// How long a link is worth following.
 const KEEPS: Duration = Duration::from_secs(60);
-/// The longest file worth reading: a link is about 60 letters.
+/// The longest file worth reading: a link is about 100 letters.
 const LINK_MAX: u64 = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +41,8 @@ pub(crate) enum To {
     Timesheet,
     /// The weeks this person decides.
     Approvals,
+    /// A file of a task or a project.
+    File(AttachmentId),
     /// A task by its key: `WEB-12`.
     Task(String),
 }
@@ -58,6 +61,11 @@ impl Waiting {
 
 impl Global for Waiting {}
 
+/// The link to a file, for whoever may see it.
+pub(crate) fn file(workspace: WorkspaceId, id: AttachmentId) -> String {
+    format!("{OPEN}{workspace}/{FILE}{id}")
+}
+
 fn parse(url: &str) -> Option<Link> {
     let (workspace, what) = url.strip_prefix(OPEN)?.split_once('/')?;
     let to = match what.trim_end_matches('/') {
@@ -65,6 +73,7 @@ fn parse(url: &str) -> Option<Link> {
         "chat" => To::Chat,
         "timesheet" => To::Timesheet,
         "approvals" => To::Approvals,
+        file if file.starts_with(FILE) => To::File(file.strip_prefix(FILE)?.parse().ok()?),
         task => {
             let (key, number) = task.split_once('-')?;
             let fits = !key.is_empty()

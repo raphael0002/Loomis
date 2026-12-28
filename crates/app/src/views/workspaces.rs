@@ -173,6 +173,14 @@ impl Workspace {
             }
             To::Timesheet => self.open_week(monday, false, window, cx),
             To::Approvals => self.open_week(monday, true, window, cx),
+            To::File(id) => {
+                if !self.follow_file_link(id, window, cx) {
+                    if !over {
+                        return;
+                    }
+                    self.show_toast("That file was deleted, or is not yours to see.", cx);
+                }
+            }
             To::Task(key) => {
                 let found = {
                     let model = self.engine.model();

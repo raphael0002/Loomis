@@ -10,6 +10,7 @@ mod confirm;
 mod conversation;
 mod docs;
 mod emoji;
+mod files;
 mod github;
 mod history;
 mod home;
@@ -145,6 +146,16 @@ actions!(
         PickMilestone,
         PickCycle,
         AttachFile,
+        PasteFiles,
+        NextFile,
+        PreviousFile,
+        ZoomFileIn,
+        ZoomFileOut,
+        FitFile,
+        FileDetailsKey,
+        FileMenuKey,
+        SaveFile,
+        DeleteFile,
         ArchiveIssue,
         ToggleDone,
         PurgeIssue,
@@ -253,6 +264,24 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", mention::Choose, Some("Mention > Input")),
         KeyBinding::new("tab", mention::Choose, Some("Mention > Input")),
         KeyBinding::new("escape", mention::Close, Some("Mention > Input")),
+        KeyBinding::new("right", NextFile, Some(files::CONTEXT)),
+        KeyBinding::new("left", PreviousFile, Some(files::CONTEXT)),
+        KeyBinding::new("=", ZoomFileIn, Some(files::CONTEXT)),
+        KeyBinding::new("shift-=", ZoomFileIn, Some(files::CONTEXT)),
+        KeyBinding::new("+", ZoomFileIn, Some(files::CONTEXT)),
+        KeyBinding::new("-", ZoomFileOut, Some(files::CONTEXT)),
+        KeyBinding::new("0", FitFile, Some(files::CONTEXT)),
+        KeyBinding::new("i", FileDetailsKey, Some(files::CONTEXT)),
+        KeyBinding::new("up", PreviousIssue, Some(files::CONTEXT)),
+        KeyBinding::new("down", NextIssue, Some(files::CONTEXT)),
+        KeyBinding::new("pageup", PageUp, Some(files::CONTEXT)),
+        KeyBinding::new("pagedown", PageDown, Some(files::CONTEXT)),
+        KeyBinding::new("home", PageStart, Some(files::CONTEXT)),
+        KeyBinding::new("end", PageEnd, Some(files::CONTEXT)),
+        keys::bind("ctrl-z", Undo, Some(files::CONTEXT)),
+        KeyBinding::new("delete", DeleteFile, Some(files::ON_FILE)),
+        KeyBinding::new("shift-f10", FileMenuKey, Some(files::ON_FILE)),
+        keys::bind("ctrl-s", SaveFile, Some(files::ON_FILE)),
         KeyBinding::new("up", sidebar::Up, Some(sidebar::CONTEXT)),
         KeyBinding::new("down", sidebar::Down, Some(sidebar::CONTEXT)),
         // Before sign-in there is no workspace, so the sign-in screen takes these keys itself.
@@ -349,6 +378,7 @@ pub(crate) struct Workspace {
     github: Option<github::Screen>,
     /// The project's documents, shown instead of the issues while open.
     docs: Option<docs::Screen>,
+    files: files::Files,
     /// This device's GitHub sign-in and the repos it reaches.
     github_connect: Option<github::Connect>,
     /// The backlog beside the sprints, for planning, shown instead of the issues while open.
@@ -488,6 +518,7 @@ impl Workspace {
             timesheet: None,
             github: None,
             docs: None,
+            files: files::Files::default(),
             github_connect: None,
             backlog: None,
             sprints: None,
@@ -638,6 +669,7 @@ impl Workspace {
             cx.emit(WorkspaceEvent::NeedsAuth);
         }
         if connection == Connection::Online && self.connection != Connection::Online {
+            self.retry_missing_art();
             self.load_workspaces(window, cx);
         }
         self.connection = connection;
@@ -1378,7 +1410,14 @@ impl Workspace {
     /// or view name, description edit, title edit, the X selection, panel, then the newest toast.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        if self.close_confirm(window, cx) || self.let_go(cx) {
+        if self.close_confirm(window, cx) || self.let_go(cx) || self.close_file_popup(window, cx) {
+            return;
+        }
+        if self.files.viewer.is_some() {
+            let over = self.close_palette(window, cx) || self.close_picker(window, cx);
+            if !over {
+                self.close_viewer(window, cx);
+            }
             return;
         }
         if self.bar.menu_open() {
@@ -1517,6 +1556,8 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::CreateMilestone { .. }
         | Op::SetMilestoneTarget { .. }
         | Op::ArchiveAttachment { .. }
+        | Op::RenameAttachment { .. }
+        | Op::EraseAttachment { .. }
         | Op::PurgeIssue { .. }
         // Timers check EditIssue where they start.
         | Op::StartTimer { .. }
@@ -1624,6 +1665,10 @@ fn in_archived(model: &client::Model, op: &Op) -> bool {
         .is_some_and(|project| project.archived)
 }
 
+fn knows(model: &client::Model, file: domain::AttachmentId) -> bool {
+    model.attachment(file).is_some()
+}
+
 /// False when the row an undo op targets is gone: an archived issue (unless the op restores
 /// it), or a row this device no longer has. A deleted view stays: undoing its delete is the point.
 fn still_there(model: &client::Model, op: &Op) -> bool {
@@ -1633,6 +1678,7 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
             .is_some_and(|issue| !issue.archived || patch.archived == Some(false)),
         Op::MoveIssue { id, .. } => model.issue(*id).is_some_and(|issue| !issue.archived),
         Op::PurgeIssue { id } => model.issue(*id).is_some(),
+        Op::ArchiveAttachment { id, .. } | Op::RenameAttachment { id, .. } => knows(model, *id),
         Op::SaveView { id, .. } | Op::ArchiveView { id, .. } => model
             .view(*id)
             .is_some_and(|view| model.is_open(view.project)),
@@ -1702,7 +1748,7 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::ReadNotifications { .. }
         | Op::CreateLabel { .. }
         | Op::CreateMilestone { .. }
-        | Op::ArchiveAttachment { .. }
+        | Op::EraseAttachment { .. }
         | Op::StartTimer { .. }
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
@@ -1780,6 +1826,9 @@ fn subject(op: &Op, model: &client::Model) -> Option<String> {
         Op::UpdateProject { id, .. } | Op::ArchiveProject { id, .. } => {
             model.project(*id).map(|project| project.name.clone())
         }
+        Op::ArchiveAttachment { id, .. }
+        | Op::RenameAttachment { id, .. }
+        | Op::EraseAttachment { id } => model.attachment(*id).map(|file| file.name.clone()),
         _ => None,
     }
 }
@@ -1867,10 +1916,10 @@ impl Render for Workspace {
         let p = theme::palette(cx);
         // Every way of moving (clicks, keys, the palette) ends in a render: note the place here.
         self.history.visit(self.place());
+        files::redraw(self, window, cx);
         let banner = banner(self, cx);
         let lost = lost_banner(self, cx);
         let (sidebar, peeked) = sidebar::place(self, window, cx);
-        let title_bar = title_bar::render(self, window, cx);
         let mentions = self.mention_layer(window, cx);
         div()
             .id("workspace")
@@ -1922,7 +1971,7 @@ impl Render for Workspace {
             .text_color(p.text)
             .text_size(px(13.))
             .font_family(theme::FONT)
-            .child(title_bar)
+            .child(title_bar::render(self, window, cx))
             .child(
                 div().flex_1().min_h_0().flex().children(sidebar).child(
                     div()
@@ -1949,12 +1998,14 @@ impl Render for Workspace {
             .children(thread::layer(self, window))
             .children(sprints::change::layer(self, cx))
             .children(people::forms::layer(self, window, cx))
+            .children(files::layer(self, window, cx))
             .children(self.picker.as_ref().map(|picker| picker.layer(window)))
             .children(
                 self.palette
                     .as_ref()
                     .map(|palette| palette_layer(palette.view())),
             )
+            .children(files::layers(self, window, cx).into_iter().flatten())
             .children(confirm::layer(self, window, cx))
             .children(self.toast_layer(&p, cx))
             .children(theme::wave::front(window, cx))
@@ -2046,6 +2097,7 @@ fn planning_actions(
         )
         .on_action(cx.listener(move |this, _: &PickCycle, window, cx| cycle(this, window, cx)))
         .on_action(cx.listener(|this, _: &AttachFile, window, cx| this.attach(window, cx)))
+        .on_action(cx.listener(|this, _: &PasteFiles, _, cx| this.paste_here(cx)))
         .on_action(cx.listener(|this, _: &ArchiveIssue, window, cx| {
             let tasks = this.targets();
             this.archive_or_restore(&tasks, window, cx);

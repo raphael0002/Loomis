@@ -5,13 +5,13 @@ use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use client::{Connection, Delivery, Replied};
 use domain::{
-    AttachmentId, ChannelId, Day, IssueId, MessageId, REACTIONS_PER_MESSAGE_MAX, Shout,
+    AttachmentId, ChannelId, Day, FileKind, IssueId, MessageId, REACTIONS_PER_MESSAGE_MAX, Shout,
     StatusCategory, UserId,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, Div, Entity, FontWeight, Image, MouseButton,
-    MouseDownEvent, MouseUpEvent, ObjectFit, Rgba, Role, SharedString, Stateful, Toggled, Window,
-    component::input::TextareaState, div, img, prelude::*, relative, transparent_black,
+    Animation, AnimationExt as _, AnyElement, App, Corners, Div, Entity, FontWeight, Image,
+    MouseButton, MouseDownEvent, MouseUpEvent, Rgba, Role, SharedString, Stateful, Toggled, Window,
+    component::input::TextareaState, div, prelude::*, relative, transparent_black,
 };
 use protocol::{IssueRow, MessageEvent, MessageFile, MessageRow, Op};
 
@@ -36,6 +36,7 @@ use crate::{
     },
     views::{
         confirm::{self, Question},
+        files::{self, From, Item, file_keys, more},
         mine,
         panel::Property,
         planning::{chat_clock_at, date_text, day_at, day_heading, issue_key, size_text, today},
@@ -71,7 +72,7 @@ struct Shared {
     from: String,
     /// They may read it where it was written.
     known: bool,
-    files: Vec<MessageFile>,
+    files: Vec<Item>,
 }
 
 /// The message another one replies to, in a line.
@@ -130,7 +131,7 @@ struct Shown {
     /// The hidden parts that show, of the text and of what it passes on.
     opened: [Vec<usize>; 2],
     shared: Option<Shared>,
-    files: Vec<MessageFile>,
+    files: Vec<Item>,
     card: Option<Card>,
     /// It has a card this person cannot see.
     hidden_card: bool,
@@ -406,7 +407,7 @@ fn read(this: &mut Workspace, (side, id): Spot, last: bool) -> Option<Shown> {
             id: shared.id,
             from,
             known,
-            files: shared.files.clone(),
+            files: items(&shared.files, Some(shared.author), shared.created_ms),
         }
     });
     let issue = message.card.and_then(|id| model.issue(id));
@@ -425,7 +426,11 @@ fn read(this: &mut Workspace, (side, id): Spot, last: bool) -> Option<Shown> {
         said,
         opened,
         shared,
-        files: message.files.clone(),
+        files: items(
+            &message.files,
+            Some(message.author),
+            Some(message.created_ms),
+        ),
         hidden_card: message.card.is_some() && card.is_none(),
         card,
         reactions: reactions.collect(),
@@ -873,12 +878,13 @@ fn message(
     let rises = chat.log(side).rises(id, cx.background_executor().now());
     let editor = chat.editing.get(&spot).map(|edit| edit.input.clone());
     let forwarded = shown.shared.iter().flat_map(|shared| &shared.files);
-    let pictures: HashMap<AttachmentId, Arc<Image>> = shown
-        .files
-        .iter()
-        .chain(forwarded)
-        .filter_map(|file| Some((file.id, Arc::clone(chat.pictures.get(&file.id)?))))
-        .collect();
+    let mut pictures: HashMap<AttachmentId, Vec<Arc<Image>>> = HashMap::new();
+    for file in shown.files.iter().chain(forwarded) {
+        let here = this.message_art(file, cx);
+        if !here.is_empty() {
+            pictures.insert(file.id, here);
+        }
+    }
     let key = SharedString::from(format!("chat-{}-{id}", side.name()));
     let answers = shown.may.reply && !shown.deleted && !shown.sending && editor.is_none();
     let row = {
@@ -957,7 +963,7 @@ fn body(
     spot: Spot,
     (head, active): (bool, bool),
     editor: Option<Entity<TextareaState>>,
-    pictures: &HashMap<AttachmentId, Arc<Image>>,
+    pictures: &HashMap<AttachmentId, Vec<Arc<Image>>>,
     p: &Palette,
     window: &Window,
     cx: &mut Context<Workspace>,
@@ -1049,18 +1055,19 @@ fn body(
 
 /// Pictures under each other, then the other files side by side.
 fn attached(
-    files: &[MessageFile],
-    pictures: &HashMap<AttachmentId, Arc<Image>>,
+    files: &[Item],
+    pictures: &HashMap<AttachmentId, Vec<Arc<Image>>>,
     side: Side,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> (Vec<Stateful<Div>>, Option<Div>) {
-    let images = files.iter().filter(|file| is_picture(file));
-    let images = images.map(|file| picture(file, pictures.get(&file.id), side, p, cx));
+    let seen = |file: &&Item| file.kind == FileKind::Picture && file.has_art();
+    let images = files.iter().filter(seen);
+    let images = images.map(|file| picture((file, files), pictures.get(&file.id), side, p, cx));
     let images = images.collect();
     let others: Vec<_> = (files.iter())
-        .filter(|file| !is_picture(file))
-        .map(|file| file_button(file, side, p, cx))
+        .filter(|file| !seen(file))
+        .map(|file| file_button((file, files), pictures.get(&file.id), side, p, cx))
         .collect();
     let others =
         (!others.is_empty()).then(|| div().flex().flex_wrap().gap(px(8.)).children(others));
@@ -1120,7 +1127,7 @@ fn passed_on(
     shown: &Shown,
     shared: &Shared,
     (side, within): Spot,
-    pictures: &HashMap<AttachmentId, Arc<Image>>,
+    pictures: &HashMap<AttachmentId, Vec<Arc<Image>>>,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
@@ -1196,7 +1203,21 @@ fn passed_on(
 }
 
 fn is_picture(file: &MessageFile) -> bool {
-    super::compose::picture_format(&file.name).is_some() && file.mime.starts_with("image/")
+    FileKind::of_type(&file.mime) == FileKind::Picture
+}
+
+fn items(files: &[MessageFile], by: Option<UserId>, at_ms: Option<i64>) -> Vec<Item> {
+    let files = files.iter();
+    files.map(|file| Item::said(file, by, at_ms)).collect()
+}
+
+/// Opens `file` in the preview, with the others of its message beside it.
+fn opens(
+    file: &Item,
+    all: &[Item],
+) -> impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + Clone + use<> {
+    let (file, all) = (file.clone(), all.to_vec());
+    move |this, window, cx| this.preview_among(&file, From::Chat(all.clone()), window, cx)
 }
 
 /// Up to four letters of a file's ending: "PDF".
@@ -1211,7 +1232,7 @@ pub(super) fn ending(name: &str) -> String {
 }
 
 /// A file's coloured tile with its ending on it.
-pub(super) fn file_tile(name: &str, side: f32, radius: f32, page: &PageColors) -> Div {
+pub(in crate::views) fn file_tile(name: &str, side: f32, radius: f32, page: &PageColors) -> Div {
     let ending = ending(name);
     let (fill, ink) = tokens::file_tile(&ending).unwrap_or((page.hov, page.tx2));
     div()
@@ -1229,16 +1250,25 @@ pub(super) fn file_tile(name: &str, side: f32, radius: f32, page: &PageColors) -
 }
 
 fn file_button(
-    file: &MessageFile,
+    (file, all): (&Item, &[Item]),
+    images: Option<&Vec<Arc<Image>>>,
     side: Side,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
-    let (id, name) = (file.id, SharedString::from(file.name.clone()));
+    let (id, name) = (file.id, file.name.clone());
     let weight = size_text(file.size);
     let shadow = ui::hovered(p);
-    div()
+    let open = opens(file, all);
+    let tile = match images {
+        Some(images) => {
+            let picture = files::cover(images.clone(), Corners::all(px(9.)), file);
+            div().size(px(34.)).flex_none().child(picture)
+        }
+        None => file_tile(&name, 34., 9., &page),
+    };
+    let button = div()
         .id(SharedString::from(format!(
             "chat-file-{}-{id}",
             side.name()
@@ -1261,14 +1291,11 @@ fn file_button(
         .cursor_pointer()
         .hover(move |button| button.border_color(page.b4).shadow(shadow))
         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
-        .on_click({
-            let name = name.clone();
-            cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.open_attachment(id, name.clone(), window, cx);
-            })
-        })
-        .child(file_tile(&name, 34., 9., &page))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            open(this, window, cx);
+        }))
+        .child(tile)
         .child(
             div()
                 .min_w_0()
@@ -1284,21 +1311,20 @@ fn file_button(
                         .child(name.clone()),
                 )
                 .child(div().text_size(px(12.)).text_color(page.mu).child(weight)),
-        )
+        );
+    file_keys(button, file, cx)
 }
 
-/// A picture: itself when this device sent it, else a quiet stand-in; pressing it opens it.
-// ponytail: the client cannot fetch a file's bytes, only a link for the browser; draw every
-// picture here once it can.
+/// A picture, or a quiet stand-in until it is here; pressing it opens it.
 fn picture(
-    file: &MessageFile,
-    image: Option<&Arc<Image>>,
+    (file, all): (&Item, &[Item]),
+    images: Option<&Vec<Arc<Image>>>,
     side: Side,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
-    let (id, name) = (file.id, SharedString::from(file.name.clone()));
+    let (id, name) = (file.id, file.name.clone());
     let weight = size_text(file.size);
     let shadow = ui::hovered(p);
     let art = div()
@@ -1307,26 +1333,22 @@ fn picture(
         .bg(page.info_bg)
         .flex()
         .justify_center();
-    let art = match image {
-        Some(image) => art.h(px(176.)).child(
-            img(Arc::clone(image))
-                .size_full()
-                .rounded_t(px(11.))
-                .object_fit(ObjectFit::Cover),
-        ),
+    let top = Corners {
+        top_left: px(11.),
+        top_right: px(11.),
+        ..Corners::default()
+    };
+    let art = match images {
+        Some(images) => art
+            .h(px(176.))
+            .child(files::cover(images.clone(), top, file)),
         None => art
             .h(px(96.))
             .items_center()
             .child(ui::icon(Icon::Doc, 26., page.info_fg)),
     };
-    let open = {
-        let name = name.clone();
-        move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
-            this.open_attachment(id, name.clone(), window, cx);
-        }
-    };
-    let press = open.clone();
-    div()
+    let press = opens(file, all);
+    let card = div()
         .id(SharedString::from(format!(
             "chat-picture-{}-{id}",
             side.name()
@@ -1380,18 +1402,9 @@ fn picture(
                                 .child(format!("· {weight}")),
                         ),
                 )
-                .child(
-                    tool(
-                        SharedString::from(format!("chat-download-{}-{id}", side.name())),
-                        format!("Download {name}"),
-                        (Icon::Export, 15.),
-                        p,
-                        open,
-                        cx,
-                    )
-                    .size(px(28.)),
-                ),
-        )
+                .child(more(file, &page, cx)),
+        );
+    file_keys(card, file, cx)
 }
 
 /// The status on a task's card, which opens the list to change it.
