@@ -23,6 +23,6 @@ pub use engine::{Config, Connection, Engine, EngineError, OUTBOX_MAX, Rejection,
 pub use github::{Device, GitHub, GitHubError, GitHubRepo, Poll};
 pub use http::{HOSTED_SERVER, address};
 pub use model::{Delivery, History, Hit, Insights, InsightsOf, Model, Replied, Unread};
-pub use prefs::{Pin, PinTarget, Prefs, SoundDevice, TimerCarry};
+pub use prefs::{CallPrefs, LOUDEST, Pin, PinTarget, Prefs, SoundDevice, TimerCarry};
 pub use session::{Ended, ForgetError, LastSession, cache_path, forget, keep_fresh, prefs_path};
 pub use token_store::{StoreError, TokenStore};

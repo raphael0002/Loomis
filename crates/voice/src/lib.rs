@@ -42,9 +42,11 @@ pub struct Setup {
     /// The devices to use, by their id; `None` leaves it to the computer.
     pub microphone: Option<String>,
     pub speaker: Option<String>,
-    /// How loud others are played, in percent of how they send; who is not named, as they send.
+    /// How loud others are played, in percent of how they send.
     /// At 0 nothing of them is sent here.
     pub volumes: BTreeMap<UserId, u16>,
+    /// The same for everybody who is not named.
+    pub volume: Option<u16>,
 }
 
 /// The loudest a person can be made, in percent.
@@ -74,8 +76,9 @@ impl Setup {
     }
 
     fn volume(&self, person: Option<UserId>) -> u16 {
-        let set = person.and_then(|person| self.volumes.get(&person));
-        set.map_or(100, |volume| *volume.min(&LOUDEST))
+        let named = person.and_then(|person| self.volumes.get(&person));
+        let set = named.copied().or(self.volume);
+        set.map_or(100, |volume| volume.min(LOUDEST))
     }
 }
 

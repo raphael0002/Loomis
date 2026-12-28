@@ -4,9 +4,14 @@ use std::path::Path;
 
 use domain::{IssueId, ProjectId, ViewId};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::cache::CacheError;
+
+mod calls;
+
+pub use calls::{CallPrefs, LOUDEST};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PinTarget {
@@ -40,7 +45,7 @@ pub struct TimerCarry {
 
 /// A microphone or loudspeaker picked for calls. Its name is kept to show it while it is not
 /// plugged in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SoundDevice {
     pub id: String,
     pub name: String,
@@ -62,6 +67,7 @@ pub struct Prefs {
     /// `None` leaves it to the computer.
     microphone: Option<SoundDevice>,
     speaker: Option<SoundDevice>,
+    calls: CallPrefs,
     /// In pinning order, with pinning time. Folders from older builds are ignored.
     pins: Vec<(Pin, i64)>,
 }
@@ -139,6 +145,7 @@ impl Prefs {
             reduce_motion: reduce_motion.map(|on| on != 0.0),
             microphone: sound("microphone")?,
             speaker: sound("speaker")?,
+            calls: calls::load(&conn)?,
             pins: load_pins(&conn)?,
             conn,
         };
@@ -243,6 +250,7 @@ impl Prefs {
         self.set_auto_timer(other.auto_timer)?;
         self.set_microphone(other.microphone.clone())?;
         self.set_speaker(other.speaker.clone())?;
+        self.change_calls(|calls| *calls = other.calls.clone())?;
         if let Some(width) = other.width {
             self.set_width(width)?;
         }
