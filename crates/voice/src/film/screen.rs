@@ -21,7 +21,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver};
 use super::{Feed, Frame, NotShown, Picture, fit};
 
 /// How large the small pictures are from which one is chosen.
-const SMALL: (u32, u32) = (320, 180);
+const SMALL: (u32, u32) = (640, 360);
 /// A smaller window has nothing to show.
 const LEAST: (u32, u32) = (120, 60);
 /// Some windows need a moment until they give a picture, and some never give one.
@@ -174,20 +174,23 @@ fn small(kind: Kind, found: &CaptureSource) -> Option<Picture> {
     None
 }
 
-/// Lets `feed` have the pictures of a screen or window until it is stopped.
+/// Lets `feed` have the pictures of a screen or window until it is stopped, or until another one
+/// is started for it.
 pub(crate) fn start(source: Source, style: Style, feed: &Arc<Feed>) {
-    let to = feed.clone();
+    let (to, turn) = (feed.clone(), feed.begin());
     let thread = thread::Builder::new().name("screen".to_owned());
     let started = thread.spawn(move || {
-        let why = run(source, style, &to);
-        to.fail(why);
+        let why = run(source, style, &to, turn);
+        if to.is_turn(turn) {
+            to.fail(why);
+        }
     });
     if started.is_err() {
         feed.fail(NotShown::Refused);
     }
 }
 
-fn run(source: Source, style: Style, feed: &Arc<Feed>) -> NotShown {
+fn run(source: Source, style: Style, feed: &Arc<Feed>, turn: u32) -> NotShown {
     let there = list(source.kind);
     let Some(found) = there.into_iter().find(|found| found.id() == source.id) else {
         return NotShown::Gone;
@@ -195,11 +198,15 @@ fn run(source: Source, style: Style, feed: &Arc<Feed>) -> NotShown {
     let Some(mut capturer) = capturer(source.kind) else {
         return NotShown::Refused;
     };
-    let over = Arc::new(AtomicBool::new(false));
-    let (to, gone) = (feed.clone(), over.clone());
+    let (over, came) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (to, gone, seen) = (feed.clone(), over.clone(), came.clone());
     capturer.start_capture(Some(found), move |frame| match frame {
         Ok(frame) => {
-            if let Some(picture) = pack(&frame, style.size()) {
+            if let Some(picture) = pack(&frame, style.size()).filter(|_| to.is_turn(turn)) {
+                seen.store(true, Ordering::Release);
                 to.give(picture);
             }
         }
@@ -209,13 +216,13 @@ fn run(source: Source, style: Style, feed: &Arc<Feed>) -> NotShown {
     });
     let step = Duration::from_secs(1) / style.rate();
     let begun = Instant::now();
-    while !feed.is_stopped() {
+    while feed.is_turn(turn) {
         let next = Instant::now() + step;
         capturer.capture_frame();
         if over.load(Ordering::Acquire) {
             return NotShown::Gone;
         }
-        if feed.size.borrow().is_none() && begun.elapsed() > FIRST_LIMIT {
+        if !came.load(Ordering::Acquire) && begun.elapsed() > FIRST_LIMIT {
             return NotShown::Refused;
         }
         thread::sleep(next.saturating_duration_since(Instant::now()));

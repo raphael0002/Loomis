@@ -88,7 +88,16 @@ impl Shows {
         let me = id(room.local_participant().identity().as_str());
         let pictures = self.pictures.clone();
         let mirror = |show| me.map(|who| (Film { who, show }, pictures.clone()));
-        if self.screen.as_ref().map(|own| own.wanted) != setup.screen {
+        if let (Some(own), Some(share)) = (&mut self.screen, setup.screen)
+            && own.wanted.style == share.style
+            && !own.feed.is_stopped()
+        {
+            // The others go on watching while something else comes into the picture.
+            if own.wanted != share {
+                own.wanted = share;
+                screen::start(share.source, share.style, &own.feed);
+            }
+        } else if self.screen.as_ref().map(|own| own.wanted) != setup.screen {
             // The one before has to be over first: two would not fit.
             self.screen = None;
             self.screen = setup.screen.map(|share| {

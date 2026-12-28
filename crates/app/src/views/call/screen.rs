@@ -925,7 +925,23 @@ fn shows(
     } else {
         div().child(camera)
     };
-    vec![camera, div().child(on(share, Show::Screen))]
+    let share = on(share, Show::Screen);
+    let share = if shown.has(Show::Screen) {
+        let press = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+            this.change_share(window, cx);
+        };
+        with_arrow(
+            share,
+            "call-dock-sources",
+            "Share something else",
+            press,
+            page,
+            cx,
+        )
+    } else {
+        div().child(share)
+    };
+    vec![camera, share]
 }
 
 /// `button` with the arrow to the devices of `line` beside it.

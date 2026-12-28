@@ -3,8 +3,9 @@ use std::sync::Arc;
 
 use domain::Show;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, Div, FocusHandle, FontWeight, ObjectFit, Role, SharedString,
-    Stateful, Subscription, Task, Toggled, Window, div, img, prelude::*, transparent_black,
+    AnyElement, ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent, ObjectFit, Role,
+    SharedString, Stateful, Subscription, Task, Toggled, Window, div, img, prelude::*,
+    transparent_black,
 };
 use voice::{Camera, Device, Film, Kind, NotShown, Offer, Pictures, Preview, Share, Source, Style};
 
@@ -14,7 +15,7 @@ use super::{
     show,
 };
 use crate::{
-    components::scroller::Scroller,
+    components::{scroller::Scroller, segmented},
     icons::Icon,
     motion,
     scale::px,
@@ -28,7 +29,7 @@ use crate::{
 /// How wide the dialogs are, and the pictures in them.
 const SCREENS: f32 = 760.;
 const CAMERA: f32 = 520.;
-const CARD: (f32, f32) = (226., 128.);
+const CARD: (f32, f32) = (350., 191.);
 
 /// What the camera's preview is known by here; nobody else sees it.
 const NOBODY: domain::UserId = domain::UserId::from_uuid(uuid::Uuid::nil());
@@ -44,6 +45,9 @@ struct Offered {
 }
 
 struct Picking {
+    /// What is listed.
+    tab: Kind,
+    tabs: [FocusHandle; 2],
     offers: Vec<Offered>,
     chosen: Option<Source>,
     /// Still looking for more.
@@ -170,9 +174,12 @@ impl Workspace {
                 }
             });
         });
+        let now = self.calls.share.map(|share| share.source);
         let picking = Picking {
+            tab: now.map_or(Kind::Window, |now| now.kind),
+            tabs: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
             offers: Vec::new(),
-            chosen: None,
+            chosen: now,
             looks: true,
             _finds: finds,
         };
@@ -206,6 +213,17 @@ impl Workspace {
         cx.notify();
     }
 
+    fn list_offers(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(What::Screen(picking)) = self.choice() {
+            picking.tab = kind;
+            let at = KINDS.iter().position(|(each, ..)| *each == kind);
+            if let Some(focus) = at.and_then(|at| picking.tabs.get(at)) {
+                focus.focus(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
     fn share_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(What::Screen(picking)) = self.choice() else {
             return;
@@ -217,7 +235,12 @@ impl Workspace {
         let title = found.map_or_else(String::new, |offer| offer.title.to_string());
         let style = self.calls.style;
         self.close_choice(window, cx);
-        self.share(Share { source, style }, title, cx);
+        let share = Share { source, style };
+        if self.calls.share.is_some() {
+            self.share_other(share, &title, cx);
+        } else {
+            self.share(share, title, cx);
+        }
     }
 
     /// Shows this person what their camera sees, before anybody else does.
@@ -394,7 +417,8 @@ pub(in crate::views) fn layer(
     let page = tokens::page(theme::palette(cx).mode);
     let (label, width, body) = match &open.what {
         What::Screen(picking) => {
-            let body = screens(picking, this.calls.style, &open.ends, &page, cx);
+            let shared = this.calls.share.is_some();
+            let body = screens(picking, (this.calls.style, shared), &open.ends, &page, cx);
             ("Share your screen", SCREENS, body)
         }
         What::Camera(trying) => {
@@ -449,7 +473,7 @@ fn foot(page: &PageColors) -> Div {
 /// What can be shared, each with a small picture, and how it is sent.
 fn screens(
     picking: &Picking,
-    style: Style,
+    (style, shared): (Style, bool),
     ends: &kit::Ends,
     page: &PageColors,
     cx: &mut Context<Workspace>,
@@ -458,23 +482,34 @@ fn screens(
     let share = |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
         this.share_chosen(window, cx);
     };
-    let share = kit::primary("choose-share", "Share", page, share, cx)
+    let (name, line, go) = if shared {
+        (
+            "Share something else",
+            "Everyone goes on watching while you change it.",
+            "Switch",
+        )
+    } else {
+        (
+            "Share your screen",
+            "Everyone in the call sees what you choose, until you stop.",
+            "Share",
+        )
+    };
+    let share = kit::primary("choose-share", go, page, share, cx)
         .track_focus(&ends.last)
         .when(!ready, |button| button.opacity(0.45).cursor_default())
-        .child("Share");
+        .child(go);
     let cancel = kit::button("choose-cancel", "Cancel", page, kit::close, cx)
         .track_focus(&ends.first)
         .child("Cancel");
+    let tabs = tabs(picking, cx);
     let list = offers(picking, page, cx);
     div()
         .flex()
         .flex_col()
         .min_h_0()
-        .child(title(
-            "Share your screen",
-            "Everyone in the call sees what you choose, until you stop.",
-            page,
-        ))
+        .child(title(name, line, page))
+        .child(tabs)
         .child(list)
         .child(
             foot(page)
@@ -485,49 +520,81 @@ fn screens(
         )
 }
 
-fn offers(picking: &Picking, page: &PageColors, cx: &mut Context<Workspace>) -> Scroller {
-    let part = |kind: Kind, name: &'static str, cx: &mut Context<Workspace>| {
-        let of = picking.offers.iter().enumerate();
-        let of: Vec<_> = of
-            .filter(|(_, offer)| offer.source.kind == kind)
-            .map(|(at, offer)| card(at, offer, picking.chosen == Some(offer.source), page, cx))
-            .collect();
-        let head = div()
-            .text_size(px(12.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(page.mu)
-            .child(name);
-        (!of.is_empty()).then(|| {
-            let cards = div().flex().flex_wrap().gap(px(10.)).children(of);
-            let part = div().flex().flex_col().gap(px(8.));
-            part.child(head).child(cards)
-        })
+/// What a kind of offer is called, and its test selector.
+const KINDS: [(Kind, &str, &str); 2] = [
+    (Kind::Window, "Applications", "choose-windows"),
+    (Kind::Screen, "Screens", "choose-screens"),
+];
+
+/// Applications or screens. The arrow keys change over, as in every row of tabs.
+fn tabs(picking: &Picking, cx: &mut Context<Workspace>) -> Div {
+    let mode = theme::palette(cx).mode;
+    let each = KINDS.into_iter().zip(&picking.tabs);
+    let each = each.map(|((kind, name, id), focus)| {
+        let on = picking.tab == kind;
+        segmented::tab(id.into(), name, on, focus, segmented::Size::Large, mode)
+            .on_click(cx.listener(move |this, _, window, cx| this.list_offers(kind, window, cx)))
+            .child(name)
+    });
+    let each: Vec<_> = each.collect();
+    let other = match picking.tab {
+        Kind::Window => Kind::Screen,
+        Kind::Screen => Kind::Window,
     };
-    let nothing = picking.offers.is_empty().then(|| {
-        let text = if picking.looks {
-            "Looking for your screens and windows\u{2026}"
-        } else {
-            "There is nothing to share on this computer."
+    let track = segmented::track(
+        "choose-kinds",
+        "What to share",
+        segmented::Size::Large,
+        mode,
+    )
+    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+        if matches!(event.keystroke.key.as_str(), "left" | "right") {
+            cx.stop_propagation();
+            this.list_offers(other, window, cx);
+        }
+    }))
+    .children(each);
+    div()
+        .flex_none()
+        .px(px(20.))
+        .pb(px(12.))
+        .flex()
+        .child(track)
+}
+
+fn offers(picking: &Picking, page: &PageColors, cx: &mut Context<Workspace>) -> Scroller {
+    let listed = picking.offers.iter().enumerate();
+    let listed = listed.filter(|(_, offer)| offer.source.kind == picking.tab);
+    let cards: Vec<_> = listed
+        .map(|(at, offer)| card(at, offer, picking.chosen == Some(offer.source), page, cx))
+        .collect();
+    let nothing = cards.is_empty().then(|| {
+        let text = match (picking.looks, picking.tab) {
+            (true, Kind::Window) => "Looking for your open windows\u{2026}",
+            (true, Kind::Screen) => "Looking for your screens\u{2026}",
+            (false, Kind::Window) => "No application has a window open.",
+            (false, Kind::Screen) => "There is no screen to share.",
         };
         div()
             .id("choose-nothing")
             .role(Role::Status)
             .aria_label(text)
+            .w_full()
             .py(px(48.))
             .text_center()
             .text_size(px(13.5))
             .text_color(page.mu)
             .child(text)
     });
-    Scroller::new("choose-list", Role::List, "Screens and windows", page.menu)
+    Scroller::new("choose-list", Role::List, "What you can share", page.menu)
         .fill()
         .px(px(20.))
         .pb(px(16.))
         .flex()
-        .flex_col()
-        .gap(px(16.))
-        .children(part(Kind::Screen, "Screens", cx))
-        .children(part(Kind::Window, "Windows", cx))
+        .flex_wrap()
+        .content_start()
+        .gap(px(10.))
+        .children(cards)
         .children(nothing)
 }
 

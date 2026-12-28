@@ -356,10 +356,17 @@ fn stop_sharing(cx: &mut Context<Workspace>) -> Stateful<Div> {
 
 /// The corner of the screen that this person shares.
 fn over_own_screen(cx: &mut Context<Workspace>) -> Div {
+    let change = |this: &mut Workspace, window: &mut gpui_kit::Window, cx: &mut Context<_>| {
+        this.change_share(window, cx);
+    };
+    let change = on_stage("call-tile-change", "Share something else", change, cx).child("Change");
     div()
         .absolute()
         .top(px(8.))
         .right(px(8.))
+        .flex()
+        .gap(px(6.))
+        .child(change)
         .child(stop_sharing(cx))
 }
 

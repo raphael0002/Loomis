@@ -128,6 +128,13 @@ impl Workspace {
         }
     }
 
+    /// Asks what to share instead of what is shared now.
+    pub(super) fn change_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.may_press(Show::Screen, cx) {
+            self.pick_screen(window, cx);
+        }
+    }
+
     /// The button for the camera: turns it off, or on. Unless they said not to, this person first
     /// sees what it shows.
     pub(super) fn press_camera(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -241,6 +248,14 @@ impl Workspace {
             this.open_signs(&title, cx);
         };
         self.ask_to_show(Show::Screen, start, cx);
+    }
+
+    /// Shows `share` in the place of what is shared now, which the server knows of already.
+    pub(super) fn share_other(&mut self, share: Share, title: &str, cx: &mut Context<Self>) {
+        if self.calls.share.replace(share) != Some(share) {
+            self.pass_setup(cx);
+            self.open_signs(title, cx);
+        }
     }
 
     pub(super) fn turn_camera_on(&mut self, camera: Camera, cx: &mut Context<Self>) {
