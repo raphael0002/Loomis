@@ -280,13 +280,11 @@ pub fn can_delete_message(actor: &Actor, room: Room, author: UserId) -> bool {
     can_read_channel(actor, room) && (actor.user == author || can_moderate_channel(actor, room))
 }
 
-/// Bringing a deleted message back: whoever deleted it, or moderates the channel. What its author
-/// took back themselves stays away from those who only made or manage the channel.
-pub fn can_restore_message(actor: &Actor, room: Room, author: UserId, deleter: UserId) -> bool {
-    let by_right = author != deleter || allowed(actor, Permission::ModeratePeople);
-    can_read_channel(actor, room)
-        && !actor.timed_out
-        && (actor.user == deleter || (by_right && can_moderate_channel(actor, room)))
+/// Bringing a deleted message back: whoever deleted it, or moderates people. Who only made or
+/// manages the channel could else undo what an admin took down, their own words among it.
+pub fn can_restore_message(actor: &Actor, room: Room, deleter: UserId) -> bool {
+    let by_right = allowed(actor, Permission::ModeratePeople) && can_moderate_channel(actor, room);
+    can_read_channel(actor, room) && !actor.timed_out && (actor.user == deleter || by_right)
 }
 
 /// Pinning a message, marking it as a decision, or putting a task on it.

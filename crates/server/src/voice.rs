@@ -14,8 +14,7 @@ use std::{
 use axum::{Json, extract::State, http::StatusCode};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{
-    ChannelId, MembershipStatus, UserId, VOICE_MAX, WorkspaceId, can_post, can_read_channel,
-    voice_has_room,
+    ChannelId, UserId, VOICE_MAX, WorkspaceId, can_post, can_read_channel, voice_has_room,
 };
 use hmac::{Hmac, KeyInit, Mac};
 use protocol::{JoinVoice, Row, Secret, VoicePass};
@@ -456,8 +455,8 @@ pub(crate) fn may_take(row: &Row) -> bool {
         Row::ChannelBan(ban) => !ban.lifted,
         Row::Channel(channel) => channel.voice,
         Row::ChannelMember(member) => member.removed,
-        Row::Member(member) => member.status != MembershipStatus::Active,
-        Row::Role(_) => true,
+        // Active too: they may have a lesser role now, and the row does not say what they had.
+        Row::Member(_) | Row::Role(_) => true,
         _ => false,
     }
 }
