@@ -40,7 +40,7 @@ class RustLoomis(
         Native.open(context.filesDir.resolve("loomis").apply { mkdirs() }.path, "${Build.MANUFACTURER} ${Build.MODEL}", host)
     }
 
-    override fun watch(screens: List<Screen>) {
+    override fun tell(screens: List<Screen>) {
         // Undispatched, so two watches in a row reach Rust in the order they were made.
         scope.launch(start = CoroutineStart.UNDISPATCHED) { call(Call.Watch(screens)) }
     }

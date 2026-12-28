@@ -8,6 +8,9 @@ enum class Spot(val word: String) {
 
     /** The weeks this person decides on. */
     Approvals("approvals"),
+
+    /** The call this phone is in. */
+    Call("call"),
 }
 
 /** The page a notification or link leads to: a task, by its id or its [key], a chat with the thread it is in, or a [spot], for a timesheet in the week with [day]. */
@@ -62,6 +65,7 @@ fun news(data: Map<String, String>): News? {
         "week_approved" -> if (by == null) "Your week was approved" else "$by approved your week"
         "week_rejected" -> if (by == null) "Your week was sent back" else "$by sent back your week"
         "reply" -> if (by == null) "New reply" else "New reply from $by"
+        "missed_call" -> if (by == null) "Missed call" else "Missed call from $by"
         "message" -> if (data["shout"] != null) "${by ?: "Someone"} wrote to you and others in a chat" else if (by == null) "New message" else "New message from $by"
         else -> return null
     }

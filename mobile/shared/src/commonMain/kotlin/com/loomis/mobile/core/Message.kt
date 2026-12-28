@@ -1,22 +1,27 @@
 package com.loomis.mobile.core
 
+import com.loomis.mobile.ui.model.CallAction
+import com.loomis.mobile.ui.model.CallsData
 import com.loomis.mobile.ui.model.ChatData
 import com.loomis.mobile.ui.model.ChatsData
 import com.loomis.mobile.ui.model.ComposeData
 import com.loomis.mobile.ui.model.EmailChoices
 import com.loomis.mobile.ui.model.HomeData
 import com.loomis.mobile.ui.model.InboxData
+import com.loomis.mobile.ui.model.Keep
 import com.loomis.mobile.ui.model.KeptData
 import com.loomis.mobile.ui.model.Link
 import com.loomis.mobile.ui.model.Notify
 import com.loomis.mobile.ui.model.OwnStatus
 import com.loomis.mobile.ui.model.Person
+import com.loomis.mobile.ui.model.PersonData
 import com.loomis.mobile.ui.model.Priority
 import com.loomis.mobile.ui.model.ProjectData
 import com.loomis.mobile.ui.model.ProjectsData
 import com.loomis.mobile.ui.model.Provider
 import com.loomis.mobile.ui.model.Reaction
 import com.loomis.mobile.ui.model.ReportsData
+import com.loomis.mobile.ui.model.RingsFrom
 import com.loomis.mobile.ui.model.Shout
 import com.loomis.mobile.ui.model.StatusTexts
 import com.loomis.mobile.ui.model.TaskData
@@ -25,6 +30,7 @@ import com.loomis.mobile.ui.model.TimeData
 import com.loomis.mobile.ui.model.TimelineData
 import com.loomis.mobile.ui.model.Tone
 import com.loomis.mobile.ui.model.Unsent
+import com.loomis.mobile.ui.model.VoiceData
 import com.loomis.mobile.ui.model.WorkspaceChoice
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerialName
@@ -171,7 +177,71 @@ sealed interface Call {
     /** Replies with its id. */
     @Serializable
     @SerialName("CreateChannel")
-    data class CreateChannel(val name: String, val private: Boolean, val members: List<String>) : Call
+    data class CreateChannel(val name: String, val private: Boolean, val members: List<String>, val voice: Boolean = false) : Call
+
+    /** Joins, adds, leaves or takes out: [user] may be this person. */
+    @Serializable
+    @SerialName("SetChannelMember")
+    data class SetChannelMember(val channel: String, val user: String, val on: Boolean) : Call
+
+    /** Lets someone moderate a channel and its calls, or no longer. */
+    @Serializable
+    @SerialName("SetManager")
+    data class SetManager(val channel: String, val user: String, val on: Boolean) : Call
+
+    @Serializable
+    @SerialName("KeepOut")
+    data class KeepOut(val user: String, val what: Keep, val reason: String = "") : Call
+
+    @Serializable
+    @SerialName("LetIn")
+    data class LetIn(val user: String, val what: Keep) : Call
+
+    /** Rings people into the call of a channel. Replies with a list of [NotRung][com.loomis.mobile.ui.model.NotRung]. */
+    @Serializable
+    @SerialName("Ring")
+    data class Ring(val channel: String, val users: List<String>) : Call
+
+    /** Stops ringing [user], or everyone this person rings into that call. */
+    @Serializable
+    @SerialName("StopRing")
+    data class StopRing(val channel: String, val user: String? = null) : Call
+
+    @Serializable
+    @SerialName("AnswerRing")
+    data class AnswerRing(val channel: String, val accept: Boolean, val said: String = "") : Call
+
+    /** Declines what rings in another workspace than the open one. */
+    @Serializable
+    @SerialName("DeclineElsewhere")
+    data class DeclineElsewhere(val workspace: String, val channel: String) : Call
+
+    /** Puts away how a ring went. */
+    @Serializable
+    @SerialName("CloseRing")
+    data class CloseRing(val channel: String, val user: String) : Call
+
+    @Serializable
+    @SerialName("SetRingsFrom")
+    data class SetRingsFrom(val from: RingsFrom) : Call
+
+    @Serializable
+    @SerialName("SetChatRings")
+    data class SetChatRings(val channel: String, val on: Boolean) : Call
+
+    /** Replies with a [Door][com.loomis.mobile.ui.model.Door], open for one minute. */
+    @Serializable
+    @SerialName("JoinCall")
+    data class JoinCall(val channel: String) : Call
+
+    /** Which call this phone is in, and how; null once it left. */
+    @Serializable
+    @SerialName("InCall")
+    data class InCall(val channel: String? = null, val muted: Boolean = false, val soundOff: Boolean = false) : Call
+
+    @Serializable
+    @SerialName("ModerateCall")
+    data class ModerateCall(val channel: String, val user: String, val action: CallAction) : Call
 
     /**
      * [text] names a person as "@Rohan", with their id in [mentions]; [thread] is the message under
@@ -443,6 +513,20 @@ sealed interface Screen {
     @SerialName("Saved")
     data object Saved : Screen
 
+    /** What rings, and whom this person rings. */
+    @Serializable
+    @SerialName("Calls")
+    data object Calls : Screen
+
+    /** The call of a channel. */
+    @Serializable
+    @SerialName("Voice")
+    data class Voice(val channel: String) : Screen
+
+    @Serializable
+    @SerialName("Person")
+    data class Someone(val user: String, val channel: String? = null) : Screen
+
     @Serializable
     @SerialName("Reports")
     data object Reports : Screen
@@ -497,6 +581,9 @@ sealed interface Event {
     data class Chats(val data: ChatsData) : Event
     data class Chat(val data: ChatData) : Event
     data class Kept(val data: KeptData) : Event
+    data class Calls(val data: CallsData) : Event
+    data class Voice(val data: VoiceData) : Event
+    data class Someone(val data: PersonData) : Event
     data class Reports(val data: ReportsData) : Event
     data class Time(val data: TimeData) : Event
     data class Compose(val data: ComposeData) : Event
@@ -524,6 +611,9 @@ sealed interface Event {
                 "Chats" -> Chats(read(ChatsData.serializer()))
                 "Chat" -> Chat(read(ChatData.serializer()))
                 "Kept" -> Kept(read(KeptData.serializer()))
+                "Calls" -> Calls(read(CallsData.serializer()))
+                "Voice" -> Voice(read(VoiceData.serializer()))
+                "Person" -> Someone(read(PersonData.serializer()))
                 "Reports" -> Reports(read(ReportsData.serializer()))
                 "Time" -> Time(read(TimeData.serializer()))
                 "Compose" -> Compose(read(ComposeData.serializer()))
