@@ -123,14 +123,18 @@ pub(crate) async fn store(
 }
 
 /// Sets `user`'s status: one person is one in all their workspaces, so that nothing disturbs them
-/// from another one either.
+/// from another one either. They did so at `set_ms`; a newer choice of theirs stands.
 pub(crate) async fn choose(
     pool: &PgPool,
     hub: &Hub,
     here: WorkspaceId,
     user: UserId,
     chosen: ChosenStatus,
+    set_ms: i64,
 ) -> Result<(), DbError> {
+    if !hub.takes_status(user, set_ms) {
+        return Ok(());
+    }
     hub.choose(pool, here, user, chosen.clone()).await?;
     for workspace in auth::workspaces_of(pool, user).await? {
         if workspace != here {

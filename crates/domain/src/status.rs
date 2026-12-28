@@ -177,6 +177,11 @@ impl ChosenStatus {
         }
     }
 
+    /// Whether the choice itself is over, whatever becomes of the text.
+    pub fn is_over(&self, now_ms: i64) -> bool {
+        over(self.until_ms, now_ms)
+    }
+
     /// When the next part of it is over.
     pub fn next_end(&self) -> Option<i64> {
         [self.until_ms, self.text_until_ms]

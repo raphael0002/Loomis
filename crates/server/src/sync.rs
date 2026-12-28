@@ -75,6 +75,10 @@ pub(crate) struct Hub {
     revoked: broadcast::Sender<Uuid>,
     sockets: Mutex<HashMap<UserId, VecDeque<OpenSocket>>>,
     next_socket: AtomicU64,
+    /// When people set their status last.
+    // ponytail: not stored, so after a restart of the server a choice made offline before wins
+    // over a newer one from before the restart; a column would tell.
+    chosen_ms: Mutex<HashMap<UserId, i64>>,
     /// What is committed, for phones; none when they are not notified.
     phones: Option<mpsc::Sender<News>>,
     /// What carries the calls; none when this server has no voice.
@@ -180,6 +184,7 @@ impl Hub {
             revoked: broadcast::channel(LIVE_BUFFER).0,
             sockets: Mutex::new(HashMap::new()),
             next_socket: AtomicU64::new(0),
+            chosen_ms: Mutex::default(),
             phones,
             voice,
         }
@@ -290,6 +295,16 @@ impl Hub {
         status::store(pool, workspace, user, &chosen, &outward, parting).await?;
         channel.presence.choose(user, chosen, now);
         Ok(())
+    }
+
+    /// Whether a status that `user` set at `set_ms` counts: not when they set a newer one, on
+    /// another device.
+    pub(crate) fn takes_status(&self, user: UserId, set_ms: i64) -> bool {
+        let chosen_ms = self.chosen_ms.lock();
+        let mut chosen_ms = chosen_ms.unwrap_or_else(PoisonError::into_inner);
+        let last = chosen_ms.entry(user).or_insert(set_ms);
+        *last = set_ms.max(*last);
+        *last == set_ms
     }
 
     /// The workspace's channel, with what is stored of its people in it.
@@ -728,11 +743,8 @@ impl Connection {
                 self.is_here(channel, here);
                 Ok(None)
             }
-            ClientMessage::SetStatus { status } => {
-                if let Ok(chosen) = status.checked(mail::now_ms()) {
-                    status::choose(&self.pool, &self.hub, self.workspace, self.user, chosen)
-                        .await?;
-                }
+            ClientMessage::SetStatus { status, age_ms } => {
+                self.set_status(status, age_ms).await?;
                 self.tell_chosen(socket, channel).await?;
                 Ok(None)
             }
@@ -882,6 +894,17 @@ impl Connection {
     fn is_here(&self, channel: &Channel, here: Here) {
         let (id, now) = (self.slot.id, mail::now_ms());
         (channel.presence).set_here(id, self.session, self.user, here, now);
+    }
+
+    /// Sets this person's status as they chose it `age_ms` ago; what cannot be changes nothing.
+    async fn set_status(&self, status: ChosenStatus, age_ms: u64) -> Result<(), DbError> {
+        let now = mail::now_ms();
+        let Ok(chosen) = status.checked(now) else {
+            return Ok(());
+        };
+        let set_ms = now.saturating_sub_unsigned(age_ms);
+        let (pool, hub) = (&self.pool, &self.hub);
+        status::choose(pool, hub, self.workspace, self.user, chosen, set_ms).await
     }
 
     /// Tells the client what its person set their status to.

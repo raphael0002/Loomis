@@ -1079,10 +1079,12 @@ impl SyncTask {
         }
         self.greeted = unacked.iter().map(|mutation| mutation.id).collect();
         // First what they chose meanwhile, or the others would see them for a moment as they were.
-        let status = self.shared.read().asked_status().cloned();
-        let status = status.map(|status| ClientMessage::SetStatus { status });
-        let mut greeting = Vec::from_iter(status);
+        let mut greeting = Vec::from_iter(self.shared.read().asked_status());
         greeting.push(hello);
+        // A server of version 0.2 does not read it in the greeting.
+        if self.here != Here::ACTIVE {
+            greeting.push(ClientMessage::Here(self.here));
+        }
         greeting.extend(unacked.into_iter().map(ClientMessage::Mutate));
         if let Some(issue) = self.watching {
             greeting.push(ClientMessage::LoadHistory {
@@ -1362,8 +1364,8 @@ impl SyncTask {
                 self.here = here;
                 ClientMessage::Here(here)
             }
-            Command::Status => match self.shared.read().asked_status().cloned() {
-                Some(status) => ClientMessage::SetStatus { status },
+            Command::Status => match self.shared.read().asked_status() {
+                Some(status) => status,
                 None => return Ok(()),
             },
             Command::Voice(channel) => {

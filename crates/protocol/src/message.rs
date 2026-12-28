@@ -53,9 +53,11 @@ pub enum ClientMessage {
     /// Whether this person is at this device, when that changed; in memory only.
     Here(Here),
     /// What this person sets their status to. Answered with `Chosen`, which is as before when it
-    /// cannot be.
+    /// cannot be or something newer stands.
     SetStatus {
         status: ChosenStatus,
+        /// How long ago they chose it, offline: what they chose since on another device stands.
+        age_ms: u64,
     },
     /// The voice channel this person talks in on this device, or that they left; in memory only.
     /// Said again after each reconnect while the call goes on.

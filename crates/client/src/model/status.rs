@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 
 use domain::{ChosenStatus, OFFLINE_AFTER_MS, Online, Presence, Shown, UserId, Whereabouts};
-use protocol::StatusOf;
+use protocol::{ClientMessage, StatusOf};
 
 use super::Model;
 
@@ -19,6 +19,7 @@ pub(super) struct Statuses {
     mine: ChosenStatus,
     /// What this person chose here that the server did not answer yet.
     asked: Option<ChosenStatus>,
+    asked_ms: i64,
 }
 
 impl Model {
@@ -68,11 +69,17 @@ impl Model {
 
     pub(crate) fn ask_status(&mut self, chosen: ChosenStatus) {
         self.statuses.asked = Some(chosen);
+        self.statuses.asked_ms = crate::now_ms();
     }
 
-    /// What the server is still to be told.
-    pub(crate) const fn asked_status(&self) -> Option<&ChosenStatus> {
-        self.statuses.asked.as_ref()
+    /// What the server is still to be told. A choice that is over meanwhile would only undo one
+    /// that still stands.
+    pub(crate) fn asked_status(&self) -> Option<ClientMessage> {
+        let now = crate::now_ms();
+        let asked = self.statuses.asked.as_ref();
+        let status = asked.filter(|chosen| !chosen.is_over(now))?.clone();
+        let age_ms = u64::try_from(now - self.statuses.asked_ms).unwrap_or_default();
+        Some(ClientMessage::SetStatus { status, age_ms })
     }
 
     /// The server says what this person's status is set to: what they asked for, or what it was
