@@ -453,6 +453,7 @@ pub enum Session {
         me: Person,
         /// What they set their status to.
         status: OwnStatus,
+        status_texts: Box<StatusTexts>,
         workspaces: Vec<WorkspaceChoice>,
         link: Link,
         /// False until the workspace first arrives: screens are empty because nothing is here yet.
@@ -466,6 +467,22 @@ pub enum Session {
         /// Weeks that wait for this person's yes.
         approvals: usize,
     },
+}
+
+/// What the text of one's own status may be.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusTexts {
+    /// How many characters it may have.
+    pub longest: usize,
+    /// Texts to take instead of writing one.
+    pub quick: Vec<QuickText>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuickText {
+    pub text: String,
+    /// For how long it stands; none is until the day is over.
+    pub minutes: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

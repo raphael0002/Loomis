@@ -18,6 +18,7 @@ import com.loomis.mobile.ui.model.Provider
 import com.loomis.mobile.ui.model.Reaction
 import com.loomis.mobile.ui.model.ReportsData
 import com.loomis.mobile.ui.model.Shout
+import com.loomis.mobile.ui.model.StatusTexts
 import com.loomis.mobile.ui.model.TaskData
 import com.loomis.mobile.ui.model.TasksData
 import com.loomis.mobile.ui.model.TimeData
@@ -471,6 +472,7 @@ sealed interface Session {
         val workspaceName: String,
         val me: Person,
         val status: OwnStatus = OwnStatus(),
+        val statusTexts: StatusTexts,
         val workspaces: List<WorkspaceChoice>,
         val link: Link,
         val waiting: Int,

@@ -79,6 +79,14 @@ data class OwnStatus(
     val hidesLastSeen: Boolean = false,
 )
 
+/** What the text of the own status may be: its longest, and texts to take instead of writing one. */
+@Serializable
+data class StatusTexts(val longest: Int, val quick: List<QuickText>)
+
+/** A text for the own status, and for how many minutes it stands; null is until the day is over. */
+@Serializable
+data class QuickText(val text: String, val minutes: Int? = null)
+
 @Serializable
 data class WorkspaceChoice(val id: String, val name: String)
 

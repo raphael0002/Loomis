@@ -51,9 +51,6 @@ import com.loomis.mobile.ui.theme.LocalReducedMotion
 import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.type
 
-/** The longest text the server keeps. */
-private const val TEXT_MAX = 80
-
 /** This person's own status as they read it, with what they wrote. */
 internal fun Session.SignedIn.said(here: Here): String {
     val words = when {
@@ -63,9 +60,6 @@ internal fun Session.SignedIn.said(here: Here): String {
     }
     return if (status.text.isEmpty()) words else "$words · ${status.text}"
 }
-
-/** The texts to take instead of writing one, and for how long each stands: an hour, or today. */
-private val quickTexts = listOf("In a meeting" to true, "Lunch" to true, "Travelling" to false, "Off today" to false)
 
 /** Sets the own status. Every choice counts at once; the sheet stays open to show it. */
 @Composable
@@ -120,6 +114,7 @@ internal fun StatusSheet(onClosed: () -> Unit) {
 /** What the person writes beside their status, and when it goes away by itself. */
 @Composable
 private fun Words(own: OwnStatus, here: Here, set: (OwnStatus) -> Unit) {
+    val texts = LocalSession.current.statusTexts
     // A text taken from the list is written into the field, which holds its own state.
     var written by remember(own.text) { mutableStateOf(own.text) }
     // The same text keeps its end.
@@ -127,12 +122,12 @@ private fun Words(own: OwnStatus, here: Here, set: (OwnStatus) -> Unit) {
         if (written.trim() != own.text) set(own.copy(text = written.trim(), textUntilMs = null))
     }
     Group("What are you up to?") {
-        quickTexts.forEach { (text, hour) ->
-            ChipButton(text, own.text == text, { set(own.copy(text = text, textUntilMs = if (hour) nowMs() + HOUR_MS else atMinute(0, 1, here))) })
+        texts.quick.forEach { (text, minutes) ->
+            ChipButton(text, own.text == text, { set(own.copy(text = text, textUntilMs = minutes?.let { nowMs() + it * 60_000L } ?: atMinute(0, 1, here))) })
         }
     }
     key(own.text) {
-        Plain(own.text, { written = it.take(TEXT_MAX) }, "Or write it", type(17f, Medium), onDone = ::save)
+        Plain(own.text, { written = it.take(texts.longest) }, "Or write it", type(17f, Medium), onDone = ::save)
     }
     if (written.trim() != own.text) SmallButton("Save", ::save)
     if (own.text.isEmpty()) return

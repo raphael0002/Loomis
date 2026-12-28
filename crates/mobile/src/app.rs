@@ -14,8 +14,8 @@ use client::{
     LastSession, OUTBOX_MAX, TokenStore, Trouble, address, cache_path, forget, keep_fresh,
 };
 use domain::{
-    AttachmentId, CHAT_FILE_MAX_BYTES, ChannelId, ChosenStatus, MessageId, TYPING_MS, UserId,
-    WorkspaceId, is_program,
+    AttachmentId, CHAT_FILE_MAX_BYTES, ChannelId, ChosenStatus, MessageId, QUICK_STATUS,
+    STATUS_TEXT_MAX, TYPING_MS, UserId, WorkspaceId, is_program,
 };
 use protocol::{AttachTo, EmailChoices, Here, Me, MessageScope, Op, Provider, RejectCode, Tokens};
 use serde_json::Value;
@@ -28,8 +28,8 @@ use uuid::Uuid;
 
 use crate::{
     message::{
-        Call, Draft, Emoji, EmojiBook, Event, Link, OwnStatus, Person, Reply, Screen, Session,
-        WorkspaceChoice,
+        Call, Draft, Emoji, EmojiBook, Event, Link, OwnStatus, Person, QuickText, Reply, Screen,
+        Session, StatusTexts, WorkspaceChoice,
     },
     parcels::{Parcel, Parcels, State},
     rich::Texts,
@@ -1282,6 +1282,10 @@ fn session(live: &Live, account: &Account, view: &View) -> Session {
     let status = *live.engine.watch().borrow();
     let model = view.model;
     let name = model.workspace().map(|row| row.name.clone());
+    let quick = QUICK_STATUS.map(|(text, minutes)| QuickText {
+        text: text.to_owned(),
+        minutes,
+    });
     Session::SignedIn {
         server: account.site.server.clone(),
         workspace: live.engine.workspace(),
@@ -1293,6 +1297,10 @@ fn session(live: &Live, account: &Account, view: &View) -> Session {
             presence: model.presence(model.me()),
         }),
         status: model.chosen_status().into(),
+        status_texts: Box::new(StatusTexts {
+            longest: STATUS_TEXT_MAX,
+            quick: quick.into(),
+        }),
         workspaces: account.workspaces.clone(),
         link: match (status.connection, status.trouble) {
             (Connection::Online, _) => Link::Online,
