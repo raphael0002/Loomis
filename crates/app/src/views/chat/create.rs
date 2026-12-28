@@ -10,9 +10,12 @@ use domain::{
     Room, UserId, Writers,
 };
 use gpui_kit::{
-    AnyElement, Div, Entity, FocusHandle, Focusable, FontWeight, Role, SharedString, Stateful,
-    Subscription, Toggled, Window,
-    component::input::{Input, InputEvent, InputState},
+    AnyElement, Div, Entity, FocusHandle, Focusable, FontWeight, Role, ScrollHandle, SharedString,
+    Stateful, Subscription, Toggled, Window,
+    component::{
+        input::{Input, InputEvent, InputState},
+        scroll::{Scrollbar, ScrollbarMode},
+    },
     div,
     prelude::*,
     transparent_black,
@@ -67,6 +70,8 @@ pub(super) struct Dialog {
     /// Most people in its call; empty for as many as there can be.
     places: Entity<InputState>,
     filter: Entity<InputState>,
+    /// The list of people, which scrolls by itself.
+    scroll: ScrollHandle,
     kind: ChannelKind,
     writers: Writers,
     /// People talk in it.
@@ -86,6 +91,9 @@ impl Dialog {
         [&self.name, &self.topic, &self.places].map(|field| field.read(cx).value())
     }
 }
+
+/// Four people and half of the next, so it shows that there are more.
+const PEOPLE_HEIGHT: f32 = 180.;
 
 /// How many people a call is limited to, as someone typed it.
 fn typed_places(raw: &str) -> Result<Option<u8>, String> {
@@ -460,6 +468,7 @@ impl Workspace {
                 topic,
                 places,
                 filter,
+                scroll: ScrollHandle::new(),
                 kind,
                 writers,
                 voice,
@@ -1034,12 +1043,17 @@ fn people(
         ))
         .child(
             div()
+                .relative()
+                .mx(px(-6.))
+                .child(
+            div()
                 .id("channel-people")
                 .role(Role::List)
                 .aria_label(title)
-                .max_h(px(164.))
+                .max_h(px(PEOPLE_HEIGHT))
                 .overflow_y_scroll()
-                .mx(px(-6.))
+                .track_scroll(&dialog.scroll)
+                .pr(px(10.))
                 .children(rows)
                 .when(none, |list| {
                     list.child(
@@ -1051,6 +1065,9 @@ fn people(
                             .child("Nobody of that name."),
                     )
                 }),
+                )
+                // It draws nothing while all of them fit.
+                .child(Scrollbar::vertical(&dialog.scroll).mode(ScrollbarMode::Always)),
         )
 }
 
