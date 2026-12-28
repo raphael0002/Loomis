@@ -1,6 +1,6 @@
 //! Sign-in messages. They travel as JSON over HTTPS, outside the sync stream. Types that carry
 //! secrets do not implement `Debug`, so they cannot end up in logs.
-use domain::{ChannelId, IssueId, ProjectId, UserId, WorkspaceId, WorkspaceRole};
+use domain::{ChannelId, IssueId, PictureId, ProjectId, UserId, WorkspaceId, WorkspaceRole};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -122,6 +122,11 @@ pub struct MyWorkspace {
     pub name: String,
     pub slug: String,
     pub role: WorkspaceRole,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<PictureId>,
+    /// The number of its look, which is shown when it has no picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<u8>,
 }
 
 /// What `POST /attachments` stores a file on: an issue, the project itself as a document, or
@@ -265,6 +270,9 @@ pub struct EmailChoices {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewWorkspace {
     pub name: String,
+    /// The number of its look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<u8>,
 }
 
 /// `POST /api/v1/tokens`: a token that acts as the caller in one workspace.

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE users u SET picture_id = $1 FROM users old WHERE u.id = $2 AND old.id = u.id\n           RETURNING old.picture_id AS \"old?\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "old?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "picture_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "56b4beb91fcb7632d8dba160330c02dcecc59b2c05e170f1686edde1de84ac17"
+}

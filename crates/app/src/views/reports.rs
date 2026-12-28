@@ -573,14 +573,24 @@ pub(super) fn render(
             div()
                 .when(wide, |table| table.flex_grow(1.9).flex_basis(relative(0.)))
                 .min_w_0()
-                .child(motion::rise_over("reports-table-in", table, 50, 300)),
+                .child(motion::rise_over(
+                    "reports-table-in",
+                    table,
+                    50,
+                    motion::RISE,
+                )),
         )
         .child(
             div()
                 .when(wide, |donut| {
                     donut.flex_grow(1.).flex_basis(relative(0.)).min_w(px(300.))
                 })
-                .child(motion::rise_over("reports-donut-in", donut, 80, 300)),
+                .child(motion::rise_over(
+                    "reports-donut-in",
+                    donut,
+                    80,
+                    motion::RISE,
+                )),
         );
     Some(
         div()
@@ -607,10 +617,15 @@ pub(super) fn render(
                         "reports-totals-in",
                         totals(&report, width > THIN, &p),
                         0,
-                        300,
+                        motion::RISE,
                     ))
                     .child(toolbar)
-                    .child(motion::rise_over("reports-weeks-in", weeks, 0, 300))
+                    .child(motion::rise_over(
+                        "reports-weeks-in",
+                        weeks,
+                        0,
+                        motion::RISE,
+                    ))
                     .child(pair),
             )
             .into_any_element(),

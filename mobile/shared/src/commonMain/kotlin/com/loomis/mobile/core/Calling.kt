@@ -6,7 +6,11 @@ import com.loomis.mobile.ui.model.Invitee
 import com.loomis.mobile.ui.model.Link
 import com.loomis.mobile.ui.model.NotRung
 import com.loomis.mobile.ui.model.RingWent
+import com.loomis.mobile.ui.model.Show
+import com.loomis.mobile.ui.model.Shows
 import com.loomis.mobile.ui.model.VoiceData
+import com.loomis.mobile.ui.parts.Film
+import com.loomis.mobile.ui.parts.Reel
 import com.loomis.mobile.ui.parts.first
 import kotlin.time.Clock
 import kotlinx.coroutines.CompletableDeferred
@@ -29,6 +33,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -52,7 +58,21 @@ data class OwnCall(
     val held: Boolean = false,
     /** Nobody else was there for so long that Loomis asks whether they still are. */
     val alone: Boolean = false,
+    /** What the others see of this person, or are about to. */
+    val shows: Shows = Shows(),
+    /** The camera runs, and only this person sees it. */
+    val looks: Boolean = false,
+    /** It is the camera on this person's side. */
+    val front: Boolean = true,
+    /** Whose shared screens this phone shows. */
+    val watches: Set<String> = emptySet(),
 )
+
+private val Show.word: String get() = if (this == Show.Screen) "screen" else "camera"
+
+private val Show.verb: String get() = if (this == Show.Screen) "share your screen" else "use your camera"
+
+private val Shows.words: String get() = Show.entries.filter { it in this }.joinToString(" and ") { it.word }
 
 /** Something to say in passing. The call's own page [shows] some of it anyway. */
 class CallNews(val text: String, val shows: Boolean = false)
@@ -115,6 +135,9 @@ class Calling(
     private val thin = MutableStateFlow<Set<String>>(emptySet())
     val weak: StateFlow<Set<String>> = thin.asStateFlow()
 
+    private val reels = MutableStateFlow<Map<Reel, Film>>(emptyMap())
+    val films: StateFlow<Map<Reel, Film>> = reels.asStateFlow()
+
     private val unheard = Channel<CallNews>(16, BufferOverflow.DROP_OLDEST)
     val news: Flow<CallNews> = unheard.receiveAsFlow()
 
@@ -125,6 +148,16 @@ class Calling(
     private var visit: Job? = null
     private var room: Line? = null
     private var lonely: Lonely? = null
+    private var away = false
+
+    /** What happened behind a locked phone, to be said once somebody looks again. */
+    private var unsaid: String? = null
+
+    /** Asks for places and gives them back in the order they were pressed. */
+    private val places = Mutex()
+
+    /** When the server last gave a place: news from before that is not about it. */
+    private val placed = mutableMapOf<Show, Long>()
 
     /** The call on screen or in the ear goes on, so nothing else may cover it. */
     val runs: Boolean get() = call.value.let { it != null && it.stage != Stage.Over }
@@ -294,6 +327,8 @@ class Calling(
                 }
                 launch { room.talking.collect { loud.value = it } }
                 launch { room.weak.collect { thin.value = it } }
+                launch { room.films.collect { reels.value = it } }
+                launch { room.dropped.collect { ended(it) } }
                 launch { rights(channel, end) }
                 launch { company(channel, end) }
                 end.await().also { coroutineContext.cancelChildren() }
@@ -302,7 +337,12 @@ class Calling(
             this.room = null
             loud.value = emptyMap()
             thin.value = emptySet()
+            reels.value = emptyMap()
             room.leave()
+            // Nobody is shown to a room again without a new yes.
+            val shown = call.value?.shows
+            call.update { it?.copy(shows = Shows(), looks = false, watches = emptySet()) }
+            if (shown != null && shown != Shows()) say("The others no longer see your ${shown.words}")
         }
     }
 
@@ -327,6 +367,9 @@ class Calling(
                 val (old, new) = listOf(was, now).map { voice -> voice.seats.filter { !it.me }.map { it.person.id }.toSet() }
                 if ((new - old).isNotEmpty()) sound.play(Blip.SomeoneJoins) else if ((old - new).isNotEmpty()) sound.play(Blip.SomeoneLeaves)
             }
+            Show.entries.forEach { show -> if (was != null && taken(show, was, now)) hide(show).also { say("You can\u2019t ${show.verb} in this call any more", shows = true) } }
+            call.update { own -> own?.copy(watches = own.watches.intersect(now.seats.filter { it.shows.screen }.map { it.person.id }.toSet())) }
+            room?.watch(call.value?.watches.orEmpty())
             now.me?.mutedBy?.takeIf { was?.me?.mutedBy == null }?.let { by ->
                 say("$by muted you for everyone")
                 sound.play(Blip.Moved)
@@ -385,6 +428,7 @@ class Calling(
         val speaks = !now.muted && !now.held && voice?.maySpeak != false && me?.mutedBy == null && sound.allowed
         val deaf = now.soundOff || now.held || me?.soundOffBy != null
         room?.speak(speaks)
+        room?.rest(now.held || away)
         room?.loudness { user -> if (deaf || choices.silenced(user)) 0 else choices.percent(user) }
         if (told && room != null) tell(Call.InCall(now.channel, now.muted, now.soundOff))
     }
@@ -432,6 +476,92 @@ class Calling(
     fun silence(user: String, on: Boolean) {
         choices.silence(user, on)
         settle(told = false)
+    }
+
+    // --- cameras and screens
+
+    /** Shows this person what the camera sees, before anyone else does. Returns why that is not possible. */
+    fun look(front: Boolean = true): String? {
+        val now = call.value ?: return null
+        val room = room ?: return NOT_IN
+        if (loomis.openVoices.value[now.channel]?.mayShow != true) return "You can\u2019t turn on a camera in this call"
+        if (!room.look(front)) return "Loomis cannot use the camera. Close other apps that use it."
+        call.value = now.copy(looks = Show.Camera !in now.shows, front = front)
+        return null
+    }
+
+    /** As [show], for as long as it takes, wherever the person goes meanwhile. */
+    fun start(show: Show, refused: (String) -> Unit) {
+        scope.launch { show(show)?.let(refused) }
+    }
+
+    /** Lets the others see it, once the server gave a place. Returns why that is not possible. */
+    suspend fun show(show: Show): String? {
+        val now = call.value ?: return null
+        val room = room ?: return NOT_IN
+        call.value = now.copy(shows = now.shows.with(show, true), looks = now.looks && show != Show.Camera)
+        places.withLock { loomis.call(Call.Show(now.channel, show, true)).error }?.let { why ->
+            if (this.room === room) unshow(show)
+            return why
+        }
+        placed[show] = clock()
+        // Turned off again, or the call was left, while the server thought about it.
+        if (this.room !== room || call.value?.shows?.contains(show) != true) return null
+        if (room.show(show)) {
+            // Or while it began.
+            if (call.value?.shows?.contains(show) != true) room.hide(show)
+            return null
+        }
+        hide(show)
+        return "Your ${show.word} could not be sent. Try again in a moment."
+    }
+
+    fun hide(show: Show) {
+        val now = call.value ?: return
+        val shown = show in now.shows
+        unshow(show)
+        if (shown) scope.launch { places.withLock { loomis.call(Call.Show(now.channel, show, false)) } }
+    }
+
+    private fun unshow(show: Show) {
+        room?.hide(show)
+        call.update { it?.copy(shows = it.shows.with(show, false), looks = it.looks && show != Show.Camera) }
+    }
+
+    /** The phone itself ended it, as from its own bar. */
+    private fun ended(show: Show) {
+        if (call.value?.shows?.contains(show) != true) return
+        hide(show)
+        say("The others no longer see your ${show.word}")
+    }
+
+    /** The server took it away. What it says right after it gave a place may still be about the time before. */
+    private fun taken(show: Show, was: VoiceData, now: VoiceData): Boolean {
+        if (call.value?.shows?.contains(show) != true) return false
+        val lost = was.mayShow && !now.mayShow || was.me?.shows?.contains(show) == true && now.me?.shows?.contains(show) == false
+        return lost && clock() - (placed[show] ?: return false) > SETTLES_MS
+    }
+
+    /** Takes in someone's shared screen, or no longer. The call goes on either way. */
+    fun watch(user: String, on: Boolean) {
+        val now = call.value ?: return
+        call.value = now.copy(watches = if (on) now.watches + user else now.watches - user)
+        room?.watch(call.value?.watches.orEmpty())
+    }
+
+    /** Loomis is not in front: nobody looks into the camera, so it rests. */
+    fun away(on: Boolean) {
+        away = on
+        settle(told = false)
+        if (!on) unsaid?.let(::say)
+        if (!on) unsaid = null
+    }
+
+    /** Whoever locks the phone wants nobody to see it. */
+    fun locked() {
+        if (call.value?.shows?.screen != true) return
+        hide(Show.Screen)
+        unsaid = "The phone was locked, so the others no longer see your screen"
     }
 
     // --- ringing
@@ -494,6 +624,8 @@ class Calling(
         const val AGAIN_MS = 90_000L
         const val ADDED_MS = 10_000L
         const val LOOK_MS = 1_000L
+        const val SETTLES_MS = 3_000L
+        const val NOT_IN = "You are not in the call yet"
 
         /** The caller hears it ring this often, in seconds. */
         const val TONE_S = 4

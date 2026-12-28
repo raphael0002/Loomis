@@ -59,6 +59,13 @@ pub(super) struct Dialog {
     _events: [Subscription; 2],
 }
 
+impl Dialog {
+    /// Whether closing it would lose a note.
+    pub(super) fn typed(&self, cx: &gpui_kit::App) -> bool {
+        !self.note.read(cx).value().trim().is_empty()
+    }
+}
+
 /// Everywhere this person may pass `message` on to: whom they write with, the last first, then the
 /// channels, then everyone else.
 fn places(model: &client::Model, message: &MessageRow) -> Vec<Place> {
@@ -453,14 +460,11 @@ fn going(chosen: Vec<(To, String)>, page: &PageColors, cx: &mut Context<Workspac
 }
 
 fn foot(dialog: &Dialog, page: &PageColors, cx: &mut Context<Workspace>) -> Div {
-    let close = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
-        this.close_chat_popup(window, cx);
-    };
     div()
         .flex()
         .justify_end()
         .gap(px(8.))
-        .child(kit::button("forward-cancel", "Cancel", page, close, cx).child("Cancel"))
+        .child(kit::button("forward-cancel", "Cancel", page, kit::close, cx).child("Cancel"))
         .child(
             kit::primary("forward-send", "Forward", page, Workspace::forward, cx)
                 .track_focus(&dialog.ends.last)

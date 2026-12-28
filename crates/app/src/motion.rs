@@ -13,8 +13,11 @@ use gpui_kit::{
     Transformation, Window, div, prelude::*, radians, size, svg,
 };
 
-/// A screen, section or card arriving: the design's `up` keyframe, .35 s.
-pub(crate) const ENTER: Duration = Duration::from_millis(350);
+/// A screen or section arriving. Shorter than the design's .35 s, which made every change of page
+/// feel slow.
+pub(crate) const ENTER: Duration = Duration::from_millis(220);
+/// How long a card of a page rises, in milliseconds, after its delay.
+pub(crate) const RISE: u16 = 200;
 /// Popovers, the palette and pickers.
 pub(crate) const POPOVER: Duration = Duration::from_millis(150);
 /// Chevrons turning and other small state changes: the reference's .15 s.
@@ -151,9 +154,18 @@ pub(crate) fn pop_in(
         .with_animation(
             id,
             Animation::new(POPOVER).with_easing(ease_standard),
-            |el, t| el.opacity(t).relative().top(px(4.0 * (1.0 - t))),
+            |el, t| el.opacity(t).relative().top(px(-6.0 * (1.0 - t))),
         )
         .child(child)
+}
+
+/// A dialog's panel, which rises a little while [`overlay_in`] fades its scrim in.
+pub(crate) fn panel_in(
+    child: impl IntoElement + 'static,
+) -> gpui_kit::AnimationElement<gpui_kit::Div> {
+    enter("panel-in", div().max_w_full().child(child), |panel, t| {
+        panel.relative().top(px(14.0 * (1.0 - t)))
+    })
 }
 
 /// A dialog with its scrim arriving: the whole window fades in, so nothing shifts under it.

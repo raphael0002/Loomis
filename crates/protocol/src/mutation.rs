@@ -1,15 +1,15 @@
 //! Client write requests. The server validates, applies and acknowledges each one.
 use domain::{
-    AttachmentId, ChannelId, ChannelKind, CommentId, CycleId, Day, ExpenseId, Filter, Grouping,
-    Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkedMoves, MessageId,
-    MilestoneId, MilestoneKind, NotificationId, Notify, Order, PlanItem, Priority, ProjectId,
-    ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights, RingsFrom, RoleId, Shout, SortKey,
-    Span, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId, WorkflowStateId,
-    WorkspaceRole, Writers,
+    AttachmentId, ChannelId, ChannelKind, CommentId, CycleId, Day, ExpenseId, Filter, GitLinkId,
+    Grouping, Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkedMoves,
+    MessageId, MilestoneId, MilestoneKind, NotificationId, Notify, Order, PlanItem, Priority,
+    ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights, RingsFrom, RoleId,
+    Shout, SortKey, Span, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId,
+    WorkflowStateId, WorkspaceRole, Writers,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Billing, BudgetKind, Provider, WebhookKind};
+use crate::{Billing, BudgetKind, GitKind, GitState, Provider, WebhookKind};
 use uuid::Uuid;
 
 /// A credential on the wire: sent as a plain string, never printed by `Debug`, so a logged op
@@ -602,6 +602,24 @@ pub enum Op {
     /// Disconnects a repo (or, with `archived: false`, connects it again).
     ArchiveRepo {
         id: RepoId,
+        archived: bool,
+    },
+    /// Links a branch, pull request or commit of a connected repo to an issue by hand. The server
+    /// builds the address itself; GitHub's deliveries keep the link up to date from then on.
+    LinkGit {
+        id: GitLinkId,
+        issue: IssueId,
+        repo: RepoId,
+        kind: GitKind,
+        /// The branch name, pull request number or commit hash.
+        external: String,
+        title: String,
+        state: GitState,
+    },
+    /// Takes a link away from its issue (or, with `archived: false`, puts it back). Deliveries
+    /// never bring back one that was taken away.
+    ArchiveGitLink {
+        id: GitLinkId,
         archived: bool,
     },
     /// Makes a channel with the caller and `members` in it; `kind` is not `Direct`.

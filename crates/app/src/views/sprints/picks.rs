@@ -240,6 +240,11 @@ pub(in crate::views) fn bulk_bar(
         return None;
     }
     let page = tokens::page(p.mode);
+    let sprint = if this.backlog.is_some() {
+        "Move to\u{2026}"
+    } else {
+        "Sprint"
+    };
     let action = |id: &'static str, name: &'static str, icon: Icon, property: Property| {
         let button = ui::Button::new(id)
             .debug_selector(move || id.to_owned())
@@ -265,7 +270,7 @@ pub(in crate::views) fn bulk_bar(
         action("bulk-priority", "Priority", Icon::Bars, Property::Priority),
         action("bulk-assign", "Assign", Icon::User, Property::Assignee),
         action("bulk-due", "Due date", Icon::Calendar, Property::Due),
-        action("bulk-sprint", "Sprint", Icon::Bolt, Property::Cycle),
+        action("bulk-sprint", sprint, Icon::Bolt, Property::Cycle),
     ];
     let clear = glyph(
         "bulk-clear".into(),

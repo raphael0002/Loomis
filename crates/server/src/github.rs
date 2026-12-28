@@ -22,7 +22,7 @@ use domain::{
     pull_event, pull_refs,
 };
 use hmac::{Hmac, KeyInit, Mac};
-use protocol::{Change, GitLinkRow, Row};
+use protocol::{Change, Row};
 use serde::Deserialize;
 use sha2::Sha256;
 use sqlx::PgExecutor;
@@ -33,7 +33,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    db::{self, DbError, GitLinkRecord, RepoRecord, Tx},
+    db::{self, DbError, RepoRecord, Tx},
     http::AppState,
     mutate::stamp_sql,
     notices::{self, Notice},
@@ -52,9 +52,11 @@ static LARGE: Semaphore = Semaphore::const_new(LARGE_AT_ONCE);
 const FORM: &str = "application/x-www-form-urlencoded";
 /// Most links one delivery makes: it runs under the workspace's writer lock.
 const LINKS_MAX: usize = 250;
-const TITLE_MAX: usize = 300;
-const EXTERNAL_MAX: usize = 255;
+pub(crate) const TITLE_MAX: usize = 300;
+pub(crate) const EXTERNAL_MAX: usize = 255;
 const URL_MAX: usize = 500;
+/// Most bytes kept of how a pull request's checks stand; more checks than that are not counted.
+const RUNS_MAX: i32 = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 enum HookError {
@@ -433,6 +435,84 @@ struct Pull {
 struct Branch {
     #[serde(rename = "ref")]
     name: String,
+    #[serde(default)]
+    sha: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RunEvent {
+    check_run: Run,
+}
+
+#[derive(Deserialize)]
+struct Run {
+    name: String,
+    status: String,
+    #[serde(default)]
+    conclusion: Option<String>,
+    head_sha: String,
+    #[serde(default)]
+    pull_requests: Vec<RunPull>,
+}
+
+#[derive(Deserialize)]
+struct RunPull {
+    number: u64,
+    head: RunHead,
+}
+
+#[derive(Deserialize)]
+struct RunHead {
+    sha: String,
+}
+
+#[derive(Deserialize)]
+struct StatusEvent {
+    sha: String,
+    state: String,
+    context: String,
+}
+
+/// One check on one commit, and how it stands in the database's words.
+struct Check {
+    name: String,
+    commit: String,
+    /// The pull requests GitHub says the commit is the newest of.
+    pulls: Vec<String>,
+    stands: &'static str,
+}
+
+impl From<Run> for Check {
+    fn from(run: Run) -> Self {
+        let stands = match run.conclusion.as_deref() {
+            _ if run.status != "completed" => "running",
+            Some("success" | "neutral" | "skipped") => "passed",
+            _ => "failed",
+        };
+        let newest = |pull: &RunPull| pull.head.sha == run.head_sha;
+        let pulls = run.pull_requests.iter().filter(|pull| newest(pull));
+        Self {
+            pulls: pulls.map(|pull| pull.number.to_string()).collect(),
+            name: run.name,
+            commit: run.head_sha,
+            stands,
+        }
+    }
+}
+
+impl From<StatusEvent> for Check {
+    fn from(status: StatusEvent) -> Self {
+        Self {
+            name: status.context,
+            commit: status.sha,
+            pulls: Vec::new(),
+            stands: match status.state.as_str() {
+                "pending" => "running",
+                "success" => "passed",
+                _ => "failed",
+            },
+        }
+    }
 }
 
 /// A commit whose message names issues.
@@ -449,6 +529,7 @@ enum Event {
     },
     Push(Vec<Naming>),
     Pull(Box<PullEvent>),
+    Check(Check),
     /// `ping`, tags and every event Loomis does not act on.
     Ignored,
 }
@@ -471,6 +552,14 @@ fn parse(event: &str, body: &[u8]) -> Result<Event, HookError> {
             Event::Push(found.commits.iter().filter_map(naming).collect())
         }
         "pull_request" => Event::Pull(serde_json::from_slice(body).map_err(json)?),
+        "check_run" => {
+            let found: RunEvent = serde_json::from_slice(body).map_err(json)?;
+            Event::Check(found.check_run.into())
+        }
+        "status" => {
+            let found: StatusEvent = serde_json::from_slice(body).map_err(json)?;
+            Event::Check(found.into())
+        }
         _ => Event::Ignored,
     })
 }
@@ -487,7 +576,7 @@ fn naming(commit: &Commit) -> Option<Naming> {
 }
 
 /// `name` as one path of a URL: unreserved bytes and `/` kept, the rest percent-encoded.
-fn url_path(name: &str) -> String {
+pub(crate) fn url_path(name: &str) -> String {
     name.bytes()
         .fold(String::with_capacity(name.len()), |mut out, byte| {
             if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
@@ -503,7 +592,7 @@ fn url_path(name: &str) -> String {
 }
 
 /// A full commit id: 40 hex digits (SHA-1) or 64 (SHA-256).
-fn commit_id(id: &str) -> bool {
+pub(crate) fn commit_id(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -536,6 +625,26 @@ struct Open {
     place: SortKey,
 }
 
+struct OpenRecord {
+    id: Uuid,
+    state_id: Uuid,
+    category: String,
+    sort_key: String,
+}
+
+impl TryFrom<OpenRecord> for Open {
+    type Error = DbError;
+
+    fn try_from(record: OpenRecord) -> Result<Self, DbError> {
+        Ok(Self {
+            id: IssueId::from_uuid(record.id),
+            state: WorkflowStateId::from_uuid(record.state_id),
+            category: db::category(&record.category)?,
+            place: place(record.sort_key)?,
+        })
+    }
+}
+
 /// What a link remembers of the move its pull request made.
 struct Moved {
     from: Option<Uuid>,
@@ -550,6 +659,7 @@ impl Apply {
             Event::Branch { name, created } => self.branch(&name, created).await,
             Event::Push(commits) => self.push(commits).await,
             Event::Pull(pull) => self.pull(&pull).await,
+            Event::Check(check) => self.check(&check).await,
             Event::Ignored => Ok(()),
         }
     }
@@ -565,12 +675,46 @@ impl Apply {
         refs
     }
 
+    /// The live issues a branch or pull request concerns, each with whether it closes the issue:
+    /// those `refs` name, then those that carry its link without being named.
+    async fn concerned(
+        &mut self,
+        kind: &str,
+        external: &str,
+        refs: Vec<IssueRef>,
+    ) -> Result<Vec<(Open, bool)>, HookError> {
+        let mut issues = Vec::new();
+        for found in self.ours(refs) {
+            if let Some(issue) = self.issue(found.number).await? {
+                issues.push((issue, found.closes));
+            }
+        }
+        let named: Vec<Uuid> = issues.iter().map(|(issue, _)| issue.id.as_uuid()).collect();
+        let carrying = sqlx::query_as!(
+            OpenRecord,
+            "SELECT i.id, i.state_id, s.category, s.sort_key FROM git_links l \
+             JOIN issues i ON i.id = l.issue_id JOIN workflow_states s ON s.id = i.state_id \
+             WHERE l.repo_id = $1 AND l.kind = $2 AND l.external = $3 \
+               AND l.archived_at IS NULL AND i.archived_at IS NULL AND i.id <> ALL ($4) \
+             ORDER BY i.id LIMIT $5",
+            self.repo.as_uuid(),
+            kind,
+            external,
+            &named,
+            i64::try_from(self.budget).unwrap_or(i64::MAX)
+        )
+        .fetch_all(&mut *self.tx)
+        .await?;
+        self.budget -= carrying.len();
+        for record in carrying {
+            issues.push((record.try_into()?, false));
+        }
+        Ok(issues)
+    }
+
     async fn branch(&mut self, name: &str, created: bool) -> Result<(), HookError> {
         let url = format!("{}/tree/{}", self.home, url_path(name));
-        for found in self.ours(issue_refs(name)) {
-            let Some(issue) = self.issue(found.number).await? else {
-                continue;
-            };
+        for (issue, _) in self.concerned("branch", name, issue_refs(name)).await? {
             let link = Link {
                 kind: "branch",
                 external: name,
@@ -642,10 +786,7 @@ impl Apply {
             draft: pull.draft,
             into_default: pull.base.name == event.repository.default_branch,
         };
-        for found in self.ours(named) {
-            let Some(issue) = self.issue(found.number).await? else {
-                continue;
-            };
+        for (issue, closes) in self.concerned("pull", &number, named).await? {
             let link = Link {
                 kind: "pull",
                 external: &number,
@@ -659,6 +800,9 @@ impl Apply {
             let Some((id, moved)) = self.link(&issue, &link).await? else {
                 continue;
             };
+            if let Some(commit) = pull.head.sha.as_deref() {
+                self.newest(id, commit, link.updated_at).await?;
+            }
             sqlx::query!(
                 "UPDATE git_links SET github_updated_at = \
                      GREATEST(github_updated_at, $2::text::timestamptz) WHERE id = $1",
@@ -679,7 +823,7 @@ impl Apply {
             if let Some(kind) = told {
                 self.tell(issue.id, kind).await?;
             }
-            let step = pull_event(&delivery, found.closes, new)
+            let step = pull_event(&delivery, closes, new)
                 .and_then(|git_event| automation(git_event, issue.category));
             let Some(step) = step else {
                 continue;
@@ -703,6 +847,77 @@ impl Apply {
         Ok(())
     }
 
+    /// Notes the newest commit of a pull request; the checks of the one before no longer count.
+    async fn newest(
+        &mut self,
+        link: Uuid,
+        commit: &str,
+        updated_at: Option<&str>,
+    ) -> Result<(), HookError> {
+        if !commit_id(commit) {
+            return Ok(());
+        }
+        let checked = sqlx::query_scalar!(
+            r#"UPDATE git_links l SET head = $2, runs = '{}', checks = NULL
+               FROM (SELECT id, checks FROM git_links WHERE id = $1) old
+               WHERE l.id = old.id AND l.head IS DISTINCT FROM $2
+                 AND (l.github_updated_at > $3::text::timestamptz) IS NOT TRUE
+               RETURNING old.checks IS NOT NULL AS "checked!""#,
+            link,
+            commit,
+            updated_at
+        )
+        .fetch_optional(&mut *self.tx)
+        .await?;
+        if checked == Some(true) {
+            self.say(link, "update").await?;
+        }
+        Ok(())
+    }
+
+    /// Notes how one check stands on every pull request whose newest commit it ran on.
+    async fn check(&mut self, check: &Check) -> Result<(), HookError> {
+        if !commit_id(&check.commit) {
+            return Ok(());
+        }
+        let name: String = check.name.chars().take(EXTERNAL_MAX).collect();
+        let changed = sqlx::query_scalar!(
+            r#"WITH told AS (
+                   SELECT id, checks, runs || jsonb_build_object($3::text, $4::text) AS runs
+                   FROM git_links
+                   WHERE repo_id = $1 AND kind = 'pull'
+                     AND (head = $2 OR (head IS NULL AND external = ANY ($5)))
+                     AND pg_column_size(runs) < $6
+                   FOR UPDATE)
+               UPDATE git_links l SET head = $2, runs = told.runs,
+                   checks = CASE
+                       WHEN jsonb_path_exists(told.runs, '$.* ? (@ == "failed")') THEN 'failed'
+                       WHEN jsonb_path_exists(told.runs, '$.* ? (@ == "running")') THEN 'running'
+                       ELSE 'passed'
+                   END
+               FROM told WHERE l.id = told.id
+               RETURNING CASE WHEN l.checks IS DISTINCT FROM told.checks THEN l.id END AS id"#,
+            self.repo.as_uuid(),
+            check.commit,
+            name,
+            check.stands,
+            &check.pulls,
+            RUNS_MAX
+        )
+        .fetch_all(&mut *self.tx)
+        .await?;
+        for link in changed.into_iter().flatten() {
+            self.say(link, "update").await?;
+        }
+        Ok(())
+    }
+
+    /// Sends a link as it now stands.
+    async fn say(&mut self, link: Uuid, op: &str) -> Result<(), HookError> {
+        let row = db::git_link(&mut *self.tx, link).await?;
+        self.log(Row::GitLink(row), link, op).await
+    }
+
     /// Where a closed pull request puts its issue back: the state the issue's pull requests moved
     /// it from (this one's own move, or a sibling's when this one opened after the move), if
     /// nobody moved the issue since, no other pull request for it is open and none was merged
@@ -720,7 +935,8 @@ impl Apply {
             Some(from) => Some(from),
             None => sqlx::query_scalar!(
                 "SELECT moved_from FROM git_links WHERE issue_id = $1 AND kind = 'pull' \
-                 AND moved_to = $2 AND moved_from IS NOT NULL LIMIT 1",
+                 AND moved_to = $2 AND moved_from IS NOT NULL \
+                 AND archived_at IS NULL LIMIT 1",
                 issue.id.as_uuid(),
                 issue.state.as_uuid()
             )
@@ -733,7 +949,7 @@ impl Apply {
         };
         let others = sqlx::query_scalar!(
             r#"SELECT EXISTS (SELECT 1 FROM git_links WHERE issue_id = $1 AND kind = 'pull'
-                   AND id <> $2 AND (state IN ('open', 'draft') OR (state = 'merged'
+                   AND id <> $2 AND archived_at IS NULL AND (state IN ('open', 'draft') OR (state = 'merged'
                        AND updated_at > (SELECT max(created_at) FROM activity
                                          WHERE issue_id = $1 AND field = 'state')))) AS "holds!""#,
             issue.id.as_uuid(),
@@ -748,7 +964,8 @@ impl Apply {
         let Ok(number) = i32::try_from(number) else {
             return Ok(None);
         };
-        let found = sqlx::query!(
+        let found = sqlx::query_as!(
+            OpenRecord,
             "SELECT i.id, i.state_id, s.category, s.sort_key FROM issues i \
              JOIN workflow_states s ON s.id = i.state_id \
              WHERE i.project_id = $1 AND i.number = $2 AND i.archived_at IS NULL",
@@ -757,16 +974,7 @@ impl Apply {
         )
         .fetch_optional(&mut *self.tx)
         .await?;
-        found
-            .map(|row| {
-                Ok(Open {
-                    id: IssueId::from_uuid(row.id),
-                    state: WorkflowStateId::from_uuid(row.state_id),
-                    category: db::category(&row.category)?,
-                    place: place(row.sort_key)?,
-                })
-            })
-            .transpose()
+        Ok(found.map(Open::try_from).transpose()?)
     }
 
     /// The project's state an automation sends issues to: the first live one of its category,
@@ -815,8 +1023,9 @@ impl Apply {
     }
 
     /// Creates the link or refreshes what changed; returns its id and the move its pull request
-    /// made. `None`, and nothing written, for a name or address too long to keep. A delivery older
-    /// than what the link already says changes nothing.
+    /// made. `None` for a link a person took away, which stays up to date but moves nothing, and,
+    /// with nothing written, for a name or address too long to keep. A delivery older than what
+    /// the link already says changes nothing.
     async fn link(
         &mut self,
         issue: &Open,
@@ -842,7 +1051,7 @@ impl Apply {
                        IS DISTINCT FROM (EXCLUDED.title, EXCLUDED.url, EXCLUDED.state)
                      AND (git_links.github_updated_at > $12::text::timestamptz) IS NOT TRUE
                RETURNING id, (xmax = 0) AS "inserted!", moved_from, moved_to,
-                   (extract(epoch FROM updated_at) * 1000)::bigint AS "updated_ms!""#,
+                   archived_at IS NOT NULL AS "archived!""#,
             Uuid::now_v7(),
             self.workspace.as_uuid(),
             self.project.as_uuid(),
@@ -860,8 +1069,9 @@ impl Apply {
         .await?;
         let Some(found) = changed else {
             let same = sqlx::query!(
-                "SELECT id, state, moved_from, moved_to FROM git_links \
-                 WHERE issue_id = $1 AND repo_id = $2 AND kind = $3 AND external = $4",
+                r#"SELECT id, state, moved_from, moved_to, archived_at IS NOT NULL AS "archived!"
+                   FROM git_links
+                   WHERE issue_id = $1 AND repo_id = $2 AND kind = $3 AND external = $4"#,
                 issue.id.as_uuid(),
                 self.repo.as_uuid(),
                 link.kind,
@@ -874,28 +1084,16 @@ impl Apply {
                 to: same.moved_to,
                 outdated: same.state != link.state,
             };
-            return Ok(Some((same.id, moved)));
+            return Ok((!same.archived).then_some((same.id, moved)));
         };
-        let row = GitLinkRow::try_from(GitLinkRecord {
-            id: found.id,
-            issue_id: issue.id.as_uuid(),
-            project_id: self.project.as_uuid(),
-            repo_id: self.repo.as_uuid(),
-            kind: link.kind.to_owned(),
-            external: link.external.to_owned(),
-            title,
-            url: link.url.to_owned(),
-            state: link.state.to_owned(),
-            updated_ms: found.updated_ms,
-        })?;
         let op = if found.inserted { "insert" } else { "update" };
-        self.log(Row::GitLink(row), found.id, op).await?;
+        self.say(found.id, op).await?;
         let moved = Moved {
             from: found.moved_from,
             to: found.moved_to,
             outdated: false,
         };
-        Ok(Some((found.id, moved)))
+        Ok((!found.archived).then_some((found.id, moved)))
     }
 
     /// Moves `issue` to the end of `target` as an integration; false when there is nowhere to go.

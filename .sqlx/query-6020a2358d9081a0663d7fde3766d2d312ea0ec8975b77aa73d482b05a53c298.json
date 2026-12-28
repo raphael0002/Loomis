@@ -1,29 +1,28 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT moved_from FROM git_links WHERE issue_id = $1 AND kind = 'pull' AND moved_to = $2 AND moved_from IS NOT NULL LIMIT 1",
+  "query": "SELECT issue_id FROM git_links WHERE id = $1 FOR UPDATE",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "moved_from",
+        "name": "issue_id",
         "type_info": "Uuid",
         "origin": {
           "Table": {
             "table": "git_links",
-            "name": "moved_from"
+            "name": "issue_id"
           }
         }
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid",
         "Uuid"
       ]
     },
     "nullable": [
-      true
+      false
     ]
   },
-  "hash": "dd7f6d020624248b09a3bdbc05e2a2ec42581155c3ab10ed93dbcfd14a5a111b"
+  "hash": "6020a2358d9081a0663d7fde3766d2d312ea0ec8975b77aa73d482b05a53c298"
 }

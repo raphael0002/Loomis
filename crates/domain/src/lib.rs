@@ -57,8 +57,9 @@ pub use comment::{
 pub use cycles::{
     BacklogHealth, BacklogOrder, CYCLE_DAYS_MAX, CYCLE_GOAL_MAX, CYCLE_NAME_MAX, CyclePhase,
     SprintPoints, backlog_rank, behind_tenths, can_complete, cycle_dates, cycle_goal, cycle_name,
-    held_days, ideal_remaining, ideal_tenths, in_backlog, over_capacity, overlaps, phase,
-    plan_target, rounded_percent, sprint_day, sprints_left, unfinished, velocity_tenths,
+    held_days, ideal_remaining, ideal_tenths, in_backlog, next_sprint_start, over_capacity,
+    overlaps, phase, plan_target, rounded_percent, sprint_day, sprints_left, unfinished,
+    velocity_tenths,
 };
 pub use day::{Day, parse_day};
 pub use error::DomainError;
@@ -80,8 +81,9 @@ pub use home::{
 };
 pub use id::{
     AttachmentId, ChannelId, CommentId, CycleId, ExpenseId, GitLinkId, InvitationId, IssueId,
-    LabelId, MessageId, MilestoneId, NotificationId, ProjectId, RateId, RecurringId, RepoId,
-    RoleId, TemplateId, TimeEntryId, UserId, ViewId, WebhookId, WorkflowStateId, WorkspaceId,
+    LabelId, MessageId, MilestoneId, NotificationId, PictureId, ProjectId, RateId, RecurringId,
+    RepoId, RoleId, TemplateId, TimeEntryId, UserId, ViewId, WebhookId, WorkflowStateId,
+    WorkspaceId,
 };
 pub use import::{
     Export, ImportFormat, ImportedIssue, Record, csv_cell, csv_rows, import, import_format,
@@ -153,7 +155,7 @@ pub use schedule::{
     Calendar, LINK_GAP_MAX, LINK_OVERLAP_MAX, Link, LinkRule, LinkedMoves, Overrun, PlanItem,
     Planned, Schedule, first_overrun,
 };
-pub use sort_key::{SortKey, place};
+pub use sort_key::{SortKey, arrange, place};
 pub use status::{
     Choice, ChosenStatus, IDLE_AWAY_S, OFFLINE_AFTER_MS, POCKET_GONE_S, Presence, QUICK_STATUS,
     STATUS_MAX_MS, STATUS_TEXT_MAX, Shown, Whereabouts,
@@ -176,6 +178,7 @@ pub use view::{
 };
 pub use webhook::{HOOK_URL_MAX, hook_url};
 pub use workspace::{
-    IDLE_DAYS, WORKSPACE_NAME_MAX, WORKSPACES_OWNED_MAX, can_create_workspace, can_keep_only,
-    opens_with, valid_idle_days, workspace_name, workspace_slug,
+    IDLE_DAYS, Look, WORKSPACE_COLOURS, WORKSPACE_LOOKS, WORKSPACE_NAME_MAX, WORKSPACES_OWNED_MAX,
+    can_create_workspace, can_keep_only, opens_with, usual_look, valid_idle_days, workspace_look,
+    workspace_name, workspace_slug,
 };

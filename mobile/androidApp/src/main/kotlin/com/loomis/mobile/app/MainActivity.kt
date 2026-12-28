@@ -74,12 +74,14 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         app.inFront = true
+        app.calling.away(false)
         app.alerts.look()
         app.alerts.clear()
     }
 
     override fun onStop() {
         app.inFront = false
+        app.calling.away(true)
         super.onStop()
     }
 

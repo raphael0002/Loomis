@@ -3,7 +3,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use domain::{NAME_MAX, UserId, WorkspaceId};
+use domain::{NAME_MAX, PictureId, UserId, WorkspaceId};
 use protocol::{
     Change, ClosedWorkspace, Me, MyWorkspace, Provider, Row, SessionRow, SignInRequest,
     StatementRequest, Tokens,
@@ -977,7 +977,7 @@ pub(crate) async fn me(pool: &PgPool, user: UserId) -> Result<Me, AuthError> {
         .execute(&mut *tx)
         .await?;
     let memberships = sqlx::query!(
-        "SELECT w.id, w.name, w.slug, m.role FROM memberships m \
+        "SELECT w.id, w.name, w.slug, w.picture_id, w.look, m.role FROM memberships m \
          JOIN workspaces w ON w.id = m.workspace_id \
          WHERE m.user_id = $1 AND m.status = 'active' ORDER BY w.name",
         user.as_uuid()
@@ -1011,6 +1011,8 @@ pub(crate) async fn me(pool: &PgPool, user: UserId) -> Result<Me, AuthError> {
                 name: m.name,
                 slug: m.slug,
                 role: db::workspace_role(&m.role)?,
+                picture: m.picture_id.map(PictureId::from_uuid),
+                look: m.look.map(db::look).transpose()?,
             })
         })
         .collect::<Result<_, DbError>>()?;

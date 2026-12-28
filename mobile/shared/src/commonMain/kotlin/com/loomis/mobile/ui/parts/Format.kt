@@ -1,8 +1,10 @@
 package com.loomis.mobile.ui.parts
 
 import com.loomis.mobile.ui.model.Person
+import com.loomis.mobile.ui.model.Plan
 import com.loomis.mobile.ui.model.Presence
 import com.loomis.mobile.ui.model.Priority
+import com.loomis.mobile.ui.model.Reach
 import com.loomis.mobile.ui.model.Reaction
 import com.loomis.mobile.ui.model.Status
 import kotlin.math.abs
@@ -52,6 +54,24 @@ internal fun dueDay(day: Int, today: Int): String = when (day - today) {
     1 -> "Tomorrow"
     else -> shortDay(day, today)
 }
+
+/** "Jan 5, in 8 days", "Jan 5, today", "Jan 5, 3 days late": the day something is planned for. */
+internal fun planDay(day: Int, today: Int): String {
+    val left = day - today
+    val far = if (left == 0) "today" else if (left > 0) "in ${count(left, "day")}" else "${count(-left, "day")} late"
+    return "${shortDay(day, today)}, $far"
+}
+
+/** When a milestone or a release is planned for, or went out. */
+internal fun Plan.whenWords(today: Int): String = when {
+    released != null -> "Released ${shortDay(released, today)}"
+    day == null -> "No date"
+    reach == Reach.Reached -> shortDay(day, today)
+    else -> planDay(day, today)
+}
+
+/** "6 of 10 tasks done". */
+internal fun Plan.doneWords(): String = if (total == 0) (if (released != null) "No tasks" else "No tasks yet") else "$done of ${count(total, "task")} done"
 
 /** "Tomorrow, 5:00 pm", or the day alone when no time was given. */
 internal fun dueAt(day: Int, minute: Int?, here: Here): String =

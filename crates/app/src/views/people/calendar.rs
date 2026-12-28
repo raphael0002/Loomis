@@ -11,6 +11,7 @@ use protocol::{CalendarRow, Op};
 use super::{
     super::{
         Workspace,
+        confirm::{self, Question},
         panel::Aim,
         picker::{Picker, Typed, Value},
         planning::{WEEKDAYS, full_date, plain, today},
@@ -50,6 +51,23 @@ impl Workspace {
         if let Some(step) = self.edit(vec![op], cx) {
             self.show_undo(done, step, cx);
         }
+    }
+
+    fn ask_to_remove_day_off(day: Day, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let question = Question {
+            title: format!("Remove the day off \u{201c}{name}\u{201d}?"),
+            text: format!(
+                "{} counts as a normal day again for everyone. You can add it back.",
+                full_date(day)
+            ),
+            verb: "Remove day off",
+            icon: Icon::Trash,
+        };
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            let op = Op::SetDayOff { day, name: None };
+            this.change_calendar(op, format!("{name} removed"), cx);
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     fn toggle_work_day(&mut self, at: usize, cx: &mut Context<Self>) {
@@ -208,12 +226,8 @@ pub(super) fn section(
         line.when(may, |line| {
             let label = format!("Remove {}", off.name);
             let id = format!("remove-day-off-{at}");
-            let remove = move |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| {
-                let op = Op::SetDayOff {
-                    day: off.day,
-                    name: None,
-                };
-                this.change_calendar(op, format!("{} removed", off.name), cx);
+            let remove = move |_: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+                Workspace::ask_to_remove_day_off(off.day, off.name.clone(), window, cx);
             };
             line.child(kit::button(id, label, page, remove, cx).child("Remove"))
         })

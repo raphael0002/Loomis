@@ -43,6 +43,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Event
@@ -64,6 +65,7 @@ import com.loomis.mobile.ui.parts.LocalBottomSpace
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Title
+import com.loomis.mobile.ui.parts.WorkspaceMark
 import com.loomis.mobile.ui.parts.arrives
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.pulses
@@ -90,12 +92,24 @@ enum class TaskView(val title: String) { Mine("Mine"), Board("Board"), Timeline(
 sealed interface Over {
     data object Account : Over
     data object Email : Over
+
+    /** This person's picture, or what stands for the [workspace]. */
+    data class Portrait(val workspace: Boolean) : Over
     data object Status : Over
     data class Make(val time: Boolean) : Over
     data class Menu(val task: Task, val page: Boolean = false, val archived: Boolean = false) : Over
     data class Edit(val task: Task, val field: Field) : Over
     data class Share(val task: Task) : Over
     data class Facts(val project: ProjectRef) : Over
+
+    /** Which milestone or release a task is in. */
+    data class PlanOf(val task: Task, val kind: PlanKind) : Over
+
+    /** One milestone or release: how it stands, its tasks, and what can be done with it. */
+    data class Plan(val project: String, val id: String) : Over
+
+    /** A new one, for the task [into] when that asked for it. */
+    data class NewPlan(val project: String, val kind: PlanKind, val into: Task? = null) : Over
     data object People : Over
     data object Saved : Over
     data object NewChannel : Over
@@ -107,6 +121,9 @@ sealed interface Over {
     data class Invite(val channel: String) : Over
     data class Someone(val user: String, val channel: String?) : Over
     data object Outputs : Over
+
+    /** What the own camera sees. */
+    data object Camera : Over
     data object RingsFrom : Over
 
     /** Someone who is away or not to be disturbed, before they are called, or rung [into] a channel's call. */
@@ -123,6 +140,9 @@ interface Go {
     fun timer()
     fun tab(tab: Tab)
     fun project(id: String, view: TaskView)
+
+    /** The milestones and releases of a project. */
+    fun plans(project: String)
     fun spot(spot: Spot, day: Int? = null)
 
     /** One sheet at a time: from within another, it waits until that one has gone. */
@@ -138,6 +158,10 @@ interface Go {
     fun call()
     fun leaveCall()
 
+    /** Someone's shared screen on the whole phone, and from there back to the call. */
+    fun watch(user: String)
+    fun leaveWatch()
+
     /** Calls someone, after a question where they may not want that. */
     fun dial(person: Person, status: Presence)
     fun invite(channel: String, one: Invitee)
@@ -148,6 +172,9 @@ val LocalSession = staticCompositionLocalOf<Session.SignedIn> { error("not signe
 
 /** Tasks that were opened, the latest first. */
 internal val LocalRecent = staticCompositionLocalOf { mutableStateListOf<Task>() }
+
+/** Comments that were begun on tasks and not sent: they are there again when the task is. */
+internal val LocalUnsent = staticCompositionLocalOf { mutableMapOf<String, String>() }
 
 /** Goes up when the tab in view is pressed again: its page returns to the top. */
 internal val LocalTop = compositionLocalOf { 0 }
@@ -166,6 +193,7 @@ internal fun TabPage(
     list: LazyListState = rememberLazyListState(),
     fresh: Any = Unit,
     scrolls: Boolean = true,
+    bottom: Dp = LocalBottomSpace.current,
     content: LazyListScope.() -> Unit,
 ) {
     val top = LocalTop.current
@@ -184,7 +212,7 @@ internal fun TabPage(
             LazyColumn(
                 Modifier.fillMaxSize(),
                 list,
-                PaddingValues(top = status, bottom = LocalBottomSpace.current),
+                PaddingValues(top = status, bottom = bottom),
                 userScrollEnabled = scrolls,
             ) {
                 item("who") { Who() }
@@ -209,6 +237,7 @@ private fun Who() {
             Alignment.CenterVertically,
         ) {
             Avatar(session.me, size = 34.dp)
+            WorkspaceMark(session.mark, size = 20.dp)
             Text(session.workspaceName, color = LoomisTheme.colors.text2, style = type(14f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         IconAction(Icons.Search, "Search", go::search, size = 22.dp)
@@ -217,13 +246,12 @@ private fun Who() {
 
 /** The head of a page over the tabs. */
 @Composable
-internal fun PageHead(line: Boolean = false, end: @Composable () -> Unit = { }, middle: @Composable RowScope.() -> Unit) {
-    val go = LocalGo.current
+internal fun PageHead(line: Boolean = false, onBack: () -> Unit = LocalGo.current::back, end: @Composable () -> Unit = { }, middle: @Composable RowScope.() -> Unit) {
     Row(
         (if (line) Modifier.underline() else Modifier).fillMaxWidth().statusBarsPadding().padding(start = 8.dp, end = 8.dp, bottom = if (line) 8.dp else 4.dp).heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconAction(Icons.Back, "Back", go::back)
+        IconAction(Icons.Back, "Back", onBack)
         middle()
         end()
     }

@@ -744,14 +744,16 @@ pub(super) fn render(
                     cx,
                 ),
                 0,
-                300,
+                motion::RISE,
             ))
             .children(shown.map(|m| {
                 let weekly = weekly_card(m, shown_weeks, width <= THIN, &p, window, cx);
                 let looks = looks::looks_card(findings, (project, &screen.dismissed), &p, cx);
                 let cells = [
-                    motion::rise_over("insights-weekly-in", weekly, 0, 300).into_any_element(),
-                    motion::rise_over("insights-looks-in", looks, 40, 300).into_any_element(),
+                    motion::rise_over("insights-weekly-in", weekly, 0, motion::RISE)
+                        .into_any_element(),
+                    motion::rise_over("insights-looks-in", looks, 40, motion::RISE)
+                        .into_any_element(),
                 ];
                 row([1.9, 1.], width, cells)
             }))
@@ -759,8 +761,9 @@ pub(super) fn render(
                 let flow = charts::flow_card(&ready.flow, shown_weeks, &p, window, cx);
                 let finish = charts::finish_card(&ready.done, shown_weeks, &p, window, cx);
                 let cells = [
-                    motion::rise_over("insights-flow-in", flow, 0, 300).into_any_element(),
-                    motion::rise_over("insights-finish-in", finish, 40, 300).into_any_element(),
+                    motion::rise_over("insights-flow-in", flow, 0, motion::RISE).into_any_element(),
+                    motion::rise_over("insights-finish-in", finish, 40, motion::RISE)
+                        .into_any_element(),
                 ];
                 column.child(row([1., 1.], width, cells))
             });
@@ -814,9 +817,9 @@ fn where_row(
     let people = stages::people_card(&ready.people, project.is_some(), p);
     let split = split::split_card(&ready.split, (project, donut::Look::Beside), p, window, cx);
     let cells = [
-        motion::rise_over("insights-stages-in", stages, 70, 300).into_any_element(),
-        motion::rise_over("insights-people-in", people, 100, 300).into_any_element(),
-        motion::rise_over("insights-split-in", split, 130, 300).into_any_element(),
+        motion::rise_over("insights-stages-in", stages, 70, motion::RISE).into_any_element(),
+        motion::rise_over("insights-people-in", people, 100, motion::RISE).into_any_element(),
+        motion::rise_over("insights-split-in", split, 130, motion::RISE).into_any_element(),
     ];
     row([1., 1., 1.], width, cells)
 }

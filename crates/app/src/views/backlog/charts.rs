@@ -6,7 +6,7 @@ use gpui_kit::{App, Div, Stateful, Window, div, prelude::*};
 
 use super::{
     super::{Workspace, insights::week_starts, planning::date_text},
-    Item, KINDS, Kind, Planned, count, points,
+    Item, KINDS, Kind, Plan, count,
 };
 use crate::{
     components::charts::{
@@ -175,25 +175,34 @@ fn split_card(
     )
 }
 
-/// Both cards, between the figures and the lists.
+/// Both cards, under the figures.
 pub(super) fn render(
     this: &Workspace,
     project: ProjectId,
-    (target, backlog): (Option<&Planned>, &[Item]),
-    (velocity, width): (Option<u32>, f32),
+    plan: &Plan,
+    width: f32,
     p: &Palette,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
     let model = this.engine.model();
-    let (planned, elsewhere) = target.map_or((&[][..], 0), |t| (&t.items[..], t.elsewhere));
-    let all = elsewhere + points(planned) + points(backlog);
-    let size = size_card(project, (all, velocity), (&model, width), p, window, cx);
-    let items: Vec<&Item> = planned.iter().chain(backlog).collect();
+    let items: Vec<&Item> = (plan.items().map(AsRef::as_ref))
+        .filter(|item: &&Item| !item.done)
+        .collect();
+    let all = items.iter().filter_map(|item| item.points);
+    let all = all.map(u32::from).sum();
+    let size = size_card(
+        project,
+        (all, plan.capacity),
+        (&model, width),
+        p,
+        window,
+        cx,
+    );
     let split = split_card(project, &items, p, window, cx);
     let cells = [
-        motion::rise_over("backlog-size-in", size, 0, 300).into_any_element(),
-        motion::rise_over("backlog-split-in", split, 40, 300).into_any_element(),
+        motion::rise_over("backlog-size-in", size, 0, motion::RISE).into_any_element(),
+        motion::rise_over("backlog-split-in", split, 40, motion::RISE).into_any_element(),
     ];
     row([1.9, 1.], width, cells)
 }

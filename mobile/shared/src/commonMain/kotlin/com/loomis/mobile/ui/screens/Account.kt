@@ -36,7 +36,6 @@ import com.loomis.mobile.ui.parts.Alerts
 import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.Icons
-import com.loomis.mobile.ui.parts.Letters
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.LocalPhone
@@ -48,6 +47,7 @@ import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SheetRows
 import com.loomis.mobile.ui.parts.WideButton
+import com.loomis.mobile.ui.parts.WorkspaceMark
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.LocalHaptics
@@ -82,7 +82,6 @@ internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
             if (session.waiting == 0) "Sign out" else "Sign out anyway",
             { actions.send(Call.SignOut) },
             onClosed,
-            no = "Stay signed in",
         )
     }
     Sheet(session.me.name, onClosed) { close ->
@@ -91,11 +90,20 @@ internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
                 go.open(Over.Status)
                 close()
             }
+            SheetRow("Your picture", if (session.me.picture == null) "People see your initials" else "Change or remove it") {
+                go.open(Over.Portrait(workspace = false))
+                close()
+            }
+            if (session.dresses) {
+                SheetRow("Workspace picture", "A picture or a shape for ${session.workspaceName}") {
+                    go.open(Over.Portrait(workspace = true))
+                    close()
+                }
+            }
             session.workspaces.forEach { workspace ->
                 val here = workspace.id == session.workspace
                 SheetRow(workspace.name, chosen = here, mark = {
-                    val fill = if (here) colors.main else colors.track
-                    Letters(workspace.name.take(1).uppercase(), fill, if (here) colors.onMain else colors.text2, shape = Corners.Small)
+                    WorkspaceMark(workspace.mark, size = 36.dp)
                 }) {
                     if (!here) {
                         haptics.tick()

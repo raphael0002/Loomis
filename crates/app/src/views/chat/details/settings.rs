@@ -200,9 +200,7 @@ fn head(name: &str, dialog: &Dialog, p: &Palette, cx: &mut Context<Workspace>) -
     let close = "channel-settings-close";
     let close = aside::icon_button(close, "Close settings", Icon::X, &dialog.ends.first, p)
         .size(px(30.))
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.close_chat_popup(window, cx);
-        }));
+        .on_click(cx.listener(|this, _, window, cx| kit::close(this, window, cx)));
     div()
         .flex_none()
         .pl(px(20.))

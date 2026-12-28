@@ -9,7 +9,7 @@ pub const READ_BATCH_MAX: usize = 500;
 pub const TOAST_WINDOW_MS: i64 = 5 * 60 * 1000;
 
 /// How long a notice waits to be read before an email tells of it.
-pub const MAIL_AFTER_MINUTES: i32 = 10;
+pub const MAIL_AFTER_MINUTES: i32 = 3;
 /// Most notices one email shows; it counts the rest.
 pub const MAIL_SHOWS_MAX: usize = 10;
 /// Longest piece of a comment or message an email shows, in characters.

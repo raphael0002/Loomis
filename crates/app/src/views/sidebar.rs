@@ -935,8 +935,7 @@ fn plain_pages(
     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))])
 }
 
-/// A workspace's radio. The chosen one is the accent pill with a white mark, the design's drop
-/// shadow and top highlight (`Sidebar.dc.html:226`).
+/// A workspace's radio. The chosen one is raised, with the design's drop shadow and top highlight (`Sidebar.dc.html:226`).
 fn workspace_radio(
     space: &Space,
     side: &str,
@@ -966,7 +965,7 @@ fn workspace_radio(
         .border_color(transparent_black())
         .map(|radio| {
             if space.current {
-                radio.bg(t.accent).shadow(vec![
+                radio.bg(t.card).border_color(t.card_bd).shadow(vec![
                     BoxShadow::new(px(0.), px(1.), t.sw_sh.into()).blur_radius(px(2.)),
                     BoxShadow::new(px(0.), px(1.), t.sw_hi.into()).inset(),
                 ])
@@ -979,11 +978,6 @@ fn workspace_radio(
         .justify_center()
         .focus_visible(|style| style.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, window, cx| this.go_to_workspace(id, window, cx)))
-}
-
-/// The ink of a workspace's icon in the sidebar.
-fn workspace_ink(space: &Space, t: &tokens::Sidebar) -> Rgba {
-    if space.current { tokens::WHITE } else { t.mu }
 }
 
 /// The workspace switcher (`Sidebar.dc.html:105`): the workspaces as radios, each one's name in a
@@ -1028,7 +1022,7 @@ fn workspaces(
                 .group(group)
                 .flex_1()
                 .rounded(px(8.))
-                .child(ui::icon(space.side_icon(), 15., workspace_ink(&space, &t)))
+                .child(space.mark(18., 5.))
                 .child(name)
         })
         .collect();
@@ -1154,11 +1148,14 @@ fn account(this: &Workspace, p: &theme::Palette, cx: &mut Context<Workspace>) ->
 /// The signed-in person's avatar in the design's `av` and `avFg`, on `behind`.
 fn profile_avatar(this: &Workspace, size: f32, behind: Rgba, p: &theme::Palette) -> Div {
     let t = tokens::sidebar(p.mode);
-    let presence = {
+    let face = {
         let model = this.engine.model();
-        model.presence(model.me())
+        ui::Face {
+            slot: 0,
+            presence: model.presence(model.me()),
+            picture: model.member(model.me()).and_then(|me| me.picture),
+        }
     };
-    let face = ui::Face { slot: 0, presence };
     ui::avatar_on(&this.user_name, Some(face), size, behind, p)
         .bg(t.av)
         .text_color(t.av_fg)

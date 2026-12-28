@@ -361,7 +361,7 @@ pub(super) fn render(
     };
     let log = editable.then(|| log_bar::render(&sheet, screen, window, &p, cx));
     let rise = |id: &'static str, child: Stateful<Div>, delay| {
-        div().child(motion::rise_over(id, child, delay, 300))
+        div().child(motion::rise_over(id, child, delay, motion::RISE))
     };
     let content = div()
         .pt(px(22.))

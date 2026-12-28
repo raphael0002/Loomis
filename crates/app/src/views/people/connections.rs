@@ -2,7 +2,7 @@
 //! Slack or Microsoft Teams channel.
 use domain::{ProjectId, WebhookId, hook_url};
 use gpui_kit::{
-    AnyElement, Div, Entity, Focusable as _, FontWeight, Role, SharedString, Stateful,
+    AnyElement, App, Div, Entity, Focusable as _, FontWeight, Role, SharedString, Stateful,
     Subscription, Toggled, Window,
     component::input::{Input, InputEvent, InputState},
     div,
@@ -93,6 +93,13 @@ pub(super) struct Connecting {
     error: Option<(SharedString, SharedString)>,
     ends: kit::Ends,
     _typed: Subscription,
+}
+
+impl Connecting {
+    /// Whether closing it would lose an address.
+    pub(super) fn typed(&self, cx: &App) -> bool {
+        !self.field.read(cx).value().is_empty()
+    }
 }
 
 /// The host of an address: the rest of it is what lets Loomis post there, so it stays unshown.
@@ -460,13 +467,12 @@ pub(super) fn dialog(
                 .justify_end()
                 .gap(px(8.)),
         );
-    let typed = !open.field.read(cx).value().is_empty();
     let dialog = kit::Dialog {
         id: "connect",
         label: title,
         width: 480.,
         top: 0.16,
-        stays: typed,
+        stays: open.typed(cx),
     };
     Some(dialog.show(&open.ends, body, page, window, cx))
 }

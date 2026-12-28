@@ -1,6 +1,7 @@
 //! GitHub: repos connected to projects and the branches, pull requests and commits on issues.
-use domain::{IssueId, ProjectId, RepoId};
-use protocol::{GitKind, GitLinkRow, Op, RepoRow};
+use domain::{GitLinkId, IssueId, ProjectId, RepoId};
+use protocol::{GitKind, GitLinkRow, GitState, Op, RepoRow};
+use uuid::Uuid;
 
 use super::{Model, Rows};
 
@@ -43,6 +44,7 @@ impl Model {
                 .map_or_else(Vec::new, |ids| {
                     ids.iter()
                         .filter_map(|id| self.shown.git_links.get(id))
+                        .filter(|link| !link.archived)
                         .collect()
                 });
         links.sort_by(|a, b| {
@@ -72,7 +74,42 @@ impl Model {
 
     /// How many branches, pull requests and commits the repo links to issues.
     pub fn repo_link_count(&self, repo: RepoId) -> usize {
-        self.shown.git_by_repo.get(&repo).map_or(0, Vec::len)
+        let links = self.shown.git_by_repo.get(&repo).into_iter().flatten();
+        links
+            .filter_map(|id| self.shown.git_links.get(id))
+            .filter(|link| !link.archived)
+            .count()
+    }
+
+    /// The change that links `external` to the issue: the link it had before, put back, or a new
+    /// one. `None` when it is linked already.
+    pub fn link_git(
+        &self,
+        issue: IssueId,
+        (repo, kind, external): (RepoId, GitKind, &str),
+        title: &str,
+        state: GitState,
+    ) -> Option<Op> {
+        let links = self.shown.git_by_issue.get(&issue).into_iter().flatten();
+        let had = links
+            .filter_map(|id| self.shown.git_links.get(id))
+            .find(|link| (link.repo, link.kind, link.external.as_str()) == (repo, kind, external));
+        match had {
+            Some(link) if !link.archived => None,
+            Some(link) => Some(Op::ArchiveGitLink {
+                id: link.id,
+                archived: false,
+            }),
+            None => Some(Op::LinkGit {
+                id: GitLinkId::from_uuid(Uuid::now_v7()),
+                issue,
+                repo,
+                kind,
+                external: external.to_owned(),
+                title: title.to_owned(),
+                state,
+            }),
+        }
     }
 
     /// Undo for a connect is disconnecting; for a disconnect, connecting again.
@@ -85,6 +122,14 @@ impl Model {
             Op::ArchiveRepo { id, .. } => Some(Op::ArchiveRepo {
                 id: *id,
                 archived: self.shown.repos.get(id)?.archived,
+            }),
+            Op::LinkGit { id, .. } => Some(Op::ArchiveGitLink {
+                id: *id,
+                archived: true,
+            }),
+            Op::ArchiveGitLink { id, .. } => Some(Op::ArchiveGitLink {
+                id: *id,
+                archived: self.shown.git_links.get(id)?.archived,
             }),
             _ => None,
         }
@@ -113,6 +158,47 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
         Op::ArchiveRepo { id, archived } => {
             if let Some(repo) = rows.repos.get_mut(id) {
                 repo.archived = *archived;
+            }
+        }
+        Op::LinkGit {
+            id,
+            issue,
+            repo,
+            kind,
+            external,
+            title,
+            state,
+        } => {
+            let (Some(on), Some(of)) = (rows.issues.get(issue), rows.repos.get(repo)) else {
+                return;
+            };
+            if rows.git_links.contains_key(id) {
+                return;
+            }
+            let page = match kind {
+                GitKind::Pull => "pull",
+                GitKind::Commit => "commit",
+                GitKind::Branch | GitKind::Unknown => "tree",
+            };
+            let link = GitLinkRow {
+                id: *id,
+                issue: *issue,
+                project: on.project,
+                repo: *repo,
+                kind: *kind,
+                external: external.clone(),
+                title: title.clone(),
+                url: format!("https://github.com/{}/{page}/{external}", of.full_name),
+                state: *state,
+                updated_ms: crate::now_ms(),
+                archived: false,
+                checks: None,
+            };
+            rows.keep_git_link(link);
+        }
+        Op::ArchiveGitLink { id, archived } => {
+            if let Some(link) = rows.git_links.get_mut(id) {
+                link.archived = *archived;
             }
         }
         _ => {}

@@ -1217,27 +1217,28 @@ pub(super) fn render(
         trend::render(&trend, picked, narrow, p, window, cx)
     });
     let week = hours::render(&hours, &spent, p, window, cx);
-    let next = motion::rise_over("home-in-next", next, 0, 300);
-    let waiting = motion::rise_over("home-in-waiting", waiting, 30, 300);
+    let next = motion::rise_over("home-in-next", next, 0, motion::RISE);
+    let waiting = motion::rise_over("home-in-waiting", waiting, 30, motion::RISE);
     // Side by side, the shorter of the two cards stretches to the other.
-    let week = motion::rise_over("home-in-hours", week, 90, 300).map_element(Styled::h_full);
+    let week =
+        motion::rise_over("home-in-hours", week, 90, motion::RISE).map_element(Styled::h_full);
     let trends = match team {
         Some(team) => {
-            let team =
-                motion::rise_over("home-in-trend", team, 60, 300).map_element(Styled::h_full);
+            let team = motion::rise_over("home-in-trend", team, 60, motion::RISE)
+                .map_element(Styled::h_full);
             pair(team, week, fit.wide)
         }
         None => div().child(week),
     };
     let projects = (!project_rows.is_empty()).then(|| {
         let card = projects_card(project_rows, fit, p);
-        motion::rise_over("home-in-projects", card, 120, 300)
+        motion::rise_over("home-in-projects", card, 120, motion::RISE)
     });
     Some(
         page_column("mine-page", fit)
             .track_scroll(&scroll)
             .child(header(&me, p, cx))
-            .child(motion::rise_over("home-in-strip", strip, 0, 300))
+            .child(motion::rise_over("home-in-strip", strip, 0, motion::RISE))
             .child(
                 div()
                     .flex()

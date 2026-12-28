@@ -21,13 +21,12 @@ use super::{
     OpenDocs, Workspace,
     files::{Item, art_or_tile, file_keys, more, sending, tile, trash_button},
     planning::{date_text, size_text, today},
-    project_header::avatar_slots,
+    project_header::{self, avatar_slots},
     sprints::{
         kit::{self, Person},
         lines::{Line, Rows, Walk, lines},
         rise,
     },
-    team,
 };
 use crate::{
     components::segmented::{self, Size},
@@ -262,8 +261,9 @@ pub(super) fn render(
     let all = this.project_docs(project);
     let shown = this.shown_docs(project);
     let width = this.page_width(window) - 56.;
-    let header = header(this, project, all.len(), &p, cx);
-    let toolbar = toolbar(this, may, window, &p, cx);
+    let upload = may.then(|| upload(this, &p, cx)).flatten();
+    let header = project_header::top(this, project, ("docs-team", upload), window, &p, cx);
+    let toolbar = toolbar(this, all.len(), window, &p, cx);
     let screen = this.docs.as_ref()?;
     let recent = !screen.grid && screen.query.is_empty() && !all.is_empty();
     let body = if all.is_empty() {
@@ -323,62 +323,23 @@ pub(super) fn render(
     )
 }
 
-/// Breadcrumb, title and count, and the team.
-fn header(
-    this: &mut Workspace,
-    project: ProjectId,
-    count: usize,
-    p: &Palette,
-    cx: &mut Context<Workspace>,
-) -> Div {
-    let page = tokens::page(p.mode);
-    let stack = team::stack(this, project, "docs-team", p, cx);
-    let name = this
-        .engine
-        .model()
-        .project(project)
-        .map_or_else(String::new, |row| row.name.clone());
-    let count = match count {
-        1 => "1 document".to_owned(),
-        n => format!("{n} documents"),
-    };
-    div()
-        .flex()
-        .flex_wrap()
-        .items_end()
-        .gap_x(px(16.))
-        .gap_y(px(12.))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(240.))
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(ui::breadcrumb(
-                    "docs-crumbs",
-                    [this.title.clone(), name.into()],
-                    "Documents",
-                    &page,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_x(px(10.))
-                        .gap_y(px(8.))
-                        .child(kit::title("docs-title", "Documents".to_owned(), &page))
-                        .child(div().text_size(px(13.)).text_color(page.mu).child(count)),
-                ),
-        )
-        .child(stack)
+/// Upload, for those who may.
+fn upload(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<AnyElement> {
+    let screen = this.docs.as_ref()?;
+    Some(
+        ui::primary("docs-upload", "Upload", &screen.upload, p)
+            .tooltip("Upload documents, or drop files on this page")
+            .on_click(cx.listener(|this, _, window, cx| this.upload_docs(window, cx)))
+            .child(ui::icon(Icon::Upload, 14., tokens::page(p.mode).onpri))
+            .child(ui::words("Upload"))
+            .into_any_element(),
+    )
 }
 
-/// The search, List or Grid, and Upload for those who may.
+/// How many there are, the trash, the search, and List or Grid.
 fn toolbar(
     this: &Workspace,
-    may: bool,
+    count: usize,
     window: &Window,
     p: &Palette,
     cx: &mut Context<Workspace>,
@@ -386,6 +347,10 @@ fn toolbar(
     let page = tokens::page(p.mode);
     let Some(screen) = &this.docs else {
         return div();
+    };
+    let count = match count {
+        1 => "1 document".to_owned(),
+        n => format!("{n} documents"),
     };
     let trash = this.selected.and_then(|project| {
         let of = AttachTo::Project(project);
@@ -429,20 +394,17 @@ fn toolbar(
         .flex()
         .flex_wrap()
         .items_center()
-        .justify_end()
         .gap(px(10.))
+        .child(
+            div()
+                .flex_1()
+                .text_size(px(13.))
+                .text_color(page.mu)
+                .child(count),
+        )
         .children(trash)
         .child(search)
         .child(views)
-        .when(may, |bar| {
-            bar.child(
-                ui::primary("docs-upload", "Upload", &screen.upload, p)
-                    .tooltip("Upload documents, or drop files on this page")
-                    .on_click(cx.listener(|this, _, window, cx| this.upload_docs(window, cx)))
-                    .child(ui::icon(Icon::Upload, 14., page.onpri))
-                    .child(ui::words("Upload")),
-            )
-        })
 }
 
 /// No documents: one sentence, and where to drop them.

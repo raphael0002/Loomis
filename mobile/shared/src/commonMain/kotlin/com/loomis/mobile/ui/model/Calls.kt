@@ -65,6 +65,8 @@ data class VoiceData(
     val places: Int,
     val seats: List<Seat>,
     val maySpeak: Boolean,
+    /** This person may show a screen or a camera in it. */
+    val mayShow: Boolean = false,
     val invite: List<Invitee>,
     /** Someone moved this person from here to another call. */
     val moved: MovedTo? = null,
@@ -84,7 +86,19 @@ data class Seat(
     /** First name of who muted them for everyone. */
     val mutedBy: String? = null,
     val soundOffBy: String? = null,
+    val shows: Shows = Shows(),
 )
+
+/** What someone shows in a call beside their voice. */
+@Serializable
+enum class Show { Screen, Camera }
+
+@Serializable
+data class Shows(val screen: Boolean = false, val camera: Boolean = false) {
+    operator fun contains(show: Show): Boolean = if (show == Show.Screen) screen else camera
+
+    fun with(show: Show, on: Boolean): Shows = if (show == Show.Screen) copy(screen = on) else copy(camera = on)
+}
 
 /** Someone who can be rung into a call; one who [joins] has to be put into the channel first. */
 @Serializable

@@ -1,5 +1,5 @@
-//! The small menu a toolbar button, group button or bar opens on the Sprints, Backlog, GitHub and
-//! Timeline pages (`pop`, `Sprints.dc.html`): one at a time, walked with the arrows, closed by Esc, a click
+//! The small menu a toolbar button, group button or bar opens on the pages of a
+//! project (`pop`, `Sprints.dc.html`): one at a time, walked with the arrows, closed by Esc, a click
 //! outside or its own button.
 use std::rc::Rc;
 
@@ -138,13 +138,14 @@ pub(in crate::views) struct Menus {
 }
 
 impl Workspace {
-    fn page_menus(&mut self) -> Option<&mut Menus> {
+    fn page_menus(&mut self) -> &mut Menus {
         let sprints = self.sprints.as_mut().map(|screen| &mut screen.menus);
         let backlog = self.backlog.as_mut().map(|screen| &mut screen.menus);
         let github = self.github.as_mut().map(|screen| &mut screen.menus);
         let timeline = self.timeline.as_mut().map(|screen| &mut screen.menus);
         let milestones = self.milestones.as_mut().map(|screen| &mut screen.menus);
-        sprints.or(backlog).or(github).or(milestones).or(timeline)
+        let own = sprints.or(backlog).or(github).or(milestones).or(timeline);
+        own.unwrap_or(&mut self.page_menu)
     }
 
     /// The button `id`: opens its menu, or closes it, unless this same press already closed it.
@@ -155,9 +156,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(menus) = self.page_menus() else {
-            return;
-        };
+        let menus = self.page_menus();
         let closed = menus.closed_at.take().filter(|(was, _)| was == id);
         if menu::same_press(closed.map(|(_, at)| at), event) {
             return;
@@ -176,9 +175,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(menus) = self.page_menus() else {
-            return;
-        };
+        let menus = self.page_menus();
         let first = cx.focus_handle();
         menus.open = Some(Open {
             id: id.clone(),
@@ -195,7 +192,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(open) = self.page_menus().and_then(|menus| menus.open.take()) else {
+        let Some(open) = self.page_menus().open.take() else {
             return false;
         };
         if let Some(back) = open.back {
@@ -207,7 +204,7 @@ impl Workspace {
 
     /// Down and Up walk the open menu's rows, round the ends.
     fn step_page_menu(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = self.page_menus().and_then(|menus| menus.open.as_ref()) else {
+        let Some(open) = &self.page_menus().open else {
             return;
         };
         menu::step(open.rows.iter().map(|(_, row)| row), forward, window, cx);
@@ -263,14 +260,14 @@ fn panel(
     cx: &mut Context<Workspace>,
 ) -> Option<Stateful<Div>> {
     let open = |this: &mut Workspace| {
-        this.page_menus()
-            .is_some_and(|menus| menus.open.as_ref().is_some_and(|open| open.id == id))
+        let open = this.page_menus().open.as_ref();
+        open.is_some_and(|open| open.id == id)
     };
     if !open(this) {
         return None;
     }
     let rows = rows(this);
-    let open = this.page_menus()?.open.as_mut()?;
+    let open = this.page_menus().open.as_mut()?;
     let mut kept = Vec::new();
     if !rows.is_empty() {
         std::mem::swap(&mut kept, &mut open.rows);
@@ -295,10 +292,9 @@ fn panel(
     let panel = menu::surface("page-menu", look.title.clone(), look.width, &page, walk, cx)
         .debug_selector(|| "page-menu".to_owned())
         .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
-            if let Some(menus) = this.page_menus() {
-                let open = menus.open.as_ref();
-                menus.closed_at = open.map(|open| (open.id.clone(), event.position));
-            }
+            let menus = this.page_menus();
+            let open = menus.open.as_ref();
+            menus.closed_at = open.map(|open| (open.id.clone(), event.position));
             this.close_page_menu(window, cx);
         }))
         .child(menu::title(look.title.clone(), &page).truncate())

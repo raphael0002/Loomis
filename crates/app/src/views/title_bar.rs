@@ -196,7 +196,7 @@ fn switcher(this: &Workspace, t: &Tokens, p: &Palette, cx: &mut Context<Workspac
     let (name, focus) = (this.title.clone(), &this.title_focus.switcher);
     let open = this.title_menu.is_open(Menu::Workspace);
     let (hov, open_bg) = (t.hov, if open { t.open } else { t.bar.opacity(0.) });
-    let mark = (this.open_space()).map(|space| mark(&space, (20., 6., 12.), p.mode));
+    let mark = (this.open_space()).map(|space| space.mark(20., 6.));
     let button = focusable(div().id("workspace-switcher"), focus)
         .debug_selector(|| "workspace-switcher".to_owned())
         .role(Role::Button)
@@ -225,20 +225,6 @@ fn switcher(this: &Workspace, t: &Tokens, p: &Palette, cx: &mut Context<Workspac
     div().relative().child(button).when(open, |wrap| {
         wrap.child(menu::under(30., Side::Left, workspace_menu(this, p, cx)))
     })
-}
-
-/// A workspace's mark, `side` px, with its icon `glyph` px.
-fn mark(space: &Space, (side, round, glyph): (f32, f32, f32), mode: Mode) -> Div {
-    let (fill, ink) = space.colours(mode);
-    div()
-        .flex_none()
-        .size(px(side))
-        .rounded(px(round))
-        .bg(fill)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(ui::icon(space.bar_icon(), glyph, ink))
 }
 
 /// The box of an open title bar menu; a press anywhere else closes it.
@@ -387,7 +373,7 @@ fn workspace_head(
         .px(px(8.))
         .pt(px(8.))
         .pb(px(4.))
-        .child(mark(space, (34., 10., 17.), p.mode))
+        .child(space.mark(34., 10.))
         .child(
             div()
                 .flex_1()
@@ -430,7 +416,7 @@ fn workspace_menu(this: &Workspace, p: &Palette, cx: &Context<Workspace>) -> Sta
                     this.close_title_menu(window, cx);
                     this.go_to_workspace(id, window, cx);
                 }))
-                .child(mark(space, (22., 6., 12.), p.mode))
+                .child(space.mark(22., 6.))
                 .child(
                     div()
                         .flex_1()

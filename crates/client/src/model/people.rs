@@ -99,6 +99,7 @@ impl Rows {
                     starts: None,
                     ends: None,
                     week_minutes: usual_week(),
+                    picture: None,
                 });
             }
             Op::SetMemberRole { user, role } => {

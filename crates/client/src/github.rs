@@ -10,7 +10,14 @@ use serde_json::json;
 /// What Loomis asks GitHub for: private repos, and adding webhooks to them.
 const SCOPES: &str = "repo admin:repo_hook";
 /// The webhook events Loomis reads.
-const EVENTS: [&str; 4] = ["create", "delete", "pull_request", "push"];
+const EVENTS: [&str; 6] = [
+    "check_run",
+    "create",
+    "delete",
+    "pull_request",
+    "push",
+    "status",
+];
 /// At most this many pages of 100 repos.
 const PAGES: u32 = 10;
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -81,6 +88,8 @@ impl GitHubRepo {
 #[derive(Deserialize)]
 struct Hook {
     id: u64,
+    #[serde(default)]
+    events: Vec<String>,
     config: HookConfig,
 }
 
@@ -258,28 +267,71 @@ impl GitHub {
         path: &str,
         active: bool,
     ) -> Result<bool, GitHubError> {
-        let hooks = format!("repos/{full_name}/hooks");
+        let Some(hook) = self.hook(token, full_name, path).await? else {
+            return Ok(false);
+        };
+        let body = json!({ "active": active, "events": EVENTS });
+        self.change_hook(token, full_name, hook.id, &body).await?;
+        Ok(true)
+    }
+
+    /// Asks the webhook of `full_name` whose address ends in `path` for the events Loomis reads
+    /// today, when an older Loomis asked for fewer.
+    pub async fn renew_hook(
+        &self,
+        token: &str,
+        full_name: &str,
+        path: &str,
+    ) -> Result<(), GitHubError> {
+        let Some(hook) = self.hook(token, full_name, path).await? else {
+            return Ok(());
+        };
+        let asked = |event: &&str| hook.events.iter().any(|had| had == event || had == "*");
+        if EVENTS.iter().all(|event| asked(event)) {
+            return Ok(());
+        }
+        let body = json!({ "events": EVENTS });
+        self.change_hook(token, full_name, hook.id, &body).await
+    }
+
+    async fn hook(
+        &self,
+        token: &str,
+        full_name: &str,
+        path: &str,
+    ) -> Result<Option<Hook>, GitHubError> {
+        let url = Self::at(&self.api, &format!("repos/{full_name}/hooks?per_page=100"))?;
         let response = self
             .http
-            .get(Self::at(&self.api, &format!("{hooks}?per_page=100"))?)
+            .get(url)
             .bearer_auth(token)
             .header("Accept", "application/vnd.github+json")
             .send()
             .await?;
         let found: Vec<Hook> = ok(response).await?.json().await?;
-        let Some(hook) = found.iter().find(|hook| hook.config.url.ends_with(path)) else {
-            return Ok(false);
-        };
+        Ok(found
+            .into_iter()
+            .find(|hook| hook.config.url.ends_with(path)))
+    }
+
+    async fn change_hook(
+        &self,
+        token: &str,
+        full_name: &str,
+        hook: u64,
+        body: &serde_json::Value,
+    ) -> Result<(), GitHubError> {
+        let url = Self::at(&self.api, &format!("repos/{full_name}/hooks/{hook}"))?;
         let response = self
             .http
-            .patch(Self::at(&self.api, &format!("{hooks}/{}", hook.id))?)
+            .patch(url)
             .bearer_auth(token)
             .header("Accept", "application/vnd.github+json")
-            .json(&json!({ "active": active }))
+            .json(body)
             .send()
             .await?;
         ok(response).await?;
-        Ok(true)
+        Ok(())
     }
 }
 

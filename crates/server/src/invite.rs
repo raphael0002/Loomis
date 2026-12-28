@@ -235,10 +235,15 @@ pub(crate) async fn waiting(pool: &PgPool, email: &str) -> Result<Vec<Uuid>, DbE
 
 /// The invitation behind a mailed link that still works.
 pub(crate) struct Linked {
-    workspace: WorkspaceId,
+    pub(crate) workspace: WorkspaceId,
     /// The workspace's.
     pub(crate) name: String,
     pub(crate) email: String,
+    /// `None` when they asked for it themself.
+    pub(crate) inviter: Option<String>,
+    pub(crate) role: String,
+    /// How many whole days it lasts.
+    pub(crate) days: i32,
 }
 
 pub(crate) async fn by_link(pool: &PgPool, token: &str) -> Result<Option<Linked>, DbError> {
@@ -262,6 +267,49 @@ pub(crate) async fn by_link(pool: &PgPool, token: &str) -> Result<Option<Linked>
     };
     let workspace = WorkspaceId::from_uuid(found.workspace_id);
     let mut tx = db::begin_read(pool, workspace).await?;
+    let more = sqlx::query!(
+        r#"SELECT w.name, r.name AS role, u.name AS "inviter?",
+                  extract(day FROM i.expires_at - now())::int AS "days!"
+           FROM invitations i
+           JOIN workspaces w ON w.id = i.workspace_id
+           JOIN roles r ON r.id = i.role_id
+           LEFT JOIN users u ON u.id = i.invited_by
+           WHERE i.token_hash = $1"#,
+        hash
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Some(Linked {
+        workspace,
+        name: more.name,
+        email: found.email,
+        inviter: more.inviter,
+        role: more.role,
+        days: more.days,
+    }))
+}
+
+/// The invitation a link opens, marking it opened if it is from before invitations were a table of
+/// their own; `None` for an unknown or expired one.
+pub(crate) async fn opened_invite(pool: &PgPool, token: &str) -> Result<Option<Linked>, DbError> {
+    if let Some(found) = by_link(pool, token).await? {
+        return Ok(Some(found));
+    }
+    let hash = crate::auth::hash_token(token);
+    let found = sqlx::query!(
+        r#"UPDATE invite_tokens t SET opened_at = COALESCE(opened_at, now()) FROM users u
+           WHERE t.token_hash = $1 AND t.expires_at > now() AND u.id = t.user_id
+           RETURNING t.workspace_id, u.email, extract(day FROM t.expires_at - now())::int AS "days!""#,
+        &hash
+    )
+    .fetch_optional(pool)
+    .await?;
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    let workspace = WorkspaceId::from_uuid(found.workspace_id);
+    let mut tx = db::begin_read(pool, workspace).await?;
     let name = sqlx::query_scalar!("SELECT name FROM workspaces")
         .fetch_one(&mut *tx)
         .await?;
@@ -270,6 +318,9 @@ pub(crate) async fn by_link(pool: &PgPool, token: &str) -> Result<Option<Linked>
         workspace,
         name,
         email: found.email,
+        inviter: None,
+        role: String::from("Member"),
+        days: found.days,
     }))
 }
 

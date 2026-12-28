@@ -28,6 +28,7 @@ use super::{
     message::{self, Original},
     tool,
 };
+use crate::views::unsaved;
 use crate::{
     icons::Icon,
     motion,
@@ -857,10 +858,26 @@ impl Workspace {
             let edit = edits.max_by_key(|(_, edit)| here(edit));
             edit.map(|(spot, _)| *spot)
         });
-        if let Some(spot) = spot {
+        let Some(spot) = spot else {
+            return false;
+        };
+        let edit = self.chat.as_ref().and_then(|chat| chat.editing.get(&spot));
+        let text = edit.map(|edit| edit.input.read(cx).value());
+        let was = self
+            .engine
+            .model()
+            .message(spot.1)
+            .map(|message| message.text.clone());
+        let changed = was.is_some_and(|was| text.is_some_and(|text| *text != *was));
+        if changed {
+            let yes = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                this.end_edit(spot, window, cx);
+            };
+            unsaved::ask("your changes to this message", yes, window, cx);
+        } else {
             self.end_edit(spot, window, cx);
         }
-        spot.is_some()
+        true
     }
 
     fn end_edit(&mut self, spot: Spot, window: &mut Window, cx: &mut Context<Self>) {

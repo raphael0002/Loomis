@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO git_links (id, workspace_id, project_id, issue_id, repo_id, kind,\n                   external, title, url, state, updated_at)\n               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,\n                   COALESCE($11::text::timestamptz, now()))\n               ON CONFLICT (issue_id, repo_id, kind, external) DO UPDATE\n                   SET title = EXCLUDED.title, url = EXCLUDED.url, state = EXCLUDED.state,\n                       updated_at = EXCLUDED.updated_at\n                   WHERE (git_links.title, git_links.url, git_links.state)\n                       IS DISTINCT FROM (EXCLUDED.title, EXCLUDED.url, EXCLUDED.state)\n                     AND (git_links.github_updated_at > $12::text::timestamptz) IS NOT TRUE\n               RETURNING id, (xmax = 0) AS \"inserted!\", moved_from, moved_to,\n                   (extract(epoch FROM updated_at) * 1000)::bigint AS \"updated_ms!\"",
+  "query": "INSERT INTO git_links (id, workspace_id, project_id, issue_id, repo_id, kind,\n                   external, title, url, state, updated_at)\n               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,\n                   COALESCE($11::text::timestamptz, now()))\n               ON CONFLICT (issue_id, repo_id, kind, external) DO UPDATE\n                   SET title = EXCLUDED.title, url = EXCLUDED.url, state = EXCLUDED.state,\n                       updated_at = EXCLUDED.updated_at\n                   WHERE (git_links.title, git_links.url, git_links.state)\n                       IS DISTINCT FROM (EXCLUDED.title, EXCLUDED.url, EXCLUDED.state)\n                     AND (git_links.github_updated_at > $12::text::timestamptz) IS NOT TRUE\n               RETURNING id, (xmax = 0) AS \"inserted!\", moved_from, moved_to,\n                   archived_at IS NOT NULL AS \"archived!\"",
   "describe": {
     "columns": [
       {
@@ -44,8 +44,8 @@
       },
       {
         "ordinal": 4,
-        "name": "updated_ms!",
-        "type_info": "Int8",
+        "name": "archived!",
+        "type_info": "Bool",
         "origin": "Expression"
       }
     ],
@@ -73,5 +73,5 @@
       null
     ]
   },
-  "hash": "6a9c20b12503e718f5c079bb4f47d8a07664fa080ef2ebb3bf4b41e29b3159ad"
+  "hash": "c9bc6f5c3ac1a34ecc9d7e4293cca4b5d9d8aa4b97ad766f8e86493a5b196ea6"
 }

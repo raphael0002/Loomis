@@ -48,6 +48,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -76,9 +77,11 @@ import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.RingWent
 import com.loomis.mobile.ui.model.Rings
 import com.loomis.mobile.ui.model.Seat
+import com.loomis.mobile.ui.model.Show
 import com.loomis.mobile.ui.model.VoiceData
 import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.ClockText
+import com.loomis.mobile.ui.parts.Film
 import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.Letters
@@ -89,6 +92,7 @@ import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.OneLine
 import com.loomis.mobile.ui.parts.Phone
 import com.loomis.mobile.ui.parts.Quiet
+import com.loomis.mobile.ui.parts.Reel
 import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.callClock
@@ -136,6 +140,8 @@ private fun Seat.label(silenced: Boolean, weak: Boolean): String = listOfNotNull
     mutedBy?.let { "muted by $it" } ?: "muted".takeIf { muted },
     "muted for you".takeIf { silenced },
     "bad connection".takeIf { weak },
+    "camera on".takeIf { shows.camera },
+    "shares a screen".takeIf { shows.screen },
 ).joinToString()
 
 /** The call this phone is in. */
@@ -168,12 +174,13 @@ internal fun CallPage() {
                     Quiet(call.state(), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, 13.5f)
                 }
             }
+            IconAction(Icons.Chat, "Open the chat", { go.chat(call.channel) })
             if (voice?.invite?.isNotEmpty() == true && call.stage != Stage.Over) IconAction(Icons.Invite, "Invite to the call", { go.open(Over.Invite(call.channel)) })
         }
         if (call.stage == Stage.Over) return@Column Ended(call)
         if (!voice?.about.isNullOrEmpty()) Quiet(voice.about, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp), 14f)
         Asides(call, voice)
-        Room(voice, rung, Modifier.weight(1f))
+        Room(call, voice, rung, Modifier.weight(1f))
         Controls(call, voice)
     }
 }
@@ -231,14 +238,19 @@ private fun Aside(text: String, act: String? = null, onAct: () -> Unit = {}) {
     }
 }
 
-/** Everybody in one or two columns, or one person large after a double tap. */
+/** Shared screens first, then everybody in one or two columns, or one person large after a double tap. */
 @Composable
-private fun Room(voice: VoiceData?, rung: List<Rings>, modifier: Modifier) {
+private fun Room(call: OwnCall, voice: VoiceData?, rung: List<Rings>, modifier: Modifier) {
     val seats = voice?.seats.orEmpty()
     var large by remember { mutableStateOf<String?>(null) }
     val one = seats.find { it.person.id == large }
+    // This phone knows of its own screen before the server says so.
+    val screens = seats.filter { if (it.me) call.shows.screen else it.shows.screen }
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val room = maxHeight
+        val full = maxHeight
+        val screen = minOf((maxWidth - 24.dp) * 9 / 16, full * 0.6f)
+        val line = 82.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val room = full - screens.fold(0.dp) { sum, seat -> sum + GAP + if (seat.person.id in call.watches) screen else line }
         val count = if (one != null) 1 else seats.size + rung.size
         val columns = if (maxWidth > 600.dp) minOf(count, 4) else if (count <= 2) 1 else 2
         val rows = if (count == 0) 1 else (count + columns - 1) / columns
@@ -253,9 +265,10 @@ private fun Room(voice: VoiceData?, rung: List<Rings>, modifier: Modifier) {
                 rung.map<Rings, @Composable RowScope.() -> Unit> { ring -> { key(ring.person.id) { RungTile(ring, tall, wide, voice?.direct == true) } } }
         }
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = room).padding(horizontal = 12.dp, vertical = GAP),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = full).padding(horizontal = 12.dp, vertical = GAP),
             Arrangement.spacedBy(GAP, Alignment.CenterVertically),
         ) {
+            screens.forEach { seat -> key(seat.person.id) { ScreenTile(seat, seat.person.id in call.watches, screen) } }
             tiles.chunked(columns.coerceAtLeast(1)).forEach { row ->
                 Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(GAP, Alignment.CenterHorizontally)) { row.forEach { it() } }
             }
@@ -270,6 +283,7 @@ private val GAP = 10.dp
 private fun SeatTile(seat: Seat, tall: Dp, wide: Dp, large: Boolean, onLarge: () -> Unit) {
     val go = LocalGo.current
     val calling = LocalCalling.current
+    val actions = LocalActions.current
     val haptics = LocalHaptics.current
     val colors = LoomisTheme.colors
     val talking by calling.talking.collectAsStateWithLifecycle()
@@ -290,19 +304,37 @@ private fun SeatTile(seat: Seat, tall: Dp, wide: Dp, large: Boolean, onLarge: ()
     }
     val open = { if (!seat.me) go.open(Over.Someone(user, own?.channel)) }
     val (fill, ink) = colors.avatar(seat.person.slot)
+    val films by calling.films.collectAsStateWithLifecycle()
+    // What only this person sees is not among the others yet.
+    val film = films[Reel(user, Show.Camera)]?.takeIf { !seat.me || own?.shows?.camera == true }
+    val turn = {
+        haptics.tick()
+        calling.look(own?.front == false)?.let(actions::refuse)
+        Unit
+    }
     Tile(
         tall, wide, fill,
         Modifier.border(ring, edge, Corners.Card)
             .combinedClickable(onClickLabel = if (seat.me) null else "What you can do", onDoubleClick = resize, onLongClick = open, onClick = open)
             .clearAndSetSemantics {
                 contentDescription = label
-                customActions = listOf(CustomAccessibilityAction(size) { resize(); true })
+                customActions = listOfNotNull(
+                    CustomAccessibilityAction(size) { resize(); true },
+                    CustomAccessibilityAction("Use the other camera") { turn(); true }.takeIf { seat.me && film != null },
+                )
             },
+        film,
+        large,
     ) {
-        Spacer(Modifier.height(SIGNS))
-        Letters(initials(seat.person.name), ink, fill, size = picture(tall), scale = 0.36f)
+        if (seat.me && film != null) FilmAction(Icons.CameraTurn, "Use the other camera", Modifier.align(Alignment.End).padding(end = 4.dp), turn) else Spacer(Modifier.height(SIGNS))
+        if (film == null) Letters(initials(seat.person.name), ink, fill, size = picture(tall), scale = 0.36f)
         Row(Modifier.fillMaxWidth().heightIn(min = SIGNS).padding(horizontal = 12.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
-            Text(if (seat.me) "You" else seat.person.first, Modifier.weight(1f), ink, style = type(15f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val name = if (seat.me) "You" else seat.person.first
+            if (film == null) {
+                Text(name, Modifier.weight(1f), ink, style = type(15f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else {
+                Box(Modifier.weight(1f)) { FilmName(name) }
+            }
             if (user in weak) TileSign(Icons.Warning, colors.warn.text)
             if (seat.soundOff || silenced) TileSign(Icons.SoundOff, colors.bad.text)
             if (seat.muted) TileSign(Icons.MicOff, colors.bad.text)
@@ -319,12 +351,11 @@ private fun TileSign(icon: ImageVector, tint: Color) =
 private fun picture(tall: Dp): Dp = (tall * 0.4f).coerceIn(48.dp, 124.dp)
 
 @Composable
-private fun Tile(tall: Dp, wide: Dp, fill: Color, modifier: Modifier, content: @Composable ColumnScope.() -> Unit) = Column(
-    Modifier.width(wide).heightIn(min = tall).background(fill, Corners.Card).then(modifier).padding(vertical = 10.dp),
-    Arrangement.SpaceBetween,
-    Alignment.CenterHorizontally,
-    content,
-)
+private fun Tile(tall: Dp, wide: Dp, fill: Color, modifier: Modifier, film: Film? = null, whole: Boolean = false, content: @Composable ColumnScope.() -> Unit) =
+    Box(Modifier.width(wide).clip(Corners.Card).background(if (film != null && whole) Color.Black else fill).then(modifier)) {
+        film?.Picture(whole, Modifier.matchParentSize())
+        Column(Modifier.fillMaxWidth().heightIn(min = tall).padding(vertical = 10.dp), Arrangement.SpaceBetween, Alignment.CenterHorizontally, content)
+    }
 
 /** How it goes with someone who was rung: "Ringing…", "Declined: In a meeting". */
 @Composable
@@ -370,7 +401,18 @@ private fun RungTile(ring: Rings, tall: Dp, wide: Dp, direct: Boolean) {
     }
 }
 
-/** Where the thumb is: microphone, sound, chat and leave. */
+/** Turns the own microphone on or off, and asks for it where that is still open. */
+@Composable
+internal fun micTurn(call: OwnCall): () -> Unit {
+    val calling = LocalCalling.current
+    val actions = LocalActions.current
+    val phone = LocalPhone.current
+    val haptics = LocalHaptics.current
+    val turn = { calling.mute(!call.muted)?.let(actions::refuse) ?: haptics.toggle(call.muted) }
+    return { if (call.muted) phone.speak(calling, turn) else turn() }
+}
+
+/** Where the thumb is: microphone, camera, screen, sound and leave. */
 @Composable
 private fun Controls(call: OwnCall, voice: VoiceData?) {
     val go = LocalGo.current
@@ -393,16 +435,22 @@ private fun Controls(call: OwnCall, voice: VoiceData?) {
     Row(
         Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp).floats(bar).background(colors.card, bar).border(1.dp, colors.line, bar)
             .padding(horizontal = 6.dp, vertical = 12.dp),
-        Arrangement.SpaceEvenly,
     ) {
-        Control(if (off) Icons.MicOff else Icons.Mic, if (off) "Muted" else "Mute", if (off) "Turn the microphone on" else "Mute", on = off) {
-            fun turn() {
-                calling.mute(!call.muted)?.let(actions::refuse) ?: haptics.toggle(call.muted)
+        Control(if (off) Icons.MicOff else Icons.Mic, if (off) "Muted" else "Mute", if (off) "Turn the microphone on" else "Mute", on = off, onClick = micTurn(call))
+        if (voice?.mayShow == true) {
+            val seen = Show.Camera in call.shows
+            val shares = Show.Screen in call.shows
+            Control(if (seen) Icons.Camera else Icons.CameraOff, "Camera", if (seen) "Turn the camera off" else "Turn the camera on", lit = seen, onClick = cameraTurn(call))
+            Control(Icons.Screen, if (shares) "Sharing" else "Share", if (shares) "Stop sharing your screen" else "Share your screen", lit = shares) {
+                if (shares) {
+                    haptics.toggle(false)
+                    calling.hide(Show.Screen)
+                } else {
+                    phone.screen { yes -> if (yes) calling.start(Show.Screen, actions::refuse) }
+                }
             }
-            if (call.muted) phone.speak(calling, ::turn) else turn()
         }
         Control(sound, where, "Sound: $where. Change", on = deaf) { go.open(Over.Outputs) }
-        Control(Icons.Chat, "Chat", "Open the chat") { go.chat(call.channel) }
         Control(Icons.Phone, "Leave", "Leave the call", fill = BadgeRed, ink = Color.White, turn = 135f, label = colors.text2) {
             haptics.reject()
             calling.leave()
@@ -411,23 +459,25 @@ private fun Controls(call: OwnCall, voice: VoiceData?) {
 }
 
 @Composable
-private fun Control(
+private fun RowScope.Control(
     icon: ImageVector,
     text: String,
     says: String,
     on: Boolean = false,
-    fill: Color = if (on) LoomisTheme.colors.bad.fill else LoomisTheme.colors.track,
-    ink: Color = if (on) LoomisTheme.colors.bad.text else LoomisTheme.colors.text,
+    // The others see something of this person.
+    lit: Boolean = false,
+    fill: Color = if (on) LoomisTheme.colors.bad.fill else if (lit) LoomisTheme.colors.ownBubble else LoomisTheme.colors.track,
+    ink: Color = if (on) LoomisTheme.colors.bad.text else if (lit) Color.White else LoomisTheme.colors.text,
     turn: Float = 0f,
     label: Color = LoomisTheme.colors.text2,
     onClick: () -> Unit,
 ) = Column(
-    Modifier.widthIn(min = 72.dp).press(onClick, Corners.Card).semantics { contentDescription = says },
+    Modifier.weight(1f).press(onClick, Corners.Card).semantics { contentDescription = says },
     Arrangement.spacedBy(6.dp),
     Alignment.CenterHorizontally,
 ) {
     Box(Modifier.size(56.dp).background(fill, CircleShape), Alignment.Center) { Icon(icon, null, Modifier.size(25.dp).rotate(turn), tint = ink) }
-    OneLine(text, Modifier.width(76.dp).clearAndSetSemantics { }, type(12.5f, Medium).copy(textAlign = TextAlign.Center), label)
+    OneLine(text, Modifier.fillMaxWidth().clearAndSetSemantics { }, type(12.5f, Medium).copy(textAlign = TextAlign.Center), label)
 }
 
 /** The call, over every other page. */
@@ -436,8 +486,6 @@ internal fun CallBar(call: OwnCall?) {
     val go = LocalGo.current
     val calling = LocalCalling.current
     val phone = LocalPhone.current
-    val actions = LocalActions.current
-    val haptics = LocalHaptics.current
     // Shown until it has slid away.
     var last by remember { mutableStateOf(call) }
     if (call != null) last = call
@@ -471,12 +519,7 @@ internal fun CallBar(call: OwnCall?) {
             if (shown.stage == Stage.Over) {
                 TextAction("Close", calling::close, color = Color.White)
             } else {
-                IconAction(if (shown.muted) Icons.MicOff else Icons.Mic, if (shown.muted) "Turn the microphone on" else "Mute", {
-                    fun turn() {
-                        calling.mute(!shown.muted)?.let(actions::refuse) ?: haptics.toggle(shown.muted)
-                    }
-                    if (shown.muted) phone.speak(calling, ::turn) else turn()
-                }, Modifier.padding(end = 6.dp), 21.dp, Color.White)
+                IconAction(if (shown.muted) Icons.MicOff else Icons.Mic, if (shown.muted) "Turn the microphone on" else "Mute", micTurn(shown), Modifier.padding(end = 6.dp), 21.dp, Color.White)
             }
         }
     }

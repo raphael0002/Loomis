@@ -2,7 +2,7 @@
 //! opens to its tasks; whoever manages the project makes, changes and archives them here.
 use std::collections::{BTreeMap, HashSet};
 
-use domain::{Day, IssueId, MilestoneId, MilestoneKind, ProjectId, Reach, milestone_reach};
+use domain::{Day, IssueId, MilestoneId, MilestoneKind, Reach, milestone_reach};
 use gpui_kit::{
     AnyElement, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*,
 };
@@ -12,8 +12,8 @@ use super::{
     NewMilestone, NewRelease, OpenMilestones, Workspace,
     people::kit as form,
     planning::today,
+    project_header,
     sprints::{kit, lines::Walk, menu::Menus, rise},
-    team,
 };
 use crate::{
     components::segmented::{self, Size},
@@ -27,7 +27,7 @@ mod act;
 mod card;
 mod edit;
 
-pub(super) use edit::layer;
+pub(super) use edit::{field, labelled, layer};
 
 const KINDS: [MilestoneKind; 2] = [MilestoneKind::Goal, MilestoneKind::Release];
 
@@ -242,7 +242,7 @@ const fn heading(reach: Reach, kind: MilestoneKind) -> &'static str {
 /// The page in place of the issues, when open.
 pub(super) fn render(
     this: &mut Workspace,
-    _: &mut Window,
+    window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     let kind = this.milestones.as_ref()?.kind;
@@ -251,7 +251,8 @@ pub(super) fn render(
     let project = this.selected?;
     let may = this.may_set_dates(project);
     let counts = KINDS.map(|kind| this.engine.model().planned(project, kind).len());
-    let header = header(this, project, (kind, may), &p, cx);
+    let new = may.then(|| new_button("milestones-new", kind, &page, cx).into_any_element());
+    let header = project_header::top(this, project, ("milestones-team", new), window, &p, cx);
     let tabs = tabs(this, kind, counts, &p, cx);
     let planned = this.planned(kind);
     let body = if planned.is_empty() {
@@ -287,48 +288,6 @@ pub(super) fn render(
             )
             .into_any_element(),
     )
-}
-
-/// Breadcrumb, title, the team and the button that makes a new one.
-fn header(
-    this: &mut Workspace,
-    project: ProjectId,
-    (kind, may): (MilestoneKind, bool),
-    p: &Palette,
-    cx: &mut Context<Workspace>,
-) -> Div {
-    let page = tokens::page(p.mode);
-    let stack = team::stack(this, project, "milestones-team", p, cx);
-    let row = this.engine.model().project(project).cloned();
-    let name = row.map_or_else(String::new, |row| row.name);
-    let new = may.then(|| new_button("milestones-new", kind, &page, cx));
-    div()
-        .flex()
-        .flex_wrap()
-        .items_end()
-        .gap_x(px(16.))
-        .gap_y(px(12.))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(240.))
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(ui::breadcrumb(
-                    "milestones-crumbs",
-                    [this.title.clone(), name.into()],
-                    "Milestones & releases",
-                    &page,
-                ))
-                .child(kit::title(
-                    "milestones-title",
-                    "Milestones & releases".to_owned(),
-                    &page,
-                )),
-        )
-        .child(stack)
-        .children(new)
 }
 
 fn new_button(

@@ -101,18 +101,18 @@ pub(super) fn render(
             let ranges = kit::paged(p, |page| ranges_card(report, page));
             let first = [weeks.into_any_element(), went.into_any_element()];
             let second = [clock.into_any_element(), ranges.into_any_element()];
-            body.child(motion::rise_over("worker-in", strip, 0, 300))
+            body.child(motion::rise_over("worker-in", strip, 0, motion::RISE))
                 .child(motion::rise_over(
                     "worker-in-weeks",
                     card::row([1.9, 1.], width, first),
                     30,
-                    300,
+                    motion::RISE,
                 ))
                 .child(motion::rise_over(
                     "worker-in-clock",
                     card::row([1.9, 1.], width, second),
                     60,
-                    300,
+                    motion::RISE,
                 ))
         }
         Tab::Work => body.child(kit::paged(p, |page| task_table(this, report, page, cx))),

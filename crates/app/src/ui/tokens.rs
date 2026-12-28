@@ -107,34 +107,6 @@ pub(crate) const MARK_REVIEW: Rgba = argb(0x6366F1FF);
 pub(crate) const MARK_DOING: Rgba = argb(0xF59E0BFF);
 pub(crate) const MARK_LATE: Rgba = argb(0xEF4444FF);
 
-/// The fill and ink of the workspaces' marks after the first (`TitleBar.dc.html:133`), light then
-/// dark.
-const WORKSPACE_MARKS: [[(Rgba, Rgba); 2]; 3] = [
-    [(argb(0x5B5BD6FF), WHITE), (argb(0x6366F1FF), WHITE)],
-    [
-        (argb(0x0F766EFF), WHITE),
-        (argb(0x14B8A6FF), argb(0x042F2EFF)),
-    ],
-    [
-        (argb(0xC2410CFF), WHITE),
-        (argb(0xF97316FF), argb(0x1C0A00FF)),
-    ],
-];
-
-/// The fill and ink of the mark of the workspace at `at`; the first has the main button's.
-pub(crate) fn workspace_mark(at: usize, mode: Mode) -> (Rgba, Rgba) {
-    match at % (WORKSPACE_MARKS.len() + 1) {
-        0 => {
-            let page = page(mode);
-            (page.pri, page.onpri)
-        }
-        at => {
-            let [light, dark] = WORKSPACE_MARKS[at - 1];
-            if mode == Mode::Dark { dark } else { light }
-        }
-    }
-}
-
 pub(crate) const fn title_bar(mode: Mode) -> TitleBar {
     match mode {
         Mode::Light => TitleBar {

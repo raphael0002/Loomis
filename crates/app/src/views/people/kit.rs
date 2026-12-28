@@ -468,9 +468,11 @@ pub(in crate::views) fn close(
     if !this.close_confirm(window, cx)
         && !this.close_choice(window, cx)
         && !this.close_file_popup(window, cx)
+        && !this.keep_unsaved(window, cx)
         && !this.close_form(window, cx)
         && !this.close_people_popup(window, cx)
         && !this.close_planned_dialog(window, cx)
+        && !this.close_starting(window, cx)
     {
         this.close_chat_popup(window, cx);
     }
@@ -566,7 +568,9 @@ impl Dialog {
             .flex()
             .justify_center()
             .items_start()
-            .child(panel);
+            .child(motion::enter("panel-in", panel, |panel, t| {
+                panel.relative().top(px(14.0 * (1.0 - t)))
+            }));
         div()
             .w(view.width)
             .h(view.height)

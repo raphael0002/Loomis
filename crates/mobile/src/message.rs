@@ -3,9 +3,9 @@
 //! and every rule (who may edit, what is late) is worked out here: the app only draws it.
 use domain::{
     AttachmentId, ChannelId, ChannelKind, Choice, ChosenStatus, CommentId, Day, Health, IssueId,
-    LabelId, MessageId, MilestoneId, NotificationId, Notify, Presence, Priority, ProjectId, Reach,
-    Reaction, RingsFrom, Shout, Shown, StatusCategory, TimeEntryId, UserId, WorkflowStateId,
-    WorkspaceId,
+    LabelId, MessageId, MilestoneId, NotificationId, Notify, PictureId, Presence, Priority,
+    ProjectId, Reach, Reaction, RingsFrom, Shout, Show, Shown, StatusCategory, TimeEntryId, UserId,
+    WorkflowStateId, WorkspaceId, usual_look,
 };
 use protocol::{CallAction, EmailChoices, Provider};
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,24 @@ pub enum Call {
     /// The app went to the background, or came back.
     Away {
         away: bool,
+    },
+    /// Someone's picture or a workspace's; replies with where on this phone it lies.
+    Picture {
+        id: PictureId,
+    },
+    /// The shapes a workspace can wear; replies with a list of `LookShape`, by their numbers.
+    Looks,
+    /// Makes the file at `path`, a PNG or JPEG the app has cut, this person's own picture or the
+    /// workspace's.
+    SetPicture {
+        workspace: bool,
+        path: String,
+    },
+    /// Takes this person's own picture away.
+    RemovePicture,
+    /// The workspace wears the shape numbered `look` in place of a picture.
+    SetLook {
+        look: u8,
     },
     /// What this person sets their own status to, all of it.
     SetStatus {
@@ -128,10 +146,12 @@ pub enum Call {
         #[serde(default)]
         note: String,
     },
+    /// With a `day` it moves there.
     EditEntry {
         id: TimeEntryId,
         minutes: u32,
         note: String,
+        day: Option<Day>,
     },
     DeleteEntry {
         id: TimeEntryId,
@@ -156,7 +176,7 @@ pub enum Call {
         id: MilestoneId,
         day: Day,
     },
-    /// A new milestone of a project, or a release.
+    /// A new milestone of a project, or a release. Replies with its id.
     MakePlan {
         project: ProjectId,
         release: bool,
@@ -378,6 +398,13 @@ pub enum Call {
     /// one minute.
     JoinCall {
         channel: ChannelId,
+    },
+    /// Before this phone sends its screen or camera to the call it is in, and once it no longer does.
+    /// The error says why the server gives no place.
+    Show {
+        channel: ChannelId,
+        show: Show,
+        on: bool,
     },
     /// Which call this phone is in and how, whenever that changes; no channel once it left.
     InCall {
@@ -644,7 +671,10 @@ pub enum Session {
         server: String,
         workspace: WorkspaceId,
         workspace_name: String,
-        me: Person,
+        mark: Mark,
+        /// Whether this person may change that mark.
+        dresses: bool,
+        me: Box<Person>,
         /// What they set their status to.
         status: OwnStatus,
         status_texts: Box<StatusTexts>,
@@ -683,6 +713,34 @@ pub struct QuickText {
 pub struct WorkspaceChoice {
     pub id: WorkspaceId,
     pub name: String,
+    pub mark: Mark,
+}
+
+/// What stands for a workspace: its picture, or the shape numbered `look` until that is here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mark {
+    pub picture: Option<PictureId>,
+    pub look: u8,
+}
+
+impl Mark {
+    pub(crate) fn of(id: WorkspaceId, picture: Option<PictureId>, look: Option<u8>) -> Self {
+        Self {
+            picture,
+            look: look.unwrap_or_else(|| usual_look(id)),
+        }
+    }
+}
+
+/// A shape on its ground, drawn in a square of 64. The two forms are SVG path data, white; the
+/// ground shows through the back one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct LookShape {
+    /// `0xRRGGBB` at the top left and at the bottom right.
+    pub from: u32,
+    pub to: u32,
+    pub back: &'static str,
+    pub front: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -702,6 +760,7 @@ pub struct Person {
     pub name: String,
     /// Which avatar colour they have, counting from 0; the app wraps round its palette.
     pub slot: usize,
+    pub picture: Option<PictureId>,
     /// The sign on their picture.
     pub presence: Presence,
 }

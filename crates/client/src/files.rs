@@ -11,7 +11,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use domain::{AttachmentId, FILE_HEAD, WorkspaceId, disk_name, opens_outside};
+use domain::{AttachmentId, FILE_HEAD, PictureId, WorkspaceId, disk_name, opens_outside};
 use protocol::{FileCopy, FileDetails};
 use reqwest::{
     Response, StatusCode, Url,
@@ -50,6 +50,8 @@ const SENDS: usize = 3;
 const SEEN: &str = "seen";
 /// In it, the files that other programs have open.
 const OPENED: &str = "opened";
+/// In it, the pictures of people and workspaces.
+const PICTURES: &str = "pictures";
 
 /// Which part of a file to show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -511,6 +513,40 @@ impl Files {
         came_from_elsewhere(&part.0).await;
         tokio::fs::rename(&part.0, to).await?;
         Ok(())
+    }
+
+    /// The picture of someone or of a workspace. It never changes, so what is kept is not asked
+    /// for again.
+    pub(crate) async fn picture(&self, id: PictureId) -> Result<Vec<u8>, AuthError> {
+        let kept = (self.books.dir.as_ref()).map(|dir| dir.join(PICTURES).join(id.to_string()));
+        if let Some(place) = &kept
+            && let Ok(bytes) = tokio::fs::read(place).await
+        {
+            return Ok(bytes);
+        }
+        let bytes = self.auth.picture(&self.token(), id).await?;
+        if let Some(place) = kept {
+            let written = blocking({
+                let bytes = bytes.clone();
+                move || {
+                    fs::create_dir_all(place.parent().unwrap_or(&place))?;
+                    let part = Unfinished(place.with_extension("part"));
+                    fs::write(&part.0, bytes)?;
+                    fs::rename(&part.0, &place)
+                }
+            });
+            // Then it is fetched again the next time.
+            let _ = written.await;
+        }
+        Ok(bytes)
+    }
+
+    /// Where that picture lies on this device.
+    pub(crate) async fn picture_file(&self, id: PictureId) -> Result<PathBuf, AuthError> {
+        self.picture(id).await?;
+        let kept = (self.books.dir.as_ref()).map(|dir| dir.join(PICTURES).join(id.to_string()));
+        let here = kept.filter(|place| place.is_file());
+        here.ok_or_else(|| AuthError::Io(io::ErrorKind::NotFound.into()))
     }
 
     /// The file under its own name in a folder of Loomis, for another program to open. Never one

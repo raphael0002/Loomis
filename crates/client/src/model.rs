@@ -252,10 +252,10 @@ impl Rows {
                 self.put_setting(row)
             }
             Row::Repo(repo) => Some(Entity::Repo(keep(&mut self.repos, repo.id, repo))),
-            // Written by GitHub only; no write here changes it.
             Row::GitLink(link) => {
+                let id = link.id;
                 self.keep_git_link(link);
-                None
+                Some(Entity::GitLink(id))
             }
             Row::WeekApproval(week) => Some(week_entity(&mut self.week_approvals, week)),
             Row::Template(template) => Some(Entity::Template(keep(
@@ -338,6 +338,7 @@ enum Entity {
     TimeZone,
     Workspace,
     Repo(RepoId),
+    GitLink(GitLinkId),
     TimeOut(UserId),
     /// Whose calls ring for this person.
     RingsFrom,
@@ -459,6 +460,7 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         Op::SetTimeZone { .. } => Some(Entity::TimeZone),
         Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => Some(Entity::Workspace),
         Op::ConnectRepo { id, .. } | Op::ArchiveRepo { id, .. } => Some(Entity::Repo(*id)),
+        Op::LinkGit { id, .. } | Op::ArchiveGitLink { id, .. } => Some(Entity::GitLink(*id)),
         chat_change!(
             Op::UnreadFrom { .. },
             Op::OpenDirect { .. },
@@ -669,7 +671,10 @@ impl Model {
             | Op::ConnectWebhook { .. }
             | Op::ArchiveWebhook { .. }
             | Op::SetCurrency { .. } => self.money_inverse(op),
-            Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => self.repo_inverse(op),
+            Op::ConnectRepo { .. }
+            | Op::ArchiveRepo { .. }
+            | Op::LinkGit { .. }
+            | Op::ArchiveGitLink { .. } => self.repo_inverse(op),
             Op::SetTimeZone { .. } => Some(Op::SetTimeZone {
                 name: self.shown.time_zone.clone()?,
             }),
@@ -1191,6 +1196,10 @@ impl Model {
                 let confirmed = self.confirmed.repos.get(&id).cloned();
                 restore(&mut self.shown.repos, id, confirmed);
             }
+            Entity::GitLink(id) => {
+                let confirmed = self.confirmed.git_links.get(&id).cloned();
+                restore(&mut self.shown.git_links, id, confirmed);
+            }
         }
         for pending in &self.pending {
             if self::entity(self.me, &pending.mutation.op) == Some(entity) {
@@ -1406,7 +1415,10 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::LockDates { .. }
         | Op::SetWorkWeek { .. }
         | Op::SetDayOff { .. } => schedule::apply_op(rows, op),
-        Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => github::apply_op(rows, op),
+        Op::ConnectRepo { .. }
+        | Op::ArchiveRepo { .. }
+        | Op::LinkGit { .. }
+        | Op::ArchiveGitLink { .. } => github::apply_op(rows, op),
         Op::SetTimeZone { name } => rows.time_zone = Some(name.clone()),
         Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => rows.apply_workspace_op(op),
         chat_change!(

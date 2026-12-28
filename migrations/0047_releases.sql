@@ -7,7 +7,9 @@ ALTER TABLE milestones
 
 ALTER TABLE issues ADD COLUMN release_id uuid;
 ALTER TABLE issues ADD CONSTRAINT issues_release
-    FOREIGN KEY (release_id, project_id) REFERENCES milestones (id, project_id);
+    FOREIGN KEY (release_id, project_id) REFERENCES milestones (id, project_id)
+    -- Empty in every row so far; checking them all would hold the table up.
+    NOT VALID;
 
 ALTER TABLE activity DROP CONSTRAINT activity_field_check;
 ALTER TABLE activity ADD CONSTRAINT activity_field_check
