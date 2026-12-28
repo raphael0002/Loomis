@@ -42,10 +42,12 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -198,7 +200,7 @@ internal fun SheetRow(
 
 class Option<T>(val value: T, val text: String, val detail: String? = null, val mark: @Composable () -> Unit)
 
-/** Pick one, or several with [several]. The search field shows once the list is long. */
+/** Pick one, or several with [several]. The search field shows once the list is long. [foot] stands under the options. */
 @Composable
 fun <T> Picker(
     title: String,
@@ -207,6 +209,7 @@ fun <T> Picker(
     onPick: (T) -> Unit,
     onClosed: () -> Unit,
     several: Boolean = false,
+    foot: (@Composable (close: () -> Unit) -> Unit)? = null,
 ) {
     val haptics = LocalHaptics.current
     val query = rememberTextFieldState()
@@ -228,6 +231,7 @@ fun <T> Picker(
             if (shown.isEmpty()) {
                 item { Quiet(if (words.isEmpty()) "Nothing here yet." else "Nothing matches “$words”.", Modifier.padding(12.dp), 15f) }
             }
+            if (foot != null) item { foot(close) }
         }
         if (several) MainButton("Done", close, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp))
     }
@@ -300,6 +304,23 @@ internal fun likelyDays(today: Int): List<Pair<String, Int>> {
     val next = if (friday > today + 1 && weekday(today) < 4) "Friday" to friday else "Next Friday" to friday + if (friday > today + 1) 0 else 7
     return listOf("Today" to today, "Tomorrow" to today + 1, "Monday" to monday, next, "In two weeks" to today + 14)
         .distinctBy { it.second }.sortedBy { it.second }
+}
+
+/** A day in a form, which opens the calendar. */
+@Composable
+internal fun DayTile(name: String, day: String, onClick: () -> Unit) {
+    val colors = LoomisTheme.colors
+    Row(
+        Modifier.fillMaxWidth().press(onClick, Corners.Control, label = "Change").background(colors.track, Corners.Control).heightIn(min = 62.dp).padding(horizontal = 16.dp, vertical = 9.dp),
+        Arrangement.spacedBy(14.dp),
+        Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Calendar, null, Modifier.size(21.dp), tint = colors.text2)
+        Column {
+            Quiet(name, size = 12.5f)
+            Text(day, style = type(15.5f, Medium, figures = true))
+        }
+    }
 }
 
 /** The time a day sheet asks for too, in minutes after midnight, and what takes it with its day. */
@@ -394,22 +415,38 @@ private class Until(private val last: Int) : SelectableDates {
 
 /** Asks once before something that cannot be taken back, or that [needs] a second thought. */
 @Composable
-internal fun Confirm(title: String, text: String, yes: String, onYes: () -> Unit, onClosed: () -> Unit, no: String = "Keep it", needs: Boolean = false) {
-    val colors = LoomisTheme.colors
+internal fun Confirm(title: String, text: String, yes: String, onYes: () -> Unit, onClosed: () -> Unit, no: String = "Cancel", needs: Boolean = false) {
     Sheet(title, onClosed) { close ->
-        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
-            Text(text, Modifier.padding(start = 2.dp, bottom = 8.dp), colors.text2, style = type(15.5f, line = 1.5f))
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
+            Text(text, Modifier.padding(start = 2.dp, bottom = 8.dp), LoomisTheme.colors.text2, style = type(15.5f, line = 1.5f))
             if (needs) {
                 MainButton(yes, { close(); onYes() })
                 return@Column WideButton(no, close)
             }
-            MainButton(no, close)
-            Box(
-                Modifier.fillMaxWidth().press({ close(); onYes() }, CircleShape).background(colors.bad.fill, CircleShape).heightIn(min = 56.dp).padding(horizontal = 20.dp),
-                Alignment.Center,
-            ) { Text(yes, color = colors.bad.text, style = type(16f, Strong)) }
+            Harsh(yes, { close(); onYes() }, close, no)
         }
     }
+}
+
+/** The two ways out of a question about something that is hard to take back. */
+@Composable
+internal fun Harsh(yes: String, onYes: () -> Unit, onNo: () -> Unit, no: String = "Cancel", enabled: Boolean = true) = Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val colors = LoomisTheme.colors
+    MainButton(no, onNo)
+    Box(
+        Modifier.fillMaxWidth().press(onYes, CircleShape, enabled).alpha(if (enabled) 1f else 0.4f)
+            .background(colors.bad.fill, CircleShape).heightIn(min = 56.dp).padding(horizontal = 20.dp, vertical = 8.dp),
+        Alignment.Center,
+    ) { Text(yes, color = colors.bad.text, style = type(16f, Strong), textAlign = TextAlign.Center) }
+}
+
+/** A sheet to write on. Closed with something [unsaved], it asks before the words are lost, and comes back with them on a no. */
+@Composable
+internal fun Written(unsaved: () -> Boolean, onClosed: () -> Unit, sheet: @Composable (onClosed: () -> Unit) -> Unit) {
+    var asking by rememberSaveable { mutableStateOf(false) }
+    var sure by remember { mutableStateOf(false) }
+    if (!asking) return sheet { if (unsaved()) asking = true else onClosed() }
+    Confirm("Discard what you wrote?", "It was not saved, and it cannot be brought back.", "Discard", { sure = true }, { if (sure) onClosed() else asking = false }, no = "Keep writing")
 }
 
 /** The sheet a page has open. Another one asked for from within it waits until that has gone. */

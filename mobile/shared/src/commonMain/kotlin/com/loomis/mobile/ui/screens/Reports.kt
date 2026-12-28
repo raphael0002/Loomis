@@ -72,7 +72,10 @@ import com.loomis.mobile.ui.model.SentWeek
 import com.loomis.mobile.ui.model.Standing
 import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Clear
+import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.Entering
+import com.loomis.mobile.ui.parts.Form
+import com.loomis.mobile.ui.parts.Harsh
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.Loading
 import com.loomis.mobile.ui.parts.LocalActions
@@ -148,6 +151,7 @@ private fun WeekCard(week: SentWeek, today: Int, onBack: () -> Unit) {
     val actions = LocalActions.current
     val haptics = LocalHaptics.current
     val sending = rememberOnce()
+    var asking by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.width(312.dp).background(colors.soft, Corners.Card).padding(16.dp), Arrangement.spacedBy(14.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Avatar(week.user, size = 42.dp)
@@ -159,12 +163,21 @@ private fun WeekCard(week: SentWeek, today: Int, onBack: () -> Unit) {
         if (week.note.isNotEmpty()) Text(week.note, color = colors.text2, style = type(14f), maxLines = 3, overflow = TextOverflow.Ellipsis)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             HalfButton("Send back", Clear, colors.text, Modifier.weight(1f).border(1.5.dp, colors.edge, CircleShape), onBack)
-            HalfButton("Approve", colors.main, colors.onMain, Modifier.weight(1f)) {
-                haptics.confirm()
-                sending.send(Call.DecideWeek(week.user.id, week.monday, approve = true), "${week.user.first}’s week is approved") { }
-            }
+            HalfButton("Approve", colors.main, colors.onMain, Modifier.weight(1f)) { asking = true }
         }
     }
+    if (!asking) return
+    Confirm(
+        "Approve ${week.user.first}’s week?",
+        "${weekSpan(week.monday, today)} is closed then: its time can’t be changed any more.",
+        "Approve",
+        {
+            haptics.confirm()
+            sending.send(Call.DecideWeek(week.user.id, week.monday, approve = true), "${week.user.first}’s week is approved") { }
+        },
+        { asking = false },
+        needs = true,
+    )
 }
 
 @Composable
@@ -178,14 +191,14 @@ private fun HalfButton(text: String, fill: Color, ink: Color, modifier: Modifier
 private fun SendBackSheet(week: SentWeek, onClosed: () -> Unit) {
     val note = rememberTextFieldState()
     val sending = rememberOnce()
-    val focus = remember { FocusRequester() }
-    Sheet("Send back to ${week.user.first}", onClosed) { close ->
-        LaunchedEffect(Unit) { focus.requestFocus() }
-        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(18.dp)) {
-            SoftField(note, "What should change?", Modifier.fillMaxWidth().focusRequester(focus))
-            MainButton("Send back", {
+    Sheet("Send the week back to ${week.user.first}?", onClosed) { close ->
+        Form({
+            Harsh("Send back", {
                 sending.send(Call.DecideWeek(week.user.id, week.monday, approve = false, note.text.trim().toString()), "Sent back to ${week.user.first}") { close() }
-            }, enabled = !sending.busy)
+            }, close, enabled = !sending.busy)
+        }) {
+            Text("They are told, and can change its time and send it again.", color = LoomisTheme.colors.text2, style = type(15.5f, line = 1.5f))
+            SoftField(note, "What should change?", Modifier.fillMaxWidth())
         }
     }
 }
@@ -392,6 +405,7 @@ internal fun ProjectFacts(project: ProjectRef, onClosed: () -> Unit) {
             }
             SheetRow("Open the board", mark = { ProjectMark(project) }) { close(); go.project(project.id, TaskView.Board) }
             SheetRow("See the timeline", mark = { ProjectMark(project) }) { close(); go.project(project.id, TaskView.Timeline) }
+            SheetRow("Milestones & releases", mark = { ProjectMark(project) }) { close(); go.plans(project.id) }
         }
     }
 }
