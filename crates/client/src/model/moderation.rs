@@ -1,7 +1,7 @@
 //! Time outs, bans and calls as the UI reads them, and what this person may do to others.
 use std::{cmp::Reverse, collections::HashMap};
 
-use domain::{ChannelId, MembershipStatus, Powers, UserId, powers_over};
+use domain::{ChannelId, MembershipStatus, Powers, UserId, can_moderate_channel, powers_over};
 use protocol::{CallNow, ChannelBanRow, InCall, Op, Row, TimeOutRow, WorkspaceBanRow};
 
 use super::{Entity, Model, Rows, keep, restore_map};
@@ -77,7 +77,10 @@ impl Model {
 
     /// Who is banned from a channel, the last banned first; only for whoever moderates it.
     pub fn channel_bans(&self, channel: ChannelId) -> Vec<&ChannelBanRow> {
-        self.bans(|ban| ban.channel == channel)
+        // Who moderated it before may still hold the rows.
+        let moderates = (self.actor(None).zip(self.channel(channel)))
+            .is_some_and(|(actor, row)| can_moderate_channel(&actor, self.room_of(row, self.me)));
+        self.bans(|ban| moderates && ban.channel == channel)
     }
 
     /// The channels this person is banned from, the last first.
