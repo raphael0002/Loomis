@@ -9,3 +9,5 @@
     public java.lang.String secret(java.lang.String);
     public void keep(java.lang.String, java.lang.String);
 }
+# LiveKit's own choice of where the sound goes, left out in build.gradle.kts.
+-dontwarn com.twilio.audioswitch.**
