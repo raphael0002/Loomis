@@ -53,8 +53,8 @@ use std::{collections::VecDeque, time::Duration};
 use crate::scale::px;
 use client::{Connection, Engine, EngineError, Prefs, Status, Trouble};
 use domain::{
-    Action, Day, IssueId, Layout, Level, Permission, PlanItem, ProjectId, RepoId, Target,
-    TemplateId, can, loggable,
+    Action, IssueId, Layout, Level, Permission, PlanItem, ProjectId, RepoId, Target, TemplateId,
+    can, loggable,
 };
 use gpui_kit::component::{
     Sizable as _,
@@ -246,6 +246,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", FocusNext, Some("NewIssue > Input")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("NewIssue > Input")),
         KeyBinding::new("tab", FocusNext, Some("SettingsDialog > Input")),
+        KeyBinding::new("down", NextIssue, Some("SettingsDialog > Choices")),
+        KeyBinding::new("up", PreviousIssue, Some("SettingsDialog > Choices")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("SettingsDialog > Input")),
         KeyBinding::new("up", picker::Up, Some("Picker > Input")),
         KeyBinding::new("down", picker::Down, Some("Picker > Input")),
@@ -1420,7 +1422,8 @@ impl Workspace {
             self.focus.focus(window, cx);
             return;
         }
-        let closed = self.cancel_description(window, cx)
+        let closed = self.decline_first_call(cx)
+            || self.cancel_description(window, cx)
             || self.leave_sheet_field(window, cx)
             || self.leave_composer(window, cx)
             || self.revert_title(window, cx)
@@ -1454,7 +1457,12 @@ impl Workspace {
 }
 
 /// As [`refused`], for time on `day`: a far-off day, a week sent for approval or a full day.
-fn refused_time(model: &client::Model, op: &Op, day: Option<Day>) -> Option<&'static str> {
+fn refused_time(model: &client::Model, op: &Op) -> Option<&'static str> {
+    let day = match op {
+        Op::LogTime { day, .. } => Some(*day),
+        Op::UpdateTimeEntry { id, .. } => model.time_entry(*id).map(|entry| entry.day),
+        _ => None,
+    };
     // An entry that moves takes time to its new day, too.
     let to = match op {
         Op::UpdateTimeEntry { day: to, .. } => to.filter(|to| Some(*to) != day),
@@ -1490,10 +1498,7 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
 fn refused_by_rule(model: &client::Model, op: &Op) -> Option<&'static str> {
     let id = match op {
         Op::UpdateIssue { id, .. } | Op::MoveIssue { id, .. } => *id,
-        Op::LogTime { day, .. } => return refused_time(model, op, Some(*day)),
-        Op::UpdateTimeEntry { id, .. } => {
-            return refused_time(model, op, model.time_entry(*id).map(|entry| entry.day));
-        }
+        Op::LogTime { .. } | Op::UpdateTimeEntry { .. } => return refused_time(model, op),
         Op::CreateProject { .. }
         // The thread offers comment actions only to people who may use them.
         | Op::CreateComment { .. }
@@ -1656,12 +1661,8 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::SetWeekHours { user, .. }
         | Op::SetLead { user, .. } => model.member(*user).is_some(),
         Op::SaveRole { id, .. } => model.role(*id).is_some(),
-        Op::CancelInvitation { id, .. } => model
-            .invitation(*id)
-            .is_some_and(|row| row.state != InvitationState::Accepted),
-        Op::SetProjectRole { project, user, .. } => {
-            model.member(*user).is_some() && model.project(*project).is_some_and(|p| !p.archived)
-        }
+        Op::CancelInvitation { id, .. } => still_invited(model, *id),
+        Op::SetProjectRole { project, user, .. } => joinable(model, *project, *user),
         Op::EditComment { id, .. } | Op::ArchiveComment { id, .. } => model.comment(*id).is_some(),
         Op::React { comment, .. } => model.comment(*comment).is_some_and(|c| !c.archived),
         Op::UpdateTimeEntry { id, .. } => model.time_entry(*id).is_some(),
@@ -1746,6 +1747,16 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::SaveMessage { .. }
         | Op::Unknown => true,
     }
+}
+
+fn still_invited(model: &client::Model, id: domain::InvitationId) -> bool {
+    model
+        .invitation(id)
+        .is_some_and(|row| row.state != InvitationState::Accepted)
+}
+
+fn joinable(model: &client::Model, project: ProjectId, user: domain::UserId) -> bool {
+    model.member(user).is_some() && model.is_open(project)
 }
 
 fn view_open(model: &client::Model, id: domain::ViewId) -> bool {

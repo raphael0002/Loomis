@@ -60,6 +60,19 @@ pub(crate) struct AppState {
     pub(crate) signer: Arc<Signer>,
 }
 
+fn auth_routes(limit: Arc<Limiter>) -> Router<AppState> {
+    Router::new()
+        .route("/auth/config", get(auth_config))
+        .route("/auth/sign-in", post(sign_in))
+        .route("/auth/google", post(google_sign_in))
+        .route("/auth/google/number", post(google_number))
+        .route("/auth/refresh", post(refresh))
+        .route("/auth/sign-out", post(sign_out))
+        .route("/auth/me", get(me))
+        .route("/auth/invite/{token}", get(invite_link).post(accept_invite))
+        .route_layer(middleware::from_fn_with_state(limit, limited))
+}
+
 /// Serves until `shutdown` resolves, then drains in-flight requests. Sign-in offers `providers`
 /// in order, the first being the default; none turns sign-in off. Without `firebase` no phone is
 /// notified, without `livekit` there are no voice channels.
@@ -91,19 +104,7 @@ pub async fn serve(
         Arc::new(per_client()),
         Arc::new(joins()),
     );
-    let auth = Router::new()
-        .route("/auth/config", get(auth_config))
-        .route("/auth/sign-in", post(sign_in))
-        .route("/auth/google", post(google_sign_in))
-        .route("/auth/google/number", post(google_number))
-        .route("/auth/refresh", post(refresh))
-        .route("/auth/sign-out", post(sign_out))
-        .route("/auth/me", get(me))
-        .route("/auth/invite/{token}", get(invite_link).post(accept_invite))
-        .route_layer(middleware::from_fn_with_state(
-            Arc::clone(&auth_limit),
-            limited,
-        ));
+    let auth = auth_routes(Arc::clone(&auth_limit));
     let sockets =
         Router::new()
             .route("/sync", get(sync))

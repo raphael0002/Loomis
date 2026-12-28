@@ -9,6 +9,7 @@ use gpui_kit::{
     AnyElement, Context, Div, FontWeight, Role, Stateful, Window, canvas, div, prelude::*,
     transparent_black,
 };
+use protocol::RingState;
 use voice::{Connection, Stage};
 
 use super::{
@@ -23,7 +24,7 @@ use super::{
     grid::{GAP, Grid, LEAST},
     peek,
     seat::{Alone, Quality, Seat},
-    tile::{bars, tile},
+    tile::{bars, rung_tile, tile},
 };
 use crate::{
     icons::Icon,
@@ -153,6 +154,10 @@ impl Workspace {
         let me = model.me();
         let others = model.in_voice(current.channel).into_iter();
         let others = others.filter(|user| *user != me).count();
+        let rung = model.rings_going(current.channel).into_iter();
+        let rung =
+            rung.filter(|ring| matches!(ring.state, RingState::Ringing | RingState::Accepted));
+        let others = others + rung.count();
         drop(model);
         let alone = current.screen.count(others, now);
         if alone == Alone::Leave {
@@ -210,9 +215,24 @@ impl Workspace {
                 silenced: prefs.muted(user),
                 weak: call.state.weak.contains(&user),
                 state: state.filter(|_| user == me),
+                rung: None,
             }
         };
-        people.into_iter().map(seat).collect()
+        let rung = self.rung_seats(call.channel).into_iter();
+        let rung = rung.map(|(user, rung)| Seat {
+            user,
+            who: self.who_is(&model, user),
+            me: false,
+            speaks: 0,
+            muted: false,
+            deaf: false,
+            by: None,
+            silenced: false,
+            weak: false,
+            state: None,
+            rung: Some(rung),
+        });
+        people.into_iter().map(seat).chain(rung).collect()
     }
 }
 
@@ -350,13 +370,11 @@ fn head(
             .child(running(since.elapsed()))
     });
     let way = current.and_then(|call| call.state.connection);
-    let (unread, invites, count) = {
+    let (unread, count) = {
         let model = this.engine.model();
         let waits = model.unread_channels().get(&channel).copied();
-        let actor = model.actor(None).zip(model.room(channel));
         (
             waits.map_or(0, |waits| waits.messages),
-            actor.is_some_and(|(actor, room)| domain::can_add_people(&actor, room)),
             limited(&model, channel),
         )
     };
@@ -394,14 +412,16 @@ fn head(
             )
         });
     let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
-        this.add_people(channel, window, cx);
+        this.invite_to_call(channel, window, cx);
     };
-    let invite = invites.then(|| {
-        kit::button("call-invite", "Add people to the channel", &page, press, cx)
+    let direct = this.is_direct(channel);
+    let invite = (!direct).then(|| {
+        kit::button("call-invite", "Ring people into the call", &page, press, cx)
             .h(px(32.))
             .child(ui::icon(Icon::Invite, 14., page.tx3))
-            .child("Add people")
+            .child("Invite")
     });
+    let icon = if direct { Icon::Phone } else { Icon::Voice };
     div()
         .id("call-head")
         .flex_none()
@@ -413,7 +433,7 @@ fn head(
         .gap(px(10.))
         .border_b_1()
         .border_color(page.b1)
-        .child(ui::icon(Icon::Voice, 17., page.mu))
+        .child(ui::icon(icon, 17., page.mu))
         .child(
             div()
                 .id("call-title")
@@ -592,6 +612,7 @@ fn room(
     let seats = this.seats();
     let call = this.calls.current.as_mut()?;
     let screen = &mut call.screen;
+    let direct = screen.direct;
     let size = Rc::clone(&screen.size);
     let (width, height) = size.get();
     let (wide, high) = (width - EDGE * 2., height - EDGE - DOCK);
@@ -639,7 +660,10 @@ fn room(
         high.max(0.)
     };
     let tiles: Vec<_> = (screen.tiles.shown(now).iter())
-        .map(|shown| tile(shown, large, count == 1, p, cx))
+        .map(|shown| match &shown.what.rung {
+            Some(rung) => rung_tile(shown, rung, direct, p, cx),
+            None => tile(shown, large, count == 1, p, cx),
+        })
         .collect();
 
     let this = cx.weak_entity();
@@ -741,7 +765,7 @@ fn dock(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<Di
         .gap(px(6.))
         .child(mute)
         .child(deafen)
-        .child(hang_up("call-dock-leave", p, cx));
+        .child(hang_up("call-dock-leave", p, leave, cx));
     let trouble = call.trouble().map(|text| {
         note(&page)
             .id("call-notice")
@@ -762,12 +786,17 @@ fn dock(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<Di
         let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
             this.stay_in_call(cx);
         };
+        let text = if call.screen.direct {
+            "Still there? Nobody else is in the call. You leave it in a few minutes."
+        } else {
+            "Still there? Nobody else is in the call. You leave it in a minute."
+        };
         note(&page)
             .id("call-alone")
             .role(Role::Alert)
-            .aria_label("Still there? Nobody else is in the call. You leave it in a minute.")
+            .aria_label(text)
             .occlude()
-            .child("Still there? Nobody else is in the call. You leave it in a minute.")
+            .child(text)
             .child(kit::button("call-stay", "Stay in the call", &page, press, cx).child("Stay"))
     });
     Some(
@@ -846,7 +875,12 @@ fn note(page: &PageColors) -> Div {
         .text_color(page.tx2)
 }
 
-pub(super) fn hang_up(id: &'static str, p: &Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {
+pub(super) fn hang_up<V: 'static>(
+    id: &'static str,
+    p: &Palette,
+    press: impl Press<V>,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
     let Control {
         id,
         label,
@@ -876,18 +910,22 @@ pub(super) fn hang_up(id: &'static str, p: &Palette, cx: &mut Context<Workspace>
         .cursor_pointer()
         .hover(|button| button.opacity(0.9))
         .focus_visible(|button| button.border_color(FOCUS_RING))
-        .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx)))
+        .on_click(cx.listener(move |this, _, window, cx| press(this, window, cx)))
         .child(ui::icon(icon, 17., p.on_accent))
         .child("Leave");
     tip(button, hint(text))
 }
 
+pub(super) fn leave(this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    this.leave_call(cx);
+}
+
 /// A 44 px button of the controls; red while what it stands for is off.
-pub(super) fn round(
+pub(super) fn round<V: 'static>(
     control: &Control,
     page: &PageColors,
-    press: impl Press,
-    cx: &mut Context<Workspace>,
+    press: impl Press<V>,
+    cx: &mut Context<V>,
 ) -> Stateful<Div> {
     let (id, red, hov) = (control.id, control.red, page.hov);
     let (fill, ink) = if red {

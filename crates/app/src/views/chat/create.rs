@@ -1,10 +1,13 @@
 //! Making a channel or changing its name and topic, starting a direct conversation, and what the
 //! chat's pickers do with a pick (`Inbox.dc.html:236-240`).
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 use domain::{
-    CHANNEL_START_MAX, ChannelId, ChannelKind, DomainError, MessageId, RoleKind, Room, UserId,
-    Writers,
+    CHANNEL_START_MAX, ChannelId, ChannelKind, DomainError, MessageId, RINGS_AT_ONCE, RoleKind,
+    Room, UserId, Writers,
 };
 use gpui_kit::{
     AnyElement, Div, Entity, FocusHandle, Focusable, FontWeight, Role, SharedString, Stateful,
@@ -14,10 +17,10 @@ use gpui_kit::{
     prelude::*,
     transparent_black,
 };
-use protocol::{MemberRow, Op};
+use protocol::{MemberRow, Op, RingState};
 use uuid::Uuid;
 
-use super::{Place, Workspace, avatar_slots, who};
+use super::{Place, Workspace, avatar_slots, conversation, who};
 use crate::{
     components::segmented::{self, Size},
     icons::Icon,
@@ -31,7 +34,7 @@ use crate::{
         menu,
         panel::Aim,
         people::kit,
-        picker::{Picker, Value},
+        picker::{Choice, Picker, Value},
         planning::plain,
     },
 };
@@ -47,7 +50,12 @@ pub(in crate::views) enum Pick {
     Card(Place),
     /// Who joins a channel.
     AddTo(ChannelId),
+    /// Who is rung into its call.
+    Ring(ChannelId),
 }
+
+/// Somebody new in a channel is rung once the server has them there, which may take this long.
+const ADDED: Duration = Duration::from_secs(10);
 
 /// New channel, or a channel's name and topic.
 pub(super) struct Dialog {
@@ -63,6 +71,8 @@ pub(super) struct Dialog {
     writers: Writers,
     /// People talk in it.
     voice: bool,
+    /// Whoever is chosen is called into it at once.
+    calls: bool,
     types: [FocusHandle; 2],
     /// Who is in a new channel from the start, or the chosen writers of one being changed.
     people: HashSet<UserId>,
@@ -184,6 +194,102 @@ impl Workspace {
         });
     }
 
+    /// Who is rung into the call of `channel`: those who read it, and those who can be added to
+    /// it. The picker stays open for the next one.
+    pub(in crate::views) fn invite_to_call(
+        &mut self,
+        channel: ChannelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (choices, rung, slots) = {
+            let model = self.engine.model();
+            let Some(room) = model.room(channel) else {
+                return;
+            };
+            let inside = model.in_voice(channel);
+            let mut members: Vec<_> = model
+                .members()
+                .filter(|m| model.may_ring(channel, m.user) && !inside.contains(&m.user))
+                .collect();
+            members.sort_by(|a, b| (&a.name, a.user).cmp(&(&b.name, b.user)));
+            let new = addable(&model, room).into_iter();
+            let new = new.filter(|m| {
+                !model.may_ring(channel, m.user)
+                    && !model.channel_members(channel).contains(&m.user)
+            });
+            let choice =
+                |member: &MemberRow| plain(member.name.clone(), Value::Assignee(Some(member.user)));
+            let mut choices: Vec<_> = members.into_iter().map(choice).collect();
+            choices.extend(new.map(|member| Choice {
+                detail: Some("Joins the channel"),
+                ..choice(member)
+            }));
+            let rung = model.rings_going(channel).into_iter();
+            let rung = rung.filter(|ring| ring.state == RingState::Ringing);
+            let rung: Vec<_> = rung.map(|ring| Value::Assignee(Some(ring.user))).collect();
+            (choices, rung, avatar_slots(&model))
+        };
+        if choices.is_empty() {
+            return self.show_toast("Everyone who can be here already is.", cx);
+        }
+        self.show_picker(Aim::Chat(Pick::Ring(channel)), window, cx, |window, cx| {
+            Picker::new("Invite to the call", choices, None, window, cx)
+                .faces(slots)
+                .multi(rung)
+        });
+    }
+
+    fn ring_or_stop(&mut self, channel: ChannelId, user: UserId, cx: &mut Context<Self>) {
+        let (rings, member) = {
+            let model = self.engine.model();
+            let going = model.rings_going(channel);
+            let rings = going
+                .iter()
+                .any(|r| r.user == user && r.state == RingState::Ringing);
+            (rings, model.may_ring(channel, user))
+        };
+        if rings {
+            return self.stop_ring(user, cx);
+        }
+        if member {
+            return self.ring(channel, vec![user], false, cx);
+        }
+        let op = Op::SetChannelMember {
+            channel,
+            user,
+            on: true,
+        };
+        if self.edit(vec![op], cx).is_none() {
+            return;
+        }
+        let ring = cx.spawn(async move |this, cx| {
+            let until = Instant::now() + ADDED;
+            while Instant::now() < until {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let there = this.update(cx, |this, cx| {
+                    let model = this.engine.model();
+                    let there = model.pending() == 0 && model.may_ring(channel, user);
+                    drop(model);
+                    if there {
+                        this.ring(channel, vec![user], false, cx);
+                    }
+                    there
+                });
+                // Rung, or the window is gone.
+                if there.unwrap_or(true) {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.show_toast("They could not be added, so nobody was called.", cx);
+            });
+        });
+        ring.detach();
+    }
+
     /// A pick in one of the chat's pickers.
     pub(in crate::views) fn chat_picked(
         &mut self,
@@ -192,6 +298,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let (Pick::Ring(channel), Value::Assignee(Some(user))) = (pick, &value) {
+            return self.ring_or_stop(channel, *user, cx);
+        }
         if let (Pick::AddTo(channel), Value::Assignee(Some(user))) = (pick, value) {
             let here = self.engine.model().channel_members(channel).contains(&user);
             let op = Op::SetChannelMember {
@@ -217,6 +326,22 @@ impl Workspace {
 
     pub(super) fn new_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.make_channel(false, window, cx);
+    }
+
+    /// Whether this person can call several people at once: into a channel made for them.
+    pub(super) fn may_call_people(&self) -> bool {
+        let model = self.engine.model();
+        let actor = model.actor(None);
+        model.voice_offered()
+            && actor.is_some_and(|actor| domain::can_create_channel(&actor, ChannelKind::Private))
+    }
+
+    /// Whom to call together, and what the channel of that call is named.
+    pub(in crate::views) fn new_group_call(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_channel_dialog(None, true, window, cx);
+        if let Some(dialog) = self.chat.as_mut().and_then(|chat| chat.dialog.as_mut()) {
+            (dialog.calls, dialog.kind) = (true, ChannelKind::Private);
+        }
     }
 
     /// The New channel dialog, on Text or on Voice.
@@ -338,6 +463,7 @@ impl Workspace {
                 kind,
                 writers,
                 voice,
+                calls: false,
                 types: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
                 people,
                 wrong: None,
@@ -375,10 +501,45 @@ impl Workspace {
         cx.notify();
     }
 
+    /// What is wrong with the dialog, at its name.
+    fn refuse_channel(&mut self, wrong: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.chat.as_mut().and_then(|chat| chat.dialog.as_mut()) {
+            dialog.wrong = Some((dialog.written(cx), wrong));
+            let name = dialog.name.clone();
+            name.update(cx, |name, cx| name.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Calls the chosen people. Without a name the channel is called after them.
+    fn start_group_call(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.chat.as_ref().and_then(|chat| chat.dialog.as_ref()) else {
+            return;
+        };
+        let mut users: Vec<UserId> = dialog.people.iter().copied().collect();
+        users.sort_unstable();
+        let raw = dialog.name.read(cx).value();
+        let checked = {
+            let model = self.engine.model();
+            let names = model.channels().into_iter().map(|row| row.name.clone());
+            group_name(&model, &raw, &users, &names.collect())
+        };
+        match checked {
+            Ok(name) => {
+                self.close_chat_popup(window, cx);
+                self.call_people(name, users, cx);
+            }
+            Err(wrong) => self.refuse_channel(wrong, window, cx),
+        }
+    }
+
     fn save_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.chat.as_ref().and_then(|chat| chat.dialog.as_ref()) else {
             return;
         };
+        if dialog.calls {
+            return self.start_group_call(window, cx);
+        }
         let (editing, kind, voice) = (dialog.editing, dialog.kind, dialog.voice);
         let writers = dialog.writers;
         let mut members: Vec<UserId> = dialog.people.iter().copied().collect();
@@ -414,14 +575,7 @@ impl Workspace {
             });
         let (name, topic, places) = match checked {
             Ok(checked) => checked,
-            Err(wrong) => {
-                if let Some(dialog) = self.chat.as_mut().and_then(|chat| chat.dialog.as_mut()) {
-                    dialog.wrong = Some((dialog.written(cx), wrong));
-                    let name = dialog.name.clone();
-                    name.update(cx, |name, cx| name.focus(window, cx));
-                }
-                return cx.notify();
-            }
+            Err(wrong) => return self.refuse_channel(wrong, window, cx),
         };
         if let Some(id) = editing {
             let mut ops = vec![Op::UpdateChannel {
@@ -491,14 +645,62 @@ impl Workspace {
             return;
         };
         if !dialog.people.remove(&user) {
-            if dialog.people.len() >= CHANNEL_START_MAX {
-                let text = format!("Start with at most {CHANNEL_START_MAX} people.");
+            let most = if dialog.calls {
+                RINGS_AT_ONCE
+            } else {
+                CHANNEL_START_MAX
+            };
+            if dialog.people.len() >= most {
+                let text = format!("Start with at most {most} people.");
                 return self.show_toast(text, cx);
             }
             dialog.people.insert(user);
         }
         cx.notify();
     }
+}
+
+/// What the channel of a new call is named: as typed, or after the people in it.
+fn group_name(
+    model: &client::Model,
+    raw: &str,
+    users: &[UserId],
+    taken: &HashSet<String>,
+) -> Result<String, String> {
+    let long = || {
+        format!(
+            "A name can have at most {} letters",
+            domain::CHANNEL_NAME_MAX
+        )
+    };
+    if users.is_empty() {
+        return Err("Choose whom to call".to_owned());
+    }
+    if !raw.trim().is_empty() {
+        let name = domain::channel_name(raw).map_err(|_| long())?;
+        return if taken.contains(&name) {
+            Err(format!("There is already a channel called {name}"))
+        } else {
+            Ok(name)
+        };
+    }
+    let first = |user: &UserId| {
+        let member = model.member(*user)?;
+        Some(conversation::first_name(&member.name).to_owned())
+    };
+    let names: Vec<String> = users.iter().take(3).filter_map(first).collect();
+    let name = format!("call {}", names.join(" "));
+    let short: String = name.chars().take(domain::CHANNEL_NAME_MAX - 4).collect();
+    let free = (1..1000).find_map(|at| {
+        let numbered = if at == 1 {
+            short.clone()
+        } else {
+            format!("{short} {at}")
+        };
+        let name = domain::channel_name(&numbered).ok()?;
+        (!taken.contains(&name)).then_some(name)
+    });
+    free.ok_or_else(|| "Give the call a name".to_owned())
 }
 
 /// The open dialog over the whole window.
@@ -510,29 +712,14 @@ pub(super) fn layer(
     let dialog = this.chat.as_ref()?.dialog.as_ref()?;
     let p = theme::palette(cx);
     let page = tokens::page(p.mode);
-    let new = dialog.editing.is_none();
-    let (title, verb) = if new {
-        ("New channel", "Create channel")
-    } else {
-        ("Channel details", "Save")
+    let calls = dialog.calls;
+    let new = dialog.editing.is_none() && !calls;
+    let (title, verb) = match (calls, new) {
+        (true, _) => ("Call people", "Call"),
+        (false, true) => ("New channel", "Create channel"),
+        (false, false) => ("Channel details", "Save"),
     };
-    let close = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
-        this.close_chat_popup(window, cx);
-    };
-    let foot = div()
-        .flex()
-        .justify_end()
-        .gap(px(8.))
-        .py(px(12.))
-        .px(px(20.))
-        .border_t_1()
-        .border_color(page.b1)
-        .child(kit::button("channel-cancel", "Cancel", &page, close, cx).child("Cancel"))
-        .child(
-            kit::primary("channel-save", verb, &page, Workspace::save_channel, cx)
-                .track_focus(&dialog.ends.last)
-                .child(verb),
-        );
+    let foot = foot(dialog, verb, &page, cx);
     let fields = div()
         .id("channel-dialog-body")
         .flex_1()
@@ -554,8 +741,15 @@ pub(super) fn layer(
         .when(new && this.engine.model().voice_offered(), |body| {
             body.child(types(dialog, &p, cx))
         })
+        .when(calls, |body| {
+            body.child(people(this, dialog, &p, window, cx))
+        })
         .child(labelled(
-            "Name",
+            if calls {
+                "Name of the call, optional"
+            } else {
+                "Name"
+            },
             field(
                 &dialog.name,
                 "Name",
@@ -571,11 +765,11 @@ pub(super) fn layer(
                 .clone()
                 .map(|(_, wrong)| ui::field_error("channel-wrong", wrong, &p)),
         )
-        .child(labelled(
-            "Topic",
-            field(&dialog.topic, "Topic, optional", false, &page, window, cx),
-        ))
-        .when(dialog.voice, |body| {
+        .when(!calls, |body| {
+            let topic = field(&dialog.topic, "Topic, optional", false, &page, window, cx);
+            body.child(labelled("Topic", topic))
+        })
+        .when(dialog.voice && !calls, |body| {
             let places = field(
                 &dialog.places,
                 "Most people in the call",
@@ -590,7 +784,7 @@ pub(super) fn layer(
             body.children(kinds(dialog.kind, &page, cx))
                 .child(people(this, dialog, &p, window, cx))
         })
-        .when(!new, |body| {
+        .when(!new && !calls, |body| {
             body.child(writers(dialog.writers, &page, cx))
                 .when(dialog.writers == Writers::Chosen, |body| {
                     body.child(people(this, dialog, &p, window, cx))
@@ -605,6 +799,31 @@ pub(super) fn layer(
         stays: true,
     };
     Some(shown.show(&dialog.ends, body, &page, window, cx))
+}
+
+fn foot(
+    dialog: &Dialog,
+    verb: &'static str,
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let close = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+        this.close_chat_popup(window, cx);
+    };
+    div()
+        .flex()
+        .justify_end()
+        .gap(px(8.))
+        .py(px(12.))
+        .px(px(20.))
+        .border_t_1()
+        .border_color(page.b1)
+        .child(kit::button("channel-cancel", "Cancel", page, close, cx).child("Cancel"))
+        .child(
+            kit::primary("channel-save", verb, page, Workspace::save_channel, cx)
+                .track_focus(&dialog.ends.last)
+                .child(verb),
+        )
 }
 
 /// Who a new channel is for.

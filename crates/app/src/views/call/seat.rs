@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use domain::UserId;
+use domain::{ALONE_ASKS_MS, ALONE_MAX_MS, UserId};
 use voice::Connection;
 
 use super::{super::chat::Who, glide::Glide, peek::Peek};
@@ -17,6 +17,18 @@ const STAYS: Duration = Duration::from_secs(5);
 /// answers.
 const ASKS: Duration = Duration::from_mins(5);
 const LEAVES: Duration = Duration::from_mins(6);
+
+/// The same in the call of two, where there is nobody else to come.
+const ASKS_DIRECT: Duration = Duration::from_millis(ALONE_ASKS_MS.unsigned_abs());
+const LEAVES_DIRECT: Duration = Duration::from_millis(ALONE_MAX_MS.unsigned_abs());
+
+/// How it goes with someone who is rung into the call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Rung {
+    pub(super) text: String,
+    /// They may still come.
+    pub(super) live: bool,
+}
 
 /// A person in the call as a tile shows them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +51,8 @@ pub(super) struct Seat {
     pub(super) weak: bool,
     /// What to say in place of the signs: "Connecting".
     pub(super) state: Option<&'static str>,
+    /// They are not in the call, but were rung.
+    pub(super) rung: Option<Rung>,
 }
 
 impl Seat {
@@ -57,7 +71,8 @@ impl Seat {
             (self.weak, "bad connection"),
         ];
         let signs = signs.iter().filter(|(on, _)| *on).map(|(_, name)| *name);
-        for part in signs.chain(self.state) {
+        let rung = self.rung.as_ref().map(|rung| rung.text.as_str());
+        for part in signs.chain(self.state).chain(rung) {
             label.push_str(", ");
             label.push_str(part);
         }
@@ -69,6 +84,8 @@ impl Seat {
 pub(super) struct Screen {
     /// The channel's messages stand beside the people.
     pub(super) chat: bool,
+    /// The call of two.
+    pub(super) direct: bool,
     /// Whoever fills the room.
     pub(super) large: Option<UserId>,
     /// Whom the small window showed last.
@@ -90,6 +107,7 @@ impl Default for Screen {
     fn default() -> Self {
         Self {
             chat: false,
+            direct: false,
             large: None,
             last: None,
             full: None,
@@ -112,6 +130,13 @@ pub(super) enum Alone {
 }
 
 impl Screen {
+    pub(super) fn new(direct: bool) -> Self {
+        Self {
+            direct,
+            ..Self::default()
+        }
+    }
+
     /// Puts who came at the end. In a grid that scrolls and shows `seen` of them, those who speak
     /// come to the front, but not all the time.
     pub(super) fn arrange(
@@ -149,7 +174,7 @@ impl Screen {
         self.moved = Some(now);
     }
 
-    /// `others` are in the call beside this person.
+    /// `others` are in the call beside this person, or may still come.
     pub(super) fn count(&mut self, others: usize, now: Instant) -> Alone {
         if others > 0 {
             self.alone = None;
@@ -161,9 +186,14 @@ impl Screen {
 
     /// Whether they have to say that they are still there, as last counted.
     pub(super) fn forgotten(&self, now: Instant) -> Alone {
+        let (asks, leaves) = if self.direct {
+            (ASKS_DIRECT, LEAVES_DIRECT)
+        } else {
+            (ASKS, LEAVES)
+        };
         match self.alone.map(|since| now.saturating_duration_since(since)) {
-            Some(long) if long >= LEAVES => Alone::Leave,
-            Some(long) if long >= ASKS => Alone::Ask,
+            Some(long) if long >= leaves => Alone::Leave,
+            Some(long) if long >= asks => Alone::Ask,
             _ => Alone::Fine,
         }
     }

@@ -283,6 +283,18 @@ impl Write {
         }
     }
 
+    async fn workspace_op(&mut self, op: Op) -> Result<(), MutationError> {
+        match op {
+            Op::SetTimeZone { name } => self.set_time_zone(&name).await,
+            Op::RenameWorkspace { name } => self.rename_workspace(&name).await,
+            Op::SetSecurity {
+                idle_days,
+                providers,
+            } => self.set_security(idle_days, providers).await,
+            _ => Err(reject(RejectCode::Invalid)),
+        }
+    }
+
     async fn run(&mut self, op: Op) -> Result<(), MutationError> {
         match op {
             Op::CreateProject { .. } => self.create_project_op(op).await,
@@ -334,12 +346,9 @@ impl Write {
             | Op::ArchiveCycle { .. }
             | Op::UpdateCycle { .. }
             | Op::CompleteCycle { .. } => self.cycle_op(op).await,
-            Op::SetTimeZone { name } => self.set_time_zone(&name).await,
-            Op::RenameWorkspace { name } => self.rename_workspace(&name).await,
-            Op::SetSecurity {
-                idle_days,
-                providers,
-            } => self.set_security(idle_days, providers).await,
+            Op::SetTimeZone { .. } | Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => {
+                self.workspace_op(op).await
+            }
             Op::Reschedule { .. }
             | Op::LinkTasks { .. }
             | Op::UnlinkTasks { .. }

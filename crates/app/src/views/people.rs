@@ -87,6 +87,8 @@ enum Open {
     Idle,
     /// The microphones or the loudspeakers.
     Sound(Line),
+    /// Whose calls ring.
+    Rings,
 }
 
 pub(super) struct People {

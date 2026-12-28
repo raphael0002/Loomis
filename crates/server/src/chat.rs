@@ -236,7 +236,7 @@ pub(crate) async fn message_rows(tx: &mut Tx, ids: &[Uuid]) -> Result<Vec<Messag
             reply_to: m.reply_to.map(MessageId::from_uuid),
             shout: m.shout.as_deref().map(shout).transpose()?,
             event: m.event.as_deref().map(event),
-            call: calls.remove(&m.id),
+            call: calls.remove(&m.id).map(Box::new),
             created_ms: m.created_ms,
             edited_ms: m.edited_ms,
             deleted: m.deleted,

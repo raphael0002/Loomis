@@ -280,12 +280,10 @@ impl Rows {
             | Row::ChannelNotify(_)
             | Row::Message(_)
             | Row::SavedMessage(_)
-            | Row::ChatNotice(_) => self.put_chat(row),
+            | Row::ChatNotice(_)
+            | Row::RingsFrom(_) => self.put_chat(row),
             Row::TimeOut(_) | Row::ChannelBan(_) | Row::WorkspaceBan(_) => self.put_moderation(row),
-            Row::RingsFrom(row) => {
-                self.rings_from = row.from;
-                Some(Entity::RingsFrom)
-            }
+
             Row::WeekNotice(notice) => {
                 self.week_notices.insert(notice.id, notice);
                 Some(Entity::Inbox)

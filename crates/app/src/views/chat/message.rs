@@ -13,11 +13,12 @@ use gpui_kit::{
     MouseDownEvent, MouseUpEvent, ObjectFit, Rgba, Role, SharedString, Stateful, Toggled, Window,
     component::input::TextareaState, div, img, prelude::*, relative, transparent_black,
 };
-use protocol::{IssueRow, MessageEvent, MessageFile, MessageRow, Op};
+use protocol::{CallState, IssueRow, MessageEvent, MessageFile, MessageRow, Op};
 
 use super::{
     Chat, Side, Spot, Who, Workspace,
     compose::joins,
+    conversation,
     menus::{Act, Kind},
     read::Line,
     talk,
@@ -38,6 +39,7 @@ use crate::{
         confirm::{self, Question},
         mine,
         panel::Property,
+        people::kit,
         planning::{chat_clock_at, date_text, day_at, day_heading, issue_key, size_text, today},
     },
 };
@@ -198,6 +200,9 @@ pub(in crate::views) fn summary(model: &client::Model, message: &MessageRow) -> 
     }
     if message.event == Some(MessageEvent::Pin) {
         return "Pinned a message".to_owned();
+    }
+    if let Some(call) = call_line(model, message) {
+        return call;
     }
     let text = one_line(&rich(
         model,
@@ -715,8 +720,62 @@ fn reply_line(
     )
 }
 
-/// What was done in the channel, when, and with which message.
-fn read_event(this: &Workspace, id: MessageId) -> Option<(String, String, Option<MessageId>)> {
+/// "24 minutes", for as long as a call was.
+fn lasted(ms: i64) -> String {
+    let minutes = ms.max(0) / 60_000;
+    match (minutes / 60, minutes % 60) {
+        (0, 0) => "less than a minute".to_owned(),
+        (0, 1) => "1 minute".to_owned(),
+        (0, minutes) => format!("{minutes} minutes"),
+        (hours, 0) => format!("{hours} h"),
+        (hours, minutes) => format!("{hours} h {minutes} min"),
+    }
+}
+
+/// How it is, or was, with the call that `message` is the line of.
+fn call_line(model: &client::Model, message: &MessageRow) -> Option<String> {
+    let call = message.call.as_ref()?;
+    let mine = message.author == model.me();
+    let name = |user: UserId| {
+        let member = model.member(user);
+        member.map_or("Former member", |m| conversation::first_name(&m.name))
+    };
+    Some(match call.state {
+        CallState::Runs => {
+            let by = if mine { "You" } else { name(message.author) };
+            match model.in_voice(message.channel).len() {
+                0 | 1 => format!("{by} started a call"),
+                count => format!("{by} started a call \u{b7} {count} people"),
+            }
+        }
+        CallState::Over => {
+            let from = call.met_ms.unwrap_or(call.began_ms);
+            let long = lasted(call.ended_ms.unwrap_or(from) - from);
+            let names: Vec<&str> = call.people.iter().take(3).map(|user| name(*user)).collect();
+            let names = names.join(", ");
+            match call.people.len().saturating_sub(3) {
+                0 => format!("Call \u{b7} {long} \u{b7} {names}"),
+                more => format!("Call \u{b7} {long} \u{b7} {names} and {more} more"),
+            }
+        }
+        CallState::Missed if mine => "Nobody answered your call".to_owned(),
+        CallState::Missed => format!("Missed call from {}", name(message.author)),
+        CallState::Unknown => "Call".to_owned(),
+    })
+}
+
+/// Something done in the channel.
+struct Deed {
+    done: String,
+    time: String,
+    /// The message it was done with.
+    about: Option<MessageId>,
+    /// What can be done about a call: its button, and whom to call; nobody for the call itself.
+    call: Option<(&'static str, Option<UserId>)>,
+    icon: Icon,
+}
+
+fn read_event(this: &Workspace, id: MessageId) -> Option<Deed> {
     let model = this.engine.model();
     let message = model.message(id)?;
     let by = if message.author == model.me() {
@@ -724,11 +783,63 @@ fn read_event(this: &Workspace, id: MessageId) -> Option<(String, String, Option
     } else {
         who(&model, &this.chat.as_ref()?.slots, message.author).name
     };
-    let done = match message.event {
-        Some(MessageEvent::Pin) => format!("{by} pinned a message"),
+    let state = message.call.as_ref().map(|call| call.state);
+    let done = match (message.event, call_line(&model, message)) {
+        (Some(MessageEvent::Pin), _) => format!("{by} pinned a message"),
+        (_, Some(line)) => line,
         _ => format!("{by}: {}", summary(&model, message)),
     };
-    Some((done, chat_clock_at(message.created_ms), message.reply_to))
+    let time = chat_clock_at(message.created_ms);
+    let (channel, author) = (message.channel, message.author);
+    let (about, mine) = (message.reply_to, author == model.me());
+    let offered = model.voice_offered();
+    drop(model);
+    let call = match state {
+        Some(CallState::Runs) if offered && !this.is_calling(channel) => Some(("Join", None)),
+        Some(CallState::Missed) if !mine && this.may_call(author) => {
+            Some(("Call back", Some(author)))
+        }
+        _ => None,
+    };
+    let icon = match state {
+        Some(CallState::Missed) => Icon::HangUp,
+        Some(_) => Icon::Phone,
+        None => Icon::Pin,
+    };
+    Some(Deed {
+        done,
+        time,
+        about,
+        call,
+        icon,
+    })
+}
+
+/// The button at the line of a call.
+fn call_button(
+    spot: Spot,
+    (name, user): (&'static str, Option<UserId>),
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let (_, id) = spot;
+    let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+        if let Some(user) = user {
+            return this.call_person(user, window, cx);
+        }
+        let channel = this.engine.model().message(id).map(|row| row.channel);
+        if let Some(channel) = channel {
+            this.go_in(channel, cx);
+        }
+    };
+    let id = format!("chat-event-call-{}-{id}", spot.0.name());
+    kit::button(id, name, page, press, cx)
+        .flex_none()
+        .h(px(26.))
+        .px(px(9.))
+        .rounded(px(8.))
+        .text_size(px(12.5))
+        .child(name)
 }
 
 /// "Ravi pinned a message": something done in the channel. Pressing it goes to that message.
@@ -742,9 +853,16 @@ fn event(
 ) -> AnyElement {
     let (side, id) = spot;
     let read = read_event(this, id);
-    let (Some((done, time, about)), Some(chat)) = (read, &mut this.chat) else {
+    let (Some(deed), Some(chat)) = (read, &mut this.chat) else {
         return div().into_any_element();
     };
+    let Deed {
+        done,
+        time,
+        about,
+        call,
+        icon,
+    } = deed;
     let focus = chat.row(spot, cx).tab_stop(last);
     let menu = chat.menu_on() == Some(spot);
     let active = chat.hovered == Some(spot) || menu || focus.contains_focused(window, cx);
@@ -805,9 +923,10 @@ fn event(
                 .flex_none()
                 .flex()
                 .justify_center()
-                .child(ui::icon(Icon::Pin, 13., page.mu)),
+                .child(ui::icon(icon, 13., page.mu)),
         )
         .child(text)
+        .children(call.map(|call| call_button(spot, call, &page, cx)))
         .when(active, |row| {
             row.child(div().flex_none().text_size(px(11.5)).child(time))
         })

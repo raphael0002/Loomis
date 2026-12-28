@@ -1,7 +1,9 @@
 //! The call of a voice channel: joining it, coming back when it is lost, its controls at the
 //! sidebar's foot on every page, and the microphone test of Settings.
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -15,22 +17,25 @@ use tokio::sync::{oneshot, watch};
 use voice::{Call, Check, Devices, End, Heard, Microphone, Setup, Stage, State, Talking};
 
 use hear::Talk;
+use ring::Rings;
 use seat::Screen;
 
 use super::{ToggleCall, ToggleMicrophone, ToggleSound, Workspace};
 use crate::{
     keys::talk::TalkKey,
-    sound::{Sound as Noise, Sounds, Way},
+    sound::{Ringing, Sound as Noise, Sounds, Way},
     ui::level::Level,
 };
 
 mod bar;
+mod beside;
 mod glide;
 mod grid;
 mod hear;
 pub(super) mod menus;
 mod peek;
 mod popout;
+mod ring;
 pub(super) mod screen;
 mod seat;
 mod tile;
@@ -186,6 +191,7 @@ struct Sound {
     check: Box<dyn Fn(Setup) -> Check>,
     devices: Box<dyn Fn() -> oneshot::Receiver<Option<Devices>>>,
     play: Box<dyn FnMut(Noise, Way)>,
+    ring: Box<dyn FnMut(Noise, Way) -> Option<Ringing>>,
     hold: Hold,
 }
 
@@ -256,12 +262,14 @@ pub(super) struct Calls {
     full: bool,
     /// The small window, which may be closed by now.
     out: Option<AnyWindowHandle>,
+    rings: Rings,
     sound: Sound,
 }
 
 impl Calls {
     pub(super) fn new() -> Self {
-        let mut sounds = Sounds::default();
+        let sounds = Rc::new(RefCell::new(Sounds::default()));
+        let rings = Rc::clone(&sounds);
         Self {
             current: None,
             ended: None,
@@ -275,14 +283,21 @@ impl Calls {
             quiet: None,
             full: false,
             out: None,
+            rings: Rings::default(),
             sound: Sound {
                 join: Box::new(Call::join),
                 check: Box::new(Check::start),
                 devices: Box::new(voice::devices),
                 play: Box::new(move |sound, way| {
                     if !cfg!(test) {
-                        sounds.play(sound, way);
+                        sounds.borrow_mut().play(sound, way);
                     }
+                }),
+                ring: Box::new(move |sound, way| {
+                    let silent = cfg!(test);
+                    (!silent)
+                        .then(|| rings.borrow_mut().ring(sound, way))
+                        .flatten()
                 }),
                 hold: Box::new(TalkKey::take),
             },
@@ -354,6 +369,7 @@ impl Workspace {
         // Hearing nobody in a new call would look like a broken one.
         self.calls.deaf = false;
         self.calls.muted = self.prefs.calls().microphone_off;
+        let direct = self.is_direct(channel);
         self.calls.current = Some(Current {
             channel,
             call: None,
@@ -364,7 +380,7 @@ impl Workspace {
             tries: Tries::default(),
             since: None,
             people: None,
-            screen: Screen::default(),
+            screen: Screen::new(direct),
             _tick: tick(cx),
             follow: Task::ready(()),
         });
@@ -373,6 +389,8 @@ impl Workspace {
 
     pub(super) fn leave_call(&mut self, cx: &mut Context<Self>) {
         if let Some(current) = self.calls.current.take() {
+            self.stop_rings(current.channel);
+            self.follow_waiting();
             self.engine.set_voice(None);
             self.follow_talk_key(cx);
             if current.tries.began {
@@ -382,7 +400,7 @@ impl Workspace {
         }
     }
 
-    fn toggle_call(&mut self, cx: &mut Context<Self>) {
+    fn toggle_call(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.calls.current.is_some() {
             return self.leave_call(cx);
         }
@@ -391,10 +409,15 @@ impl Workspace {
         }
         let ended = self.calls.ended.map(|(channel, _)| channel);
         let offered = self.engine.model().voice_offered();
-        match self.open_voice().or(ended) {
+        let open = self.open_conversation();
+        let other = open.and_then(|open| self.engine.model().direct_with(open));
+        match (self.open_voice().or(ended), other) {
             _ if !offered => self.show_toast("Calls are not offered on this server", cx),
-            Some(channel) => self.join_call(channel, cx),
-            None => self.show_toast("Open a voice channel to join its call", cx),
+            (_, Some(other)) => self.call_person(other, window, cx),
+            (Some(channel), None) => self.join_call(channel, cx),
+            (None, None) => {
+                self.show_toast("Open a voice channel or a direct conversation to call", cx);
+            }
         }
     }
 
@@ -448,6 +471,7 @@ impl Workspace {
         self.follow_moved(window, cx);
         self.follow_rights(cx);
         self.hear_people();
+        self.follow_rings(window, cx);
     }
 
     fn follow_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -629,6 +653,7 @@ impl Workspace {
         if let Some(sound) = sound {
             self.hear(sound);
         }
+        self.follow_waiting();
         self.hear_people();
         cx.notify();
     }
@@ -673,8 +698,10 @@ impl Workspace {
                 self.enter(wait, cx);
             }
             Next::End(why) => {
-                self.calls.ended = Some((current.channel, why));
+                let channel = current.channel;
+                self.calls.ended = Some((channel, why));
                 self.calls.current = None;
+                self.stop_rings(channel);
                 self.follow_talk_key(cx);
                 self.hear(hear::end(why));
                 if self.prefs.hidden() {
@@ -881,7 +908,7 @@ async fn connected(
 }
 
 pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
-    root.on_action(cx.listener(|this, _: &ToggleCall, _, cx| this.toggle_call(cx)))
+    root.on_action(cx.listener(|this, _: &ToggleCall, window, cx| this.toggle_call(window, cx)))
         .on_action(cx.listener(|this, _: &ToggleMicrophone, _, cx| this.toggle_microphone(cx)))
         .on_action(cx.listener(|this, _: &ToggleSound, _, cx| this.toggle_sound(cx)))
 }

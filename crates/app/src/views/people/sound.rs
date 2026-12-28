@@ -1,9 +1,11 @@
 //! Settings' Voice and sounds: the devices of calls, a test of the microphone, the talk key, and
 //! what Loomis sounds like.
 use client::{CallPrefs, LOUDEST};
+use domain::RingsFrom;
 use gpui_kit::{
     ClickEvent, Div, Keystroke, Role, SharedString, Stateful, Window, div, prelude::*, relative,
 };
+use protocol::Op;
 use voice::Heard;
 
 use super::{
@@ -120,8 +122,54 @@ fn devices(
         .child(microphone)
         .child(test(this, page, cx))
         .child(speaker)
-        .child(loud);
+        .child(loud)
+        .child(rings(this, page, window, cx));
     kit::part("Calls", card)
+}
+
+const RINGS: [(RingsFrom, &str); 3] = [
+    (RingsFrom::All, "Everybody"),
+    (RingsFrom::Shared, "People in my channels"),
+    (RingsFrom::Nobody, "Nobody"),
+];
+
+/// Whose calls ring for this person, on every device.
+fn rings(this: &Workspace, page: &PageColors, window: &Window, cx: &mut Context<Workspace>) -> Div {
+    let title = "Let calls ring";
+    let line = "On all your devices. Whoever calls you is not told; they see no answer.";
+    let now = this.engine.model().rings_from();
+    let at = RINGS.iter().position(|(from, _)| *from == now).unwrap_or(0);
+    let kind = Open::Rings;
+    let open = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+        this.open_people_menu(kind, (RINGS.len(), at), window, cx);
+    };
+    let button = kit::select("rings-from", title, RINGS[at].1, page, open, cx);
+    let menu = with_menu(this, (kind, Side::Right), button, window, cx, |rows, cx| {
+        let items = RINGS.into_iter().zip(rows).map(|((from, name), focus)| {
+            let text = Text {
+                name: name.to_owned(),
+                ..Text::default()
+            };
+            let pick = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.close_people_popup(window, cx);
+                if from != now {
+                    this.edit(vec![Op::SetRingsFrom { from }], cx);
+                }
+            });
+            menu::item(
+                format!("rings-{from:?}"),
+                Some(focus),
+                text,
+                from == now,
+                page,
+            )
+            .on_click(pick)
+        });
+        let items: Vec<_> = items.collect();
+        menu::panel(title, 220., page, WALK, cx).children(items)
+    });
+    kit::setting(title, line, false, page).child(menu)
 }
 
 /// Heard all the time, or while a key is held.

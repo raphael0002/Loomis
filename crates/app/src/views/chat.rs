@@ -285,7 +285,7 @@ impl Who {
         conversation::first_name(&self.name)
     }
 
-    fn face(&self, size: f32, text: f32, p: &Palette) -> Div {
+    pub(super) fn face(&self, size: f32, text: f32, p: &Palette) -> Div {
         conversation::initials(&self.name, self.slot, size, text, p)
     }
 }
@@ -344,7 +344,7 @@ fn channel_label(model: &client::Model, channel: &ChannelRow) -> String {
 }
 
 /// The name of a channel, or the other person's.
-fn channel_title(model: &client::Model, channel: &ChannelRow) -> String {
+pub(super) fn channel_title(model: &client::Model, channel: &ChannelRow) -> String {
     match model.direct_with(channel.id) {
         Some(other) => model
             .member(other)
@@ -656,11 +656,16 @@ impl Workspace {
 
     /// The voice channel on the screen.
     pub(super) fn open_voice(&self) -> Option<ChannelId> {
-        self.inbox.as_ref()?;
-        let open = self.chat.as_ref()?.open?;
+        let open = self.open_conversation()?;
         let model = self.engine.model();
         let voice = model.channel(open).is_some_and(|row| row.voice);
         voice.then_some(open)
+    }
+
+    /// The channel or direct conversation on the page.
+    pub(super) fn open_conversation(&self) -> Option<ChannelId> {
+        self.inbox.as_ref()?;
+        self.chat.as_ref()?.open
     }
 
     /// The conversation on the screen is `channel`'s.

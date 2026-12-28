@@ -370,5 +370,40 @@ pub(crate) fn pulse(dot: f32, color: Rgba, halo: Rgba) -> Div {
         .child(div().size(px(dot)).rounded_full().bg(color))
 }
 
+/// `face`, `size` px wide, in the middle of two soft rings that go out from it, one after the
+/// other; `still` keeps one of them around it. It takes the room of the face alone.
+pub(crate) fn ripples(face: impl IntoElement, size: f32, ink: Rgba, still: bool) -> Div {
+    let wave = |grown: f32, seen: f32, to: f32| {
+        let ring = svg()
+            .path(Icon::Dot.path())
+            .absolute()
+            .top_0()
+            .left_0()
+            .size(px(size))
+            .text_color(ink);
+        if still {
+            return ring
+                .with_transformation(Transformation::scale(gpui_kit::size(1.16, 1.16)))
+                .opacity(0.25)
+                .into_any_element();
+        }
+        ring.with_timed_transformation(
+            TimedTransformation::new(PULSE)
+                .from(Transformation::scale(gpui_kit::size(grown, grown)).with_alpha(seen))
+                .to(Transformation::scale(gpui_kit::size(to, to)).with_alpha(0.))
+                .with_easing(Easing::EaseInOut)
+                .with_max_fps(30.),
+        )
+        .into_any_element()
+    };
+    div()
+        .flex_none()
+        .relative()
+        .size(px(size))
+        .child(wave(1., 0.4, 1.42))
+        .when(!still, |rings| rings.child(wave(1., 0.3, 1.22)))
+        .child(div().absolute().top_0().left_0().child(face))
+}
+
 #[cfg(test)]
 mod tests;

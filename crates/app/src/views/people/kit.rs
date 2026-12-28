@@ -20,12 +20,12 @@ use crate::{
 };
 
 /// What a control does when it is pressed.
-pub(in crate::views) trait Press:
-    Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static
+pub(in crate::views) trait Press<V = Workspace>:
+    Fn(&mut V, &mut Window, &mut Context<V>) + 'static
 {
 }
 
-impl<F: Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static> Press for F {}
+impl<V, F: Fn(&mut V, &mut Window, &mut Context<V>) + 'static> Press<V> for F {}
 
 /// A part of a page, drawn with its colours.
 pub(in crate::views) fn paged<E>(p: &Palette, draw: impl FnOnce(&PageColors) -> E) -> E {
@@ -172,11 +172,11 @@ pub(in crate::views) fn plain(value: impl Into<SharedString>, page: &PageColors)
         .child(value.into())
 }
 
-fn pressable(
+pub(in crate::views) fn pressable<V: 'static>(
     id: SharedString,
     label: SharedString,
-    press: impl Press,
-    cx: &mut Context<Workspace>,
+    press: impl Press<V>,
+    cx: &mut Context<V>,
 ) -> Stateful<Div> {
     let selector = id.to_string();
     div()
@@ -205,12 +205,12 @@ fn pressable(
 }
 
 /// An outlined button (`.bt`). The caller adds its text.
-pub(in crate::views) fn button(
+pub(in crate::views) fn button<V: 'static>(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     page: &PageColors,
-    press: impl Press,
-    cx: &mut Context<Workspace>,
+    press: impl Press<V>,
+    cx: &mut Context<V>,
 ) -> Stateful<Div> {
     let hov = page.hov;
     pressable(id.into(), label.into(), press, cx)

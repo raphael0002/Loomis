@@ -169,7 +169,8 @@ impl Workspace {
     ) {
         let acts = target.map_or_else(Vec::new, |(side, id)| self.acts(side, id));
         let (count, focused) = match kind {
-            Kind::New | Kind::Attach(_) => (2, 0),
+            Kind::New => (2 + usize::from(self.may_call_people()), 0),
+            Kind::Attach(_) => (2, 0),
             Kind::Notify => {
                 let chat = self.chat.as_ref().and_then(|chat| chat.open);
                 let now = chat.map(|open| self.engine.model().channel_notify(open));
@@ -785,6 +786,14 @@ fn new_menu(rows: &[FocusHandle], page: &PageColors, cx: &mut Context<Workspace>
                 this.pick_in_menu(Workspace::new_channel, window, cx);
             })),
         )
+        .children(rows.get(2).map(|focus| {
+            let text = entry("Call people\u{2026}", Icon::Phone, "");
+            menu::item("chat-menu-call", Some(focus), text, false, page).on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.pick_in_menu(Workspace::new_group_call, window, cx);
+                },
+            ))
+        }))
 }
 
 fn notify_menu(

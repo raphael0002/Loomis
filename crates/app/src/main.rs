@@ -3,6 +3,7 @@
 
 #[cfg(any(test, target_os = "macos"))]
 mod app_menu;
+mod busy;
 mod chrome;
 mod components;
 mod export;

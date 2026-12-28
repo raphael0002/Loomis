@@ -10,6 +10,7 @@ use voice::Stage;
 use super::{
     super::{
         Workspace,
+        chat::channel_title,
         people::kit::{self, Press},
         sidebar::tip,
     },
@@ -167,7 +168,10 @@ fn buttons(
 pub(super) fn name(this: &Workspace, channel: ChannelId) -> SharedString {
     let model = this.engine.model();
     let row = model.channel(channel);
-    row.map_or_else(|| "a channel".into(), |row| row.name.clone().into())
+    row.map_or_else(
+        || "a channel".into(),
+        |row| channel_title(&model, row).into(),
+    )
 }
 
 /// Green once they are in; breathing on the way there.
@@ -424,7 +428,7 @@ impl Workspace {
                 .child("Leave");
         }
         let press = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            this.join_call(channel, cx);
+            this.go_in(channel, cx);
             this.open_channel(channel, window, cx);
         };
         if self.filled(channel).is_some() {

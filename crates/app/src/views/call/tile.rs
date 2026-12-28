@@ -5,9 +5,17 @@ use gpui_kit::{
     div, prelude::*, transparent_black,
 };
 
-use super::{super::Workspace, glide::Shown, seat::Seat};
+use super::{
+    super::{
+        Workspace,
+        people::kit::{self, Press},
+    },
+    glide::Shown,
+    seat::{Rung, Seat},
+};
 use crate::{
     icons::Icon,
+    motion,
     scale::px,
     theme::{self, Palette},
     ui::{
@@ -119,6 +127,162 @@ pub(super) fn tile(
                 this.open_seat_menu(user, window, cx);
             }
         }))
+}
+
+/// Someone who is rung into the call, or did not come: the place they would take, and what can be
+/// done about it. A small one has only the way to end it.
+pub(super) fn rung_tile(
+    shown: &Shown<Seat>,
+    rung: &Rung,
+    direct: bool,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let seat = &shown.what;
+    let user = seat.user;
+    let [left, top, width, height] = shown.place;
+    let small = height < 220. || width < 240.;
+    let (fill, ink) = seat.who.slot.map_or((p.avatar, p.avatar_text), |slot| {
+        tokens::avatar(slot, p.mode)
+    });
+    let size = (width.min(height) * if small { 0.34 } else { 0.28 }).clamp(28., 104.);
+    let face = initials(seat, size, fill, ink);
+    let face = if rung.live {
+        let still = cx.reduce_motion();
+        motion::ripples(face, size, page.acc_fill, still).into_any_element()
+    } else {
+        face.opacity(0.6).into_any_element()
+    };
+    let line = |text: String, size: f32| {
+        div()
+            .max_w_full()
+            .px(px(8.))
+            .truncate()
+            .text_size(px(size))
+            .child(text)
+    };
+    let id = SharedString::from(format!("call-rung-{user}"));
+    let selector = id.to_string();
+    div()
+        .id(id)
+        .debug_selector(move || selector)
+        .role(Role::ListItem)
+        .aria_label(seat.label())
+        .absolute()
+        .left(px(left))
+        .top(px(top))
+        .w(px(width))
+        .h(px(height))
+        .rounded(px(if small { 10. } else { 14. }))
+        .bg(page.soft)
+        .border_2()
+        .border_dashed()
+        .border_color(page.b3)
+        .overflow_hidden()
+        .when(shown.seen < 1., |tile| tile.opacity(shown.seen))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(if small { 4. } else { 10. }))
+        .child(face)
+        .child(
+            div()
+                .max_w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(
+                    line(seat.who.first().to_owned(), if small { 12. } else { 14.5 })
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(page.tx),
+                )
+                .child(line(rung.text.clone(), if small { 11.5 } else { 13. }).text_color(page.mu)),
+        )
+        .when(!shown.left, |tile| {
+            if small {
+                tile.child(end_ring(user, rung, &page, cx))
+            } else {
+                tile.child(about_ring(seat, rung, direct, &page, cx))
+            }
+        })
+}
+
+fn stop_ringing(user: UserId) -> impl Press {
+    move |this: &mut Workspace, _: &mut gpui_kit::Window, cx: &mut Context<Workspace>| {
+        this.stop_ring(user, cx);
+    }
+}
+
+fn put_away(user: UserId) -> impl Press {
+    move |this: &mut Workspace, _: &mut gpui_kit::Window, cx: &mut Context<Workspace>| {
+        this.put_ring_away(user, cx);
+    }
+}
+
+/// The corner of a small tile.
+fn end_ring(
+    user: UserId,
+    rung: &Rung,
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let button = if rung.live {
+        let label = "Stop ringing";
+        kit::button("call-ring-stop", label, page, stop_ringing(user), cx)
+    } else {
+        kit::button("call-ring-close", "Close", page, put_away(user), cx)
+    };
+    button
+        .absolute()
+        .top(px(5.))
+        .right(px(5.))
+        .size(px(24.))
+        .px(px(0.))
+        .justify_center()
+        .rounded_full()
+        .child(ui::icon(Icon::X, 11., page.mu))
+}
+
+fn about_ring(
+    seat: &Seat,
+    rung: &Rung,
+    direct: bool,
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let user = seat.user;
+    let row = div().flex().flex_wrap().justify_center().gap(px(8.));
+    let name = seat.who.first();
+    if rung.live {
+        let label = format!("Stop ringing {name}");
+        let stop = kit::button("call-ring-stop", label, page, stop_ringing(user), cx);
+        return row.child(stop.h(px(32.)).child("Stop"));
+    }
+    let again = move |this: &mut Workspace, _: &mut gpui_kit::Window, cx: &mut Context<_>| {
+        this.ring_again(user, cx);
+    };
+    let again = kit::button(
+        "call-ring-again",
+        format!("Ring {name} again"),
+        page,
+        again,
+        cx,
+    )
+    .h(px(32.))
+    .child(ui::icon(Icon::Phone, 14., page.tx3))
+    .child("Ring again");
+    let last = if direct {
+        let write = |this: &mut Workspace, window: &mut gpui_kit::Window, cx: &mut Context<_>| {
+            this.write_instead(window, cx);
+        };
+        let label = "Leave the call and write a message";
+        kit::button("call-ring-write", label, page, write, cx).child("Write a message")
+    } else {
+        kit::button("call-ring-close", "Close", page, put_away(user), cx).child("Close")
+    };
+    row.child(again).child(last.h(px(32.)))
 }
 
 fn initials(seat: &Seat, size: f32, fill: gpui_kit::Rgba, ink: gpui_kit::Rgba) -> Div {

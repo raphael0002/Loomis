@@ -109,7 +109,7 @@ pub struct MessageRow {
     pub event: Option<MessageEvent>,
     /// The call that a [`MessageEvent::Call`] is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub call: Option<CallRecord>,
+    pub call: Option<Box<CallRecord>>,
     /// Server time, milliseconds since 1970.
     pub created_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

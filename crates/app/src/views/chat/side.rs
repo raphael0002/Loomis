@@ -81,6 +81,8 @@ pub(super) struct Details {
     kind: ChannelKind,
     /// What is heard of it, for someone in it.
     heard: Option<String>,
+    /// Whether calls into it ring here, where it can have some.
+    rings: Option<bool>,
     kept: Vec<Kept>,
     tasks: Vec<Task>,
     files: Vec<File>,
@@ -226,6 +228,8 @@ fn read(this: &Workspace, channel: ChannelId) -> Option<Details> {
         made,
         kind: row.kind,
         heard: room.member.then(|| heard_name(&model, channel)),
+        rings: (model.voice_offered() && model.has_calls(channel))
+            .then(|| model.channel_rings(channel)),
         kept: kept.collect(),
         tasks: tasks(&model, channel),
         files: files.collect(),
@@ -401,7 +405,7 @@ pub(super) fn details(
     let head = header("Details", line, Workspace::toggle_details, p, cx);
     let parts = [
         about(channel, &details, p, cx),
-        (details.heard.as_ref()).map(|now| heard(now, p, cx)),
+        (details.heard.as_ref()).map(|now| heard(channel, now, details.rings, p, cx)),
         kept(&details, p, cx),
         mentioned_tasks(&details, p, cx),
         files(&details, p, cx),
@@ -507,22 +511,50 @@ fn about(
     })
 }
 
-fn heard(now: &str, p: &Palette, cx: &mut Context<Workspace>) -> Div {
+fn heard(
+    channel: ChannelId,
+    now: &str,
+    rings: Option<bool>,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
     let page = tokens::page(p.mode);
+    let rings = rings.map(|on| {
+        let press = move |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+            this.edit(vec![Op::SetChannelRings { channel, on: !on }], cx);
+        };
+        div()
+            .pt(px(10.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .text_size(px(13.))
+            .child("Calls ring")
+            .child(kit::switch(
+                "chat-rings",
+                "Calls ring",
+                on,
+                &page,
+                press,
+                cx,
+            ))
+    });
     let press = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
         this.open_chat_menu(Kind::Notify, None, window, cx);
     };
-    section("Notifications", &page).child(
-        kit::select(
-            "chat-notify-about",
-            "Notify me about",
-            now.to_owned(),
-            &page,
-            press,
-            cx,
+    section("Notifications", &page)
+        .child(
+            kit::select(
+                "chat-notify-about",
+                "Notify me about",
+                now.to_owned(),
+                &page,
+                press,
+                cx,
+            )
+            .w_full(),
         )
-        .w_full(),
-    )
+        .children(rings)
 }
 
 fn kept(details: &Details, p: &Palette, cx: &mut Context<Workspace>) -> Option<Div> {

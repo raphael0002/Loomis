@@ -1017,6 +1017,10 @@ impl Rows {
                 restore(&mut self.saved, id, (!saved.removed).then_some(saved));
                 Some(Entity::Saved(id))
             }
+            Row::RingsFrom(row) => {
+                self.rings_from = row.from;
+                Some(Entity::RingsFrom)
+            }
             Row::ChatNotice(notice) => {
                 self.chat_notices.insert(notice.id, notice);
                 Some(Entity::Inbox)

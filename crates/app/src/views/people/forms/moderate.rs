@@ -1,6 +1,6 @@
 //! Keeping someone out: for a while from writing and speaking, from one channel, or from the whole
 //! workspace. All say who and why, and all can be taken back.
-use domain::{ChannelId, REASON_MAX, TIME_OUTS_MS, UserId, moderation_reason};
+use domain::{ChannelId, REASON_MAX, TIME_OUTS_MS, UserId, WIPE_DAYS, moderation_reason};
 use gpui_kit::{AnyElement, Window, div, prelude::*};
 use protocol::Op;
 
@@ -15,6 +15,9 @@ const LENGTHS: [&str; TIME_OUTS_MS.len()] =
     ["5 minutes", "10 minutes", "1 hour", "1 day", "1 week"];
 /// The one taken unless another is.
 const USUAL: usize = 1;
+/// What a ban does to what they wrote: nothing, or as many days of it as `WIPE_DAYS` says.
+const WIPES: [&str; WIPE_DAYS.len() + 1] =
+    ["Keep them", "Delete the last day", "Delete the last 7 days"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::views) enum Step {
@@ -71,6 +74,27 @@ pub(super) struct Moderate {
     step: Step,
     user: UserId,
     length: usize,
+    wipe: usize,
+}
+
+impl Step {
+    /// Whether it can delete what they wrote, too.
+    const fn wipes(self) -> bool {
+        matches!(self, Self::BanFromChannel(_) | Self::BanFromWorkspace)
+    }
+
+    /// Deletes what they wrote in the last `days` where they are banned.
+    const fn wipe(self, user: UserId, days: u8) -> Op {
+        let channel = match self {
+            Self::BanFromChannel(channel) => Some(channel),
+            _ => None,
+        };
+        Op::WipeMessages {
+            user,
+            channel,
+            days: Some(days),
+        }
+    }
 }
 
 impl Workspace {
@@ -100,6 +124,7 @@ impl Workspace {
             step,
             user,
             length: USUAL,
+            wipe: 0,
         });
         let form = Form::new(kind, &[Name::Reason], window, cx);
         self.show_form(form, Name::Reason, window, cx);
@@ -116,20 +141,25 @@ impl Workspace {
         let Some(form) = &self.form else {
             return Ok(true);
         };
-        let Kind::Moderate(Moderate { step, user, length }) = &form.kind else {
+        let Kind::Moderate(moderate) = &form.kind else {
             return Ok(true);
         };
-        let (step, user) = (*step, *user);
+        let Moderate {
+            step,
+            user,
+            length,
+            wipe,
+        } = *moderate;
+        let days = wipe.checked_sub(1).and_then(|at| WIPE_DAYS.get(at));
+        let wipe = days
+            .filter(|_| step.wipes())
+            .map(|days| step.wipe(user, *days));
         let typed = form.text(Name::Reason, cx);
         let Ok(reason) = moderation_reason(&typed) else {
             return Err(vec![(Name::Reason, "Shorten this to 200 characters.")]);
         };
         let reason = reason.to_owned();
-        let until = client::now_ms()
-            + TIME_OUTS_MS
-                .get(*length)
-                .copied()
-                .unwrap_or(TIME_OUTS_MS[0]);
+        let until = client::now_ms() + TIME_OUTS_MS.get(length).copied().unwrap_or(TIME_OUTS_MS[0]);
         let name = self.person_name(user);
         let (op, said) = match step {
             Step::TimeOut => {
@@ -167,7 +197,8 @@ impl Workspace {
                 (op, format!("{name} is banned"))
             }
         };
-        let Some(undo) = self.edit(vec![op], cx) else {
+        // Before the ban: whoever is banned is nobody's to moderate any more.
+        let Some(undo) = self.edit(wipe.into_iter().chain([op]).collect(), cx) else {
             return Ok(false);
         };
         self.show_undo(said, undo, cx);
@@ -266,6 +297,34 @@ pub(super) fn render(
         };
         choice(form, length, pick, page, window, cx)
     });
+    let wipes = moderate.step.wipes().then(|| {
+        let items = WIPES.into_iter().enumerate().map(|(at, name)| {
+            let text = Text {
+                name: name.to_owned(),
+                ..Text::default()
+            };
+            (text, at == moderate.wipe)
+        });
+        let messages = Choice {
+            pop: Pop::Wipe,
+            id: "form-wipe",
+            title: "Their messages",
+            value: WIPES
+                .get(moderate.wipe)
+                .copied()
+                .unwrap_or_default()
+                .to_owned(),
+            items: items.collect(),
+        };
+        let pick = |this: &mut Workspace, at: usize, _: &mut Window, _: &mut Context<Workspace>| {
+            if let Some(form) = &mut this.form
+                && let Kind::Moderate(moderate) = &mut form.kind
+            {
+                moderate.wipe = at;
+            }
+        };
+        choice(form, messages, pick, page, window, cx)
+    });
     let help = format!("They see it. Up to {REASON_MAX} characters.");
     let reason = field(
         form,
@@ -282,6 +341,6 @@ pub(super) fn render(
         line: moderate.step.about().to_owned(),
         save: moderate.step.verb(),
     };
-    let body = div().children(long).child(reason);
+    let body = div().children(long).children(wipes).child(reason);
     frame(form, about, body, None, page, window, cx)
 }

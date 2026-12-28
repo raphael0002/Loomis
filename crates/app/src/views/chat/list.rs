@@ -553,6 +553,10 @@ fn row(
                             .child("Muted"),
                     )
                 })
+                .when(entry.other.is_some() && !entry.talking.is_empty(), |row| {
+                    let sign = div().debug_selector(|| "channel-calls".to_owned());
+                    row.child(sign.flex_none().child(ui::icon(Icon::Phone, 13., page.ok_fg)))
+                })
                 .children(places(entry, &page))
                 .when(unread, |row| row.child(badge(entry, &page)))
                 .when(voice, |row| row.child(only_chat(entry, p, cx))),

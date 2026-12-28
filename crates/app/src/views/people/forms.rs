@@ -115,6 +115,7 @@ enum Pop {
     Person,
     Scope,
     Length,
+    Wipe,
 }
 
 pub(in crate::views) struct Form {

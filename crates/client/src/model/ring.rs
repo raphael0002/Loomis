@@ -3,7 +3,9 @@
 //! even while this device cannot reach the server.
 use std::collections::{HashMap, HashSet};
 
-use domain::{Alone, ChannelId, RingsFrom, UserId, alone, can_ring, direct_channel, has_calls};
+use domain::{
+    Alone, ChannelId, ChannelKind, RingsFrom, UserId, alone, can_ring, direct_channel, has_calls,
+};
 use protocol::{NotRung, RingComing, RingGoing, RingState, Rings, WhyNotRung};
 
 use super::Model;
@@ -73,7 +75,8 @@ impl Ringing {
 
 impl Model {
     /// The calls that ring for this person now, the first one first. `until_ms` is by this
-    /// device's clock. The one they are in the call of already is not among them.
+    /// device's clock. The one they are in the call of already is not among them, nor is one whose
+    /// conversation is still on its way here: a first call is rung before it comes.
     pub fn rings_coming(&self) -> Vec<RingComing> {
         self.rings_coming_at(crate::now_ms())
     }
@@ -81,7 +84,15 @@ impl Model {
     pub(crate) fn rings_coming_at(&self, now_ms: i64) -> Vec<RingComing> {
         let here = self.chat.voice_of(self.me);
         let coming = self.chat.ringing.coming(now_ms);
-        coming.filter(|ring| Some(ring.channel) != here).collect()
+        coming
+            .filter(|ring| Some(ring.channel) != here && self.is_here(ring.channel))
+            .collect()
+    }
+
+    fn is_here(&self, channel: ChannelId) -> bool {
+        self.channel(channel).is_some_and(|row| {
+            row.kind != ChannelKind::Direct || self.direct_with(channel).is_some()
+        })
     }
 
     /// Whom this person rings into a call, and how it went for those they rang before; until they

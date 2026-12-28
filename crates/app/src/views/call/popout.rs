@@ -1,14 +1,15 @@
 //! The call in a small window that stays over other programs: who speaks, and the controls.
 use domain::UserId;
 use gpui_kit::{
-    AnyElement, Context, Entity, FontWeight, MouseButton, Render, Role, Subscription, WeakEntity,
-    Window, WindowBounds, WindowKind, WindowOptions, div, prelude::*, size,
+    AnyElement, Context, Entity, FontWeight, MouseButton, Render, Role, SharedString, Subscription,
+    WeakEntity, Window, WindowBounds, WindowKind, WindowOptions, div, prelude::*, size,
 };
 
 use super::{
     super::Workspace,
-    bar,
-    screen::{hang_up, round},
+    bar::{self, Control},
+    beside::{Beside, tell},
+    screen::{hang_up, leave, round},
     seat::Seat,
     tile,
 };
@@ -24,13 +25,30 @@ const HEIGHT: f32 = 200.;
 
 struct PopOut {
     workspace: WeakEntity<Workspace>,
+    shown: Option<Shown>,
     _follows: [Subscription; 2],
+}
+
+/// What the window shows of the call.
+struct Shown {
+    name: SharedString,
+    count: String,
+    seat: Seat,
+    mute: Control,
+    sound: Control,
+}
+
+impl Beside for PopOut {
+    fn workspace(&self) -> &WeakEntity<Workspace> {
+        &self.workspace
+    }
 }
 
 impl PopOut {
     fn new(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let changed = cx.observe_in(workspace, window, |_, workspace, window, cx| {
-            if workspace.read(cx).calls.current.is_none() {
+        let changed = cx.observe_in(workspace, window, |this, workspace, window, cx| {
+            this.shown = workspace.update(cx, |this, _| shown(this));
+            if this.shown.is_none() {
                 window.remove_window();
             }
             cx.notify();
@@ -41,6 +59,7 @@ impl PopOut {
         });
         Self {
             workspace: workspace.downgrade(),
+            shown: workspace.update(cx, |this, _| shown(this)),
             _follows: [changed, gone],
         }
     }
@@ -49,14 +68,14 @@ impl PopOut {
 impl Render for PopOut {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(cx);
-        let shown = self.workspace.update(cx, |this, cx| small(this, &p, cx));
+        let shown = self.shown.as_ref().map(|shown| small(shown, &p, cx));
         div()
             .size_full()
             .bg(p.canvas)
             .text_color(p.text)
             .font_family(theme::FONT)
             .line_height(gpui_kit::relative(1.3))
-            .children(shown.ok().flatten())
+            .children(shown)
     }
 }
 
@@ -111,26 +130,34 @@ impl Workspace {
     }
 }
 
-fn small(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<AnyElement> {
+fn shown(this: &mut Workspace) -> Option<Shown> {
     let seats = this.seats();
-    let shown = this.speaker(&seats)?;
-    let seat = seats.iter().find(|seat| seat.user == shown)?;
-    let call = this.calls.current.as_ref()?;
-    let page = tokens::page(p.mode);
-    let mute = bar::microphone(this, call, "pop-out-mute");
-    let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
-        this.toggle_microphone(cx);
-    };
-    let mute = round(&mute, &page, press, cx);
-    let sound = bar::sound(this, "pop-out-sound");
-    let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
-        this.toggle_sound(cx);
-    };
-    let sound = round(&sound, &page, press, cx);
-    let count = match seats.len() {
+    let speaker = this.speaker(&seats)?;
+    let count = match seats.iter().filter(|seat| seat.rung.is_none()).count() {
         1 => "Only you".to_owned(),
         count => format!("{count} people"),
     };
+    let call = this.calls.current.as_ref()?;
+    Some(Shown {
+        name: bar::name(this, call.channel),
+        count,
+        seat: seats.into_iter().find(|seat| seat.user == speaker)?,
+        mute: bar::microphone(this, call, "pop-out-mute"),
+        sound: bar::sound(this, "pop-out-sound"),
+    })
+}
+
+fn small(shown: &Shown, p: &Palette, cx: &mut Context<PopOut>) -> AnyElement {
+    let seat = &shown.seat;
+    let page = tokens::page(p.mode);
+    let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+        this.toggle_microphone(cx);
+    };
+    let mute = round(&shown.mute, &page, tell(press), cx);
+    let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+        this.toggle_sound(cx);
+    };
+    let sound = round(&shown.sound, &page, tell(press), cx);
     let head = div()
         .flex()
         .items_center()
@@ -143,14 +170,21 @@ fn small(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Opti
                 .min_w_0()
                 .truncate()
                 .font_weight(FontWeight::MEDIUM)
-                .child(bar::name(this, call.channel)),
+                .child(shown.name.clone()),
         )
-        .child(div().flex_none().text_color(page.mu).child(count));
-    let state = match (seat.state, seat.speaks) {
-        (Some(state), _) => state,
-        (None, 0) => "In the call",
-        (None, _) => "Speaking",
+        .child(
+            div()
+                .flex_none()
+                .text_color(page.mu)
+                .child(shown.count.clone()),
+        );
+    let state = match (&seat.rung, seat.state, seat.speaks) {
+        (Some(rung), ..) => &rung.text,
+        (None, Some(state), _) => state,
+        (None, None, 0) => "In the call",
+        (None, None, _) => "Speaking",
     };
+    let state = state.to_owned();
     let name = div()
         .truncate()
         .text_size(px(15.))
@@ -173,9 +207,8 @@ fn small(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Opti
         .gap(px(8.))
         .child(mute)
         .child(sound)
-        .child(hang_up("pop-out-leave", p, cx));
-    Some(
-        div()
+        .child(hang_up("pop-out-leave", p, tell(leave), cx));
+    div()
             .id("pop-out")
             .role(Role::Group)
             .aria_label("The call")
@@ -189,6 +222,5 @@ fn small(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Opti
             .child(head)
             .child(who)
             .child(controls)
-            .into_any_element(),
-    )
+            .into_any_element()
 }

@@ -73,11 +73,8 @@ pub(crate) fn ops(engine: &Engine, call: Call) -> Result<Vec<Op>, String> {
         }
         Call::ToggleDone { id } => {
             let row = issue(id, Action::EditIssue)?;
-            let states: Vec<_> = view
-                .board(row.project)
-                .iter()
-                .map(|state| (state.id, state.category))
-                .collect();
+            let board = view.board(row.project);
+            let states: Vec<_> = board.iter().map(|it| (it.id, it.category)).collect();
             let state = done_toggle(&states, row.state)
                 .ok_or("This project has no status to move it to.")?;
             vec![Op::MoveIssue {

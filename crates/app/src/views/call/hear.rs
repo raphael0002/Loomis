@@ -57,11 +57,16 @@ impl Workspace {
 
     /// Plays `sound`, also one that is turned off: to know what it is.
     pub(in crate::views) fn play_sound(&mut self, sound: Sound) {
-        let way = Way {
+        let way = self.sound_way();
+        (self.calls.sound.play)(sound, way);
+    }
+
+    /// How loud, and where, the sounds of Loomis are heard.
+    pub(super) fn sound_way(&self) -> Way {
+        Way {
             loud: loud(self.prefs.calls().sounds),
             speaker: self.prefs.speaker().map(|device| device.id.clone()),
-        };
-        (self.calls.sound.play)(sound, way);
+        }
     }
 
     /// Changes how calls sound here, for this one and later ones.

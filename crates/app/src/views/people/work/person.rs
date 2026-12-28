@@ -237,6 +237,14 @@ fn header(
         .child(ui::icon(Icon::Chat, 15., page.tx))
         .child("Message")
     });
+    let call = person.filter(|user| this.may_call(*user)).map(|user| {
+        let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+            this.call_person(user, window, cx);
+        };
+        kit::button("work-call", format!("Call {}", who.name), page, press, cx)
+            .child(ui::icon(Icon::Phone, 15., page.tx))
+            .child("Call")
+    });
     div().flex().flex_col().gap(px(10.)).child(crumbs).child(
         div()
             .flex()
@@ -252,6 +260,7 @@ fn header(
                     .items_center()
                     .gap(px(10.))
                     .children(talk)
+                    .children(call)
                     .child(access)
                     .children(period(this, page, window, cx)),
             ),

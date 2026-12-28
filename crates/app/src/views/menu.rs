@@ -243,6 +243,7 @@ pub(super) fn surface(
         .id(id)
         .role(Role::Menu)
         .aria_label(label)
+        .key_context(CONTEXT)
         .occlude()
         .w(px(width))
         .p(px(5.))
@@ -288,6 +289,9 @@ pub(super) fn panel(
     let name = name.into();
     surface(name.clone(), name.clone(), width, page, step, cx).child(title(name, page).truncate())
 }
+
+/// Where the keys walk an open menu, also in a dialog, which takes no other keys.
+pub(super) const CONTEXT: &str = "Choices";
 
 /// Which edges of the button and its menu are level.
 #[derive(Clone, Copy, PartialEq, Eq)]

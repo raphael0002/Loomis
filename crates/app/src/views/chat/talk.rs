@@ -379,7 +379,11 @@ struct Title {
     name: String,
     line: String,
     kind: ChannelKind,
-    voice: bool,
+    sign: Icon,
+    /// Its call shows over the messages.
+    call: bool,
+    /// Whom the phone calls.
+    calls: Option<UserId>,
     other: Option<(Who, domain::Online)>,
     people: Vec<Who>,
     count: usize,
@@ -411,7 +415,9 @@ fn title(model: &client::Model, chat: &Chat, channel: ChannelId) -> Option<Title
         name: channel_title(model, row),
         line,
         kind: row.kind,
-        voice: row.voice,
+        sign: kind_icon(row.kind, row.voice),
+        call: row.voice || (row.kind == ChannelKind::Direct && !model.in_voice(channel).is_empty()),
+        calls: other.filter(|user| model.voice_offered() && model.may_ring(channel, *user)),
         other: other.map(|user| (who(model, &chat.slots, user), online(model, user))),
         people: faces.map(|user| who(model, &chat.slots, *user)).collect(),
         count: members.len(),
@@ -448,7 +454,7 @@ pub(super) fn ringed(face: Div, speaks: bool, page: &PageColors) -> Div {
         .child(face)
 }
 
-/// Who is in the call of the open voice channel, and Join or Leave.
+/// Who is in the call of the open channel, and Join or Leave.
 fn call(
     this: &Workspace,
     channel: ChannelId,
@@ -586,7 +592,7 @@ pub(super) fn pane(
     let wide = room.wide - if beside { side::WIDTH } else { 0. };
     let fits = fits(&title, room, wide);
     let head = header(&title, room, details, &fits, p, cx);
-    let call = (title.voice && room.call.is_none()).then(|| call(this, channel, p, cx));
+    let call = (title.call && room.call.is_none()).then(|| call(this, channel, p, cx));
     let log = log(this, Side::Log, p, cx)?;
     let typing = typing(this, Side::Log, p);
     let composer = this.writing(Side::Log, room.tight, p, window, cx);
@@ -663,6 +669,7 @@ fn fits(title: &Title, room: Room, wide: f32) -> Fits {
         - 40.
         - NAME
         - BUTTON * 2.
+        - some(title.calls.is_some(), BUTTON)
         - some(title.pins > 0, 30.)
         - some(title.member, BUTTON)
         - some(room.single, 32.)
@@ -713,6 +720,13 @@ fn header(
                 .map(|(other, now)| with_presence(other.face(34., 12., p), *now, page.bg, &page)),
         )
         .child(named(title, fits, &page))
+        .children(title.calls.map(|user| {
+            let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+                this.call_person(user, window, cx);
+            };
+            let label = format!("Call {}", title.name);
+            tool("chat-phone", label, (Icon::Phone, 15.), p, press, cx).size(px(34.))
+        }))
         .when(fits.search, |row| {
             row.child(
                 tool(
@@ -807,7 +821,7 @@ fn named(title: &Title, fits: &Fits, page: &PageColors) -> Div {
                 .items_center()
                 .gap(px(7.))
                 .when(title.other.is_none(), |row| {
-                    row.child(ui::icon(kind_icon(title.kind, title.voice), 17., page.mu))
+                    row.child(ui::icon(title.sign, 17., page.mu))
                 })
                 .child(
                     div()

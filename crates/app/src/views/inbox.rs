@@ -885,18 +885,23 @@ impl Workspace {
         if window.is_window_active() {
             return self.show_toast(in_app, cx);
         }
-        // Off the UI thread: Windows may take a moment to show it.
-        let shown = cx
-            .background_executor()
-            .spawn(async move { desktop_toast(&text) });
-        cx.spawn(async move |this, cx| {
-            if !shown.await {
-                // The window may be gone; nothing to tell then.
-                let _ = this.update(cx, |this, cx| this.show_toast(in_app, cx));
-            }
-        })
-        .detach();
+        notify(text, in_app, cx);
     }
+}
+
+/// The system says `text`; where it refuses that, the window says `in_app`.
+pub(super) fn notify(text: String, in_app: String, cx: &Context<Workspace>) {
+    // Off the UI thread: Windows may take a moment to show it.
+    let shown = cx
+        .background_executor()
+        .spawn(async move { desktop_toast(&text) });
+    cx.spawn(async move |this, cx| {
+        if !shown.await {
+            // The window may be gone; nothing to tell then.
+            let _ = this.update(cx, |this, cx| this.show_toast(in_app, cx));
+        }
+    })
+    .detach();
 }
 
 /// The system's own notification; `false` when it refuses it, so the window says it instead.

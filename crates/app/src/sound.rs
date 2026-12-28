@@ -24,6 +24,15 @@ const IDLE: Duration = Duration::from_secs(10);
 /// Our files are all written like this, by one script.
 const RATE: u32 = 24_000;
 const HEAD: usize = 44;
+/// What rings begins at this part of its loudness and has all of it after `RISE`.
+const SOFT: f32 = 0.25;
+const RISE: usize = 6 * RATE as usize;
+/// The silence before it rings again.
+const PAUSE: usize = RATE as usize;
+/// Between the ringing tones the caller hears.
+const LONG_PAUSE: usize = 3 * RATE as usize;
+/// What is stopped fades within this, or it would click.
+const FADE: usize = RATE as usize / 50;
 /// In a call with more people than this, nobody is heard coming or leaving.
 const MANY: usize = 8;
 
@@ -65,6 +74,8 @@ sounds! {
     DeafOff, "sound-on", "You turn the sound on";
     Talk, "talk", "You press the talk key";
     TalkEnd, "talk-end", "You let go of the talk key";
+    Ringtone, "ringtone", "Someone calls you";
+    Calling, "calling", "You wait for someone to answer";
     Lost, "lost", "The connection is lost";
     Moved, "moved", "A moderator moves, mutes or disconnects you";
     Message, "message", "A new message or notice";
@@ -106,21 +117,62 @@ pub(crate) struct Way {
     pub(crate) speaker: Option<String>,
 }
 
+/// Rings until it is dropped.
+#[derive(Debug)]
+#[must_use = "it stops when it is dropped"]
+pub(crate) struct Ringing {
+    over: Arc<AtomicBool>,
+}
+
+impl Drop for Ringing {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::Relaxed);
+    }
+}
+
+struct Wish {
+    sound: Sound,
+    way: Way,
+    /// Set for what rings: true once it has to stop.
+    over: Option<Arc<AtomicBool>>,
+}
+
 /// Plays on a thread of its own, which starts with the first sound: opening a loudspeaker can
 /// take a while.
 #[derive(Default)]
 pub(crate) struct Sounds {
-    to: Option<Sender<(Sound, Way)>>,
+    to: Option<Sender<Wish>>,
 }
 
 impl Sounds {
     pub(crate) fn play(&mut self, sound: Sound, way: Way) {
-        if way.loud <= 0. {
-            return;
+        if way.loud > 0. {
+            self.wish(Wish {
+                sound,
+                way,
+                over: None,
+            });
         }
+    }
+
+    /// Plays `sound` again and again, softly at first. None where it is silent.
+    pub(crate) fn ring(&mut self, sound: Sound, way: Way) -> Option<Ringing> {
+        if way.loud <= 0. {
+            return None;
+        }
+        let over = Arc::new(AtomicBool::new(false));
+        self.wish(Wish {
+            sound,
+            way,
+            over: Some(Arc::clone(&over)),
+        });
+        Some(Ringing { over })
+    }
+
+    fn wish(&mut self, wish: Wish) {
         let again = match &self.to {
-            Some(to) => to.send((sound, way)).err().map(|unsent| unsent.0),
-            None => Some((sound, way)),
+            Some(to) => to.send(wish).err().map(|unsent| unsent.0),
+            None => Some(wish),
         };
         // No thread yet, or it ended: a new one. Without one this stays silent.
         if let Some(again) = again {
@@ -141,11 +193,79 @@ struct Speaker {
     gone: Arc<AtomicBool>,
 }
 
-fn run(from: &Receiver<(Sound, Way)>) {
+/// A sound that comes again and again until `over`.
+struct Rings {
+    samples: Vec<f32>,
+    pause: usize,
+    loud: f32,
+    over: Arc<AtomicBool>,
+    at: usize,
+    /// How much of the fade is left.
+    fade: usize,
+}
+
+impl Rings {
+    fn new(sound: Sound, loud: f32, over: Arc<AtomicBool>) -> Self {
+        Self {
+            samples: sound.samples(),
+            pause: if sound == Sound::Calling {
+                LONG_PAUSE
+            } else {
+                PAUSE
+            },
+            loud,
+            over,
+            at: 0,
+            fade: FADE,
+        }
+    }
+}
+
+impl Iterator for Rings {
+    type Item = f32;
+
+    #[expect(clippy::cast_precision_loss, reason = "both are below 2^24")]
+    fn next(&mut self) -> Option<f32> {
+        if self.over.load(Ordering::Relaxed) {
+            self.fade = self.fade.checked_sub(1)?;
+        }
+        let round = self.samples.len() + self.pause;
+        let sample = self.samples.get(self.at % round).copied().unwrap_or(0.);
+        let risen = self.at.min(RISE) as f32 / RISE as f32;
+        self.at += 1;
+        let loud = self.loud * SOFT.mul_add(1. - risen, risen);
+        Some(sample * loud * (self.fade as f32 / FADE as f32))
+    }
+}
+
+impl Source for Rings {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> NonZeroU16 {
+        NonZeroU16::MIN
+    }
+
+    fn sample_rate(&self) -> NonZeroU32 {
+        rate()
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+fn rate() -> NonZeroU32 {
+    NonZeroU32::new(RATE).unwrap_or(NonZeroU32::MIN)
+}
+
+fn run(from: &Receiver<Wish>) {
     let mut open: Option<Speaker> = None;
+    let mut rings: Option<Arc<AtomicBool>> = None;
     loop {
         match from.recv_timeout(IDLE) {
-            Ok((sound, way)) => {
+            Ok(Wish { sound, way, over }) => {
                 open = open.filter(|speaker| {
                     speaker.wanted == way.speaker && !speaker.gone.load(Ordering::Relaxed)
                 });
@@ -153,10 +273,17 @@ fn run(from: &Receiver<(Sound, Way)>) {
                     open = Speaker::open(way.speaker.as_deref());
                 }
                 if let Some(speaker) = &open {
-                    speaker.play(sound, way.loud);
+                    match &over {
+                        Some(over) => speaker.ring(sound, way.loud, Arc::clone(over)),
+                        None => speaker.play(sound, way.loud),
+                    }
                 }
+                rings = over.or(rings);
             }
-            Err(RecvTimeoutError::Timeout) => open = None,
+            Err(RecvTimeoutError::Timeout) => {
+                rings = rings.filter(|over| !over.load(Ordering::Relaxed));
+                open = open.filter(|_| rings.is_some());
+            }
             Err(RecvTimeoutError::Disconnected) => return,
         }
     }
@@ -190,9 +317,12 @@ impl Speaker {
     }
 
     fn play(&self, sound: Sound, loud: f32) {
-        let rate = NonZeroU32::new(RATE).unwrap_or(NonZeroU32::MIN);
-        let samples = SamplesBuffer::new(NonZeroU16::MIN, rate, sound.samples());
+        let samples = SamplesBuffer::new(NonZeroU16::MIN, rate(), sound.samples());
         self.sink.mixer().add(samples.amplify(loud));
+    }
+
+    fn ring(&self, sound: Sound, loud: f32, over: Arc<AtomicBool>) {
+        self.sink.mixer().add(Rings::new(sound, loud, over));
     }
 }
 

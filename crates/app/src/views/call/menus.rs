@@ -43,6 +43,7 @@ enum Row {
     PushToTalk,
     Settings,
     Silence,
+    Call,
     Message,
     Mention,
     Members,
@@ -65,7 +66,7 @@ impl Row {
     const fn group(self) -> u8 {
         match self {
             Self::Device(_) => 0,
-            Self::Silence | Self::Message | Self::Mention | Self::Members => 1,
+            Self::Silence | Self::Call | Self::Message | Self::Mention | Self::Members => 1,
             Self::PushToTalk | Self::Settings => 2,
             Self::Mute | Self::SoundOff | Self::Moves | Self::To(_) | Self::Disconnect => 3,
             Self::Remove | Self::Manager | Self::Keep(_) | Self::EndTimeOut => 4,
@@ -215,6 +216,8 @@ impl Workspace {
                 let other = user != self.engine.model().me();
                 let offers = [
                     (Row::Silence, self.is_heard(user, channel)),
+                    // Who is in this call together talks already.
+                    (Row::Call, !self.is_calling(channel) && self.may_call(user)),
                     (Row::Message, other && self.may_message(user)),
                     (Row::Mention, other && self.may_write_in(channel)),
                     (Row::Members, self.may_open(Section::Members)),
@@ -387,6 +390,7 @@ impl Workspace {
             (Row::Silence, Which::Person(user, _)) => {
                 self.change_calls(|calls| calls.set_muted(user, !calls.muted(user)), cx);
             }
+            (Row::Call, Which::Person(user, _)) => self.call_person(user, window, cx),
             (Row::Message, Which::Person(user, _)) => self.message_person(user, window, cx),
             (Row::Mention, Which::Person(user, channel)) => {
                 self.open_voice_chat(channel, window, cx);
@@ -467,6 +471,7 @@ impl Workspace {
                 (named("Push to talk", Icon::Microphone), on)
             }
             (Row::Settings, _) => (named("Voice and sounds\u{2026}", Icon::Settings), false),
+            (Row::Call, _) => (named("Call", Icon::Phone), false),
             (Row::Message, _) => (named("Message", Icon::Chat), false),
             (Row::Mention, _) => (named("Mention", Icon::KindMention), false),
             (Row::Members, _) => (named("Show in Members", Icon::User), false),

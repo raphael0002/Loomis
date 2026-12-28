@@ -40,6 +40,10 @@ pub enum RingsFrom {
 
 /// Someone who is called, as it matters for ringing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a choice or a state of its own"
+)]
 pub struct Called {
     /// They chose Do not disturb, which everyone sees.
     pub quiet: bool,
