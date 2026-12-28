@@ -67,7 +67,7 @@ pub(in crate::views) fn split(
                     let name = model
                         .member(*user)
                         .map_or_else(|| "Someone".to_owned(), |member| member.name.clone());
-                    let slot = slots.get(user).copied().unwrap_or(at);
+                    let slot = slots.get(user).map_or(at, |face| face.slot);
                     (name, Ink::Person(slot), whole(*minutes))
                 })
                 .collect()

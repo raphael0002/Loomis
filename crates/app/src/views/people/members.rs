@@ -16,7 +16,6 @@ use super::{
     super::{
         Workspace,
         confirm::{self, Question},
-        conversation::initials,
         menu::{self, Mark, Side, Text},
         planning::moment,
         project_header::avatar_slots,
@@ -926,7 +925,7 @@ fn toolbar(
 fn row(
     this: &Workspace,
     line: &Line,
-    (slot, manages, wide): (Option<usize>, bool, bool),
+    (slot, manages, wide): (Option<ui::Face>, bool, bool),
     p: &theme::Palette,
     window: &Window,
     cx: &mut Context<Workspace>,
@@ -1014,10 +1013,10 @@ fn row(
 }
 
 /// The avatar, or the dashed ring of someone who has not joined, with two lines of text.
-fn person(line: &Line, slot: Option<usize>, p: &theme::Palette) -> Div {
+fn person(line: &Line, slot: Option<ui::Face>, p: &theme::Palette) -> Div {
     let page = tokens::page(p.mode);
     let face = match line.who {
-        Who::Member(_) => initials(&line.name, slot, 34., 12., p),
+        Who::Member(_) => ui::avatar(&line.name, slot, 34., p),
         Who::Invitation(_) => div()
             .size(px(34.))
             .flex_none()

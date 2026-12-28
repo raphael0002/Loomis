@@ -15,14 +15,14 @@ use std::{
 };
 
 use domain::{
-    AttachmentId, ChannelId, CommentId, IssueId, MessageId, RepoId, UserId, WorkspaceId,
-    attachment_mime, attachment_name,
+    AttachmentId, ChannelId, ChosenStatus, CommentId, IssueId, MessageId, RepoId, UserId,
+    WorkspaceId, attachment_mime, attachment_name,
 };
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
-    AnswerRing, AttachTo, Change, ClientMessage, Envelope, MAX_FRAME, MessageFile, MessageRow,
-    MessageScope, Mutation, NotRung, Op, PROTOCOL_VERSION, ProtocolError, RejectCode, RingPeople,
-    Rings, Row, Rung, ServerMessage, StopRing, decode, encode,
+    AnswerRing, AttachTo, Change, ClientMessage, Envelope, Here, MAX_FRAME, MessageFile,
+    MessageRow, MessageScope, Mutation, NotRung, Op, PROTOCOL_VERSION, ProtocolError, RejectCode,
+    RingPeople, Rings, Row, Rung, ServerMessage, StopRing, decode, encode,
 };
 use reqwest::Url;
 use tokio::{
@@ -60,6 +60,8 @@ const QUIET_MS: i64 = 45_000;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a change looks whether the frame reading the model is done.
 const WRITE_RETRY: Duration = Duration::from_micros(500);
+/// How often a lost connection looks whether the others are still to be shown as they were.
+const FADE_EVERY: Duration = Duration::from_secs(5);
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_READ_TIMEOUT: Duration = Duration::from_secs(1);
 const CLOSE_GOING_AWAY: u16 = 1001;
@@ -235,8 +237,10 @@ enum Command {
     Messages(MessageScope, Option<i64>),
     /// Typing here. Dropped while offline.
     Typing(ChannelId, Option<MessageId>),
-    /// Away from this computer, or back.
-    Away(bool),
+    /// At this device, or not.
+    Here(Here),
+    /// This person's status is set to what `Model::asked_status` has.
+    Status,
     /// Something of `Shared::device` changed, for the cache.
     Keep,
     /// In this voice channel, or in none.
@@ -382,7 +386,7 @@ impl Engine {
             rang,
             watching: None,
             chat: OpenChat::default(),
-            away: false,
+            here: Here::ACTIVE,
             voice: None,
             call: None,
             typed: None,
@@ -591,9 +595,17 @@ impl Engine {
         done
     }
 
-    /// Call when this user has not touched the computer for a while, and when they are back.
-    pub fn set_away(&self, away: bool) {
-        self.tell(Command::Away(away));
+    /// Call when this person left this device, and when they are back.
+    pub fn set_here(&self, here: Here) {
+        self.tell(Command::Here(here));
+    }
+
+    /// Sets this person's status, checked by `ChosenStatus::checked`. It shows at once; made
+    /// offline it is told with the next connection.
+    pub fn set_status(&self, chosen: ChosenStatus) {
+        self.shared.model().ask_status(chosen);
+        self.shared.changed();
+        self.tell(Command::Status);
     }
 
     /// Call once this device is in the call of a voice channel, and when it left. While
@@ -921,7 +933,7 @@ struct SyncTask {
     watching: Option<IssueId>,
     insights: Watch,
     chat: OpenChat,
-    away: bool,
+    here: Here,
     /// The voice channel this device is in.
     voice: Option<ChannelId>,
     /// Whether they are muted there and have the sound off, once the app said it.
@@ -1082,8 +1094,7 @@ impl SyncTask {
             let tried = self.token.clone();
             let (ended, reached) = self.connect().await;
             // Whoever was looking at what is unknown until the next connection says.
-            self.shared.model().forget_presence();
-            self.shared.changed();
+            self.forget_presence();
             if reached {
                 attempt = 0;
             }
@@ -1120,9 +1131,17 @@ impl SyncTask {
         }
     }
 
+    fn forget_presence(&self) -> bool {
+        let over = self.shared.model().forget_presence(crate::now_ms());
+        self.shared.changed();
+        over
+    }
+
     /// Sleeps for `delay`, or until a new token or a retry when `None`. False when the engine is dropped.
     async fn wait(&mut self, delay: Option<Duration>) -> bool {
         let deadline = delay.map(|delay| Instant::now() + delay);
+        let mut looks = tokio::time::interval(FADE_EVERY);
+        let mut faded = false;
         loop {
             let sleeping = async {
                 match deadline {
@@ -1132,6 +1151,7 @@ impl SyncTask {
             };
             tokio::select! {
                 () = sleeping => return true,
+                _ = looks.tick(), if !faded => faded = self.forget_presence(),
                 command = self.inbox.recv() => match command {
                     None => return false,
                     Some(Command::Token(token)) => {
@@ -1146,11 +1166,12 @@ impl SyncTask {
                         Command::Older(..)
                         | Command::Messages(..)
                         | Command::Typing(..)
-                        | Command::CallAbout(..),
+                        | Command::CallAbout(..)
+                        | Command::Status,
                     ) => {}
                     Some(Command::Keep) => self.keep_device(),
                     Some(Command::Chat(chat)) => self.chat = chat,
-                    Some(Command::Away(away)) => self.away = away,
+                    Some(Command::Here(here)) => self.here = here,
                     Some(Command::Voice(channel)) => self.moved_to(channel),
                     Some(Command::CallState(muted, off)) => self.call = Some((muted, off)),
                     Some(Command::Watch(issue)) => self.watching = issue,
@@ -1176,6 +1197,7 @@ impl SyncTask {
         };
         let hello = ClientMessage::Hello {
             last_sync_id: self.shared.read().cursor(),
+            here: Some(self.here),
         };
         let unacked: Vec<Mutation> = self.shared.read().unacked().cloned().collect();
         // Kept again in case the disk refused one earlier; a kept write is not added twice.
@@ -1183,7 +1205,13 @@ impl SyncTask {
             self.keep(mutation);
         }
         self.greeted = unacked.iter().map(|mutation| mutation.id).collect();
-        let mut greeting = vec![hello];
+        // First what they chose meanwhile, or the others would see them for a moment as they were.
+        let mut greeting = Vec::from_iter(self.shared.read().asked_status());
+        greeting.push(hello);
+        // A server of version 0.2 does not read it in the greeting.
+        if self.here != Here::ACTIVE {
+            greeting.push(ClientMessage::Here(self.here));
+        }
         greeting.extend(unacked.into_iter().map(ClientMessage::Mutate));
         if let Some(issue) = self.watching {
             greeting.push(ClientMessage::LoadHistory {
@@ -1195,9 +1223,6 @@ impl SyncTask {
             });
         }
         greeting.extend(self.chat.scopes(&self.shared.read()));
-        if self.away {
-            greeting.push(ClientMessage::Here { away: true });
-        }
         // The call went on without this connection.
         if self.voice.is_some() {
             greeting.push(ClientMessage::Voice {
@@ -1231,6 +1256,7 @@ impl SyncTask {
             }
         }
         self.shared.heard();
+        self.shared.model().connected();
         self.shared.connection(Connection::Online, None);
         self.serve(&mut socket).await
     }
@@ -1275,11 +1301,12 @@ impl SyncTask {
                     | Command::Older(..)
                     | Command::Messages(..)
                     | Command::Typing(..)
-                    | Command::CallAbout(..),
+                    | Command::CallAbout(..)
+                    | Command::Status,
                 ) => {}
                 Some(Command::Keep) => self.keep_device(),
                 Some(Command::Chat(chat)) => self.chat = chat,
-                Some(Command::Away(away)) => self.away = away,
+                Some(Command::Here(here)) => self.here = here,
                 Some(Command::Voice(channel)) => self.moved_to(channel),
                 Some(Command::CallState(muted, off)) => self.call = Some((muted, off)),
                 Some(Command::Send(mutation)) => self.keep(&mutation),
@@ -1474,10 +1501,14 @@ impl SyncTask {
                 self.typed = Some((channel, thread, now));
                 ClientMessage::Typing { channel, thread }
             }
-            Command::Away(away) if self.away != away => {
-                self.away = away;
-                ClientMessage::Here { away }
+            Command::Here(here) if self.here != here => {
+                self.here = here;
+                ClientMessage::Here(here)
             }
+            Command::Status => match self.shared.read().asked_status() {
+                Some(status) => status,
+                None => return Ok(()),
+            },
             Command::Voice(channel) => {
                 self.moved_to(channel);
                 ClientMessage::Voice { channel }
@@ -1531,6 +1562,23 @@ impl SyncTask {
         send(socket, ClientMessage::LoadInsights { project }).await
     }
 
+    /// Everything there is, in place of what was known.
+    fn start_over(&mut self, rows: Vec<Row>, up_to: i64) -> Result<(), CacheError> {
+        let replaced = self.cache.replace(&rows, up_to);
+        self.saved(replaced)?;
+        {
+            let mut model = self.shared.model();
+            model.replace(rows, up_to);
+            model.caught_up();
+        }
+        self.shared.current();
+        self.asked.clear();
+        self.paged.clear();
+        self.look = true;
+        self.shared.changed();
+        Ok(())
+    }
+
     fn receive(
         &mut self,
         message: ServerMessage,
@@ -1555,7 +1603,11 @@ impl SyncTask {
                     self.cache.apply(cached, up_to)
                 };
                 self.saved(applied)?;
-                self.shared.model().apply(&fresh, up_to);
+                {
+                    let mut model = self.shared.model();
+                    model.apply(&fresh, up_to);
+                    model.caught_up();
+                }
                 self.shared.current();
                 self.look = true;
                 if self.insights.touch(&fresh) {
@@ -1568,15 +1620,7 @@ impl SyncTask {
                 if !last {
                     return Ok(Received::Other);
                 }
-                let rows = std::mem::take(snapshot);
-                let replaced = self.cache.replace(&rows, up_to);
-                self.saved(replaced)?;
-                self.shared.model().replace(rows, up_to);
-                self.shared.current();
-                self.asked.clear();
-                self.paged.clear();
-                self.look = true;
-                self.shared.changed();
+                self.start_over(std::mem::take(snapshot), up_to)?;
                 return Ok(Received::Snapshot);
             }
             ServerMessage::History {
@@ -1619,6 +1663,8 @@ impl SyncTask {
             message @ (ServerMessage::Messages { .. }
             | ServerMessage::Typing { .. }
             | ServerMessage::Online { .. }
+            | ServerMessage::Statuses { .. }
+            | ServerMessage::Chosen { .. }
             | ServerMessage::VoiceOffered
             | ServerMessage::Voice { .. }
             | ServerMessage::InCall(_)
@@ -1658,6 +1704,10 @@ impl SyncTask {
                 self.shared.model().hear_typing(channel, thread, user, now);
             }
             ServerMessage::Online { user, online } => self.shared.model().see_online(user, online),
+            ServerMessage::Statuses { people, whole } => {
+                self.shared.model().see_statuses(people, whole);
+            }
+            ServerMessage::Chosen { status } => self.shared.model().see_chosen(status),
             ServerMessage::VoiceOffered => self.shared.model().offer_voice(),
             ServerMessage::Voice { user, channel } => self.shared.model().see_voice(user, channel),
             ServerMessage::InCall(call) => self.shared.model().see_in_call(call),

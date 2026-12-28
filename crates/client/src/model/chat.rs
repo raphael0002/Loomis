@@ -10,9 +10,9 @@ use std::{
 };
 
 use domain::{
-    AttachmentId, ChannelId, ChannelKind, MessageId, NotificationId, Notify, Online,
-    READ_BATCH_MAX, RECENT_MESSAGES, Room, Shout, TYPING_MS, UserId, Writers, can_read_channel,
-    channel_name, direct_channel, message_emoji,
+    AttachmentId, ChannelId, ChannelKind, MessageId, NotificationId, Notify, READ_BATCH_MAX,
+    RECENT_MESSAGES, Room, Shout, TYPING_MS, UserId, Writers, can_read_channel, channel_name,
+    direct_channel, message_emoji,
 };
 use protocol::{
     ChannelReadRow, ChannelRow, ChatNoticeKind, ChatNoticeRow, Mark, MessageFile, MessageReaction,
@@ -56,7 +56,6 @@ pub(super) struct Chat {
     absent: HashSet<MessageId>,
     /// When each person was last heard typing, and where.
     typing: HashMap<(ChannelId, UserId), (Option<MessageId>, i64)>,
-    online: HashMap<UserId, Online>,
     /// The voice channel each person is in who is in one.
     voices: HashMap<UserId, ChannelId>,
     pub(super) calls: Calls,
@@ -92,7 +91,6 @@ impl Chat {
         let live = std::mem::take(self);
         *self = Self {
             typing: live.typing,
-            online: live.online,
             voices: live.voices,
             calls: live.calls,
             ringing: live.ringing,
@@ -108,7 +106,6 @@ impl Chat {
 
     pub(super) fn forget_live(&mut self) {
         self.typing.clear();
-        self.online.clear();
         self.voices.clear();
         self.calls = Calls::default();
         self.ringing.forget_live();
@@ -615,11 +612,6 @@ impl Model {
         typing
     }
 
-    /// Whether someone is at their computer; `Offline` for everyone while this device is.
-    pub fn online(&self, user: UserId) -> Online {
-        self.chat.online.get(&user).copied().unwrap_or_default()
-    }
-
     pub(crate) fn hear_typing(
         &mut self,
         channel: ChannelId,
@@ -628,10 +620,6 @@ impl Model {
         now_ms: i64,
     ) {
         self.chat.typing.insert((channel, user), (thread, now_ms));
-    }
-
-    pub(crate) fn see_online(&mut self, user: UserId, online: Online) {
-        self.chat.online.insert(user, online);
     }
 
     /// Who is in the call of a voice channel, in a stable order; nobody while this device is

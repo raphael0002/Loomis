@@ -87,6 +87,7 @@ import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.Loading
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
+import com.loomis.mobile.ui.parts.line
 import com.loomis.mobile.ui.parts.LocalPhone
 import com.loomis.mobile.ui.parts.LocalPrefs
 import com.loomis.mobile.ui.parts.Picked
@@ -668,7 +669,7 @@ private fun PinsButton(pins: Int, onClick: () -> Unit) = Row(
 private fun Head(chat: Chat, answers: Boolean) {
     val about = when {
         answers -> chat.name
-        chat.person != null -> if (chat.online) "Active now" else "Away"
+        chat.status != null -> chat.status.line(LocalHere.current)
         chat.kind == ChannelKind.Client -> "Shared with a client"
         chat.kind == ChannelKind.Private -> "${count(chat.people, "member")}, private"
         else -> count(chat.people, "member")

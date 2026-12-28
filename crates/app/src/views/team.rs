@@ -10,7 +10,6 @@ use gpui_kit::{
 
 use super::{
     Workspace,
-    conversation::initials,
     panel::Aim,
     picker::{Choice, Picker, Value},
     project_header::avatar_slots,
@@ -37,17 +36,16 @@ pub(super) const fn role_name(role: ProjectRole) -> &'static str {
     }
 }
 
-/// How a row of faces is drawn: each face's size and text, and the colour round it.
+/// How a row of faces is drawn: each face's size, and the colour round it.
 pub(super) struct Look {
     pub(super) size: f32,
-    pub(super) text: f32,
     pub(super) ring: gpui_kit::Rgba,
 }
 
 /// The project's active people in join order, with their role in it.
 pub(super) fn people(
     model: &client::Model,
-    slots: &HashMap<UserId, usize>,
+    slots: &HashMap<UserId, ui::Face>,
     project: ProjectId,
 ) -> Vec<(Person, ProjectRole)> {
     let mut team: Vec<_> = model
@@ -207,7 +205,7 @@ pub(super) fn faces(
                 .border_color(ring)
                 .focus_visible(|face| face.border_color(tokens::FOCUS_RING))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .child(initials(&person.name, person.slot, look.size, look.text, p));
+                .child(ui::avatar_plain(&person.name, person.slot, look.size, p));
             let face = press(person, face);
             div()
                 .when(at > 0, |face| face.ml(px(if apart { 1. } else { -6. })))
@@ -251,7 +249,6 @@ pub(super) fn stack(
     let shown: Vec<_> = team.into_iter().take(FACES).map(named).collect();
     let look = Look {
         size: 22.,
-        text: 9.,
         ring: page.seg,
     };
     let on = chosen.clone().unwrap_or_default();

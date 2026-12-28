@@ -78,7 +78,7 @@ fn parse_week(text: &str) -> Option<u16> {
 }
 
 /// "9:00 am".
-fn clock(minute: u16) -> String {
+pub(in super::super) fn clock(minute: u16) -> String {
     let text = day_clock_text(minute).to_lowercase();
     text.trim_start_matches('0').to_owned()
 }

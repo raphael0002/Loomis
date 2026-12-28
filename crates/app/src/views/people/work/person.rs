@@ -11,11 +11,11 @@ use super::{
     super::{
         super::{
             Workspace,
-            conversation::initials,
             mine::Target,
             planning::{clock_at, date_text, day_at, day_heading},
             reports::hours,
             sprints::dates,
+            status,
         },
         ask, kit,
     },
@@ -128,7 +128,7 @@ fn title(who: &Named, line: &str, p: &Palette, page: &PageColors) -> Div {
         .flex()
         .items_center()
         .gap(px(14.))
-        .child(initials(&who.name, who.slot, 46., 16., p))
+        .child(ui::avatar(&who.name, who.slot, 46., p))
         .child(
             div()
                 .min_w_0()
@@ -155,6 +155,39 @@ fn title(who: &Named, line: &str, p: &Palette, page: &PageColors) -> Div {
                         .child(line.to_owned()),
                 ),
         )
+}
+
+/// The ways to reach them: a message, a call.
+fn reach(
+    this: &Workspace,
+    who: &Named,
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> [Option<Stateful<Div>>; 2] {
+    let person = this.work.as_ref().and_then(|work| work.person);
+    let talk = person.filter(|user| this.may_message(*user)).map(|user| {
+        let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+            this.message_person(user, window, cx);
+        };
+        kit::button(
+            "work-message",
+            format!("Message {}", who.name),
+            page,
+            press,
+            cx,
+        )
+        .child(ui::icon(Icon::Chat, 15., page.tx))
+        .child("Message")
+    });
+    let call = person.filter(|user| this.may_call(*user)).map(|user| {
+        let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+            this.call_person(user, window, cx);
+        };
+        kit::button("work-call", format!("Call {}", who.name), page, press, cx)
+            .child(ui::icon(Icon::Phone, 15., page.tx))
+            .child("Call")
+    });
+    [talk, call]
 }
 
 /// People › their name, who they are, who can see the page, and the period.
@@ -206,12 +239,15 @@ fn header(
     let member = this.work.as_ref().and_then(|work| work.person);
     let member = member.and_then(|user| {
         let model = this.engine.model();
-        model.member(user).map(|member| member.week_minutes)
+        let week = model.member(user)?.week_minutes;
+        Some((week, status::line(&model.status(user))))
     });
+    let (week, now) = member.unzip();
     let line: Vec<String> = [who.title.clone()]
         .into_iter()
         .filter(|title| !title.is_empty())
-        .chain(member.map(week_text))
+        .chain(week.map(week_text))
+        .chain(now)
         .collect();
     let access = kit::button(
         "work-access",
@@ -222,29 +258,7 @@ fn header(
     )
     .child(ui::icon(Icon::Eye, 15., page.tx))
     .child("Who can see this");
-    let person = this.work.as_ref().and_then(|work| work.person);
-    let talk = person.filter(|user| this.may_message(*user)).map(|user| {
-        let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
-            this.message_person(user, window, cx);
-        };
-        kit::button(
-            "work-message",
-            format!("Message {}", who.name),
-            page,
-            press,
-            cx,
-        )
-        .child(ui::icon(Icon::Chat, 15., page.tx))
-        .child("Message")
-    });
-    let call = person.filter(|user| this.may_call(*user)).map(|user| {
-        let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
-            this.call_person(user, window, cx);
-        };
-        kit::button("work-call", format!("Call {}", who.name), page, press, cx)
-            .child(ui::icon(Icon::Phone, 15., page.tx))
-            .child("Call")
-    });
+    let [talk, call] = reach(this, who, page, cx);
     div().flex().flex_col().gap(px(10.)).child(crumbs).child(
         div()
             .flex()

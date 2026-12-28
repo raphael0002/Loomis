@@ -511,7 +511,12 @@ fn account(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Div {
         .focus_visible(move |style| style.border_color(ring))
         .aria_expanded(open)
         .on_click(title_bar::opens(Menu::Account, cx))
-        .child(super::profile_avatar(this, 32., p));
+        .child(super::profile_avatar(
+            this,
+            32.,
+            tokens::sidebar(p.mode).bg,
+            p,
+        ));
     div()
         .relative()
         .flex_none()

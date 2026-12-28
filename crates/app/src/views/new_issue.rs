@@ -45,7 +45,7 @@ pub(super) struct Status {
 pub(super) struct Person {
     pub(super) user: UserId,
     pub(super) name: SharedString,
-    pub(super) slot: usize,
+    pub(super) slot: ui::Face,
 }
 
 pub(super) struct NewIssue {
@@ -214,7 +214,6 @@ impl NewIssue {
         let chips = self.people.iter().enumerate().map(|(at, person)| {
             let user = person.user;
             let on = self.assignee == Some(user);
-            let (fill, ink) = tokens::avatar(person.slot, p.mode);
             let first = person
                 .name
                 .split_whitespace()
@@ -232,13 +231,7 @@ impl NewIssue {
             .pl(px(4.))
             .pr(px(10.))
             .rounded_full()
-            .child(
-                ui::avatar(&person.name, 22., false, p)
-                    .bg(fill)
-                    .text_color(ink)
-                    .text_size(px(9.))
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
+            .child(ui::avatar(&person.name, Some(person.slot), 22., p))
             .child(first)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.assignee = (!on).then_some(user);

@@ -168,7 +168,7 @@ struct Entry {
     /// `None` for an integration.
     actor_id: Option<UserId>,
     /// The actor's avatar colours, by join order; set when the list groups the rows.
-    slot: Option<usize>,
+    slot: Option<ui::Face>,
     created_ms: i64,
     /// "WEB-2", or nothing for a message or a week.
     key: String,
@@ -881,6 +881,10 @@ impl Workspace {
     }
 
     fn tell(&mut self, text: String, window: &Window, cx: &mut Context<Self>) {
+        // It is in the Inbox, and counted there.
+        if self.engine.model().is_not_disturbed() {
+            return;
+        }
         let in_app = format!("{text}. G then I opens the Inbox.");
         if window.is_window_active() {
             return self.show_toast(in_app, cx);
@@ -1130,7 +1134,7 @@ impl Item {
 
 /// `shown` under `Today` and `Earlier`, each heading only when it has rows; earlier rows name
 /// their day (`Inbox.dc.html:56-75`).
-fn grouped(shown: Vec<Entry>, slots: &HashMap<UserId, usize>, today: Day) -> Vec<Item> {
+fn grouped(shown: Vec<Entry>, slots: &HashMap<UserId, ui::Face>, today: Day) -> Vec<Item> {
     let (mut recent, mut earlier): (Vec<Item>, Vec<Item>) = (Vec::new(), Vec::new());
     for mut entry in shown {
         entry.slot = entry.actor_id.and_then(|user| slots.get(&user).copied());
@@ -1359,31 +1363,20 @@ fn row(
         .into_any_element()
 }
 
-/// Who acted, in their join-order colours, with what kind of notification on a badge.
+/// Who acted, in their join-order colours. What kind of notification it is takes the corner that
+/// elsewhere has their status.
 fn avatar(entry: &Entry, page: &tokens::PageColors, p: &theme::Palette) -> Div {
-    let (fill, ink) = match (entry.actor_id, entry.slot) {
-        (None, _) => (page.seg, page.tx2),
-        (Some(_), Some(slot)) => tokens::avatar(slot, p.mode),
-        (Some(_), None) => (p.avatar, p.avatar_text),
-    };
+    let face = ui::avatar_plain(&entry.actor, entry.slot, 32., p);
     let (badge, colour) = entry.sort.badge();
     div()
         .relative()
         .flex_none()
         .size(px(32.))
-        .child(
-            div()
-                .size_full()
-                .rounded_full()
-                .bg(fill)
-                .text_color(ink)
-                .text_size(px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(theme::initials(&entry.actor)),
-        )
+        .child(if entry.actor_id.is_some() {
+            face
+        } else {
+            face.bg(page.seg).text_color(page.tx2)
+        })
         .child(
             div()
                 .absolute()

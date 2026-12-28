@@ -10,6 +10,7 @@ use domain::{
 use gpui_kit::gpui::Rgba;
 use protocol::{TimeEntryRow, TimeSource};
 
+use crate::ui;
 use crate::views::{
     Workspace,
     planning::{issue_key, minute_of_day, today},
@@ -106,7 +107,7 @@ pub(super) struct Block {
 pub(super) struct Person {
     pub(super) user: UserId,
     pub(super) name: String,
-    pub(super) slot: Option<usize>,
+    pub(super) slot: Option<ui::Face>,
     pub(super) monday: Day,
     pub(super) status: Option<Approval>,
 }
@@ -124,7 +125,7 @@ pub(super) struct Sheet {
     /// By day, then start.
     pub(super) blocks: Vec<Block>,
     /// Whose week it is, and their avatar's colours.
-    pub(super) me: (String, usize),
+    pub(super) me: (String, ui::Face),
     pub(super) approval: Option<Approval>,
     pub(super) decided_by: Option<String>,
     /// Whether this person decides anyone's week, and those weeks.
@@ -205,7 +206,7 @@ impl Workspace {
                 model
                     .member(me)
                     .map_or_else(String::new, |member| member.name.clone()),
-                avatar_slots(&model).get(&me).copied().unwrap_or(0),
+                avatar_slots(&model).get(&me).copied().unwrap_or_default(),
             ),
             approval: approval.map(|week| week.status),
             decided_by,

@@ -15,7 +15,7 @@ use crate::{
     scale::px,
     theme,
     ui::{self, tokens},
-    views::{Workspace, conversation::initials},
+    views::Workspace,
 };
 
 /// The Status and actions columns' shares of the table.
@@ -132,7 +132,7 @@ fn row(
                 .flex()
                 .items_center()
                 .gap(px(11.))
-                .child(initials(&person.name, person.slot, 30., 11., p))
+                .child(ui::avatar(&person.name, person.slot, 30., p))
                 .child(
                     div()
                         .min_w_0()

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT channel_id, author_id, number, thread_id, deleted_by,\n                   event IS NOT NULL AS \"event!\",\n                   COALESCE(event = 'call', false) AS \"call!\",\n                   COALESCE(deleted_at > now() - make_interval(days => $2), false) AS \"returns!\",\n                   (card_id IS NOT NULL OR shared_id IS NOT NULL OR EXISTS\n                       (SELECT 1 FROM attachments WHERE message_id = messages.id)) AS \"carries!\"\n               FROM messages WHERE id = $1",
+  "query": "SELECT channel_id, author_id, number, thread_id, deleted_by,\n                   event,\n                   COALESCE(deleted_at > now() - make_interval(days => $2), false) AS \"returns!\",\n                   (card_id IS NOT NULL OR shared_id IS NOT NULL OR EXISTS\n                       (SELECT 1 FROM attachments WHERE message_id = messages.id)) AS \"carries!\"\n               FROM messages WHERE id = $1",
   "describe": {
     "columns": [
       {
@@ -60,24 +60,23 @@
       },
       {
         "ordinal": 5,
-        "name": "event!",
-        "type_info": "Bool",
-        "origin": "Expression"
+        "name": "event",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "event"
+          }
+        }
       },
       {
         "ordinal": 6,
-        "name": "call!",
-        "type_info": "Bool",
-        "origin": "Expression"
-      },
-      {
-        "ordinal": 7,
         "name": "returns!",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 8,
+        "ordinal": 7,
         "name": "carries!",
         "type_info": "Bool",
         "origin": "Expression"
@@ -95,11 +94,10 @@
       false,
       true,
       true,
-      null,
-      null,
+      true,
       null,
       null
     ]
   },
-  "hash": "b89221f938e60b294fc16a63b37d0e62f31876dfcc4334b1c155627dab7dadcc"
+  "hash": "126dd7a3fb3ab83ff2ee2f0fe61d330b5d7137b13b710fce12ac85a49f3e3e5d"
 }

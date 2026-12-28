@@ -347,7 +347,7 @@ fn item(at: usize, row: Row, focus: &FocusHandle, p: &Palette, cx: &mut Context<
                 .bg(colour)
                 .into_any_element(),
         ),
-        Mark::Face(person) => Some(kit::face(Some(&person), 22., 9., p).into_any_element()),
+        Mark::Face(person) => Some(kit::face(Some(&person), 22., p).into_any_element()),
     };
     let line = menu::row(
         ("page-menu-item", at),

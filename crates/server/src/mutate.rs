@@ -1,9 +1,9 @@
 //! Client mutations (ADR 0002): the domain decides who may do what; rows and `change_log` are
 //! written in one transaction; a mutation id is applied at most once.
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 use domain::{
-    Action, Actor, DEFAULT_STATES, IssueId, IssueType, LinkedMoves, Online, Priority, ProjectId,
+    Action, Actor, DEFAULT_STATES, IssueId, IssueType, LinkedMoves, Priority, ProjectId,
     ProjectRole, Shout, SortKey, Stamp, StatusCategory, Target, UserId, VIEWS_MAX, ViewId,
     Visibility, WorkflowStateId, WorkspaceId, can, can_create_project, label_color, view_name,
 };
@@ -93,7 +93,7 @@ pub async fn apply(
     session: Option<Uuid>,
     mutation: Mutation,
 ) -> Result<Applied, MutationError> {
-    apply_among(HashMap::new(), pool, workspace, user, session, mutation).await
+    apply_among(Around::default(), pool, workspace, user, session, mutation).await
 }
 
 /// `apply` with whoever `hub` knows to be online.
@@ -105,14 +105,28 @@ pub(crate) async fn apply_live(
     session: Option<Uuid>,
     mutation: Mutation,
 ) -> Result<Applied, MutationError> {
-    let online = match mutation.op {
+    let here = match mutation.op {
         Op::PostMessage {
             shout: Some(Shout::Here),
             ..
-        } => hub.online(workspace),
-        _ => HashMap::new(),
+        } => hub.here(pool, workspace).await?,
+        _ => HashSet::new(),
     };
-    apply_among(online, pool, workspace, user, session, mutation).await
+    let reads = matches!(mutation.op, Op::ReadChannel { .. } | Op::UnreadFrom { .. });
+    let around = Around {
+        here,
+        hidden: reads && hub.hides(workspace, user),
+    };
+    apply_among(around, pool, workspace, user, session, mutation).await
+}
+
+/// What a write asks of who is around at that moment.
+#[derive(Default)]
+struct Around {
+    /// Who is here, for a write that tells them.
+    here: HashSet<UserId>,
+    /// Whether whoever writes appears offline.
+    hidden: bool,
 }
 
 /// Runs one op inside a transaction that goes on, for a request that does more than that; what it
@@ -129,7 +143,7 @@ pub(crate) async fn within(
 }
 
 async fn apply_among(
-    online: HashMap<UserId, Online>,
+    around: Around,
     pool: &PgPool,
     workspace: WorkspaceId,
     user: UserId,
@@ -157,7 +171,7 @@ async fn apply_among(
         };
     }
     let mut write = Write::start(tx, workspace, user, session).await?;
-    write.online = online;
+    write.around = around;
     write.run(mutation.op).await?;
     let Write {
         mut tx,
@@ -254,8 +268,7 @@ struct Write {
     already: Option<i64>,
     /// An import brings old work in: no webhook or notification for each of its tasks.
     quiet: bool,
-    /// Who is online, for a write that asks.
-    online: HashMap<UserId, Online>,
+    around: Around,
 }
 
 impl Write {
@@ -277,7 +290,7 @@ impl Write {
                 renamed: false,
                 already: None,
                 quiet: false,
-                online: HashMap::new(),
+                around: Around::default(),
             }),
             None => Err(reject(RejectCode::Forbidden)),
         }

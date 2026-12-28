@@ -68,7 +68,7 @@ struct Card {
     summary: Option<SharedString>,
     priority: Priority,
     /// The assignee's name and avatar slot (UX-06 D10).
-    assignee: Option<(SharedString, usize)>,
+    assignee: Option<(SharedString, ui::Face)>,
     /// "Jan 15", and whether it is overdue.
     due: Option<(SharedString, bool)>,
     /// Work done, 0 to 100 (UX-06 D9): its sub-issues, or the card itself when it has none.
@@ -82,7 +82,7 @@ struct Card {
 struct Lookup {
     projects: Projects,
     names: HashMap<UserId, SharedString>,
-    slots: HashMap<UserId, usize>,
+    slots: HashMap<UserId, ui::Face>,
     category: HashMap<WorkflowStateId, StatusCategory>,
     subs: HashMap<IssueId, (u32, u32)>,
     today: Day,
@@ -125,7 +125,7 @@ fn card_of(issue: &IssueRow, lookup: &Lookup, pulls: usize) -> Card {
     );
     let assignee = issue.assignee.map(|user| {
         let name = lookup.names.get(&user).cloned();
-        let slot = lookup.slots.get(&user).copied().unwrap_or(0);
+        let slot = lookup.slots.get(&user).copied().unwrap_or_default();
         (name.unwrap_or_else(|| "Former member".into()), slot)
     });
     let due = issue.due.map(|day| {
@@ -1379,12 +1379,7 @@ fn done_pill(percent: u8, row: usize, p: &theme::Palette) -> Stateful<Div> {
 fn card_footer(card: &Card, row: usize, p: &theme::Palette) -> Div {
     let page = tokens::page(p.mode);
     let (person, name) = if let Some((name, slot)) = card.assignee.clone() {
-        let (fill, ink) = tokens::avatar(slot, p.mode);
-        let avatar = ui::avatar(&name, 24., false, p)
-            .bg(fill)
-            .text_color(ink)
-            .text_size(px(9.5))
-            .font_weight(FontWeight::SEMIBOLD);
+        let avatar = ui::avatar(&name, Some(slot), 24., p);
         let person = div()
             .id(("assignee", row))
             .role(Role::Image)

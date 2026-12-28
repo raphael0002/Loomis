@@ -15,7 +15,6 @@ use super::{
     super::{
         super::{
             Workspace,
-            conversation::initials,
             insights::tenths_text,
             planning::{day_heading, weekday},
             reports::hours,
@@ -342,7 +341,7 @@ fn person(who: &Named, work: &PersonWork, p: &Palette, page: &PageColors) -> Div
         .collect();
     cell(PERSON)
         .gap(px(12.))
-        .child(initials(&who.name, who.slot, 36., 12.5, p))
+        .child(ui::avatar(&who.name, who.slot, 36., p))
         .child(
             div()
                 .min_w_0()
@@ -607,7 +606,7 @@ fn planned(
                     .items_center()
                     .gap(px(8.))
                     .text_size(px(13.))
-                    .child(initials(&who.name, who.slot, 24., 9., p))
+                    .child(ui::avatar(&who.name, who.slot, 24., p))
                     .child(div().min_w_0().truncate().child(who.first().to_owned())),
             )
             .children(cells)
@@ -776,7 +775,7 @@ fn talk(
                 .hover(move |row| row.bg(hov))
                 .flex()
                 .gap(px(12.))
-                .child(initials(&who.name, who.slot, 30., 10.5, p))
+                .child(ui::avatar(&who.name, who.slot, 30., p))
                 .child(
                     div()
                         .flex_1()

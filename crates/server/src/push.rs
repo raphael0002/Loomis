@@ -15,7 +15,7 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
-use domain::{ChannelId, ChannelKind, IssueId, UserId, WorkspaceId, rings_phone, toast_worthy};
+use domain::{ChannelId, ChannelKind, IssueId, UserId, WorkspaceId, toast_worthy};
 use protocol::{
     Change, ChatNoticeKind, ChatNoticeRow, MessageRow, NotificationKind, PUSH_TOKEN_MAX,
     PushDevice, Row, WeekNoticeKind,
@@ -374,7 +374,7 @@ struct Ring {
 }
 
 /// The notifications `changes` make: each thing once (`told` remembers), for people who are not
-/// active on a device, on phones whose sign-in is still good, and only what they may read.
+/// active on a device and may be disturbed, on phones whose sign-in is still good, and only what they may read.
 async fn pushes(
     pool: &PgPool,
     hub: &Hub,
@@ -400,9 +400,8 @@ async fn pushes(
         let Some(mut ring) = ring(&mut tx, &change.row).await? else {
             continue;
         };
-        let online = hub.online(workspace);
-        ring.users
-            .retain(|user| rings_phone(online.get(user).copied().unwrap_or_default()));
+        let unrung = hub.unrung(pool, workspace).await?;
+        ring.users.retain(|user| !unrung.contains(user));
         ring.data.insert("id", id.to_string());
         ring.data.insert("workspace", workspace.to_string());
         let data = Arc::new(ring.data);

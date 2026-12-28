@@ -64,6 +64,7 @@ use connections::Connecting;
 use invite::Invite;
 use members::Listed;
 use profile::Profile;
+pub(super) use profile::clock;
 pub(super) use roles::Roles;
 
 /// Which menu of Settings is open.

@@ -9,6 +9,7 @@ import com.loomis.mobile.ui.model.InboxData
 import com.loomis.mobile.ui.model.KeptData
 import com.loomis.mobile.ui.model.Link
 import com.loomis.mobile.ui.model.Notify
+import com.loomis.mobile.ui.model.OwnStatus
 import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.Priority
 import com.loomis.mobile.ui.model.ProjectData
@@ -17,6 +18,7 @@ import com.loomis.mobile.ui.model.Provider
 import com.loomis.mobile.ui.model.Reaction
 import com.loomis.mobile.ui.model.ReportsData
 import com.loomis.mobile.ui.model.Shout
+import com.loomis.mobile.ui.model.StatusTexts
 import com.loomis.mobile.ui.model.TaskData
 import com.loomis.mobile.ui.model.TasksData
 import com.loomis.mobile.ui.model.TimeData
@@ -69,6 +71,10 @@ sealed interface Call {
     @Serializable
     @SerialName("Away")
     data class Away(val away: Boolean) : Call
+
+    @Serializable
+    @SerialName("SetStatus")
+    data class SetStatus(val status: OwnStatus) : Call
 
     /** Where Google reaches this app; null turns notifications off. */
     @Serializable
@@ -465,6 +471,8 @@ sealed interface Session {
         val workspace: String,
         val workspaceName: String,
         val me: Person,
+        val status: OwnStatus = OwnStatus(),
+        val statusTexts: StatusTexts,
         val workspaces: List<WorkspaceChoice>,
         val link: Link,
         val waiting: Int,

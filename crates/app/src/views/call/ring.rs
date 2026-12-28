@@ -729,7 +729,7 @@ fn card(
         .items_center()
         .gap(px(14.))
         .child(motion::ripples(
-            shown.who.face(44., 15., p),
+            shown.who.face(44., p),
             44.,
             page.ok_fg,
             still,

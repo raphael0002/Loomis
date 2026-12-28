@@ -1,8 +1,10 @@
 package com.loomis.mobile.ui.parts
 
 import com.loomis.mobile.ui.model.Person
+import com.loomis.mobile.ui.model.Presence
 import com.loomis.mobile.ui.model.Priority
 import com.loomis.mobile.ui.model.Reaction
+import com.loomis.mobile.ui.model.Status
 import kotlin.math.abs
 import kotlin.time.Clock
 
@@ -102,6 +104,45 @@ internal fun timeOf(ms: Long, here: Here): String {
     if (here.fullDay) return "$hour:$end"
     return "${(hour + 11) % 12 + 1}:$end ${if (hour < 12) "am" else "pm"}"
 }
+
+internal val Presence.label: String
+    get() = when (this) {
+        Presence.Online -> "Online"
+        Presence.Away -> "Away"
+        Presence.InCall -> "In a call"
+        Presence.DoNotDisturb -> "Do not disturb"
+        Presence.Offline -> "Offline"
+    }
+
+/** When something ends: "10:50 am" today, "Dec 9, 8:00 am" on another day. */
+internal fun endOf(ms: Long, here: Here, now: Long = nowMs()): String {
+    val day = here.local(ms).floorDiv(DAY_MS).toInt()
+    val today = here.local(now).floorDiv(DAY_MS).toInt()
+    val time = timeOf(ms, here)
+    return if (day == today) time else "${dueDay(day, today).inside}, $time"
+}
+
+/** "Do not disturb until 3:00 pm", "Last seen at 9:42 am". */
+internal fun Status.words(here: Here, now: Long = nowMs()): String {
+    if (presence == Presence.DoNotDisturb && untilMs != null) return "Do not disturb until ${endOf(untilMs, here, now)}"
+    if (presence != Presence.Offline || lastSeenMs == null) return presence.label
+    if (now - lastSeenMs < 60_000) return "Last seen just now"
+    val today = here.local(lastSeenMs).floorDiv(DAY_MS) == here.local(now).floorDiv(DAY_MS)
+    return "Last seen ${if (today) "at ${timeOf(lastSeenMs, here)}" else moment(lastSeenMs, here, now).inside}"
+}
+
+/** The same with what the person wrote. */
+internal fun Status.line(here: Here, now: Long = nowMs()): String = listOf(words(here, now), text).filter { it.isNotEmpty() }.joinToString(" · ")
+
+/** The moment [days] from today when a clock shows [minute]. */
+internal fun atMinute(minute: Int, days: Int, here: Here, now: Long = nowMs()): Long {
+    val local = here.local(now)
+    return now - local.mod(DAY_MS) + days * DAY_MS + minute * 60_000L
+}
+
+/** The next time a clock shows [minute]. */
+internal fun nextTime(minute: Int, here: Here, now: Long = nowMs()): Long =
+    atMinute(minute, 0, here, now).takeIf { it > now } ?: atMinute(minute, 1, here, now)
 
 /** "412 KB", "1.8 MB". */
 internal fun fileSize(bytes: Long): String {

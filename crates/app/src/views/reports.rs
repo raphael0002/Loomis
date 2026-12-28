@@ -19,7 +19,6 @@ use protocol::BudgetKind;
 use super::{
     OpenReports, Workspace,
     budget::hours_text,
-    conversation::initials,
     home::BudgetUsed,
     menu::{self, Menu},
     planning::{date_text, today},
@@ -488,10 +487,10 @@ impl Workspace {
     }
 
     /// The first four active members by join order, for the team pill, and how many more there are.
-    fn team(&self) -> (Vec<(String, Option<usize>)>, usize) {
+    fn team(&self) -> (Vec<(String, Option<ui::Face>)>, usize) {
         let model = self.engine.model();
         let slots = avatar_slots(&model);
-        let mut team: Vec<(String, Option<usize>)> = model
+        let mut team: Vec<(String, Option<ui::Face>)> = model
             .members()
             .filter(|m| m.status == domain::MembershipStatus::Active)
             .map(|m| (m.name.clone(), slots.get(&m.user).copied()))
@@ -621,13 +620,13 @@ pub(super) fn render(
 /// Workspace › Reports, the title with what it covers, and the team (`Reports.dc.html:95-101`).
 fn header(
     workspace: SharedString,
-    (team, more): &(Vec<(String, Option<usize>)>, usize),
+    (team, more): &(Vec<(String, Option<ui::Face>)>, usize),
     report: &Report,
     page: &tokens::PageColors,
     p: &theme::Palette,
 ) -> Div {
     let faces = team.iter().enumerate().map(|(at, (name, slot))| {
-        initials(name, *slot, 24., 9.1, p)
+        ui::avatar_plain(name, *slot, 24., p)
             .shadow(vec![
                 BoxShadow::new(px(0.), px(0.), page.seg.into()).spread_radius(px(2.)),
             ])

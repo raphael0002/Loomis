@@ -11,7 +11,7 @@ use std::{
 
 use axum::{Json, extract::State};
 use domain::{
-    Called, ChannelId, ChannelKind, Going, MessageId, Notify, RING_MS, RINGS_AT_ONCE,
+    Called, ChannelId, ChannelKind, ChosenStatus, Going, MessageId, Notify, RING_MS, RINGS_AT_ONCE,
     RINGS_PAUSE_MS, RINGS_WITHIN_MS, Ringing, RingsFrom, UserId, WorkspaceId, can_call_people,
     can_post, can_read_channel, can_ring, direct_channel, has_calls, is_direct, rings_again_at,
     short_answer,
@@ -82,9 +82,15 @@ struct Chosen {
     hidden: bool,
 }
 
-/// The only place that asks for someone's status.
-fn chosen(_hub: &Hub, _workspace: WorkspaceId, _user: UserId, _now_ms: i64) -> Chosen {
-    Chosen::default()
+impl Chosen {
+    fn of(status: &ChosenStatus, now_ms: i64) -> Self {
+        let quiet = status.quiet(now_ms);
+        Self {
+            quiet,
+            until_ms: status.until_ms.filter(|_| quiet),
+            hidden: status.hidden(now_ms),
+        }
+    }
 }
 
 fn rings_from(stored: &str) -> Result<RingsFrom, DbError> {
@@ -968,8 +974,10 @@ pub(crate) async fn ring(
     Json(ask): Json<RingPeople>,
 ) -> Result<Json<Rung>, ApiError> {
     let hub = &state.hub;
-    let status = |user, now_ms| chosen(hub, ask.workspace, user, now_ms);
     let me = (session.user, Some(session.id));
+    let_in(&state.pool, ask.workspace, me).await?;
+    let known = hub.statuses(&state.pool, ask.workspace).await?;
+    let status = |user, now_ms| Chosen::of(&known(user), now_ms);
     let rung = ring_people(hub, &state.pool, me, &ask, status).await?;
     Ok(Json(rung))
 }
@@ -990,7 +998,6 @@ async fn ring_people(
     if users.is_empty() || users.len() > RINGS_AT_ONCE || users.contains(&me.0) {
         return Err(ApiError::Invalid("users"));
     }
-    let_in(pool, ask.workspace, me).await?;
     let mut desk = Desk::open(hub, pool, ask.workspace).await?;
     if let Some(op) = first_op(&mut desk, me.0, ask, &users).await? {
         desk = desk.run(me, op).await.map_err(refused)?;

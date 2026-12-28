@@ -1,0 +1,114 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT user_id, choice, note, hides_last_seen,\n               (extract(epoch FROM until) * 1000)::bigint AS until_ms,\n               (extract(epoch FROM note_until) * 1000)::bigint AS note_until_ms,\n               (extract(epoch FROM last_seen) * 1000)::bigint AS last_seen_ms,\n               outward_note, outward_hides_last_seen,\n               (extract(epoch FROM outward_note_until) * 1000)::bigint AS outward_note_until_ms\n           FROM member_status",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "member_status",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "choice",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "member_status",
+            "name": "choice"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "note",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "member_status",
+            "name": "note"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "hides_last_seen",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "member_status",
+            "name": "hides_last_seen"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "until_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "note_until_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "last_seen_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "outward_note",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "member_status",
+            "name": "outward_note"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "outward_hides_last_seen",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "member_status",
+            "name": "outward_hides_last_seen"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "outward_note_until_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "d9740bfa0c56282f5305d8c52fce1597ee52aa513ebe9597805813e2973227ec"
+}

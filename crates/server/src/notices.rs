@@ -3,12 +3,12 @@
 //! An email goes out `MAIL_AFTER_MINUTES` after a notice, only while it is unread and its person
 //! is not active on a device. Everything unread goes into that one email. What they may see and
 //! what they want email about is looked up when it is written, not when the notice was made.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashSet};
 
 use domain::{
     Action, Actor, CommentId, Day, IssueId, MAIL_AFTER_MINUTES, MAIL_SHOWS_MAX, MailGroup,
-    NotificationId, Online, ProjectId, UserId, Visibility, WorkspaceId, can, can_approve_week,
-    excerpt, hearers, rings_phone, week_hearers,
+    NotificationId, ProjectId, UserId, Visibility, WorkspaceId, can, can_approve_week, excerpt,
+    hearers, week_hearers,
 };
 use protocol::{EmailChoices, NotificationRow, WeekNoticeKind, WeekNoticeRow};
 use sqlx::PgPool;
@@ -344,12 +344,12 @@ struct Item {
 }
 
 /// Emails what people of `workspace` have not read in time, then sets when to look again: soon
-/// while something still waits, as for someone who is active now. Without `online`, who is active
-/// is not known yet and nothing goes out.
+/// while something still waits, as for someone in `unrung`, who is active now or not to be disturbed.
+/// Without it, who is active is not known yet and nothing goes out.
 pub(crate) async fn mail(
     pool: &PgPool,
     workspace: WorkspaceId,
-    online: Option<&HashMap<UserId, Online>>,
+    unrung: Option<&HashSet<UserId>>,
 ) -> Result<(), DbError> {
     let mut tx = db::begin_write(pool, workspace).await?;
     let mut waiting: BTreeMap<UserId, Vec<Item>> = BTreeMap::new();
@@ -357,8 +357,7 @@ pub(crate) async fn mail(
     unread_messages(&mut tx, workspace, &mut waiting).await?;
     let (mut left, mut held) = (false, Vec::new());
     for (user, items) in waiting {
-        let away = online
-            .is_some_and(|online| rings_phone(online.get(&user).copied().unwrap_or_default()));
+        let away = unrung.is_some_and(|unrung| !unrung.contains(&user));
         if away
             && items.iter().any(|item| item.due)
             && write_to(&mut tx, workspace, user, items).await?

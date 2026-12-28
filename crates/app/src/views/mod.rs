@@ -35,6 +35,7 @@ mod reports;
 mod scroll;
 mod sidebar;
 mod sprints;
+mod status;
 mod team;
 mod thread;
 mod time;
@@ -228,6 +229,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     // Not while a message is being changed: its field is inside its row.
     cx.bind_keys(commands::bindings(CONTEXT, "Comment && !Input"));
     cx.bind_keys(chat::bindings());
+    cx.bind_keys(status::bindings());
     // A filter field would otherwise take the arrows for its own cursor.
     cx.bind_keys([
         keys::bind("ctrl-enter", new_issue::SubmitIssue, Some("NewIssue")),
@@ -388,8 +390,8 @@ pub(crate) struct Workspace {
     lost: bool,
     /// Last connection state seen, so `NeedsAuth` is reported once per refusal.
     connection: Connection,
-    /// Runs while the window is not in front, to say this person is away.
-    away: Option<Task<()>>,
+    /// The card on this person's own picture.
+    status: status::Card,
     _bridge: Task<()>,
 }
 
@@ -436,8 +438,12 @@ impl Workspace {
             this.page_focus().focus(window, cx);
         })
         .detach();
-        cx.observe_window_activation(window, Self::window_seen)
+        // Messages count as read only in front.
+        cx.observe_window_activation(window, |_, _, cx| cx.notify())
             .detach();
+        if let Some(here) = crate::idle::watch() {
+            Self::follow_here(here, cx);
+        }
         // The cache is loaded already: show it now, not on the first network event.
         let selected = (engine.model().projects().filter(|p| !p.archived))
             .map(|p| p.id)
@@ -510,13 +516,30 @@ impl Workspace {
             drawn: None,
             lost,
             connection,
-            away: None,
+            status: status::Card::new(window, cx),
             _bridge: bridge,
         }
     }
 
     pub(crate) fn engine(&self) -> &Engine {
         &self.engine
+    }
+
+    /// Tells the server whether this person is at the computer.
+    fn follow_here(mut here: tokio::sync::watch::Receiver<protocol::Here>, cx: &Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let now = *here.borrow_and_update();
+                if this
+                    .update(cx, |this, _| this.engine.set_here(now))
+                    .is_err()
+                    || here.changed().await.is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// The button of `menu`: opens it on its first row, or closes it, unless this same press
@@ -535,11 +558,22 @@ impl Workspace {
             self.close_title_menu(window, cx);
             return;
         }
+        self.open_title_menu(menu, window, cx);
+    }
+
+    fn open_title_menu(
+        &mut self,
+        menu: title_bar::Menu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.close_menus(window, cx);
         let (rows, first) = title_bar::rows(self, menu);
         self.title_menu.open(menu, rows, first, window, cx);
-        if menu == title_bar::Menu::Workspace {
-            self.load_workspaces(window, cx);
+        match menu {
+            title_bar::Menu::Workspace => self.load_workspaces(window, cx),
+            title_bar::Menu::Account => self.fill_status(window, cx),
+            title_bar::Menu::Sync | title_bar::Menu::Search => {}
         }
         cx.notify();
     }
@@ -995,7 +1029,7 @@ impl Workspace {
                 .map(|member| new_issue::Person {
                     user: member.user,
                     name: member.name.clone().into(),
-                    slot: slots.get(&member.user).copied().unwrap_or(0),
+                    slot: slots.get(&member.user).copied().unwrap_or_default(),
                 })
                 .collect();
             people.sort_by_key(|person| person.slot);
@@ -1904,6 +1938,7 @@ impl Render for Workspace {
         self.follow_mutes(cx);
         spots::redraw();
         self.fit_sidebar(window);
+        self.fit_status(window, cx);
         let p = theme::palette(cx);
         // Every way of moving (clicks, keys, the palette) ends in a render: note the place here.
         self.history.visit(self.place());
@@ -2139,6 +2174,7 @@ fn screen_actions(
         inbox::actions,
         chat::actions,
         call::actions,
+        status::actions,
         budget::actions,
         insights::actions,
         planning::actions,

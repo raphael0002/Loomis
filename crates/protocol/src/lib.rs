@@ -36,7 +36,7 @@ pub use insights::{
     CycleDay, CycleDone, CyclePoint, CycleProgress, CycleReport, FlowDay, MoneyReport, Report,
     Series, StatusTime,
 };
-pub use message::{Change, ClientMessage, RejectCode, ServerMessage};
+pub use message::{Change, ClientMessage, Here, RejectCode, ServerMessage, StatusOf};
 pub use moderation::{
     CallAction, CallNow, ChannelBanRow, InCall, ModerateCall, TimeOutRow, WorkspaceBanRow,
 };

@@ -171,6 +171,9 @@ impl Workspace {
 
     /// The news the sidebar tells by itself: what one press brings.
     fn told(&self, cx: &Context<Self>) -> Option<News> {
+        if self.engine.model().is_not_disturbed() {
+            return None;
+        }
         self.news(cx)
             .filter(|news| matches!(news, News::Out { .. } | News::Ready { .. }))
     }

@@ -549,7 +549,7 @@ struct Named {
     name: String,
     /// What they do; empty when they have not said.
     title: String,
-    slot: Option<usize>,
+    slot: Option<ui::Face>,
 }
 
 impl Named {

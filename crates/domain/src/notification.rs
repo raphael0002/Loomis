@@ -1,5 +1,5 @@
 //! Who hears about what: the Inbox's rules.
-use crate::{Online, UserId};
+use crate::UserId;
 
 /// Most notifications a client keeps; older ones stay on the server.
 pub const INBOX_MAX: usize = 500;
@@ -63,12 +63,6 @@ pub fn excerpt(text: &str) -> String {
     let cut: String = line.chars().take(MAIL_EXCERPT_MAX).collect();
     let end = cut.rfind(' ').unwrap_or(cut.len());
     format!("{}…", &cut[..end])
-}
-
-/// Whether a closed phone rings for its person, or an email goes to them: not while they are
-/// active on a device.
-pub const fn rings_phone(online: Online) -> bool {
-    !matches!(online, Online::Active)
 }
 
 /// Whom an assignment notifies: the new assignee, unless nothing changed or they assigned

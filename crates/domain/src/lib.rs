@@ -26,6 +26,7 @@ mod ring;
 mod role;
 mod schedule;
 mod sort_key;
+mod status;
 mod time;
 mod timeline;
 mod update;
@@ -110,7 +111,7 @@ pub use money::{
 };
 pub use notification::{
     INBOX_MAX, MAIL_AFTER_MINUTES, MAIL_EXCERPT_MAX, MAIL_SHOWS_MAX, MailGroup, READ_BATCH_MAX,
-    TOAST_WINDOW_MS, excerpt, hearers, notified_assignee, rings_phone, toast_worthy, week_hearers,
+    TOAST_WINDOW_MS, excerpt, hearers, notified_assignee, toast_worthy, week_hearers,
 };
 pub use people::{
     DayLoad, FinishedTask, FinishedWork, OpenTask, PEOPLE_WEEKS, PlannedDay, Stretch, Talk,
@@ -146,6 +147,10 @@ pub use schedule::{
     Planned, Schedule, first_overrun,
 };
 pub use sort_key::{SortKey, place};
+pub use status::{
+    Choice, ChosenStatus, IDLE_AWAY_S, OFFLINE_AFTER_MS, POCKET_GONE_S, Presence, QUICK_STATUS,
+    STATUS_MAX_MS, STATUS_TEXT_MAX, Shown, Whereabouts,
+};
 pub use time::{
     APPROVAL_NOTE_MAX, Approval, AutoTimer, ENTRY_MAX_MINUTES, ENTRY_SNAPSHOT_DAYS, NOTE_MAX,
     Retimed, TIME_STEP, Worklog, auto_timer, can_approve_week, can_edit_entry, clock_text,

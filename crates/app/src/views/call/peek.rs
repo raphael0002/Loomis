@@ -114,9 +114,7 @@ fn card(
     cx: &mut Context<Workspace>,
 ) -> impl gpui_kit::IntoElement + use<> {
     let page = tokens::page(p.mode);
-    let (fill, ink) = who.slot.map_or((p.avatar, p.avatar_text), |slot| {
-        tokens::avatar(slot, p.mode)
-    });
+    let (fill, ink) = who.colours(p);
     let hov = page.hov;
     let card = div()
         .id(format!("call-peek-{id}"))

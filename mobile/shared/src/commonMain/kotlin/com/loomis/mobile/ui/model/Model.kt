@@ -54,8 +54,38 @@ enum class Provider {
     GitHub,
 }
 
+/** The sign on a person's picture. */
 @Serializable
-data class Person(val id: String, val name: String, val slot: Int)
+enum class Presence { Offline, Away, InCall, Online, DoNotDisturb }
+
+@Serializable
+data class Person(val id: String, val name: String, val slot: Int, val presence: Presence = Presence.Offline)
+
+/** What stands beside that sign in words. */
+@Serializable
+data class Status(val presence: Presence, val untilMs: Long? = null, val text: String = "", val lastSeenMs: Long? = null)
+
+@Serializable
+enum class Choice { Automatic, Away, DoNotDisturb, AppearOffline }
+
+/** What a person set their own status to. */
+@Serializable
+data class OwnStatus(
+    val choice: Choice = Choice.Automatic,
+    /** When do not disturb ends. */
+    val untilMs: Long? = null,
+    val text: String = "",
+    val textUntilMs: Long? = null,
+    val hidesLastSeen: Boolean = false,
+)
+
+/** What the text of the own status may be: its longest, and texts to take instead of writing one. */
+@Serializable
+data class StatusTexts(val longest: Int, val quick: List<QuickText>)
+
+/** A text for the own status, and for how many minutes it stands; null is until the day is over. */
+@Serializable
+data class QuickText(val text: String, val minutes: Int? = null)
 
 @Serializable
 data class WorkspaceChoice(val id: String, val name: String)
@@ -312,7 +342,8 @@ data class Chat(
     val name: String,
     val topic: String,
     val person: Person? = null,
-    val online: Boolean,
+    /** Theirs. */
+    val status: Status? = null,
     val people: Int,
     val last: LastWord? = null,
     val unread: Int,
@@ -331,7 +362,7 @@ data class Chat(
 data class LastWord(val author: String, val mine: Boolean, val text: String, val createdMs: Long)
 
 @Serializable
-data class Colleague(val person: Person, val role: String, val online: Boolean)
+data class Colleague(val person: Person, val role: String, val status: Status)
 
 @Serializable
 data class ChatData(

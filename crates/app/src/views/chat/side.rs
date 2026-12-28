@@ -5,14 +5,14 @@ use std::rc::Rc;
 use domain::{AttachmentId, ChannelId, ChannelKind, IssueId, MessageId, UserId};
 use gpui_kit::{
     AnyElement, BoxShadow, Div, FontWeight, MouseButton, Rgba, Role, SharedString, Stateful,
-    Window, div, prelude::*, relative, transparent_black,
+    Window, component::tooltip::Tooltip, div, prelude::*, relative, transparent_black,
 };
 use protocol::Op;
 
 use super::{
     Room, Side, Who, Workspace, channel_label, channel_title,
     menus::{Kind, heard_name},
-    message, online, online_name, talk, tool, who, with_presence,
+    message, talk, tool, who,
 };
 use crate::{
     icons::Icon,
@@ -27,6 +27,7 @@ use crate::{
         confirm::{self, Question},
         people::{forms::Step, kit},
         planning::{date_text, day_at, issue_key, today},
+        status,
     },
 };
 
@@ -59,7 +60,6 @@ struct Person {
     user: UserId,
     who: Who,
     line: String,
-    online: domain::Online,
     /// There is something this person may do about them.
     menu: bool,
     /// A direct conversation with them can open.
@@ -179,13 +179,16 @@ fn read(this: &Workspace, channel: ChannelId) -> Option<Details> {
         .into_iter()
         .map(|user| {
             let member = model.member(user);
-            let now = online(&model, user);
             let job = member.map_or("", |m| m.title.as_str());
-            let here = if user == me { "You" } else { online_name(now) };
+            let here = if user == me {
+                "You".to_owned()
+            } else {
+                status::line(&model.status(user))
+            };
             let here = if Some(user) == row.creator || managers.contains(&user) {
                 format!("{here} · Moderator")
             } else {
-                here.to_owned()
+                here
             };
             Person {
                 user,
@@ -195,7 +198,6 @@ fn read(this: &Workspace, channel: ChannelId) -> Option<Details> {
                 } else {
                     format!("{job} · {here}")
                 },
-                online: now,
                 menu: user != me && row.kind != ChannelKind::Direct,
                 writes: user != me
                     && (model.channel(domain::direct_channel(me, user)).is_some()
@@ -749,7 +751,8 @@ fn people(channel: ChannelId, details: &Details, p: &Palette, cx: &mut Context<W
         } else {
             format!("{name}, {}", person.line)
         };
-        let face = person.who.face(28., 10., p);
+        let face = person.who.face_on(28., page.bg, p);
+        let tip = SharedString::from(person.line.clone());
         let more = format!("What to do about {name}");
         let writes = person.writes;
         let menu = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
@@ -763,7 +766,8 @@ fn people(channel: ChannelId, details: &Details, p: &Palette, cx: &mut Context<W
                     this.message_person(user, window, cx);
                 }
             }))
-            .child(with_presence(face, person.online, page.bg, &page))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child(face)
             .child(two_lines(name, person.line.clone(), &page))
             .when(person.menu, |row| {
                 let id = SharedString::from(format!("chat-more-{user}"));
@@ -825,7 +829,7 @@ fn banned(
             .gap(px(10.))
             .text_size(px(13.))
             .text_color(page.tx)
-            .child(ban.who.face(28., 10., p))
+            .child(ban.who.face_on(28., page.bg, p))
             .child(two_lines(name.clone(), ban.line.clone(), &page))
             .child(
                 kit::button(

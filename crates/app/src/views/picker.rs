@@ -21,7 +21,6 @@ use gpui_kit::{
     svg,
 };
 
-use super::conversation::initials;
 use crate::{icons::Icon, theme, ui};
 
 actions!(picker, [Up, Down]);
@@ -52,6 +51,8 @@ pub(super) enum Value {
     Minutes(u16),
     /// When a day usually starts and ends, in minutes after midnight.
     UsualDay(Option<(u16, u16)>),
+    /// How long do not disturb stands.
+    Quiet(super::status::Quiet),
     /// Marks a time entry billable or not.
     EntryBillable(bool),
     /// Takes a time entry away.
@@ -113,7 +114,7 @@ pub(super) struct Picker {
     /// Names the option a query adds, such as "Create label “bug”"; `None` offers nothing.
     typed: Option<Typed>,
     /// Each person's avatar colours, for a picker that shows people's faces.
-    faces: HashMap<UserId, usize>,
+    faces: HashMap<UserId, ui::Face>,
     /// That option for the current query.
     offer: Option<SharedString>,
     query: Entity<InputState>,
@@ -164,7 +165,7 @@ impl Picker {
     }
 
     /// Draws each person's face before their name, in the colours of their slot.
-    pub(super) fn faces(mut self, slots: HashMap<UserId, usize>) -> Self {
+    pub(super) fn faces(mut self, slots: HashMap<UserId, ui::Face>) -> Self {
         self.faces = slots;
         self
     }
@@ -404,7 +405,7 @@ impl Picker {
         match choice.value {
             Value::Assignee(Some(user)) => {
                 let slot = self.faces.get(&user).copied()?;
-                Some(initials(&choice.label, Some(slot), 22., 9., p))
+                Some(ui::avatar(&choice.label, Some(slot), 22., p))
             }
             Value::Invite => {
                 let icon = ui::icon(Icon::UserPlus, 14., p.text_muted);

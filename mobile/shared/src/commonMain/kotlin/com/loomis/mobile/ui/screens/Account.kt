@@ -28,10 +28,12 @@ import com.loomis.mobile.core.Call
 import com.loomis.mobile.ui.model.EmailChoices
 import com.loomis.mobile.ui.model.Link
 import com.loomis.mobile.ui.parts.Alerts
+import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.Letters
 import com.loomis.mobile.ui.parts.LocalActions
+import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.LocalPhone
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Message
@@ -67,6 +69,10 @@ internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
     }
     Sheet(session.me.name, onClosed) { close ->
         SheetRows {
+            SheetRow("Status", session.said(LocalHere.current), mark = { Avatar(session.me, size = 36.dp) }) {
+                go.open(Over.Status)
+                close()
+            }
             session.workspaces.forEach { workspace ->
                 val here = workspace.id == session.workspace
                 SheetRow(workspace.name, chosen = here, mark = {

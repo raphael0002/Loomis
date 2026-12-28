@@ -38,7 +38,8 @@ use crate::{
         menu,
         panel::Aim,
         picker::{Picker, Value},
-        planning::{chat_clock_at, day_at, day_text, ms_at, plain, today},
+        planning::{morning_after, plain},
+        status::until_text,
     },
 };
 
@@ -109,16 +110,6 @@ pub(super) const fn notify_name(notify: Notify) -> &'static str {
     }
 }
 
-/// Until when a channel is muted: "10:50 am", or "tomorrow, 8:00 am".
-fn until_text(ms: i64) -> String {
-    let (day, today, clock) = (day_at(ms), today(), chat_clock_at(ms));
-    if day == today {
-        clock
-    } else {
-        format!("{}, {clock}", day_text(day, today))
-    }
-}
-
 /// What this person hears of `channel` now.
 pub(super) fn heard_name(model: &client::Model, channel: ChannelId) -> String {
     match model.muted_until(channel) {
@@ -128,19 +119,13 @@ pub(super) fn heard_name(model: &client::Model, channel: ChannelId) -> String {
 }
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
-/// "Until tomorrow" is over at eight in the morning, in minutes.
-const MORNING: u16 = 8 * 60;
 
 /// How long a channel can be muted for, and when each is over.
 fn mutes(now_ms: i64) -> [(&'static str, i64); 3] {
-    let morning = ms_at(day_at(now_ms).plus(1), MORNING);
     [
         ("Mute for 1 hour", now_ms + HOUR_MS),
         ("Mute for 8 hours", now_ms + 8 * HOUR_MS),
-        (
-            "Mute until tomorrow",
-            morning.unwrap_or(now_ms + 24 * HOUR_MS),
-        ),
+        ("Mute until tomorrow", morning_after(now_ms)),
     ]
 }
 

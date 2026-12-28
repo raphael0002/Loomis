@@ -52,9 +52,7 @@ pub(super) fn tile(
     let seat = &shown.what;
     let user = seat.user;
     let [left, top, width, height] = shown.place;
-    let (fill, ink) = seat.who.slot.map_or((p.avatar, p.avatar_text), |slot| {
-        tokens::avatar(slot, p.mode)
-    });
+    let (fill, ink) = seat.who.colours(p);
     let small = height < LOW;
     let edge = if small { 8. } else { 12. };
     let face = initials(seat, (width.min(height) * 0.42).clamp(36., 132.), ink, fill);
@@ -143,9 +141,7 @@ pub(super) fn rung_tile(
     let user = seat.user;
     let [left, top, width, height] = shown.place;
     let small = height < 220. || width < 240.;
-    let (fill, ink) = seat.who.slot.map_or((p.avatar, p.avatar_text), |slot| {
-        tokens::avatar(slot, p.mode)
-    });
+    let (fill, ink) = seat.who.colours(p);
     let size = (width.min(height) * if small { 0.34 } else { 0.28 }).clamp(28., 104.);
     let face = initials(seat, size, fill, ink);
     let face = if rung.live {
@@ -304,9 +300,7 @@ fn initials(seat: &Seat, size: f32, fill: gpui_kit::Rgba, ink: gpui_kit::Rgba) -
 /// The round face alone, with a ring while they speak.
 pub(super) fn face(seat: &Seat, size: f32, p: &Palette) -> Div {
     let page = tokens::page(p.mode);
-    let (fill, ink) = seat.who.slot.map_or((p.avatar, p.avatar_text), |slot| {
-        tokens::avatar(slot, p.mode)
-    });
+    let (fill, ink) = seat.who.colours(p);
     initials(seat, size, fill, ink)
         .border_2()
         .border_color(if seat.speaks > 0 {

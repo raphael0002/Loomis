@@ -10,7 +10,8 @@ use domain::{
     channel_topic, direct_channel, is_direct, message_emoji, message_text,
 };
 use protocol::{
-    Change, ChannelMemberRow, ChannelReadRow, Op, RejectCode, RingsFromRow, Row, SavedMessageRow,
+    Change, ChannelMemberRow, ChannelReadRow, MessageEvent, Op, RejectCode, RingsFromRow, Row,
+    SavedMessageRow,
 };
 use uuid::Uuid;
 
@@ -59,10 +60,8 @@ struct Said {
     author: UserId,
     number: i64,
     thread: Option<MessageId>,
-    /// It is a line about something that happened, not something they wrote.
-    event: bool,
-    /// That something is a call.
-    call: bool,
+    /// What happened, in a line that is about that and not something they wrote.
+    event: Option<MessageEvent>,
     /// It holds a file, a task or another message.
     carries: bool,
     /// Who deleted it, if someone did.
@@ -152,8 +151,7 @@ impl Write {
     async fn message(&mut self, id: MessageId) -> Result<Said, MutationError> {
         let found = sqlx::query!(
             r#"SELECT channel_id, author_id, number, thread_id, deleted_by,
-                   event IS NOT NULL AS "event!",
-                   COALESCE(event = 'call', false) AS "call!",
+                   event,
                    COALESCE(deleted_at > now() - make_interval(days => $2), false) AS "returns!",
                    (card_id IS NOT NULL OR shared_id IS NOT NULL OR EXISTS
                        (SELECT 1 FROM attachments WHERE message_id = messages.id)) AS "carries!"
@@ -170,8 +168,7 @@ impl Write {
             place: self.channel(channel).await?,
             author: UserId::from_uuid(found.author_id),
             number: found.number,
-            event: found.event,
-            call: found.call,
+            event: found.event.as_deref().map(chat::event),
             thread: found.thread_id.map(MessageId::from_uuid),
             carries: found.carries,
             deleter: found.deleted_by.map(UserId::from_uuid),
@@ -186,7 +183,7 @@ impl Write {
         if said.deleter.is_some() || said.place.archived {
             return Err(reject(RejectCode::NotFound));
         }
-        if said.event {
+        if said.event.is_some() {
             return Err(reject(RejectCode::Invalid));
         }
         Ok(said)
@@ -538,13 +535,16 @@ impl Write {
         let user = self.actor.user;
         let read = sqlx::query_scalar!(
             "UPDATE channel_members cm \
-             SET read_up_to = GREATEST(cm.read_up_to, LEAST($3, c.message_counter)) \
+             SET read_up_to = GREATEST(cm.read_up_to, LEAST($3, c.message_counter)), \
+                 told_up_to = CASE WHEN $4 THEN \
+                     coalesce(cm.told_up_to, GREATEST(cm.read_up_to, cm.seen_up_to)) END \
              FROM channels c \
              WHERE c.id = cm.channel_id AND cm.channel_id = $1 AND cm.user_id = $2 \
              RETURNING cm.read_up_to",
             channel.as_uuid(),
             user.as_uuid(),
-            up_to
+            up_to,
+            self.around.hidden
         )
         .fetch_optional(&mut *self.tx)
         .await?
@@ -558,17 +558,20 @@ impl Write {
         if said.deleter.is_some() {
             return Err(reject(RejectCode::NotFound));
         }
-        if said.event || said.thread.is_some() {
+        if said.event.is_some() || said.thread.is_some() {
             return Err(reject(RejectCode::Invalid));
         }
         let user = self.actor.user;
         let read = sqlx::query_scalar!(
             "UPDATE channel_members \
-             SET read_up_to = $3::bigint - 1, seen_up_to = GREATEST(seen_up_to, read_up_to) \
+             SET read_up_to = $3::bigint - 1, seen_up_to = GREATEST(seen_up_to, read_up_to), \
+                 told_up_to = CASE WHEN $4 THEN \
+                     coalesce(told_up_to, GREATEST(seen_up_to, read_up_to)) END \
              WHERE channel_id = $1 AND user_id = $2 RETURNING read_up_to",
             said.channel.as_uuid(),
             user.as_uuid(),
-            said.number
+            said.number,
+            self.around.hidden
         )
         .fetch_optional(&mut *self.tx)
         .await?
@@ -687,7 +690,7 @@ impl Write {
             if said.deleter.is_some() {
                 return Err(reject(RejectCode::NotFound));
             }
-            if said.event {
+            if said.event.is_some() {
                 return Err(reject(RejectCode::Invalid));
             }
         }
@@ -803,8 +806,7 @@ impl Write {
         .fetch_all(&mut *self.tx)
         .await?;
         for user in people.into_iter().map(UserId::from_uuid) {
-            let online = self.online.get(&user).copied().unwrap_or_default();
-            if shout.reaches(online)
+            if (shout == Shout::Everyone || self.around.here.contains(&user))
                 && let Some(notify) = self.hears(channel, user).await?
             {
                 self.notify_about(message, user, "shout", notify).await?;
@@ -1056,7 +1058,9 @@ impl Write {
     async fn delete_message(&mut self, id: MessageId) -> Result<(), MutationError> {
         let said = self.message(id).await?;
         // With the line of a call everyone would lose what they missed.
-        if said.call || !can_delete_message(&self.actor, said.place.room, said.author) {
+        if said.event == Some(MessageEvent::Call)
+            || !can_delete_message(&self.actor, said.place.room, said.author)
+        {
             return Err(reject(RejectCode::Forbidden));
         }
         sqlx::query!(
@@ -1248,7 +1252,7 @@ impl Write {
             if said.deleter.is_some() {
                 return Err(reject(RejectCode::NotFound));
             }
-            if said.event {
+            if said.event.is_some() {
                 return Err(reject(RejectCode::Invalid));
             }
             saved_ms = sqlx::query_scalar!(

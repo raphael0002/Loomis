@@ -51,7 +51,7 @@ enum Entry {
         ids: Vec<IssueId>,
         done: usize,
         /// Names and avatar slots, in the order they first appear.
-        people: Vec<(SharedString, usize)>,
+        people: Vec<(SharedString, ui::Face)>,
         latest: Option<SharedString>,
         top: Priority,
         open: bool,
@@ -77,7 +77,7 @@ struct Line {
     summary: Option<SharedString>,
     priority: Priority,
     /// The assignee's name and avatar slot (UX-06 D10).
-    assignee: Option<(SharedString, usize)>,
+    assignee: Option<(SharedString, ui::Face)>,
     /// "December 20, 2026", and whether it is overdue.
     due: Option<(SharedString, bool)>,
     archived: bool,
@@ -276,7 +276,7 @@ impl Groups {
 struct Lookup {
     projects: Projects,
     names: HashMap<UserId, SharedString>,
-    slots: HashMap<UserId, usize>,
+    slots: HashMap<UserId, ui::Face>,
     states: HashMap<WorkflowStateId, (theme::StatusLook, SharedString)>,
     today: domain::Day,
 }
@@ -302,9 +302,9 @@ impl Lookup {
         }
     }
 
-    fn person(&self, user: UserId) -> (SharedString, usize) {
+    fn person(&self, user: UserId) -> (SharedString, ui::Face) {
         let name = self.names.get(&user).cloned();
-        let slot = self.slots.get(&user).copied().unwrap_or(0);
+        let slot = self.slots.get(&user).copied().unwrap_or_default();
         (name.unwrap_or_else(|| "Former member".into()), slot)
     }
 
@@ -1401,20 +1401,15 @@ fn pill(text: impl Into<SharedString>, fill: Rgba, ink: Rgba, dot: Rgba) -> Div 
         .child(text.into())
 }
 
-/// One person's avatar in the table: 24 px, ringed in the card colour.
-fn face(name: &SharedString, slot: usize, p: &theme::Palette) -> Div {
-    let (fill, ink) = tokens::avatar(slot, p.mode);
-    ui::avatar(name, 24., false, p)
-        .bg(fill)
-        .text_color(ink)
-        .text_size(px(9.))
-        .font_weight(FontWeight::SEMIBOLD)
+/// One of a group's people: 24 px, ringed in the card colour.
+fn face(name: &SharedString, face: ui::Face, p: &theme::Palette) -> Div {
+    ui::avatar_plain(name, Some(face), 24., p)
         .border_2()
         .border_color(tokens::page(p.mode).card)
 }
 
 /// A group's people, overlapping by 7 px (`Main.dc.html:186`).
-fn stack(people: &[(SharedString, usize)], p: &theme::Palette) -> Div {
+fn stack(people: &[(SharedString, ui::Face)], p: &theme::Palette) -> Div {
     div().flex().items_center().children(
         people
             .iter()
@@ -1426,7 +1421,7 @@ fn stack(people: &[(SharedString, usize)], p: &theme::Palette) -> Div {
 /// An issue's assignee, or a dashed ring for nobody.
 fn person(
     index: usize,
-    assignee: Option<(SharedString, usize)>,
+    assignee: Option<(SharedString, ui::Face)>,
     p: &theme::Palette,
 ) -> Stateful<Div> {
     match assignee {
@@ -1434,7 +1429,7 @@ fn person(
             .id(("row-assignee", index))
             .role(Role::Image)
             .aria_label(format!("Assigned to {name}"))
-            .child(face(&name, slot, p)),
+            .child(ui::avatar(&name, Some(slot), 24., p)),
         None => div()
             .id(("row-unassigned", index))
             .role(Role::Image)

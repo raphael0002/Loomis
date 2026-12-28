@@ -17,9 +17,9 @@ use protocol::{MessageRow, MessageScope, Op};
 use super::{
     Chat, GONE, Room, Side, Who, Workspace, channel_label, channel_title,
     menus::{self, Kind},
-    message, online, online_name,
+    message,
     read::{self, Line},
-    side, tool, who, with_presence,
+    side, tool, who,
 };
 use crate::{
     icons::Icon,
@@ -33,6 +33,7 @@ use crate::{
         call::limited,
         people::kit,
         planning::{moment, today},
+        status,
     },
 };
 
@@ -384,7 +385,7 @@ struct Title {
     call: bool,
     /// Whom the phone calls.
     calls: Option<UserId>,
-    other: Option<(Who, domain::Online)>,
+    other: Option<Who>,
     people: Vec<Who>,
     count: usize,
     pins: usize,
@@ -401,9 +402,9 @@ fn title(model: &client::Model, chat: &Chat, channel: ChannelId) -> Option<Title
     let line = match other {
         Some(other) => {
             let job = model.member(other).map_or("", |m| m.title.as_str());
-            let now = online_name(online(model, other));
+            let now = status::line(&model.status(other));
             if job.is_empty() {
-                now.to_owned()
+                now
             } else {
                 format!("{job} · {now}")
             }
@@ -418,7 +419,7 @@ fn title(model: &client::Model, chat: &Chat, channel: ChannelId) -> Option<Title
         sign: kind_icon(row.kind, row.voice),
         call: row.voice || (row.kind == ChannelKind::Direct && !model.in_voice(channel).is_empty()),
         calls: other.filter(|user| model.voice_offered() && model.may_ring(channel, *user)),
-        other: other.map(|user| (who(model, &chat.slots, user), online(model, user))),
+        other: other.map(|user| who(model, &chat.slots, user)),
         people: faces.map(|user| who(model, &chat.slots, *user)).collect(),
         count: members.len(),
         pins: model.pins(channel).len(),
@@ -497,7 +498,7 @@ fn call(
             .id(SharedString::from(format!("call-face-{user}")))
             .role(Role::Image)
             .aria_label(format!("{}{state}", who.name))
-            .child(ringed(who.face(26., 9.5, p), speaks, &page))
+            .child(ringed(who.face(26., p), speaks, &page))
     });
     let more = people.len().saturating_sub(FACES);
     div()
@@ -717,7 +718,7 @@ fn header(
             title
                 .other
                 .as_ref()
-                .map(|(other, now)| with_presence(other.face(34., 12., p), *now, page.bg, &page)),
+                .map(|other| other.face_on(34., page.bg, p)),
         )
         .child(named(title, fits, &page))
         .children(title.calls.map(|user| {
@@ -870,7 +871,7 @@ fn members(title: &Title, faces: bool, p: &Palette, cx: &mut Context<Workspace>)
             .border_2()
             .border_color(page.bg)
             .when(at > 0, |face| face.ml(px(-7.)))
-            .child(person.face(22., 8.4, p))
+            .child(person.face(22., p))
     });
     div()
         .id("chat-members")

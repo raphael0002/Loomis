@@ -139,7 +139,7 @@ fn pinned(
             this.close_chat_popup(window, cx);
             this.go_to_message(id, window, cx);
         }))
-        .child(pin.who.face(26., 9.5, p))
+        .child(pin.who.face(26., p))
         .child(
             div()
                 .flex_1()
@@ -226,7 +226,7 @@ pub(super) fn reactions(
             let row = menu::row(row, move || selector, label, rows.get(at), &page);
             list = list.child(
                 row.cursor_default()
-                    .child(person.face(22., 8.4, p))
+                    .child(person.face(22., p))
                     .child(div().flex_1().min_w_0().truncate().child(person.name)),
             );
             at += 1;

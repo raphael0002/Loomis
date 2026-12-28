@@ -11,7 +11,7 @@ use protocol::Report;
 
 use super::{
     super::{
-        SetProjectDates, Workspace, budget::hours_text, conversation::initials, planning::day_text,
+        SetProjectDates, Workspace, budget::hours_text, planning::day_text,
         project_header::avatar_slots,
     },
     Columns, Sort,
@@ -28,7 +28,7 @@ use crate::{
 /// Someone who logged time on the project.
 struct Person {
     name: String,
-    slot: Option<usize>,
+    slot: Option<ui::Face>,
     minutes: i64,
     /// Of the project's hours.
     share: u32,
@@ -206,7 +206,7 @@ fn person_row(at: usize, person: &Person, columns: Columns, p: &theme::Palette) 
                 .pl(px(42.))
                 .gap(px(10.))
                 .text_color(page.tx2)
-                .child(initials(&person.name, person.slot, 24., 9., p))
+                .child(ui::avatar(&person.name, person.slot, 24., p))
                 .child(div().min_w_0().truncate().child(person.name.clone())),
         )
         .when(columns.lasts, |row| row.child(cell(Sort::Lasts, columns)))

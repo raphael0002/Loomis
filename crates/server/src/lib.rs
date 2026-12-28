@@ -25,6 +25,7 @@ mod presence;
 mod push;
 mod recurring;
 mod settings;
+mod status;
 mod sync;
 mod view;
 mod voice;
