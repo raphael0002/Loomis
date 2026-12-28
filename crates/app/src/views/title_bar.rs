@@ -9,6 +9,7 @@ use super::workspaces::Space;
 use crate::scale::px;
 use crate::{
     chrome,
+    components::scroller::Scroller,
     keys::{MAC, hint},
 };
 use client::Connection;
@@ -448,10 +449,8 @@ fn workspace_menu(this: &Workspace, p: &Palette, cx: &Context<Workspace>) -> Sta
             run_row(this, spaces.len() + at, act.look(), "", p, run, cx)
         })
         .collect();
-    let list = div()
-        .id("menu-workspaces")
-        .max_h(px(238.))
-        .overflow_y_scroll()
+    let list = Scroller::new("menu-workspaces", Role::Group, "Workspaces", page.menu)
+        .most(px(238.))
         .children(list);
     surface("workspace-menu", "Workspace", 300., p, cx)
         .children(open.map(|space| workspace_head(this, space, p, cx)))

@@ -2,7 +2,7 @@
 use domain::{CALL_ABOUT_MAX, ChannelId, call_about};
 use gpui_kit::{AnyElement, Window, prelude::*};
 
-use super::{super::super::Workspace, Form, Frame, Kind, Name, Wrong, field, frame};
+use super::{super::super::Workspace, Form, Frame, Kind, Name, Wrong, field, fields, frame};
 use crate::ui::tokens::PageColors;
 
 impl Workspace {
@@ -47,6 +47,7 @@ pub(super) fn render(
 ) -> AnyElement {
     let help = format!("Up to {CALL_ABOUT_MAX} characters. Gone when the call ends.");
     let said = field(form, Name::About, None, Some(help.into()), page, window, cx);
+    let said = fields(page).child(said);
     let about = Frame {
         id: "call-about-form",
         title: "This call".to_owned(),

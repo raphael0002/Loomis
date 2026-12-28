@@ -22,6 +22,7 @@ use super::{
     Named,
 };
 use crate::{
+    components::scroller::Scroller,
     icons::Icon,
     motion,
     scale::px,
@@ -150,11 +151,8 @@ pub(super) fn sheet(
         &ends.first
     };
     let back = (ends.all.clone(), last.clone());
-    let body = div()
-        .id("work-access-body")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
+    let body = Scroller::new("work-access-body", Role::Group, "Access", page.card)
+        .fill()
         .p(px(20.))
         .flex()
         .flex_col()

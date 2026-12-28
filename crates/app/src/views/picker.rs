@@ -21,7 +21,11 @@ use gpui_kit::{
     svg,
 };
 
-use crate::{icons::Icon, theme, ui};
+use crate::{
+    components::scroller::{self, Scroller},
+    icons::Icon,
+    theme, ui,
+};
 
 mod dates;
 pub(super) mod field;
@@ -152,7 +156,7 @@ impl Picker {
             .position(|choice| Some(choice.value) == current)
             .unwrap_or(0);
         let scroll = ScrollHandle::new();
-        scroll.scroll_to_item(active);
+        scroller::reveal(&scroll, None, active, choices.len());
         Self {
             title,
             shown: (0..choices.len()).collect(),
@@ -297,8 +301,9 @@ impl Picker {
         let Some(last) = self.rows().checked_sub(1) else {
             return;
         };
-        self.active = self.active.saturating_add_signed(delta).min(last);
-        self.scroll.scroll_to_item(self.active);
+        let was = self.active;
+        self.active = was.saturating_add_signed(delta).min(last);
+        scroller::reveal(&self.scroll, Some(was), self.active, last + 1);
         cx.notify();
     }
 }
@@ -451,14 +456,9 @@ impl Picker {
             .flex()
             .flex_col()
             .child(
-                div()
-                    .id("options")
-                    .debug_selector(|| "options".to_owned())
-                    .role(Role::ListBox)
-                    .aria_label(self.title.clone())
-                    .track_scroll(&self.scroll)
-                    .max_h(px(320.))
-                    .overflow_y_scroll()
+                Scroller::new("options", Role::ListBox, self.title.clone(), p.popover)
+                    .track(&self.scroll)
+                    .most(px(320.))
                     .when(!self.only_hint(), gpui_kit::Styled::py_1)
                     .children(options)
                     .children(offer)

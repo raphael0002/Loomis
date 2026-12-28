@@ -20,7 +20,7 @@ use super::{
         planning::{date_text, field_date, today},
     },
     Choice, Form, Frame, Kind, Name, PICK_A_DAY, Pop, RATE_GONE, RATES_WHY, Wrong, choice, field,
-    frame, hint, kit, label, pair, remove_button, typed_amount, unit,
+    fields, frame, hint, kit, label, pair, remove_button, typed_amount, unit,
 };
 use crate::{
     icons::Icon,
@@ -604,7 +604,7 @@ pub(super) fn render(
     ]);
     let when = field(form, Name::From, None, None, page, window, cx);
     let group = |gap: f32| div().flex().flex_col().gap(px(gap));
-    let body = div()
+    let body = fields(page)
         .children(who.map(|who| pair([who])))
         .child(
             group(10.)

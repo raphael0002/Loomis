@@ -14,6 +14,7 @@ use super::{
     show,
 };
 use crate::{
+    components::scroller::Scroller,
     icons::Icon,
     motion,
     scale::px,
@@ -451,7 +452,7 @@ fn screens(
         )
 }
 
-fn offers(picking: &Picking, page: &PageColors, cx: &mut Context<Workspace>) -> Stateful<Div> {
+fn offers(picking: &Picking, page: &PageColors, cx: &mut Context<Workspace>) -> Scroller {
     let part = |kind: Kind, name: &'static str, cx: &mut Context<Workspace>| {
         let of = picking.offers.iter().enumerate();
         let of: Vec<_> = of
@@ -485,13 +486,8 @@ fn offers(picking: &Picking, page: &PageColors, cx: &mut Context<Workspace>) -> 
             .text_color(page.mu)
             .child(text)
     });
-    div()
-        .id("choose-list")
-        .role(Role::List)
-        .aria_label("Screens and windows")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
+    Scroller::new("choose-list", Role::List, "Screens and windows", page.menu)
+        .fill()
         .px(px(20.))
         .pb(px(16.))
         .flex()

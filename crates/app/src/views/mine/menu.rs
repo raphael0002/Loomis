@@ -2,7 +2,7 @@
 //! status (`MyTasks.dc.html:175-181`).
 use domain::{Day, Layout, ProjectId, week_start};
 use gpui_kit::{
-    AnyElement, App, Div, FocusHandle, FontWeight, MouseDownEvent, Stateful, Window, div,
+    AnyElement, App, Div, FocusHandle, FontWeight, MouseDownEvent, Role, Stateful, Window, div,
     prelude::*,
 };
 
@@ -15,7 +15,10 @@ use super::{
     },
     work::{By, STAGES, Sort},
 };
-use crate::{icons::Icon, scale::px, theme, theme::StatusLook, ui, ui::tokens};
+use crate::{
+    components::scroller::Scroller, icons::Icon, scale::px, theme, theme::StatusLook, ui,
+    ui::tokens,
+};
 
 /// A menu, by the place of its button in `Work::buttons`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -293,11 +296,13 @@ pub(super) fn render(
         }
     };
     let panel = menu::surface("work-menu", title, width, &page, walk, cx)
-        .max_h(px(380.))
-        .overflow_y_scroll()
         .font_weight(FontWeight::NORMAL)
         .child(menu::title(title, &page))
-        .children(rows);
+        .child(
+            Scroller::new("work-menu-rows", Role::Group, title, page.menu)
+                .most(px(380.))
+                .children(rows),
+        );
     let close = cx.listener(|this, _: &MouseDownEvent, window, cx| {
         this.close_work_menu(window, cx);
     });

@@ -15,6 +15,7 @@ use super::{
     talk::kind_icon, who,
 };
 use crate::{
+    components::scroller::Scroller,
     icons::Icon,
     scale::px,
     theme::{self, Palette},
@@ -349,13 +350,9 @@ pub(super) fn layer(
             To::Channel(id) => model.channel(id).map(|row| channel_label(&model, row)),
             To::Person(user) => Some(who(&model, &slots, user).name),
         };
-        let chosen: Vec<String> = dialog.chosen.iter().filter_map(name).collect();
-        (preview, chosen.join(", "))
-    };
-    let chosen = if chosen.is_empty() {
-        format!("Choose up to {FORWARD_MAX}.")
-    } else {
-        format!("To {chosen}")
+        let chosen = dialog.chosen.iter();
+        let chosen: Vec<_> = chosen.filter_map(|to| Some((*to, name(to)?))).collect();
+        (preview, chosen)
     };
 
     let edge = |focused: bool| if focused { page.acc } else { page.b2 };
@@ -387,9 +384,7 @@ pub(super) fn layer(
                 .text_size(px(14.)),
         );
     let body = div()
-        .id("forward-body")
         .min_h_0()
-        .overflow_y_scroll()
         .p(px(20.))
         .flex()
         .flex_col()
@@ -399,23 +394,14 @@ pub(super) fn layer(
                 .id("forward-title")
                 .role(Role::Heading)
                 .aria_label("Forward message")
+                .flex_none()
                 .text_size(px(17.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Forward message"),
         )
         .child(find)
-        .child(
-            div()
-                .id("forward-chosen")
-                .role(Role::Status)
-                .aria_label(chosen.clone())
-                .flex_none()
-                .truncate()
-                .text_size(px(12.5))
-                .text_color(page.mu)
-                .child(chosen),
-        )
         .child(list(&places, &dialog.chosen, &p, cx))
+        .child(going(chosen, &page, cx))
         .children(preview.map(|(author, text)| quote(&author, text, &p)))
         .child(note)
         .child(foot(dialog, &page, cx));
@@ -427,6 +413,43 @@ pub(super) fn layer(
         stays: true,
     };
     Some(shown.show(&dialog.ends, body, &page, window, cx))
+}
+
+/// How many places are chosen, and each as a chip that takes it out again.
+fn going(chosen: Vec<(To, String)>, page: &PageColors, cx: &mut Context<Workspace>) -> Div {
+    let count = match chosen.len() {
+        0 => format!("Choose up to {FORWARD_MAX}."),
+        count => format!("{count} of up to {FORWARD_MAX} chosen"),
+    };
+    let chosen = chosen.into_iter().enumerate().map(|(at, (to, name))| {
+        let take_out = move |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+            this.choose_place(to, cx);
+        };
+        kit::chip(
+            format!("forward-to-{at}"),
+            (&name, &name),
+            page,
+            take_out,
+            cx,
+        )
+    });
+    let chosen: Vec<_> = chosen.collect();
+    div()
+        .flex_none()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.))
+        .child(
+            div()
+                .id("forward-chosen")
+                .role(Role::Status)
+                .aria_label(count.clone())
+                .text_size(px(12.5))
+                .text_color(page.mu)
+                .child(count),
+        )
+        .children(chosen)
 }
 
 fn foot(dialog: &Dialog, page: &PageColors, cx: &mut Context<Workspace>) -> Div {
@@ -446,26 +469,18 @@ fn foot(dialog: &Dialog, page: &PageColors, cx: &mut Context<Workspace>) -> Div 
         )
 }
 
-fn list(
-    places: &[Place],
-    chosen: &[To],
-    p: &Palette,
-    cx: &mut Context<Workspace>,
-) -> Stateful<Div> {
+fn list(places: &[Place], chosen: &[To], p: &Palette, cx: &mut Context<Workspace>) -> Scroller {
     let page = tokens::page(p.mode);
     let rows: Vec<_> = places
         .iter()
         .enumerate()
         .map(|(at, place)| row(at, place, chosen.contains(&place.to), p, cx))
         .collect();
-    div()
-        .id("forward-places")
-        .role(Role::List)
-        .aria_label("Channels and people")
+    let label = "Channels and people";
+    // The same height whatever is found, so that the dialog does not jump.
+    Scroller::new("forward-places", Role::List, label, page.menu)
         .h(px(204.))
-        .flex_none()
-        .overflow_y_scroll()
-        .mx(px(-6.))
+        .mx(px(-8.))
         .when(rows.is_empty(), |list| {
             list.child(
                 div()

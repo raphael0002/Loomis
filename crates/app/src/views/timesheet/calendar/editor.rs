@@ -29,6 +29,7 @@ use super::{
     drag::archive_op,
 };
 use crate::{
+    components::scroller::Scroller,
     icons::Icon,
     motion,
     scale::px,
@@ -647,7 +648,7 @@ fn task_field(scene: &Scene<'_>, cx: &mut Context<Workspace>) -> Div {
     ui::field("Task", button, scene.p).flex_none()
 }
 
-fn tasks(scene: &Scene<'_>, cx: &mut Context<Workspace>) -> Option<Stateful<Div>> {
+fn tasks(scene: &Scene<'_>, cx: &mut Context<Workspace>) -> Option<Div> {
     let (page, screen) = (&scene.page, scene.screen);
     if !screen.calendar.editor.picking {
         return None;
@@ -684,17 +685,16 @@ fn tasks(scene: &Scene<'_>, cx: &mut Context<Workspace>) -> Option<Stateful<Div>
             }))
         })
         .collect();
-    let list = div()
-        .id("sheet-entry-tasks")
-        .role(Role::Menu)
-        .aria_label("Tasks")
-        .mt(px(-6.))
-        .max_h(px(190.))
-        .overflow_y_scroll()
-        .rounded(px(9.))
-        .border_1()
-        .border_color(page.b1)
+    let list = Scroller::new("sheet-entry-tasks", Role::Menu, "Tasks", page.menu)
+        .most(px(190.))
         .p(px(4.))
         .children(rows);
-    Some(list)
+    Some(
+        div()
+            .mt(px(-6.))
+            .rounded(px(9.))
+            .border_1()
+            .border_color(page.b1)
+            .child(list),
+    )
 }

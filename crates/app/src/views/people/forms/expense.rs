@@ -13,7 +13,7 @@ use super::{
         confirm::{self, Question},
         planning::{field_date, today},
     },
-    Form, Frame, Kind, Name, PICK_A_DAY, Wrong, field, frame, hint, kit, label, pair,
+    Form, Frame, Kind, Name, PICK_A_DAY, Wrong, field, fields, frame, hint, kit, label, pair,
     remove_button, typed_amount, unit,
 };
 use crate::{icons::Icon, scale::px, ui::tokens::PageColors};
@@ -364,7 +364,7 @@ pub(super) fn render(
             cx,
         )]))
         .children(offered(this, form, page, cx));
-    let body = div()
+    let body = fields(page)
         .child(pair([
             field(form, Name::Amount, unit(currency), None, page, window, cx),
             field(form, Name::Day, None, None, page, window, cx),

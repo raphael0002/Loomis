@@ -35,6 +35,7 @@ use super::{
     kit,
 };
 use crate::{
+    components::scroller::Scroller,
     icons::Icon,
     scale::px,
     theme,
@@ -450,11 +451,22 @@ struct Frame {
     save: &'static str,
 }
 
+/// A form's fields, under one another, for [`frame`].
+fn fields(page: &PageColors) -> Scroller {
+    Scroller::new("form-fields", Role::Group, "Fields", page.menu)
+        .px(px(20.))
+        .pt(px(16.))
+        .pb(px(20.))
+        .flex()
+        .flex_col()
+        .gap(px(16.))
+}
+
 /// The dialog of a form: its title, `body`, then `extra`, Cancel and the main button.
 fn frame(
     form: &Form,
     about: Frame,
-    body: Div,
+    fields: Scroller,
     extra: Option<AnyElement>,
     page: &PageColors,
     window: &Window,
@@ -491,15 +503,6 @@ fn frame(
                 .bg(transparent_black())
                 .child(ui::icon(Icon::Cancel, 15., page.mu)),
         );
-    let fields = div()
-        .id("form-fields")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .px(px(20.))
-        .pt(px(16.))
-        .pb(px(20.))
-        .child(body.flex().flex_col().gap(px(16.)));
     let foot = div()
         .flex()
         .items_center()
@@ -677,10 +680,8 @@ fn choice(
                 form.menu.step(forward, window, cx);
             }
         };
-        let list = div()
-            .id(id)
-            .max_h(px(300.))
-            .overflow_y_scroll()
+        let list = Scroller::new(format!("{id}-rows"), Role::Group, title, page.menu)
+            .most(px(300.))
             .children(rows);
         let panel = menu::panel(title, 240., page, walk, cx).child(list);
         let close = cx.listener(|this, _: &MouseDownEvent, window, cx| {

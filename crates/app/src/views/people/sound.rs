@@ -370,7 +370,7 @@ fn select(
                 menu::item(id, Some(focus), text, on, page).on_click(pick)
             })
             .collect();
-        let rows = menu_rows("sound-devices", items);
+        let rows = menu_rows("sound-devices", "Devices", items, page);
         menu::panel(line.name(), 300., page, WALK, cx).child(rows)
     })
 }
