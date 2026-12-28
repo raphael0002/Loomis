@@ -326,9 +326,10 @@ impl View<'_> {
                 && me
                     .as_ref()
                     .is_some_and(|me| can_edit_message(me, room, row.author)),
-            can_delete: me
-                .as_ref()
-                .is_some_and(|me| can_delete_message(me, room, row.author)),
+            can_delete: row.event != Some(MessageEvent::Call)
+                && me
+                    .as_ref()
+                    .is_some_and(|me| can_delete_message(me, room, row.author)),
             can_answer: may(can_post),
             can_mark: may(can_mark_message),
             can_forward: self.passes_on(row).is_some(),

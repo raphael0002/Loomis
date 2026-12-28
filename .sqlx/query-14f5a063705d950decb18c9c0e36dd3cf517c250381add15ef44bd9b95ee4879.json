@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"many!\" FROM rings r JOIN calls c ON c.id = r.call_id\n               WHERE r.by_id = $1 AND r.ended_at IS NULL AND r.until > clock_timestamp()\n                 AND NOT (c.channel_id = $2 AND r.user_id = ANY($3))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "many!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "14f5a063705d950decb18c9c0e36dd3cf517c250381add15ef44bd9b95ee4879"
+}

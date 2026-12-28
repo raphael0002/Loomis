@@ -61,6 +61,8 @@ struct Said {
     thread: Option<MessageId>,
     /// It is a line about something that happened, not something they wrote.
     event: bool,
+    /// That something is a call.
+    call: bool,
     /// It holds a file, a task or another message.
     carries: bool,
     /// Who deleted it, if someone did.
@@ -151,6 +153,7 @@ impl Write {
         let found = sqlx::query!(
             r#"SELECT channel_id, author_id, number, thread_id, deleted_by,
                    event IS NOT NULL AS "event!",
+                   COALESCE(event = 'call', false) AS "call!",
                    COALESCE(deleted_at > now() - make_interval(days => $2), false) AS "returns!",
                    (card_id IS NOT NULL OR shared_id IS NOT NULL OR EXISTS
                        (SELECT 1 FROM attachments WHERE message_id = messages.id)) AS "carries!"
@@ -168,6 +171,7 @@ impl Write {
             author: UserId::from_uuid(found.author_id),
             number: found.number,
             event: found.event,
+            call: found.call,
             thread: found.thread_id.map(MessageId::from_uuid),
             carries: found.carries,
             deleter: found.deleted_by.map(UserId::from_uuid),
@@ -1051,7 +1055,8 @@ impl Write {
 
     async fn delete_message(&mut self, id: MessageId) -> Result<(), MutationError> {
         let said = self.message(id).await?;
-        if !can_delete_message(&self.actor, said.place.room, said.author) {
+        // With the line of a call everyone would lose what they missed.
+        if said.call || !can_delete_message(&self.actor, said.place.room, said.author) {
             return Err(reject(RejectCode::Forbidden));
         }
         sqlx::query!(

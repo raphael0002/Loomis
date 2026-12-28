@@ -509,6 +509,7 @@ pub(crate) fn read_chat(engine: &Engine, channel: ChannelId, thread: Option<Mess
         .filter(|notice| thread.is_some() && notice.thread == thread)
         .filter(|notice| !model.notice_read(notice))
         .map(|notice| notice.id)
+        .chain(model.missed_calls(channel))
         .collect();
     let told = told
         .chunks(READ_BATCH_MAX)

@@ -999,12 +999,15 @@ impl Workspace {
     fn reading_op(&self, window: &Window) -> Option<Op> {
         let chat = self.chat.as_ref()?;
         let model = self.engine.model();
-        if self.reads(Side::Log, window)
-            && !chat.kept_unread
-            && chat.log.at_end()
-            && let Some(op) = model.read_channel(chat.open?)
-        {
-            return Some(op);
+        if self.reads(Side::Log, window) && !chat.kept_unread && chat.log.at_end() {
+            let open = chat.open?;
+            if let Some(op) = model.read_channel(open) {
+                return Some(op);
+            }
+            let ids = model.missed_calls(open);
+            if !ids.is_empty() {
+                return Some(Op::ReadNotifications { ids, read: true });
+            }
         }
         let thread = chat.thread.filter(|_| self.reads(Side::Thread, window))?;
         let notices = model.chat_notices().into_iter();
