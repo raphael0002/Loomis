@@ -103,6 +103,7 @@ import com.loomis.mobile.core.Session
 import com.loomis.mobile.core.Spot
 import com.loomis.mobile.core.Target
 import com.loomis.mobile.ui.model.Invitee
+import com.loomis.mobile.ui.model.Link
 import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.Presence
 import com.loomis.mobile.ui.model.Status
@@ -154,6 +155,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.serializer
 
@@ -397,8 +399,10 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
     LaunchedEffect(target, session.workspaces) {
         val to = target ?: return@LaunchedEffect
         if (to.workspace != session.workspace) {
-            // Opened there, this starts over. Right after a start the other workspaces are not known yet.
-            if (session.workspaces.none { it.id == to.workspace }) delay(WORKSPACES_MS)
+            // Opened there, this starts over. One that was just joined is asked for, which needs a connection.
+            if (session.workspaces.none { it.id == to.workspace }) {
+                withTimeoutOrNull(WORKSPACES_MS) { loomis.session.first { it is Session.SignedIn && it.link == Link.Online } }
+            }
             val refused = loomis.call(Call.SwitchWorkspace(to.workspace)).error ?: return@LaunchedEffect
             if (!tapped.compareAndSet(to, null)) return@LaunchedEffect
             return@LaunchedEffect actions.refuse(refused)
