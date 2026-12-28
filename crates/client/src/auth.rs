@@ -788,6 +788,8 @@ async fn serve_browser(
         return;
     }
     let (tell, told) = oneshot::channel();
+    // At once: what follows takes two answers of the server and one of the provider.
+    begin(&mut stream).await;
     let code = match (query.get("error"), query.get("code")) {
         (Some(error), _) => Err(AuthError::Denied(error.clone())),
         (None, Some(code)) => Ok(code.clone()),
@@ -806,7 +808,7 @@ async fn serve_browser(
             Err(_) => Ending::Slow,
         }
     };
-    respond(&mut stream, "200 OK", &finish::page(&ending)).await;
+    let _ = stream.write_all(finish::end(&ending).as_bytes()).await;
 }
 
 /// The request target of one HTTP request, or `None` when it is not a readable `GET`.
@@ -828,14 +830,27 @@ async fn read_request(stream: &mut TcpStream) -> Option<Url> {
 /// Best effort: the outcome is already decided, a browser that went away changes nothing.
 async fn respond(stream: &mut TcpStream, status: &str, page: &str) {
     let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
-         Content-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\
-         Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n\
-         Content-Security-Policy: {}\r\n\r\n{page}",
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{}{page}",
         page.len(),
-        finish::policy()
+        headers()
     );
     let _ = stream.write_all(response.as_bytes()).await;
+}
+
+/// The page up to where the sign-in's end is told: it ends as the connection does.
+async fn begin(stream: &mut TcpStream) {
+    let response = format!("HTTP/1.1 200 OK\r\n{}{}", headers(), finish::start());
+    let _ = stream.write_all(response.as_bytes()).await;
+    let _ = stream.flush().await;
+}
+
+fn headers() -> String {
+    format!(
+        "Content-Type: text/html; charset=utf-8\r\nConnection: close\r\n\
+         Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n\
+         X-Content-Type-Options: nosniff\r\nContent-Security-Policy: {}\r\n\r\n",
+        finish::policy()
+    )
 }
 
 #[cfg(test)]

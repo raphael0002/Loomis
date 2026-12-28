@@ -20,6 +20,7 @@ mod moderation;
 mod money;
 mod mutate;
 mod notices;
+mod pages;
 mod people;
 mod presence;
 mod push;
