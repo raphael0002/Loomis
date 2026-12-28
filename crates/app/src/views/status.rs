@@ -54,7 +54,7 @@ const MARGIN: f32 = 8.;
 const HOUR_MS: i64 = 60 * 60 * 1000;
 
 /// How many rows the arrows walk in the card, but for the text's field.
-pub(super) const ROWS: usize = 20;
+pub(super) const ROWS: usize = REST + 4;
 /// Where each part's rows start.
 const KEEP: usize = 0;
 const QUICK: usize = 4;

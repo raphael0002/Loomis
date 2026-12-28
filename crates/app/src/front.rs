@@ -13,6 +13,8 @@ mod system {
     const FOREVER: u32 = u32::MAX;
     pub(super) const HIDE: i32 = 0;
     pub(super) const SHOW: i32 = 5;
+    pub(super) const MINIMISED: i32 = 7;
+    pub(super) const SHOW_BEHIND: i32 = 8;
 
     #[link(name = "user32")]
     unsafe extern "system" {
@@ -63,8 +65,12 @@ mod system {
     }
 }
 
-/// Takes `window` off the screen and the taskbar.
-pub(crate) fn put_away(window: &Window, cx: &App) {
+/// Takes `window` off the screen and the taskbar; in a call with nothing else to show it, only off
+/// the screen (`in_call`), so nobody forgets an open microphone.
+pub(crate) fn put_away(window: &Window, in_call: bool, cx: &App) {
+    if in_call {
+        return window.minimize_window();
+    }
     #[cfg(windows)]
     {
         let _ = cx;
@@ -84,6 +90,23 @@ pub(crate) fn bring(window: &Window, cx: &App) {
     system::show(window, system::SHOW);
     cx.activate(true);
     window.activate_window();
+}
+
+/// Puts `window` in the taskbar, also from the tray, without taking the keyboard.
+pub(crate) fn to_taskbar(window: &Window) {
+    #[cfg(windows)]
+    system::show(window, system::MINIMISED);
+    #[cfg(not(windows))]
+    window.minimize_window();
+}
+
+/// Shows `window` again without taking the keyboard, when what it was closed for is over: nothing
+/// in the tray leads back to it then. A Mac's Dock always does.
+pub(crate) fn reappear(window: &Window) {
+    #[cfg(windows)]
+    system::show(window, system::SHOW_BEHIND);
+    #[cfg(not(windows))]
+    let _ = window;
 }
 
 /// Quits once the installer asks for it: closing the window would only put it away. The name is

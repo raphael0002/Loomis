@@ -139,7 +139,8 @@ mod system {
             tray.shown = None;
             return Ok(());
         }
-        if tray.shown.is_none() {
+        let new = tray.shown.is_none();
+        if new {
             tray.shown = Some(build().map_err(|error| error.to_string())?);
         }
         let Some(shown) = &tray.shown else {
@@ -152,8 +153,12 @@ mod system {
             .set_title(running.map(|running| running.brief.as_str()));
         let text = running.map_or("Loomis", |running| &running.full);
         let tooltip: String = text.chars().take(TOOLTIP_MAX).collect();
-        let set = shown.icon.set_tooltip(Some(tooltip));
-        set.map_err(|error| error.to_string())
+        // A new icon that takes no text was refused. One that stands may meet a busy Explorer: it
+        // stays, as the way back to a closed window, and the next minute sets the text again.
+        match shown.icon.set_tooltip(Some(tooltip)) {
+            Err(error) if new => Err(error.to_string()),
+            _ => Ok(()),
+        }
     }
 
     /// `workspace` is closed: someone signed out, or opened another one.
@@ -231,13 +236,17 @@ pub(crate) fn takes(window: &mut Window, cx: &mut App) -> bool {
     #[cfg(not(any(windows, target_os = "macos")))]
     let workspace: Option<WeakEntity<Workspace>> = None;
     // The workspace may be closing at this moment.
-    let stays = workspace.is_some_and(|workspace| {
+    let stays = workspace.as_ref().is_some_and(|workspace| {
         workspace
             .update(cx, |this, cx| this.closed(window, cx))
             .unwrap_or(false)
     });
     if stays {
-        front::put_away(window, cx);
+        let in_call = workspace.is_some_and(|this| {
+            this.read_with(cx, |this, _| this.call_is_unseen())
+                .unwrap_or(false)
+        });
+        front::put_away(window, in_call, cx);
     }
     stays
 }

@@ -593,6 +593,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        front::reappear(window);
         self.screen = Screen::SignIn {
             attempt: None,
             error,

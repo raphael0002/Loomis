@@ -989,10 +989,14 @@ fn caption(
         .window_control_area(area)
         // Windows presses these itself on a mouse click. A screen reader's press is not a mouse
         // click, so it is answered here.
-        .on_a11y_action(gpui_kit::accesskit::Action::Click, move |_, window, _| match area {
+        .on_a11y_action(gpui_kit::accesskit::Action::Click, move |_, window, cx| match area {
             WindowControlArea::Min => window.minimize_window(),
             WindowControlArea::Max => window.zoom_window(),
-            _ => window.remove_window(),
+            _ => {
+                if !crate::tray::takes(window, cx) {
+                    window.remove_window();
+                }
+            }
         })
         .occlude()
         .w(px(46.))

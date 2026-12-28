@@ -158,7 +158,7 @@ impl Workspace {
     }
 
     /// As [`Self::offer_update`], but never into what someone writes; the next hour asks again.
-    fn offer_update_between(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn offer_update_between(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !call::sends(window, cx) {
             self.offer_update(window, cx);
         }
@@ -196,7 +196,7 @@ impl Workspace {
 
     /// Asks whether to update now or later, once there is something to do and nothing else is
     /// open or going on.
-    pub(super) fn offer_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn offer_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(following) = &self.updates else {
             return;
         };
