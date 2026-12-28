@@ -24,11 +24,14 @@ import com.loomis.mobile.core.OwnCall
 import com.loomis.mobile.core.Sound
 import com.loomis.mobile.core.Stage
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** In a call, or on the way into one. */
 internal val OwnCall?.runs get() = this != null && stage != Stage.Over
@@ -79,9 +82,18 @@ internal class CallSound(private val app: Context, private val scope: CoroutineS
         }
     }
 
+    /** Until this call is over or another one takes its place. */
     private suspend fun during(calling: Calling, call: OwnCall) = coroutineScope {
-        val phone = launch { phoneCalls(calling) }
-        val near = launch { darkAtTheEar() }
+        launch { phoneCalls(calling) }
+        launch { darkAtTheEar() }
+        launch { withAndroid(calling, call) }
+        calling.own.first { !it.runs || it?.channel != call.channel }
+        withTimeoutOrNull(END_MS) { control?.disconnect(DisconnectCause(DisconnectCause.LOCAL)) }
+        // What listens to Android within a call does not end with it.
+        coroutineContext.cancelChildren()
+    }
+
+    private suspend fun withAndroid(calling: Calling, call: OwnCall) {
         try {
             telecom.registerAppWithTelecom(CallsManager.CAPABILITY_BASELINE)
             telecom.addCall(
@@ -107,35 +119,27 @@ internal class CallSound(private val app: Context, private val scope: CoroutineS
                         outputs.value = all.map { it.output }
                     }
                 }
-                launch {
-                    calling.own.first { !it.runs }
-                    disconnect(DisconnectCause(DisconnectCause.LOCAL))
-                }
             }
         } catch (error: CallException) {
-            alone(calling, error)
+            alone(error)
         } catch (error: SecurityException) {
-            alone(calling, error)
+            alone(error)
         } catch (error: UnsupportedOperationException) {
-            alone(calling, error)
+            alone(error)
         } finally {
             control = null
             ways = emptyList()
             outputs.value = emptyList()
             output.value = null
-            phone.cancel()
-            near.cancel()
         }
-        // Android may end its side a moment before the call does.
-        calling.own.first { !it.runs }
     }
 
     /** The same without Android's help, on whatever it plays calls. */
-    private suspend fun alone(calling: Calling, error: Exception) {
+    private suspend fun alone(error: Exception) {
         Log.w("Loomis", "Android does not know of the call: ${error::class.simpleName}")
         audio.mode = AudioManager.MODE_IN_COMMUNICATION
         try {
-            calling.own.first { !it.runs }
+            awaitCancellation()
         } finally {
             audio.mode = AudioManager.MODE_NORMAL
         }
@@ -194,6 +198,7 @@ internal class CallSound(private val app: Context, private val scope: CoroutineS
 
     private companion object {
         const val LOOK_MS = 1_000L
+        const val END_MS = 1_000L
 
         /** Longer than anyone holds a phone to the ear. */
         const val LONGEST_MS = 12 * 3_600_000L
