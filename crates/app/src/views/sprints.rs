@@ -7,6 +7,7 @@ pub(super) mod kit;
 pub(super) mod lines;
 pub(super) mod menu;
 pub(super) mod picks;
+pub(super) mod start;
 mod tasks;
 
 use std::time::Duration;
@@ -86,9 +87,8 @@ pub(super) struct Screen {
     everyone: FocusHandle,
     add: FocusHandle,
     edit: FocusHandle,
-    /// "Complete sprint", and the dialog it opens.
+    /// "Complete sprint".
     finish: FocusHandle,
-    closing: Option<change::Closing>,
     plan: FocusHandle,
 }
 
@@ -188,7 +188,6 @@ impl Workspace {
                 add: cx.focus_handle().tab_stop(true),
                 edit: cx.focus_handle().tab_stop(true),
                 finish: cx.focus_handle().tab_stop(true),
-                closing: None,
                 plan: cx.focus_handle().tab_stop(true),
             };
             screen.focus.focus(window, cx);
@@ -207,22 +206,30 @@ impl Workspace {
         true
     }
 
-    /// Archives the sprint the open tab shows. Its tasks go back to the backlog; Undo brings all
-    /// of it back.
+    /// Removes the sprint the page shows.
     fn archive_sprint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((id, name)) = self.sprint_to("archive", cx) else {
-            return;
-        };
+        if let Some((id, name)) = self.sprint_to("remove", cx) {
+            Self::ask_to_remove_sprint(id, name, window, cx);
+        }
+    }
+
+    /// Its tasks go back to the backlog; Undo brings all of it back.
+    pub(super) fn ask_to_remove_sprint(
+        id: CycleId,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let question = Question {
-            title: format!("Archive {name}?"),
+            title: format!("Remove {name}?"),
             text: "Its tasks go back to the backlog.".to_owned(),
-            verb: "Archive sprint",
-            icon: Icon::Vault,
+            verb: "Remove sprint",
+            icon: Icon::Trash,
         };
         let op = Op::ArchiveCycle { id, archived: true };
         let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
             if let Some(step) = this.edit(vec![op], cx) {
-                this.show_undo(format!("Archived {name}."), step, cx);
+                this.show_undo(format!("Removed {name}."), step, cx);
             }
         };
         confirm::ask(question, yes, window, cx);
@@ -608,7 +615,7 @@ fn header(
 }
 
 /// "Active", "Upcoming" or "Completed" after a 6 px dot, 24 px tall.
-fn phase_pill(phase: CyclePhase, page: &tokens::PageColors) -> Div {
+pub(super) fn phase_pill(phase: CyclePhase, page: &tokens::PageColors) -> Div {
     let (name, fill, ink) = match phase {
         CyclePhase::Current => ("Active", page.info_bg, page.info_fg),
         CyclePhase::Upcoming => ("Upcoming", page.seg, page.tx2),

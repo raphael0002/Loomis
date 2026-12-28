@@ -27,7 +27,7 @@ mod act;
 mod card;
 mod edit;
 
-pub(super) use edit::layer;
+pub(super) use edit::{field, labelled, layer};
 
 const KINDS: [MilestoneKind; 2] = [MilestoneKind::Goal, MilestoneKind::Release];
 

@@ -1,6 +1,6 @@
 //! Cycles: optional time boxes in a project. Their dates must not overlap, and the burndown,
 //! burnup and velocity formulas (PLAN metrics) live here.
-use crate::{Day, DomainError, Priority, StatusCategory, plan_at};
+use crate::{Day, DomainError, Priority, StatusCategory, plan_at, week_start};
 
 /// The longest cycle, in days from its first to its last day inclusive.
 pub const CYCLE_DAYS_MAX: i32 = 56;
@@ -48,6 +48,14 @@ fn short(raw: &str, max: usize) -> Result<&str, DomainError> {
 pub fn held_days(starts: Day, ends: Day, completed: Option<Day>) -> Option<(Day, Day)> {
     let last = completed.map_or(ends, |day| ends.min(day.plus(-1)));
     (starts <= last).then_some((starts, last))
+}
+
+/// The first day of a sprint planned on `today`: the day after `last`, the last one that another
+/// sprint holds, or next Monday when nothing runs or is to come.
+pub fn next_sprint_start(last: Option<Day>, today: Day) -> Day {
+    last.map(|last| last.plus(1))
+        .filter(|next| *next > today)
+        .unwrap_or_else(|| week_start(today).plus(7))
 }
 
 /// Whether a cycle can be completed on `today`: it has started, and nobody completed it yet.
@@ -234,9 +242,12 @@ pub const fn backlog_rank(priority: Priority) -> u8 {
     }
 }
 
-/// The orders a backlog can be read in; the lowest rank comes first.
+/// The orders a backlog can be read in; the lowest rank comes first, and equal ones stay in the
+/// order people put them in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BacklogOrder {
+    /// As people arranged it by hand.
+    Manual,
     Priority,
     /// Fewest points first; work nobody estimated comes last.
     Smallest,
@@ -246,6 +257,7 @@ pub enum BacklogOrder {
 impl BacklogOrder {
     pub fn rank(self, priority: Priority, points: Option<u16>, number: u32) -> u32 {
         match self {
+            Self::Manual => 0,
             Self::Priority => u32::from(backlog_rank(priority)),
             Self::Smallest => points.map_or(u32::MAX, u32::from),
             // A task the server has not numbered yet (0) is the newest of all.

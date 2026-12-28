@@ -212,6 +212,8 @@ actions!(
         OpenTimeline,
         OpenDocs,
         OpenSprints,
+        NewSprint,
+        StartSprint,
         ArchiveSprint,
         EditSprint,
         CompleteSprint,
@@ -419,6 +421,9 @@ pub(crate) struct Workspace {
     /// The current sprint's progress, the next one and the ended ones, shown instead of the
     /// issues while open.
     sprints: Option<sprints::Screen>,
+    /// The dialogs that start and complete a sprint, over any page.
+    starting: Option<sprints::start::Starting>,
+    closing: Option<sprints::change::Closing>,
     /// The milestones and releases, shown instead of the issues while open.
     milestones: Option<milestones::Screen>,
     /// A project's Triage queue, shown instead of its issues while open.
@@ -618,6 +623,8 @@ impl Workspace {
             github_connect: None,
             backlog: None,
             sprints: None,
+            starting: None,
+            closing: None,
             milestones: None,
             triage: None,
             timeline: None,
@@ -1620,6 +1627,7 @@ impl Workspace {
             || self.close_palette(window, cx)
             || self.close_picker(window, cx)
             || self.close_completing(window, cx)
+            || self.close_starting(window, cx)
         {
             return;
         }
@@ -1634,6 +1642,7 @@ impl Workspace {
             || self.close_chat_popup(window, cx)
             || self.leave_full_call(window, cx)
             || self.close_comment_emoji(window, cx)
+            || self.close_backlog_add(window, cx)
         {
             return;
         }
@@ -2224,6 +2233,7 @@ impl Render for Workspace {
             .children(chat::popups(self, window, cx).into_iter().flatten())
             .children(thread::layer(self, window))
             .children(sprints::change::layer(self, cx))
+            .children(sprints::start::layer(self, window, cx))
             .children(milestones::layer(self, window, cx))
             .children(people::forms::layer(self, window, cx))
             .children(files::layer(self, window, cx))

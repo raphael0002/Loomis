@@ -47,13 +47,14 @@ pub(in crate::views) enum Detail {
 }
 
 /// The open "Complete sprint" dialog.
-pub(super) struct Closing {
+pub(in crate::views) struct Closing {
     sprint: CycleId,
     /// Where the unfinished tasks go: a sprint, or the backlog.
     to: Option<CycleId>,
     choices: HashMap<Option<CycleId>, FocusHandle>,
     cancel: FocusHandle,
     complete: FocusHandle,
+    back: Option<FocusHandle>,
 }
 
 /// "1 task", "3 tasks".
@@ -87,23 +88,29 @@ fn offer_days(query: &str) -> Option<String> {
 }
 
 impl Workspace {
-    /// The sprint the open tab shows, for someone who may `verb` it; a toast says why not.
+    /// The sprint the page shows, for someone who may `verb` it; a toast says why not. Off the
+    /// Sprints page it is the running one, else the next.
     pub(super) fn sprint_to(
         &mut self,
         verb: &str,
         cx: &mut Context<Self>,
     ) -> Option<(CycleId, String)> {
-        let (Some(project), Some(tab)) = (self.selected, self.sprints.as_ref().map(|s| s.tab))
-        else {
-            self.show_toast("Open Sprints first: press G then S.", cx);
+        let Some(project) = self.selected else {
+            self.show_toast(self.no_project_yet(), cx);
             return None;
         };
+        let tab = self.sprints.as_ref().map(|screen| screen.tab);
         let why = if !self.may_plan(project).1 {
             format!("Only project leads can {verb} sprints.")
-        } else if tab == Tab::Done {
+        } else if tab == Some(Tab::Done) {
             format!("Open Active or Upcoming to {verb} the sprint shown there.")
         } else {
-            match self.read_sprints(project).on(tab) {
+            let sprints = self.read_sprints(project);
+            let shown = match tab {
+                Some(tab) => sprints.on(tab),
+                None => sprints.current.as_ref().or(sprints.next.as_ref()),
+            };
+            match shown {
                 Some(sprint) => return Some((sprint.id, sprint.name.clone())),
                 None => format!("No sprint to {verb}."),
             }
@@ -112,10 +119,14 @@ impl Workspace {
         None
     }
 
-    /// Opens the Edit sprint menu under its button.
+    /// Opens the menu that changes the sprint, under its button on the page.
     fn edit_sprint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sprint_to("change", cx).is_none() {
+        let Some((_, name)) = self.sprint_to("change", cx) else {
             return;
+        };
+        if self.sprints.is_none() {
+            self.open_backlog(window, cx);
+            return self.open_page_menu(&format!("backlog-more-{name}").into(), window, cx);
         }
         if let Some(screen) = &self.sprints {
             screen.edit.clone().focus(window, cx);
@@ -174,7 +185,7 @@ impl Workspace {
 
     /// Why sprint `id` of `project` cannot run from one day to another: what
     /// [`Self::set_sprint_days`] refuses, in short.
-    fn sprint_days_rule(&self, project: ProjectId, id: CycleId) -> Refuse {
+    pub(super) fn sprint_days_rule(&self, project: ProjectId, id: CycleId) -> Refuse {
         let model = self.engine.model();
         let others = model.cycles(project).into_iter();
         let held: Vec<_> = others
@@ -304,9 +315,13 @@ impl Workspace {
     }
 
     /// Asks where the running sprint's unfinished tasks go: the next sprint, unless there is none.
-    fn ask_to_complete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(project), true) = (self.selected, self.sprints.is_some()) else {
-            return self.show_toast("Open Sprints first: press G then S.", cx);
+    pub(in crate::views) fn ask_to_complete(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.selected else {
+            return self.show_toast(self.no_project_yet(), cx);
         };
         if !self.may_plan(project).1 {
             return self.show_toast("Only project leads can complete sprints.", cx);
@@ -320,50 +335,50 @@ impl Workspace {
         let complete = cx.focus_handle().tab_stop(true);
         let nothing_left = self.engine.model().unfinished_in(current.id).is_empty();
         let first = if nothing_left { &complete } else { &chosen };
+        // The button that opens it, where the page has one.
+        let button = self.sprints.as_ref().map(|screen| screen.finish.clone());
+        let back = button.or_else(|| window.focused(cx));
         first.focus(window, cx);
-        if let Some(screen) = &mut self.sprints {
-            screen.closing = Some(Closing {
-                sprint: current.id,
-                to,
-                choices: HashMap::from([(to, chosen)]),
-                cancel: cx.focus_handle().tab_stop(true),
-                complete,
-            });
-        }
+        self.closing = Some(Closing {
+            sprint: current.id,
+            to,
+            choices: HashMap::from([(to, chosen)]),
+            cancel: cx.focus_handle().tab_stop(true),
+            complete,
+            back,
+        });
         cx.notify();
     }
 
-    /// True if the dialog was open; focus goes back to the button that opens it.
+    /// True if the dialog was open; focus goes back where it was.
     pub(in crate::views) fn close_completing(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(screen) = &mut self.sprints else {
+        let Some(closing) = self.closing.take() else {
             return false;
         };
-        if screen.closing.take().is_none() {
-            return false;
+        if let Some(back) = closing.back {
+            back.focus(window, cx);
         }
-        screen.finish.clone().focus(window, cx);
         cx.notify();
         true
     }
 
-    /// Whether the dialog covers the window.
+    /// Whether a dialog that starts or completes a sprint covers the window.
     pub(in crate::views) fn completing(&self) -> bool {
-        (self.sprints.as_ref()).is_some_and(|screen| screen.closing.is_some())
+        self.closing.is_some() || self.starting.is_some()
     }
 
     /// The dialog's main button: ends the sprint, and shows it among the completed ones.
     fn complete_sprint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(screen) = &mut self.sprints else {
+        let Some(Closing { sprint, to, .. }) = self.closing.take() else {
             return;
         };
-        let Some(Closing { sprint, to, .. }) = screen.closing.take() else {
-            return;
-        };
-        screen.focus.clone().focus(window, cx);
+        // Not the button that opened it: that goes with the sprint.
+        let page = self.page_focus().clone();
+        page.focus(window, cx);
         cx.notify();
         let (text, op) = {
             let model = self.engine.model();
@@ -396,8 +411,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let closing = (self.sprints.as_ref()).and_then(|screen| screen.closing.as_ref());
-        let Some(closing) = closing else {
+        let Some(closing) = &self.closing else {
             return;
         };
         let places = order.iter().filter_map(|to| closing.choices.get(to));
@@ -481,6 +495,7 @@ pub(super) fn actions(
         .on_action(cx.listener(|this, _: &CompleteSprint, window, cx| {
             this.ask_to_complete(window, cx);
         }))
+        .on_action(cx.listener(Workspace::start_next))
 }
 
 /// "Edit sprint" and its menu, for the sprint the open tab shows.
@@ -520,7 +535,8 @@ pub(super) fn edit_button(
     Some(div().relative().child(button).children(menu))
 }
 
-fn edit_rows(this: &Workspace, id: CycleId) -> Vec<Row> {
+/// What changes a sprint, one row each.
+pub(in crate::views) fn edit_rows(this: &Workspace, id: CycleId) -> Vec<Row> {
     let model = this.engine.model();
     let Some(cycle) = model.cycle(id) else {
         return Vec::new();
@@ -610,11 +626,11 @@ pub(in crate::views) fn layer(
     this: &mut Workspace,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
-    let sprint = this.sprints.as_ref()?.closing.as_ref()?.sprint;
+    let sprint = this.closing.as_ref()?.sprint;
     let cycle = this.engine.model().cycle(sprint).cloned();
     let Some(cycle) = cycle.filter(|cycle| !cycle.archived && cycle.completed.is_none()) else {
         // Someone else ended it first.
-        this.sprints.as_mut()?.closing = None;
+        this.closing = None;
         return None;
     };
     let (done, open, left) = this.tally(sprint);
@@ -622,7 +638,7 @@ pub(in crate::views) fn layer(
     if open == 0 {
         places.clear();
     }
-    let closing = this.sprints.as_mut()?.closing.as_mut()?;
+    let closing = this.closing.as_mut()?;
     // A sprint picked and then archived by someone else: the backlog it is.
     if !places.iter().any(|(to, ..)| *to == closing.to) {
         closing.to = None;
@@ -750,8 +766,7 @@ fn choices(
             .cursor_pointer()
             .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
             .on_click(cx.listener(move |this, _, _, cx| {
-                let screen = this.sprints.as_mut();
-                if let Some(closing) = screen.and_then(|screen| screen.closing.as_mut()) {
+                if let Some(closing) = &mut this.closing {
                     closing.to = to;
                     cx.notify();
                 }
