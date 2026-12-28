@@ -13,7 +13,6 @@ use gpui_kit::{
 use super::{
     super::{
         Workspace,
-        conversation::initials,
         panel::{Property, priority_label},
         planning::{date_text, points_text},
     },
@@ -35,7 +34,7 @@ pub(in crate::views) const ROW: f32 = 44.;
 pub(in crate::views) struct Person {
     pub(in crate::views) user: UserId,
     pub(in crate::views) name: String,
-    pub(in crate::views) slot: Option<usize>,
+    pub(in crate::views) slot: Option<ui::Face>,
 }
 
 impl Person {
@@ -237,7 +236,7 @@ pub(in crate::views) fn nothing(
 }
 
 /// A person's initials, or a dashed "?" for nobody.
-pub(in crate::views) fn face(who: Option<&Person>, size: f32, text: f32, p: &Palette) -> Div {
+pub(in crate::views) fn face(who: Option<&Person>, size: f32, p: &Palette) -> Div {
     let page = tokens::page(p.mode);
     who.map_or_else(
         || {
@@ -251,12 +250,12 @@ pub(in crate::views) fn face(who: Option<&Person>, size: f32, text: f32, p: &Pal
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(text))
+                .text_size(px(size.mul_add(0.3, 2.)))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(page.mu2)
                 .child("?")
         },
-        |person| initials(&person.name, person.slot, size, text, p),
+        |person| ui::avatar(&person.name, person.slot, size, p),
     )
 }
 
@@ -574,5 +573,5 @@ pub(in crate::views) fn assignee(
         cx,
     )
     .rounded_full()
-    .child(face(who, 24., 9.5, p))
+    .child(face(who, 24., p))
 }

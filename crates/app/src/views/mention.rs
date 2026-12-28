@@ -11,9 +11,7 @@ use gpui_kit::{
     prelude::*,
 };
 
-use super::{
-    CONTEXT, Workspace, chat, conversation, menu, planning::issue_key, project_header::avatar_slots,
-};
+use super::{CONTEXT, Workspace, chat, menu, planning::issue_key, project_header::avatar_slots};
 use crate::{
     icons::Icon,
     scale::px,
@@ -177,7 +175,7 @@ struct Offer {
     /// What is written: "@asha", "WEB-102", or the emoji itself.
     text: String,
     /// What stands before the name in the chat.
-    face: Option<(UserId, Option<usize>)>,
+    face: Option<(UserId, Option<ui::Face>)>,
     hint: String,
     /// It tells many at once: what is written comes first, as the two differ in one word.
     shout: bool,
@@ -507,7 +505,7 @@ impl Workspace {
                     row.bg(page.hov).border_color(tokens::FOCUS_RING)
                 })
                 .when_some(offer.face, |row, (_, slot)| {
-                    row.child(conversation::initials(&offer.names, slot, 24., 9., &p))
+                    row.child(ui::avatar(&offer.names, slot, 24., &p))
                 })
                 .when(offer.shout, |row| {
                     let sign = ui::icon(Icon::AtSign, 14., page.mu);

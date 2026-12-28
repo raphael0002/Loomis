@@ -21,7 +21,7 @@ use super::{
         team,
         thread::ago,
     },
-    Person, avatar,
+    Person,
 };
 use crate::{
     components::priority,
@@ -461,7 +461,7 @@ fn properties(
     });
     let assignee = details.assignee.as_ref();
     let who = assignee.map_or("Unassigned", |who| who.name.as_str());
-    let face = assignee.map(|who| avatar(who, 22., 9., p).into_any_element());
+    let face = assignee.map(|who| ui::avatar(&who.name, who.slot, 22., p).into_any_element());
     let (due, when) = match &details.due {
         None => ("No date".to_owned(), value(None, "No date", false, &page)),
         Some((date, note, late)) => (
@@ -606,7 +606,7 @@ fn people(people: &[Speaker], p: &theme::Palette) -> Div {
             .gap(px(10.))
             .text_size(px(12.))
             .text_color(page.mu)
-            .child(avatar(&speaker.who, 28., 10., p))
+            .child(ui::avatar(&speaker.who.name, speaker.who.slot, 28., p))
             .child(
                 div()
                     .flex_1()

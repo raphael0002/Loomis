@@ -521,7 +521,7 @@ fn row(
         .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, _, cx| this.choose_place(to, cx)))
         .child(match &place.person {
-            Some(person) => person.face(26., 9.5, p),
+            Some(person) => person.face(26., p),
             None => channel_mark(place, &page),
         })
         .child(
@@ -576,7 +576,7 @@ fn quote(author: &Who, text: String, p: &Palette) -> Stateful<Div> {
                 .gap(px(6.))
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
-                .child(author.face(18., 7.5, p))
+                .child(author.face(18., p))
                 .child(author.name.clone()),
         )
         .child(

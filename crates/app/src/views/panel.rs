@@ -102,6 +102,8 @@ pub(super) enum Aim {
     WeekHours,
     /// When my day usually starts and ends.
     UsualDay,
+    /// Until when I am not to be disturbed.
+    Quiet,
     /// Which template a new issue starts from, in a project.
     NewIssue(ProjectId),
     /// The template a repeat is for, in a project.
@@ -438,6 +440,7 @@ impl Workspace {
                 | Aim::DayOff
                 | Aim::WeekHours
                 | Aim::UsualDay
+                | Aim::Quiet
                 | Aim::Restore => false,
             };
             drop(model);
@@ -708,6 +711,7 @@ impl Workspace {
             }
             Aim::Filter | Aim::Grouping | Aim::Order => spots::named("filter"),
             Aim::Dates(_) => self.reports.as_ref()?.dates_spot(),
+            Aim::Quiet => spots::named("own-picture"),
             Aim::Project(id) if self.selected == Some(*id) => spots::named("project-name"),
             _ => None,
         };
@@ -744,6 +748,7 @@ impl Workspace {
             Aim::DayHours => self.set_day_hours(value, cx),
             Aim::WeekHours => self.set_week_hours(value, cx),
             Aim::UsualDay => self.set_usual_day(value, cx),
+            Aim::Quiet => self.quiet_picked(value, cx),
             Aim::ProjectMember(project, user) => {
                 let (project, user) = (*project, *user);
                 self.set_person_project_role(project, user, value, window, cx);
@@ -894,6 +899,7 @@ impl Workspace {
             Aim::DayOff => self.typed_day_off(text, cx),
             Aim::WeekHours => self.typed_week_hours(text, cx),
             Aim::UsualDay => self.typed_usual_day(text, cx),
+            Aim::Quiet => self.quiet_typed(text, cx),
             Aim::Currency => self.typed_currency(text, window, cx),
             Aim::MilestoneTarget(id) => {
                 if let Ok(day) = text.parse() {
@@ -1102,6 +1108,7 @@ impl Workspace {
             | Value::Estimate(_)
             | Value::Minutes(_)
             | Value::UsualDay(_)
+            | Value::Quiet(_)
             | Value::EntryBillable(_)
             | Value::RemoveEntry
             | Value::Zone(_)
@@ -1259,7 +1266,7 @@ pub(super) fn render(
     );
     let meta = created(&model, issue);
     let done = category == Some(StatusCategory::Done);
-    let viewers = viewer_names(&model, issue.id);
+    let viewers = viewer_faces(&model, issue.id);
     let issue_id = issue.id;
     drop(model);
     let title = title_field(&panel.title, window, &p, cx);
@@ -1386,15 +1393,20 @@ fn made_ms(id: IssueId) -> Option<i64> {
     Some(i64::try_from(seconds).ok()? * 1000 + i64::from(nanos / 1_000_000))
 }
 
-/// Who else has the issue open, by name.
-fn viewer_names(model: &client::Model, issue: IssueId) -> Vec<String> {
-    model
-        .viewers(issue)
+/// Who else has the issue open.
+fn viewer_faces(model: &client::Model, issue: IssueId) -> Vec<(String, Option<ui::Face>)> {
+    let viewers = model.viewers(issue);
+    if viewers.is_empty() {
+        return Vec::new();
+    }
+    let slots = avatar_slots(model);
+    viewers
         .into_iter()
         .map(|user| {
-            model
+            let name = model
                 .member(user)
-                .map_or_else(|| "Someone".to_owned(), |m| m.name.clone())
+                .map_or_else(|| "Someone".to_owned(), |m| m.name.clone());
+            (name, slots.get(&user).copied())
         })
         .collect()
 }
@@ -1405,7 +1417,7 @@ fn header(
     number: &str,
     project: (String, Rgba),
     steps: bool,
-    viewers: &[String],
+    viewers: &[(String, Option<ui::Face>)],
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
@@ -1518,11 +1530,11 @@ fn footer(meta: String, done: bool, p: &theme::Palette) -> Div {
 }
 
 /// Who else has this issue open: up to three initials, the rest as "+N".
-fn viewing(names: &[String], p: &theme::Palette) -> Option<impl IntoElement> {
+fn viewing(names: &[(String, Option<ui::Face>)], p: &theme::Palette) -> Option<impl IntoElement> {
     let label = match names {
         [] => return None,
-        [one] => format!("{one} is viewing"),
-        [first, rest @ ..] => format!("{first} and {} more are viewing", rest.len()),
+        [(one, _)] => format!("{one} is viewing"),
+        [(first, _), rest @ ..] => format!("{first} and {} more are viewing", rest.len()),
     };
     let more = names.len().saturating_sub(3);
     Some(
@@ -1537,7 +1549,7 @@ fn viewing(names: &[String], p: &theme::Palette) -> Option<impl IntoElement> {
                 names
                     .iter()
                     .take(3)
-                    .map(|name| ui::avatar(name, 22., true, p)),
+                    .map(|(name, face)| ui::avatar(name, *face, 22., p)),
             )
             .when(more > 0, |row| {
                 row.child(div().text_size(px(11.)).child(format!("+{more}")))
@@ -1732,7 +1744,7 @@ fn quick_chips(
 struct Grid {
     issue: IssueId,
     /// Name and avatar slot.
-    assignee: Option<(SharedString, usize)>,
+    assignee: Option<(SharedString, ui::Face)>,
     priority: Priority,
     /// The date, how far off it is, and whether that is late.
     start: Option<String>,
@@ -1758,7 +1770,7 @@ impl Grid {
                 .map_or_else(|| "Former member".to_owned(), |m| m.name.clone());
             (
                 SharedString::from(name),
-                slots.get(&user).copied().unwrap_or(0),
+                slots.get(&user).copied().unwrap_or_default(),
             )
         });
         let due = issue.due.map(|day| {
@@ -1825,7 +1837,7 @@ impl Grid {
         let face = self
             .assignee
             .as_ref()
-            .map(|(name, slot)| face(name, *slot, p).into_any_element());
+            .map(|(name, slot)| ui::avatar(name, Some(*slot), 22., p).into_any_element());
         let assignee =
             select(Property::Assignee, "Assignee", who, face, &focus[2], p, cx).pl(px(8.));
         let flag = crate::components::priority::flag("sheet-priority", self.priority, 14., p.mode)
@@ -2097,17 +2109,6 @@ fn field(
         .bg(page.card)
         .text_color(page.tx)
         .hover(move |field| field.border_color(edge))
-}
-
-/// An avatar in a field: 22 px, in the person's colours (`Main.dc.html:224`).
-fn face(name: &str, slot: usize, p: &theme::Palette) -> Div {
-    let (fill, ink) = tokens::avatar(slot, p.mode);
-    ui::avatar(name, 22., false, p)
-        .flex_none()
-        .bg(fill)
-        .text_color(ink)
-        .text_size(px(9.))
-        .font_weight(FontWeight::SEMIBOLD)
 }
 
 /// The labels as pills, each with its remove button, then "+ Add label", which opens the labels

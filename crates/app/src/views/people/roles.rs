@@ -22,7 +22,6 @@ use super::{
     super::{
         Workspace,
         confirm::{self, Question},
-        conversation::initials,
         menu::{self, Mark, Side, Text},
         project_header::avatar_slots,
     },
@@ -856,7 +855,7 @@ fn holders(this: &Workspace, id: RoleId, p: &theme::Palette) -> Option<Stateful<
     let more = holders.len().saturating_sub(SHOWN);
     let faces = holders.iter().take(SHOWN).enumerate();
     let faces = faces.map(|(at, (user, name))| {
-        initials(name, slots.get(user).copied(), 30., 10., p)
+        ui::avatar_plain(name, slots.get(user).copied(), 30., p)
             .border_2()
             .border_color(page.card)
             .when(at > 0, |face| face.ml(px(-7.)))
@@ -916,7 +915,7 @@ fn give(
             let items = takers.into_iter().zip(rows).enumerate();
             let items: Vec<_> = items
                 .map(|(at, ((user, name, has), focus))| {
-                    let slot = slots.get(&user).copied().unwrap_or(at);
+                    let slot = slots.get(&user).map_or(at, |face| face.slot);
                     let text = Text {
                         name,
                         hint: has,

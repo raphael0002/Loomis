@@ -1065,7 +1065,7 @@ fn person_load(
         .on_click(cx.listener(move |this, _, _, cx| {
             this.show_sprint_person((!on).then_some(user), cx);
         }))
-        .child(kit::face(Some(&row.person), 28., 10., p))
+        .child(kit::face(Some(&row.person), 28., p))
         .child(
             div()
                 .flex_1()

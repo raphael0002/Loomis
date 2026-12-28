@@ -671,7 +671,7 @@ fn card(doc: &Doc, may: bool, p: &Palette, cx: &mut Context<Workspace>) -> State
                 .gap(px(7.))
                 .text_size(px(12.))
                 .text_color(page.mu)
-                .child(kit::face(doc.owner.as_ref(), 18., 7.5, p))
+                .child(kit::face(doc.owner.as_ref(), 18., p))
                 .child(format!("{} \u{b7} {}", doc.kind, doc.added())),
         );
     let selector = format!("doc-card-{}", doc.name);
@@ -852,7 +852,7 @@ fn row(
         .items_center()
         .gap(px(8.))
         .text_color(page.tx2)
-        .child(kit::face(doc.owner.as_ref(), 22., 9., line.p))
+        .child(kit::face(doc.owner.as_ref(), 22., line.p))
         .child(
             div()
                 .min_w_0()

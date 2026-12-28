@@ -817,17 +817,11 @@ fn title_line(block: &Block, tall: f32, wide: f32, page: &tokens::PageColors) ->
 /// Whose time a block is, and its project's name.
 fn foot(block: &Block, wide: f32, scene: &Scene<'_>) -> Div {
     let (name, slot) = &scene.sheet.me;
-    let (fill, ink) = tokens::avatar(*slot, scene.p.mode);
     div()
         .flex()
         .items_center()
         .gap(px(6.))
-        .child(
-            ui::avatar(name, 20., false, scene.p)
-                .bg(fill)
-                .text_color(ink)
-                .text_size(px(8.5)),
-        )
+        .child(ui::avatar_plain(name, Some(*slot), 20., scene.p))
         .when(wide >= NARROW, |foot| {
             foot.child(
                 div()

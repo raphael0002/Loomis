@@ -173,15 +173,18 @@ fn title(
     )
 }
 
-/// Each member's avatar colours by join time: `UUIDv7` ids sort in the order people joined
-/// (UX-06 D10).
-pub(super) fn avatar_slots(model: &client::Model) -> HashMap<UserId, usize> {
+/// What each member's avatar shows: their colours by join time, as `UUIDv7` ids sort in the order
+/// people joined (UX-06 D10), and their status.
+pub(super) fn avatar_slots(model: &client::Model) -> HashMap<UserId, ui::Face> {
     let mut users: Vec<UserId> = model.members().map(|m| m.user).collect();
     users.sort_unstable();
     users
         .into_iter()
         .enumerate()
-        .map(|(at, user)| (user, at))
+        .map(|(slot, user)| {
+            let presence = model.presence(user);
+            (user, ui::Face { slot, presence })
+        })
         .collect()
 }
 

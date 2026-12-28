@@ -1,7 +1,10 @@
 //! Controls in the reference's style (docs/milestones/UX-01.md), shared by every screen so they
 //! look and behave the same everywhere. Each returns an element the caller finishes: an id, a
 //! handler, focus.
+mod avatar;
 pub(crate) mod tokens;
+
+pub(crate) use avatar::{Face, avatar, avatar_on, avatar_plain, sign};
 
 use crate::scale::px;
 use gpui_kit::{
@@ -142,36 +145,6 @@ pub(crate) fn count(n: usize, p: &Palette) -> Div {
         .text_size(px(11.))
         .text_color(p.text_faint)
         .child(n.to_string())
-}
-
-/// A round avatar with `name`'s initials; `online` adds the green presence dot.
-pub(crate) fn avatar(name: &str, size: f32, online: bool, p: &Palette) -> Div {
-    div()
-        .relative()
-        .flex_none()
-        .size(px(size))
-        .rounded_full()
-        .bg(p.avatar)
-        .text_color(p.avatar_text)
-        .text_size(px(11.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(theme::initials(name))
-        .when(online, |avatar| {
-            avatar.child(
-                div()
-                    .absolute()
-                    .right(px(-1.))
-                    .bottom(px(-1.))
-                    .size(px(9.))
-                    .rounded_full()
-                    .bg(theme::LIVE)
-                    .border_2()
-                    .border_color(p.canvas),
-            )
-        })
 }
 
 /// A 36 px outlined button. The caller adds the text and the click.

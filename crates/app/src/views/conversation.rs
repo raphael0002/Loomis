@@ -38,7 +38,7 @@ pub(super) mod details;
 #[derive(Clone, PartialEq, Eq)]
 struct Person {
     name: String,
-    slot: Option<usize>,
+    slot: Option<ui::Face>,
 }
 
 /// One message: who said it, when, and where it sits in a run of messages by the same person.
@@ -110,7 +110,7 @@ pub(super) fn first_name(name: &str) -> &str {
     name.split_whitespace().next().unwrap_or(name)
 }
 
-fn person(model: &client::Model, slots: &HashMap<UserId, usize>, user: UserId) -> Person {
+fn person(model: &client::Model, slots: &HashMap<UserId, ui::Face>, user: UserId) -> Person {
     Person {
         name: model
             .member(user)
@@ -586,12 +586,9 @@ fn theirs(said: &Said, page: &tokens::PageColors, p: &theme::Palette) -> Div {
         .items_end()
         .gap(px(10.))
         .when(said.first, |row| row.mt(px(10.)))
-        .child(
-            div()
-                .size(px(28.))
-                .flex_none()
-                .when(said.last, |slot| slot.child(avatar(&said.who, 28., 10., p))),
-        )
+        .child(div().size(px(28.)).flex_none().when(said.last, |slot| {
+            slot.child(ui::avatar(&said.who.name, said.who.slot, 28., p))
+        }))
         .child(
             div()
                 .flex()
@@ -628,36 +625,6 @@ fn mine(said: &Said, page: &tokens::PageColors) -> Div {
             )
         })
         .child(bubble(said, page.pri, page.onpri))
-}
-
-/// A round avatar in `who`'s join-order colours.
-fn avatar(who: &Person, size: f32, text: f32, p: &theme::Palette) -> Div {
-    initials(&who.name, who.slot, size, text, p)
-}
-
-/// A round avatar with `name`'s initials in its join-order colours (`slot`), or the plain ones.
-pub(super) fn initials(
-    name: &str,
-    slot: Option<usize>,
-    size: f32,
-    text: f32,
-    p: &theme::Palette,
-) -> Div {
-    let (fill, ink) = slot.map_or((p.avatar, p.avatar_text), |slot| {
-        tokens::avatar(slot, p.mode)
-    });
-    div()
-        .size(px(size))
-        .flex_none()
-        .rounded_full()
-        .bg(fill)
-        .text_color(ink)
-        .text_size(px(text))
-        .font_weight(FontWeight::SEMIBOLD)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(theme::initials(name))
 }
 
 // What the composer says it answers: "Reply to Rohan, Dev…", everyone but me by first name

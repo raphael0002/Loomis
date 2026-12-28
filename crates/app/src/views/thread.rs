@@ -591,7 +591,7 @@ struct Shown {
     label: String,
     author: String,
     /// The author's avatar colours, by join order (UX-06 D10).
-    slot: usize,
+    slot: ui::Face,
     when: String,
     /// `None` once deleted.
     body: Option<String>,
@@ -610,7 +610,7 @@ fn shown(
     model: &client::Model,
     comment: &CommentRow,
     reactions: Vec<(Reaction, usize, bool)>,
-    slots: &HashMap<UserId, usize>,
+    slots: &HashMap<UserId, ui::Face>,
 ) -> Shown {
     let actor = model.actor(Some(comment.project));
     let author = member_name(model, comment.author);
@@ -628,7 +628,7 @@ fn shown(
         reply,
         label,
         author,
-        slot: slots.get(&comment.author).copied().unwrap_or(0),
+        slot: slots.get(&comment.author).copied().unwrap_or_default(),
         when,
         body: (!comment.archived).then(|| comment.body_md.clone()),
         edited: comment.edited,
@@ -1194,13 +1194,7 @@ fn comment(
     let author = shown.author.len();
     let chips = chips(id, &shown.reactions, p, cx);
     let actions = comment_actions(id, live, shown.rights, p, cx);
-    let (fill, ink) = tokens::avatar(shown.slot, p.mode);
-    let face = ui::avatar(&shown.author, 28., false, p)
-        .flex_none()
-        .bg(fill)
-        .text_color(ink)
-        .text_size(px(10.))
-        .font_weight(FontWeight::SEMIBOLD);
+    let face = ui::avatar(&shown.author, Some(shown.slot), 28., p);
     let item = control(id.as_uuid(), Role::ListItem, shown.label, focus, p)
         .key_context(CONTEXT)
         .on_action(cx.listener(move |this, _: &ReplyToComment, window, cx| {

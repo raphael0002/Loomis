@@ -23,6 +23,7 @@ use super::{
     CreateWorkspace, GoBack, GoForward, LogOut, OpenHome, OpenInbox, OpenReports, OpenTimeline,
     OpenTimesheet, ToggleTheme, Workspace,
     menu::{self, Side},
+    status,
 };
 use crate::{
     icons::Icon,
@@ -57,7 +58,7 @@ pub(super) fn rows(this: &Workspace, menu: Menu) -> (usize, usize) {
             )
         }
         Menu::Search => (5, 0),
-        Menu::Account => (3, 0),
+        Menu::Account => (status::ROWS, status::first(this)),
     }
 }
 
@@ -247,7 +248,13 @@ pub(super) fn surface(
     p: &Palette,
     cx: &Context<Workspace>,
 ) -> Stateful<Div> {
-    let walk: menu::Step = |this, forward, window, cx| this.title_menu.step(forward, window, cx);
+    let walk: menu::Step = |this, forward, window, cx| {
+        if this.title_menu.is_open(Menu::Account) {
+            status::step(this, forward, window, cx);
+        } else {
+            this.title_menu.step(forward, window, cx);
+        }
+    };
     menu::surface(id, label, width, &tokens::page(p.mode), walk, cx)
         .rounded(px(14.))
         .p(px(6.))

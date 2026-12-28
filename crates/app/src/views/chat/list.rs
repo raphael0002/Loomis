@@ -2,18 +2,18 @@
 //! (`Inbox.dc.html:85-141`).
 use std::{collections::HashMap, rc::Rc};
 
-use domain::{ChannelId, ChannelKind, MessageId, Online, UserId};
+use domain::{ChannelId, ChannelKind, MessageId, UserId};
 use gpui_kit::{
-    AnyElement, Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*,
-    transparent_black,
+    AnyElement, Div, FontWeight, Role, SharedString, Stateful, Window, component::tooltip::Tooltip,
+    div, prelude::*, transparent_black,
 };
 
 use super::{
     Room, Tab, Who, Workspace, channel_title, decisions, head,
     menus::{Act, Kind},
-    online, online_name, place_name,
+    place_name,
     talk::{client_pill, kind_icon, ringed},
-    tool, who, with_presence,
+    tool, who,
 };
 use crate::{
     icons::Icon,
@@ -27,6 +27,7 @@ use crate::{
     views::{
         people::kit,
         planning::{chat_clock_at, date_text, day_at, today},
+        status,
     },
 };
 
@@ -65,8 +66,8 @@ struct Entry {
     id: ChannelId,
     name: String,
     kind: ChannelKind,
-    /// The other person of a direct channel.
-    other: Option<(Who, Online)>,
+    /// The other person of a direct channel, and their status in words.
+    other: Option<(Who, String)>,
     unread: usize,
     /// There are more unread than this device holds.
     more: bool,
@@ -84,7 +85,7 @@ impl Entry {
     fn label(&self) -> String {
         let mut label = self.name.clone();
         match &self.other {
-            Some((_, online)) => label.extend([", ", online_name(*online)]),
+            Some((_, status)) => label.extend([", ", status]),
             None if self.kind == ChannelKind::Client => {
                 label.push_str(", a client can see this channel");
             }
@@ -145,7 +146,7 @@ impl Listed {
     }
 }
 
-pub(super) fn read(model: &client::Model, slots: &HashMap<UserId, usize>) -> Listed {
+pub(super) fn read(model: &client::Model, slots: &HashMap<UserId, ui::Face>) -> Listed {
     let unread = model.unread_channels();
     let entry = |row: &protocol::ChannelRow| {
         let waits = unread.get(&row.id).copied().unwrap_or_default();
@@ -154,7 +155,10 @@ pub(super) fn read(model: &client::Model, slots: &HashMap<UserId, usize>) -> Lis
             id: row.id,
             name: channel_title(model, row),
             kind: row.kind,
-            other: other.map(|user| (who(model, slots, user), online(model, user))),
+            other: other.map(|user| {
+                let status = status::line(&model.status(user));
+                (who(model, slots, user), status)
+            }),
             unread: waits.messages.max(waits.to_me),
             more: waits.more,
             to_me: waits.to_me > 0 || other.is_some(),
@@ -466,6 +470,7 @@ fn row(
     let page = tokens::page(p.mode);
     let unread = entry.unread > 0;
     let behind = if open { page.on } else { page.pane };
+    let tip = (entry.other.as_ref()).map(|(_, status)| SharedString::from(status.clone()));
     div()
         .child(
             div()
@@ -489,14 +494,14 @@ fn row(
                 .when(open, |row| row.bg(page.on))
                 .when(!open, |row| row.hover(move |row| row.bg(page.hov)))
                 .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
+                .when_some(tip, |row, tip| {
+                    row.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_channel(id, window, cx);
                 }))
                 .child(match &entry.other {
-                    Some((who, online)) => {
-                        with_presence(who.face(24., 9., p), *online, behind, &page)
-                            .into_any_element()
-                    }
+                    Some((who, _)) => who.face_on(24., behind, p).into_any_element(),
                     None => ui::icon(kind_icon(entry.kind, entry.voice), 15., page.mu).into_any_element(),
                 })
                 .child(
@@ -555,7 +560,7 @@ fn talker(user: UserId, who: &Who, speaks: bool, p: &Palette) -> Stateful<Div> {
         .flex()
         .items_center()
         .gap(px(7.))
-        .child(ringed(who.face(20., 7.6, p), speaks, &page))
+        .child(ringed(who.face(20., p), speaks, &page))
         .child(
             div()
                 .flex_1()
@@ -643,7 +648,7 @@ fn brief_row(brief: &Brief, saved: bool, p: &Palette, cx: &mut Context<Workspace
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.go_to_message(id, window, cx);
                 }))
-                .child(brief.who.face(32., 11., p))
+                .child(brief.who.face(32., p))
                 .child(
                     div()
                         .flex_1()

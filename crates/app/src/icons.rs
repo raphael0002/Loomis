@@ -215,6 +215,11 @@ icons! {
     StatusCanceled => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2"/><path d="M9.5 9.5l5 5M14.5 9.5l-5 5" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round"/>"##;
     PriorityFlag => raw "0 0 24 24", r##"<path d="M5 21V4" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round"/><path d="M5 4h12l-2.5 4.5L17 13H5z" fill="#000"/>"##;
     Dot => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="12" fill="#000"/>"##;
+    // The signs of a status; online is `Dot`. The phone and the bar are cut out of the disc.
+    PresenceAway => fill "M10.8 0.1A12 12 0 1 0 23.9 13.2A9.3 9.3 0 0 1 10.8 0.1z";
+    PresenceInCall => raw "0 0 24 24", r##"<path fill="#000" fill-rule="evenodd" d="M12 0a12 12 0 1 0 0 24a12 12 0 1 0 0-24zM19 15.4v2.1a1.4 1.4 0 0 1-1.5 1.4a13.9 13.9 0 0 1-6-2.2a13.7 13.7 0 0 1-4.2-4.2a13.9 13.9 0 0 1-2.2-6.1A1.4 1.4 0 0 1 6.5 5h2.1a1.4 1.4 0 0 1 1.4 1.2a9 9 0 0 0 .5 2a1.4 1.4 0 0 1-.3 1.4l-.9 1a11.2 11.2 0 0 0 4.2 4.2l.9-.9a1.4 1.4 0 0 1 1.5-.3a9 9 0 0 0 2 .5A1.4 1.4 0 0 1 19 15.4z"/>"##;
+    PresenceBusy => raw "0 0 24 24", r##"<path fill="#000" fill-rule="evenodd" d="M12 0a12 12 0 1 0 0 24a12 12 0 1 0 0-24zM7 9.5h10a2.5 2.5 0 0 1 0 5H7a2.5 2.5 0 0 1 0-5z"/>"##;
+    PresenceOffline => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="9.5" fill="none" stroke="#000" stroke-width="5"/>"##;
 }
 
 #[cfg(test)]

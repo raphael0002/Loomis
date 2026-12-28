@@ -17,13 +17,16 @@ use super::{
 use crate::{
     components::charts::card::{card, card_head, none},
     theme,
-    ui::tokens::{self, PageColors},
+    ui::{
+        self,
+        tokens::{self, PageColors},
+    },
 };
 
 /// A person with work in progress in the project.
 pub(super) struct Person {
     name: String,
-    slot: usize,
+    slot: ui::Face,
     here: usize,
     /// In every project this viewer reads.
     total: usize,
@@ -178,7 +181,7 @@ pub(super) fn people(project: Option<ProjectId>, model: &client::Model) -> Vec<P
             name: model
                 .member(user)
                 .map_or_else(|| "Former member".to_owned(), |m| m.name.clone()),
-            slot: slots.get(&user).copied().unwrap_or(0),
+            slot: slots.get(&user).copied().unwrap_or_default(),
             here,
             total,
         })
@@ -450,7 +453,6 @@ fn person_row(at: usize, person: &Person, one: bool, p: &theme::Palette) -> Stat
     } else {
         format!("{here} of {WIP_LIMIT}")
     };
-    let (face, ink) = tokens::avatar(person.slot, p.mode);
     let slots = (0..WIP_LIMIT).map(|slot| {
         let colour = if slot < here {
             if full { tokens::MARK_DOING } else { page.acc }
@@ -488,20 +490,7 @@ fn person_row(at: usize, person: &Person, one: bool, p: &theme::Palette) -> Stat
         .flex()
         .items_center()
         .gap(px(11.))
-        .child(
-            div()
-                .flex_none()
-                .size(px(28.))
-                .rounded_full()
-                .bg(face)
-                .text_color(ink)
-                .text_size(px(10.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(theme::initials(&person.name)),
-        )
+        .child(ui::avatar(&person.name, Some(person.slot), 28., p))
         .child(
             div()
                 .flex_1()

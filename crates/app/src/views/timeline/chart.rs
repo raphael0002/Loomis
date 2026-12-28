@@ -12,7 +12,6 @@ use gpui_kit::{
 use super::{
     super::{
         Workspace,
-        conversation::initials,
         planning::{LONG_MONTHS, weekday},
         project_header::avatar_slots,
         sprints::kit::Person,
@@ -1081,7 +1080,7 @@ fn task_bar(
         .filter_map(|user| scene.people.get(user))
         .enumerate()
         .map(|(n, person)| {
-            initials(&person.name, person.slot, 24., 8.5, scene.p)
+            ui::avatar(&person.name, person.slot, 24., scene.p)
                 .font_weight(FontWeight::BOLD)
                 .border_2()
                 .border_color(colour)

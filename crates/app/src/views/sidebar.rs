@@ -19,10 +19,10 @@ use gpui_kit::{
 };
 
 use super::{
-    ColumnLeft, ColumnRight, CreateIssue, CreateWorkspace, LogOut, OpenHome, OpenInbox,
-    OpenInsights, OpenMyIssues, OpenPeople, OpenReports, OpenTimesheet, OpenWork, ToggleSidebar,
-    ToggleTheme, Workspace, menu,
+    ColumnLeft, ColumnRight, CreateIssue, CreateWorkspace, OpenHome, OpenInbox, OpenInsights,
+    OpenMyIssues, OpenPeople, OpenReports, OpenTimesheet, OpenWork, ToggleSidebar, Workspace,
     mine::Kind,
+    status,
     title_bar::{self, Menu},
     workspaces::Space,
 };
@@ -1086,7 +1086,7 @@ fn account(this: &Workspace, p: &theme::Palette, cx: &mut Context<Workspace>) ->
     let t = tokens::sidebar(p.mode);
     let open = this.title_menu.is_open(Menu::Account);
     let (hov, ring) = (t.hov, tokens::FOCUS_RING);
-    let avatar = profile_avatar(this, 30., p);
+    let avatar = profile_avatar(this, 30., t.bg, p);
     let label = account_label(this);
     // The 1 px focus border comes out of the design's 7 x 8 padding, so the row stays 44 px.
     let row = div()
@@ -1150,35 +1150,27 @@ fn account(this: &Workspace, p: &theme::Palette, cx: &mut Context<Workspace>) ->
         )
 }
 
-/// The signed-in person's avatar in the design's `av` and `avFg`, with the 9 px presence dot
-/// ringed in the sidebar's background: green online, grey otherwise.
-fn profile_avatar(this: &Workspace, size: f32, p: &theme::Palette) -> Div {
+/// The signed-in person's avatar in the design's `av` and `avFg`, on `behind`.
+fn profile_avatar(this: &Workspace, size: f32, behind: Rgba, p: &theme::Palette) -> Div {
     let t = tokens::sidebar(p.mode);
-    ui::avatar(&this.user_name, size, false, p)
+    let presence = {
+        let model = this.engine.model();
+        model.presence(model.me())
+    };
+    let face = ui::Face { slot: 0, presence };
+    ui::avatar_on(&this.user_name, Some(face), size, behind, p)
         .bg(t.av)
         .text_color(t.av_fg)
-        .child(
-            div()
-                .absolute()
-                .right(px(-1.))
-                .bottom(px(-1.))
-                .size(px(9.))
-                .rounded_full()
-                .bg(if online(this) { t.presence } else { t.mu2 })
-                .border_2()
-                .border_color(t.bg),
-        )
+        .child(spots::name("own-picture"))
 }
 
-/// Whether the server hears this window.
-fn online(this: &Workspace) -> bool {
-    this.engine.watch().borrow().connection == client::Connection::Online
-}
-
-/// Says what the avatar's dot shows, for those who cannot see it.
+/// Says what the avatar's sign shows, for those who cannot see it.
 fn account_label(this: &Workspace) -> String {
-    let offline = if online(this) { "" } else { ", offline" };
-    format!("Account menu for {}{offline}", this.user_name)
+    format!(
+        "Account menu for {}, {}",
+        this.user_name,
+        status::own_words(this)
+    )
 }
 
 /// The signed-in person's email, once their row is here.
@@ -1188,69 +1180,10 @@ fn my_email(this: &Workspace) -> Option<SharedString> {
     Some(me.email.clone().into())
 }
 
-/// The account menu over its button: who is signed in, then Settings, the theme and Sign out. The
-/// design does not draw it; it takes the title bar menus' look (UX-07 item 14).
+/// The card over this person's own picture.
 fn account_menu(this: &Workspace, p: &theme::Palette, cx: &Context<Workspace>) -> Div {
-    let page = tokens::page(p.mode);
-    let (theme_icon, theme_name) = match p.mode {
-        theme::Mode::Light => (Icon::Moon, "Dark theme"),
-        theme::Mode::Dark => (Icon::Sun, "Light theme"),
-    };
-    let who = div()
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .px(px(8.))
-        .pt(px(8.))
-        .pb(px(4.))
-        .child(profile_avatar(this, 36., p))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(this.user_name.clone()),
-                )
-                .children(my_email(this).map(|email| {
-                    div()
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(page.mu)
-                        .child(email)
-                })),
-        );
-    let row = |at, what, key, action: Box<dyn gpui_kit::Action>| {
-        title_bar::menu_row(this, at, what, key, p, action, cx)
-    };
-    let panel = title_bar::surface("account-menu", "Account", 256., p, cx)
-        .child(who)
-        .child(title_bar::rule(p))
-        .child(row(
-            0,
-            ("account-settings", Icon::Settings, "Settings"),
-            hint("Ctrl+Shift+M"),
-            Box::new(OpenPeople),
-        ))
-        .child(row(
-            1,
-            ("account-theme", theme_icon, theme_name),
-            hint("Ctrl+Shift+L"),
-            Box::new(ToggleTheme),
-        ))
-        .child(title_bar::rule(p))
-        .child(row(
-            2,
-            ("sign-out", Icon::LogOut, "Sign out"),
-            "",
-            Box::new(LogOut),
-        ));
-    menu::over(panel)
+    let face = profile_avatar(this, 36., tokens::page(p.mode).menu, p);
+    status::card(this, face, p, cx)
 }
 
 /// The right edge: drag to resize, or focus it and use Left and Right.

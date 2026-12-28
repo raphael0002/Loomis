@@ -806,7 +806,7 @@ fn person_row(
         .hover(move |row| row.bg(hov))
         .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, _, cx| this.choose_person(user, cx)))
-        .child(person.face(26., 9.5, p))
+        .child(person.face(26., p))
         .child(
             div()
                 .flex_1()

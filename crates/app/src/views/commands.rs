@@ -30,6 +30,10 @@ use super::{
         OpenDecisions, PinMessage, ReplyInThread, SaveMessage, SearchMessages, ShareMessage,
         ToggleDetails, UnreadFromHere, WriteMessage,
     },
+    status::{
+        AppearOffline, BeAutomatic, BeAway, QuietHalfHour, QuietHour, QuietTomorrow, QuietTwoHours,
+        QuietUntil, WriteStatus,
+    },
 };
 
 /// Where a command's keys work.
@@ -81,7 +85,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 146] = [
+pub(super) static COMMANDS: [Command; 155] = [
     command!("Create task", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Import tasks", ImportTasks, ["alt-i"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
@@ -228,10 +232,33 @@ pub(super) static COMMANDS: [Command; 146] = [
     command!("Repeat a template", OpenRepeat, ["r"], scope: Triage, listed: true),
     command!("Send to Triage", SendToTriage, ["ctrl-shift-t"], scope: Free, listed: true),
     command!("Save as template", SaveAsTemplate, ["ctrl-alt-t"], scope: Free, listed: true),
+    command!("Do not disturb 30 min", QuietHalfHour, ["q 3"], scope: Free, listed: true),
+    command!("Do not disturb 1 h", QuietHour, ["q 1"], scope: Free, listed: true),
+    command!("Do not disturb 2 h", QuietTwoHours, ["q 2"], scope: Free, listed: true),
+    command!("Do not disturb until tomorrow", QuietTomorrow, ["q t"], scope: Free, listed: true),
+    command!("Do not disturb until…", QuietUntil, ["q u"], scope: Free, listed: true),
+    command!("Set yourself as away", BeAway, ["q w"], scope: Free, listed: true),
+    command!("Appear offline", AppearOffline, ["q o"], scope: Free, listed: true),
+    command!("Set your status to automatic", BeAutomatic, ["q a"], scope: Free, listed: true),
+    command!("Write what you are up to", WriteStatus, ["q s"], scope: Free, listed: true),
 ];
 
 /// The commands Settings lists under each heading; every other listed one is under Tasks.
-const HEADINGS: [(&str, &[&str]); 5] = [
+const HEADINGS: [(&str, &[&str]); 6] = [
+    (
+        "Your status",
+        &[
+            "Do not disturb 30 min",
+            "Do not disturb 1 h",
+            "Do not disturb 2 h",
+            "Do not disturb until tomorrow",
+            "Do not disturb until…",
+            "Set yourself as away",
+            "Appear offline",
+            "Set your status to automatic",
+            "Write what you are up to",
+        ],
+    ),
     (
         "Go to",
         &[

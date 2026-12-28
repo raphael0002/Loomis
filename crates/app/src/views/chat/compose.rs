@@ -9,8 +9,8 @@ use std::{
 use client::{Connection, Draft};
 use domain::{
     AttachmentId, CHAT_FILE_MAX_BYTES, ChannelId, FILES_PER_MESSAGE_MAX, IssueId, MessageId,
-    PROGRAM_HEAD, SHOUT_ASKS_ABOVE, Shout, UserId, is_program, mention_handle, mention_handles,
-    message_text,
+    PROGRAM_HEAD, Presence, SHOUT_ASKS_ABOVE, Shout, UserId, is_program, mention_handle,
+    mention_handles, message_text,
 };
 use gpui_kit::{
     AnyElement, App, BoxShadow, ClipboardEntry, ClipboardItem, Div, Entity, FocusHandle, Focusable,
@@ -48,6 +48,7 @@ use crate::{
         mention,
         people::kit,
         planning::{issue_key, size_text},
+        status,
     },
 };
 
@@ -183,7 +184,7 @@ pub(in crate::views) fn told(model: &client::Model, channel: ChannelId, shout: S
     let members = model.channel_members(channel).into_iter();
     let others = members.filter(|user| *user != model.me());
     others
-        .filter(|user| shout.reaches(model.online(*user)))
+        .filter(|user| shout.reaches(model.presence(*user)))
         .count()
 }
 
@@ -1035,6 +1036,7 @@ impl Workspace {
             _ => None,
         });
         let holds = composer.bar.clone();
+        let quiet = quiet_reader(&self.engine.model(), place.0);
         let drawn = {
             let page = tokens::page(p.mode);
             let answers = answers
@@ -1046,31 +1048,37 @@ impl Workspace {
             let glow = BoxShadow::new(px(0.), px(0.), tokens::FOCUS_RING.opacity(0.15).into())
                 .spread_radius(px(3.));
             let field = field(place, side, &input, &state, &page, cx);
-            div().flex_none().px(px(16.)).pb(px(16.)).child(
-                div()
-                    .debug_selector(move || key.to_string())
-                    .rounded(px(14.))
-                    .border_1()
-                    .border_color(if state.focused { page.acc } else { page.b2 })
-                    .bg(page.card)
-                    .when(state.focused, |card| card.shadow(vec![glow]))
-                    .children(answers)
-                    .when(!files.is_empty() || card.is_some(), |column| {
-                        column.child(
-                            div()
-                                .pt(px(10.))
-                                .px(px(10.))
-                                .flex()
-                                .flex_wrap()
-                                .gap(px(8.))
-                                .children(card)
-                                .children(files),
-                        )
-                    })
-                    .child(field)
-                    .child(tools(place, side, &state, p, cx))
-                    .children(format),
-            )
+            let quiet = quiet.map(|words| quiet_line(words, p));
+            div()
+                .flex_none()
+                .px(px(16.))
+                .pb(px(16.))
+                .children(quiet)
+                .child(
+                    div()
+                        .debug_selector(move || key.to_string())
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(if state.focused { page.acc } else { page.b2 })
+                        .bg(page.card)
+                        .when(state.focused, |card| card.shadow(vec![glow]))
+                        .children(answers)
+                        .when(!files.is_empty() || card.is_some(), |column| {
+                            column.child(
+                                div()
+                                    .pt(px(10.))
+                                    .px(px(10.))
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(px(8.))
+                                    .children(card)
+                                    .children(files),
+                            )
+                        })
+                        .child(field)
+                        .child(tools(place, side, &state, p, cx))
+                        .children(format),
+                )
         };
         if let Some(id) = unknown {
             self.ask_original(id, cx);
@@ -1100,6 +1108,45 @@ struct State {
     tight: bool,
     label: SharedString,
     send: FocusHandle,
+}
+
+/// That the other person of a direct conversation is not to be disturbed, and until when.
+fn quiet_reader(model: &client::Model, channel: ChannelId) -> Option<String> {
+    let shown = model.status(model.direct_with(channel)?);
+    (shown.presence == Presence::DoNotDisturb).then(|| status::words(&shown))
+}
+
+/// Said before one writes: nothing will sound over there.
+fn quiet_line(words: String, p: &Palette) -> impl IntoElement + use<> {
+    let page = tokens::page(p.mode);
+    let label = format!("{words}. Your message waits in their Inbox without a sound.");
+    let line = div()
+        .id("chat-quiet")
+        .debug_selector(|| "chat-quiet".to_owned())
+        .role(Role::Status)
+        .aria_label(label)
+        .px(px(4.))
+        .pb(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(7.))
+        .text_size(px(12.5))
+        .child(ui::sign(Presence::DoNotDisturb, 11., p.mode))
+        .child(
+            div()
+                .flex_none()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(page.tx)
+                .child(words),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(page.mu)
+                .child("Your message waits without a sound."),
+        );
+    motion::enter("chat-quiet-in", line, gpui_kit::Styled::opacity)
 }
 
 /// "Replying to Aisha", whether she is told, and a cross that gives the reply up.

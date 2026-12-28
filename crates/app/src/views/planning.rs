@@ -117,6 +117,15 @@ pub(super) fn ms_at(day: Day, minute: u16) -> Option<i64> {
     Some(at.ok()?.timestamp().as_millisecond())
 }
 
+/// "Until tomorrow" is over at eight in the morning, in minutes.
+const MORNING: u16 = 8 * 60;
+
+/// When the morning after `now_ms` begins.
+pub(super) fn morning_after(now_ms: i64) -> i64 {
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+    ms_at(day_at(now_ms).plus(1), MORNING).unwrap_or(now_ms + DAY_MS)
+}
+
 /// Now in the workspace's time zone; this computer's before the first sync.
 pub(super) fn now() -> jiff::ZonedDateTime {
     zoned(jiff::Timestamp::from_millisecond(client::now_ms()).unwrap_or_default())

@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use domain::{AttachmentId, ChannelId, IssueId, MessageId, NotificationId, Notify, Online, UserId};
+use domain::{AttachmentId, ChannelId, IssueId, MessageId, NotificationId, Notify, UserId};
 use gpui_kit::{
     AnyElement, Bounds, Div, Entity, FocusHandle, Focusable, FontWeight, Image, KeyBinding, Pixels,
     Rgba, Role, SharedString, Stateful, Subscription, Task, Window, actions,
@@ -106,9 +106,6 @@ const ROOMY: f32 = 1_100.;
 /// Said of a message the server has not got.
 const GONE: &str = "That message is not here. It may have been deleted.";
 
-/// Away once the window has been out of sight this long.
-const AWAY: Duration = Duration::from_mins(5);
-
 pub(super) fn bindings() -> [KeyBinding; 7] {
     // Elsewhere Ctrl+B switches between list and board.
     let writes = Some("ChatText > Input");
@@ -157,11 +154,11 @@ impl Side {
         }
     }
 
-    /// The size of a face beside its messages, and of the letters in it.
-    const fn face(self) -> (f32, f32) {
+    /// The size of a face beside its messages.
+    const fn face(self) -> f32 {
         match self {
-            Self::Log => (36., 12.),
-            Self::Thread => (30., 10.5),
+            Self::Log => 36.,
+            Self::Thread => 30.,
         }
     }
 
@@ -198,7 +195,7 @@ pub(super) struct Chat {
     found: Option<(u64, String, Rc<Vec<list::Brief>>)>,
     /// The channels on the screen, in order, for the arrows.
     shown: Vec<ChannelId>,
-    slots: HashMap<UserId, usize>,
+    slots: HashMap<UserId, ui::Face>,
     log: talk::Log,
     answers: talk::Log,
     /// The decision log, while it stands in the conversation's place.
@@ -273,7 +270,7 @@ pub(super) type Counted = Cell<Option<(u64, Counts)>>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Who {
     name: String,
-    slot: Option<usize>,
+    slot: Option<ui::Face>,
 }
 
 impl Who {
@@ -281,52 +278,23 @@ impl Who {
         conversation::first_name(&self.name)
     }
 
-    fn face(&self, size: f32, text: f32, p: &Palette) -> Div {
-        conversation::initials(&self.name, self.slot, size, text, p)
+    fn face(&self, size: f32, p: &Palette) -> Div {
+        ui::avatar(&self.name, self.slot, size, p)
+    }
+
+    /// `face` on something that is not a card.
+    fn face_on(&self, size: f32, behind: Rgba, p: &Palette) -> Div {
+        ui::avatar_on(&self.name, self.slot, size, behind, p)
     }
 }
 
-fn who(model: &client::Model, slots: &HashMap<UserId, usize>, user: UserId) -> Who {
+fn who(model: &client::Model, slots: &HashMap<UserId, ui::Face>, user: UserId) -> Who {
     Who {
         name: model
             .member(user)
             .map_or_else(|| "Former member".to_owned(), |m| m.name.clone()),
         slot: slots.get(&user).copied(),
     }
-}
-
-/// `face` with a dot for someone at their computer, away from it, or gone; `behind` is what the
-/// face stands on.
-fn with_presence(face: Div, online: Online, behind: Rgba, page: &PageColors) -> Div {
-    let colour = match online {
-        Online::Active => tokens::ACTIVE,
-        Online::Away => tokens::AWAY,
-        Online::Offline => page.b4,
-    };
-    div().relative().flex_none().child(face).child(
-        div()
-            .absolute()
-            .right(px(-1.))
-            .bottom(px(-1.))
-            .size(px(9.))
-            .rounded_full()
-            .border_2()
-            .border_color(behind)
-            .bg(colour),
-    )
-}
-
-const fn online_name(online: Online) -> &'static str {
-    match online {
-        Online::Active => "Active now",
-        Online::Away => "Away",
-        Online::Offline => "Offline",
-    }
-}
-
-/// Whether `user` is at their computer.
-fn online(model: &client::Model, user: UserId) -> Online {
-    model.online(user)
 }
 
 /// "#design", or the other person's name.
@@ -912,23 +880,6 @@ impl Workspace {
         }
         self.follow_logs(version, window, cx);
         self.follow_typing(cx);
-    }
-
-    /// The window comes to the front or leaves it: messages count as read only in front, and
-    /// others see this person as away after a while.
-    /// Wherever they are in the app: their phone stays quiet until then.
-    pub(super) fn window_seen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.away = if window.is_window_active() {
-            self.engine.set_away(false);
-            None
-        } else {
-            Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(AWAY).await;
-                // The window may be gone, and this person with it.
-                let _ = this.update(cx, |this, _| this.engine.set_away(true));
-            }))
-        };
-        cx.notify();
     }
 
     /// Whether `message` is on the screen already.

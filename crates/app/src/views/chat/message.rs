@@ -237,7 +237,7 @@ fn one_line(said: &Said) -> String {
 /// What a reply to message `id` shows of it.
 pub(super) fn replied_to(
     model: &client::Model,
-    slots: &HashMap<UserId, usize>,
+    slots: &HashMap<UserId, ui::Face>,
     id: MessageId,
 ) -> Original {
     match model.message(id) {
@@ -248,7 +248,11 @@ pub(super) fn replied_to(
 }
 
 /// `first` in a line; without text it is called a photo or a file.
-fn quoted(model: &client::Model, slots: &HashMap<UserId, usize>, first: &MessageRow) -> Original {
+fn quoted(
+    model: &client::Model,
+    slots: &HashMap<UserId, ui::Face>,
+    first: &MessageRow,
+) -> Original {
     Original::Here {
         id: first.id,
         who: who(model, slots, first.author),
@@ -263,7 +267,7 @@ fn quoted(model: &client::Model, slots: &HashMap<UserId, usize>, first: &Message
 /// The message `message` replies to.
 fn original(
     model: &client::Model,
-    slots: &HashMap<UserId, usize>,
+    slots: &HashMap<UserId, ui::Face>,
     message: &MessageRow,
 ) -> Option<Original> {
     Some(match model.replied(message) {
@@ -274,7 +278,11 @@ fn original(
     })
 }
 
-fn reading(model: &client::Model, slots: &HashMap<UserId, usize>, message: &MessageRow) -> Reading {
+fn reading(
+    model: &client::Model,
+    slots: &HashMap<UserId, ui::Face>,
+    message: &MessageRow,
+) -> Reading {
     let shared = message.shared.as_ref();
     Reading {
         text: rich(model, &message.text, &message.mentions, message.shout),
@@ -318,7 +326,11 @@ fn names_of(names: Vec<String>) -> String {
     }
 }
 
-fn card(model: &client::Model, slots: &HashMap<UserId, usize>, issue: &IssueRow) -> Option<Card> {
+fn card(
+    model: &client::Model,
+    slots: &HashMap<UserId, ui::Face>,
+    issue: &IssueRow,
+) -> Option<Card> {
     let state = model.states().find(|state| state.id == issue.state)?;
     let done = matches!(
         state.category,
@@ -631,7 +643,7 @@ fn reply_line(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let page = tokens::page(p.mode);
-    let face = side.face().0;
+    let face = side.face();
     let curve = div().w(px(face)).h_full().flex_none().relative().child(
         div()
             .absolute()
@@ -703,7 +715,7 @@ fn reply_line(
                 cx.stop_propagation();
                 this.jump_from((side, id), first, window, cx);
             }))
-            .child(who.face(16., 7., p))
+            .child(who.face(16., p))
             .child(
                 div()
                     .flex_none()
@@ -801,7 +813,7 @@ fn event(
         .on_mouse_down(MouseButton::Right, menu_on_right(spot, cx))
         .child(
             div()
-                .w(px(side.face().0))
+                .w(px(side.face()))
                 .flex_none()
                 .flex()
                 .justify_center()
@@ -963,9 +975,9 @@ fn body(
     cx: &mut Context<Workspace>,
 ) -> (AnyElement, Div) {
     let page = tokens::page(p.mode);
-    let (face, face_text) = spot.0.face();
+    let face = spot.0.face();
     let left = if head {
-        shown.who.face(face, face_text, p).into_any_element()
+        shown.who.face(face, p).into_any_element()
     } else {
         div()
             .w(px(face))
@@ -1514,7 +1526,7 @@ fn task_card(
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .child(who.face(20., 8., p))
+                        .child(who.face(20., p))
                         .child(who.name.clone())
                 }))
                 .child(div().text_color(due).child(card.due.clone())),
@@ -1636,7 +1648,7 @@ fn answers(shown: &Shown, p: &Palette, cx: &mut Context<Workspace>) -> Option<Di
             .border_2()
             .border_color(page.bg)
             .when(at > 0, |face| face.ml(px(-6.)))
-            .child(person.face(20., 8., p))
+            .child(person.face(20., p))
     });
     let button = div()
         .id(SharedString::from(format!("chat-replies-{id}")))

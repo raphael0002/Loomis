@@ -195,6 +195,7 @@ impl Workspace {
             | Value::Estimate(_)
             | Value::Minutes(_)
             | Value::UsualDay(_)
+            | Value::Quiet(_)
             | Value::EntryBillable(_)
             | Value::RemoveEntry
             | Value::Zone(_)
@@ -230,6 +231,7 @@ impl Workspace {
             | Value::Estimate(_)
             | Value::Minutes(_)
             | Value::UsualDay(_)
+            | Value::Quiet(_)
             | Value::EntryBillable(_)
             | Value::RemoveEntry
             | Value::Zone(_)
@@ -697,7 +699,7 @@ impl Workspace {
                         || self.view.filter.assignees.contains(&Some(m.user))
                 })
                 .map(|m| {
-                    let slot = slots.get(&m.user).copied().unwrap_or(0);
+                    let slot = slots.get(&m.user).copied().unwrap_or_default();
                     (slot, m.user, SharedString::from(m.name.clone()))
                 })
                 .collect();
@@ -736,7 +738,7 @@ impl Workspace {
 pub(super) struct MenuRow {
     user: UserId,
     name: SharedString,
-    slot: usize,
+    slot: ui::Face,
     focus: FocusHandle,
 }
 
@@ -755,7 +757,6 @@ fn menu_row(
         .next()
         .unwrap_or_default()
         .to_lowercase();
-    let (fill, ink) = tokens::avatar(row.slot, p.mode);
     let ticked = if on { Toggled::True } else { Toggled::False };
     menu::row(
         ("filter-person", at),
@@ -769,13 +770,7 @@ fn menu_row(
     .h(px(34.))
     .px(px(7.))
     .py_0()
-    .child(
-        ui::avatar(&row.name, 22., false, p)
-            .bg(fill)
-            .text_color(ink)
-            .text_size(px(9.5))
-            .font_weight(FontWeight::SEMIBOLD),
-    )
+    .child(ui::avatar(&row.name, Some(row.slot), 22., p))
     .child(div().flex_1().child(row.name))
     .child(list::tick_box(ticked, &page))
     .on_click(cx.listener(move |this, _, _, cx| {

@@ -15,7 +15,6 @@ use protocol::{BudgetKind, ExpenseRow, Report};
 use super::{
     super::{
         Workspace,
-        conversation::initials,
         insights::split::{self, Split},
         people::{
             Section,
@@ -141,7 +140,7 @@ struct Finance {
 struct Rated {
     user: UserId,
     name: String,
-    slot: Option<usize>,
+    slot: Option<ui::Face>,
     rate: Option<(RateId, domain::Rate)>,
 }
 
@@ -1290,7 +1289,7 @@ fn rates_card(
             focus.as_ref().filter(|_| shown.may.rates),
             &page,
         )
-        .child(initials(&person.name, person.slot, 28., 10.5, p))
+        .child(ui::avatar(&person.name, person.slot, 28., p))
         .child(two_lines(medium(person.name.clone()), more, &page))
         .child(
             div()

@@ -7,6 +7,7 @@ mod chrome;
 mod components;
 mod export;
 mod icons;
+mod idle;
 mod keys;
 mod links;
 mod motion;
@@ -276,6 +277,7 @@ fn main() {
     app.run(move |cx| {
         theme::init(cx);
         views::bind_keys(cx);
+        idle::start();
         tray::install(cx);
         #[cfg(target_os = "macos")]
         app_menu::install(cx);

@@ -14,7 +14,6 @@ use protocol::{AuditEntry, AuditKind, AuditPage, AuditQuery};
 use super::{
     super::{
         Workspace,
-        conversation::initials,
         planning::{chat_clock_at, date_text, day_at, today},
         project_header::avatar_slots,
     },
@@ -318,7 +317,7 @@ fn table(
 fn row(
     at: usize,
     entry: &AuditEntry,
-    (name, slot): (Option<&str>, Option<usize>),
+    (name, slot): (Option<&str>, Option<ui::Face>),
     narrow: bool,
     p: &Palette,
     page: &PageColors,
@@ -335,7 +334,7 @@ fn row(
     let label = format!("{when}, {who}: {}{after}", entry.what);
     let cell = |text: String| div().min_w_0().truncate().child(text);
     let hov = page.row_hov;
-    let face = name.map(|name| initials(name, slot, 24., 9., p));
+    let face = name.map(|name| ui::avatar(name, slot, 24., p));
     let what = div().min_w_0().child(entry.what.clone());
     let row = div()
         .id(SharedString::from(format!("audit-{}", entry.id)))

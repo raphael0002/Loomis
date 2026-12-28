@@ -854,7 +854,6 @@ fn finished_cell(line: &ProjectLine, p: &theme::Palette) -> Option<Div> {
 fn faces(line: &ProjectLine, p: &theme::Palette, cx: &mut Context<Workspace>) -> Div {
     let look = team::Look {
         size: 22.,
-        text: 8.4,
         ring: tokens::page(p.mode).card,
     };
     let project = line.id;

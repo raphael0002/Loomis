@@ -463,7 +463,7 @@ fn row(this: &mut Workspace, at: usize, cx: &mut Context<Workspace>) -> Option<A
         "{} {}, {}: {}. {}",
         decision.who.name, decision.place, decision.written, decision.text, decision.decided
     );
-    let face = decision.who.face(32., 11., &p);
+    let face = decision.who.face(32., &p);
     let row = div()
         .id(row_name(id))
         .debug_selector(|| "decision".to_owned())

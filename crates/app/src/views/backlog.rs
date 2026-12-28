@@ -1431,7 +1431,9 @@ fn by_person(items: &[Item], p: &Palette) -> Vec<(String, u32, Rgba)> {
             who.map_or_else(
                 || ("Unassigned".to_owned(), points, page.mu2),
                 |person| {
-                    let ink = person.slot.map_or(page.mu2, tokens::person);
+                    let ink = person
+                        .slot
+                        .map_or(page.mu2, |face| tokens::person(face.slot));
                     (person.first_name(), points, ink)
                 },
             )
