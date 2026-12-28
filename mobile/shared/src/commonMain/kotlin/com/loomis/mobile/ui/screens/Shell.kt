@@ -109,6 +109,7 @@ import com.loomis.mobile.ui.parts.LocalPhone
 import com.loomis.mobile.ui.parts.LocalWatching
 import com.loomis.mobile.ui.parts.OneLine
 import com.loomis.mobile.ui.parts.Phone
+import com.loomis.mobile.ui.parts.LocalPrefs
 import com.loomis.mobile.ui.parts.Prefs
 import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.Toasts
@@ -151,7 +152,7 @@ private data object MainRoute
 private data class TaskRoute(val id: String)
 
 @Serializable
-private data class ChatRoute(val channel: String, val thread: String? = null)
+private data class ChatRoute(val channel: String, val thread: String? = null, val at: String? = null)
 
 @Serializable
 private data object SearchRoute
@@ -196,6 +197,7 @@ fun LoomisApp(
             LocalActions provides actions,
             LocalOpening provides opening,
             LocalPhone provides phone,
+            LocalPrefs provides prefs,
             LocalHere provides now,
         ) {
             Box(Modifier.fillMaxSize().background(LoomisTheme.colors.ground)) {
@@ -262,8 +264,13 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
             override fun task(id: String) {
                 if (nav.currentBackStackEntry?.taskId != id) nav.navigate(TaskRoute(id))
             }
-            override fun chat(channel: String, thread: String?) {
-                if (nav.currentBackStackEntry?.chat != Screen.Chat(channel, thread)) nav.navigate(ChatRoute(channel, thread))
+            override fun chat(channel: String, thread: String?, at: String?) {
+                val top = nav.currentBackStackEntry
+                when (wayTo(Screen.Chat(channel, thread), at, top?.chat)) {
+                    Way.Page -> nav.navigate(ChatRoute(channel, thread, at))
+                    Way.Jump -> top?.savedStateHandle?.set(JUMP, at)
+                    Way.Stay -> Unit
+                }
             }
             override fun search() = nav.navigate(SearchRoute) { launchSingleTop = true }
             override fun timer() = nav.navigate(TimerRoute) { launchSingleTop = true }
@@ -398,6 +405,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
                 is Over.Share -> ShareSheet(sheet.task, closed)
                 is Over.Facts -> ProjectFacts(sheet.project, closed)
                 Over.People -> PeopleSheet(closed)
+                Over.Saved -> KeptSheet(null, null, closed)
                 Over.NewChannel -> ChannelSheet(closed)
                 Over.NewProject -> ProjectSheet(projectDraft, closed)
                 Over.Switch -> SwitchSheet(closed)
@@ -434,6 +442,15 @@ internal class Place(tab: Tab = Tab.Today, view: TaskView = TaskView.Mine, proje
     }
 }
 
+/** Under this name an open chat finds the message it is to show next. */
+private const val JUMP = "jump"
+
+/** How to get to a chat: on a page of its own, to a message on the page that is open, or not at all. */
+internal enum class Way { Page, Jump, Stay }
+
+/** The way to [chat], and to the message [at] in it, while [top] is open. */
+internal fun wayTo(chat: Screen.Chat, at: String?, top: Screen.Chat?) = if (chat != top) Way.Page else if (at != null) Way.Jump else Way.Stay
+
 private val NavBackStackEntry.taskId: String? get() = if (destination.hasRoute<TaskRoute>()) toRoute<TaskRoute>().id else null
 private val NavBackStackEntry.chat: Screen.Chat? get() = if (destination.hasRoute<ChatRoute>()) toRoute<ChatRoute>().let { Screen.Chat(it.channel, it.thread) } else null
 
@@ -458,7 +475,10 @@ private fun Pages(nav: NavHostController, place: Place) {
     ) {
         composable<MainRoute> { Main(place) }
         composable<TaskRoute> { TaskPage(it.toRoute<TaskRoute>().id) }
-        composable<ChatRoute> { entry -> entry.toRoute<ChatRoute>().let { ChatPage(it.channel, it.thread) } }
+        composable<ChatRoute> { entry ->
+            val jump by entry.savedStateHandle.getStateFlow<String?>(JUMP, null).collectAsStateWithLifecycle()
+            entry.toRoute<ChatRoute>().let { ChatPage(it.channel, it.thread, it.at, jump) { entry.savedStateHandle[JUMP] = null } }
+        }
         composable<SearchRoute> { SearchPage() }
         composable<TimerRoute> { TimerPage(transition) }
     }

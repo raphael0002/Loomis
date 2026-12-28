@@ -30,6 +30,16 @@ class Prefs(read: (String) -> String?, private val write: (String, String) -> Un
     private var lookState by mutableStateOf(Look.entries.find { it.name == read("look") } ?: Look.System)
     private var hapticsState by mutableStateOf(read("haptics") != "off")
 
+    private var quietState by mutableStateOf(read("quiet") == "on")
+
+    /** Whoever a reply is to is not told, as chosen last. */
+    var quiet: Boolean
+        get() = quietState
+        set(value) {
+            quietState = value
+            write("quiet", if (value) "on" else "off")
+        }
+
     var look: Look
         get() = lookState
         set(value) {
@@ -44,6 +54,8 @@ class Prefs(read: (String) -> String?, private val write: (String, String) -> Un
             write("haptics", if (value) "on" else "off")
         }
 }
+
+val LocalPrefs = staticCompositionLocalOf<Prefs> { error("no Prefs") }
 
 /** A file the person chose, copied to where the core can read it. */
 class Picked(val name: String, val path: String)

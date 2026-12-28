@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use domain::{
     CHANNEL_START_MAX, ChannelId, ChannelKind, DomainError, MessageId, RoleKind, Room, UserId,
+    Writers,
 };
 use gpui_kit::{
     AnyElement, Div, Entity, FocusHandle, Focusable, FontWeight, Role, SharedString, Stateful,
@@ -40,8 +41,6 @@ use crate::{
 pub(in crate::views) enum Pick {
     /// Whom to write to.
     Person,
-    /// Where a message is passed on to.
-    Share(MessageId),
     /// Which project a task from a message goes to.
     Task(MessageId),
     /// The task that goes on the message being written.
@@ -59,9 +58,11 @@ pub(super) struct Dialog {
     topic: Entity<InputState>,
     filter: Entity<InputState>,
     kind: ChannelKind,
+    writers: Writers,
     /// People talk in it.
     voice: bool,
     types: [FocusHandle; 2],
+    /// Who is in a new channel from the start, or the chosen writers of one being changed.
     people: HashSet<UserId>,
     /// What was written when it was refused, and why.
     wrong: Option<([SharedString; 2], String)>,
@@ -72,6 +73,19 @@ impl Dialog {
     fn written(&self, cx: &gpui_kit::App) -> [SharedString; 2] {
         [&self.name, &self.topic].map(|field| field.read(cx).value())
     }
+}
+
+/// The people of `channel` who can be chosen to write there, by name: whoever made it writes there
+/// anyway.
+fn choosable(model: &client::Model, channel: ChannelId) -> Vec<&MemberRow> {
+    let creator = model.channel(channel).and_then(|row| row.creator);
+    let members = model.channel_members(channel).into_iter();
+    let mut people: Vec<_> = members
+        .filter(|user| Some(*user) != creator)
+        .filter_map(|user| model.member(user))
+        .collect();
+    people.sort_by(|a, b| (&a.name, a.user).cmp(&(&b.name, b.user)));
+    people
 }
 
 /// Everyone who may be brought into `room`, by name.
@@ -170,7 +184,6 @@ impl Workspace {
         self.close_picker(window, cx);
         match (pick, value) {
             (Pick::Person, Value::Assignee(Some(user))) => self.message_person(user, window, cx),
-            (Pick::Share(id), Value::Channel(channel)) => self.share(id, channel, window, cx),
             (Pick::Task(id), Value::Project(project)) => {
                 self.ask_to_make_task(id, project, window, cx);
             }
@@ -217,13 +230,27 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (name_now, topic_now, kind) = {
+        let (name_now, topic_now, kind, writers, people) = {
             let model = self.engine.model();
             let row = editing.and_then(|id| model.channel(id));
-            row.map_or_else(
-                || (String::new(), String::new(), ChannelKind::Public),
-                |row| (row.name.clone(), row.topic.clone(), row.kind),
-            )
+            let chosen = editing.map_or_else(Vec::new, |id| model.chosen_writers(id));
+            let people: HashSet<UserId> = chosen.into_iter().collect();
+            match row {
+                None => (
+                    String::new(),
+                    String::new(),
+                    ChannelKind::Public,
+                    Writers::Everyone,
+                    people,
+                ),
+                Some(row) => (
+                    row.name.clone(),
+                    row.topic.clone(),
+                    row.kind,
+                    row.writers,
+                    people,
+                ),
+            }
         };
         let mut field = |hint: &'static str, value: String| {
             cx.new(|cx| {
@@ -276,9 +303,10 @@ impl Workspace {
                 topic,
                 filter,
                 kind,
+                writers,
                 voice,
                 types: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
-                people: HashSet::new(),
+                people,
                 wrong: None,
                 _events: events,
             });
@@ -296,12 +324,20 @@ impl Workspace {
             } else {
                 kind
             };
-            let room = Room {
-                kind: dialog.kind,
-                member: true,
-            };
+            let room = Room::new(dialog.kind, true);
             let may: HashSet<UserId> = addable(&model, room).iter().map(|m| m.user).collect();
             dialog.people.retain(|user| may.contains(user));
+        }
+        cx.notify();
+    }
+
+    /// Everyone writes in the channel, or the chosen people alone.
+    fn turn_writers(&mut self, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.chat.as_mut().and_then(|chat| chat.dialog.as_mut()) {
+            dialog.writers = match dialog.writers {
+                Writers::Everyone => Writers::Chosen,
+                Writers::Chosen => Writers::Everyone,
+            };
         }
         cx.notify();
     }
@@ -311,7 +347,9 @@ impl Workspace {
             return;
         };
         let (editing, kind, voice) = (dialog.editing, dialog.kind, dialog.voice);
-        let members: Vec<UserId> = dialog.people.iter().copied().collect();
+        let writers = dialog.writers;
+        let mut members: Vec<UserId> = dialog.people.iter().copied().collect();
+        members.sort_unstable();
         let raw = dialog.name.read(cx).value();
         let topic = dialog.topic.read(cx).value();
         let checked = domain::channel_name(&raw)
@@ -351,15 +389,34 @@ impl Workspace {
             }
         };
         if let Some(id) = editing {
-            let op = Op::UpdateChannel {
+            let mut ops = vec![Op::UpdateChannel {
                 id,
                 name: Some(name),
                 topic: Some(topic),
                 archived: None,
-            };
+            }];
+            {
+                let model = self.engine.model();
+                let was = model.channel(id).map(|row| row.writers);
+                let chosen = writers == Writers::Chosen;
+                if chosen {
+                    // Someone may have left while the dialog was open.
+                    let there = model.channel_members(id);
+                    members.retain(|user| there.contains(user));
+                } else {
+                    members.clear();
+                }
+                if was != Some(writers) || (chosen && model.chosen_writers(id) != members) {
+                    ops.push(Op::SetChannelWriters {
+                        channel: id,
+                        writers,
+                        people: members,
+                    });
+                }
+            }
             if self.can_write(cx) {
                 self.close_chat_popup(window, cx);
-                self.edit(vec![op], cx);
+                self.edit(ops, cx);
             }
             return;
         }
@@ -422,14 +479,19 @@ pub(super) fn layer(
         .flex()
         .justify_end()
         .gap(px(8.))
+        .py(px(12.))
+        .px(px(20.))
+        .border_t_1()
+        .border_color(page.b1)
         .child(kit::button("channel-cancel", "Cancel", &page, close, cx).child("Cancel"))
         .child(
             kit::primary("channel-save", verb, &page, Workspace::save_channel, cx)
                 .track_focus(&dialog.ends.last)
                 .child(verb),
         );
-    let body = div()
+    let fields = div()
         .id("channel-dialog-body")
+        .flex_1()
         .min_h_0()
         .overflow_y_scroll()
         .p(px(20.))
@@ -470,28 +532,16 @@ pub(super) fn layer(
             field(&dialog.topic, "Topic, optional", false, &page, window, cx),
         ))
         .when(new, |body| {
-            body.child(turn(
-                "channel-private",
-                ("Private", "Only people you add can find and read it."),
-                ChannelKind::Private,
-                dialog.kind,
-                &page,
-                cx,
-            ))
-            .child(turn(
-                "channel-client",
-                (
-                    "For a client",
-                    "Guests you add read and write here. Everyone sees that they do.",
-                ),
-                ChannelKind::Client,
-                dialog.kind,
-                &page,
-                cx,
-            ))
-            .child(people(this, dialog, &p, window, cx))
+            body.children(kinds(dialog.kind, &page, cx))
+                .child(people(this, dialog, &p, window, cx))
         })
-        .child(foot);
+        .when(!new, |body| {
+            body.child(writers(dialog.writers, &page, cx))
+                .when(dialog.writers == Writers::Chosen, |body| {
+                    body.child(people(this, dialog, &p, window, cx))
+                })
+        });
+    let body = div().min_h_0().flex().flex_col().child(fields).child(foot);
     let shown = kit::Dialog {
         id: "channel-dialog",
         label: title.into(),
@@ -500,6 +550,39 @@ pub(super) fn layer(
         stays: true,
     };
     Some(shown.show(&dialog.ends, body, &page, window, cx))
+}
+
+/// Who a new channel is for.
+fn kinds(now: ChannelKind, page: &PageColors, cx: &mut Context<Workspace>) -> [Div; 2] {
+    let private = ("Private", "Only people you add can find and read it.");
+    let client = (
+        "For a client",
+        "Guests you add read and write here. Everyone sees that they do.",
+    );
+    [
+        turn(
+            "channel-private",
+            private,
+            ChannelKind::Private,
+            now,
+            page,
+            cx,
+        ),
+        turn("channel-client", client, ChannelKind::Client, now, page, cx),
+    ]
+}
+
+/// Whether everyone in a channel writes in it, or some alone.
+fn writers(now: Writers, page: &PageColors, cx: &mut Context<Workspace>) -> Div {
+    let texts = (
+        "Only chosen people can write",
+        "Everyone else here reads. Whoever made the channel, owners and admins always write.",
+    );
+    let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+        this.turn_writers(cx);
+    };
+    let on = now == Writers::Chosen;
+    setting(("channel-writers", on), texts, page, press, cx)
 }
 
 /// Text or Voice, and what that means.
@@ -572,10 +655,9 @@ fn field(
         )
 }
 
-/// A switch with its name and what it does.
 fn turn(
     id: &'static str,
-    (name, line): (&'static str, &'static str),
+    texts: (&'static str, &'static str),
     kind: ChannelKind,
     now: ChannelKind,
     page: &PageColors,
@@ -584,6 +666,17 @@ fn turn(
     let press = move |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
         this.set_channel_kind(kind, cx);
     };
+    setting((id, now == kind), texts, page, press, cx)
+}
+
+/// A switch with its name and what it does.
+fn setting(
+    (id, on): (&'static str, bool),
+    (name, line): (&'static str, &'static str),
+    page: &PageColors,
+    press: impl kit::Press,
+    cx: &mut Context<Workspace>,
+) -> Div {
     div()
         .flex()
         .items_center()
@@ -606,7 +699,7 @@ fn turn(
         .child(kit::switch(
             id,
             format!("{name}. {line}"),
-            now == kind,
+            on,
             page,
             press,
             cx,
@@ -623,15 +716,15 @@ fn people(
 ) -> Div {
     let page = tokens::page(p.mode);
     let query = dialog.filter.read(cx).value().trim().to_lowercase();
-    let room = Room {
-        kind: dialog.kind,
-        member: true,
-    };
+    let room = Room::new(dialog.kind, true);
     let rows: Vec<_> = {
         let model = this.engine.model();
         let slots = avatar_slots(&model);
-        addable(&model, room)
-            .into_iter()
+        let all = match dialog.editing {
+            Some(channel) => choosable(&model, channel),
+            None => addable(&model, room),
+        };
+        all.into_iter()
             .filter(|m| m.name.to_lowercase().contains(&query))
             .map(|m| (m.user, who(&model, &slots, m.user), m.title.clone()))
             .collect()
@@ -655,7 +748,7 @@ fn people(
             div()
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
-                .child(title),
+                .child(title.clone()),
         )
         .child(field(
             &dialog.filter,
@@ -669,7 +762,7 @@ fn people(
             div()
                 .id("channel-people")
                 .role(Role::List)
-                .aria_label("People")
+                .aria_label(title)
                 .max_h(px(164.))
                 .overflow_y_scroll()
                 .mx(px(-6.))
@@ -681,7 +774,7 @@ fn people(
                             .py(px(10.))
                             .text_size(px(12.5))
                             .text_color(page.mu)
-                            .child("Nobody of that name can be added."),
+                            .child("Nobody of that name."),
                     )
                 }),
         )

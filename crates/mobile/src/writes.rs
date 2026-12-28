@@ -17,11 +17,14 @@ use crate::{
 mod chat;
 mod time;
 
-pub(crate) use chat::{create_channel, may_upload, open_direct, read_chat, task_from_message};
+pub(crate) use chat::{
+    create_channel, draft, file_message, may_upload, open_direct, read_chat, save_draft,
+    task_from_message,
+};
 
 const NOT_ALLOWED: &str = "You're not allowed to do that here.";
 pub(crate) const GONE: &str = "That item no longer exists.";
-const UNEXPECTED: &str = "Loomis did not expect that here.";
+pub(crate) const UNEXPECTED: &str = "Loomis did not expect that here.";
 
 /// The task `id`, when this person may do `action` on it.
 fn permit<'a>(
@@ -131,6 +134,12 @@ pub(crate) fn ops(engine: &Engine, call: Call) -> Result<Vec<Op>, String> {
         | Call::DeleteMessage { .. }
         | Call::ReactMessage { .. }
         | Call::DecideMessage { .. }
+        | Call::PinMessage { .. }
+        | Call::SaveMessage { .. }
+        | Call::UnreadFrom { .. }
+        | Call::ForwardMessage { .. }
+        | Call::MuteChat { .. }
+        | Call::SetWriters { .. }
         | Call::NotifyChat { .. }) => chat::ops(&model, &view, call)?,
         other => time::ops(&model, &view, other)?,
     })

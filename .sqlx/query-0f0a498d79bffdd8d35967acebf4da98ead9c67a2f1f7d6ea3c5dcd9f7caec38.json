@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE channel_members SET muted_until = to_timestamp($3::bigint::float8 / 1000) WHERE channel_id = $1 AND user_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0f0a498d79bffdd8d35967acebf4da98ead9c67a2f1f7d6ea3c5dcd9f7caec38"
+}

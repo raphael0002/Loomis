@@ -2,12 +2,18 @@
 //! password, the sign-in client secrets, the Firebase key and `LiveKit`'s secret.
 use std::{net::SocketAddr, path::PathBuf};
 
-use crate::{auth::OidcProvider, push::Firebase, voice::LiveKit};
+use crate::{
+    auth::{AccountSheet, OidcProvider},
+    push::Firebase,
+    voice::LiveKit,
+};
 
 pub struct Config {
     pub database_url: String,
     pub listen: SocketAddr,
-    /// Google sign-in; off unless both `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set.
+    /// Google sign-in; off unless both `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set. Our
+    /// Android app shows Google's account sheet once `GOOGLE_APP_CLIENT_ID` and
+    /// `GOOGLE_ANDROID_CLIENT_ID` are set too, else the browser.
     pub google: Option<OidcProvider>,
     /// Microsoft sign-in; off unless `MICROSOFT_CLIENT_ID` is set. Without
     /// `MICROSOFT_CLIENT_SECRET` it is a public client (PKCE only). `MICROSOFT_TENANT` defaults
@@ -54,12 +60,22 @@ impl Config {
             .unwrap_or(DEFAULT_LISTEN)
             .parse()
             .map_err(|_| ConfigError::Invalid("LOOMIS_LISTEN"))?;
-        let google = match (get("GOOGLE_CLIENT_ID"), get("GOOGLE_CLIENT_SECRET")) {
+        let mut google = match (get("GOOGLE_CLIENT_ID"), get("GOOGLE_CLIENT_SECRET")) {
             (Some(id), Some(secret)) => Some(OidcProvider::google(id, secret)),
             (None, None) => None,
             (Some(_), None) => return Err(ConfigError::Missing("GOOGLE_CLIENT_SECRET")),
             (None, Some(_)) => return Err(ConfigError::Missing("GOOGLE_CLIENT_ID")),
         };
+        let app = (get("GOOGLE_APP_CLIENT_ID"), get("GOOGLE_ANDROID_CLIENT_ID"));
+        match (app, &mut google) {
+            ((Some(app), Some(android)), Some(google)) => {
+                google.sheet = Some(AccountSheet::new(app, android));
+            }
+            ((None, None), _) => {}
+            _ => tracing::warn!(
+                "not every GOOGLE setting is set: phones sign in with Google in the browser"
+            ),
+        }
         let github = match (get("GITHUB_CLIENT_ID"), get("GITHUB_CLIENT_SECRET")) {
             (Some(id), secret) => {
                 Some(OidcProvider::github(id, secret, get("GITHUB_REDIRECT_URL")))

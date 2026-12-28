@@ -1,9 +1,11 @@
 //! Client mutations (ADR 0002): the domain decides who may do what; rows and `change_log` are
 //! written in one transaction; a mutation id is applied at most once.
+use std::collections::HashMap;
+
 use domain::{
-    Action, Actor, DEFAULT_STATES, IssueId, IssueType, LinkedMoves, Priority, ProjectId,
-    ProjectRole, SortKey, Stamp, StatusCategory, Target, UserId, VIEWS_MAX, ViewId, Visibility,
-    WorkflowStateId, WorkspaceId, can, can_create_project, label_color, view_name,
+    Action, Actor, DEFAULT_STATES, IssueId, IssueType, LinkedMoves, Online, Priority, ProjectId,
+    ProjectRole, Shout, SortKey, Stamp, StatusCategory, Target, UserId, VIEWS_MAX, ViewId,
+    Visibility, WorkflowStateId, WorkspaceId, can, can_create_project, label_color, view_name,
 };
 use protocol::{
     Assignee, Change, IssuePatch, IssueRow, Mutation, Op, ProjectMemberRow, ProjectRow, RejectCode,
@@ -15,6 +17,7 @@ use uuid::Uuid;
 use crate::{
     db::{self, DbError, Tx, ViewRecord},
     notices,
+    sync::Hub,
 };
 
 mod approval;
@@ -81,8 +84,38 @@ const fn reject(code: RejectCode) -> MutationError {
 }
 
 /// Applies one client mutation as `user` in `workspace`; `session` is the sign-in it came from,
-/// for the audit log.
+/// for the audit log. Nobody counts as online.
 pub async fn apply(
+    pool: &PgPool,
+    workspace: WorkspaceId,
+    user: UserId,
+    session: Option<Uuid>,
+    mutation: Mutation,
+) -> Result<Applied, MutationError> {
+    apply_among(HashMap::new(), pool, workspace, user, session, mutation).await
+}
+
+/// `apply` with whoever `hub` knows to be online.
+pub(crate) async fn apply_live(
+    hub: &Hub,
+    pool: &PgPool,
+    workspace: WorkspaceId,
+    user: UserId,
+    session: Option<Uuid>,
+    mutation: Mutation,
+) -> Result<Applied, MutationError> {
+    let online = match mutation.op {
+        Op::PostMessage {
+            shout: Some(Shout::Here),
+            ..
+        } => hub.online(workspace),
+        _ => HashMap::new(),
+    };
+    apply_among(online, pool, workspace, user, session, mutation).await
+}
+
+async fn apply_among(
+    online: HashMap<UserId, Online>,
     pool: &PgPool,
     workspace: WorkspaceId,
     user: UserId,
@@ -110,6 +143,7 @@ pub async fn apply(
         };
     }
     let mut write = Write::start(tx, workspace, user, session).await?;
+    write.online = online;
     write.run(mutation.op).await?;
     let Write {
         mut tx,
@@ -206,6 +240,8 @@ struct Write {
     already: Option<i64>,
     /// An import brings old work in: no webhook or notification for each of its tasks.
     quiet: bool,
+    /// Who is online, for a write that asks.
+    online: HashMap<UserId, Online>,
 }
 
 impl Write {
@@ -227,6 +263,7 @@ impl Write {
                 renamed: false,
                 already: None,
                 quiet: false,
+                online: HashMap::new(),
             }),
             None => Err(reject(RejectCode::Forbidden)),
         }
@@ -317,6 +354,9 @@ impl Write {
             | Op::SetChannelMember { .. }
             | Op::ReadChannel { .. }
             | Op::SetChannelNotify { .. }
+            | Op::MuteChannel { .. }
+            | Op::SetChannelWriters { .. }
+            | Op::UnreadFrom { .. }
             | Op::PostMessage { .. }
             | Op::EditMessage { .. }
             | Op::DeleteMessage { .. }

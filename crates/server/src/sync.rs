@@ -852,7 +852,8 @@ impl Connection {
         }
         // Held across commit and publish: publish order is commit order.
         let write = channel.write.lock().await;
-        match mutate::apply(
+        match mutate::apply_live(
+            &self.hub,
             &self.pool,
             self.workspace,
             self.user,

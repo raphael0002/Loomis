@@ -42,7 +42,7 @@ import com.loomis.mobile.ui.theme.type
 
 /** What the words below are about, over the field they are written in. */
 @Composable
-internal fun AboutBar(title: String, text: String, cancel: String, onCancel: () -> Unit) {
+internal fun AboutBar(title: String, text: String, cancel: String, end: @Composable () -> Unit = {}, onCancel: () -> Unit) {
     val colors = LoomisTheme.colors
     Entering {
         Row(
@@ -51,9 +51,10 @@ internal fun AboutBar(title: String, text: String, cancel: String, onCancel: () 
             Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text(title, style = type(13.5f, Strong))
+                Text(title, style = type(13.5f, Strong), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(text.replace('\n', ' '), color = colors.quiet, style = type(13.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            end()
             IconAction(Icons.Close, cancel, onCancel, size = 18.dp)
         }
     }

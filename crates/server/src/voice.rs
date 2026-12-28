@@ -364,9 +364,11 @@ pub(crate) async fn access(
         return Ok(None);
     };
     let found = sqlx::query!(
-        r#"SELECT c.kind, EXISTS (SELECT 1 FROM channel_members cm
-               WHERE cm.channel_id = c.id AND cm.user_id = $2) AS "member!"
-           FROM channels c WHERE c.id = $1 AND c.voice AND c.archived_at IS NULL"#,
+        r#"SELECT c.kind, c.creator_id, c.writers, cm.user_id IS NOT NULL AS "member!",
+               coalesce(cm.writes, false) AS "chosen!"
+           FROM channels c
+           LEFT JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = $2
+           WHERE c.id = $1 AND c.voice AND c.archived_at IS NULL"#,
         channel.as_uuid(),
         user.as_uuid()
     )
@@ -375,10 +377,9 @@ pub(crate) async fn access(
     let Some(found) = found else {
         return Ok(None);
     };
-    let room = Room {
-        kind: chat::channel_kind(&found.kind)?,
-        member: found.member,
-    };
+    let chosen = found.chosen || found.creator_id == user.as_uuid();
+    let room = Room::new(chat::channel_kind(&found.kind)?, found.member)
+        .written_by(chat::writers(&found.writers)?, chosen);
     Ok(can_read_channel(&actor, room).then(|| can_post(&actor, room)))
 }
 

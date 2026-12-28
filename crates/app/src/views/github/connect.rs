@@ -116,6 +116,12 @@ pub(super) fn local(url: &str) -> bool {
 }
 
 impl Workspace {
+    /// The folder this profile keeps its files in.
+    pub(in crate::views) fn profile_dir(&self) -> Option<&std::path::Path> {
+        let connect = self.github_connect.as_ref()?;
+        Some(&connect.profile.dir)
+    }
+
     /// Called once the workspace opens: reads this device's GitHub sign-in, if any.
     pub(crate) fn attach_github(
         &mut self,

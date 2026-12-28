@@ -65,7 +65,7 @@ use self::{
 /// How long an upload may send nothing before it is given up.
 const SILENCE: Duration = Duration::from_secs(60);
 
-/// Signs download links.
+/// Signs download links, and the one-time numbers of a sign-in.
 pub(crate) struct Signer {
     keyed: Hmac<Sha256>,
 }
@@ -93,6 +93,20 @@ impl Signer {
 
     fn sign(&self, id: AttachmentId, to: &Bearer) -> String {
         URL_SAFE_NO_PAD.encode(self.mac(id, to).finalize().into_bytes())
+    }
+
+    /// `text` with a signature, which `opened` finds genuine for as long as this server runs.
+    /// Links are signed with the same key, so `text` begins with a word that says what it is.
+    pub(crate) fn sealed(&self, text: &str) -> String {
+        let tag = self.keyed.clone().chain_update(text).finalize();
+        format!("{text}.{}", URL_SAFE_NO_PAD.encode(tag.into_bytes()))
+    }
+
+    pub(crate) fn opened<'a>(&self, sealed: &'a str) -> Option<&'a str> {
+        let (text, tag) = sealed.rsplit_once('.')?;
+        let tag = URL_SAFE_NO_PAD.decode(tag).ok()?;
+        let mac = self.keyed.clone().chain_update(text);
+        mac.verify_slice(&tag).is_ok().then_some(text)
     }
 
     /// Constant-time check of a link's signature.

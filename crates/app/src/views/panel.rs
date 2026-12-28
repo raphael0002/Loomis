@@ -1110,7 +1110,6 @@ impl Workspace {
             | Value::Color(_)
             | Value::Health(_)
             | Value::Project(_)
-            | Value::Channel(_)
             | Value::Invite => return None,
         };
         Some(op)

@@ -4,21 +4,29 @@ pub mod api;
 mod auth;
 mod cache;
 mod clock;
+mod device;
+pub mod emoji;
 mod engine;
+pub mod format;
 mod github;
 mod http;
 mod model;
 mod prefs;
 mod session;
 mod token_store;
+mod update;
 
 pub use auth::{Auth, AuthError, random_secret};
 pub use cache::{Cache, CacheError};
 pub use clock::now_ms;
+pub use device::Draft;
 pub use engine::{Config, Connection, Engine, EngineError, OUTBOX_MAX, Rejection, Status, Trouble};
 pub use github::{Device, GitHub, GitHubError, GitHubRepo, Poll};
 pub use http::{HOSTED_SERVER, address};
-pub use model::{Delivery, History, Hit, Insights, InsightsOf, Model, Unread};
+pub use model::{Delivery, History, Hit, Insights, InsightsOf, Model, Replied, Unread};
 pub use prefs::{Pin, PinTarget, Prefs, SoundDevice, TimerCarry};
 pub use session::{Ended, ForgetError, LastSession, cache_path, forget, keep_fresh, prefs_path};
-pub use token_store::{StoreError, TokenStore};
+pub use token_store::{StoreError, TokenStore, forget_sign_ins};
+pub use update::{
+    Installer, Update, UpdateError, Updates, VERSION, Way, clear_updates, start_update,
+};

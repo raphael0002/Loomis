@@ -9,6 +9,7 @@ mod commands;
 mod confirm;
 mod conversation;
 mod docs;
+mod emoji;
 mod github;
 mod history;
 mod home;
@@ -41,6 +42,7 @@ mod timeline;
 mod timesheet;
 mod title_bar;
 mod triage;
+mod updates;
 mod view_bar;
 mod workspaces;
 
@@ -210,6 +212,16 @@ actions!(
 const CONTEXT: &str = "Workspace";
 /// The design's toast stays 2400 ms (`Main.dc.html:372`).
 const TOAST_FOR: Duration = Duration::from_millis(2400);
+/// A longer text stays this long for each letter, up to [`TOAST_MOST`], so that it can be read.
+const TOAST_LETTER: Duration = Duration::from_millis(60);
+const TOAST_MOST: Duration = Duration::from_secs(8);
+
+/// How long a toast that says `text` stays.
+fn toast_time(text: &str) -> Duration {
+    let letters = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+    let read = TOAST_LETTER.saturating_mul(letters);
+    read.clamp(TOAST_FOR, TOAST_MOST)
+}
 
 pub(crate) fn bind_keys(cx: &mut App) {
     // Not while a message is being changed: its field is inside its row.
@@ -290,6 +302,8 @@ pub(crate) struct Workspace {
     /// The `@` being completed in a comment or message.
     mention: Option<mention::Mention>,
     palette: Option<palette::Shown>,
+    /// The app's updates; none in tests and in builds that no release matches.
+    updates: Option<updates::Following>,
     /// This device's sidebar width, hidden state, pins and recent issues.
     prefs: Prefs,
     /// The sidebar width now, kept in `prefs` when a drag ends.
@@ -315,6 +329,8 @@ pub(crate) struct Workspace {
     /// The chat on the Inbox: kept while the Inbox is closed, with every draft.
     chat: Option<chat::Chat>,
     chat_counts: chat::Counted,
+    /// Waits for the first mute to run out, planned for one state of the model.
+    mutes: Option<(u64, Option<Task<()>>)>,
     /// The call of a voice channel this person is in, on every page.
     calls: call::Calls,
     /// Time & budget, shown instead of the issues while open.
@@ -448,6 +464,7 @@ impl Workspace {
             picker: None,
             mention: None,
             palette: None,
+            updates: None,
             width: prefs.width().map_or(sidebar::WIDTH, sidebar::clamp),
             fold: None,
             prefs,
@@ -461,6 +478,7 @@ impl Workspace {
             inbox: None,
             chat: None,
             chat_counts: chat::Counted::default(),
+            mutes: None,
             calls: call::Calls::new(),
             budget: None,
             form: None,
@@ -806,8 +824,9 @@ impl Workspace {
         self.toasts.retain(|toast| toast.text != text);
         let id = self.next_toast;
         self.next_toast += 1;
+        let stays = toast_time(&text);
         let expire = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(TOAST_FOR).await;
+            cx.background_executor().timer(stays).await;
             // The window may be gone; nothing to clear then.
             let _ = this.update(cx, |this, cx| {
                 this.toasts.retain(|toast| toast.id != id);
@@ -1388,6 +1407,7 @@ impl Workspace {
             || self.close_people_popup(window, cx)
             || self.close_work_popup(window, cx)
             || self.close_chat_popup(window, cx)
+            || self.close_comment_emoji(window, cx)
         {
             return;
         }
@@ -1552,6 +1572,9 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::SetChannelMember { .. }
         | Op::ReadChannel { .. }
         | Op::SetChannelNotify { .. }
+        | Op::MuteChannel { .. }
+        | Op::SetChannelWriters { .. }
+        | Op::UnreadFrom { .. }
         | Op::PostMessage { .. }
         | Op::EditMessage { .. }
         | Op::DeleteMessage { .. }
@@ -1630,9 +1653,7 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         Op::React { comment, .. } => model.comment(*comment).is_some_and(|c| !c.archived),
         Op::UpdateTimeEntry { id, .. } => model.time_entry(*id).is_some(),
         // Undoing a withdrawal: not once the week was sent again, or decided.
-        Op::SubmitWeek { week_start, .. } => model
-            .week_approval(model.me(), *week_start)
-            .is_some_and(|week| week.status == domain::Approval::Withdrawn),
+        Op::SubmitWeek { week_start, .. } => withdrawn(model, *week_start),
         Op::SetBudget { project, .. }
         | Op::SetProjectDates { project, .. }
         | Op::UpdateProject { id: project, .. } => model.is_open(*project),
@@ -1693,6 +1714,9 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::SetChannelMember { .. }
         | Op::ReadChannel { .. }
         | Op::SetChannelNotify { .. }
+        | Op::MuteChannel { .. }
+        | Op::SetChannelWriters { .. }
+        | Op::UnreadFrom { .. }
         | Op::PostMessage { .. }
         | Op::EditMessage { .. }
         | Op::DeleteMessage { .. }
@@ -1703,6 +1727,13 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::SaveMessage { .. }
         | Op::Unknown => true,
     }
+}
+
+/// Whether this person took back the week that begins on `start`.
+fn withdrawn(model: &client::Model, start: domain::Day) -> bool {
+    model
+        .week_approval(model.me(), start)
+        .is_some_and(|week| week.status == domain::Approval::Withdrawn)
 }
 
 /// Whether the project of the repository `id` is still open.
@@ -1777,6 +1808,9 @@ fn refusals(refused: &[client::Rejection], name: impl Fn(&Op) -> Option<String>)
             (Op::PostMessage { share: None, .. }, _) => {
                 "The server did not take it. What you wrote is back where you wrote it."
             }
+            (Op::PostMessage { text, .. }, _) if !text.is_empty() => {
+                "The server did not forward it. Your note is back in that conversation."
+            }
             (Op::SetSecurity { .. }, RejectCode::Invalid) => {
                 "You signed in that way yourself, so it stays on."
             }
@@ -1827,6 +1861,7 @@ impl Render for Workspace {
         self.drawn = Some(*self.engine.watch().borrow());
         planning::follow_zone(self.engine.model().time_zone());
         self.follow_insights();
+        self.follow_mutes(cx);
         spots::redraw();
         self.fit_sidebar(window);
         let p = theme::palette(cx);
@@ -1911,6 +1946,7 @@ impl Render for Workspace {
             .children(mentions)
             .children(self.dialog_layer())
             .children(chat::popups(self, window, cx).into_iter().flatten())
+            .children(thread::layer(self, window))
             .children(sprints::change::layer(self, cx))
             .children(people::forms::layer(self, window, cx))
             .children(self.picker.as_ref().map(|picker| picker.layer(window)))

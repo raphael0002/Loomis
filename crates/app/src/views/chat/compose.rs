@@ -1,32 +1,42 @@
 //! The composer under a conversation and under a thread, with a draft for each, and the field a
 //! sent message is changed in (`Inbox.dc.html:192-199`).
 use std::{
+    cell::RefCell,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use client::Connection;
+use client::{Connection, Draft};
 use domain::{
     AttachmentId, CHAT_FILE_MAX_BYTES, ChannelId, FILES_PER_MESSAGE_MAX, IssueId, MessageId,
-    PROGRAM_HEAD, UserId, is_program, mention_handle, mention_handles, message_text,
+    PROGRAM_HEAD, SHOUT_ASKS_ABOVE, Shout, UserId, is_program, mention_handle, mention_handles,
+    message_text,
 };
 use gpui_kit::{
-    AnyElement, BoxShadow, ClipboardEntry, ClipboardItem, Div, Entity, FocusHandle, Focusable,
-    Image, ImageFormat, PathPromptOptions, Role, SharedString, Subscription, Task, Window,
+    AnyElement, App, BoxShadow, ClipboardEntry, ClipboardItem, Div, Entity, FocusHandle, Focusable,
+    FontWeight, Image, ImageFormat, PathPromptOptions, Role, SharedString, Subscription, Task,
+    Toggled, Window,
     component::{
-        Disableable as _, Sizable as _,
-        input::{InputEvent, Textarea, TextareaState},
+        Disableable as _,
+        input::{InputEvent, TextareaState},
     },
     div,
     prelude::*,
-    relative,
+    relative, transparent_black,
 };
 use protocol::{AttachTo, Op};
 use uuid::Uuid;
 
-use super::{EMPTY, Side, Spot, Workspace, channel_title, menus::Kind, message, tool};
+use super::{
+    EMPTY, Side, Spot, Workspace, channel_title,
+    marks::{self, WRITES},
+    menus::Kind,
+    message::{self, Original},
+    tool,
+};
 use crate::{
     icons::Icon,
+    motion,
     scale::px,
     theme::Palette,
     ui::{
@@ -34,6 +44,7 @@ use crate::{
         tokens::{self, PageColors},
     },
     views::{
+        confirm::{self, Question},
         mention,
         people::kit,
         planning::{issue_key, size_text},
@@ -51,9 +62,20 @@ pub(super) struct Composer {
     /// "Message #design", also what a screen reader calls the field.
     hint: SharedString,
     send: FocusHandle,
+    /// Holds what stands over the text: Esc there gives the reply up too.
+    bar: FocusHandle,
     files: Vec<Upload>,
     card: Option<IssueId>,
+    reply: Option<Reply>,
     _events: Subscription,
+}
+
+/// The message the one being written answers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Reply {
+    pub(super) to: MessageId,
+    /// Whoever wrote that one is not told.
+    pub(super) quiet: bool,
 }
 
 /// A file on its way to the server, before its message is.
@@ -131,9 +153,22 @@ fn refusal(error: &client::AuthError) -> String {
     }
 }
 
+/// The handles in `text` that are drawn as mentions: in code or an address they are only words.
+fn named(text: &str) -> Vec<String> {
+    let drawn = RefCell::new(Vec::new());
+    let person = |handle: &str| {
+        drawn.borrow_mut().push(handle.to_owned());
+        None
+    };
+    super::text::read(text, person, |_| None);
+    let drawn = drawn.into_inner();
+    let handles = mention_handles(text).into_iter();
+    handles.filter(|handle| drawn.contains(handle)).collect()
+}
+
 /// The people `text` mentions, of those who read `channel`.
-fn mentioned(model: &client::Model, channel: ChannelId, text: &str) -> Vec<UserId> {
-    let handles = mention_handles(text);
+pub(super) fn mentioned(model: &client::Model, channel: ChannelId, text: &str) -> Vec<UserId> {
+    let handles = named(text);
     let readers = model.channel_readers(channel).into_iter();
     readers
         .filter(|user| {
@@ -141,6 +176,38 @@ fn mentioned(model: &client::Model, channel: ChannelId, text: &str) -> Vec<UserI
             handle.is_some_and(|handle| handles.contains(&handle))
         })
         .collect()
+}
+
+/// How many people of `channel` `shout` tells, but for this person.
+pub(in crate::views) fn told(model: &client::Model, channel: ChannelId, shout: Shout) -> usize {
+    let members = model.channel_members(channel).into_iter();
+    let others = members.filter(|user| *user != model.me());
+    others
+        .filter(|user| shout.reaches(model.online(*user)))
+        .count()
+}
+
+/// Whether this person may tell the whole of `channel` at once.
+pub(in crate::views) fn may_shout(model: &client::Model, channel: ChannelId) -> bool {
+    let may = model.actor(None).zip(model.room(channel));
+    may.is_some_and(|(actor, room)| domain::can_shout(&actor, room))
+}
+
+/// Whether `actor`, who only looks at a public channel, joins it before they write in it. Its
+/// threads are open to them.
+pub(super) fn joins(actor: &domain::Actor, room: domain::Room, in_thread: bool) -> bool {
+    !in_thread && !room.member && domain::can_add_to_channel(actor, room, actor.kind, actor.status)
+}
+
+/// Whom `text` tells at once, where its writer may do that.
+fn shouted(model: &client::Model, channel: ChannelId, text: &str) -> Option<Shout> {
+    let handles = named(text);
+    let shouts = [Shout::Everyone, Shout::Here].into_iter();
+    let mut named = shouts.filter(|shout| {
+        let name = message::shout_name(*shout);
+        handles.iter().any(|handle| handle == name)
+    });
+    named.next().filter(|_| may_shout(model, channel))
 }
 
 fn too_long() -> String {
@@ -159,16 +226,31 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> &mut Composer {
         let hint = self.composer_hint(place);
-        let chat = self
-            .chat
-            .get_or_insert_with(|| super::Chat::new(window, cx));
+        let known = (self.chat.as_ref()).is_some_and(|chat| chat.composers.contains_key(&place));
+        let draft = if known {
+            None
+        } else {
+            self.engine.draft(place.0, place.1)
+        };
+        // Reading them is reading a file: only when they are not here.
+        let habits = self.chat.is_none().then(|| self.chat_habits());
+        let chat = (self.chat)
+            .get_or_insert_with(|| super::Chat::new(habits.unwrap_or_default(), window, cx));
         let composer =
             chat.composers.entry(place).or_insert_with(|| {
+                let Draft {
+                    text,
+                    reply_to,
+                    quiet,
+                } = draft.unwrap_or_default();
+                let end = text.len();
                 let input = cx.new(|cx| {
                     TextareaState::new(window, cx)
                         .auto_grow(1, 8)
                         .submit_on_enter(true)
+                        .default_value(text)
                 });
+                input.update(cx, |input, cx| input.set_selected_range(end..end, cx));
                 let events =
                     cx.subscribe_in(&input, window, move |this, input, event, window, cx| {
                         match event {
@@ -178,6 +260,7 @@ impl Workspace {
                             } => this.send_message(place, window, cx),
                             InputEvent::Change => {
                                 this.mention_typed(input.entity_id(), cx);
+                                this.keep_draft(place, cx);
                                 if !input.read(cx).value().trim().is_empty() {
                                     this.engine.typing(place.0, place.1);
                                 }
@@ -190,8 +273,10 @@ impl Workspace {
                     input,
                     hint: SharedString::default(),
                     send: cx.focus_handle().tab_stop(true),
+                    bar: cx.focus_handle(),
                     files: Vec::new(),
                     card: None,
+                    reply: reply_to.map(|to| Reply { to, quiet }),
                     _events: events,
                 }
             });
@@ -237,63 +322,197 @@ impl Workspace {
         Some((edit.input.clone(), self.channel_of(spot.1)?))
     }
 
-    pub(super) fn send_message(
+    /// Keeps what stands in `place` on this device until it is sent.
+    fn keep_draft(&self, place: Place, cx: &App) {
+        let composers = self.chat.as_ref().map(|chat| &chat.composers);
+        let Some(composer) = composers.and_then(|all| all.get(&place)) else {
+            return;
+        };
+        let draft = Draft {
+            text: composer.input.read(cx).value().to_string(),
+            reply_to: composer.reply.map(|reply| reply.to),
+            quiet: composer.reply.is_some_and(|reply| reply.quiet),
+        };
+        self.engine.save_draft(place.0, place.1, Some(draft));
+    }
+
+    /// The message being written under the side of `spot` answers the one at `spot`.
+    pub(super) fn answer_message(
         &mut self,
-        place: Place,
+        (side, id): Spot,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(composer) = self.chat.as_ref().and_then(|c| c.composers.get(&place)) else {
+        let Some(place) = self.writing_place(side) else {
             return;
         };
+        let quiet = self.chat.as_ref().is_some_and(|chat| chat.habits.quiet);
+        self.composer(place, window, cx).reply = Some(Reply { to: id, quiet });
+        self.keep_draft(place, cx);
+        self.write_message(side, window, cx);
+        let Some(chat) = self.chat.as_mut().filter(|chat| !chat.habits.told) else {
+            return;
+        };
+        chat.habits.told = true;
+        chat.habits.keep();
+        self.show_toast("R replies here now. H opens the thread.", cx);
+    }
+
+    /// The message being written in `place` answers nothing any more; its text stays.
+    fn cancel_reply(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer(place, window, cx);
+        composer.reply = None;
+        let input = composer.input.clone();
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.keep_draft(place, cx);
+        cx.notify();
+    }
+
+    /// True if the composer with the keyboard was answering a message.
+    pub(super) fn cancel_reply_here(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let place = self.chat.as_ref().and_then(|chat| {
+            let mut composers = chat.composers.iter().filter(|(_, c)| c.reply.is_some());
+            let written = composers.find(|(_, c)| {
+                let input = c.input.focus_handle(cx).is_focused(window);
+                input || c.bar.contains_focused(window, cx)
+            });
+            written.map(|(place, _)| *place)
+        });
+        if let Some(place) = place {
+            self.cancel_reply(place, window, cx);
+        }
+        place.is_some()
+    }
+
+    /// Whether the author of the message being answered is told; the next replies start the same.
+    fn turn_quiet(&mut self, place: Place, cx: &mut Context<Self>) {
+        let Some(chat) = &mut self.chat else {
+            return;
+        };
+        let composer = chat.composers.get_mut(&place);
+        if let Some(reply) = composer.and_then(|composer| composer.reply.as_mut()) {
+            reply.quiet = !reply.quiet;
+            chat.habits.quiet = reply.quiet;
+            chat.habits.keep();
+        }
+        self.keep_draft(place, cx);
+        cx.notify();
+    }
+
+    /// The write that sends what stands in `place`; `None` when it cannot go, with the reason
+    /// said.
+    fn written(&mut self, place: Place, cx: &mut Context<Self>) -> Option<Op> {
+        let composer = self.chat.as_ref()?.composers.get(&place)?;
         let raw = composer.input.read(cx).value().to_string();
         let mut files = Vec::new();
         for file in &composer.files {
             match file.state {
                 Progress::Ready(id) => files.push(id),
                 Progress::Sending => {
-                    return self.show_toast("Your files are still on their way.", cx);
+                    self.show_toast("Your files are still on their way.", cx);
+                    return None;
                 }
                 Progress::Failed(_) => {
-                    return self.show_toast("Send the file again or take it off first.", cx);
+                    self.show_toast("Send the file again or take it off first.", cx);
+                    return None;
                 }
             }
         }
-        let card = composer.card;
+        let (card, reply) = (composer.card, composer.reply);
         let text = match message_text(&raw, !files.is_empty() || card.is_some()) {
             Ok(text) => text.to_owned(),
             // Enter in an empty composer does nothing.
-            Err(domain::DomainError::EmptyMessage) => return,
-            Err(_) => return self.show_toast(too_long(), cx),
+            Err(domain::DomainError::EmptyMessage) => return None,
+            Err(_) => {
+                self.show_toast(too_long(), cx);
+                return None;
+            }
         };
         if !self.can_write(cx) {
-            return;
+            return None;
         }
-        let mentions = mentioned(&self.engine.model(), place.0, &text);
-        let op = Op::PostMessage {
+        let model = self.engine.model();
+        // One that was deleted meanwhile cannot be answered; the words go all the same.
+        let there = |reply: &Reply| match model.message(reply.to) {
+            Some(first) => !first.deleted && domain::can_reply(place.1, reply.to, first.thread),
+            None => !model.is_absent(reply.to),
+        };
+        let reply = reply.filter(there);
+        Some(Op::PostMessage {
             id: super::message_id(),
             channel: place.0,
             thread: place.1,
+            mentions: mentioned(&model, place.0, &text),
+            shout: shouted(&model, place.0, &text),
             text,
-            mentions,
             files,
             card,
             share: None,
+            reply_to: reply.map(|reply| reply.to),
+            quiet: reply.is_some_and(|reply| reply.quiet),
+        })
+    }
+
+    /// Sends what stands in `place`; asks first when it tells many people at once.
+    pub(super) fn send_message(
+        &mut self,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(op) = self.written(place, cx) else {
+            return;
         };
+        let count = match &op {
+            Op::PostMessage {
+                shout: Some(shout), ..
+            } => told(&self.engine.model(), place.0, *shout),
+            _ => 0,
+        };
+        if count <= SHOUT_ASKS_ABOVE {
+            return self.post(place, op, window, cx);
+        }
+        let question = Question {
+            title: "Tell everyone at once?".to_owned(),
+            text: format!("This tells {count} people."),
+            verb: "Send",
+            icon: Icon::AtSign,
+        };
+        let yes = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.post(place, op, window, cx);
+            this.write_message(side_of(place), window, cx);
+        };
+        confirm::ask(question, yes, window, cx);
+    }
+
+    /// Sends `op` and empties the composer it was written in.
+    fn post(&mut self, place: Place, op: Op, window: &mut Window, cx: &mut Context<Self>) {
         if !self.mutate(op, cx) {
             return;
         }
         let Some(chat) = &mut self.chat else {
             return;
         };
-        chat.log(side_of(place)).to_end();
+        let side = side_of(place);
+        chat.log(side).to_end();
+        chat.came_from = None;
+        if side == Side::Log {
+            // Whoever answers has read what is over it.
+            chat.kept_unread = false;
+        }
         if let Some(composer) = chat.composers.get_mut(&place) {
             composer.files.clear();
             composer.card = None;
+            composer.reply = None;
             composer
                 .input
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
+        self.engine.save_draft(place.0, place.1, None);
         cx.notify();
     }
 
@@ -313,12 +532,18 @@ impl Workspace {
                 text,
                 files,
                 card,
-                share: None,
+                share,
+                reply_to,
+                quiet,
                 ..
             } = &rejection.op
             else {
                 continue;
             };
+            // Without a note there is nothing to write again.
+            if share.is_some() && text.is_empty() {
+                continue;
+            }
             if self.engine.model().channel(*channel).is_none() {
                 lost.insert(0, text);
                 continue;
@@ -339,6 +564,8 @@ impl Workspace {
             let composer = self.composer((*channel, *thread), window, cx);
             composer.files.splice(0..0, files);
             composer.card = composer.card.or(*card);
+            let reply = reply_to.map(|to| Reply { to, quiet: *quiet });
+            composer.reply = composer.reply.or(reply);
             let newer = composer.input.read(cx).value();
             let both = if newer.trim().is_empty() {
                 text.clone()
@@ -350,6 +577,7 @@ impl Workspace {
             composer
                 .input
                 .update(cx, |input, cx| input.set_value(both, window, cx));
+            self.keep_draft((*channel, *thread), cx);
         }
         if !lost.is_empty() {
             lost.retain(|text| !text.is_empty());
@@ -742,9 +970,7 @@ impl Workspace {
     pub(super) fn writes(&self, (channel, thread): Place) -> Option<(bool, bool)> {
         let model = self.engine.model();
         let (actor, room) = (model.actor(None)?, model.room(channel)?);
-        let join = thread.is_none()
-            && !room.member
-            && domain::can_add_to_channel(&actor, room, actor.kind, actor.status);
+        let join = joins(&actor, room, thread.is_some());
         Some((domain::can_post(&actor, room), join))
     }
 
@@ -767,7 +993,14 @@ impl Workspace {
             return Some(join_bar(place.0, &name, p, cx));
         }
         if !post {
-            return Some(bar("You can read this channel but not write in it.", p));
+            let model = self.engine.model();
+            let chosen = model.room(place.0).is_some_and(|room| !room.writes);
+            let why = if chosen {
+                "Only chosen people can write here."
+            } else {
+                "You can read this channel but not write in it."
+            };
+            return Some(bar(why, p));
         }
         self.composer(place, window, cx);
         let said = self.mention_said(window, cx);
@@ -790,8 +1023,23 @@ impl Workspace {
             send: composer.send.clone(),
         };
         let key = SharedString::from(format!("chat-composer-{}", side.name()));
+        let answers = composer.reply.map(|reply| {
+            let model = self.engine.model();
+            let slots = self.chat.as_ref().map(|chat| &chat.slots);
+            let first = slots.map(|slots| message::replied_to(&model, slots, reply.to));
+            let mine = model.message(reply.to).map(|m| m.author) == Some(model.me());
+            (reply, first.unwrap_or(Original::Deleted), mine)
+        });
+        let unknown = answers.as_ref().and_then(|(_, first, _)| match first {
+            Original::Unknown(id) => Some(*id),
+            _ => None,
+        });
+        let holds = composer.bar.clone();
         let drawn = {
             let page = tokens::page(p.mode);
+            let answers = answers
+                .map(|(reply, first, mine)| reply_bar(place, (reply, &first, mine), &holds, p, cx));
+            let format = marks::bar(&input, p, window, cx);
             let files = composer.files.iter();
             let files: Vec<_> = files.map(|file| chip(place, file, p, cx)).collect();
             let card = card.map(|card| card_chip(place, card, p, cx));
@@ -806,6 +1054,7 @@ impl Workspace {
                     .border_color(if state.focused { page.acc } else { page.b2 })
                     .bg(page.card)
                     .when(state.focused, |card| card.shadow(vec![glow]))
+                    .children(answers)
                     .when(!files.is_empty() || card.is_some(), |column| {
                         column.child(
                             div()
@@ -819,9 +1068,13 @@ impl Workspace {
                         )
                     })
                     .child(field)
-                    .child(tools(place, side, &state, p, cx)),
+                    .child(tools(place, side, &state, p, cx))
+                    .children(format),
             )
         };
+        if let Some(id) = unknown {
+            self.ask_original(id, cx);
+        }
         Some(drawn.into_any_element())
     }
 }
@@ -849,6 +1102,117 @@ struct State {
     send: FocusHandle,
 }
 
+/// "Replying to Aisha", whether she is told, and a cross that gives the reply up.
+fn reply_bar(
+    place: Place,
+    (reply, first, mine): (Reply, &Original, bool),
+    holds: &FocusHandle,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement + use<> {
+    let page = tokens::page(p.mode);
+    let side = side_of(place).name();
+    let words = div().flex_1().min_w_0().flex().items_center().gap(px(6.));
+    let words = match first {
+        Original::Here { who, text, .. } => words
+            .child(div().flex_none().child("Replying to"))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(page.tx)
+                    .child(who.name.clone()),
+            )
+            .child(div().min_w_0().truncate().child(text.clone())),
+        Original::Deleted => words.child(
+            div()
+                .min_w_0()
+                .truncate()
+                .child("That message was deleted. Yours goes out as a message of its own."),
+        ),
+        Original::Unknown(_) => words.child("Replying to a message"),
+    };
+    let label = match first {
+        Original::Here { who, .. } => format!("Replying to {}", who.name),
+        _ => "Replying to a message".to_owned(),
+    };
+    let told = match first {
+        Original::Here { who, .. } if !mine => {
+            Some(tells(place, who.first(), !reply.quiet, &page, cx))
+        }
+        _ => None,
+    };
+    let row = div()
+        .id(SharedString::from(format!("chat-replying-{side}")))
+        .debug_selector(move || format!("chat-replying-{side}"))
+        .role(Role::Group)
+        .aria_label(label)
+        .track_focus(holds)
+        .h(px(36.))
+        .pl(px(14.))
+        .pr(px(6.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .border_b_1()
+        .border_color(page.b1)
+        .text_size(px(12.5))
+        .text_color(page.mu)
+        .child(ui::icon(Icon::Reply, 13., page.mu))
+        .child(words)
+        .children(told)
+        .child(
+            tool(
+                SharedString::from(format!("chat-no-reply-{side}")),
+                "Do not reply, Esc",
+                (Icon::Remove, 14.),
+                p,
+                move |this, window, cx| this.cancel_reply(place, window, cx),
+                cx,
+            )
+            .size(px(26.)),
+        );
+    motion::enter(
+        SharedString::from(format!("chat-replying-in-{side}")),
+        row,
+        gpui_kit::Styled::opacity,
+    )
+}
+
+/// "@ On": whether whoever wrote the first message is told.
+fn tells(
+    place: Place,
+    name: &str,
+    on: bool,
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> gpui_kit::Stateful<Div> {
+    let hov = page.hov;
+    let side = side_of(place).name();
+    div()
+        .id(SharedString::from(format!("chat-tells-{side}")))
+        .debug_selector(move || format!("chat-tells-{side}"))
+        .role(Role::Switch)
+        .aria_label(format!("Tell {name} about this reply"))
+        .aria_toggled(Toggled::from(on))
+        .tab_index(0)
+        .flex_none()
+        .h(px(24.))
+        .px(px(8.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(transparent_black())
+        .flex()
+        .items_center()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if on { page.acc } else { page.mu })
+        .cursor_pointer()
+        .hover(move |part| part.bg(hov))
+        .focus_visible(|part| part.border_color(tokens::FOCUS_RING))
+        .on_click(cx.listener(move |this, _, _, cx| this.turn_quiet(place, cx)))
+        .child(if on { "@ On" } else { "@ Off" })
+}
+
 fn field(
     place: Place,
     side: Side,
@@ -859,20 +1223,14 @@ fn field(
 ) -> Div {
     let this = cx.weak_entity();
     div()
-        .when(state.empty, |field| field.key_context(EMPTY))
+        .key_context(if state.empty { EMPTY } else { WRITES })
         .debug_selector(move || format!("chat-input-{}", side.name()))
         .pt(px(12.))
         .px(px(14.))
         .pb(px(6.))
         .child(
-            Textarea::new(input)
+            marks::area(input, page)
                 .aria_label(state.label.clone())
-                .appearance(false)
-                .xsmall()
-                .p_0()
-                .text_size(px(14.))
-                .line_height(relative(1.5))
-                .text_color(page.tx)
                 .on_paste(move |item, window, cx| {
                     // The window may be on its way out; nothing takes the paste then.
                     this.update(cx, |this, cx| this.pasted(place, item, window, cx))
@@ -1118,6 +1476,7 @@ pub(super) fn editor(
     let page = tokens::page(p.mode);
     let focused = input.focus_handle(cx).is_focused(window);
     div()
+        .key_context(WRITES)
         .debug_selector(|| "chat-edit".to_owned())
         .rounded(px(10.))
         .border_1()
@@ -1130,17 +1489,13 @@ pub(super) fn editor(
         .items_end()
         .gap(px(6.))
         .child(
-            div().flex_1().min_w_0().py(px(5.)).child(
-                Textarea::new(input)
-                    .aria_label("Edit message")
-                    .appearance(false)
-                    .xsmall()
-                    .p_0()
-                    .text_size(px(14.))
-                    .line_height(relative(1.5))
-                    .text_color(page.tx),
-            ),
+            div()
+                .flex_1()
+                .min_w_0()
+                .py(px(5.))
+                .child(marks::area(input, &page).aria_label("Edit message")),
         )
+        .children(marks::bar(input, p, window, cx))
         .child(
             kit::primary(
                 format!("chat-edit-save-{}-{}", spot.0.name(), spot.1),

@@ -3,8 +3,8 @@ use domain::{
     AttachmentId, ChannelId, ChannelKind, CommentId, CycleId, Day, ExpenseId, Filter, Grouping,
     Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkedMoves, MessageId,
     MilestoneId, NotificationId, Notify, Order, PlanItem, Priority, ProjectId, ProjectRole, RateId,
-    Reaction, RecurringId, RepoId, Rights, RoleId, SortKey, Span, TemplateId, TimeEntryId, UserId,
-    ViewId, Visibility, WebhookId, WorkflowStateId, WorkspaceRole,
+    Reaction, RecurringId, RepoId, Rights, RoleId, Shout, SortKey, Span, TemplateId, TimeEntryId,
+    UserId, ViewId, Visibility, WebhookId, WorkflowStateId, WorkspaceRole, Writers,
 };
 use serde::{Deserialize, Serialize};
 
@@ -423,6 +423,10 @@ pub enum Op {
         name: String,
         description: String,
         rights: Rights,
+        /// How many permissions of `Permission::ALL` the app knows; unset, `Permission::FIRST`.
+        /// The server leaves the others as they are.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        known: Option<usize>,
     },
     AssignRole {
         user: UserId,
@@ -572,6 +576,22 @@ pub enum Op {
         channel: ChannelId,
         notify: Notify,
     },
+    /// The caller hears nothing about a channel until then; `None` ends it.
+    MuteChannel {
+        channel: ChannelId,
+        /// Server time, milliseconds since 1970.
+        until_ms: Option<i64>,
+    },
+    /// Who writes in a channel; `people` are the chosen ones, and all of them.
+    SetChannelWriters {
+        channel: ChannelId,
+        writers: Writers,
+        people: Vec<UserId>,
+    },
+    /// Marks a channel unread from this message of its own on, for the caller alone.
+    UnreadFrom {
+        id: MessageId,
+    },
     /// The server gives the number that orders it. Whoever writes in a public channel joins it.
     PostMessage {
         id: MessageId,
@@ -590,6 +610,13 @@ pub enum Op {
         /// A message the caller reads, passed on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         share: Option<MessageId>,
+        /// The message it replies to; whoever wrote that is told, unless `quiet`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<MessageId>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        quiet: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shout: Option<Shout>,
     },
     EditMessage {
         id: MessageId,
@@ -616,7 +643,7 @@ pub enum Op {
         id: MessageId,
         card: Option<IssueId>,
     },
-    /// Adds (`on`) or removes the caller's `emoji`, one of `domain::MESSAGE_EMOJI`.
+    /// Adds (`on`) or removes the caller's `emoji`, one `domain::message_emoji` knows.
     ReactToMessage {
         id: MessageId,
         emoji: String,

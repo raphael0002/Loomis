@@ -18,12 +18,12 @@ pub use auth::{
     ApiTokenRow, AttachTo, AttachmentLink, AuditEntry, AuditKind, AuditPage, AuditQuery,
     AuthConfig, EmailChoices, ImportDone, ImportRequest, InviteLink, InviteLinkChange,
     MadeApiToken, Me, MyWorkspace, NewApiToken, NewWorkspace, PUSH_TOKEN_MAX, Provider, PushDevice,
-    RefreshRequest, SessionRow, SignInRequest, Tokens,
+    RefreshRequest, SessionRow, SignInNumber, SignInRequest, StatementRequest, Tokens,
 };
 pub use chat::{
     ChannelMemberRow, ChannelNotifyRow, ChannelReadRow, ChannelRow, ChatNoticeKind, ChatNoticeRow,
-    JoinVoice, Mark, MessageFile, MessageReaction, MessageRow, MessageScope, SavedMessageRow,
-    SharedMessage, VoicePass,
+    JoinVoice, Mark, MessageEvent, MessageFile, MessageReaction, MessageRow, MessageScope,
+    SavedMessageRow, SharedMessage, VoicePass,
 };
 pub use codec::{
     MAX_DEPTH, MAX_FRAME, ProtocolError, decode, decode_mutation, decode_row, encode,

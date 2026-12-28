@@ -203,7 +203,6 @@ impl Workspace {
             | Value::Color(_)
             | Value::Health(_)
             | Value::Project(_)
-            | Value::Channel(_)
             | Value::Invite => {}
         });
     }
@@ -239,7 +238,6 @@ impl Workspace {
             | Value::Color(_)
             | Value::Health(_)
             | Value::Project(_)
-            | Value::Channel(_)
             | Value::Invite => {}
         });
     }

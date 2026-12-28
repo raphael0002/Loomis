@@ -2,8 +2,13 @@
 resolver = "3"
 members = ["crates/*"]
 
+# The oldest server this version works with. The release signs it, and an app that updates itself
+# waits for such a server (crates/domain/src/update.rs).
+[workspace.metadata.loomis]
+server-needed = "0.2.0"
+
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.100.1"
 license = "AGPL-3.0-only"
@@ -16,6 +21,7 @@ axum = "=0.8.9"
 base64 = "=0.23.1"
 client = { path = "crates/client" }
 domain = { path = "crates/domain" }
+emojis = "=0.9.1"
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink"] }
 getrandom = "=0.4.4"
 gpui = { package = "gpui-pre", version = "=0.3.16" }

@@ -27,8 +27,8 @@ use super::{
     ZoomOut, ZoomReset,
     chat::{
         self, CopyMessageLink, MakeTask, MarkDecision, MessageMenu, NewChannel, NewMessage,
-        OpenDecisions, PinMessage, SaveMessage, SearchMessages, ShareMessage, ToggleDetails,
-        WriteMessage,
+        OpenDecisions, PinMessage, ReplyInThread, SaveMessage, SearchMessages, ShareMessage,
+        ToggleDetails, UnreadFromHere, WriteMessage,
     },
 };
 
@@ -81,7 +81,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 144] = [
+pub(super) static COMMANDS: [Command; 146] = [
     command!("Create task", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Import tasks", ImportTasks, ["alt-i"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
@@ -184,7 +184,9 @@ pub(super) static COMMANDS: [Command; 144] = [
     command!("Save the message", SaveMessage, ["s"], scope: Message, listed: false),
     command!("Pin the message", PinMessage, ["p"], scope: Message, listed: false),
     command!("Mark as a decision", MarkDecision, ["d"], scope: Message, listed: false),
-    command!("Share the message", ShareMessage, ["shift-s"], scope: Message, listed: false),
+    command!("Reply in a thread", ReplyInThread, ["h"], scope: Message, listed: false),
+    command!("Mark unread from the message", UnreadFromHere, ["u"], scope: Message, listed: false),
+    command!("Forward the message", ShareMessage, ["shift-s"], scope: Message, listed: false),
     command!("Copy the message link", CopyMessageLink, ["ctrl-shift-c"], scope: Message, listed: false),
     command!("Message menu", MessageMenu, ["shift-f10"], scope: Message, listed: false),
     command!("Mark all notifications read", ReadAll, ["shift-u"], scope: Inbox, listed: true),

@@ -338,14 +338,18 @@ private class Until(private val last: Int) : SelectableDates {
     override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis / DAY_MS <= last
 }
 
-/** Asks once before something that cannot be taken back. */
+/** Asks once before something that cannot be taken back, or that [needs] a second thought. */
 @Composable
-internal fun Confirm(title: String, text: String, yes: String, onYes: () -> Unit, onClosed: () -> Unit) {
+internal fun Confirm(title: String, text: String, yes: String, onYes: () -> Unit, onClosed: () -> Unit, no: String = "Keep it", needs: Boolean = false) {
     val colors = LoomisTheme.colors
     Sheet(title, onClosed) { close ->
         Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
             Text(text, Modifier.padding(start = 2.dp, bottom = 8.dp), colors.text2, style = type(15.5f, line = 1.5f))
-            MainButton("Keep it", close)
+            if (needs) {
+                MainButton(yes, { close(); onYes() })
+                return@Column WideButton(no, close)
+            }
+            MainButton(no, close)
             Box(
                 Modifier.fillMaxWidth().press({ close(); onYes() }, CircleShape).background(colors.bad.fill, CircleShape).heightIn(min = 56.dp).padding(horizontal = 20.dp),
                 Alignment.Center,

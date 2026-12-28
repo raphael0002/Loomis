@@ -95,7 +95,7 @@ internal class AndroidPhone(private val activity: ComponentActivity) : Phone {
     private fun folder() = folder(activity.cacheDir).apply { mkdirs() }
 
     companion object {
-        private const val LIMIT = 25L * 1024 * 1024
+        private const val LIMIT = 50L * 1024 * 1024
 
         /** Holds copies only while they are sent; a new process starts with it empty. */
         fun folder(cache: File) = File(cache, "uploads")

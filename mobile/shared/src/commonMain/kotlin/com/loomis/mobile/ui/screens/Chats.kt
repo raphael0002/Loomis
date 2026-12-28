@@ -54,6 +54,7 @@ import com.loomis.mobile.ui.parts.Group
 import com.loomis.mobile.ui.parts.Here
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.Letters
+import com.loomis.mobile.ui.parts.LinkRow
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.MainButton
@@ -68,6 +69,7 @@ import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.among
+import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.moment
@@ -94,6 +96,7 @@ internal val InboxItem.said: String
             InboxKind.Mention, InboxKind.Named -> "$who mentioned you"
             InboxKind.Assigned -> "$who assigned you a task"
             InboxKind.Answered -> "$who replied to you"
+            InboxKind.Shouted -> "$who wrote to you and others"
             InboxKind.Commented -> "$who commented on ${task?.key}"
             InboxKind.Moved -> "$who moved ${task?.key} to ${task?.state?.name}"
             InboxKind.PullOpened -> "Pull request opened for ${task?.key}"
@@ -122,7 +125,7 @@ internal fun InboxItem.about(today: Int): String {
 internal fun InboxItem.open(go: Go, actions: Actions) {
     if (!read) actions.send(Call.ReadInbox(listOf(id), true))
     when {
-        message != null -> go.chat(message.channel, message.thread)
+        message != null -> go.chat(message.channel, message.thread, message.message)
         task != null -> go.task(task.id)
         kind == InboxKind.WeekSent -> go.spot(Spot.Approvals)
         else -> go.spot(Spot.Timesheet, week?.monday)
@@ -177,6 +180,14 @@ internal fun ChatsScreen(place: Place) {
             item("wait") { Skeleton() }
             return@TabPage
         }
+        if (data.saved > 0) {
+            item("saved") {
+                val warn = LoomisTheme.colors.warn
+                LinkRow("Saved for later", count(data.saved, "message"), { go.open(Over.Saved) }) {
+                    Box(Modifier.size(48.dp).background(warn.fill, round(16)), Alignment.Center) { Icon(Icons.Keep, null, Modifier.size(21.dp), tint = warn.text) }
+                }
+            }
+        }
         if (data.chats.isEmpty()) {
             item("none") { Message(Icons.Chat, "No messages yet", "Write to someone on your team.", action = "New message") { go.open(Over.People) } }
         }
@@ -213,8 +224,9 @@ private fun Online(modifier: Modifier) =
 private fun ChatRow(chat: Chat, here: Here, onOpen: () -> Unit, modifier: Modifier) {
     val colors = LoomisTheme.colors
     val new = chat.unread > 0
+    val states = listOfNotNull("Active now".takeIf { chat.online }, "Muted".takeIf { chat.quiet }, "Not sent yet".takeIf { chat.draft })
     Row(
-        modifier.fillMaxWidth().tap(onOpen).semantics { if (chat.online) stateDescription = "Active now" }.heightIn(min = 76.dp).padding(horizontal = 20.dp, vertical = 10.dp),
+        modifier.fillMaxWidth().tap(onOpen).semantics { if (states.isNotEmpty()) stateDescription = states.joinToString() }.heightIn(min = 76.dp).padding(horizontal = 20.dp, vertical = 10.dp),
         Arrangement.spacedBy(14.dp),
         Alignment.CenterVertically,
     ) {
@@ -246,6 +258,8 @@ private fun ChatRow(chat: Chat, here: Here, onOpen: () -> Unit, modifier: Modifi
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (chat.draft) Icon(Icons.Pencil, null, Modifier.size(16.dp), tint = colors.accent)
+                if (chat.quiet) Icon(Icons.Mute, null, Modifier.size(16.dp), tint = colors.quiet)
                 if (new) {
                     Box(
                         Modifier.semantics { contentDescription = "${chat.unread} unread" }.background(colors.accent, CircleShape).defaultMinSize(22.dp, 22.dp).padding(horizontal = 6.dp),

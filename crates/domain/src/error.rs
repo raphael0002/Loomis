@@ -71,4 +71,6 @@ pub enum DomainError {
     InvalidUrl,
     #[error("not rules for files")]
     InvalidFileRules,
+    #[error("invalid version")]
+    InvalidVersion,
 }

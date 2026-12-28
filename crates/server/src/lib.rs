@@ -28,7 +28,7 @@ mod view;
 mod voice;
 mod webhooks;
 
-pub use auth::{OidcProvider, purge_sessions};
+pub use auth::{AccountSheet, OidcProvider, purge_sessions};
 pub use config::{Config, ConfigError};
 pub use db::{DbError, bootstrap, check_role, connect, migrate};
 pub use files::{FileStore, StoreError, help, run_due_file_work};

@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -97,6 +98,9 @@ import com.loomis.mobile.ui.model.TaskData
 import com.loomis.mobile.ui.parts.AboutBar
 import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Edit
+import com.loomis.mobile.ui.parts.EmojiPill
+import com.loomis.mobile.ui.parts.EmojiRow
+import com.loomis.mobile.ui.parts.EmojiSheet
 import com.loomis.mobile.ui.parts.Field
 import com.loomis.mobile.ui.parts.FocusOnce
 import com.loomis.mobile.ui.parts.Heading
@@ -152,6 +156,7 @@ import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.mono
 import com.loomis.mobile.ui.theme.type
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** One task: what it is, how it stands, its steps and what people say about it. */
 @Composable
@@ -171,7 +176,9 @@ internal fun TaskPage(id: String) {
     var about by remember { mutableStateOf<Comment?>(null) }
     var sent by remember { mutableStateOf(false) }
     val write = remember { mutableStateOf(false) }
-    FocusOnce(write, about != null, focus)
+    var smile by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    FocusOnce(write, about != null || smile, focus)
     LaunchedEffect(data?.news) {
         // What shows first can be from an earlier visit. It counts as read only once its comments are here again.
         while (data?.news == true) {
@@ -222,9 +229,17 @@ internal fun TaskPage(id: String) {
                     sending.send(Call.Comment(id, text, parent), failed = back) { haptics.confirm() }
                 }
             },
-            Modifier.topline().padding(start = 14.dp, end = 14.dp, top = 10.dp),
+            Modifier.topline().padding(start = 6.dp, end = 14.dp, top = 10.dp),
             focus,
-        )
+            gap = 4.dp,
+        ) { IconAction(Icons.Smile, "Emoji", { smile = true }, size = 24.dp) }
+    }
+    if (smile) {
+        EmojiSheet("Emoji", { emoji ->
+            words.put(emoji)
+            write.value = true
+            scope.launch { actions.loomis.call(Call.UsedEmoji(emoji)) }
+        }) { smile = false }
     }
     about?.let { comment ->
         CommentSheet(comment, {

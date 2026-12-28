@@ -24,6 +24,9 @@ interface Host {
     fun reply(id: Long, reply: ByteArray)
     fun event(event: ByteArray)
     fun browse(url: String)
+
+    /** Null where the sheet cannot be shown, empty when the person closed it. */
+    fun googleSheet(clientId: String, nonce: String): String?
     fun secret(key: String): String?
     fun keep(key: String, value: String?)
 }

@@ -149,14 +149,15 @@ impl Rows {
             name,
             description,
             rights,
+            known,
         } = op
         else {
             return;
         };
-        let kind = match (self.roles.get(id), copy_of) {
-            (Some(row), _) => row.kind,
+        let (kind, old) = match (self.roles.get(id), copy_of) {
+            (Some(row), _) => (row.kind, row.rights),
             (None, Some(from)) => match self.roles.get(from) {
-                Some(from) => from.kind.copied(),
+                Some(from) => (from.kind.copied(), from.rights),
                 None => return,
             },
             (None, None) => return,
@@ -166,7 +167,7 @@ impl Rows {
             kind,
             name: name.trim().to_owned(),
             description: description.trim().to_owned(),
-            rights: *rights,
+            rights: rights.as_known(known.unwrap_or(Permission::FIRST), &old),
         };
         self.roles.insert(*id, row);
     }
@@ -372,6 +373,7 @@ impl Model {
                     name: was.name.clone(),
                     description: was.description.clone(),
                     rights: was.rights,
+                    known: Some(Permission::COUNT),
                 })
             }
             Op::Invite { id, .. } => Some(Op::CancelInvitation {

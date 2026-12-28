@@ -638,7 +638,13 @@ fn planned(
     let line = said
         .unwrap_or_else(|| format!("Point at a day to see the hours planned for it.{left_out}"));
     card.child(head)
-        .child(div().id("work-plan-scroll").overflow_x_scroll().child(map))
+        .child(
+            div()
+                .id("work-plan-scroll")
+                .overflow_x_scroll()
+                .restrict_scroll_to_axis()
+                .child(map),
+        )
         .child(
             div()
                 .min_h(px(36.))

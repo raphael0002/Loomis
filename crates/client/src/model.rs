@@ -1,13 +1,16 @@
 //! What the UI reads: confirmed rows from the server with this user's pending writes applied on
 //! top. A rejected write is removed and its entity recomputed from the confirmed row, so the UI
 //! returns to exactly what it showed before.
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+};
 
 use domain::{
     AttachmentId, ChannelId, CommentId, CycleId, DEFAULT_STATES, Day, ExpenseId, GitLinkId,
-    InvitationId, IssueId, LabelId, LinkedMoves, MessageId, MilestoneId, NotificationId, Notify,
-    PlanItem, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, RoleId, SortKey,
-    TemplateId, TimeEntryId, UserId, VIEWS_MAX, ViewId, WebhookId, WorkflowStateId,
+    InvitationId, IssueId, LabelId, LinkedMoves, MessageId, MilestoneId, NotificationId, PlanItem,
+    ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, RoleId, SortKey, TemplateId,
+    TimeEntryId, UserId, VIEWS_MAX, ViewId, WebhookId, WorkflowStateId,
 };
 use protocol::{
     Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, CalendarRow, Change, ChannelRow,
@@ -19,6 +22,8 @@ use protocol::{
     WorkspaceRow,
 };
 use uuid::Uuid;
+
+use crate::device::Device;
 
 mod chat;
 mod github;
@@ -33,7 +38,8 @@ mod thread;
 mod time;
 mod workspace;
 
-pub use chat::{Delivery, Unread};
+use chat::Hears;
+pub use chat::{Delivery, Replied, Unread};
 pub(crate) use insights::touches;
 pub use insights::{Insights, InsightsOf};
 pub use search::Hit;
@@ -93,10 +99,11 @@ struct Rows {
     /// Absent from servers before it existed.
     workspace: Option<WorkspaceRow>,
     channels: HashMap<ChannelId, ChannelRow>,
-    channel_members: HashSet<(ChannelId, UserId)>,
+    /// With whether each was chosen to write.
+    channel_members: HashMap<(ChannelId, UserId), bool>,
     /// How far this user has read, and the other person of each direct channel.
     channel_reads: HashMap<(ChannelId, UserId), i64>,
-    channel_notify: HashMap<ChannelId, Notify>,
+    channel_notify: HashMap<ChannelId, Hears>,
     /// Each channel's newest messages, and others as they were asked for: see `chat`.
     messages: HashMap<MessageId, MessageRow>,
     saved: HashMap<MessageId, SavedMessageRow>,
@@ -321,6 +328,28 @@ enum Entity {
     Channel(ChannelId),
     Message(MessageId),
     Saved(MessageId),
+    /// Marking unread names a message, and only the rows know its channel: see `moves_many`.
+    Reading,
+}
+
+/// The writes to chat that have an Undo, and `more`.
+macro_rules! chat_change {
+    ($($more:pat),*) => {
+        Op::CreateChannel { .. }
+            | Op::UpdateChannel { .. }
+            | Op::SetChannelMember { .. }
+            | Op::SetChannelNotify { .. }
+            | Op::MuteChannel { .. }
+            | Op::SetChannelWriters { .. }
+            | Op::EditMessage { .. }
+            | Op::DeleteMessage { .. }
+            | Op::PinMessage { .. }
+            | Op::DecideMessage { .. }
+            | Op::SetMessageCard { .. }
+            | Op::ReactToMessage { .. }
+            | Op::SaveMessage { .. }
+            $(| $more)*
+    };
 }
 
 fn entity(me: UserId, op: &Op) -> Option<Entity> {
@@ -405,20 +434,12 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         Op::SetTimeZone { .. } => Some(Entity::TimeZone),
         Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => Some(Entity::Workspace),
         Op::ConnectRepo { id, .. } | Op::ArchiveRepo { id, .. } => Some(Entity::Repo(*id)),
-        Op::CreateChannel { .. }
-        | Op::UpdateChannel { .. }
-        | Op::SetChannelMember { .. }
-        | Op::SetChannelNotify { .. }
-        | Op::EditMessage { .. }
-        | Op::DeleteMessage { .. }
-        | Op::PinMessage { .. }
-        | Op::DecideMessage { .. }
-        | Op::SetMessageCard { .. }
-        | Op::ReactToMessage { .. }
-        | Op::SaveMessage { .. }
-        | Op::OpenDirect { .. }
-        | Op::ReadChannel { .. }
-        | Op::PostMessage { .. } => chat::entity(me, op),
+        chat_change!(
+            Op::UnreadFrom { .. },
+            Op::OpenDirect { .. },
+            Op::ReadChannel { .. },
+            Op::PostMessage { .. }
+        ) => chat::entity(me, op),
         Op::Unknown => None,
     }
 }
@@ -432,6 +453,7 @@ const fn moves_many(op: &Op) -> bool {
             | Op::LinkTasks { .. }
             | Op::UnlinkTasks { .. }
             | Op::RestorePlan { .. }
+            | Op::UnreadFrom { .. }
     )
 }
 
@@ -454,18 +476,26 @@ pub struct Model {
     /// Who else has which issue open; never stored.
     presence: HashMap<UserId, IssueId>,
     chat: chat::Chat,
+    /// Shared with the engine, so that writing a message never waits for the rows.
+    device: Arc<Mutex<Device>>,
     /// The watched Insights that came; `None` inside while the server said there are none.
     insights: Vec<(InsightsOf, Option<protocol::Report>)>,
 }
 
 impl Model {
+    #[cfg(test)]
     pub(crate) fn new(me: UserId, rows: Vec<Row>, cursor: i64) -> Self {
+        Self::on(Arc::default(), me, rows, cursor)
+    }
+
+    pub(crate) fn on(device: Arc<Mutex<Device>>, me: UserId, rows: Vec<Row>, cursor: i64) -> Self {
         let confirmed = Rows::from_rows(rows);
         Self {
             me,
             cursor,
             shown: confirmed.clone(),
             chat: chat::Chat::of(&confirmed),
+            device,
             confirmed,
             pending: Vec::new(),
             histories: HashMap::new(),
@@ -608,22 +638,13 @@ impl Model {
                 name: self.shown.time_zone.clone()?,
             }),
             Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => self.workspace_inverse(op),
-            Op::CreateChannel { .. }
-            | Op::UpdateChannel { .. }
-            | Op::SetChannelMember { .. }
-            | Op::SetChannelNotify { .. }
-            | Op::EditMessage { .. }
-            | Op::DeleteMessage { .. }
-            | Op::PinMessage { .. }
-            | Op::DecideMessage { .. }
-            | Op::SetMessageCard { .. }
-            | Op::ReactToMessage { .. }
-            | Op::SaveMessage { .. } => self.chat_inverse(op),
+            chat_change!() => self.chat_inverse(op),
             Op::CreateProject { .. }
             | Op::CreateIssue { .. }
             // An empty conversation is in nobody's way, and what was sent or read stays so.
             | Op::OpenDirect { .. }
             | Op::ReadChannel { .. }
+            | Op::UnreadFrom { .. }
             | Op::PostMessage { .. }
             | Op::InviteMember { .. }
             | Op::ResendInvitation { .. }
@@ -1079,8 +1100,8 @@ impl Model {
                 let confirmed = self.confirmed.dependencies.get(&key).cloned();
                 restore(&mut self.shown.dependencies, key, confirmed);
             }
-            // Only writes that move many touch it, and those show every row again.
-            Entity::Plan => {}
+            // Only writes that move many touch these, and those show every row again.
+            Entity::Plan | Entity::Reading => {}
             Entity::Calendar => self.shown.calendar.clone_from(&self.confirmed.calendar),
             Entity::Webhook(id) => {
                 restore_map(&mut self.shown.webhooks, &self.confirmed.webhooks, id);
@@ -1305,20 +1326,12 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => github::apply_op(rows, op),
         Op::SetTimeZone { name } => rows.time_zone = Some(name.clone()),
         Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => rows.apply_workspace_op(op),
-        Op::CreateChannel { .. }
-        | Op::UpdateChannel { .. }
-        | Op::SetChannelMember { .. }
-        | Op::SetChannelNotify { .. }
-        | Op::EditMessage { .. }
-        | Op::DeleteMessage { .. }
-        | Op::PinMessage { .. }
-        | Op::DecideMessage { .. }
-        | Op::SetMessageCard { .. }
-        | Op::ReactToMessage { .. }
-        | Op::SaveMessage { .. }
-        | Op::OpenDirect { .. }
-        | Op::ReadChannel { .. }
-        | Op::PostMessage { .. } => chat::apply_op(me, rows, op),
+        chat_change!(
+            Op::UnreadFrom { .. },
+            Op::OpenDirect { .. },
+            Op::ReadChannel { .. },
+            Op::PostMessage { .. }
+        ) => chat::apply_op(me, rows, op),
         Op::Unknown => {}
     }
 }

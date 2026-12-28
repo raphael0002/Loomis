@@ -9,14 +9,17 @@ use domain::{
 };
 use protocol::{IssueRow, LabelRow, MessageRow, ProjectRow, StateRow};
 
-use crate::message::{
-    Column, Comment, ComposeData, ComposeProject, DueGroup, Event, Label, Options, Person,
-    Progress, ProjectCard, ProjectData, ProjectRef, ProjectsData, ReactionCount, Screen,
-    SearchHits, State, Task, TaskData, TaskGroup, TasksData,
+use crate::{
+    message::{
+        Column, Comment, ComposeData, ComposeProject, DueGroup, Event, Label, Options, Person,
+        Progress, ProjectCard, ProjectData, ProjectRef, ProjectsData, ReactionCount, Screen,
+        SearchHits, State, Task, TaskData, TaskGroup, TasksData,
+    },
+    rich::Texts,
 };
 
 mod chat;
-mod home;
+pub(crate) mod home;
 mod reports;
 mod time;
 
@@ -41,6 +44,7 @@ pub(crate) struct View<'a> {
     last: OnceCell<HashMap<ChannelId, &'a MessageRow>>,
     /// Who has which `@handle`.
     handles: OnceCell<HashMap<String, UserId>>,
+    pub(crate) texts: Texts,
 }
 
 impl<'a> View<'a> {
@@ -68,6 +72,7 @@ impl<'a> View<'a> {
             unread: OnceCell::new(),
             last: OnceCell::new(),
             handles: OnceCell::new(),
+            texts: Texts::default(),
         }
     }
 
@@ -90,6 +95,10 @@ impl<'a> View<'a> {
             Screen::Chat { channel, thread } => self
                 .chat_data(channel, thread)
                 .map_or(Event::Gone { screen }, |data| Event::Chat(Box::new(data))),
+            Screen::Pins { channel } => self
+                .pins(channel)
+                .map_or(Event::Gone { screen }, Event::Kept),
+            Screen::Saved => Event::Kept(self.saved()),
             Screen::Reports => Event::Reports(self.reports()),
             Screen::Time => Event::Time(self.time()),
             Screen::Compose => Event::Compose(self.compose()),

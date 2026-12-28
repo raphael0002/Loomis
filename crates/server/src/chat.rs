@@ -3,13 +3,13 @@ use std::collections::HashMap;
 
 use domain::{
     AttachmentId, ChannelId, ChannelKind, DECISIONS_SHOWN, DELETED_MESSAGE_DAYS, INBOX_MAX,
-    IssueId, MESSAGE_PAGE, MessageId, NotificationId, Notify, RECENT_MESSAGES, UNSENT_FILE_DAYS,
-    UserId,
+    IssueId, MESSAGE_PAGE, MessageId, NotificationId, Notify, PINS_MAX, RECENT_MESSAGES, Shout,
+    UNSENT_FILE_DAYS, UserId, Writers,
 };
 use protocol::{
     ChannelMemberRow, ChannelNotifyRow, ChannelReadRow, ChannelRow, ChatNoticeKind, ChatNoticeRow,
-    Mark, MessageFile, MessageReaction, MessageRow, MessageScope, Row, SavedMessageRow,
-    ServerMessage, SharedMessage, encode_row,
+    Mark, MessageEvent, MessageFile, MessageReaction, MessageRow, MessageScope, Row,
+    SavedMessageRow, ServerMessage, SharedMessage, encode_row,
 };
 use uuid::Uuid;
 
@@ -20,7 +20,8 @@ use crate::{
 
 /// Encoded bytes of messages per reply, safely under the 1 MiB frame limit.
 const BUDGET: usize = 768 * 1024;
-/// Most messages with a mark, a file or a task sent when a channel is opened.
+/// Most decisions and messages with a file or a task sent when a channel is opened, besides its
+/// pinned messages.
 // ponytail: the newest ones; page them too once a channel has more worth listing.
 const DETAILS_MAX: i64 = 200;
 /// Most messages asked for by id at once.
@@ -64,6 +65,49 @@ pub(crate) const fn notify_sql(notify: Notify) -> &'static str {
     }
 }
 
+/// What someone hears about a channel by what is stored: nothing while they `muted` it.
+pub(crate) fn hears(stored: &str, muted: bool) -> Result<Notify, DbError> {
+    let chosen = notify(stored)?;
+    Ok(if muted { Notify::Nothing } else { chosen })
+}
+
+pub(crate) fn writers(stored: &str) -> Result<Writers, DbError> {
+    match stored {
+        "everyone" => Ok(Writers::Everyone),
+        "chosen" => Ok(Writers::Chosen),
+        _ => Err(DbError::Stored("channel writers")),
+    }
+}
+
+pub(crate) const fn writers_sql(writers: Writers) -> &'static str {
+    match writers {
+        Writers::Everyone => "everyone",
+        Writers::Chosen => "chosen",
+    }
+}
+
+fn shout(stored: &str) -> Result<Shout, DbError> {
+    match stored {
+        "everyone" => Ok(Shout::Everyone),
+        "here" => Ok(Shout::Here),
+        _ => Err(DbError::Stored("message shout")),
+    }
+}
+
+pub(crate) const fn shout_sql(shout: Shout) -> &'static str {
+    match shout {
+        Shout::Everyone => "everyone",
+        Shout::Here => "here",
+    }
+}
+
+fn event(stored: &str) -> MessageEvent {
+    match stored {
+        "pin" => MessageEvent::Pin,
+        _ => MessageEvent::Unknown,
+    }
+}
+
 fn mark(by: Option<Uuid>, at_ms: Option<i64>) -> Option<Mark> {
     let by = UserId::from_uuid(by?);
     at_ms.map(|at_ms| Mark { by, at_ms })
@@ -74,7 +118,7 @@ fn user_ids(ids: Vec<Uuid>) -> Vec<UserId> {
 }
 
 /// These messages as they stream, by number: a deleted one, and what passes on a deleted one,
-/// without what it said.
+/// without what it said. Lines about what happened are not counted as answers.
 pub(crate) async fn message_rows(tx: &mut Tx, ids: &[Uuid]) -> Result<Vec<MessageRow>, DbError> {
     let found = sqlx::query!(
         r#"SELECT m.id, m.channel_id, m.author_id, m.number, m.thread_id, m.body, m.card_id,
@@ -85,14 +129,18 @@ pub(crate) async fn message_rows(tx: &mut Tx, ids: &[Uuid]) -> Result<Vec<Messag
                m.decided_by, (extract(epoch FROM m.decided_at) * 1000)::bigint AS decided_ms,
                s.id AS "shared_id?", s.channel_id AS "shared_channel?",
                s.author_id AS "shared_author?", m.shared_body,
+               (extract(epoch FROM s.created_at) * 1000)::bigint AS shared_ms,
+               m.reply_to, m.shout, m.event,
                ARRAY(SELECT user_id FROM message_mentions WHERE message_id = m.id
                      ORDER BY user_id) AS "mentions!",
                (SELECT count(*) FROM messages a
-                WHERE a.thread_id = m.id AND a.deleted_at IS NULL) AS "replies!",
+                WHERE a.thread_id = m.id AND a.deleted_at IS NULL
+                  AND a.event IS NULL) AS "replies!",
                (SELECT (extract(epoch FROM max(a.created_at)) * 1000)::bigint FROM messages a
-                WHERE a.thread_id = m.id AND a.deleted_at IS NULL) AS last_reply_ms,
+                WHERE a.thread_id = m.id AND a.deleted_at IS NULL
+                  AND a.event IS NULL) AS last_reply_ms,
                ARRAY(SELECT a.author_id FROM messages a
-                     WHERE a.thread_id = m.id AND a.deleted_at IS NULL
+                     WHERE a.thread_id = m.id AND a.deleted_at IS NULL AND a.event IS NULL
                      GROUP BY a.author_id ORDER BY min(a.number) LIMIT 5) AS "repliers!"
            FROM messages m
            LEFT JOIN messages s ON s.id = m.shared_id AND s.deleted_at IS NULL
@@ -101,7 +149,12 @@ pub(crate) async fn message_rows(tx: &mut Tx, ids: &[Uuid]) -> Result<Vec<Messag
     )
     .fetch_all(&mut **tx)
     .await?;
-    let mut files = files(tx, ids).await?;
+    let shown: Vec<Uuid> = (ids.iter().copied())
+        .chain(found.iter().filter_map(|m| m.shared_id))
+        .collect();
+    // Of a message and of those that pass it on, so nobody's are taken out of the map.
+    let files = files(tx, &shown).await?;
+    let files = |message: &Uuid| files.get(message).cloned().unwrap_or_default();
     let mut reactions = reactions(tx, ids).await?;
     let rows = found.into_iter().map(|m| {
         let shared = m.shared_id.zip(m.shared_channel).zip(m.shared_author);
@@ -112,13 +165,18 @@ pub(crate) async fn message_rows(tx: &mut Tx, ids: &[Uuid]) -> Result<Vec<Messag
             number: m.number,
             text: m.body,
             thread: m.thread_id.map(MessageId::from_uuid),
+            reply_to: m.reply_to.map(MessageId::from_uuid),
+            shout: m.shout.as_deref().map(shout).transpose()?,
+            event: m.event.as_deref().map(event),
             created_ms: m.created_ms,
             edited_ms: m.edited_ms,
             deleted: m.deleted,
             mentions: user_ids(m.mentions),
-            files: files.remove(&m.id).unwrap_or_default(),
+            files: files(&m.id),
             card: m.card_id.map(IssueId::from_uuid),
             shared: shared.map(|((id, channel), author)| SharedMessage {
+                files: files(&id),
+                created_ms: m.shared_ms,
                 id: MessageId::from_uuid(id),
                 channel: ChannelId::from_uuid(channel),
                 author: UserId::from_uuid(author),
@@ -131,9 +189,9 @@ pub(crate) async fn message_rows(tx: &mut Tx, ids: &[Uuid]) -> Result<Vec<Messag
             repliers: user_ids(m.repliers),
             last_reply_ms: m.last_reply_ms,
         };
-        if row.deleted { row.emptied() } else { row }
+        Ok(if row.deleted { row.emptied() } else { row })
     });
-    Ok(rows.collect())
+    rows.collect()
 }
 
 async fn files(tx: &mut Tx, ids: &[Uuid]) -> Result<HashMap<Uuid, Vec<MessageFile>>, DbError> {
@@ -206,6 +264,7 @@ pub(crate) async fn notice_rows(
         kind: match notice.kind.as_str() {
             "mention" => ChatNoticeKind::Mention,
             "reply" => ChatNoticeKind::Reply,
+            "shout" => ChatNoticeKind::Shout,
             _ => ChatNoticeKind::Unknown,
         },
         channel: ChannelId::from_uuid(notice.channel_id),
@@ -225,7 +284,7 @@ pub(crate) async fn channel_rows(
     only: Option<ChannelId>,
 ) -> Result<Vec<ChannelRow>, DbError> {
     let found = sqlx::query!(
-        r#"SELECT id, kind, name, topic, creator_id, voice, archived_at IS NOT NULL AS "archived!",
+        r#"SELECT id, kind, name, topic, creator_id, writers, voice, archived_at IS NOT NULL AS "archived!",
                (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!"
            FROM channels WHERE $1::uuid IS NULL OR id = $1 ORDER BY created_at"#,
         only.map(ChannelId::as_uuid)
@@ -241,10 +300,36 @@ pub(crate) async fn channel_rows(
             creator: Some(UserId::from_uuid(channel.creator_id)),
             created_ms: channel.created_ms,
             archived: channel.archived,
+            writers: writers(&channel.writers)?,
             voice: channel.voice,
         })
     });
     rows.collect()
+}
+
+/// What `user` hears about `channel`, as it streams to them; `None` when they are not in it.
+pub(crate) async fn notify_row(
+    tx: &mut Tx,
+    channel: ChannelId,
+    user: UserId,
+) -> Result<Option<ChannelNotifyRow>, DbError> {
+    let found = sqlx::query!(
+        "SELECT notify, (extract(epoch FROM muted_until) * 1000)::bigint AS muted_until_ms \
+         FROM channel_members WHERE channel_id = $1 AND user_id = $2",
+        channel.as_uuid(),
+        user.as_uuid()
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    let row = found.map(|found| {
+        Ok(ChannelNotifyRow {
+            channel,
+            user,
+            notify: notify(&found.notify)?,
+            muted_until_ms: found.muted_until_ms,
+        })
+    });
+    row.transpose()
 }
 
 /// Chat in a snapshot: every channel with its people, the newest messages of those the member is
@@ -253,9 +338,15 @@ pub(crate) async fn channel_rows(
 pub(crate) async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, DbError> {
     let channels = channel_rows(tx, None).await?;
     let mut rows: Vec<Row> = channels.into_iter().map(Row::Channel).collect();
+    let me = view.user();
+    // Others see how far someone has read, not that they marked it unread.
     let people = sqlx::query!(
-        "SELECT channel_id, user_id, notify, read_up_to FROM channel_members \
-         ORDER BY channel_id, user_id"
+        r#"SELECT channel_id, user_id, notify, writes,
+               CASE WHEN user_id = $1 THEN read_up_to
+                    ELSE greatest(read_up_to, seen_up_to) END AS "read_up_to!",
+               (extract(epoch FROM muted_until) * 1000)::bigint AS muted_until_ms
+           FROM channel_members ORDER BY channel_id, user_id"#,
+        me.as_uuid()
     )
     .fetch_all(&mut **tx)
     .await?;
@@ -266,19 +357,21 @@ pub(crate) async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, DbErr
             channel,
             user,
             removed: false,
+            writes: person.writes,
         }));
         rows.push(Row::ChannelRead(ChannelReadRow {
             channel,
             user,
             up_to: person.read_up_to,
+            back: false,
         }));
         rows.push(Row::ChannelNotify(ChannelNotifyRow {
             channel,
             user,
             notify: notify(&person.notify)?,
+            muted_until_ms: person.muted_until_ms,
         }));
     }
-    let me = view.user();
     let recent = sqlx::query_scalar!(
         r#"SELECT recent.id AS "id!" FROM channel_members cm
            JOIN channels c ON c.workspace_id = cm.workspace_id AND c.id = cm.channel_id
@@ -379,7 +472,7 @@ async fn asked(
                 "SELECT m.id FROM messages m \
                  WHERE m.channel_id = $1 AND m.thread_id IS NULL AND m.number < $2 \
                    AND (m.deleted_at IS NULL OR EXISTS (SELECT 1 FROM messages a \
-                        WHERE a.thread_id = m.id AND a.deleted_at IS NULL)) \
+                        WHERE a.thread_id = m.id AND a.deleted_at IS NULL AND a.event IS NULL)) \
                  ORDER BY m.number DESC LIMIT $3",
                 channel.as_uuid(),
                 before,
@@ -405,17 +498,23 @@ async fn asked(
         MessageScope::Details { channel } => {
             let ids = sqlx::query_scalar!(
                 r#"SELECT id AS "id!" FROM (
-                       SELECT id, number FROM messages
-                       WHERE channel_id = $1 AND deleted_at IS NULL
-                         AND (pinned_at IS NOT NULL OR decided_at IS NOT NULL
-                              OR card_id IS NOT NULL)
+                       (SELECT id, number FROM messages
+                        WHERE channel_id = $1 AND deleted_at IS NULL AND pinned_at IS NOT NULL
+                        ORDER BY number DESC LIMIT $3)
                        UNION
-                       SELECT m.id, m.number FROM attachments f
-                       JOIN messages m ON m.id = f.message_id
-                       WHERE f.channel_id = $1 AND m.deleted_at IS NULL) listed
-                   ORDER BY number DESC LIMIT $2"#,
+                       (SELECT id, number FROM (
+                            SELECT id, number FROM messages
+                            WHERE channel_id = $1 AND deleted_at IS NULL
+                              AND (decided_at IS NOT NULL OR card_id IS NOT NULL)
+                            UNION
+                            SELECT m.id, m.number FROM attachments f
+                            JOIN messages m ON m.id = f.message_id
+                            WHERE f.channel_id = $1 AND m.deleted_at IS NULL) others
+                        ORDER BY number DESC LIMIT $2)) listed
+                   ORDER BY number DESC"#,
                 channel.as_uuid(),
-                DETAILS_MAX
+                DETAILS_MAX,
+                PINS_MAX
             )
             .fetch_all(&mut **tx)
             .await?;
@@ -445,7 +544,7 @@ async fn asked(
 }
 
 /// Whether `view`'s member may have the bytes of a chat file: one on a message in a channel they
-/// read, or their own that waits for its message.
+/// read, or on one that a message there passes on, or their own that waits for its message.
 pub(crate) async fn may_have_file(
     tx: &mut Tx,
     view: &View,
@@ -453,7 +552,9 @@ pub(crate) async fn may_have_file(
 ) -> Result<bool, DbError> {
     let found = sqlx::query!(
         r#"SELECT f.channel_id AS "channel_id!", f.uploader_id, f.message_id,
-               m.deleted_at IS NOT NULL AS "deleted!"
+               m.deleted_at IS NOT NULL AS "deleted!",
+               ARRAY(SELECT DISTINCT p.channel_id FROM messages p
+                     WHERE p.shared_id = m.id AND p.deleted_at IS NULL) AS "passed_to!"
            FROM attachments f LEFT JOIN messages m ON m.id = f.message_id
            WHERE f.id = $1 AND f.channel_id IS NOT NULL"#,
         file.as_uuid()
@@ -461,9 +562,11 @@ pub(crate) async fn may_have_file(
     .fetch_optional(&mut **tx)
     .await?;
     Ok(found.is_some_and(|file| {
-        view.sees_channel(ChannelId::from_uuid(file.channel_id))
-            && !file.deleted
-            && (file.message_id.is_some() || file.uploader_id == view.user().as_uuid())
+        let sees = |channel: &Uuid| view.sees_channel(ChannelId::from_uuid(*channel));
+        let sent = file.message_id.is_some();
+        !file.deleted
+            && ((sees(&file.channel_id) && (sent || file.uploader_id == view.user().as_uuid()))
+                || file.passed_to.iter().any(sees))
     }))
 }
 

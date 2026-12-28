@@ -1,0 +1,48 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.kind, cm.notify AS \"notify?\",\n                   coalesce(cm.muted_until > now(), false) AS \"muted!\"\n               FROM channels c\n               LEFT JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = $2\n               WHERE c.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "channels",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "notify?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "channel_members",
+            "name": "notify"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "muted!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "d703902c93ea1e0c4806b1af313f7a2821a0be9bbe8d9c2911f188362f7309b1"
+}

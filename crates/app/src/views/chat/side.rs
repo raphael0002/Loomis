@@ -2,7 +2,7 @@
 //! (`Inbox.dc.html:200-231`).
 use std::rc::Rc;
 
-use domain::{AttachmentId, ChannelId, ChannelKind, IssueId, MessageId, Notify, UserId};
+use domain::{AttachmentId, ChannelId, ChannelKind, IssueId, MessageId, UserId};
 use gpui_kit::{
     AnyElement, BoxShadow, Div, FontWeight, Rgba, Role, SharedString, Stateful, Window, div,
     prelude::*, relative, transparent_black,
@@ -11,7 +11,7 @@ use protocol::Op;
 
 use super::{
     Room, Side, Who, Workspace, channel_title,
-    menus::{Kind, notify_name},
+    menus::{Kind, heard_name},
     message, online, online_name, talk, tool, who, with_presence,
 };
 use crate::{
@@ -30,7 +30,7 @@ use crate::{
     },
 };
 
-const WIDTH: f32 = 340.;
+pub(super) const WIDTH: f32 = 340.;
 /// Most tasks and files listed.
 const LISTED: usize = 20;
 
@@ -72,7 +72,8 @@ pub(super) struct Details {
     topic: String,
     made: String,
     kind: ChannelKind,
-    notify: Option<Notify>,
+    /// What is heard of it, for someone in it.
+    heard: Option<String>,
     kept: Vec<Kept>,
     tasks: Vec<Task>,
     files: Vec<File>,
@@ -106,9 +107,9 @@ fn tasks(model: &client::Model, channel: ChannelId) -> Vec<Task> {
         let mut named: Vec<IssueId> = message.card.into_iter().collect();
         // Reading every text is slow; a key has a dash in it.
         if message.text.contains('-') {
-            let rich = message::rich(model, &message.text, &message.mentions);
-            named.extend(rich.marks.into_iter().filter_map(|(_, mark)| match mark {
-                super::text::Mark::Task(id) => Some(id),
+            let said = message::rich(model, &message.text, &message.mentions, None);
+            named.extend(said.marks().filter_map(|mark| match mark {
+                super::text::Mark::Task(id) => Some(*id),
                 _ => None,
             }));
         }
@@ -198,7 +199,7 @@ fn read(this: &Workspace, channel: ChannelId) -> Option<Details> {
         topic: row.topic.clone(),
         made,
         kind: row.kind,
-        notify: room.member.then(|| model.channel_notify(channel)),
+        heard: room.member.then(|| heard_name(&model, channel)),
         kept: kept.collect(),
         tasks: tasks(&model, channel),
         files: files.collect(),
@@ -377,7 +378,7 @@ pub(super) fn details(
     let head = header("Details", line, Workspace::toggle_details, p, cx);
     let parts = [
         about(channel, &details, p, cx),
-        details.notify.map(|notify| heard(notify, p, cx)),
+        (details.heard.as_ref()).map(|now| heard(now, p, cx)),
         kept(&details, p, cx),
         mentioned_tasks(&details, p, cx),
         files(&details, p, cx),
@@ -482,7 +483,7 @@ fn about(
     })
 }
 
-fn heard(notify: Notify, p: &Palette, cx: &mut Context<Workspace>) -> Div {
+fn heard(now: &str, p: &Palette, cx: &mut Context<Workspace>) -> Div {
     let page = tokens::page(p.mode);
     let press = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
         this.open_chat_menu(Kind::Notify, None, window, cx);
@@ -491,7 +492,7 @@ fn heard(notify: Notify, p: &Palette, cx: &mut Context<Workspace>) -> Div {
         kit::select(
             "chat-notify-about",
             "Notify me about",
-            notify_name(notify),
+            now.to_owned(),
             &page,
             press,
             cx,

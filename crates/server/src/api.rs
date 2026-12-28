@@ -18,10 +18,10 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    apply,
     auth::{self, AuthError, Bearer},
     db::{self, DbError, Tx},
     http::{AppState, Authenticated},
+    mutate,
     view::View,
 };
 
@@ -299,7 +299,8 @@ async fn write(
         op,
     };
     let writer = state.hub.writer(workspace).await;
-    match apply(&state.pool, workspace, who.user, who.session, mutation).await {
+    let (pool, hub) = (&state.pool, &state.hub);
+    match mutate::apply_live(hub, pool, workspace, who.user, who.session, mutation).await {
         Ok(applied) => {
             writer.publish(applied.changes);
             Ok(())

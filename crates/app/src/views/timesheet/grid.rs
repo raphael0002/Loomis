@@ -570,21 +570,25 @@ pub(super) fn render(
     )
     .overflow_hidden()
     .child(
-        div().id("sheet-grid-scroll").overflow_x_scroll().child(
-            div()
-                .min_w(px(660.))
-                .font_features(theme::tabular())
-                .child(head(sheet, &page))
-                .child(
-                    div()
-                        .id("sheet-rows")
-                        .role(Role::List)
-                        .aria_label("Tasks this week")
-                        .children(rows),
-                )
-                .children(empty)
-                .child(foot(sheet, screen, &page, cx)),
-        ),
+        div()
+            .id("sheet-grid-scroll")
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .child(
+                div()
+                    .min_w(px(660.))
+                    .font_features(theme::tabular())
+                    .child(head(sheet, &page))
+                    .child(
+                        div()
+                            .id("sheet-rows")
+                            .role(Role::List)
+                            .aria_label("Tasks this week")
+                            .children(rows),
+                    )
+                    .children(empty)
+                    .child(foot(sheet, screen, &page, cx)),
+            ),
     )
     .children(ui::corners(14., page.b1, page.bg))
 }

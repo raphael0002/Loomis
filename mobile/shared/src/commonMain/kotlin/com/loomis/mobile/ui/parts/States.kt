@@ -41,6 +41,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.LocalReducedMotion
@@ -87,10 +88,10 @@ fun Loading(modifier: Modifier = Modifier) {
 
 /** Three dots that take turns. */
 @Composable
-fun Waiting(modifier: Modifier = Modifier) {
+fun Waiting(modifier: Modifier = Modifier, size: Dp = 10.dp) {
     val still = LocalReducedMotion.current
     val turn = if (still) null else rememberInfiniteTransition().animateFloat(0f, 1f, infiniteRepeatable(tween(1200, easing = LinearEasing)))
-    Row(modifier.semantics { contentDescription = "Loading" }, Arrangement.spacedBy(8.dp)) {
+    Row(modifier.semantics { contentDescription = "Loading" }, Arrangement.spacedBy(size * 0.8f)) {
         repeat(3) { i ->
             Dot(
                 LoomisTheme.colors.accent,
@@ -98,7 +99,7 @@ fun Waiting(modifier: Modifier = Modifier) {
                     val at = turn?.value ?: 0f
                     alpha = if (still) 0.7f else 0.3f + 0.7f * (0.5f + 0.5f * cos((at - i * 0.18f) * 2 * PI.toFloat()))
                 },
-                10.dp,
+                size,
             )
         }
     }

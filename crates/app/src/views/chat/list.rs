@@ -2,7 +2,7 @@
 //! (`Inbox.dc.html:85-141`).
 use std::{collections::HashMap, rc::Rc};
 
-use domain::{ChannelId, ChannelKind, MessageId, Notify, Online, UserId};
+use domain::{ChannelId, ChannelKind, MessageId, Online, UserId};
 use gpui_kit::{
     AnyElement, Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*,
     transparent_black,
@@ -56,7 +56,10 @@ impl Section {
 }
 
 /// A channel or a person in the list.
-#[expect(clippy::struct_excessive_bools, reason = "independent marks of a row")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is one independent thing the row says"
+)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Entry {
     id: ChannelId,
@@ -70,6 +73,8 @@ struct Entry {
     /// Some of it is meant for this person.
     to_me: bool,
     muted: bool,
+    /// Something they began to write there waits on this device.
+    draft: bool,
     voice: bool,
     /// Who is in its call.
     talking: Vec<(UserId, Who)>,
@@ -96,6 +101,9 @@ impl Entry {
         }
         if self.muted {
             label.push_str(", muted");
+        }
+        if self.draft {
+            label.push_str(", unsent text");
         }
         if self.unread > 0 {
             label.extend([", ", &self.count(), " unread"]);
@@ -150,7 +158,8 @@ pub(super) fn read(model: &client::Model, slots: &HashMap<UserId, usize>) -> Lis
             unread: waits.messages.max(waits.to_me),
             more: waits.more,
             to_me: waits.to_me > 0 || other.is_some(),
-            muted: model.channel_notify(row.id) == Notify::Nothing,
+            muted: model.is_quiet(row.id),
+            draft: model.has_draft(row.id),
             voice: row.voice,
             talking: (model.in_voice(row.id).into_iter())
                 .map(|user| (user, who(model, slots, user)))
@@ -264,14 +273,17 @@ pub(super) fn pane(
     )
 }
 
-/// The pane's box: 296 px beside the conversation, or the whole page.
+/// How wide it is beside the conversation.
+pub(super) const WIDTH: f32 = 296.;
+
+/// The pane's box: beside the conversation, or the whole page.
 pub(in crate::views) fn frame(single: bool, page: &PageColors) -> Div {
     div()
         .map(|pane| {
             if single {
                 pane.flex_1()
             } else {
-                pane.w(px(296.)).flex_none().border_r_1()
+                pane.w(px(WIDTH)).flex_none().border_r_1()
             }
         })
         .relative()
@@ -503,6 +515,15 @@ fn row(
                 )
                 .when(entry.kind == ChannelKind::Client, |row| {
                     row.child(client_pill("Client", &page).h(px(18.)).text_size(px(11.)))
+                })
+                // The open one shows the text itself.
+                .when(entry.draft && !open, |row| {
+                    row.child(
+                        div()
+                            .debug_selector(|| "channel-draft".to_owned())
+                            .flex_none()
+                            .child(ui::icon(Icon::Edit, 12., page.mu)),
+                    )
                 })
                 .when(entry.muted, |row| {
                     row.child(

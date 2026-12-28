@@ -9,7 +9,7 @@ use protocol::{
     ApiTokenRow, AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, EmailChoices,
     ImportDone, ImportRequest, InviteLink, InviteLinkChange, JoinVoice, MadeApiToken, Me,
     MyWorkspace, NewApiToken, NewWorkspace, PeopleReport, PersonReport, Provider, PushDevice,
-    RefreshRequest, SessionRow, SignInRequest, Tokens, VoicePass,
+    RefreshRequest, SessionRow, SignInNumber, SignInRequest, StatementRequest, Tokens, VoicePass,
 };
 use reqwest::{StatusCode, Url, header::CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
@@ -17,15 +17,21 @@ use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::mpsc,
+    sync::{mpsc, oneshot},
     time::Instant,
 };
 use uuid::Uuid;
+
+use finish::Ending;
+
+mod finish;
 
 const CALLBACK_TIMEOUT: Duration = Duration::from_mins(5);
 /// How long a finished sign-in keeps looking for the server, and the pause between two tries.
 const REDEEM_FOR: Duration = Duration::from_mins(1);
 const REDEEM_PAUSE: Duration = Duration::from_millis(500);
+/// How long the browser's page waits to say how it ended.
+const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Leaves time to ask again within the server's 30 seconds for a lost reply.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -37,13 +43,6 @@ const IMPORT_TIMEOUT: Duration = Duration::from_mins(5);
 const UPLOAD_TRIES: u32 = 3;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REQUEST: usize = 8 * 1024;
-
-const SIGNED_IN_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Loomis</title>\
-<body style=\"font:16px system-ui;margin:4rem auto;max-width:28rem;text-align:center\">\
-<h1>Signed in to Loomis</h1><p>You can close this tab and return to the app.</p>";
-const FAILED_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Loomis</title>\
-<body style=\"font:16px system-ui;margin:4rem auto;max-width:28rem;text-align:center\">\
-<h1>Sign-in failed</h1><p>Return to Loomis and try again.</p>";
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -95,6 +94,18 @@ impl Auth {
     /// The OAuth client id this server uses with `provider`: the desktop app signs in to GitHub
     /// with the same app to list and hook repos.
     pub async fn client_id(&self, provider: Provider) -> Result<String, AuthError> {
+        let config = self.config(provider).await?;
+        if config.provider == provider {
+            Ok(config.client_id)
+        } else {
+            Err(AuthError::Denied(format!(
+                "this server does not sign in with {}",
+                provider.name()
+            )))
+        }
+    }
+
+    async fn config(&self, provider: Provider) -> Result<AuthConfig, AuthError> {
         let name = match provider {
             Provider::Google => "google",
             Provider::Microsoft => "microsoft",
@@ -102,14 +113,7 @@ impl Auth {
         };
         let mut url = self.url("auth/config")?;
         url.query_pairs_mut().append_pair("provider", name);
-        let config: AuthConfig = check(self.http.get(url).send().await?)?.json().await?;
-        if config.provider == provider {
-            Ok(config.client_id)
-        } else {
-            Err(AuthError::Denied(format!(
-                "this server does not sign in with {name}"
-            )))
-        }
+        Ok(check(self.http.get(url).send().await?)?.json().await?)
     }
 
     /// The providers this server signs in with, default first.
@@ -124,21 +128,15 @@ impl Auth {
         })
     }
 
-    /// Opens `provider`'s page with `open_browser` and waits up to five minutes for the user.
+    /// Opens `provider`'s page with `open_browser` and waits up to five minutes for the user. The
+    /// browser learns how it ended only once the server has said who this is.
     pub async fn sign_in(
         &self,
         provider: Provider,
         device_name: &str,
         open_browser: impl FnOnce(&str) -> io::Result<()>,
-    ) -> Result<Tokens, AuthError> {
-        let name = match provider {
-            Provider::Google => "google",
-            Provider::Microsoft => "microsoft",
-            Provider::GitHub => "github",
-        };
-        let mut url = self.url("auth/config")?;
-        url.query_pairs_mut().append_pair("provider", name);
-        let config: AuthConfig = check(self.http.get(url).send().await?)?.json().await?;
+    ) -> Result<(Tokens, Me), AuthError> {
+        let config = self.config(provider).await?;
         // GitHub matches its callback as an exact string, so the server says which one: the
         // client listens on its port and sends it unchanged. Others take any loopback port.
         let (listener, redirect_uri) = if let Some(uri) = &config.redirect {
@@ -164,7 +162,8 @@ impl Auth {
             &nonce,
         )?;
         open_browser(url.as_str())?;
-        let code = wait_for_callback(&listener, &state, CALLBACK_TIMEOUT).await?;
+        let (code, tell) =
+            wait_for_callback(&listener, &state, CALLBACK_TIMEOUT, ANSWER_WITHIN).await?;
         let request = SignInRequest {
             provider: config.provider,
             code,
@@ -173,24 +172,57 @@ impl Auth {
             nonce,
             device_name: device_name.into(),
         };
-        self.redeem(&request).await
+        let signed = self.redeem("auth/sign-in", &request).await;
+        // A page that waited too long has answered already.
+        let _ = tell.send(Ending::of(signed.as_ref().map(|(_, me)| me)));
+        signed
     }
 
-    /// Trades the browser's code for tokens. A phone can cut an app off from the network while the
-    /// browser is in front of it, so a request that fails on the way is sent again until the app
-    /// is back. A code works once: sent again after it did arrive, it is refused.
-    async fn redeem(&self, request: &SignInRequest) -> Result<Tokens, AuthError> {
+    /// What Google's account sheet on Android needs to sign in to this server: whom the statement is
+    /// for and the one-time number it has to hold. None when this server cannot take one.
+    pub async fn google_sheet(&self) -> Result<Option<(String, String)>, AuthError> {
+        let config = self.config(Provider::Google).await?;
+        let Some(client_id) = config.app_client_id else {
+            return Ok(None);
+        };
+        let number: SignInNumber = self.post("auth/google/number", &()).await?;
+        Ok(Some((client_id, number.nonce)))
+    }
+
+    /// Signs in with the statement that sheet gave.
+    pub async fn sign_in_with_statement(
+        &self,
+        id_token: String,
+        device_name: &str,
+    ) -> Result<(Tokens, Me), AuthError> {
+        let request = StatementRequest {
+            id_token,
+            device_name: device_name.into(),
+        };
+        self.redeem("auth/google", &request).await
+    }
+
+    /// Trades the browser's code, or Google's statement, for tokens. A phone can cut an app off from
+    /// the network while the browser is in front of it, so a request that fails on the way is sent
+    /// again until the app is back. Each works once: sent again after it did arrive, it is refused.
+    async fn redeem(
+        &self,
+        path: &str,
+        request: &impl Serialize,
+    ) -> Result<(Tokens, Me), AuthError> {
         let started = Instant::now();
-        loop {
-            match self.post("auth/sign-in", request).await {
+        let tokens: Tokens = loop {
+            match self.post(path, request).await {
                 Err(AuthError::Http(error))
                     if !error.is_decode() && started.elapsed() < REDEEM_FOR =>
                 {
                     tokio::time::sleep(REDEEM_PAUSE).await;
                 }
-                answer => return answer,
+                answer => break answer?,
             }
-        }
+        };
+        let me = self.me(&tokens.access_token).await?;
+        Ok((tokens, me))
     }
 
     /// Trades the refresh token for a new pair; the old refresh token stops working, after a
@@ -621,17 +653,24 @@ pub(crate) fn authorize_url(
 /// Waits for the browser to deliver the code. Each connection is served on its own task with a
 /// short read deadline, so an idle preconnect socket cannot hold up the real callback. Requests
 /// that are not the callback, or carry another state, are answered and ignored: only a callback
-/// with this sign-in's state ends the wait.
+/// with this sign-in's state ends the wait. Its browser gets a page once it is told how the
+/// sign-in ended, or after `answer_within`.
 pub(crate) async fn wait_for_callback(
     listener: &TcpListener,
     state: &str,
     timeout: Duration,
-) -> Result<String, AuthError> {
+    answer_within: Duration,
+) -> Result<(String, oneshot::Sender<Ending>), AuthError> {
     let (found, mut outcome) = mpsc::channel(1);
     let accept = async {
         loop {
             let (stream, _) = listener.accept().await?;
-            tokio::spawn(serve_browser(stream, state.to_owned(), found.clone()));
+            tokio::spawn(serve_browser(
+                stream,
+                state.to_owned(),
+                answer_within,
+                found.clone(),
+            ));
         }
     };
     let wait = async {
@@ -648,7 +687,8 @@ pub(crate) async fn wait_for_callback(
 async fn serve_browser(
     mut stream: TcpStream,
     state: String,
-    found: mpsc::Sender<Result<String, AuthError>>,
+    answer_within: Duration,
+    found: mpsc::Sender<Result<(String, oneshot::Sender<Ending>), AuthError>>,
 ) {
     let Ok(Some(url)) = tokio::time::timeout(READ_TIMEOUT, read_request(&mut stream)).await else {
         respond(&mut stream, "400 Bad Request", "").await;
@@ -660,22 +700,34 @@ async fn serve_browser(
     }
     let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
     if query.get("state") != Some(&state) {
-        respond(&mut stream, "400 Bad Request", FAILED_PAGE).await;
+        respond(
+            &mut stream,
+            "400 Bad Request",
+            &finish::page(&Ending::Failed),
+        )
+        .await;
         return;
     }
-    let outcome = match (query.get("error"), query.get("code")) {
+    let (tell, told) = oneshot::channel();
+    let code = match (query.get("error"), query.get("code")) {
         (Some(error), _) => Err(AuthError::Denied(error.clone())),
         (None, Some(code)) => Ok(code.clone()),
         (None, None) => Err(AuthError::Denied("no code".into())),
     };
-    let page = if outcome.is_ok() {
-        SIGNED_IN_PAGE
+    // Without a code `tell` is dropped here, and the page need not wait.
+    let outcome = code.map(|code| (code, tell));
+    let ending = if found.send(outcome).await.is_err() {
+        // This sign-in has its code already, from another request.
+        Ending::Slow
     } else {
-        FAILED_PAGE
+        match tokio::time::timeout(answer_within, told).await {
+            Ok(Ok(ending)) => ending,
+            // Nobody is left to tell: refused by the provider, or given up in the app.
+            Ok(Err(_)) => Ending::Cancelled,
+            Err(_) => Ending::Slow,
+        }
     };
-    respond(&mut stream, "200 OK", page).await;
-    // The receiver is gone only when sign-in already finished; nothing is left to tell.
-    let _ = found.send(outcome).await;
+    respond(&mut stream, "200 OK", &finish::page(&ending)).await;
 }
 
 /// The request target of one HTTP request, or `None` when it is not a readable `GET`.
@@ -699,8 +751,10 @@ async fn respond(stream: &mut TcpStream, status: &str, page: &str) {
     let response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
          Content-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\
-         Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n\r\n{page}",
-        page.len()
+         Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n\
+         Content-Security-Policy: {}\r\n\r\n{page}",
+        page.len(),
+        finish::policy()
     );
     let _ = stream.write_all(response.as_bytes()).await;
 }
