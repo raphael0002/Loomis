@@ -47,6 +47,12 @@ object Icons {
     val Microsoft = Projects
     val GitHub = stroke("M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 9a9 9 0 0 1-9 9")
 
+    val Camera = stroke("M4.5 6h9A1.5 1.5 0 0 1 15 7.5v9a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 3 16.5v-9A1.5 1.5 0 0 1 4.5 6zM15 10.5l6-3.5v10l-6-3.5")
+    val CameraOff = stroke("M9.5 6h4A1.5 1.5 0 0 1 15 7.5v4M4.2 6A1.5 1.5 0 0 0 3 7.5v9A1.5 1.5 0 0 0 4.5 18h9a1.5 1.5 0 0 0 1.5-1.3M15 10.5l6-3.5v10l-3-1.75M4 4l16 16")
+    val CameraTurn = stroke("M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5M12 15a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 22l-3-3l3-3M6 2l3 3l-3 3")
+    val Screen = stroke("M5 4h14a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 19 16H5a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 5 4zM8 20h8M12 16v4M12 13V7.5M9.5 10L12 7.5l2.5 2.5")
+    val Expand = stroke("M15 4h5v5M9 20H4v-5M20 4l-6 6M4 20l6-6")
+
     val Reply = stroke("M9 7L4 12l5 5M4 12h10a6 6 0 0 1 6 6v1")
     val Forward = stroke("M15 7l5 5l-5 5M20 12H10a6 6 0 0 0-6 6v1")
     val Copy = stroke("M9 9h11v11H9zM5 15H4V4h11v1")

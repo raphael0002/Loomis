@@ -83,6 +83,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -176,6 +177,12 @@ private data object TimerRoute
 
 @Serializable
 private data object CallRoute
+
+@Serializable
+private data class WatchRoute(val user: String)
+
+/** The call, or a screen that is shared in it. */
+private val NavDestination.ofCall: Boolean get() = hasRoute<CallRoute>() || hasRoute<WatchRoute>()
 
 /** The whole app. The platform gives where data comes from, its small store, its clock, what only it can do, the page a notification was [tapped] for, and on a cold start the [opening]. */
 @Composable
@@ -354,7 +361,11 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                 if (!nav.popBackStack(CallRoute, false)) nav.navigate(CallRoute) { launchSingleTop = true }
             }
             override fun leaveCall() {
-                if (nav.currentBackStackEntry?.destination?.hasRoute<CallRoute>() == true) nav.popBackStack()
+                if (nav.currentBackStackEntry?.destination?.ofCall == true) nav.popBackStack(CallRoute, true)
+            }
+            override fun watch(user: String) = nav.navigate(WatchRoute(user)) { launchSingleTop = true }
+            override fun leaveWatch() {
+                if (nav.currentBackStackEntry?.destination?.hasRoute<WatchRoute>() == true) nav.popBackStack()
             }
             override fun dial(person: Person, status: Status) =
                 if (status.doubtful) openSheet(Over.Doubt(person, status)) else ring { calling.call(person.id, person.name) }
@@ -420,7 +431,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
     val taken by calling.taken.collectAsStateWithLifecycle()
     LaunchedEffect(taken) { if (calling.own.value != null) go.call() }
     val own by calling.own.collectAsStateWithLifecycle()
-    val onCall = nav.currentBackStackEntryAsState().value?.destination?.hasRoute<CallRoute>() == true
+    val onCall = nav.currentBackStackEntryAsState().value?.destination?.ofCall == true
     val seesCall by rememberUpdatedState(onCall)
     LaunchedEffect(calling) { calling.news.collect { if (!it.shows || !seesCall) actions.say(it.text) } }
     // Under a sheet the card would not be seen, so Android shows its own then.
@@ -470,6 +481,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                     CompositionLocalProvider(LocalCovered provides (bar != null)) { Pages(nav, place) }
                 }
             }
+            if (bar != null) SmallCall(bar)
             IncomingCards(ringer, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp))
         }
         val closed = sheets::closed
@@ -499,6 +511,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                 is Over.Invite -> InviteSheet(sheet.channel, closed)
                 is Over.Someone -> PersonSheet(sheet.user, sheet.channel, closed)
                 Over.Outputs -> OutputsSheet(closed)
+                Over.Camera -> CameraSheet(closed)
                 Over.RingsFrom -> RingsFromSheet(closed)
                 is Over.Doubt -> DoubtSheet(sheet.person, sheet.status, {
                     ring { if (sheet.into == null) calling.call(sheet.person.id, sheet.person.name) else calling.invite(sheet.into.first, sheet.into.second) }
@@ -578,6 +591,7 @@ private fun Pages(nav: NavHostController, place: Place) {
         composable<SearchRoute> { SearchPage() }
         composable<TimerRoute> { TimerPage(transition) }
         composable<CallRoute> { CallPage() }
+        composable<WatchRoute> { WatchPage(it.toRoute<WatchRoute>().user) }
     }
 }
 

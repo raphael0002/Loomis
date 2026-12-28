@@ -117,6 +117,9 @@ sealed interface Over {
     data class Invite(val channel: String) : Over
     data class Someone(val user: String, val channel: String?) : Over
     data object Outputs : Over
+
+    /** What the own camera sees. */
+    data object Camera : Over
     data object RingsFrom : Over
 
     /** Someone who is away or not to be disturbed, before they are called, or rung [into] a channel's call. */
@@ -150,6 +153,10 @@ interface Go {
     /** The page of the call this phone is in. */
     fun call()
     fun leaveCall()
+
+    /** Someone's shared screen on the whole phone, and from there back to the call. */
+    fun watch(user: String)
+    fun leaveWatch()
 
     /** Calls someone, after a question where they may not want that. */
     fun dial(person: Person, status: Presence)

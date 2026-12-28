@@ -35,6 +35,8 @@ class LoomisApplication : Application() {
     @Volatile
     var inFront = false
 
+    internal val screen = ScreenShare()
+
     /** The page a notification was tapped for, until it is open. */
     val tapped = MutableStateFlow<Target?>(null)
 
@@ -48,7 +50,7 @@ class LoomisApplication : Application() {
         val store = getSharedPreferences("calls", MODE_PRIVATE)
         val sound = CallSound(this, scope)
         val choices = CallChoices({ store.getString(it, null) }, { key, value -> store.edit { putString(key, value) } })
-        Calling(loomis, scope, choices, sound, line = { LiveLine(this) }).also {
+        Calling(loomis, scope, choices, sound, line = { LiveLine(this, screen) }).also {
             sound.follow(it)
             keep(it)
         }
