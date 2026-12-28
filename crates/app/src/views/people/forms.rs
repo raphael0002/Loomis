@@ -293,6 +293,17 @@ impl Form {
         self.changed || self.typed_in(cx)
     }
 
+    /// What closing it now would lose. An open menu of it closes first.
+    pub(in crate::views) fn unsaved(&self, cx: &App) -> Option<&'static str> {
+        let lost = self.touched(cx) && self.menu.kind().is_none();
+        lost.then_some(match self.kind {
+            Kind::Rate(_) => "this rate",
+            Kind::Budget(_) => "this budget",
+            Kind::Expense(_) => "this expense",
+            Kind::Moderate(_) | Kind::About(_) => "what you wrote",
+        })
+    }
+
     fn focus(&self, name: Name, window: &mut Window, cx: &mut Context<Workspace>) {
         if let Some(field) = self.fields.iter().find(|field| field.name == name) {
             field.input.update(cx, |input, cx| input.focus(window, cx));

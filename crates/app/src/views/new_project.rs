@@ -2,7 +2,7 @@
 //! in a field or Ctrl+Enter anywhere creates, as the Create project button does; Esc cancels.
 use domain::{DEFAULT_STATES, ProjectId, Visibility, WorkflowStateId, suggest_key, valid_key};
 use gpui_kit::{
-    Entity, EventEmitter, FocusHandle, Focusable, Subscription, Window, actions,
+    App, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Window, actions,
     component::{
         input::{Input, InputEvent, InputState},
         switch::Switch,
@@ -86,6 +86,11 @@ impl NewProject {
             error: None,
             _events: events,
         }
+    }
+
+    /// Whether closing it would lose a name or a key.
+    pub(super) fn typed(&self, cx: &App) -> bool {
+        !(self.name.read(cx).value().is_empty() && self.key.read(cx).value().is_empty())
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
@@ -173,8 +178,7 @@ impl Render for NewProject {
                 .on_action(cx.listener(|this, _: &SubmitProject, _, cx| this.submit(cx)))
                 // What is already typed is not thrown away by a stray press.
                 .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                    if this.name.read(cx).value().is_empty() && this.key.read(cx).value().is_empty()
-                    {
+                    if !this.typed(cx) {
                         window.dispatch_action(Box::new(Dismiss), cx);
                     }
                 }))

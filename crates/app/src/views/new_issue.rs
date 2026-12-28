@@ -105,6 +105,11 @@ pub(super) struct NewIssue {
 impl EventEmitter<Submitted> for NewIssue {}
 
 impl NewIssue {
+    /// Whether closing it would lose a title.
+    pub(super) const fn typed(&self) -> bool {
+        !self.blank
+    }
+
     /// The task goes to `me` when they are among the people offered.
     pub(super) fn new(
         project: SharedString,

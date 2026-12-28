@@ -79,12 +79,20 @@ pub(super) struct Dialog {
     types: [FocusHandle; 2],
     /// Who is in a new channel from the start, or the chosen writers of one being changed.
     people: HashSet<UserId>,
+    /// What stood in it when it opened.
+    was: ([SharedString; 3], HashSet<UserId>),
     /// What was written when it was refused, and why.
     wrong: Option<([SharedString; 3], String)>,
     _events: [Subscription; 4],
 }
 
 impl Dialog {
+    /// Whether closing it would lose words or a choice of people.
+    pub(super) fn typed(&self, cx: &gpui_kit::App) -> bool {
+        let (written, people) = &self.was;
+        self.written(cx) != *written || self.people != *people
+    }
+
     fn written(&self, cx: &gpui_kit::App) -> [SharedString; 3] {
         [&self.name, &self.topic, &self.places].map(|field| field.read(cx).value())
     }
@@ -450,6 +458,7 @@ impl Workspace {
                 }
             }),
         ];
+        let written = [&name, &topic, &places].map(|field| field.read(cx).value());
         let ends = kit::Ends {
             first: name.focus_handle(cx),
             ..kit::Ends::new(cx)
@@ -471,6 +480,7 @@ impl Workspace {
                 voice,
                 calls: false,
                 types: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
+                was: (written, people.clone()),
                 people,
                 wrong: None,
                 _events: events,
@@ -819,9 +829,6 @@ fn foot(
     page: &PageColors,
     cx: &mut Context<Workspace>,
 ) -> Div {
-    let close = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
-        this.close_chat_popup(window, cx);
-    };
     div()
         .flex()
         .justify_end()
@@ -830,7 +837,7 @@ fn foot(
         .px(px(20.))
         .border_t_1()
         .border_color(page.b1)
-        .child(kit::button("channel-cancel", "Cancel", page, close, cx).child("Cancel"))
+        .child(kit::button("channel-cancel", "Cancel", page, kit::close, cx).child("Cancel"))
         .child(
             kit::primary("channel-save", verb, page, Workspace::save_channel, cx)
                 .track_focus(&dialog.ends.last)

@@ -4,7 +4,7 @@ use domain::{
     RoleKind, can_invite, can_invite_as, can_set_project_role, company_domain, invite_email,
 };
 use gpui_kit::{
-    AnyElement, ClickEvent, Div, Entity, FocusHandle, Focusable as _, FontWeight, Role,
+    AnyElement, App, ClickEvent, Div, Entity, FocusHandle, Focusable as _, FontWeight, Role,
     SharedString, Stateful, Subscription, Toggled, Window,
     component::input::{Backspace, Input, InputEvent, InputState},
     div,
@@ -40,6 +40,13 @@ pub(super) struct Invite {
     error: Option<SharedString>,
     ends: kit::Ends,
     _typed: Subscription,
+}
+
+impl Invite {
+    /// Whether closing it would lose an address.
+    pub(super) fn typed(&self, cx: &App) -> bool {
+        !self.emails.is_empty() || !self.field.read(cx).value().is_empty()
+    }
 }
 
 /// A role an invitation can give.
@@ -430,7 +437,7 @@ pub(super) fn render(
         label: "Invite people".into(),
         width: 540.,
         top: 0.1,
-        stays: !invite.emails.is_empty() || !invite.field.read(cx).value().is_empty(),
+        stays: invite.typed(cx),
     };
     Some(dialog.show(&invite.ends, body, page, window, cx))
 }

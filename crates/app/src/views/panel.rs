@@ -29,7 +29,7 @@ use super::{
     project_header::avatar_slots,
     sidebar::control,
     thread::{self, Thread},
-    time,
+    time, unsaved,
 };
 use crate::{icons::Icon, shell, spots, theme, ui, ui::tokens};
 
@@ -271,6 +271,7 @@ impl Workspace {
             }
         })
         .detach();
+        let comment = self.comments.get(&issue).cloned().unwrap_or_default();
         self.panel = Some(Panel {
             issue,
             scroll: ScrollHandle::new(),
@@ -283,7 +284,7 @@ impl Workspace {
             ticks: HashMap::new(),
             log,
             sections: HashMap::new(),
-            thread: Thread::new(window, cx),
+            thread: Thread::new(comment, window, cx),
         });
         self.watch_thread(issue);
         cx.notify();
@@ -1198,7 +1199,10 @@ impl Workspace {
                 InputEvent::PressEnter {
                     secondary: true, ..
                 } if ours => this.save_description(true, window, cx),
-                InputEvent::Blur if ours => this.save_description(false, window, cx),
+                // The question whether to discard it takes the keyboard, too.
+                InputEvent::Blur if ours && this.confirming.is_none() => {
+                    this.save_description(false, window, cx);
+                }
                 _ => {}
             }
         })
@@ -1237,22 +1241,39 @@ impl Workspace {
         cx.notify();
     }
 
-    /// True if the description was being edited: Esc throws the edit away.
+    /// True if the description was being edited: Esc throws the edit away, and asks first when
+    /// something was changed.
     pub(super) fn cancel_description(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(editing) = self
-            .panel
-            .as_mut()
-            .and_then(|panel| panel.description.take())
+        let Some((issue, editing)) = (self.panel.as_ref())
+            .and_then(|panel| Some((panel.issue, panel.description.as_ref()?)))
         else {
             return false;
         };
-        self.refocus(editing.back, window, cx);
-        cx.notify();
+        let text = editing.editor.read(cx).value();
+        let changed =
+            (self.engine.model().issue(issue)).is_some_and(|issue| *issue.description_md != *text);
+        if changed {
+            let yes = Self::drop_description;
+            unsaved::ask("your changes to the description", yes, window, cx);
+        } else {
+            self.drop_description(window, cx);
+        }
         true
+    }
+
+    fn drop_description(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editing = self
+            .panel
+            .as_mut()
+            .and_then(|panel| panel.description.take());
+        if let Some(editing) = editing {
+            self.refocus(editing.back, window, cx);
+        }
+        cx.notify();
     }
 
     pub(super) fn refocus(
