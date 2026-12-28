@@ -64,6 +64,7 @@ import com.loomis.mobile.ui.parts.LocalBottomSpace
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Title
+import com.loomis.mobile.ui.parts.WorkspaceMark
 import com.loomis.mobile.ui.parts.arrives
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.pulses
@@ -90,6 +91,9 @@ enum class TaskView(val title: String) { Mine("Mine"), Board("Board"), Timeline(
 sealed interface Over {
     data object Account : Over
     data object Email : Over
+
+    /** This person's picture, or what stands for the [workspace]. */
+    data class Portrait(val workspace: Boolean) : Over
     data object Status : Over
     data class Make(val time: Boolean) : Over
     data class Menu(val task: Task, val page: Boolean = false, val archived: Boolean = false) : Over
@@ -224,6 +228,7 @@ private fun Who() {
             Alignment.CenterVertically,
         ) {
             Avatar(session.me, size = 34.dp)
+            WorkspaceMark(session.mark, size = 20.dp)
             Text(session.workspaceName, color = LoomisTheme.colors.text2, style = type(14f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         IconAction(Icons.Search, "Search", go::search, size = 22.dp)

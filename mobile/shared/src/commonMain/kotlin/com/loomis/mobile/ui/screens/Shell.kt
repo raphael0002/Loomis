@@ -115,10 +115,12 @@ import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalBottomSpace
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.LocalPhone
+import com.loomis.mobile.ui.parts.LocalPictures
 import com.loomis.mobile.ui.parts.LocalWatching
 import com.loomis.mobile.ui.parts.OneLine
 import com.loomis.mobile.ui.parts.Phone
 import com.loomis.mobile.ui.parts.LocalPrefs
+import com.loomis.mobile.ui.parts.Pictures
 import com.loomis.mobile.ui.parts.Prefs
 import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.Toasts
@@ -198,6 +200,8 @@ fun LoomisApp(
         // Above the switch between sessions, so what is on its way when one ends is still said.
         val actions = remember(loomis, haptics) { Actions(loomis, scope, haptics) }
         LaunchedEffect(actions) { loomis.notices.collect(actions::refuse) }
+        val pictures = remember(loomis, phone) { Pictures(loomis, phone) }
+        LaunchedEffect(pictures) { pictures.follow() }
         val session by loomis.session.collectAsStateWithLifecycle()
         var clock by remember { mutableStateOf(here()) }
         // Days are the workspace's: near midnight the phone may already be a day ahead of it.
@@ -216,6 +220,7 @@ fun LoomisApp(
             LocalActions provides actions,
             LocalOpening provides opening,
             LocalPhone provides phone,
+            LocalPictures provides pictures,
             LocalPrefs provides prefs,
             LocalHere provides now,
             LocalCalling provides calling,
@@ -479,6 +484,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                 null -> Unit
                 Over.Account -> AccountSheet(prefs, closed)
                 Over.Email -> EmailSheet(closed)
+                is Over.Portrait -> PortraitSheet(sheet.workspace, closed)
                 Over.Status -> StatusSheet(closed)
                 is Over.Make -> MakeSheet(sheet.time, taskDraft, timeDraft, place.day, closed)
                 is Over.Menu -> TaskMenu(sheet.task, sheet.page, sheet.archived, closed)

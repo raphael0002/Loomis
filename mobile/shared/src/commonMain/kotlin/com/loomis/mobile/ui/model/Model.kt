@@ -59,7 +59,7 @@ enum class Provider {
 enum class Presence { Offline, Away, InCall, Online, DoNotDisturb }
 
 @Serializable
-data class Person(val id: String, val name: String, val slot: Int, val presence: Presence = Presence.Offline)
+data class Person(val id: String, val name: String, val slot: Int, val presence: Presence = Presence.Offline, val picture: String? = null)
 
 /** What stands beside that sign in words. */
 @Serializable
@@ -88,7 +88,15 @@ data class StatusTexts(val longest: Int, val quick: List<QuickText>)
 data class QuickText(val text: String, val minutes: Int? = null)
 
 @Serializable
-data class WorkspaceChoice(val id: String, val name: String)
+data class WorkspaceChoice(val id: String, val name: String, val mark: Mark = Mark())
+
+/** What stands for a workspace: its [picture], or the shape numbered [look] until that is here. */
+@Serializable
+data class Mark(val picture: String? = null, val look: Int = 0)
+
+/** A shape on a ground of two colours, drawn in a square of 64; the forms are SVG path data. */
+@Serializable
+data class LookShape(val from: Int, val to: Int, val back: String, val front: String)
 
 @Serializable
 data class ProjectRef(val id: String, val key: String, val name: String, val color: String)

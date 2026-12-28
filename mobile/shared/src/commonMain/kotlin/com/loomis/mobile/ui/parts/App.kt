@@ -11,6 +11,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Loomis
@@ -65,6 +67,15 @@ interface Phone {
     fun copy(text: String)
     fun photo(then: (Picked) -> Unit)
     fun file(then: (Picked) -> Unit)
+
+    /** One of the phone's own pictures. */
+    fun picture(then: (Picked) -> Unit)
+
+    /** Opens the picture at [path] the right way up, its longer side at most [most]; null for anything else. */
+    suspend fun read(path: String, most: Int): ImageBitmap?
+
+    /** Writes [part] of [picture] as a small file of its own; null when there is no room for it. */
+    suspend fun cut(picture: ImageBitmap, part: IntRect): String?
 
     /** The page behind the phone's own bars is dark, whatever the look. */
     fun lightBars(on: Boolean)

@@ -69,6 +69,7 @@ object Icons {
     val SoundOff = stroke("M11 5L6 9H2v6h4l5 4zM22 9l-6 6M16 9l6 6")
     val Headphones = stroke("M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3")
     val Invite = stroke("M9 11a4 4 0 1 0 0-8a4 4 0 1 0 0 8zM2 21v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1M19 8v6M22 11h-6")
+    val Camera = stroke("M4.5 6h9A1.5 1.5 0 0 1 15 7.5v9a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 3 16.5v-9A1.5 1.5 0 0 1 4.5 6zM15 10.5l6-3.5v10l-6-3.5")
 
     val Symbol = fill(SYMBOL, grid = 256f)
 }

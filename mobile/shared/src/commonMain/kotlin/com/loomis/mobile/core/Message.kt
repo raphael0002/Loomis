@@ -11,6 +11,7 @@ import com.loomis.mobile.ui.model.InboxData
 import com.loomis.mobile.ui.model.Keep
 import com.loomis.mobile.ui.model.KeptData
 import com.loomis.mobile.ui.model.Link
+import com.loomis.mobile.ui.model.Mark
 import com.loomis.mobile.ui.model.Notify
 import com.loomis.mobile.ui.model.OwnStatus
 import com.loomis.mobile.ui.model.Person
@@ -88,6 +89,29 @@ sealed interface Call {
     @Serializable
     @SerialName("Away")
     data class Away(val away: Boolean) : Call
+
+    /** Someone's picture or a workspace's; answers with where on this phone it lies. */
+    @Serializable
+    @SerialName("Picture")
+    data class Picture(val id: String) : Call
+
+    /** Answers with every [com.loomis.mobile.ui.model.LookShape], by their numbers. */
+    @Serializable
+    @SerialName("Looks")
+    data object Looks : Call
+
+    /** Makes the cut picture at [path] this person's own, or the [workspace]'s. */
+    @Serializable
+    @SerialName("SetPicture")
+    data class SetPicture(val workspace: Boolean, val path: String) : Call
+
+    @Serializable
+    @SerialName("RemovePicture")
+    data object RemovePicture : Call
+
+    @Serializable
+    @SerialName("SetLook")
+    data class SetLook(val look: Int) : Call
 
     @Serializable
     @SerialName("SetStatus")
@@ -611,6 +635,9 @@ sealed interface Session {
         val server: String,
         val workspace: String,
         val workspaceName: String,
+        val mark: Mark = Mark(),
+        /** Whether this person may change that mark. */
+        val dresses: Boolean = false,
         val me: Person,
         val status: OwnStatus = OwnStatus(),
         val statusTexts: StatusTexts,

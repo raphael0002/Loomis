@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -40,6 +41,7 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
@@ -199,6 +201,10 @@ fun Avatar(person: Person?, modifier: Modifier = Modifier, size: Dp = 28.dp, sig
             Icon(Icons.Person, null, Modifier.size(size * 0.55f), tint = quiet)
         }
         return
+    }
+    LocalPictures.current?.picture(person.picture)?.let {
+        val round = Modifier.size(size).clip(CircleShape).clearAndSetSemantics { }
+        return Image(it, null, if (signed) modifier.signed(person.presence, size).then(round) else modifier.then(round), contentScale = ContentScale.Crop)
     }
     val (fill, text) = LoomisTheme.colors.avatar(person.slot)
     Letters(initials(person.name), fill, text, if (signed) modifier.signed(person.presence, size) else modifier, size, scale = if (size < 40.dp) 0.35f else 0.32f)
