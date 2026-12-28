@@ -776,6 +776,19 @@ impl Engine {
         })
     }
 
+    /// Declines what rings in a workspace that is not the open one: a phone rings for all of them.
+    pub fn decline_elsewhere(&self, workspace: WorkspaceId, channel: ChannelId) -> Asked<()> {
+        self.ask(async move |auth, token, _| {
+            let ask = AnswerRing {
+                workspace,
+                channel,
+                accept: false,
+                said: String::new(),
+            };
+            auth.ring::<Rings>(&token, "answer", &ask).await.map(drop)
+        })
+    }
+
     /// Puts away how a ring went, on this device.
     pub fn close_ring(&self, channel: ChannelId, user: UserId) {
         self.shared.model().hide_rings(channel, false, Some(user));

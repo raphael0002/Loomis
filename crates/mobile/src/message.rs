@@ -7,8 +7,12 @@ use domain::{
     Reaction, RingsFrom, Shout, Shown, StatusCategory, TimeEntryId, UserId, WorkflowStateId,
     WorkspaceId,
 };
-use protocol::{EmailChoices, Provider};
+use protocol::{CallAction, EmailChoices, Provider};
 use serde::{Deserialize, Serialize};
+
+mod voice;
+
+pub use voice::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all_fields = "camelCase")]
@@ -153,6 +157,28 @@ pub enum Call {
         name: String,
         private: bool,
         members: Vec<UserId>,
+        /// It is there to talk in: it has a call.
+        #[serde(default)]
+        voice: bool,
+    },
+    /// Joins, adds, leaves or takes out: `user` may be this person.
+    SetChannelMember {
+        channel: ChannelId,
+        user: UserId,
+        on: bool,
+    },
+    /// Lets someone in a channel moderate it and its calls too, or no longer.
+    SetManager {
+        channel: ChannelId,
+        user: UserId,
+        on: bool,
+    },
+    /// Times someone out, bans or suspends them.
+    KeepOut(KeepOut),
+    /// Takes that back.
+    LetIn {
+        user: UserId,
+        what: Keep,
     },
     SendMessage {
         channel: ChannelId,
@@ -303,10 +329,33 @@ pub enum Call {
         #[serde(default)]
         said: String,
     },
+    /// Declines a call that rings in another workspace than the open one.
+    DeclineElsewhere {
+        workspace: WorkspaceId,
+        channel: ChannelId,
+    },
     /// Puts away how a ring went.
     CloseRing {
         channel: ChannelId,
         user: UserId,
+    },
+    /// Asks for the way into the call of a channel. Replies with a `Door`; what it opens works for
+    /// one minute.
+    JoinCall {
+        channel: ChannelId,
+    },
+    /// Which call this phone is in and how, whenever that changes; no channel once it left.
+    InCall {
+        #[serde(default)]
+        channel: Option<ChannelId>,
+        muted: bool,
+        sound_off: bool,
+    },
+    /// Does something to someone in a call.
+    ModerateCall {
+        channel: ChannelId,
+        user: UserId,
+        action: CallAction,
     },
     /// Whose calls ring for this person.
     SetRingsFrom {
@@ -443,6 +492,16 @@ pub enum Screen {
     Saved,
     /// What rings, and whom this person rings: to be watched all the time.
     Calls,
+    /// The call of a channel.
+    Voice {
+        channel: ChannelId,
+    },
+    /// Someone, in a channel if there is one, and what can be done with them.
+    Person {
+        user: UserId,
+        #[serde(default)]
+        channel: Option<ChannelId>,
+    },
     Time,
     Reports,
     /// What the new-task sheet offers.
@@ -464,6 +523,8 @@ pub enum Event {
     Chat(Box<ChatData>),
     Kept(KeptData),
     Calls(CallsData),
+    Voice(Box<VoiceData>),
+    Person(Box<PersonData>),
     Time(TimeData),
     Reports(ReportsData),
     Compose(ComposeData),
@@ -1009,6 +1070,8 @@ pub struct ChatsData {
     /// Whom this person may write to, by name.
     pub people: Vec<Colleague>,
     pub can_create: bool,
+    /// The server has calls, so a channel can be one to talk in.
+    pub voice: bool,
     /// How many messages are kept for later.
     pub saved: usize,
 }
@@ -1041,6 +1104,10 @@ pub struct Chat {
     pub rings: bool,
     /// It can have a call.
     pub calls: bool,
+    /// It is a channel to talk in.
+    pub voice: bool,
+    /// Who is in its call now, the first one first.
+    pub in_call: Vec<Person>,
     /// Something was written here and not sent.
     pub draft: bool,
     /// This person is in it, and it is not archived.

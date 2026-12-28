@@ -455,6 +455,7 @@ pub(crate) fn create_channel(
     name: &str,
     private: bool,
     mut members: Vec<UserId>,
+    voice: bool,
 ) -> Result<(ChannelId, Op), String> {
     let model = engine.model();
     let kind = if private {
@@ -465,6 +466,9 @@ pub(crate) fn create_channel(
     let me = model.actor(None).ok_or(NOT_ALLOWED)?;
     if !can_create_channel(&me, kind) {
         return Err(NOT_ALLOWED.into());
+    }
+    if voice && !model.voice_offered() {
+        return Err("This server has no calls.".into());
     }
     let name = channel_name(name).map_err(sentence)?;
     if model.channels().iter().any(|channel| channel.name == name) {
@@ -495,9 +499,25 @@ pub(crate) fn create_channel(
         name,
         topic: String::new(),
         members,
-        voice: false,
+        voice,
     };
     Ok((id, op))
+}
+
+/// The write that puts this person into an open channel whose call they are in; none when they are
+/// in it, or may not be.
+pub(crate) fn belong(engine: &Engine, channel: ChannelId) -> Option<Op> {
+    let model = engine.model();
+    let place = model.actor(None).zip(model.room(channel));
+    let joins = place.is_some_and(|(me, room)| {
+        !room.member && can_add_to_channel(&me, room, me.kind, me.status)
+    });
+    let op = Op::SetChannelMember {
+        channel,
+        user: model.me(),
+        on: true,
+    };
+    joins.then_some(op)
 }
 
 /// Marks a channel read, and with the answers to `thread` on screen, what told of them.
