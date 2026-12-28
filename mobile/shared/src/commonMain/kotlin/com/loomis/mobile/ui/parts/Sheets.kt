@@ -44,8 +44,8 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +78,7 @@ import com.loomis.mobile.ui.model.Options
 import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.Priority
 import com.loomis.mobile.ui.model.ProjectRef
+import com.loomis.mobile.ui.model.TaskKind
 import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
@@ -250,7 +251,7 @@ internal fun peopleOptions(people: List<Person>): List<Option<String?>> =
     people.map { Option<String?>(it.id, it.name) { Avatar(it, size = 36.dp) } } + Option(null, "Nobody") { Avatar(null, size = 36.dp) }
 
 /** What a picker is open for. */
-enum class Field { Status, Priority, Assignee, Labels, Points, Start, Due }
+enum class Field { Status, Priority, Assignee, Labels, Points, Start, Due, Kind }
 
 /** What a task has now, as the pickers show and change it. */
 @Serializable
@@ -263,6 +264,7 @@ data class Draft(
     val dueMinute: Int? = null,
     val start: Int? = null,
     val points: Int? = null,
+    val kind: TaskKind = TaskKind.Task,
 )
 
 /** The pickers a task has, for a new task and for an existing one. */
@@ -295,6 +297,7 @@ fun FieldPicker(field: Field, options: Options, today: Int, draft: Draft, onChan
                 if (options.canLabel) SheetRow("New label", mark = { Icon(Icons.Plus, null, Modifier.size(20.dp)) }, onClick = onNewLabel)
             },
         )
+        Field.Kind -> Picker("What kind of task is it?", TaskKind.entries.map { Option(it, it.name) {} }, setOf(draft.kind), { onChange(draft.copy(kind = it)) }, onClosed)
         Field.Points -> PointsSheet(draft.points, { onChange(draft.copy(points = it)) }, onClosed)
         Field.Start -> DaySheet("When does it start?", draft.start, today, { onChange(draft.copy(start = it)) }, onClosed)
         Field.Due -> DaySheet(

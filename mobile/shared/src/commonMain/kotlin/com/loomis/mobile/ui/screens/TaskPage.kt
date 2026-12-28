@@ -479,6 +479,8 @@ private fun Facts(data: TaskData) {
         Fact("Starts", data.start?.let { dueDay(it, data.today) } ?: "No date", colors.text, edit(Field.Start)),
         Fact("Milestone", data.milestone?.name ?: "None", colors.text, plan(PlanKind.Milestone)),
         Fact("Release", data.release?.name ?: "None", colors.text, plan(PlanKind.Release)),
+        Fact("Sprint", data.sprint?.name ?: "None", colors.text, if (task.canEdit) ({ go.open(Over.SprintOf(task)) }) else null),
+        Fact("Type", data.kind.name, colors.text, edit(Field.Kind)),
         Fact("Labels", task.labels.joinToString { it.name }.ifEmpty { "None" }, colors.text, edit(Field.Labels)),
     )
     Column(Modifier.padding(top = 14.dp), Arrangement.spacedBy(8.dp)) {

@@ -258,7 +258,75 @@ data class ProjectData(
     val columns: List<Column>,
     val standing: Standing,
     val canCreateTask: Boolean,
+    val showing: Showing = Showing(),
 )
+
+@Serializable
+enum class TaskKind { Task, Bug, Feature, Improvement }
+
+/** Which tasks of a project its list and board show, and how. A choice that is empty lets all through; null in it stands for those without one. */
+@Serializable
+data class Showing(
+    val states: List<String> = emptyList(),
+    val priorities: List<Priority> = emptyList(),
+    val assignees: List<String?> = emptyList(),
+    val types: List<TaskKind> = emptyList(),
+    val labels: List<String> = emptyList(),
+    val due: List<DueGroup> = emptyList(),
+    val milestones: List<String?> = emptyList(),
+    val sprints: List<String?> = emptyList(),
+    val archived: Boolean = false,
+    val group: GroupBy = GroupBy.Status,
+    val order: Order = Order.Manual,
+    val saved: String? = null,
+)
+
+@Serializable
+enum class GroupBy { Status, Milestone, Assignee, Priority, None }
+
+@Serializable
+enum class Order { Manual, Priority, Newest }
+
+@Serializable
+enum class Layout { List, Board }
+
+@Serializable
+data class ListData(
+    val today: Int,
+    val project: ProjectRef,
+    val showing: Showing,
+    val groups: List<ListGroup>,
+    val options: Options,
+    val views: List<SavedView>,
+    val canCreateTask: Boolean,
+)
+
+/** Has at most one of the marks. */
+@Serializable
+data class ListGroup(val name: String, val state: State? = null, val person: Person? = null, val priority: Priority? = null, val tasks: List<Task>)
+
+@Serializable
+data class SavedView(val id: String, val name: String, val showing: Showing, val layout: Layout)
+
+/** A sprint a task can be in, [now] while today is one of its days. */
+@Serializable
+data class SprintRef(val id: String, val name: String, val starts: Int, val ends: Int, val now: Boolean)
+
+/** Where several tasks go at once. */
+@Serializable
+sealed interface TasksTo {
+    @Serializable
+    @SerialName("State")
+    data class State(val id: String) : TasksTo
+
+    @Serializable
+    @SerialName("Done")
+    data object Done : TasksTo
+
+    @Serializable
+    @SerialName("Review")
+    data object Review : TasksTo
+}
 
 @Serializable
 data class TimelineData(
@@ -333,6 +401,8 @@ data class TaskData(
     val files: List<File> = emptyList(),
     val trashed: List<File> = emptyList(),
     val going: List<Going> = emptyList(),
+    val kind: TaskKind = TaskKind.Task,
+    val sprint: SprintRef? = null,
 )
 
 /** How one task belongs to another: it is a step of it, waits for it, or holds it up. */
@@ -345,6 +415,7 @@ data class Options(
     val people: List<Person>,
     val milestones: List<PlanRef> = emptyList(),
     val releases: List<PlanRef> = emptyList(),
+    val sprints: List<SprintRef> = emptyList(),
     val canLabel: Boolean = false,
 )
 

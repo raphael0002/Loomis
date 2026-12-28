@@ -15,7 +15,7 @@ use crate::{
     message::{
         Column, Comment, ComposeData, ComposeProject, DueGroup, Event, File, Label, Options,
         Person, Progress, ProjectCard, ProjectData, ProjectRef, ProjectsData, ReactionCount,
-        Screen, SearchHits, State, Task, TaskData, TaskFile, TaskGroup, TasksData,
+        Screen, SearchHits, Showing, State, Task, TaskData, TaskFile, TaskGroup, TasksData,
     },
     rich::Texts,
 };
@@ -23,6 +23,7 @@ use crate::{
 mod calls;
 mod chat;
 pub(crate) mod home;
+mod listing;
 mod plans;
 mod reports;
 mod time;
@@ -52,6 +53,7 @@ pub(crate) struct View<'a> {
     /// Who has which `@handle`.
     handles: OnceCell<HashMap<String, UserId>>,
     pub(crate) texts: Texts,
+    pub(crate) showings: HashMap<ProjectId, Showing>,
 }
 
 impl<'a> View<'a> {
@@ -82,6 +84,7 @@ impl<'a> View<'a> {
             last: OnceCell::new(),
             handles: OnceCell::new(),
             texts: Texts::default(),
+            showings: HashMap::new(),
         }
     }
 
@@ -96,6 +99,7 @@ impl<'a> View<'a> {
             Screen::Task { id } => self
                 .task_data(id)
                 .map_or(Event::Gone { screen }, |data| Event::Task(Box::new(data))),
+            Screen::List { id } => self.list(id).map_or(Event::Gone { screen }, Event::List),
             Screen::Timeline { id } => self
                 .timeline(id)
                 .map_or(Event::Gone { screen }, Event::Timeline),
@@ -379,6 +383,7 @@ impl<'a> View<'a> {
 
     fn project(&self, id: ProjectId) -> Option<ProjectData> {
         let row = self.model.project(id)?;
+        let showing = self.showing(id);
         Some(ProjectData {
             today: self.today,
             card: self.card(row),
@@ -390,12 +395,14 @@ impl<'a> View<'a> {
                     tasks: self
                         .column(state.id)
                         .into_iter()
+                        .filter(|issue| self.shows(&showing, issue))
                         .filter_map(|issue| self.task(issue))
                         .collect(),
                 })
                 .collect(),
             standing: self.standing(row),
             can_create_task: self.may(id, None, Action::CreateIssue),
+            showing,
         })
     }
 
@@ -414,6 +421,7 @@ impl<'a> View<'a> {
             people,
             milestones: self.plan_refs(project, MilestoneKind::Goal),
             releases: self.plan_refs(project, MilestoneKind::Release),
+            sprints: self.sprint_refs(project),
             can_label: self.may(project, None, Action::CreateIssue),
         }
     }
@@ -440,6 +448,11 @@ impl<'a> View<'a> {
             blocked_by: self.known_all(self.model.blockers(id)),
             blocking: self.known_all(self.model.blocking(id)),
             logged_minutes: issue.logged_minutes,
+            kind: issue.issue_type,
+            sprint: issue
+                .cycle
+                .and_then(|id| self.model.cycle(id))
+                .map(|cycle| self.sprint_ref(cycle)),
             options: self.options(issue.project),
             files: self.task_files(self.model.attachments(id)),
             trashed: self.task_files(self.model.trashed(issue.project, Some(id))),

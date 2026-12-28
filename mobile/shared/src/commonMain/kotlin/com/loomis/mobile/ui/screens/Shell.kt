@@ -517,6 +517,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                 is Over.Link -> TieSheet(sheet.task, sheet.parent, closed)
                 is Over.Facts -> ProjectFacts(sheet.project, closed)
                 is Over.PlanOf -> PlanPicker(sheet.task, sheet.kind, closed)
+                is Over.SprintOf -> SprintPicker(sheet.task, closed)
                 is Over.Plan -> PlanSheet(sheet.project, sheet.id, closed)
                 is Over.NewPlan -> NewPlanSheet(sheet.project, sheet.kind, sheet.into, closed)
                 Over.People -> PeopleSheet(closed)

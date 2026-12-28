@@ -15,9 +15,9 @@ use client::{
     cache_path, forget, keep_fresh, keep_put_off, put_off,
 };
 use domain::{
-    AttachmentId, ChannelId, ChosenStatus, MessageId, PictureId, QUICK_STATUS, STATUS_TEXT_MAX,
-    Show, TYPING_MS, UPDATE_LOOK_EVERY, UserId, WORKSPACE_LOOKS, WorkspaceId, can_run_workspace,
-    workspace_look,
+    AttachmentId, ChannelId, ChosenStatus, MessageId, PictureId, ProjectId, QUICK_STATUS,
+    STATUS_TEXT_MAX, Show, TYPING_MS, UPDATE_LOOK_EVERY, UserId, WORKSPACE_LOOKS, WorkspaceId,
+    can_run_workspace, workspace_look,
 };
 use protocol::{
     CallAction, EmailChoices, Here, JoinVoice, Me, MessageScope, ModerateCall, Op, Provider,
@@ -35,7 +35,8 @@ use crate::{
     mentions::first_name,
     message::{
         Call, Called, Door, Emoji, EmojiBook, Event, Link, LookShape, Looked, Mark, Newer, NotRung,
-        OwnStatus, Person, QuickText, Reply, Screen, Session, StatusTexts, WorkspaceChoice,
+        OwnStatus, Person, QuickText, Reply, Screen, Session, Showing, StatusTexts,
+        WorkspaceChoice,
     },
     parcels::{Parcel, Parcels},
     rich::Texts,
@@ -43,7 +44,7 @@ use crate::{
     vault,
     writes::{
         GONE, UNEXPECTED, back, belong, create_channel, create_project, create_task, draft,
-        make_label, open_direct, ops, read_chat, save_draft, task_from_message, ties,
+        make_label, open_direct, ops, read_chat, save_draft, save_view, task_from_message, ties,
     },
 };
 
@@ -256,6 +257,8 @@ struct Live {
     sending: Option<AbortHandle>,
     /// The texts on the open screens, so that no change elsewhere has them read again.
     texts: Texts,
+    /// How this person has the tasks of a project shown, until the app ends.
+    showings: HashMap<ProjectId, Showing>,
     /// The call this phone is in, as the engine was told.
     in_call: Option<ChannelId>,
 }
@@ -682,6 +685,7 @@ impl Desk {
             parcels: Parcels::open(Parcels::beside(&cache)),
             sending: None,
             texts: Texts::default(),
+            showings: HashMap::new(),
             in_call: None,
         });
         self.reason = None;
@@ -823,11 +827,14 @@ impl Desk {
         let settled = wait == Some(Duration::ZERO);
         let texts = self.live.as_mut().map(|live| mem::take(&mut live.texts));
         let texts = texts.unwrap_or_default().next();
-        let (events, texts): (Vec<(Option<Screen>, Event)>, _) =
+        let showings = self.live.as_mut().map(|live| mem::take(&mut live.showings));
+        let showings = showings.unwrap_or_default();
+        let (events, texts, showings): (Vec<(Option<Screen>, Event)>, _, _) =
             if let (Some(live), Some(account)) = (&self.live, &self.account) {
                 let model = live.engine.model();
                 let mut view = View::new(&model);
                 view.texts = texts;
+                view.showings = showings;
                 let session = Event::Session(session(live, account, &view));
                 let screens = self.screens.iter();
                 let screens = screens.map(|&screen| {
@@ -842,17 +849,18 @@ impl Desk {
                     (Some(screen), event)
                 });
                 let events = std::iter::once((None, session)).chain(screens).collect();
-                (events, view.texts)
+                (events, view.texts, view.showings)
             } else {
                 let session = Session::SignedOut {
                     server: self.server(),
                     hosted: HOSTED_SERVER.into(),
                     reason: self.reason.clone(),
                 };
-                (vec![(None, Event::Session(session))], texts)
+                (vec![(None, Event::Session(session))], texts, showings)
             };
         if let Some(live) = &mut self.live {
             live.texts = texts;
+            live.showings = showings;
         }
         let any = |of: fn(&Event) -> bool| events.iter().any(|(_, event)| of(event));
         let missing = !settled && any(|event| matches!(event, Event::Gone { .. }));
@@ -1424,6 +1432,16 @@ impl Desk {
                 done(id)
             }
             Call::TiesFor { task, tie, query } => done(ties(&live.engine, task, tie, &query)),
+            Call::ShowAs { project, showing } => {
+                let live = self.live.as_mut().ok_or(SIGN_IN)?;
+                live.showings.insert(project, showing);
+                Ok(DONE)
+            }
+            call @ Call::SaveView { .. } => {
+                let (id, op) = save_view(&live.engine, call)?;
+                self.mutate(vec![op])?;
+                done(id)
+            }
             call @ Call::MakeLabel { .. } => {
                 let (id, op) = make_label(&live.engine, call)?;
                 self.mutate(vec![op])?;

@@ -117,7 +117,7 @@ internal fun EditSheet(task: Task, field: Field, onClosed: () -> Unit) {
     val it = data.task
     // Labels are sent as a whole, so a quick second one builds on the first and not on what has arrived.
     var labels by remember { mutableStateOf<Set<String>?>(null) }
-    val now = Draft(it.state.id, it.priority, it.assignee?.id, labels ?: it.labels.mapTo(LinkedHashSet()) { label -> label.id }, it.due, it.dueMinute, data.start, it.estimate)
+    val now = Draft(it.state.id, it.priority, it.assignee?.id, labels ?: it.labels.mapTo(LinkedHashSet()) { label -> label.id }, it.due, it.dueMinute, data.start, it.estimate, data.kind)
     fun label(all: Set<String>) {
         labels = all
         actions.send(Call.EditTask(it.id, TaskChange.Labels(all.toList())), task = it.id, failed = { labels = null })
@@ -138,6 +138,7 @@ internal fun EditSheet(task: Task, field: Field, onClosed: () -> Unit) {
                 val person = data.options.people.find { person -> person.id == next.assignee }
                 change(TaskChange.Assignee(next.assignee), if (person == null) "Nobody is on it now" else "Assigned to ${person.first}")
             }
+            Field.Kind -> change(TaskChange.Kind(next.kind), "Type changed")
             Field.Labels -> label(next.labels)
             Field.Points -> change(TaskChange.Estimate(next.points), if (next.points == null) "Estimate removed" else "Estimated at ${points(next.points)}")
             Field.Start -> change(TaskChange.Start(next.start), if (next.start == null) "Start date removed" else "Starts ${dueDay(next.start, today).inside}")

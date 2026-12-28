@@ -87,7 +87,7 @@ enum class Tab(val title: String, val icon: ImageVector) {
     Reports("Reports", Icons.Reports),
 }
 
-enum class TaskView(val title: String) { Mine("Mine"), Board("Board"), Timeline("Timeline") }
+enum class TaskView(val title: String) { Mine("Mine"), List("List"), Board("Board"), Timeline("Timeline") }
 
 /** The sheets that any page can open. */
 sealed interface Over {
@@ -108,6 +108,7 @@ sealed interface Over {
 
     /** Which milestone or release a task is in. */
     data class PlanOf(val task: Task, val kind: PlanKind) : Over
+    data class SprintOf(val task: Task) : Over
 
     /** One milestone or release: how it stands, its tasks, and what can be done with it. */
     data class Plan(val project: String, val id: String) : Over

@@ -10,7 +10,9 @@ import com.loomis.mobile.ui.model.HomeData
 import com.loomis.mobile.ui.model.InboxData
 import com.loomis.mobile.ui.model.Keep
 import com.loomis.mobile.ui.model.KeptData
+import com.loomis.mobile.ui.model.Layout
 import com.loomis.mobile.ui.model.Link
+import com.loomis.mobile.ui.model.ListData
 import com.loomis.mobile.ui.model.Mark
 import com.loomis.mobile.ui.model.Notify
 import com.loomis.mobile.ui.model.OwnStatus
@@ -25,9 +27,12 @@ import com.loomis.mobile.ui.model.Reaction
 import com.loomis.mobile.ui.model.ReportsData
 import com.loomis.mobile.ui.model.RingsFrom
 import com.loomis.mobile.ui.model.Shout
+import com.loomis.mobile.ui.model.Showing
 import com.loomis.mobile.ui.model.StatusTexts
 import com.loomis.mobile.ui.model.TaskData
+import com.loomis.mobile.ui.model.TaskKind
 import com.loomis.mobile.ui.model.TasksData
+import com.loomis.mobile.ui.model.TasksTo
 import com.loomis.mobile.ui.model.Tie
 import com.loomis.mobile.ui.model.TimeData
 import com.loomis.mobile.ui.model.TimelineData
@@ -471,6 +476,29 @@ sealed interface Call {
     @SerialName("CancelFile")
     data class CancelFile(val id: String) : Call
 
+    /** The list and the board of a project show its tasks like this from now on. */
+    @Serializable
+    @SerialName("ShowAs")
+    data class ShowAs(val project: String, val showing: Showing) : Call
+
+    /** The same change to each, taken back as one. */
+    @Serializable
+    @SerialName("EditTasks")
+    data class EditTasks(val ids: List<String>, val change: TaskChange) : Call
+
+    @Serializable
+    @SerialName("MoveTasks")
+    data class MoveTasks(val ids: List<String>, val to: TasksTo) : Call
+
+    /** Keeps the filter, the groups and the order under a name, or as the view with this [id] from now on. Replies with its id. */
+    @Serializable
+    @SerialName("SaveView")
+    data class SaveView(val project: String, val id: String? = null, val name: String, val showing: Showing, val layout: Layout) : Call
+
+    @Serializable
+    @SerialName("RemoveView")
+    data class RemoveView(val id: String) : Call
+
     /** Puts the file at [path] on a task in the same way. */
     @Serializable
     @SerialName("AddFile")
@@ -557,6 +585,14 @@ sealed interface TaskChange {
     data class Labels(val value: List<String>) : TaskChange
 
     @Serializable
+    @SerialName("Kind")
+    data class Kind(val value: TaskKind) : TaskChange
+
+    @Serializable
+    @SerialName("Sprint")
+    data class Sprint(val value: String?) : TaskChange
+
+    @Serializable
     @SerialName("Due")
     data class Due(val value: Int?) : TaskChange
 
@@ -625,6 +661,11 @@ sealed interface Screen {
     @Serializable
     @SerialName("Task")
     data class Task(val id: String) : Screen
+
+    /** The tasks of the project [id], shown as [Call.ShowAs] says. */
+    @Serializable
+    @SerialName("List")
+    data class List(val id: String) : Screen
 
     @Serializable
     @SerialName("Timeline")
@@ -723,6 +764,7 @@ sealed interface Event {
     data class Projects(val data: ProjectsData) : Event
     data class Project(val data: ProjectData) : Event
     data class Task(val data: TaskData) : Event
+    data class List(val data: ListData) : Event
     data class Timeline(val data: TimelineData) : Event
     data class Plans(val data: PlansData) : Event
     data class Inbox(val data: InboxData) : Event
@@ -754,6 +796,7 @@ sealed interface Event {
                 "Projects" -> Projects(read(ProjectsData.serializer()))
                 "Project" -> Project(read(ProjectData.serializer()))
                 "Task" -> Task(read(TaskData.serializer()))
+                "List" -> List(read(ListData.serializer()))
                 "Timeline" -> Timeline(read(TimelineData.serializer()))
                 "Plans" -> Plans(read(PlansData.serializer()))
                 "Inbox" -> Inbox(read(InboxData.serializer()))

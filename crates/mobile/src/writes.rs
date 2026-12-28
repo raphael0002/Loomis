@@ -17,6 +17,7 @@ use crate::{
 
 mod chat;
 mod files;
+mod listing;
 mod people;
 mod plans;
 mod tasks;
@@ -26,6 +27,7 @@ pub(crate) use chat::{
     belong, create_channel, draft, open_direct, read_chat, save_draft, task_from_message,
 };
 pub(crate) use files::{file_message, may_upload};
+pub(crate) use listing::save_view;
 pub(crate) use tasks::{make_label, ties};
 
 const NOT_ALLOWED: &str = "You're not allowed to do that here.";
@@ -147,6 +149,9 @@ pub(crate) fn ops(engine: &Engine, call: Call) -> Result<Vec<Op>, String> {
         call @ (Call::EditComment { .. } | Call::DeleteComment { .. } | Call::WaitFor { .. }) => {
             tasks::ops(&model, &view, call)?
         }
+        call @ (Call::EditTasks { .. } | Call::MoveTasks { .. } | Call::RemoveView { .. }) => {
+            listing::ops(&model, &view, call)?
+        }
         call @ (Call::RenameFile { .. } | Call::TrashFile { .. }) => {
             files::ops(&model, &view, call)?
         }
@@ -189,6 +194,7 @@ fn patch(change: TaskChange) -> Result<IssuePatch, String> {
         TaskChange::Labels { value } => {
             patch.labels = Some(issue_labels(&value).map_err(sentence)?);
         }
+        TaskChange::Kind { value } => patch.issue_type = Some(value),
         TaskChange::Due { value } => patch.due = Some(Set::from_option(value)),
         TaskChange::DueAt { day, minute } => {
             patch.due = Some(Set::To(day));
@@ -201,6 +207,7 @@ fn patch(change: TaskChange) -> Result<IssuePatch, String> {
         }
         TaskChange::Archived { value } => patch.archived = Some(value),
         TaskChange::Milestone { value } => patch.milestone = Some(Set::from_option(value)),
+        TaskChange::Sprint { value } => patch.cycle = Some(Set::from_option(value)),
         TaskChange::Release { value } => patch.release = Some(Set::from_option(value)),
         TaskChange::Parent { value } => patch.parent = Some(Set::from_option(value)),
     }
