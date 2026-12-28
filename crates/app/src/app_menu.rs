@@ -6,14 +6,15 @@ use gpui_kit::{
 };
 
 use crate::views::{
-    CreateIssue, CreateProject, OpenPalette, OpenPeople, ToggleSidebar, ToggleTheme, ZoomIn,
-    ZoomOut, ZoomReset,
+    CheckForUpdates, CreateIssue, CreateProject, OpenPalette, OpenPeople, ToggleSidebar,
+    ToggleTheme, ZoomIn, ZoomOut, ZoomReset,
 };
 
 actions!(
     app_menu,
     [
         Settings,
+        LookForUpdate,
         NewTask,
         Quit,
         HideLoomis,
@@ -30,6 +31,7 @@ fn menus() -> Vec<Menu> {
     let item = MenuItem::separator;
     vec![
         Menu::new("Loomis").items([
+            MenuItem::action("Check for Updates…", LookForUpdate),
             MenuItem::action("Settings…", Settings),
             item(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
@@ -94,6 +96,11 @@ pub(crate) fn install(cx: &mut App) {
     cx.on_action(|_: &Settings, cx| {
         front(cx, |window, cx| {
             window.dispatch_action(Box::new(OpenPeople), cx);
+        });
+    });
+    cx.on_action(|_: &LookForUpdate, cx| {
+        front(cx, |window, cx| {
+            window.dispatch_action(Box::new(CheckForUpdates), cx);
         });
     });
     cx.on_action(|_: &Quit, cx| cx.quit());

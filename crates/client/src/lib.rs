@@ -35,5 +35,6 @@ pub use prefs::{CallPrefs, LOUDEST, Pin, PinTarget, Prefs, SoundDevice, TimerCar
 pub use session::{Ended, ForgetError, LastSession, cache_path, forget, keep_fresh, prefs_path};
 pub use token_store::{StoreError, TokenStore, forget_sign_ins};
 pub use update::{
-    Installer, Update, UpdateError, Updates, VERSION, Way, clear_updates, start_update,
+    Installer, Update, UpdateError, Updates, VERSION, Way, asks_now, clear_updates, keep_put_off,
+    put_off, start_update,
 };

@@ -24,6 +24,12 @@ pub enum Call {
     },
     CancelSignIn,
     SignOut,
+    /// Someone asked whether a newer Loomis is out.
+    LookForUpdate,
+    /// Someone chose Later for this version, or has its file now.
+    PutOffUpdate {
+        version: String,
+    },
     SwitchWorkspace {
         id: WorkspaceId,
     },
@@ -475,11 +481,26 @@ pub enum Event {
     Notice {
         text: String,
     },
-    /// A newer Loomis is out, on the page `page`.
-    Update {
-        version: String,
-        page: String,
-    },
+    /// A newer Loomis is out.
+    Update(Newer),
+}
+
+/// What came of a look for a newer version than `running`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Looked {
+    pub running: String,
+    pub newer: Option<Newer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Newer {
+    pub version: String,
+    /// What is new in it.
+    pub page: String,
+    /// The file that puts it on an Android phone.
+    pub file: String,
+    /// Whether to ask about it now; else it only waits on Today.
+    pub asks: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

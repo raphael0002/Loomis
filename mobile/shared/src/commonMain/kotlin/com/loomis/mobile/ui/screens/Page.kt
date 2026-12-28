@@ -45,6 +45,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.loomis.mobile.core.Call
+import com.loomis.mobile.core.Event
 import com.loomis.mobile.core.Session
 import com.loomis.mobile.core.Spot
 import com.loomis.mobile.ui.model.Link
@@ -98,6 +99,7 @@ sealed interface Over {
     data object NewProject : Over
     data object Switch : Over
     data object Alerts : Over
+    data class Update(val found: Event.Update) : Over
 }
 
 /** Where the screens can send a person. */

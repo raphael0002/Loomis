@@ -125,6 +125,7 @@ actions!(
         Project8,
         Project9,
         OpenPeople,
+        CheckForUpdates,
         OpenRates,
         OpenWork,
         InvitePeople,
@@ -443,6 +444,20 @@ struct Step {
 }
 
 impl Workspace {
+    fn follow_window(window: &mut Window, cx: &mut Context<Self>) {
+        // Messages count as read only in front.
+        cx.observe_window_activation(window, |this, window, cx| {
+            this.offer_update(window, cx);
+            cx.notify();
+        })
+        .detach();
+        // A call goes on in its small window while this one is minimised.
+        cx.observe_window_visibility(window, |this, seen, window, cx| {
+            this.minimised(!seen.is_visible(), window, cx);
+        })
+        .detach();
+    }
+
     pub(crate) fn new(
         mut engine: Engine,
         prefs: Prefs,
@@ -473,14 +488,7 @@ impl Workspace {
         })
         .detach();
         cx.on_release(Self::let_go_of_pictures).detach();
-        // Messages count as read only in front.
-        cx.observe_window_activation(window, |_, _, cx| cx.notify())
-            .detach();
-        // A call goes on in its small window while this one is minimised.
-        cx.observe_window_visibility(window, |this, seen, window, cx| {
-            this.minimised(!seen.is_visible(), window, cx);
-        })
-        .detach();
+        Self::follow_window(window, cx);
         if let Some(here) = crate::idle::watch() {
             Self::follow_here(here, cx);
         }
@@ -1583,10 +1591,11 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
 }
 
 /// The same in a project that is open.
+#[expect(clippy::too_many_lines, reason = "one line for each change there is")]
 fn refused_by_rule(model: &client::Model, op: &Op) -> Option<&'static str> {
-    let id = match op {
-        Op::UpdateIssue { id, .. } | Op::MoveIssue { id, .. } => *id,
-        Op::LogTime { .. } | Op::UpdateTimeEntry { .. } => return refused_time(model, op),
+    match op {
+        Op::UpdateIssue { id, .. } | Op::MoveIssue { id, .. } => refused_edit(model, op, *id),
+        Op::LogTime { .. } | Op::UpdateTimeEntry { .. } => refused_time(model, op),
         Op::CreateProject { .. }
         // The thread offers comment actions only to people who may use them.
         | Op::CreateComment { .. }
@@ -1693,9 +1702,8 @@ fn refused_by_rule(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::SetMessageCard { .. }
         | Op::ReactToMessage { .. }
         | Op::SaveMessage { .. }
-        | Op::Unknown => return None,
-    };
-    refused_edit(model, op, id)
+        | Op::Unknown => None,
+    }
 }
 
 /// Why this user may not make the edit `op` to the task `id`.

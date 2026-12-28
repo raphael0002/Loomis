@@ -381,6 +381,15 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
         snapshotFlow { sheets.open }.first { it == null }
         if (alerts.unasked) sheets.show(Over.Alerts)
     }
+    val update by loomis.update.collectAsStateWithLifecycle()
+    var askedAbout by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(update, session.loaded) {
+        val found = update?.takeIf { session.loaded && it.asks && it.version != askedAbout } ?: return@LaunchedEffect
+        delay(ASK_MS)
+        snapshotFlow { sheets.open }.first { it == null }
+        askedAbout = found.version
+        sheets.show(Over.Update(found))
+    }
 
     CompositionLocalProvider(LocalGo provides go, LocalSession provides session, LocalWatching provides watching, LocalRecent provides recent, LocalEntered provides entered) {
         // The running timer shows on every tab, on its own page and on its task.
@@ -410,6 +419,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
                 Over.NewChannel -> ChannelSheet(closed)
                 Over.NewProject -> ProjectSheet(projectDraft, closed)
                 Over.Switch -> SwitchSheet(closed)
+                is Over.Update -> UpdateSheet(sheet.found, closed)
                 Over.Alerts -> if (alerts != null) AlertsSheet(alerts, closed)
             }
         }

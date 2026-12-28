@@ -7,7 +7,8 @@ use gpui_kit::{
 };
 
 use super::{
-    Workspace,
+    CheckForUpdates, Workspace, call,
+    confirm::{self, Question},
     history::Place,
     mine::Kind,
     people::{
@@ -31,6 +32,8 @@ use crate::{
 pub(super) struct Following {
     updater: Entity<Updater>,
     server: String,
+    /// Someone asked for a look: what it finds is offered whatever was put off.
+    asked: bool,
 }
 
 type Shows = fn(&Workspace) -> bool;
@@ -121,21 +124,29 @@ impl Workspace {
             return;
         };
         let updater = updater.clone();
-        cx.observe(&updater, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&updater, window, |this, _, window, cx| {
+            this.offer_update_between(window, cx);
+            cx.notify();
+        })
+        .detach();
         let left = updater.read(cx).take_page();
-        self.updates = Some(Following { updater, server });
+        self.updates = Some(Following {
+            updater,
+            server,
+            asked: false,
+        });
         if let Some(page) = left {
             self.return_to(&page, window, cx);
         }
-        cx.spawn(async move |this, cx| {
-            while this.update(cx, Self::look_when_due).is_ok() {
+        cx.spawn_in(window, async move |this, cx| {
+            while this.update_in(cx, Self::look_when_due).is_ok() {
                 cx.background_executor().timer(LOOK_EVERY).await;
             }
         })
         .detach();
     }
 
-    fn look_when_due(&mut self, cx: &mut Context<Self>) {
+    fn look_when_due(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let due = |following: &Following| {
             let updater = following.updater.read(cx);
             updater.automatic() && updater.due()
@@ -143,16 +154,119 @@ impl Workspace {
         if self.updates.as_ref().is_some_and(due) {
             self.look_for_update(cx);
         }
+        self.offer_update_between(window, cx);
+    }
+
+    /// As [`Self::offer_update`], but never into what someone writes; the next hour asks again.
+    fn offer_update_between(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !call::sends(window, cx) {
+            self.offer_update(window, cx);
+        }
     }
 
     fn look_for_update(&mut self, cx: &mut Context<Self>) {
-        if let Some(Following { updater, server }) = &self.updates {
+        if let Some(Following {
+            updater, server, ..
+        }) = &self.updates
+        {
             let server = server.clone();
             updater.update(cx, |updater, cx| updater.look(server, cx));
         }
     }
 
-    fn toggle_updates(&mut self, cx: &mut Context<Self>) {
+    /// Settings' About, which says how the look goes.
+    pub(super) fn check_for_updates(
+        &mut self,
+        _: &CheckForUpdates,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_people(window, cx);
+        self.show_section(Section::About, window, cx);
+        self.ask_for_update(cx);
+        self.offer_update(window, cx);
+    }
+
+    fn ask_for_update(&mut self, cx: &mut Context<Self>) {
+        if let Some(following) = &mut self.updates {
+            following.asked = true;
+        }
+        self.look_for_update(cx);
+    }
+
+    /// Asks whether to update now or later, once there is something to do and nothing else is
+    /// open or going on.
+    pub(super) fn offer_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(following) = &self.updates else {
+            return;
+        };
+        let updater = following.updater.read(cx);
+        let news = updater.news();
+        let (News::Ready { version, page } | News::Out { version, page }) = news.clone() else {
+            return;
+        };
+        let model = self.engine.model();
+        let busy = self.confirming.is_some()
+            || self.dialog.is_some()
+            || self.issue_dialog.is_some()
+            || self.form.is_some()
+            || self.palette.is_some()
+            || self.picker.is_some()
+            || self.files.viewer.is_some()
+            || model.in_call(model.me()).is_some()
+            || !window.is_window_active();
+        let quiet = model.is_not_disturbed() || !updater.asks_about(version);
+        drop(model);
+        if busy || (quiet && !following.asked) {
+            return;
+        }
+        let running = updater.running();
+        let ready = matches!(news, News::Ready { .. });
+        let (state, does, verb) = if ready {
+            let does = "Loomis closes, puts it in place and opens again where you are now.";
+            ("ready", does, "Update now")
+        } else {
+            (
+                "out",
+                "Its page has the download for this computer.",
+                "Get it",
+            )
+        };
+        let question = Question {
+            title: format!("Loomis {version} is {state}"),
+            text: format!(
+                "You have {running}. {does} With Later it stays in the sidebar, and Loomis asks \
+                 again tomorrow."
+            ),
+            verb,
+            icon: Icon::Download,
+        };
+        if let Some(following) = &mut self.updates {
+            following.asked = false;
+        }
+        let address = page.clone();
+        let now = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            if ready {
+                this.restart_for_update(cx);
+            } else {
+                // They have the page now: the next day is soon enough to ask again.
+                this.put_update_off(version, cx);
+                this.see_release(&address, cx);
+            }
+        };
+        let later = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            this.put_update_off(version, cx);
+        };
+        confirm::offer(question, page, now, later, window, cx);
+    }
+
+    fn put_update_off(&self, version: Version, cx: &mut Context<Self>) {
+        if let Some(Following { updater, .. }) = &self.updates {
+            updater.update(cx, |updater, _| updater.put_off(version));
+        }
+    }
+
+    fn toggle_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Following { updater, .. }) = &self.updates else {
             return;
         };
@@ -160,7 +274,7 @@ impl Workspace {
         if let Err(error) = updater.set_automatic(!updater.automatic()) {
             return self.show_toast(format!("Loomis could not save that: {error}"), cx);
         }
-        self.look_when_due(cx);
+        self.look_when_due(window, cx);
         cx.notify();
     }
 
@@ -178,7 +292,7 @@ impl Workspace {
             .filter(|news| matches!(news, News::Out { .. } | News::Ready { .. }))
     }
 
-    fn see_release(&mut self, page: &str, cx: &mut Context<Self>) {
+    pub(super) fn see_release(&mut self, page: &str, cx: &mut Context<Self>) {
         if let Err(error) = crate::shell::open_browser(page) {
             self.show_toast(format!("Loomis could not open the page: {error}"), cx);
         }
@@ -460,7 +574,7 @@ fn updates(this: &Workspace, page: &PageColors, cx: &mut Context<Workspace>) -> 
         }
         _ => {
             let look = |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| {
-                this.look_for_update(cx);
+                this.ask_for_update(cx);
             };
             version.child(kit::button("about-look", "Check now", page, look, cx).child("Check now"))
         }
@@ -469,8 +583,8 @@ fn updates(this: &Workspace, page: &PageColors, cx: &mut Context<Workspace>) -> 
         "Look for new versions",
         "At start and once a day, on Loomis\u{2019}s page at GitHub. Nothing about you is sent",
     );
-    let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| {
-        this.toggle_updates(cx);
+    let press = |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+        this.toggle_updates(window, cx);
     };
     let auto = kit::setting(name, line, false, page);
     let auto = auto.child(kit::switch("about-auto", name, on, page, press, cx));

@@ -27,7 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -116,7 +115,7 @@ internal fun TodayScreen() {
 /** A newer Loomis is out. Its page has the file; Android then asks before it installs. */
 @Composable
 private fun NewVersion(update: Event.Update, modifier: Modifier) {
-    val browser = LocalUriHandler.current
+    val go = LocalGo.current
     Row(
         modifier.padding(start = 20.dp, end = 20.dp, top = 22.dp).fillMaxWidth()
             .background(LoomisTheme.colors.track, Corners.Card).padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
@@ -124,7 +123,7 @@ private fun NewVersion(update: Event.Update, modifier: Modifier) {
         Alignment.CenterVertically,
     ) {
         Text("Loomis ${update.version} is out", Modifier.weight(1f), style = type(15f, Medium))
-        SmallButton("Get it", { browser.openUri(update.page) })
+        SmallButton("Update", { go.open(Over.Update(update)) })
     }
 }
 

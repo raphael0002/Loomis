@@ -11,8 +11,8 @@ use std::{
 
 use client::{
     Asked, Auth, AuthError, Cache, Config, Connection, Ended, Engine, HOSTED_SERVER, InsightsOf,
-    LastSession, OUTBOX_MAX, TokenStore, Trouble, Updates, Way, address, cache_path, forget,
-    keep_fresh,
+    LastSession, OUTBOX_MAX, TokenStore, Trouble, Updates, Way, address, asks_now, cache_path,
+    forget, keep_fresh, keep_put_off, put_off,
 };
 use domain::{
     AttachmentId, CHAT_FILE_MAX_BYTES, ChannelId, ChosenStatus, MessageId, QUICK_STATUS,
@@ -32,8 +32,8 @@ use uuid::Uuid;
 use crate::{
     mentions::first_name,
     message::{
-        Call, Called, Draft, Emoji, EmojiBook, Event, Link, NotRung, OwnStatus, Person, QuickText,
-        Reply, Screen, Session, StatusTexts, WorkspaceChoice,
+        Call, Called, Draft, Emoji, EmojiBook, Event, Link, Looked, Newer, NotRung, OwnStatus,
+        Person, QuickText, Reply, Screen, Session, StatusTexts, WorkspaceChoice,
     },
     parcels::{Parcel, Parcels, State},
     rich::Texts,
@@ -305,36 +305,69 @@ impl Desk {
             self.load();
             self.next_file();
             self.publish();
-            self.look_for_update();
+            self.look_when_due();
         }
     }
 
-    fn look_for_update(&mut self) {
-        let (Some(updates), Some(account)) = (&self.updates, &self.account) else {
+    fn look_when_due(&mut self) {
+        if self.updates.is_none() || self.account.is_none() {
             return;
-        };
+        }
         let looked = self.looked.and_then(|looked| looked.elapsed().ok());
         if self.away || looked.is_some_and(|ago| ago < UPDATE_LOOK_EVERY) {
             return;
         }
+        self.look_for_update(None);
+    }
+
+    /// Looks for a newer version; whoever asked under `id` hears what came of it.
+    fn look_for_update(&mut self, id: Option<i64>) {
+        let (Some(updates), Some(account)) = (&self.updates, &self.account) else {
+            if let Some(id) = id {
+                let why = "This Loomis was not made for a release, so it has no newer one.";
+                self.answer(id, Err(why.into()));
+            }
+            return;
+        };
         self.looked = Some(SystemTime::now());
         let (updates, server) = (updates.clone(), account.site.server.clone());
-        let host = Arc::clone(&self.host);
+        let (host, mail) = (Arc::clone(&self.host), self.mail.clone());
+        let later = put_off(&self.dir);
+        // Asked for, it is shown at once and not a second time.
+        let quiet = (self.live.as_ref()).is_some_and(|it| it.engine.model().is_not_disturbed());
+        let asks = id.is_none() && !quiet;
         self.runtime.spawn(async move {
-            let Ok(Some(found)) = updates.look(&server).await else {
-                return;
+            let found = updates.look(&server).await;
+            let newer = match &found {
+                // The server's turn first: nothing this person can do yet.
+                Ok(Some(found)) if !matches!(found.way, Way::ServerFirst(_)) => Some(Newer {
+                    version: found.version.to_string(),
+                    page: found.page.clone(),
+                    file: updates.phone_file(found.version),
+                    asks: asks && asks_now(found.version, later),
+                }),
+                _ => None,
             };
-            // The server's turn first: nothing this person can do yet.
-            if matches!(found.way, Way::ServerFirst(_)) {
-                return;
-            }
-            let event = Event::Update {
-                version: found.version.to_string(),
-                page: found.page,
-            };
-            if let Ok(event) = serde_json::to_vec(&event) {
+            if let Some(newer) = &newer
+                && let Ok(event) = serde_json::to_vec(&Event::Update(newer.clone()))
+            {
                 host.event(&event);
             }
+            let Some(id) = id else {
+                return;
+            };
+            let answer = match found {
+                Ok(Some(found)) if newer.is_none() => Err(format!(
+                    "Loomis {} is out. Your server has to be updated first.",
+                    found.version
+                )),
+                Ok(_) => done(Looked {
+                    running: updates.running().to_string(),
+                    newer,
+                }),
+                Err(_) => Err("Loomis could not look. Check your connection and try again.".into()),
+            };
+            let _ = mail.send(Mail::Answer(id, answer));
         });
     }
 
@@ -877,6 +910,17 @@ impl Desk {
                 if let Some((waiting, task)) = self.signing_in.take() {
                     task.abort();
                     self.answer(waiting, Err(CANCELED.into()));
+                }
+                Some(Ok(DONE))
+            }
+            Call::LookForUpdate => {
+                self.look_for_update(Some(id));
+                None
+            }
+            Call::PutOffUpdate { version } => {
+                // Without the file the next start only asks sooner.
+                if let Ok(version) = version.parse() {
+                    keep_put_off(&self.dir, version).ok();
                 }
                 Some(Ok(DONE))
             }

@@ -60,6 +60,16 @@ sealed interface Call {
     @SerialName("SignOut")
     data object SignOut : Call
 
+    /** Answers with [Looked]. */
+    @Serializable
+    @SerialName("LookForUpdate")
+    data object LookForUpdate : Call
+
+    /** Later was chosen for this version, or its file is on its way. */
+    @Serializable
+    @SerialName("PutOffUpdate")
+    data class PutOffUpdate(val version: String) : Call
+
     @Serializable
     @SerialName("SwitchWorkspace")
     data class SwitchWorkspace(val id: String) : Call
@@ -385,6 +395,10 @@ sealed interface TaskChange {
     data class Archived(val value: Boolean) : TaskChange
 }
 
+/** What came of a look for a version newer than [running]. */
+@Serializable
+data class Looked(val running: String, val newer: Event.Update?)
+
 @Serializable
 data class Reply(
     val error: String? = null,
@@ -505,7 +519,7 @@ sealed interface Event {
 
     /** A newer Loomis is out, on [page]. */
     @Serializable
-    data class Update(val version: String, val page: String) : Event
+    data class Update(val version: String, val page: String, val file: String, val asks: Boolean) : Event
 
     companion object {
         /** The data sits beside the tag, so the tag picks the shape. Null for an event this app does not know. */

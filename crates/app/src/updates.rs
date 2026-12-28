@@ -7,7 +7,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use client::{Installer, Update, UpdateError, Updates, Way, clear_updates, start_update};
+use client::{
+    Installer, Update, UpdateError, Updates, Way, asks_now, clear_updates, keep_put_off, put_off,
+    start_update,
+};
 use domain::{UPDATE_LOOK_EVERY, Version};
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Task};
 use tokio::{runtime::Handle, sync::Mutex, task::AbortHandle};
@@ -42,6 +45,8 @@ pub(crate) struct Updater {
     found: Option<Update>,
     /// The installer of `found`, once it is here.
     file: Option<(Installer, PathBuf)>,
+    /// The version someone chose Later for, and when.
+    put_off: Option<(Version, SystemTime)>,
 }
 
 /// What there is to say, and to do.
@@ -79,6 +84,7 @@ pub(crate) fn install(profile: &Profile, cx: &mut App) {
 
 impl Updater {
     pub(crate) fn new(updates: Updates, profile: &Profile) -> Self {
+        let kept = put_off(&profile.dir);
         Self {
             updates,
             dir: profile.dir.clone(),
@@ -91,6 +97,7 @@ impl Updater {
             trouble: None,
             found: None,
             file: None,
+            put_off: kept,
         }
     }
 
@@ -114,6 +121,18 @@ impl Updater {
 
     fn switched_off(&self) -> PathBuf {
         self.dir.join("updates-off")
+    }
+
+    /// Whether to ask about `version` now, or it was put off not long ago.
+    pub(crate) fn asks_about(&self, version: Version) -> bool {
+        asks_now(version, self.put_off)
+    }
+
+    /// Someone chose Later. A restart of Loomis does not ask again either.
+    pub(crate) fn put_off(&mut self, version: Version) {
+        self.put_off = Some((version, SystemTime::now()));
+        // Without the file the next start only asks sooner.
+        keep_put_off(&self.dir, version).ok();
     }
 
     /// What is new in the running version.
