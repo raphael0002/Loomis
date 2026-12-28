@@ -14,7 +14,7 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -22,8 +22,17 @@ env:
   LOOMIS_UPDATE_KEYS: ${{ vars.LOOMIS_UPDATE_KEYS }}
 
 jobs:
+  # Before an hour of building, and whether or not this release will be signed.
+  settings:
+    name: Update keys and the server needed
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: bash installer/update-settings.sh
+
   windows:
     name: Windows installer
+    needs: settings
     runs-on: windows-2025
     defaults:
       run:
@@ -59,6 +68,9 @@ jobs:
           }
           gh release download v0.2.0 --pattern Loomis-Setup-0.2.0.exe --dir target\check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # It is run below: only the one that was released then.
+          $hash = 'd9405438cf0b440ed8e4a30699348ecf6d80725808b0a2e0419587ce2cafebb0'
+          if ((Get-FileHash target\check\Loomis-Setup-0.2.0.exe).Hash -ne $hash) { throw "0.2.0 is not the file that was released" }
       - name: It installs, updates, repairs, and uninstalls
         shell: pwsh
         run: |
@@ -66,7 +78,41 @@ jobs:
           if ((Get-Item $setup).Length -gt 30MB) { throw "the installer is over 30 MB" }
           .\installer\check.ps1 -Setup $setup -Version $env:VERSION -Program target\release\loomis.exe `
             -Older "$PWD\target\check\Loomis-Setup-0.2.0.exe" -Newer "$PWD\target\check\Loomis-Setup-999.0.0.exe"
-      - name: Sign the update
+      - name: The portable app and the notices
+        run: |
+          cp target/release/loomis.exe "target/installer/Loomis-$VERSION-portable.exe"
+          cp target/webrtc/win-x64-release/LICENSE.md target/installer/Loomis-third-party-notices.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: loomis-windows
+          path: |
+            target/installer/*.exe
+            target/installer/*.md
+          if-no-files-found: error
+          retention-days: 7
+
+  # The only place with the private key. It builds nothing and runs nothing that was built: whatever
+  # a dependency's build could do, it does not do here.
+  sign:
+    name: Sign the update
+    needs: windows
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The installer that was built
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh run download "$GITHUB_RUN_ID" --name loomis-windows --dir built
+      - name: Sign
+        id: sign
         env:
           LOOMIS_UPDATE_KEY: ${{ secrets.LOOMIS_UPDATE_KEY }}
         run: |
@@ -74,26 +120,46 @@ jobs:
             echo "::notice::No LOOMIS_UPDATE_KEY: apps only tell about this version"
             exit 0
           fi
-          server=$(cargo metadata --no-deps --format-version 1 | jq -er '.metadata.loomis["server-needed"]' | tr -d '\r')
-          bash installer/sign-update.sh "target/installer/Loomis-Setup-$VERSION.exe" "$VERSION" "$server"
-      - name: Publish
+          version=${GITHUB_REF_NAME#v}
+          bash installer/sign-update.sh "built/Loomis-Setup-$version.exe" "$version"
+          echo "signed=yes" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ steps.sign.outputs.signed == 'yes' }}
+        with:
+          name: loomis-update
+          path: built/Loomis-update.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  # It waits for nobody else; publish adds the Mac and Android apps.
+  release:
+    name: Publish the Windows app
+    needs: sign
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Make the release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SIGNED: ${{ needs.sign.outputs.signed }}
         run: |
-          cp target/release/loomis.exe "target/installer/Loomis-$VERSION-portable.exe"
-          cp target/webrtc/win-x64-release/LICENSE.md target/installer/Loomis-third-party-notices.md
-          cd target/installer
+          gh run download "$GITHUB_RUN_ID" --name loomis-windows
           sha256sum -- *.exe > SHA256SUMS.txt
-          shopt -s nullglob
-          signed=(Loomis-update.tx[t])
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Loomis $VERSION" --generate-notes -- \
-            *.exe *.md SHA256SUMS.txt "${signed[@]}"
+          files=(*.exe *.md SHA256SUMS.txt)
+          if [ "$SIGNED" = yes ]; then
+            gh run download "$GITHUB_RUN_ID" --name loomis-update
+            files+=(Loomis-update.txt)
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Loomis ${GITHUB_REF_NAME#v}" \
+            --generate-notes -- "${files[@]}"
 
   macos:
     name: macOS disk image
+    needs: settings
     runs-on: macos-26
-    permissions:
-      contents: read
     defaults:
       run:
         shell: bash
@@ -218,9 +284,8 @@ jobs:
 
   android:
     name: Android app
+    needs: settings
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -268,12 +333,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The Windows job makes the release and waits for nobody; one of these missing does not keep the
-  # other from it.
+  # One of these missing does not keep the other from the release.
   publish:
     name: Publish the Mac and Android apps
-    needs: [windows, macos, android]
-    if: ${{ !cancelled() && needs.windows.result == 'success' }}
+    needs: [release, macos, android]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       actions: read
