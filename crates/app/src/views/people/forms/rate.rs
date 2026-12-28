@@ -17,10 +17,10 @@ use super::{
         Workspace,
         confirm::{self, Question},
         menu::{Mark, Text},
-        planning::{date_text, today},
+        planning::{date_text, field_date, today},
     },
-    Choice, Form, Frame, Kind, Name, Pop, RATE_GONE, RATES_WHY, Wrong, choice, field, frame, hint,
-    kit, label, pair, remove_button, typed_amount, unit,
+    Choice, Form, Frame, Kind, Name, PICK_A_DAY, Pop, RATE_GONE, RATES_WHY, Wrong, choice, field,
+    frame, hint, kit, label, pair, remove_button, typed_amount, unit,
 };
 use crate::{
     icons::Icon,
@@ -144,7 +144,7 @@ impl Workspace {
         if let Some(form) = &mut self.form {
             form.fill(Name::Cost, cost, window, cx);
             form.fill(Name::Bill, bill, window, cx);
-            form.fill(Name::From, today().to_string(), window, cx);
+            form.fill(Name::From, field_date(today()), window, cx);
         }
     }
 
@@ -177,7 +177,7 @@ impl Workspace {
         form.fill(Name::Cost, text(row.cost_minor), window, cx);
         let bill = row.bill_minor.map_or_else(String::new, text);
         form.fill(Name::Bill, bill, window, cx);
-        form.fill(Name::From, row.from.to_string(), window, cx);
+        form.fill(Name::From, field_date(row.from), window, cx);
         form.focus(Name::Cost, window, cx);
         cx.notify();
     }
@@ -239,11 +239,7 @@ impl Workspace {
                     Name::Bill,
                     "Type an amount over 0, or leave it empty.",
                 ),
-                (
-                    from.is_err(),
-                    Name::From,
-                    "Type a day like 2026-12-31, or today.",
-                ),
+                (from.is_err(), Name::From, PICK_A_DAY),
             ];
             let wrong = checks.into_iter().filter(|(wrong, ..)| *wrong);
             return Err(wrong.map(|(_, name, why)| (name, why)).collect());

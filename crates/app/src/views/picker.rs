@@ -23,7 +23,10 @@ use gpui_kit::{
 
 use crate::{icons::Icon, theme, ui};
 
-pub(super) mod dates;
+mod dates;
+pub(super) mod field;
+pub(super) mod month;
+pub(super) mod span;
 
 actions!(picker, [Up, Down]);
 
@@ -191,9 +194,9 @@ impl Picker {
         self
     }
 
-    pub(super) const fn width(&self) -> f32 {
+    pub(super) fn width(&self) -> f32 {
         if self.dates.is_some() {
-            dates::WIDTH
+            self.dated_width()
         } else {
             WIDTH
         }
@@ -212,7 +215,11 @@ impl Picker {
     }
 
     fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
-        let value = self.choices[index].value;
+        let Choice { label, value, .. } = &self.choices[index];
+        let value = *value;
+        if let Some(text) = self.picked_with_day(label) {
+            return cx.emit(PickerEvent::Typed(text));
+        }
         if let Some(checked) = &mut self.checked {
             match checked.iter().position(|v| *v == value) {
                 Some(at) => {
@@ -245,18 +252,8 @@ impl Picker {
                     .collect();
                 let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
                 self.shown = matches(&labels, &text);
-                // An exact match already is what typing it would add.
-                let query = text.trim();
-                self.offer = self
-                    .typed
-                    .as_ref()
-                    .and_then(|typed| (typed.offer)(query))
-                    .filter(|offered| {
-                        !self.choices.iter().any(|c| {
-                            c.label.eq_ignore_ascii_case(query) || c.label == offered.as_str()
-                        })
-                    })
-                    .map(SharedString::from);
+                self.follow_typed(&text, cx);
+                self.ask_again(cx);
                 self.active = 0;
                 self.scroll.scroll_to_item(0);
                 cx.notify();
@@ -265,12 +262,35 @@ impl Picker {
                 if let Some(&index) = self.shown.get(self.active) {
                     self.choose(index, cx);
                 } else if self.offer.is_some() {
-                    let text = query.read(cx).value().trim().to_owned();
-                    cx.emit(PickerEvent::Typed(text));
+                    self.answer(cx);
                 }
             }
             InputEvent::Focus | InputEvent::Blur => {}
         }
+    }
+
+    /// Offers what is typed, and picked on the month, asks for now.
+    fn ask_again(&mut self, cx: &mut Context<Self>) {
+        let typed = self.query.read(cx).value();
+        let query = self.asked(&typed);
+        self.offer = self
+            .typed
+            .as_ref()
+            .and_then(|typed| (typed.offer)(&query))
+            // An exact match already is what typing it would add.
+            .filter(|offered| {
+                !self.choices.iter().any(|c| {
+                    c.label.eq_ignore_ascii_case(typed.trim()) || c.label == offered.as_str()
+                })
+            })
+            .map(SharedString::from);
+        cx.notify();
+    }
+
+    /// Takes the typed-text option.
+    fn answer(&self, cx: &mut Context<Self>) {
+        let text = self.asked(&self.query.read(cx).value());
+        cx.emit(PickerEvent::Typed(text));
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -318,9 +338,15 @@ fn swatch(value: Value, p: &theme::Palette) -> Option<gpui_kit::Div> {
 }
 
 impl Render for Picker {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(cx);
         let list = self.list(&p, cx);
+        let month = self.month(cx);
+        let body = if self.alone() {
+            div().flex().flex_col().children(month).child(list)
+        } else {
+            div().flex().child(list).children(month)
+        };
         let panel = ui::popover(&p)
             .id("picker")
             .debug_selector(|| "picker".to_owned())
@@ -345,7 +371,7 @@ impl Render for Picker {
                     .border_color(p.border)
                     .child(Input::new(&self.query).aria_label("Filter")),
             )
-            .child(div().flex().child(list).children(self.month(window, cx)))
+            .child(body)
             .children(self.time_row(cx))
             .children(self.footer(&p, cx));
         self.go_round(panel, cx)
@@ -500,8 +526,7 @@ impl Picker {
             ui::text_button("picker-confirm", label)
                 .disabled(self.offer.is_none())
                 .on_click(cx.listener(|this, _, _, cx| {
-                    let text = this.query.read(cx).value().trim().to_owned();
-                    cx.emit(PickerEvent::Typed(text));
+                    this.answer(cx);
                 }))
         };
         Some(
@@ -517,7 +542,7 @@ impl Picker {
                         .debug_selector(|| "picker-cancel".to_owned())
                         .outline()
                         .small()
-                        .tab_stop(false)
+                        .tab_stop(self.alone())
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(super::Dismiss), cx);
                         })
@@ -527,7 +552,7 @@ impl Picker {
                         .debug_selector(|| "picker-confirm".to_owned())
                         .primary()
                         .small()
-                        .tab_stop(false)
+                        .tab_stop(self.alone())
                         .max_w(px(220.)),
                 ),
         )
@@ -565,8 +590,7 @@ impl Picker {
                     ))
                 })
                 .on_click(cx.listener(|this, _, _, cx| {
-                    let text = this.query.read(cx).value().trim().to_owned();
-                    cx.emit(PickerEvent::Typed(text));
+                    this.answer(cx);
                 }))
                 .child(label)
         })

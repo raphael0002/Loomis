@@ -6,7 +6,9 @@ mod expense;
 mod moderate;
 mod rate;
 
-use domain::{ChannelId, Currency, Money, ProjectId};
+use std::rc::Rc;
+
+use domain::{ChannelId, Currency, Money, ProjectId, spent_on};
 use gpui_kit::{
     AnyElement, App, Div, Entity, FocusHandle, Focusable as _, FontWeight, MouseDownEvent, Rgba,
     Role, SharedString, Stateful, Subscription, Window,
@@ -24,6 +26,11 @@ use super::{
     super::{
         Workspace,
         menu::{self, Menu, Side},
+        picker::{
+            field::{DayEvent, DayField},
+            month::Allowed,
+        },
+        planning::today,
     },
     kit,
 };
@@ -43,6 +50,9 @@ pub(in crate::views) const RATE_GONE: &str =
 
 /// Why a rate stays.
 pub(in crate::views) const RATES_WHY: &str = "Only admins with finance access remove rates.";
+
+/// What a date field says about text that is no day.
+const PICK_A_DAY: &str = "Pick a day, or type one such as Dec 31.";
 
 /// What can be typed in a form.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,13 +77,13 @@ impl Name {
         match self {
             Self::Cost => ("form-cost", "Cost an hour", "60"),
             Self::Bill => ("form-bill", "Billed an hour", "Optional"),
-            Self::From => ("form-from", "Starts on", "2026-12-31"),
+            Self::From => ("form-from", "Starts on", "Pick a day"),
             Self::Hours => ("form-hours", "Hours budget", "No hours budget"),
             Self::Money => ("form-money", "Money budget", "No money budget"),
             Self::Fee => ("form-fee", "Fee", "12,000"),
             Self::Amount => ("form-amount", "Amount", "125.50"),
             Self::Category => ("form-category", "Category", "Software, travel, printing"),
-            Self::Day => ("form-day", "Day", "2026-12-31"),
+            Self::Day => ("form-day", "Day", "Pick a day"),
             Self::Note => ("form-note", "Note", "Optional"),
             Self::Reason => ("form-reason", "Reason", "Optional"),
             Self::About => (
@@ -83,11 +93,28 @@ impl Name {
             ),
         }
     }
+
+    /// Which days it takes, if it is a date.
+    fn days(self) -> Option<Allowed> {
+        match self {
+            Self::From => Some(Rc::new(|_| true)),
+            Self::Day => Some(Rc::new(|day| spent_on(day, today()))),
+            _ => None,
+        }
+    }
+}
+
+/// The date field around a form's input, and what listens to it.
+struct Dated {
+    field: Entity<DayField>,
+    _picked: Subscription,
 }
 
 struct Field {
     name: Name,
     input: Entity<InputState>,
+    /// The month under it, for a date.
+    dated: Option<Dated>,
     /// What stood in it when it was filled.
     was: String,
     /// Why it cannot be saved, and the text that is about.
@@ -134,6 +161,36 @@ pub(in crate::views) struct Form {
 /// What is wrong, field by field.
 type Wrong = Vec<(Name, &'static str)>;
 
+impl Dated {
+    fn new(
+        name: Name,
+        input: Entity<InputState>,
+        days: Allowed,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Self {
+        let (id, label, _) = name.look();
+        let field = cx.new(|cx| DayField::new((id, label), input, days, window, cx));
+        let picked = cx.subscribe_in(
+            &field,
+            window,
+            move |this: &mut Workspace, _, event: &DayEvent, window, cx| match event {
+                DayEvent::Picked => {
+                    if let Some(field) = this.form.as_mut().and_then(|form| form.field(name)) {
+                        field.error = None;
+                    }
+                    cx.notify();
+                }
+                DayEvent::Enter => this.save_form(window, cx),
+            },
+        );
+        Self {
+            field,
+            _picked: picked,
+        }
+    }
+}
+
 impl Form {
     fn new(kind: Kind, names: &[Name], window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let mut fields = Vec::with_capacity(names.len());
@@ -151,13 +208,22 @@ impl Form {
                         }
                         cx.notify();
                     }
-                    InputEvent::PressEnter { .. } => this.save_form(window, cx),
-                    InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                    // A date field says itself what Enter means.
+                    InputEvent::PressEnter { .. } if name.days().is_none() => {
+                        this.save_form(window, cx);
+                    }
+                    InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {
+                        cx.notify();
+                    }
                 },
             );
+            let dated = name
+                .days()
+                .map(|days| Dated::new(name, input.clone(), days, window, cx));
             fields.push(Field {
                 name,
                 input,
+                dated,
                 was: String::new(),
                 error: None,
                 _typed: typed,
@@ -197,6 +263,9 @@ impl Form {
     fn put(&mut self, name: Name, text: String, window: &mut Window, cx: &mut Context<Workspace>) {
         if let Some(field) = self.field(name) {
             field.error = None;
+            if let Some(dated) = &field.dated {
+                dated.field.update(cx, |day, cx| day.mark_wrong(false, cx));
+            }
             let input = field.input.clone();
             input.update(cx, |input, cx| input.set_value(text, window, cx));
         }
@@ -210,6 +279,12 @@ impl Form {
 
     fn typed_in(&self, cx: &App) -> bool {
         self.fields.iter().any(|field| field.typed(cx))
+    }
+
+    /// Whether a date field shows its month.
+    fn month_open(&self, cx: &App) -> bool {
+        let mut dates = self.fields.iter().filter_map(|field| field.dated.as_ref());
+        dates.any(|dated| dated.field.read(cx).is_open())
     }
 
     /// Whether closing it would lose something.
@@ -298,6 +373,9 @@ impl Workspace {
         for (name, why) in wrong {
             if let Some(field) = form.field(*name) {
                 field.error = Some(((*why).into(), field.input.read(cx).value()));
+                if let Some(dated) = &field.dated {
+                    dated.field.update(cx, |day, cx| day.mark_wrong(true, cx));
+                }
             }
         }
         if let Some((first, _)) = wrong.first() {
@@ -450,7 +528,7 @@ fn frame(
         width: 520.,
         top: 0.08,
         // A menu may reach past the dialog; a press on it is not a press beside the dialog.
-        stays: form.touched(cx) || form.menu.kind().is_some(),
+        stays: form.touched(cx) || form.menu.kind().is_some() || form.month_open(cx),
     };
     dialog.show(&form.ends, body, page, window, cx)
 }
@@ -493,12 +571,29 @@ fn field(
     } else {
         page.b2
     };
-    let input = Input::new(&field.input)
-        .aria_label(title)
-        .appearance(false)
-        .px_0()
-        .py_0()
-        .text_size(px(13.5));
+    let shown = if let Some(dated) = &field.dated {
+        dated.field.clone().into_any_element()
+    } else {
+        let input = Input::new(&field.input)
+            .aria_label(title)
+            .appearance(false)
+            .px_0()
+            .py_0()
+            .text_size(px(13.5));
+        let unit = unit.map(|unit| {
+            div()
+                .flex_none()
+                .text_size(px(12.5))
+                .text_color(page.mu)
+                .child(unit)
+        });
+        kit::field_box(page)
+            .debug_selector(move || selector.to_owned())
+            .border_color(edge)
+            .child(div().flex_1().min_w_0().child(input))
+            .children(unit)
+            .into_any_element()
+    };
     let under = match (&field.error, help) {
         (Some((error, _)), _) => Some((error.clone(), page.bad_fg, Role::Alert)),
         (None, Some(help)) => Some((help, page.mu, Role::Label)),
@@ -511,19 +606,7 @@ fn field(
         .flex_col()
         .gap(px(6.))
         .child(label(title))
-        .child(
-            kit::field_box(page)
-                .debug_selector(move || selector.to_owned())
-                .border_color(edge)
-                .child(div().flex_1().min_w_0().child(input))
-                .children(unit.map(|unit| {
-                    div()
-                        .flex_none()
-                        .text_size(px(12.5))
-                        .text_color(page.mu)
-                        .child(unit)
-                })),
-        )
+        .child(shown)
         .children(under.map(|(text, ink, role)| {
             hint(text.clone(), ink)
                 .id(selector)

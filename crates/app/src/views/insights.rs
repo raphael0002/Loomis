@@ -22,7 +22,7 @@ use super::{
     OpenInsights, SetProjectDates, Workspace,
     menu::{self, Menu},
     panel::Aim,
-    picker::{Picker, Typed},
+    picker::{Picker, Typed, span::Span},
     planning::{date_text, day_text, today},
 };
 use crate::{
@@ -620,17 +620,20 @@ impl Workspace {
         if !self.may_set_dates(project) {
             return self.show_toast("Only admins and the project lead set its dates.", cx);
         }
-        let key = self
+        let (key, now) = self
             .engine
             .model()
             .project(project)
-            .map_or_else(String::new, |p| p.key.clone());
+            .map_or_else(Default::default, |p| (p.key.clone(), (p.start, p.target)));
+        // The target may be any day from the start on.
+        let span = Span::new(["Start", "Target"], now, std::rc::Rc::new(|_, _| None)).open();
         self.show_picker(Aim::Dates(project), window, cx, |window, cx| {
-            Picker::new(format!("Dates for {key}"), Vec::new(), None, window, cx).typed(Typed {
-                offer: std::rc::Rc::new(offer_dates),
-                hint: "Type a start and a target such as today to 2027-03-31, to 2027-03-31 for \
-                       a target only, today to for a start only, or clear.",
-            })
+            Picker::new(format!("Dates for {key}"), Vec::new(), None, window, cx)
+                .typed(Typed {
+                    offer: std::rc::Rc::new(offer_dates),
+                    hint: "Or type them, such as today to Mar 31.",
+                })
+                .spanned(span, cx)
         });
     }
 
@@ -638,7 +641,7 @@ impl Workspace {
         let today = today();
         let Ok(dates) = parse_dates(text, today) else {
             return self.show_toast(
-                "Those are not dates. Type them as today to 2027-03-31, with the target last.",
+                "Those are not dates. Type them as today to Mar 31, with the target last.",
                 cx,
             );
         };

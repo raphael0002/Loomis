@@ -5,7 +5,8 @@ use std::{collections::HashMap, rc::Rc};
 
 use domain::{
     CYCLE_DAYS_MAX, CYCLE_GOAL_MAX, CYCLE_NAME_MAX, CycleId, CyclePhase, Day, ProjectId,
-    StatusCategory, cycle_dates, cycle_goal, cycle_name, over_capacity, parse_dates, phase,
+    StatusCategory, cycle_dates, cycle_goal, cycle_name, held_days, over_capacity, overlaps,
+    parse_dates, phase,
 };
 use gpui_kit::{
     AnyElement, BoxShadow, ClickEvent, Div, FocusHandle, FontWeight, Role, SharedString, Toggled,
@@ -18,7 +19,10 @@ use super::{
         CompleteSprint, EditSprint, FocusNext, FocusPrevious, Workspace,
         menu::step,
         panel::Aim,
-        picker::{Picker, Typed},
+        picker::{
+            Picker, Typed,
+            span::{Refuse, Span},
+        },
         planning::{cycle_text, date_text, points_text, today},
     },
     Sprint, Tab, dates,
@@ -70,7 +74,7 @@ fn offer_goal(query: &str) -> Option<String> {
     Some(format!("Set the goal “{goal}”"))
 }
 
-/// A sprint's first and last day, typed as "today to 2027-01-10".
+/// A sprint's first and last day, typed as "today to Jan 10".
 fn typed_days(text: &str) -> Option<(Day, Day)> {
     let dates = parse_dates(text, today()).ok()?;
     dates.start.zip(dates.target)
@@ -145,19 +149,49 @@ impl Workspace {
             ),
             Detail::Days => (
                 format!("Days of {name}"),
-                format!("{} to {}", cycle.starts, cycle.ends),
+                String::new(),
                 offer_days,
-                "Type its first and last day, such as today to 2027-01-10.",
+                "Or type them, such as today to Jan 10.",
             ),
         };
-        self.show_picker(Aim::Sprint(detail, id), window, cx, |window, cx| {
-            Picker::new(title, Vec::new(), None, window, cx)
-                .typed(Typed {
-                    offer: Rc::new(offer),
-                    hint,
-                })
-                .holding(now, window, cx)
+        let days = (detail == Detail::Days).then(|| {
+            let days = (Some(cycle.starts), Some(cycle.ends));
+            let refuse = self.sprint_days_rule(cycle.project, id);
+            Span::new(["First day", "Last day"], days, refuse)
         });
+        self.show_picker(Aim::Sprint(detail, id), window, cx, |window, cx| {
+            let picker = Picker::new(title, Vec::new(), None, window, cx).typed(Typed {
+                offer: Rc::new(offer),
+                hint,
+            });
+            match days {
+                Some(days) => picker.spanned(days, cx),
+                None => picker.holding(now, window, cx),
+            }
+        });
+    }
+
+    /// Why sprint `id` of `project` cannot run from one day to another: what
+    /// [`Self::set_sprint_days`] refuses, in short.
+    fn sprint_days_rule(&self, project: ProjectId, id: CycleId) -> Refuse {
+        let model = self.engine.model();
+        let others = model.cycles(project).into_iter();
+        let held: Vec<_> = others
+            .filter(|cycle| cycle.id != id)
+            .filter_map(|cycle| {
+                let days = held_days(cycle.starts, cycle.ends, cycle.completed)?;
+                Some((days, sprint_name(cycle)))
+            })
+            .collect();
+        Rc::new(move |starts, ends| {
+            if cycle_dates(starts, ends).is_err() {
+                return Some(format!("A sprint runs 1 to {CYCLE_DAYS_MAX} days."));
+            }
+            let clash = held
+                .iter()
+                .find(|(days, _)| overlaps(*days, (starts, ends)));
+            clash.map(|(_, name)| format!("Those days overlap {name}."))
+        })
     }
 
     /// Takes the typed `detail` of sprint `id`, refusing here what the server would.
@@ -192,7 +226,7 @@ impl Workspace {
             Detail::Days => {
                 let Some(days) = typed_days(text) else {
                     return self
-                        .show_toast("Those are not days. Type them as today to 2027-01-10.", cx);
+                        .show_toast("Those are not days. Type them as today to Jan 10.", cx);
                 };
                 return self.set_sprint_days(id, days, None, cx);
             }

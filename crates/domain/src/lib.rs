@@ -114,7 +114,7 @@ pub use money::{
     RATE_MAX_MINOR, Rate, Spend, Used, Work, bill_rate, billable_value, burn, default_rate,
     expense_total, fee_revenue, forecast, grouped, labor_cost, nearest_percent, parse_bill_rate,
     parse_cost_rate, parse_money, parse_spend, portfolio, profitability, project_rate, rate_margin,
-    spread,
+    spent_on, spread,
 };
 pub use notification::{
     INBOX_MAX, MAIL_AFTER_MINUTES, MAIL_EXCERPT_MAX, MAIL_SHOWS_MAX, MailGroup, READ_BATCH_MAX,

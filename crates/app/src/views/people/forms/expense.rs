@@ -1,7 +1,7 @@
 //! What a project paid for: amount, category, day, note and whether the client pays it.
 use domain::{
     Action, Day, EXPENSE_CATEGORY_MAX, EXPENSE_NOTE_MAX, ExpenseId, Money, ProjectId, parse_day,
-    parse_spend,
+    parse_spend, spent_on,
 };
 use gpui_kit::{AnyElement, Div, FontWeight, Role, SharedString, Window, div, prelude::*};
 use protocol::{ExpenseRow, Op};
@@ -11,10 +11,10 @@ use super::{
     super::super::{
         Workspace,
         confirm::{self, Question},
-        planning::today,
+        planning::{field_date, today},
     },
-    Form, Frame, Kind, Name, Wrong, field, frame, hint, kit, label, pair, remove_button,
-    typed_amount, unit,
+    Form, Frame, Kind, Name, PICK_A_DAY, Wrong, field, frame, hint, kit, label, pair,
+    remove_button, typed_amount, unit,
 };
 use crate::{icons::Icon, scale::px, ui::tokens::PageColors};
 
@@ -82,7 +82,7 @@ impl Workspace {
         });
         let names = [Name::Amount, Name::Category, Name::Day, Name::Note];
         let mut form = Form::new(kind, &names, window, cx);
-        let day = row.map_or_else(today, |row| row.day).to_string();
+        let day = field_date(row.map_or_else(today, |row| row.day));
         form.fill(Name::Amount, amount, window, cx);
         form.fill(Name::Day, day, window, cx);
         if let Some(row) = row {
@@ -142,6 +142,8 @@ impl Workspace {
         };
         let amount = parse_spend(&text(Name::Amount), currency);
         let day = parse_day(&text(Name::Day), today()).and_then(Day::checked);
+        // One from before may be of a later day, and stays on it.
+        let stood = id.and_then(|id| self.engine.model().expense(id).map(|row| row.day));
         let mut wrong = Wrong::new();
         if amount.is_err() {
             wrong.push((Name::Amount, "Type what it cost, like 125.50."));
@@ -152,7 +154,9 @@ impl Workspace {
             wrong.push((Name::Category, "Use 40 letters or fewer."));
         }
         if day.is_err() {
-            wrong.push((Name::Day, "Type a day like 2026-12-31, or today."));
+            wrong.push((Name::Day, PICK_A_DAY));
+        } else if day.is_ok_and(|day| Some(day) != stood && !spent_on(day, today())) {
+            wrong.push((Name::Day, "Pick today or an earlier day."));
         }
         if note.chars().count() > EXPENSE_NOTE_MAX {
             wrong.push((Name::Note, "Use 200 letters or fewer."));

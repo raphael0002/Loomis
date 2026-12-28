@@ -284,6 +284,26 @@ pub(super) fn long_date(day: Day) -> String {
     format!("{} {date}, {year}", LONG_MONTHS[index.min(11)])
 }
 
+/// "Thursday, December 24", with the year when it is not this one.
+pub(super) fn full_date(day: Day) -> String {
+    let (year, month, date) = day.ymd();
+    let name = WEEKDAYS[usize::try_from(weekday(day)).unwrap_or(0).min(6)];
+    if year == today().ymd().0 {
+        let index = usize::try_from(month.saturating_sub(1)).unwrap_or(0);
+        format!("{name}, {} {date}", LONG_MONTHS[index.min(11)])
+    } else {
+        format!("{name}, {}", long_date(day))
+    }
+}
+
+/// "Thu, Dec 24, 2026", as a date field holds it; [`domain::parse_day`] reads it back.
+pub(super) fn field_date(day: Day) -> String {
+    let (year, month, date) = day.ymd();
+    let name = WEEKDAYS[usize::try_from(weekday(day)).unwrap_or(0).min(6)];
+    let index = usize::try_from(month.saturating_sub(1)).unwrap_or(0);
+    format!("{}, {} {date}, {year}", &name[..3], MONTHS[index.min(11)])
+}
+
 /// "Jan 15", with the year when it is not this one.
 pub(super) fn date_text(day: Day, today: Day) -> String {
     let (year, month, date) = day.ymd();
@@ -351,7 +371,7 @@ pub(super) fn cycle_text(cycle: &CycleRow, today: Day) -> String {
     )
 }
 
-/// A cycle's first and last day, typed as "today to 2027-01-10".
+/// A cycle's first and last day, typed as "today to Jan 10".
 fn typed_cycle(text: &str, today: Day) -> Option<(Day, Day)> {
     let dates = parse_dates(text, today).ok()?;
     let days = dates.start.zip(dates.target)?;
@@ -476,7 +496,7 @@ impl Workspace {
                 );
                 let typed = Typed {
                     offer: std::rc::Rc::new(offer_cycle),
-                    hint: "Type its days, such as today to 2027-01-10, to create a cycle.",
+                    hint: "Type its days, such as today to Jan 10, to create a cycle.",
                 };
                 Options {
                     title: "Cycle",
@@ -636,9 +656,7 @@ impl Workspace {
         let today = today();
         let Some((starts, ends)) = typed_cycle(text, today) else {
             return self.show_toast(
-                format!(
-                    "A cycle runs 1 to {CYCLE_DAYS_MAX} days: type them as today to 2027-01-10."
-                ),
+                format!("A cycle runs 1 to {CYCLE_DAYS_MAX} days: type them as today to Jan 10."),
                 cx,
             );
         };
@@ -901,7 +919,7 @@ fn due_options(issue: &IssueRow) -> Options {
         checked: None,
         typed: Some(Typed {
             offer: std::rc::Rc::new(offer_due),
-            hint: "Or type a date as YYYY-MM-DD.",
+            hint: "Or type a date, such as Jan 15.",
         }),
     }
 }
@@ -915,7 +933,7 @@ fn start_options(issue: &IssueRow) -> Options {
         checked: None,
         typed: Some(Typed {
             offer: std::rc::Rc::new(offer_start),
-            hint: "Or type a date as YYYY-MM-DD.",
+            hint: "Or type a date, such as Jan 15.",
         }),
     }
 }

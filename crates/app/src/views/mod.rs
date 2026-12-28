@@ -27,7 +27,7 @@ mod palette;
 mod panel;
 mod people;
 mod picker;
-use picker::dates;
+use picker::{field, month};
 mod pins;
 mod planning;
 pub(crate) use planning::moment;
@@ -268,14 +268,15 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", picker::Down, Some("Picker > Input")),
         KeyBinding::new("tab", FocusNext, Some("Dates > Input")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("Dates > Input")),
-        KeyBinding::new("left", dates::DayBefore, Some(dates::DAYS)),
-        KeyBinding::new("right", dates::DayAfter, Some(dates::DAYS)),
-        KeyBinding::new("up", dates::WeekBefore, Some(dates::DAYS)),
-        KeyBinding::new("down", dates::WeekAfter, Some(dates::DAYS)),
-        KeyBinding::new("pageup", dates::MonthBefore, Some(dates::DAYS)),
-        KeyBinding::new("pagedown", dates::MonthAfter, Some(dates::DAYS)),
-        KeyBinding::new("enter", dates::TakeDay, Some(dates::DAYS)),
-        KeyBinding::new("space", dates::TakeDay, Some(dates::DAYS)),
+        KeyBinding::new("down", field::OpenMonth, Some("DayField > Input")),
+        KeyBinding::new("left", month::DayBefore, Some(month::DAYS)),
+        KeyBinding::new("right", month::DayAfter, Some(month::DAYS)),
+        KeyBinding::new("up", month::WeekBefore, Some(month::DAYS)),
+        KeyBinding::new("down", month::WeekAfter, Some(month::DAYS)),
+        KeyBinding::new("pageup", month::MonthBefore, Some(month::DAYS)),
+        KeyBinding::new("pagedown", month::MonthAfter, Some(month::DAYS)),
+        KeyBinding::new("enter", month::TakeDay, Some(month::DAYS)),
+        KeyBinding::new("space", month::TakeDay, Some(month::DAYS)),
         KeyBinding::new("up", mention::Up, Some("Mention > Input")),
         KeyBinding::new("down", mention::Down, Some("Mention > Input")),
         KeyBinding::new("enter", mention::Choose, Some("Mention > Input")),

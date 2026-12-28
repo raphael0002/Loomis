@@ -1,15 +1,21 @@
-//! The month beside a date picker's quick choices, and the time of the day under both.
-use domain::{Day, minute_of_day, parse_clock};
+//! The month beside a date picker's quick choices or under what is typed, and the time of the day
+//! under both.
+use std::rc::Rc;
+
+use domain::{Day, minute_of_day, parse_clock, parse_dates, parse_day};
 use gpui_kit::{
-    Div, Entity, FocusHandle, Focusable as _, FontWeight, Role, SharedString, Stateful,
-    Subscription, Toggled, Window, actions,
+    Div, Entity, FocusHandle, Focusable as _, Role, SharedString, Stateful, Subscription, Toggled,
+    Window,
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
-    transparent_black,
 };
 
-use super::{Picker, PickerEvent, Value};
+use super::{
+    Picker, PickerEvent, Value,
+    month::{self, Allowed, Month, Took},
+    span::Span,
+};
 use crate::{
     icons::Icon,
     scale::px,
@@ -18,48 +24,44 @@ use crate::{
     views::{
         FocusNext, FocusPrevious,
         people::{clock, kit::stay_inside},
-        planning::{LONG_MONTHS, WEEKDAYS, next_day_at, today, weekday},
+        planning::{full_date, next_day_at, today},
     },
 };
 
-actions!(
-    dates,
-    [
-        DayBefore,
-        DayAfter,
-        WeekBefore,
-        WeekAfter,
-        MonthBefore,
-        MonthAfter,
-        TakeDay
-    ]
-);
-
 /// The picker's own key context and one more, so that Tab goes on from its fields.
 pub(super) const KEYS: &str = "Picker Dates";
-/// The month, which the arrow keys walk.
-pub(in crate::views) const DAYS: &str = "Days";
 
 /// The quick choices, beside the month.
-pub(super) const LIST_WIDTH: f32 = 206.;
-const CELL: f32 = 32.;
-const MONTH_WIDTH: f32 = CELL * 7. + 24.;
-pub(super) const WIDTH: f32 = LIST_WIDTH + MONTH_WIDTH;
-/// Always six weeks, so the picker keeps its height from month to month.
-const CELLS: i32 = 42;
+const LIST_WIDTH: f32 = 206.;
+/// The space on each side of a month beside choices.
+const EDGE: f32 = 12.;
+/// The same of one on its own.
+const ALONE: f32 = 20.;
 /// Times one click gives, in minutes after midnight.
 const TIMES: [u16; 3] = [9 * 60, 12 * 60, 17 * 60];
 
+/// Puts a day into what is typed.
+type Join = Rc<dyn Fn(&str, Day) -> String>;
+
 pub(super) struct Dates {
-    /// The first day of the month on view.
-    month: Day,
-    /// The day the arrow keys are on.
-    cursor: Day,
-    chosen: Option<Day>,
-    value: fn(Option<Day>) -> Value,
-    days: FocusHandle,
+    month: Entity<Month>,
+    takes: Takes,
     all: FocusHandle,
     pub(super) time: Option<Time>,
+    _took: Subscription,
+}
+
+/// What a day picked in the month does.
+enum Takes {
+    /// It is the answer.
+    Answer {
+        chosen: Option<Day>,
+        value: fn(Option<Day>) -> Value,
+    },
+    /// It goes with what is typed, or picked in the list.
+    With { day: Day, join: Join },
+    /// It is the first or the last of several days.
+    Span(Span),
 }
 
 pub(super) struct Time {
@@ -70,48 +72,136 @@ pub(super) struct Time {
     _events: Subscription,
 }
 
-fn first_of(day: Day) -> Day {
-    let (_, _, date) = day.ymd();
-    day.plus(1 - i32::try_from(date).unwrap_or(1))
-}
-
-/// The same date `by` months away, or that month's last day.
-pub(in crate::views) fn months_on(day: Day, by: i32) -> Day {
-    let (year, month, date) = day.ymd();
-    let months = year * 12 + i32::try_from(month).unwrap_or(1) - 1 + by;
-    let month = u32::try_from(months.rem_euclid(12) + 1).unwrap_or(1);
-    (1..=date)
-        .rev()
-        .find_map(|date| Day::from_ymd(months.div_euclid(12), month, date))
-        .unwrap_or(day)
-}
-
-/// "Monday, January 5, 2027".
-fn spoken(day: Day) -> String {
-    let at = usize::try_from(weekday(day)).unwrap_or(0);
-    let name = WEEKDAYS.get(at).copied().unwrap_or_default();
-    format!("{name}, {}", crate::views::planning::long_date(day))
-}
-
 impl Picker {
     /// Shows a month beside the choices, `chosen` marked; a day picked there is `value`'s.
     pub(in crate::views) fn dated(
-        mut self,
+        self,
         chosen: Option<Day>,
         value: fn(Option<Day>) -> Value,
         cx: &mut Context<Self>,
     ) -> Self {
-        let cursor = chosen.unwrap_or_else(today);
+        let takes = Takes::Answer { chosen, value };
+        self.with_month(chosen, Rc::new(|_| true), takes, cx)
+    }
+
+    /// Shows a month whose day, first `day`, goes with what is typed or picked: `join` puts the
+    /// two together.
+    pub(in crate::views) fn on_day(
+        self,
+        day: Day,
+        allowed: Allowed,
+        join: impl Fn(&str, Day) -> String + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let takes = Takes::With {
+            day,
+            join: Rc::new(join),
+        };
+        self.with_month(Some(day), allowed, takes, cx)
+    }
+
+    /// Shows a month to pick a first and a last day on. They are answered as typed text, as
+    /// [`parse_dates`] reads it.
+    pub(in crate::views) fn spanned(self, span: Span, cx: &mut Context<Self>) -> Self {
+        let (from, to, allowed) = (span.from, span.to, span.allowed());
+        let picker = self.with_month(from.or(to), allowed, Takes::Span(span), cx);
+        if let Some(dates) = &picker.dates {
+            dates.month.update(cx, |month, cx| month.mark(from, to, cx));
+        }
+        picker
+    }
+
+    fn with_month(
+        mut self,
+        chosen: Option<Day>,
+        allowed: Allowed,
+        takes: Takes,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let month = cx.new(|cx| Month::new(chosen, allowed, cx));
+        let took = cx.subscribe(&month, |this, _, took: &Took, cx| this.take_day(took.0, cx));
         self.dates = Some(Dates {
-            month: first_of(cursor),
-            cursor,
-            chosen,
-            value,
-            days: cx.focus_handle().tab_stop(true),
+            month,
+            takes,
             all: cx.focus_handle(),
             time: None,
+            _took: took,
         });
         self
+    }
+
+    /// Whether the month stands on its own, with nothing to list beside it.
+    pub(super) fn alone(&self) -> bool {
+        self.dates.is_some() && self.choices.is_empty()
+    }
+
+    pub(super) fn dated_width(&self) -> f32 {
+        if self.alone() {
+            month::WIDTH + 2. * ALONE
+        } else {
+            LIST_WIDTH + month::WIDTH + 2. * EDGE
+        }
+    }
+
+    pub(super) fn span(&self) -> Option<&Span> {
+        match &self.dates.as_ref()?.takes {
+            Takes::Span(span) => Some(span),
+            _ => None,
+        }
+    }
+
+    pub(super) fn span_mut(&mut self) -> Option<&mut Span> {
+        match &mut self.dates.as_mut()?.takes {
+            Takes::Span(span) => Some(span),
+            _ => None,
+        }
+    }
+
+    /// Marks the span on the month, which turns to `shown`.
+    pub(super) fn show_span(&mut self, shown: Option<Day>, cx: &mut Context<Self>) {
+        let Some((dates, span)) = self.dates.as_ref().zip(self.span()) else {
+            return;
+        };
+        dates.month.update(cx, |month, cx| {
+            month.mark(span.from, span.to, cx);
+            month.allow(span.allowed(), cx);
+            if let Some(day) = shown {
+                month.turn_to(day, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// What `text`, typed or picked, asks for together with the days of the month.
+    pub(super) fn asked(&self, text: &str) -> String {
+        let text = text.trim();
+        match self.dates.as_ref().map(|dates| &dates.takes) {
+            Some(Takes::Answer { .. }) => {
+                parse_day(text, today()).map_or_else(|_| text.to_owned(), |day| day.to_string())
+            }
+            Some(Takes::With { day, join }) if !text.is_empty() => join(text, *day),
+            Some(Takes::Span(span)) if text.is_empty() => span.text().unwrap_or_default(),
+            _ => text.to_owned(),
+        }
+    }
+
+    /// A row of the list goes with the month's day: the two as typed text.
+    pub(super) fn picked_with_day(&self, label: &str) -> Option<String> {
+        match &self.dates.as_ref()?.takes {
+            Takes::With { day, join } => Some(join(label, *day)),
+            _ => None,
+        }
+    }
+
+    /// Shows typed days on the month.
+    pub(super) fn follow_typed(&mut self, text: &str, cx: &mut Context<Self>) {
+        let Ok(days) = parse_dates(text, today()) else {
+            return;
+        };
+        if let Some(span) = self.span_mut() {
+            span.set(days.start, days.target);
+            self.show_span(days.start.or(days.target), cx);
+        }
     }
 
     /// Takes a time of the day too. The picker then stays open after a day, for the time.
@@ -174,18 +264,47 @@ impl Picker {
         self.dates.as_mut()?.time.as_mut()
     }
 
-    fn take_day(&mut self, day: Day, cx: &mut Context<Self>) {
+    fn take_day(&mut self, taken: Day, cx: &mut Context<Self>) {
         let Some(dates) = &mut self.dates else {
             return;
         };
-        (dates.chosen, dates.cursor, dates.month) = (Some(day), day, first_of(day));
-        let value = (dates.value)(Some(day));
-        cx.emit(if dates.time.is_some() {
-            PickerEvent::Kept(value)
-        } else {
-            PickerEvent::Picked(value)
-        });
+        match &mut dates.takes {
+            Takes::Answer { chosen, value } => {
+                *chosen = Some(taken);
+                let value = value(Some(taken));
+                dates
+                    .month
+                    .update(cx, |month, cx| month.mark(Some(taken), Some(taken), cx));
+                cx.emit(if dates.time.is_some() {
+                    PickerEvent::Kept(value)
+                } else {
+                    PickerEvent::Picked(value)
+                });
+            }
+            Takes::With { day, .. } => {
+                *day = taken;
+                dates
+                    .month
+                    .update(cx, |month, cx| month.mark(Some(taken), Some(taken), cx));
+                self.ask_again(cx);
+                self.type_on(cx);
+            }
+            Takes::Span(span) => {
+                let whole = span.take(taken);
+                self.show_span(None, cx);
+                self.ask_again(cx);
+                if whole {
+                    self.type_on(cx);
+                }
+            }
+        }
         cx.notify();
+    }
+
+    /// The days are picked: the keyboard is in the text again, where Enter answers.
+    fn type_on(&self, cx: &mut Context<Self>) {
+        let text = self.query.focus_handle(cx);
+        cx.with_window(cx.entity_id(), |window, cx| text.focus(window, cx));
     }
 
     fn take_time(&mut self, minute: Option<u16>, window: &mut Window, cx: &mut Context<Self>) {
@@ -202,10 +321,15 @@ impl Picker {
         time.minute = minute;
         // Whoever takes the value gives each task without a date this one, too.
         if let Some(minute) = minute
-            && dates.chosen.is_none()
+            && let Takes::Answer { chosen, .. } = &mut dates.takes
+            && chosen.is_none()
         {
             let day = next_day_at(minute);
-            (dates.chosen, dates.cursor, dates.month) = (Some(day), day, first_of(day));
+            *chosen = Some(day);
+            dates.month.update(cx, |month, cx| {
+                month.mark(Some(day), Some(day), cx);
+                month.turn_to(day, cx);
+            });
         }
         cx.emit(PickerEvent::Kept(Value::DueTime(minute)));
         cx.notify();
@@ -230,148 +354,37 @@ impl Picker {
         true
     }
 
-    fn walk(&mut self, to: impl FnOnce(Day) -> Day, cx: &mut Context<Self>) {
-        if let Some(dates) = &mut self.dates
-            && let Ok(day) = to(dates.cursor).checked()
-        {
-            (dates.cursor, dates.month) = (day, first_of(day));
-            cx.notify();
-        }
-    }
-
-    pub(super) fn month(&self, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    /// The month, and what stands over it: both ends of a span, or the day in words.
+    pub(super) fn month(&self, cx: &mut Context<Self>) -> Option<Div> {
         let dates = self.dates.as_ref()?;
         let p = theme::palette(cx);
         let page = tokens::page(p.mode);
-        let (year, month, _) = dates.month.ymd();
-        let name = LONG_MONTHS[(month as usize).saturating_sub(1) % 12];
-        let first = dates.month.plus(-weekday(dates.month));
-        let walked = dates.days.is_focused(window);
-        let cells: Vec<_> = (0..CELLS)
-            .filter_map(|at| self.day(first.plus(at), walked, &p, cx))
-            .collect();
-        let turn = |id: &'static str, label: &'static str, icon: Icon, by: i32| {
-            ui::icon_button(id, label, icon, &p)
-                .debug_selector(move || id.to_owned())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.walk(|day| months_on(day, by), cx);
-                }))
+        let alone = self.alone();
+        let day = match &dates.takes {
+            Takes::With { day, .. } => Some(SharedString::from(full_date(*day))),
+            _ => None,
         };
-        let grid = div()
-            .id("days")
-            .debug_selector(|| "days".to_owned())
-            .role(Role::Group)
-            .aria_label(format!("{name} {year}. {}", spoken(dates.cursor)))
-            .key_context(DAYS)
-            .track_focus(&dates.days)
-            .on_action(cx.listener(|this, _: &DayBefore, _, cx| this.walk(|day| day.plus(-1), cx)))
-            .on_action(cx.listener(|this, _: &DayAfter, _, cx| this.walk(|day| day.plus(1), cx)))
-            .on_action(cx.listener(|this, _: &WeekBefore, _, cx| this.walk(|day| day.plus(-7), cx)))
-            .on_action(cx.listener(|this, _: &WeekAfter, _, cx| this.walk(|day| day.plus(7), cx)))
-            .on_action(
-                cx.listener(|this, _: &MonthBefore, _, cx| this.walk(|day| months_on(day, -1), cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &MonthAfter, _, cx| this.walk(|day| months_on(day, 1), cx)),
-            )
-            .on_action(cx.listener(|this, _: &TakeDay, _, cx| {
-                if let Some(day) = this.dates.as_ref().map(|dates| dates.cursor) {
-                    this.take_day(day, cx);
-                }
-            }))
-            .flex()
-            .flex_wrap()
-            .w(px(CELL * 7.))
-            .children(cells);
-        let week = WEEKDAYS.iter().map(|day| {
+        let day = day.map(|day| {
             div()
-                .w(px(CELL))
-                .flex()
-                .justify_center()
-                .text_size(px(11.))
+                .id("month-day")
+                .role(Role::Status)
+                .aria_label(day.clone())
+                .pl(px(8.))
+                .pb(px(4.))
+                .text_size(px(12.))
                 .text_color(page.mu)
-                .child(&day[..2])
+                .child(day)
         });
         Some(
             div()
-                .id("month")
-                .w(px(MONTH_WIDTH))
                 .flex_none()
-                .p(px(12.))
-                .pt(px(8.))
-                .border_l_1()
-                .border_color(p.border)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .child(
-                            div()
-                                .flex_1()
-                                .pl(px(8.))
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(format!("{name} {year}")),
-                        )
-                        .child(turn("month-before", "Month before", Icon::Back, -1))
-                        .child(turn("month-after", "Next month", Icon::Chevron, 1)),
-                )
-                .child(div().flex().pt(px(4.)).pb(px(2.)).children(week))
-                .child(grid),
-        )
-    }
-
-    fn day(
-        &self,
-        day: Day,
-        walked: bool,
-        p: &theme::Palette,
-        cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        let page = tokens::page(p.mode);
-        let dates = self.dates.as_ref()?;
-        let on = dates.chosen == Some(day);
-        let today = day == today();
-        let inside = first_of(day) == dates.month;
-        let ink = match (on, today, inside) {
-            (true, ..) => p.on_accent,
-            (false, true, _) => p.accent_text,
-            (false, false, true) => page.tx,
-            (false, false, false) => page.mu.opacity(0.55),
-        };
-        let hov = page.hov;
-        let (_, _, date) = day.ymd();
-        Some(
-            div()
-                .id(("day", day.days().unsigned_abs()))
-                .debug_selector(move || format!("day-{day}"))
-                .role(Role::Button)
-                .aria_label(if today {
-                    format!("{}, today", spoken(day))
-                } else {
-                    spoken(day)
-                })
-                .aria_toggled(Toggled::from(on))
-                .size(px(CELL))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(if walked && dates.cursor == day {
-                    gpui_kit::Hsla::from(tokens::FOCUS_RING)
-                } else {
-                    transparent_black()
-                })
-                .text_size(px(12.5))
-                .text_color(ink)
-                .when(today || on, |cell| cell.font_weight(FontWeight::SEMIBOLD))
-                .cursor_pointer()
-                .when(on, |cell| cell.bg(p.accent))
-                .when(!on, |cell| cell.hover(move |cell| cell.bg(hov)))
-                .active(|cell| cell.opacity(tokens::PRESSED))
-                .on_click(cx.listener(move |this, _, _, cx| this.take_day(day, cx)))
-                .child(date.to_string()),
+                .p(px(if alone { ALONE } else { EDGE }))
+                .pt(px(if alone { EDGE } else { 8. }))
+                .pb(px(EDGE))
+                .when(!alone, |month| month.border_l_1().border_color(p.border))
+                .children(self.ends(&p, cx))
+                .children(day)
+                .child(dates.month.clone()),
         )
     }
 
