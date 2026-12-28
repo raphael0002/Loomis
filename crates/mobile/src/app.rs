@@ -200,7 +200,12 @@ enum Mail {
     /// The numbers say which sign-in or session it is about: one given up is ignored.
     SignedIn(u64, i64, Result<Box<SignedIn>, String>),
     Token(u64, String),
-    Workspaces(u64, Vec<WorkspaceChoice>),
+    /// None when the server was not reached. A call that waits for one of them is answered then.
+    Workspaces(
+        u64,
+        Option<Vec<WorkspaceChoice>>,
+        Option<(i64, WorkspaceId)>,
+    ),
     /// The server was told where to reach the app, and whether that got through.
     Told(u64, Reach, String, bool),
     Ended(u64),
@@ -423,13 +428,23 @@ impl Desk {
                     }
                     account.access = token;
                     // With each one: a token replaced at once is refused the list.
-                    self.load_workspaces();
+                    self.load_workspaces(None);
                     self.tell_reach();
                 }
             }
-            Mail::Workspaces(round, workspaces) => {
-                if let Some(account) = self.account.as_mut().filter(|_| round == self.round) {
+            Mail::Workspaces(round, workspaces, wanted) => {
+                let reached = workspaces.is_some();
+                let account = self.account.as_mut().filter(|_| round == self.round);
+                if let (Some(account), Some(workspaces)) = (account, workspaces) {
                     account.workspaces = workspaces;
+                }
+                if let Some((id, to)) = wanted {
+                    let answer = if reached {
+                        self.switch(to)
+                    } else {
+                        Err("Loomis could not look for that workspace. Check your connection and try again.".into())
+                    };
+                    self.answer(id, answer);
                 }
             }
             Mail::Told(round, reach, access, got) => {
@@ -664,7 +679,8 @@ impl Desk {
         Ok(())
     }
 
-    fn load_workspaces(&self) {
+    /// Reads again which workspaces this person is in, and opens the one that is `wanted`.
+    fn load_workspaces(&self, wanted: Option<(i64, WorkspaceId)>) {
         let Some(account) = &self.account else {
             return;
         };
@@ -672,9 +688,8 @@ impl Desk {
         let (mail, round) = (self.mail.clone(), self.round);
         self.runtime.spawn(async move {
             // Offline, the switcher shows what it knew.
-            if let Ok(me) = site.auth.me(&access).await {
-                let _ = mail.send(Mail::Workspaces(round, choices(&me)));
-            }
+            let workspaces = site.auth.me(&access).await.ok().map(|me| choices(&me));
+            let _ = mail.send(Mail::Workspaces(round, workspaces, wanted));
         });
     }
 
@@ -983,6 +998,11 @@ impl Desk {
             Call::RetryFile { id } => Some(self.retry_file(id)),
             Call::CancelFile { id } => Some(self.cancel_file(id)),
             Call::FileLink { id: file } => self.file_link(id, file).err().map(Err),
+            // Joined on the page of an invitation, this phone has not heard of it yet.
+            Call::SwitchWorkspace { id: to } if self.unknown(to) => {
+                self.load_workspaces(Some((id, to)));
+                None
+            }
             Call::Email { choices } => self.email(id, choices).err().map(Err),
             call @ (Call::Ring { .. }
             | Call::CallPeople { .. }
@@ -1574,6 +1594,12 @@ impl Desk {
             live.engine.used_emoji(emoji);
         }
         self.edit(ops)
+    }
+
+    /// Someone is signed in, and it is none of the workspaces they were in when last asked.
+    fn unknown(&self, to: WorkspaceId) -> bool {
+        let account = self.account.as_ref();
+        account.is_some_and(|account| account.workspaces.iter().all(|space| space.id != to))
     }
 
     fn switch(&mut self, to: WorkspaceId) -> Answer {
