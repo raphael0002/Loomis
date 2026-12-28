@@ -34,6 +34,7 @@ mod planning;
 pub(crate) use planning::moment;
 mod project_header;
 mod project_menu;
+mod project_tabs;
 mod reports;
 mod scroll;
 mod sidebar;
@@ -352,8 +353,10 @@ pub(crate) struct Workspace {
     layout: Layout,
     view: view_bar::ViewState,
     bar: view_bar::Bar,
-    /// The List and Board tabs.
-    layout_tabs: [FocusHandle; 4],
+    /// The tabs under the project's name, and More.
+    layout_tabs: [FocusHandle; project_tabs::TABS.len() + 1],
+    /// The menus of the pages that keep none of their own: the board, the list and Documents.
+    page_menu: sprints::menu::Menus,
     panel: Option<panel::Panel>,
     picker: Option<panel::OpenPicker>,
     /// The `@` being completed in a comment or message.
@@ -579,7 +582,9 @@ impl Workspace {
             layout: Layout::List,
             view: view_bar::ViewState::default(),
             bar: view_bar::Bar::new(cx),
-            layout_tabs: [(); 4].map(|()| cx.focus_handle().tab_stop(true)),
+            layout_tabs: [(); project_tabs::TABS.len() + 1]
+                .map(|()| cx.focus_handle().tab_stop(true)),
+            page_menu: sprints::menu::Menus::default(),
             panel: None,
             picker: None,
             mention: None,
@@ -1331,7 +1336,8 @@ impl Workspace {
     }
 
     /// The screen shown instead of the issues, if one is open. It eases in when the screen
-    /// changes, not on every redraw of the same one.
+    /// changes, not on every redraw of the same one. A page of the project does not: its tabs
+    /// stay where they are, and only what is under them comes in.
     fn screen(
         &mut self,
         window: &mut Window,
@@ -1353,27 +1359,30 @@ impl Workspace {
             ("reports", shown)
         } else if let Some(shown) = timesheet::render(self, window, cx) {
             ("timesheet", shown)
-        } else if let Some(shown) = github::render(self, window, cx) {
-            ("github", shown)
-        } else if let Some(shown) = docs::render(self, window, cx) {
-            ("docs", shown)
-        } else if let Some(shown) = backlog::render(self, window, cx) {
-            ("backlog", shown)
-        } else if let Some(shown) = sprints::render(self, window, cx) {
-            ("sprints", shown)
-        } else if let Some(shown) = milestones::render(self, window, cx) {
-            ("milestones", shown)
         } else if let Some(shown) = triage::render(self, window, cx) {
             ("triage", shown)
         } else {
-            let shown = timeline::render(self, window, cx)?;
-            ("timeline", shown)
+            return self.project_page(window, cx);
         };
         Some(
             motion::fade_rise((ElementId::from("screen"), id), shown, 4.)
                 .map_element(|el| el.flex_1().min_w_0().h_full())
                 .into_any_element(),
         )
+    }
+
+    /// The open project's page under one of its tabs, other than its board and list.
+    fn project_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        github::render(self, window, cx)
+            .or_else(|| docs::render(self, window, cx))
+            .or_else(|| backlog::render(self, window, cx))
+            .or_else(|| sprints::render(self, window, cx))
+            .or_else(|| milestones::render(self, window, cx))
+            .or_else(|| timeline::render(self, window, cx))
     }
 
     /// The open screen, or the issues.

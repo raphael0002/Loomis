@@ -24,7 +24,7 @@ use super::{
     board::DraggedCard,
     panel::type_label,
     planning::{day_text, issue_key, today},
-    project_header::avatar_slots,
+    project_header::{self, avatar_slots},
     sprints::{
         self, dates,
         kit::{self, Figure, Person},
@@ -33,7 +33,6 @@ use super::{
         picks::{self, check, glyph},
         sprint_name,
     },
-    team,
 };
 use crate::{
     components::{
@@ -110,7 +109,6 @@ pub(super) struct Screen {
     sort: FocusHandle,
     /// Whether the charts show, and the button that hides them.
     charts: (bool, FocusHandle),
-    view: FocusHandle,
     new_item: FocusHandle,
     /// The next item's title, added by Enter, and its type.
     draft: Entity<InputState>,
@@ -259,7 +257,6 @@ impl Workspace {
                 order: BacklogOrder::Priority,
                 sort: cx.focus_handle().tab_stop(true),
                 charts: (true, cx.focus_handle().tab_stop(true)),
-                view: cx.focus_handle().tab_stop(true),
                 new_item: cx.focus_handle().tab_stop(true),
                 draft,
                 new_kind: IssueType::Feature,
@@ -605,8 +602,6 @@ pub(super) fn render(
         let figures = health(planned, &backlog, target.as_ref(), &p);
         kit::figures("backlog-health", "Backlog health", figures, &p)
     };
-    let all_points = points(planned) + points(&backlog);
-    let summary = format!("{} \u{b7} {}", count(counts[0]), point_count(all_points));
     let lists = (target.as_ref(), &backlog[..]);
     let charts =
         charts.then(|| charts::render(this, project, lists, (capacity, width), &p, window, cx));
@@ -636,7 +631,7 @@ pub(super) fn render(
     // Not `backlog_order`, which would read every issue again.
     let listed = [&backlog_rows.0[..], &sprint_rows.0[..]].concat();
     let toolbar = toolbar(this, counts, window, &p, cx);
-    let header = header(this, project, summary, &p, cx);
+    let header = project_header::top(this, project, ("backlog-team", None), window, &p, cx);
     let left = rest_card(this, backlog_rows, rest, (may_plan, window), &p, cx);
     let right = match &target {
         Some(target) => sprint_card(
@@ -768,80 +763,6 @@ fn health(
             ..owners
         },
     ]
-}
-
-/// Breadcrumb, title and summary, the team and View sprints.
-fn header(
-    this: &mut Workspace,
-    project: ProjectId,
-    summary: String,
-    p: &Palette,
-    cx: &mut Context<Workspace>,
-) -> Div {
-    let page = tokens::page(p.mode);
-    let stack = team::stack(this, project, "backlog-team", p, cx);
-    let name = this
-        .engine
-        .model()
-        .project(project)
-        .map_or_else(String::new, |row| row.name.clone());
-    let view = this.backlog.as_ref().map(|screen| {
-        ui::outlined("backlog-view-sprints", "View sprints", &screen.view, p)
-            .px(px(12.))
-            .rounded(px(10.))
-            .border_color(page.b2)
-            .gap(px(7.))
-            .on_click(cx.listener(|this, _, window, cx| this.open_sprints(window, cx)))
-            .child(ui::icon(Icon::Bolt, 15., page.tx))
-            .child(ui::words("View sprints"))
-    });
-    div()
-        .flex()
-        .flex_wrap()
-        .items_end()
-        .gap_x(px(16.))
-        .gap_y(px(12.))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(240.))
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(ui::breadcrumb(
-                    "backlog-crumbs",
-                    [this.title.clone(), name.into()],
-                    "Backlog",
-                    &page,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_x(px(10.))
-                        .gap_y(px(8.))
-                        .child(kit::title("backlog-title", "Backlog".to_owned(), &page))
-                        .child(
-                            div()
-                                .id("backlog-summary")
-                                .role(Role::Label)
-                                .aria_label(SharedString::from(summary.clone()))
-                                .text_size(px(13.))
-                                .text_color(page.mu)
-                                .child(summary),
-                        ),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(10.))
-                .child(stack)
-                .children(view),
-        )
 }
 
 /// The type tabs with their counts, the search, the order and New item.

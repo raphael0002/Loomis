@@ -30,8 +30,7 @@ use super::{
     ArchiveSprint, OpenSprints, Workspace,
     confirm::{self, Question},
     planning::{date_text, issue_key, today},
-    project_header::avatar_slots,
-    team,
+    project_header::{self, avatar_slots},
 };
 use crate::{
     components::segmented::{self, Size},
@@ -128,7 +127,6 @@ struct Sprint {
 
 /// What the page shows of the project's sprints.
 struct Sprints {
-    project: String,
     current: Option<Sprint>,
     next: Option<Sprint>,
     /// The ended ones, oldest first.
@@ -285,9 +283,6 @@ impl Workspace {
             .collect();
         issues.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
         let mut sprints = Sprints {
-            project: model
-                .project(project)
-                .map_or_else(String::new, |row| row.name.clone()),
             current: None,
             next: None,
             ended: Vec::new(),
@@ -448,7 +443,7 @@ pub(super) fn render(
         Tab::Done if sprints.ended.is_empty() => empty("No sprint has ended yet.", &page),
         Tab::Done => ended(&sprints.ended, width, &p),
     };
-    let header = header(this, project, &sprints, &p, cx);
+    let header = header(this, project, &sprints, window, &p, cx);
     let toolbar = toolbar(this, &sprints, project, window, &p, cx);
     let bar = (tab == Tab::Active)
         .then(|| {
@@ -574,65 +569,42 @@ fn goal(sprint: &Sprint, page: &tokens::PageColors) -> Stateful<Div> {
         .child(text)
 }
 
-/// Breadcrumb, the sprint's name, phase and dates, the team, and Complete sprint while one runs.
+/// The page's top, with Complete sprint while one runs, then the sprint's name, phase and dates.
 fn header(
     this: &mut Workspace,
     project: ProjectId,
     sprints: &Sprints,
+    window: &Window,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
     let page = tokens::page(p.mode);
-    let stack = team::stack(this, project, "sprints-team", p, cx);
     let running = sprints.current.is_some();
     let complete = running.then(|| change::complete_button(this, project, p, cx));
-    let complete = complete.flatten();
-    let headline = sprints.headline();
-    let title = headline.map_or_else(|| "Sprints".to_owned(), |sprint| sprint.name.clone());
-    let title_row = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_x(px(10.))
-        .gap_y(px(8.))
-        .child(kit::title("sprints-title", title, &page))
-        .children(headline.map(|sprint| phase_pill(sprint.phase, &page)))
-        .children(headline.map(|sprint| {
-            div()
-                .text_size(px(13.))
-                .text_color(page.mu)
-                .child(dates(sprint.starts, sprint.ends))
-        }));
+    let complete = complete.flatten().map(IntoElement::into_any_element);
+    let top = project_header::top(this, project, ("sprints-team", complete), window, p, cx);
+    let named = sprints.headline().map(|sprint| {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(10.))
+            .gap_y(px(8.))
+            .child(kit::title("sprints-title", sprint.name.clone(), &page))
+            .child(phase_pill(sprint.phase, &page))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(page.mu)
+                    .child(dates(sprint.starts, sprint.ends)),
+            )
+    });
     div()
         .flex()
-        .flex_wrap()
-        .items_end()
-        .gap_x(px(16.))
-        .gap_y(px(12.))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(240.))
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(ui::breadcrumb(
-                    "sprints-crumbs",
-                    [this.title.clone(), sprints.project.clone().into()],
-                    "Sprints",
-                    &page,
-                ))
-                .child(title_row),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(10.))
-                .child(stack)
-                .children(complete),
-        )
+        .flex_col()
+        .gap(px(18.))
+        .child(top)
+        .children(named)
 }
 
 /// "Active", "Upcoming" or "Completed" after a 6 px dot, 24 px tall.
