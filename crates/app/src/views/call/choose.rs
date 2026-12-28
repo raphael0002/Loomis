@@ -562,6 +562,7 @@ fn card(
         })
         .cursor_pointer()
         .hover(move |card| card.bg(hov))
+        .active(|card| card.opacity(tokens::PRESSED))
         .focus_visible(|card| card.border_color(FOCUS_RING))
         .on_click(press)
         .flex()
@@ -594,6 +595,7 @@ fn quality(style: Style, page: &PageColors, cx: &mut Context<Workspace>) -> Div 
             .text_color(if on { page.tx } else { page.tx3 })
             .when(on, |choice| choice.bg(page.seg_on))
             .cursor_pointer()
+            .active(|choice| choice.opacity(tokens::PRESSED))
             .focus_visible(|choice| choice.border_color(FOCUS_RING))
             .on_click(cx.listener(move |this: &mut Workspace, _, _, cx| {
                 this.calls.style = each;

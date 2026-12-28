@@ -212,7 +212,7 @@ pub(crate) struct Feed {
     stopped: AtomicBool,
     /// Sends them into the call, once that takes them.
     to: OnceLock<NativeVideoSource>,
-    /// Shows this person what they send, as in a mirror.
+    /// Shows this person what they send: themselves as in a mirror, a screen as it is.
     mirror: Option<(Film, Pictures)>,
     /// How large the first picture was.
     pub(crate) size: watch::Sender<Option<(u32, u32)>>,
@@ -255,7 +255,8 @@ impl Feed {
             to.capture_frame(&frame);
         }
         if let Some((film, pictures)) = &self.mirror {
-            pictures.put(*film, Frame::own(frame.buffer, true));
+            let mirrored = film.show == Show::Camera;
+            pictures.put(*film, Frame::own(frame.buffer, mirrored));
         }
         true
     }

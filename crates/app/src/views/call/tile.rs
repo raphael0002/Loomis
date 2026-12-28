@@ -2,7 +2,7 @@
 use domain::{Show, UserId};
 use gpui_kit::{
     BoxShadow, Context, Div, FontWeight, KeyDownEvent, MouseButton, ObjectFit, Rgba, Role,
-    SharedString, Stateful, div, img, prelude::*, rgb, transparent_black, white,
+    SharedString, Stateful, div, img, prelude::*, transparent_black, white,
 };
 
 use super::{
@@ -36,9 +36,6 @@ const SCRIM: Rgba = Rgba {
     b: 0.,
     a: 0.6,
 };
-/// Around a screen that has another shape than its tile, in the light theme too.
-const STAGE: u32 = 0x0012_1215;
-
 /// Three bars of which `on` count.
 pub(super) fn bars(on: usize, ink: gpui_kit::Rgba, off: gpui_kit::Rgba) -> Div {
     let bars = [5., 8., 11.].into_iter().enumerate();
@@ -180,19 +177,23 @@ pub(super) fn screen_tile(
     let [left, top, width, height] = shown.place;
     let small = height < LOW;
     let film = spot.film();
+    let page = tokens::page(p.mode);
     let hidden = films.hidden.contains(&film);
     let title = if seat.me {
         "Your screen".to_owned()
     } else {
         format!("{}\u{2019}s screen", seat.who.first())
     };
-    let picture = films.shots.get(&film).filter(|_| !hidden && !seat.me);
+    let picture = films.shots.get(&film).filter(|_| !hidden);
     let inside = match picture {
-        Some(of) => img(of.image.clone())
-            .size_full()
-            .object_fit(ObjectFit::Contain)
-            .into_any_element(),
-        None => blank(seat, film, hidden, small, cx).into_any_element(),
+        Some(of) => {
+            let picture = img(of.image.clone())
+                .size_full()
+                .object_fit(ObjectFit::Contain);
+            let picture = div().size_full().child(picture);
+            motion::enter("call-shared-picture", picture, Styled::opacity).into_any_element()
+        }
+        None => blank(seat, film, hidden, small, &page, cx).into_any_element(),
     };
     let foot = div()
         .absolute()
@@ -205,13 +206,18 @@ pub(super) fn screen_tile(
         .child(live())
         .child(on_picture(caption(title.clone(), small)));
     let watched = picture.is_some() && !small && width >= 200. && !shown.left;
-    let tools = watched.then(|| over_screen(film, &title, cx));
+    let tools = watched.then(|| {
+        if seat.me {
+            over_own_screen(cx)
+        } else {
+            over_screen(film, &title, cx)
+        }
+    });
     let label = if large == Some(spot) {
         format!("{title}, live. Show everybody")
     } else {
         format!("{title}, live. Enlarge")
     };
-    let edge = tokens::page(p.mode).b2;
     let id = SharedString::from(format!("call-shared-{user}"));
     let selector = id.to_string();
     div()
@@ -226,10 +232,10 @@ pub(super) fn screen_tile(
         .w(px(width))
         .h(px(height))
         .rounded(px(if small { 10. } else { 14. }))
-        .bg(rgb(STAGE))
-        .text_color(white())
+        .bg(page.soft)
+        .text_color(page.tx2)
         .border_2()
-        .border_color(edge)
+        .border_color(page.b2)
         .overflow_hidden()
         .when(shown.seen < 1., |tile| tile.opacity(shown.seen))
         .flex()
@@ -245,9 +251,16 @@ pub(super) fn screen_tile(
         })
 }
 
-/// What stands in for a screen without a picture: the own one, which would show itself without
-/// end, one that was put away, and one that is on its way.
-fn blank(seat: &Seat, film: Film, hidden: bool, small: bool, cx: &mut Context<Workspace>) -> Div {
+/// What stands in for a screen without a picture: one that was put away, and one that is on its
+/// way.
+fn blank(
+    seat: &Seat,
+    film: Film,
+    hidden: bool,
+    small: bool,
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> Div {
     let line = |text: String| {
         div()
             .max_w_full()
@@ -262,18 +275,14 @@ fn blank(seat: &Seat, film: Film, hidden: bool, small: bool, cx: &mut Context<Wo
         .flex_col()
         .items_center()
         .gap(px(10.))
-        .child(ui::icon(Icon::ScreenShare, 24., white().into()));
+        .child(ui::icon(Icon::ScreenShare, 24., page.tx3));
     if small {
         return column.mb(px(14.));
     }
     if seat.me {
-        let stop = |this: &mut Workspace, _: &mut gpui_kit::Window, cx: &mut Context<Workspace>| {
-            this.stop_sharing(cx);
-        };
-        let stop = on_stage("call-tile-stop", "Stop sharing your screen", stop, cx);
         return column
             .child(line("Everyone in the call sees what you share".to_owned()))
-            .child(stop.bg(tokens::DANGER_FILL).child("Stop sharing"));
+            .child(stop_sharing(cx));
     }
     if hidden {
         let watch = move |this: &mut Workspace, _: &mut gpui_kit::Window, cx: &mut Context<_>| {
@@ -301,6 +310,24 @@ fn on_stage(
         .bg(SCRIM)
         .text_color(white())
         .hover(|button| button.opacity(0.85))
+}
+
+fn stop_sharing(cx: &mut Context<Workspace>) -> Stateful<Div> {
+    let stop = |this: &mut Workspace, _: &mut gpui_kit::Window, cx: &mut Context<Workspace>| {
+        this.stop_sharing(cx);
+    };
+    on_stage("call-tile-stop", "Stop sharing your screen", stop, cx)
+        .bg(tokens::DANGER_FILL)
+        .child("Stop sharing")
+}
+
+/// The corner of the screen that this person shares.
+fn over_own_screen(cx: &mut Context<Workspace>) -> Div {
+    div()
+        .absolute()
+        .top(px(8.))
+        .right(px(8.))
+        .child(stop_sharing(cx))
 }
 
 /// The corner of a screen: a window of its own for it, and putting it away.
@@ -547,6 +574,14 @@ fn about_ring(
         kit::button("call-ring-write", label, page, write, cx).child("Write a message")
     } else {
         kit::button("call-ring-close", "Close", page, put_away(user), cx).child("Close")
+    };
+    let again = match &rung.again {
+        Some(when) => {
+            let text = format!("You can ring again at {when}");
+            let line = div().h(px(32.)).flex().items_center().text_size(px(12.5));
+            line.text_color(page.tx3).child(text).into_any_element()
+        }
+        None => again.into_any_element(),
     };
     row.child(again).child(last.h(px(32.)))
 }

@@ -518,7 +518,8 @@ impl Workspace {
                 RingState::NoAnswer | RingState::Unknown => "No answer".to_owned(),
             };
             let live = matches!(ring.state, RingState::Ringing | RingState::Accepted);
-            (ring.user, Rung { text, live })
+            let again = model.ring_again_at(ring.user).map(moment);
+            (ring.user, Rung { text, live, again })
         });
         going.collect()
     }
@@ -903,6 +904,7 @@ fn answers(channel: ChannelId, page: &PageColors, cx: &mut Context<Cards>) -> Di
             .text_size(px(13.))
             .cursor_pointer()
             .hover(move |row| row.bg(hov))
+            .active(|row| row.opacity(tokens::PRESSED))
             .focus_visible(|row| row.border_color(FOCUS_RING))
             .on_click(cx.listener(move |this, _, window, cx| say(this, window, cx)))
             .child(said)

@@ -85,11 +85,14 @@ impl Shows {
 
     /// Shows what the setup says and nothing else.
     pub(super) fn follow(&mut self, room: &Room, setup: &Setup, state: &watch::Sender<State>) {
+        let me = id(room.local_participant().identity().as_str());
+        let pictures = self.pictures.clone();
+        let mirror = |show| me.map(|who| (Film { who, show }, pictures.clone()));
         if self.screen.as_ref().map(|own| own.wanted) != setup.screen {
             // The one before has to be over first: two would not fit.
             self.screen = None;
             self.screen = setup.screen.map(|share| {
-                let (feed, ended) = Feed::new(None);
+                let (feed, ended) = Feed::new(mirror(Show::Screen));
                 screen::start(share.source, share.style, &feed);
                 self.send(room, Show::Screen, share, (feed, ended))
             });
@@ -98,12 +101,7 @@ impl Shows {
         if self.camera.as_ref().map(|own| &own.wanted) != setup.camera.as_ref() {
             self.camera = None;
             self.camera = setup.camera.clone().map(|wanted| {
-                let me = id(room.local_participant().identity().as_str());
-                let mirror = me.map(|who| Film {
-                    who,
-                    show: Show::Camera,
-                });
-                let (feed, ended) = Feed::new(mirror.map(|film| (film, self.pictures.clone())));
+                let (feed, ended) = Feed::new(mirror(Show::Camera));
                 camera::start(wanted.device.clone(), &feed);
                 self.send(room, Show::Camera, wanted, (feed, ended))
             });

@@ -535,6 +535,7 @@ fn about(
                 .border_color(transparent_black())
                 .cursor_pointer()
                 .hover(move |it| it.bg(hov))
+                .active(|it| it.opacity(tokens::PRESSED))
                 .focus_visible(|it| it.border_color(tokens::FOCUS_RING))
                 .on_click(press)
                 .child(
@@ -587,6 +588,7 @@ fn square(id: &'static str, label: &'static str, icon: Icon, page: &PageColors) 
         .justify_center()
         .cursor_pointer()
         .hover(move |button| button.bg(hov))
+        .active(|button| button.opacity(tokens::PRESSED))
         .focus_visible(|button| button.border_color(FOCUS_RING))
         .child(ui::icon(icon, 15., page.tx3));
     tip(button, label)
@@ -661,11 +663,8 @@ fn room(
     let rows = ((high + GAP) / (grid.tile.1 + GAP)).max(1.) as usize;
     let seen = scrolls.then_some((rows * grid.columns).saturating_sub(screens.len()));
     screen.arrange(&people, &call.state.speaking, seen, now);
-    if let Some(large @ Spot::Screen(_)) = screen.large
-        && !screens.contains(&large)
-    {
-        screen.large = None;
-    }
+    let me = seats.iter().find(|seat| seat.me).map(|seat| seat.user);
+    screen.follow(&screens, me);
     let large = screen.large;
     let people = screen.order.iter().copied().map(Spot::Person);
     let spots: Vec<Spot> = screens.into_iter().chain(people).collect();
@@ -936,6 +935,7 @@ fn with_devices(
         .justify_center()
         .cursor_pointer()
         .hover(move |arrow| arrow.bg(hov))
+        .active(|arrow| arrow.opacity(tokens::PRESSED))
         .focus_visible(|arrow| arrow.border_color(FOCUS_RING))
         .on_click(cx.listener(move |this, event, window, cx| {
             spots::click(event);
@@ -1001,6 +1001,7 @@ pub(super) fn hang_up<V: 'static>(
         .gap(px(8.))
         .cursor_pointer()
         .hover(|button| button.opacity(0.9))
+        .active(|button| button.opacity(tokens::PRESSED))
         .focus_visible(|button| button.border_color(FOCUS_RING))
         .on_click(cx.listener(move |this, _, window, cx| press(this, window, cx)))
         .child(ui::icon(icon, 17., p.on_accent))
@@ -1039,6 +1040,7 @@ pub(super) fn round<V: 'static>(
         .border_color(transparent_black())
         .bg(fill)
         .when(!red, |button| button.hover(move |button| button.bg(hov)))
+        .active(|button| button.opacity(tokens::PRESSED))
         .focus_visible(|button| button.border_color(FOCUS_RING))
         .flex()
         .items_center()

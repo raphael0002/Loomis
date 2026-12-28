@@ -148,14 +148,9 @@ impl Workspace {
             self.pass_setup(cx);
         }
         // Another picture would be there when it is back, but an old one.
-        let me = self.engine.model().me();
-        let own = Film {
-            who: me,
-            show: Show::Camera,
-        };
-        let mirror = self.calls.camera.is_some();
+        let (me, own) = (self.engine.model().me(), self.own_shows());
         self.forget_films(
-            |film| !(watched.contains_key(film) || mirror && *film == own),
+            |film| !(watched.contains_key(film) || film.who == me && own.has(film.show)),
             cx,
         );
     }

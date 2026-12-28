@@ -168,6 +168,7 @@ fn button(
         .items_center()
         .justify_center()
         .cursor_pointer()
+        .active(|button| button.opacity(tokens::PRESSED))
         .focus_visible(|button| button.border_color(FOCUS_RING))
         .on_click(cx.listener(move |this, _, window, cx| press(this, window, cx)))
         .child(ui::icon(control.icon, 15., ink));
@@ -258,6 +259,7 @@ pub(in crate::views) fn bar(
         .rounded(px(4.))
         .border_1()
         .border_color(transparent_black())
+        .active(|title| title.opacity(tokens::PRESSED))
         .focus_visible(|title| title.border_color(FOCUS_RING))
         .cursor_pointer()
         .text_size(px(12.5))
@@ -384,6 +386,7 @@ fn over(
             .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
+            .active(|button| button.opacity(tokens::PRESSED))
             .focus_visible(|button| button.border_color(FOCUS_RING))
             .child(label)
     };

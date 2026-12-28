@@ -28,6 +28,8 @@ pub(super) struct Rung {
     pub(super) text: String,
     /// They may still come.
     pub(super) live: bool,
+    /// Rung too often: when they may be rung again.
+    pub(super) again: Option<String>,
 }
 
 /// What has a tile of its own; the shared screens come first.
@@ -110,6 +112,8 @@ pub(super) struct Screen {
     pub(super) direct: bool,
     /// What fills the room.
     pub(super) large: Option<Spot>,
+    /// The shared screens that were there already.
+    known: Vec<Spot>,
     /// Whom the small window showed last.
     pub(super) last: Option<UserId>,
     /// The call has the whole screen; the pointer last moved there then.
@@ -131,6 +135,7 @@ impl Default for Screen {
             chat: false,
             direct: false,
             large: None,
+            known: Vec::new(),
             last: None,
             full: None,
             size: Rc::default(),
@@ -141,6 +146,21 @@ impl Default for Screen {
             tiles: Glide::default(),
             alone: None,
         }
+    }
+}
+
+impl Screen {
+    /// A screen that somebody else begins to share fills the room, unless something does already.
+    /// Someone who then wants to see everybody is left in peace.
+    pub(super) fn follow(&mut self, screens: &[Spot], me: Option<UserId>) {
+        let gone = |large: &Spot| matches!(large, Spot::Screen(_)) && !screens.contains(large);
+        if self.large.as_ref().is_some_and(gone) {
+            self.large = None;
+        }
+        let mut new = screens.iter().filter(|screen| !self.known.contains(screen));
+        let new = new.find(|&&screen| me.map(Spot::Screen) != Some(screen));
+        self.large = self.large.or(new.copied());
+        self.known = screens.to_vec();
     }
 }
 
