@@ -1,8 +1,9 @@
 # Tries an installer as the app and companies use it, without its window: over an older version while
 # Loomis runs, again over itself, over a newer one, and gone, without and with the person's data.
 #   installer\check.ps1 -Setup <new> -Version <its version> -Program <exe> -Older <older> -Newer <newer>
-# It installs and removes Loomis on this computer: for a build machine. With installers made by
-# /DTrial, -Name "Loomis Trial" -Guid <their Guid> -Trial keeps a person's own Loomis out of it.
+# It installs Loomis on this computer and removes it with all its data and sign-ins: for a build
+# machine, and it refuses where a person uses Loomis. -Trial takes installers made with /DTrial, which
+# touch nothing of a person's own Loomis.
 param(
   [Parameter(Mandatory)] [string] $Setup,
   [Parameter(Mandatory)] [string] $Version,
@@ -10,11 +11,15 @@ param(
   [Parameter(Mandatory)] [string] $Newer,
   # The program that must be in it.
   [Parameter(Mandatory)] [string] $Program,
-  [string] $Name = 'Loomis',
-  [string] $Guid = '{7B0C5C0E-6B0B-4E0B-9D0F-2A9C1B6E4F31}',
   [switch] $Trial
 )
 $ErrorActionPreference = 'Stop'
+$Name = 'Loomis'
+$Guid = '{7B0C5C0E-6B0B-4E0B-9D0F-2A9C1B6E4F31}'
+if ($Trial) {
+  $Name = 'Loomis Trial'
+  $Guid = '{5E1B8B1C-3C0B-4B7E-8E0B-6D3B0C1F7A55}'
+}
 $app = "$env:LOCALAPPDATA\Programs\$Name"
 $exe = "$app\Loomis.exe"
 $data = "$env:LOCALAPPDATA\$Name"
@@ -43,6 +48,14 @@ function Remove($More = @()) {
 }
 
 if (Test-Path $key) { throw "$Name is installed on this computer already" }
+if (-not $Trial) {
+  if (Test-Path $data) { throw "$data exists: someone uses Loomis here" }
+  if ((cmdkey /list) -match '\.Loomis') { throw 'someone is signed in to Loomis here' }
+}
+foreach ($file in $Older, $Setup, $Newer) {
+  $is = (Get-Item $file).VersionInfo.ProductName.Trim()
+  if ($is -ne $Name) { throw "$file installs $is, not $Name" }
+}
 
 Assert ((Install $Older) -eq 0) 'the older version installs'
 Assert ((Running).Count -eq 0) 'a silent install does not open Loomis'
