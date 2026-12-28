@@ -696,7 +696,7 @@ private fun Bar(tab: Tab, onPick: (Tab) -> Unit) {
                 val from = min(front.value, back.value)
                 val far = max(front.value, back.value)
                 drawRoundRect(
-                    colors.info.fill,
+                    colors.ownBubble,
                     Offset(each * from, 0f),
                     Size(each * (far - from + 1f), size.height),
                     CornerRadius(size.height / 2),
@@ -715,7 +715,7 @@ private fun Bar(tab: Tab, onPick: (Tab) -> Unit) {
                 Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                 Alignment.CenterHorizontally,
             ) {
-                val tint by animateColorAsState(if (on) colors.info.text else colors.quiet, moving.defaultEffectsSpec())
+                val tint by animateColorAsState(if (on) Color.White else colors.quiet, moving.defaultEffectsSpec())
                 val size by animateFloatAsState(if (on) 1.08f else 1f, moving.bouncySpec())
                 Box(Modifier.size(40.dp, 26.dp), Alignment.Center) {
                     Icon(
