@@ -74,7 +74,14 @@ async fn run(
     let mut ran = 0;
     while let Some(job) = claim(pool).await? {
         let outcome = match job.kind.as_str() {
-            "nightly" => nightly(pool, WorkspaceId::from_uuid(job.workspace_id)).await,
+            "nightly" => {
+                nightly(
+                    pool,
+                    WorkspaceId::from_uuid(job.workspace_id),
+                    live.map(|(hub, _)| hub),
+                )
+                .await
+            }
             "webhooks" => {
                 let workspace = WorkspaceId::from_uuid(job.workspace_id);
                 crate::webhooks::deliver(pool, workspace, reach).await
@@ -201,7 +208,7 @@ pub(crate) async fn schedule_nightly(tx: &mut Tx, workspace: WorkspaceId) -> Res
 /// Then drops mutation receipts past `RECEIPT_DAYS`: they only stop a resent write from
 /// applying twice, and a device offline that long resends nothing it was not refused. GitHub
 /// delivery ids go after `DELIVERY_DAYS`, and deleted messages as `chat::purge` says.
-async fn nightly(pool: &PgPool, workspace: WorkspaceId) -> Result<(), DbError> {
+async fn nightly(pool: &PgPool, workspace: WorkspaceId, hub: Option<&Hub>) -> Result<(), DbError> {
     let mut tx = db::begin_job(pool, workspace).await?;
     let zone = db::time_zone(&mut tx).await?;
     replay::snapshots(&mut tx, &zone).await?;
@@ -246,5 +253,5 @@ async fn nightly(pool: &PgPool, workspace: WorkspaceId) -> Result<(), DbError> {
     crate::chat::purge(&mut tx).await?;
     crate::calls::purge(&mut tx).await?;
     tx.commit().await?;
-    Ok(())
+    crate::files::erase_trash(pool, workspace, hub).await
 }

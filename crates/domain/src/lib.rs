@@ -7,6 +7,7 @@ mod comment;
 mod cycles;
 mod day;
 mod error;
+mod files;
 mod gantt;
 mod github;
 mod home;
@@ -61,6 +62,12 @@ pub use cycles::{
 };
 pub use day::{Day, parse_day};
 pub use error::DomainError;
+pub use files::{
+    CopySize, DATABASE_FILE_MAX_BYTES, FILE_HEAD, FILE_MAX_BYTES, FILE_TEXT_MAX_BYTES, FileKind,
+    FileRefusal, FileRules, FileType, FileUse, PERSON_HOUR_BYTES, PICTURE_PIXELS_MAX, Quality,
+    can_change_file_rules, copy_size, disk_has_room, disk_name, file_name, file_rename, file_text,
+    file_type, has_copies, has_words, may_store, opens_outside, square_of,
+};
 pub use gantt::{Edge, Scale, Span, due_for, start_for, violated, would_cycle};
 pub use github::{
     GitEvent, HookHealth, IssueRef, Move, PullDelivery, PullState, automation, branch_name,
@@ -77,8 +84,8 @@ pub use id::{
     RoleId, TemplateId, TimeEntryId, UserId, ViewId, WebhookId, WorkflowStateId, WorkspaceId,
 };
 pub use import::{
-    Export, ImportFormat, ImportedIssue, Record, csv_cell, import, import_format, import_priority,
-    landing_state, parse_records, read_export, status_category,
+    Export, ImportFormat, ImportedIssue, Record, csv_cell, csv_rows, import, import_format,
+    import_priority, landing_state, parse_records, read_export, status_category,
 };
 pub use insights::{
     Change, Dates, Lasts, StageTime, WIP_LIMIT, axis_top, burn_rate, change, cumulative_cost,
@@ -120,10 +127,10 @@ pub use people::{
     usual_range, weekend_minutes, worth_a_talk,
 };
 pub use permission::{
-    Action, Actor, FinanceDenied, Held, Target, allowed, can, can_change_role, can_create_project,
-    can_invite, can_invite_as, can_lead, can_manage_member, can_purge, can_run_workspace,
-    can_set_lead, can_set_project_role, can_set_week_hours, can_track_time, can_view_emails,
-    can_view_members, finance_denied, project_role_for, reaches,
+    Action, Actor, FinanceDenied, Held, Target, allowed, can, can_change_file, can_change_role,
+    can_create_project, can_invite, can_invite_as, can_lead, can_manage_member, can_purge,
+    can_run_workspace, can_set_lead, can_set_project_role, can_set_week_hours, can_track_time,
+    can_view_emails, can_view_members, finance_denied, project_role_for, reaches,
 };
 pub use planning::{
     ATTACHMENT_LINK_SECS, ATTACHMENT_MAX_BYTES, ATTACHMENT_NAME_MAX, ESTIMATE_MAX, LABEL_NAME_MAX,

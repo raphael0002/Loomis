@@ -2,7 +2,10 @@
 //! with data before the network answers. The server stays the source of truth: a cache from an
 //! unknown schema is dropped and refilled by a snapshot.
 use sha2::{Digest, Sha256};
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use domain::{ChannelId, IssueId, MessageId, PlanItem, UserId};
 use protocol::{
@@ -19,7 +22,7 @@ use crate::{
 
 /// Bump when the tables change or `Row` gains a kind or field this build stores. Older caches are
 /// dropped and refilled, so what an older build skipped as unknown is fetched again.
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 /// Another app instance may hold the write lock briefly.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Stands for the channel itself where a draft names its thread.
@@ -128,6 +131,12 @@ impl Cache {
             )?;
         }
         Ok(unsent)
+    }
+
+    /// Where it lies; `None` in memory.
+    pub(crate) fn path(&self) -> Option<PathBuf> {
+        let path = self.conn.path().filter(|path| !path.is_empty())?;
+        Some(PathBuf::from(path))
     }
 
     /// Rows belong to one user: a cache last used by someone else is emptied first.
@@ -350,6 +359,11 @@ fn upsert(tx: &Transaction<'_>, row: &Row) -> Result<(), CacheError> {
             |row| matches!(row, Row::Notification(n) if n.comment == Some(comment.id)),
         );
     }
+    if let Row::FilePurged(file) = row {
+        tx.prepare_cached("DELETE FROM rows WHERE kind = 'attachment' AND id = ?1")?
+            .execute([file.id.as_uuid().as_bytes().as_slice()])?;
+        return Ok(());
+    }
     let Some((kind, id)) = key(row) else {
         return Ok(());
     };
@@ -430,7 +444,9 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
             Some(("project_member", id))
         }
         // Threads load when an issue is opened, never from the cache.
-        Row::Comment(_) | Row::Reaction(_) | Row::Purged(_) | Row::Unknown => None,
+        Row::Comment(_) | Row::Reaction(_) | Row::Purged(_) | Row::FilePurged(_) | Row::Unknown => {
+            None
+        }
         Row::Notification(notification) => Some(("notification", notification.id.as_uuid())),
         Row::Label(label) => Some(("label", label.id.as_uuid())),
         Row::Milestone(milestone) => Some(("milestone", milestone.id.as_uuid())),

@@ -1,6 +1,6 @@
 //! Configuration from environment variables. Never logged: it holds the database
 //! password, the sign-in client secrets, the Firebase key and `LiveKit`'s secret.
-use std::net::SocketAddr;
+use std::{net::SocketAddr, path::PathBuf};
 
 use crate::{
     auth::{AccountSheet, OidcProvider},
@@ -28,6 +28,9 @@ pub struct Config {
     /// Voice channels; off unless `LIVEKIT_URL`, where the apps connect, `LIVEKIT_API_URL`, where
     /// this server asks, `LIVEKIT_KEY` and `LIVEKIT_SECRET` are all set.
     pub livekit: Option<LiveKit>,
+    /// The folder for what is in files, `LOOMIS_FILES_DIR`; without it they are kept in the
+    /// database.
+    pub files_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -133,6 +136,7 @@ impl Config {
             github,
             firebase,
             livekit,
+            files_dir: get("LOOMIS_FILES_DIR").map(PathBuf::from),
         })
     }
 }

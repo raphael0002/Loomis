@@ -23,7 +23,7 @@ use protocol::{ActivityField, Assignee, IssuePatch, Op, Set};
 use uuid::Uuid;
 
 use super::{
-    ArchiveIssue, Layout, ToggleDone, Workspace, github, mine,
+    ArchiveIssue, Layout, ToggleDone, Workspace, files, github, mine,
     picker::{Choice, Picker, PickerEvent, Value},
     planning::{self, Options},
     project_header::avatar_slots,
@@ -1231,6 +1231,7 @@ pub(super) fn render(
     let said = this.mention_said(window, cx);
     let open = this.panel.as_ref()?.issue;
     let linked = super::timeline::linked_tasks(this, open, &p, cx);
+    let files = files::section(this, open, &p, cx);
     let panel = this.panel.as_mut()?;
     let model = this.engine.model();
     let issue = model.issue(panel.issue)?;
@@ -1253,7 +1254,6 @@ pub(super) fn render(
         .map(|s| s.category);
     let quick = quick_states(&model, issue);
     let grid = Grid::of(&model, issue);
-    let sections = planning::sections(&model, issue);
     let subtasks = Subtasks::of(&model, issue);
     let git = github::section(&model, issue);
     let time = time::section(&model, issue);
@@ -1293,7 +1293,6 @@ pub(super) fn render(
         &p,
         cx,
     );
-    let sections = planning::render_sections(sections, &mut panel.sections, &p, cx);
     let time = time::render_section(time, &panel.log, &mut panel.sections, &p, cx);
     let git = github::render_section(git, &mut panel.sections, &p, cx);
     if panel.thread.pushed(&thread_view, window, cx) {
@@ -1301,7 +1300,7 @@ pub(super) fn render(
     }
     let thread = thread::render(&mut panel.thread, thread_view, window, &p, cx);
     Some(
-        sheet(region, &page)
+        files::takes_files(sheet(region, &page), open, &page, cx)
             .child(header(&number, project, steps, &viewers, &p, cx))
             .child(
                 body()
@@ -1318,7 +1317,7 @@ pub(super) fn render(
                     .child(description_section(description, &p))
                     .child(subtasks)
                     .children(linked)
-                    .child(sections)
+                    .child(files)
                     .child(git)
                     .child(time)
                     .child(thread),

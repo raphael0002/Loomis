@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE file_contents SET picture = CASE WHEN picture = 'none' THEN picture ELSE 'failed' END, words = CASE WHEN words = 'waiting' THEN 'failed' ELSE words END WHERE sha256 = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "03b4366d98e4601d1c29cb46fd3a008ce2ba56229570ed5779aa91548ef9abd2"
+}

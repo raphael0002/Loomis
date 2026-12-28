@@ -1296,11 +1296,7 @@ impl Write {
         if !can_post(&self.actor, place.room) {
             return Err(reject(RejectCode::Forbidden));
         }
-        let name = domain::attachment_name(&file.name);
-        if domain::is_program(&name, &file.bytes) {
-            return Err(reject(RejectCode::Invalid));
-        }
-        let size = i64::try_from(file.bytes.len()).map_err(|_| reject(RejectCode::Invalid))?;
+        let size = file.content.size;
         // ponytail: uploads at the same moment may pass it by a few; lock per person if that matters.
         let waiting = sqlx::query!(
             r#"SELECT count(*) AS "files!", COALESCE(sum(size), 0)::bigint AS "bytes!"
@@ -1313,17 +1309,19 @@ impl Write {
         if !domain::may_wait(waiting.files, waiting.bytes, size) {
             return Err(reject(RejectCode::Invalid));
         }
+        let content = self.enter_content(file).await?;
         sqlx::query!(
             "INSERT INTO attachments (id, workspace_id, channel_id, filename, size, mime, \
-                 uploader_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                 uploader_id, content) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
             file.id.as_uuid(),
             self.workspace.as_uuid(),
             channel.as_uuid(),
-            name,
+            file.name,
             size,
-            file.mime,
-            self.actor.user.as_uuid()
+            file.is.mime,
+            self.actor.user.as_uuid(),
+            content.as_ref().map(|sha| &sha[..])
         )
         .execute(&mut *self.tx)
         .await?;

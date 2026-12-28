@@ -189,6 +189,11 @@ impl Rows {
         }
     }
 
+    fn file_purged(&mut self, id: AttachmentId) -> Entity {
+        self.attachments.remove(&id);
+        Entity::Attachment(id)
+    }
+
     fn put(&mut self, row: Row) -> Option<Entity> {
         match row {
             Row::Project(project) => Some(Entity::Project(keep(
@@ -275,6 +280,7 @@ impl Rows {
                 self.purged(purged.issue);
                 Some(Entity::Issue(purged.issue))
             }
+            Row::FilePurged(file) => Some(self.file_purged(file.id)),
             Row::Channel(_)
             | Row::ChannelMember(_)
             | Row::ChannelRead(_)
@@ -410,7 +416,9 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         | Op::ArchiveCycle { id, .. }
         | Op::UpdateCycle { id, .. }
         | Op::CompleteCycle { id, .. } => Some(Entity::Cycle(*id)),
-        Op::ArchiveAttachment { id, .. } => Some(Entity::Attachment(*id)),
+        Op::ArchiveAttachment { id, .. }
+        | Op::RenameAttachment { id, .. }
+        | Op::EraseAttachment { id } => Some(Entity::Attachment(*id)),
         Op::StartTimer { .. }
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
@@ -629,6 +637,10 @@ impl Model {
                 id: *id,
                 archived: self.shown.attachments.get(id)?.archived,
             }),
+            Op::RenameAttachment { id, .. } => Some(Op::RenameAttachment {
+                id: *id,
+                name: self.shown.attachments.get(id)?.name.clone(),
+            }),
             Op::UpdateTimeEntry { .. } | Op::WithdrawWeek { .. } => self.time_inverse(op),
             Op::CreateTemplate { .. }
             | Op::ArchiveTemplate { .. }
@@ -684,6 +696,7 @@ impl Model {
             | Op::CreateMilestone { .. }
             // Purging is for good.
             | Op::PurgeIssue { .. }
+            | Op::EraseAttachment { .. }
             | Op::StartTimer { .. }
             | Op::StopTimer { .. }
             | Op::LogTime { .. }
@@ -1319,6 +1332,8 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::UpdateCycle { .. }
         | Op::CompleteCycle { .. }
         | Op::ArchiveAttachment { .. }
+        | Op::RenameAttachment { .. }
+        | Op::EraseAttachment { .. }
         | Op::PurgeIssue { .. }
         | Op::AddDependency { .. }
         | Op::RemoveDependency { .. }

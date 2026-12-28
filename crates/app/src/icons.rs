@@ -100,6 +100,8 @@ icons! {
     Csv => stroke "1.8", "M4 5h16v14H4zM4 10h16M10 5v14";
     ExportMain => stroke "2.2", "M12 4v11M7.5 11l4.5 4.5l4.5-4.5M5 20h14";
     Upload => stroke "1.8", "M12 15V4M7 9l5-5l5 5M20 15v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4";
+    Download => stroke "1.8", "M12 4v11M7 10l5 5l5-5M20 15v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4";
+    About => stroke "1.8", "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M12 11v5M12 8v.01";
     // Timesheet: the week's arrow back, Copy last week, a row's cross, billable, and an entry's
     // menu (Timesheet.dc.html:108-136, 275).
     Previous => stroke "2", "M15 6l-6 6l6 6";

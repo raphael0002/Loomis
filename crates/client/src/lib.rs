@@ -7,6 +7,7 @@ mod clock;
 mod device;
 pub mod emoji;
 mod engine;
+mod files;
 pub mod format;
 mod github;
 mod http;
@@ -22,6 +23,10 @@ pub use clock::now_ms;
 pub use device::Draft;
 pub use engine::{
     Asked, Config, Connection, Engine, EngineError, OUTBOX_MAX, Rejection, Status, Trouble,
+};
+pub use files::{
+    FileError, FilePart, FileSource, Going, Job, NewFile, Seen, SoFar, TEXT_SHOWN_BYTES,
+    UploadError,
 };
 pub use github::{Device, GitHub, GitHubError, GitHubRepo, Poll};
 pub use http::{HOSTED_SERVER, address};

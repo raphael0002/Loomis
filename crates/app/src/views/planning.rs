@@ -1,32 +1,25 @@
 //! Labels, parent, milestone, due date and estimate; archive, restore and purge; attachments.
 //! Views and view state only: the rules come from `domain`, every write goes through the engine.
-use crate::keys::hint;
-use std::{cell::RefCell, collections::HashMap, path::Path};
+use std::cell::RefCell;
 
 use crate::scale::px;
-use client::AuthError;
 use domain::{
-    ATTACHMENT_MAX_BYTES, Action, AttachmentId, CYCLE_DAYS_MAX, CycleId, CyclePhase, Day, IssueId,
-    LabelId, MilestoneId, SortKey, Target, can, can_purge, creates_cycle, cycle_dates, estimate,
-    issue_labels, label_name, milestone_name, parse_dates, phase,
+    Action, CYCLE_DAYS_MAX, CycleId, CyclePhase, Day, IssueId, LabelId, MilestoneId, SortKey,
+    Target, can, can_purge, creates_cycle, cycle_dates, estimate, issue_labels, label_name,
+    milestone_name, parse_dates, phase,
 };
-use gpui_kit::{
-    AnyElement, FocusHandle, FontWeight, PathPromptOptions, Role, SharedString, Window, div,
-    prelude::*,
-};
+use gpui_kit::{SharedString, Window, div, prelude::*};
 use protocol::{AttachTo, CycleRow, IssuePatch, IssueRow, Op, Set};
 use uuid::Uuid;
 
 use super::{
-    AttachFile, SetMilestoneTarget, Workspace,
+    SetMilestoneTarget, Workspace,
     confirm::{self, Question},
     panel::{Aim, Property},
     picker::{Choice, Picker, Typed, Value},
-    sidebar::control,
     sprints::sprint_name,
 };
-use crate::{icons::Icon, shell, theme, ui, ui::tokens};
-use gpui_kit::component::button::ButtonVariants as _;
+use crate::{icons::Icon, keys::hint, theme};
 
 pub(super) const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -369,26 +362,6 @@ pub(super) fn plain(label: impl Into<SharedString>, value: Value) -> Choice {
         value,
         icon: None,
         detail: None,
-    }
-}
-
-/// A picked file, read whole; refused when too big to send.
-fn read_attachment(path: &Path) -> Result<Vec<u8>, &'static str> {
-    let unreadable = "it could not be read";
-    let size = std::fs::metadata(path).map_err(|_| unreadable)?.len();
-    if size > u64::try_from(ATTACHMENT_MAX_BYTES).unwrap_or(u64::MAX) {
-        return Err("files can be at most 25 MB");
-    }
-    std::fs::read(path).map_err(|_| unreadable)
-}
-
-fn file_error(error: &AuthError) -> String {
-    match error {
-        AuthError::Server(413) => "files can be at most 25 MB".to_owned(),
-        AuthError::Server(403 | 404) => "you cannot add files to this issue".to_owned(),
-        AuthError::Server(401) => "your session is being renewed, try again".to_owned(),
-        AuthError::Http(_) => "the server could not be reached".to_owned(),
-        other => other.to_string(),
     }
 }
 
@@ -837,105 +810,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_write(cx) {
-            return;
-        }
-        if !self.may(issue, Action::Comment) {
-            return self.show_toast("You can view this issue but not add files to it.", cx);
-        }
-        Self::pick_and_upload(AttachTo::Issue(issue), "Attach", window, cx);
-    }
-
-    /// Asks for files, then uploads each to `to`, saying how each went.
-    pub(super) fn pick_and_upload(
-        to: AttachTo,
-        prompt: &'static str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(prompt.into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let _ = this.update(cx, |_, cx| Self::upload_paths(to, paths, cx));
-        })
-        .detach();
-    }
-
-    /// Reads and uploads each file to `to`, one after another, saying how each went.
-    pub(super) fn upload_paths(
-        to: AttachTo,
-        paths: Vec<std::path::PathBuf>,
-        cx: &mut Context<Self>,
-    ) {
-        cx.spawn(async move |this, cx| {
-            for path in paths {
-                let name = path.file_name().map_or_else(
-                    || "file".to_owned(),
-                    |name| name.to_string_lossy().into_owned(),
-                );
-                let read = cx
-                    .background_executor()
-                    .spawn(async move { read_attachment(&path) })
-                    .await;
-                let sent = this.update(cx, |this, cx| match read {
-                    Ok(bytes) => {
-                        this.show_toast(format!("Uploading {name}…"), cx);
-                        Some(this.engine.upload(to, name.clone(), bytes))
-                    }
-                    Err(reason) => {
-                        this.show_toast(format!("Could not upload {name}: {reason}."), cx);
-                        None
-                    }
-                });
-                let Ok(Some(sent)) = sent else {
-                    continue;
-                };
-                let outcome = sent.await;
-                // The window may have closed meanwhile; the upload still counts.
-                let _ = this.update(cx, |this, cx| {
-                    let text = match outcome {
-                        Ok(Ok(_)) => format!("Uploaded {name}."),
-                        Ok(Err(error)) => {
-                            format!("Could not upload {name}: {}.", file_error(&error))
-                        }
-                        Err(_) => return,
-                    };
-                    this.show_toast(text, cx);
-                });
-            }
-        })
-        .detach();
-    }
-
-    /// Asks for a short-lived link to the file and opens it in the browser.
-    pub(super) fn open_attachment(
-        &mut self,
-        id: AttachmentId,
-        name: SharedString,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let link = self.engine.attachment_link(id);
-        cx.spawn_in(window, async move |this, cx| {
-            let outcome = link.await;
-            let _ = this.update(cx, |this, cx| match outcome {
-                Ok(Ok(url)) if shell::browsable(url.as_str()) => cx.open_url(url.as_str()),
-                Ok(Ok(_)) => this.show_toast(format!("Could not open {name}."), cx),
-                Ok(Err(error)) => {
-                    let reason = file_error(&error);
-                    this.show_toast(format!("Could not open {name}: {reason}."), cx);
-                }
-                Err(_) => {}
-            });
-        })
-        .detach();
+        self.pick_files_for(AttachTo::Issue(issue), window, cx);
     }
 }
 
@@ -1115,80 +990,6 @@ fn labels_op(id: IssueId, labels: Vec<LabelId>) -> Op {
             ..IssuePatch::default()
         },
     }
-}
-
-/// The issue's attachments, as the sheet lists them under its subtasks.
-pub(super) struct Sections {
-    files: Vec<(AttachmentId, SharedString, String)>,
-}
-
-pub(super) fn sections(model: &client::Model, issue: &IssueRow) -> Sections {
-    Sections {
-        files: model
-            .attachments(issue.id)
-            .into_iter()
-            .map(|file| (file.id, file.name.clone().into(), size_text(file.size)))
-            .collect(),
-    }
-}
-
-/// Attachments, each a button, then Attach file; `focus` keeps their Tab stops across frames.
-pub(super) fn render_sections(
-    sections: Sections,
-    focus: &mut HashMap<Uuid, FocusHandle>,
-    p: &theme::Palette,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    let mut handle = |id: Uuid, cx: &mut Context<Workspace>| {
-        focus
-            .entry(id)
-            .or_insert_with(|| cx.focus_handle().tab_stop(true))
-            .clone()
-    };
-    let files: Vec<_> = sections
-        .files
-        .into_iter()
-        .map(|(id, name, size)| {
-            let focus = handle(id.as_uuid(), cx);
-            let element = SharedString::from(format!("file-{id}"));
-            let opened = name.clone();
-            control(element, Role::Button, format!("{name}, {size}"), &focus, p)
-                .debug_selector({
-                    let name = name.clone();
-                    move || format!("file-{name}")
-                })
-                .h(px(28.))
-                .px_2()
-                .flex()
-                .items_center()
-                .gap_2()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_attachment(id, opened.clone(), window, cx);
-                }))
-                .child(div().flex_1().truncate().child(name))
-                .child(div().text_color(p.text_muted).child(size))
-        })
-        .collect();
-    // The design has no attachments; they follow the subtasks, headed the same way.
-    div()
-        .id("attachments")
-        .role(Role::List)
-        .aria_label("Attachments")
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .child(
-            div()
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(tokens::page(p.mode).tx)
-                .child("Attachments"),
-        )
-        .children(files)
-        .child(div().flex().child(
-            ui::action_button("attach-file", "Attach file", hint("Shift+A"), AttachFile).ghost(),
-        ))
-        .into_any_element()
 }
 
 /// The word "Archived" beside an archived issue in the list and on the board.

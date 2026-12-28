@@ -44,6 +44,8 @@ pub enum DbError {
     Role,
     #[error("migration: {0}")]
     Migrate(#[from] sqlx::migrate::MigrateError),
+    #[error("files folder: {0}")]
+    Files(#[source] std::io::Error),
     #[error("change payload: {0}")]
     Payload(#[from] protocol::ProtocolError),
 }
@@ -90,7 +92,8 @@ impl DbError {
             | Self::InvalidReference
             | Self::Invalid
             | Self::Role
-            | Self::Migrate(_) => false,
+            | Self::Migrate(_)
+            | Self::Files(_) => false,
         }
     }
 }
@@ -271,6 +274,17 @@ pub(crate) async fn begin_job(pool: &PgPool, workspace: WorkspaceId) -> Result<T
     Ok(pool.begin_with(sqlx::AssertSqlSafe(begin)).await?)
 }
 
+/// A transaction in `workspace` for what is in files: like [`begin_job`], but each query sees what
+/// was committed before it, so two that enter the same content wait for each other.
+pub(crate) async fn begin_files(pool: &PgPool, workspace: WorkspaceId) -> Result<Tx, DbError> {
+    let begin = format!(
+        "BEGIN; SELECT set_config('lock_timeout', '10s', true), \
+         set_config('statement_timeout', '60s', true), \
+         set_config('app.workspace_id', '{workspace}', true)"
+    );
+    Ok(pool.begin_with(sqlx::AssertSqlSafe(begin)).await?)
+}
+
 /// A read-only view of `workspace` at one instant: every query in it sees the same commits.
 pub(crate) async fn begin_read(pool: &PgPool, workspace: WorkspaceId) -> Result<Tx, DbError> {
     let begin = format!(
@@ -303,7 +317,7 @@ pub(crate) async fn log_change(
         Row::Label(_) => "label",
         Row::Milestone(_) => "milestone",
         Row::Attachment(_) => "attachment",
-        Row::Purged(_) => "purge",
+        Row::Purged(_) | Row::FilePurged(_) => "purge",
         Row::TimeEntry(_) => "time_entry",
         Row::Rate(_) => "rate",
         Row::Budget(_) => "budget",

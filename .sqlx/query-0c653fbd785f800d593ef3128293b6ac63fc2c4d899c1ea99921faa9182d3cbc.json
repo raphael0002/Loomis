@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO file_contents AS old (workspace_id, sha256, size, kind, picture, words) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (workspace_id, sha256) DO UPDATE SET kind = CASE WHEN old.kind = 'other' THEN EXCLUDED.kind ELSE old.kind END, words = CASE WHEN old.kind = 'other' THEN EXCLUDED.words ELSE old.words END",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bytea",
+        "Int8",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0c653fbd785f800d593ef3128293b6ac63fc2c4d899c1ea99921faa9182d3cbc"
+}

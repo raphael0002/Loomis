@@ -14,7 +14,7 @@ use super::{
     LogTime, MoveDown, MoveLeft, MoveRight, MoveUp, NextIssue, NextProject, OpenBacklog,
     OpenBudget, OpenDocs, OpenFilter, OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMyIssues,
     OpenPalette, OpenPeople, OpenRates, OpenRepeat, OpenReports, OpenSprints, OpenTimeline,
-    OpenTimesheet, OpenTriage, OpenWork, OrderBy, PageDown, PageEnd, PageStart, PageUp,
+    OpenTimesheet, OpenTriage, OpenWork, OrderBy, PageDown, PageEnd, PageStart, PageUp, PasteFiles,
     PickAssignee, PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone, PickParent,
     PickPriority, PickStart, PickStatus, PreviousIssue, PreviousProject, Project1, Project2,
     Project3, Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue,
@@ -85,7 +85,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 155] = [
+pub(super) static COMMANDS: [Command; 156] = [
     command!("Create task", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Import tasks", ImportTasks, ["alt-i"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
@@ -101,6 +101,7 @@ pub(super) static COMMANDS: [Command; 155] = [
     command!("Set milestone", PickMilestone, ["shift-m"], scope: Free, listed: true),
     command!("Set sprint", PickCycle, ["shift-c"], scope: Free, listed: true),
     command!("Attach file", AttachFile, ["shift-a"], scope: Free, listed: true),
+    command!("Paste files", PasteFiles, ["ctrl-v"], scope: Free, listed: true),
     command!("Delete or restore task", ArchiveIssue, ["ctrl-delete"], scope: Free, listed: true),
     command!("Delete task for good", PurgeIssue, ["shift-delete"], scope: Free, listed: true),
     command!("Mark done or reopen", ToggleDone, ["shift-d"], scope: Free, listed: true),

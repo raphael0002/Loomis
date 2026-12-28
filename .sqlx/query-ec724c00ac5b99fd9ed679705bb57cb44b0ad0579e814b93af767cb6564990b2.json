@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO file_texts (workspace_id, sha256, page, part, body) SELECT $1, $2, page, part, body FROM UNNEST($3::integer[], $4::integer[], $5::text[]) AS t (page, part, body)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bytea",
+        "Int4Array",
+        "Int4Array",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ec724c00ac5b99fd9ed679705bb57cb44b0ad0579e814b93af767cb6564990b2"
+}
