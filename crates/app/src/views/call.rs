@@ -497,10 +497,16 @@ impl Workspace {
             return;
         }
         let may = self.may_speak(current.channel);
+        let me = self.engine.model().me();
+        let listed = self.engine.model().in_call(me).is_some();
         let (muted_by, sound_off_by) = self.held();
         let (speaks, hears) = (may && muted_by.is_none(), sound_off_by.is_none());
         let before = (current.speaks, current.hears);
         if before == (speaks, hears) {
+            return;
+        }
+        // Whoever is taken out of a call is no longer held in it, but was not let speak again.
+        if !listed && may {
             return;
         }
         // The server cut them off already. What it gives back starts only with a new pass.
