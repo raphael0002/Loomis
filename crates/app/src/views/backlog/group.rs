@@ -102,7 +102,7 @@ pub(super) fn render(
                 this.drop_items(card, to, cx);
             }))
         });
-    motion::rise_over(("backlog-group-in", at), card, 0, 300).into_any_element()
+    motion::rise_over(("backlog-group-in", at), card, 0, motion::RISE).into_any_element()
 }
 
 /// The fold, the name, the days and the goal; at the end the size and the sprint's buttons.

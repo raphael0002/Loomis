@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, issue_id, project_id, repo_id, kind, external, title, url, state,\n               (extract(epoch FROM updated_at) * 1000)::bigint AS \"updated_ms!\"\n           FROM git_links ORDER BY issue_id, updated_at",
+  "query": "SELECT id, issue_id, project_id, repo_id, kind, external, title, url, state,\n               (extract(epoch FROM updated_at) * 1000)::bigint AS \"updated_ms!\",\n               archived_at IS NOT NULL AS \"archived!\", checks\n           FROM git_links WHERE id = $1",
   "describe": {
     "columns": [
       {
@@ -107,10 +107,29 @@
         "name": "updated_ms!",
         "type_info": "Int8",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "archived!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "checks",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "git_links",
+            "name": "checks"
+          }
+        }
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Uuid"
+      ]
     },
     "nullable": [
       false,
@@ -122,8 +141,10 @@
       false,
       false,
       false,
-      null
+      null,
+      null,
+      true
     ]
   },
-  "hash": "71573134990f5e2132194807c3f9a3e92dfca6933c52c85d238f6e3c94275741"
+  "hash": "bc292299434795063704075a9b8d6fb019400f9dbb3672128162ce5917a65944"
 }

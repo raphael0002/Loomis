@@ -1744,7 +1744,8 @@ async fn planning(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     let links = sqlx::query_as!(
         db::GitLinkRecord,
         r#"SELECT id, issue_id, project_id, repo_id, kind, external, title, url, state,
-               (extract(epoch FROM updated_at) * 1000)::bigint AS "updated_ms!"
+               (extract(epoch FROM updated_at) * 1000)::bigint AS "updated_ms!",
+               archived_at IS NOT NULL AS "archived!", checks
            FROM git_links ORDER BY issue_id, updated_at"#
     )
     .fetch_all(&mut **tx)

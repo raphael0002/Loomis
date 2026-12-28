@@ -1811,6 +1811,9 @@ fn refused_by_rule(model: &client::Model, op: &Op) -> Option<&'static str> {
         // GitHub: the GitHub screen offers these to project managers only.
         | Op::ConnectRepo { .. }
         | Op::ArchiveRepo { .. }
+        // The Development part of an issue offers these to whoever may edit it.
+        | Op::LinkGit { .. }
+        | Op::ArchiveGitLink { .. }
         // Cycles: the cycle picker and Sprints offer these to project managers only.
         | Op::CreateCycle { .. }
         | Op::ArchiveCycle { .. }
@@ -1986,6 +1989,8 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
         | Op::ConnectRepo { .. }
+        | Op::LinkGit { .. }
+        | Op::ArchiveGitLink { .. }
         | Op::CreateCycle { .. }
         | Op::CreateChannel { .. }
         | Op::UpdateChannel { .. }

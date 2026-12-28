@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH told AS (\n                   SELECT id, checks, runs || jsonb_build_object($3::text, $4::text) AS runs\n                   FROM git_links\n                   WHERE repo_id = $1 AND kind = 'pull'\n                     AND (head = $2 OR (head IS NULL AND external = ANY ($5)))\n                     AND pg_column_size(runs) < $6\n                   FOR UPDATE)\n               UPDATE git_links l SET head = $2, runs = told.runs,\n                   checks = CASE\n                       WHEN jsonb_path_exists(told.runs, '$.* ? (@ == \"failed\")') THEN 'failed'\n                       WHEN jsonb_path_exists(told.runs, '$.* ? (@ == \"running\")') THEN 'running'\n                       ELSE 'passed'\n                   END\n               FROM told WHERE l.id = told.id\n               RETURNING CASE WHEN l.checks IS DISTINCT FROM told.checks THEN l.id END AS id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "TextArray",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "6475cec84ef9251bcd0f144bfa09953428d924c167c2ef3b0d0a1d1ffd7dd929"
+}

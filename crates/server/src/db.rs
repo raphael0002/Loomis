@@ -11,12 +11,13 @@ use domain::{
     WorkflowStateId, WorkspaceId, WorkspaceRole,
 };
 use protocol::{
-    ActivityField, AttachmentRow, CalendarRow, CommentRow, CycleRow, DayOff, GitKind, GitLinkRow,
-    GitState, InvitationRow, InvitationState, IssueRow, LinkState, MemberRow, MilestoneRow,
-    NotificationKind, NotificationRow, ProjectRow, Provider, RecurringRow, RepoRow, RoleRow, Row,
-    TemplateRow, TimeEntryRow, TimeSource, ViewRow, WebhookKind, WorkspaceRow, encode_row,
+    ActivityField, AttachmentRow, CalendarRow, CommentRow, CycleRow, DayOff, GitChecks, GitKind,
+    GitLinkRow, GitState, InvitationRow, InvitationState, IssueRow, LinkState, MemberRow,
+    MilestoneRow, NotificationKind, NotificationRow, ProjectRow, Provider, RecurringRow, RepoRow,
+    RoleRow, Row, TemplateRow, TimeEntryRow, TimeSource, ViewRow, WebhookKind, WorkspaceRow,
+    encode_row,
 };
-use sqlx::{PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
+use sqlx::{PgExecutor, PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
 use uuid::Uuid;
 
 const POOL_SIZE: u32 = 20;
@@ -920,6 +921,8 @@ pub(crate) struct GitLinkRecord {
     pub(crate) url: String,
     pub(crate) state: String,
     pub(crate) updated_ms: i64,
+    pub(crate) archived: bool,
+    pub(crate) checks: Option<String>,
 }
 
 impl TryFrom<GitLinkRecord> for GitLinkRow {
@@ -943,8 +946,34 @@ impl TryFrom<GitLinkRecord> for GitLinkRow {
             url: record.url,
             state: git_state(&record.state)?,
             updated_ms: record.updated_ms,
+            archived: record.archived,
+            checks: record.checks.as_deref().map(git_checks).transpose()?,
         })
     }
+}
+
+fn git_checks(checks: &str) -> Result<GitChecks, DbError> {
+    match checks {
+        "running" => Ok(GitChecks::Running),
+        "passed" => Ok(GitChecks::Passed),
+        "failed" => Ok(GitChecks::Failed),
+        _ => Err(DbError::Stored("git link checks")),
+    }
+}
+
+/// One link as it is sent.
+pub(crate) async fn git_link(db: impl PgExecutor<'_>, id: Uuid) -> Result<GitLinkRow, DbError> {
+    let record = sqlx::query_as!(
+        GitLinkRecord,
+        r#"SELECT id, issue_id, project_id, repo_id, kind, external, title, url, state,
+               (extract(epoch FROM updated_at) * 1000)::bigint AS "updated_ms!",
+               archived_at IS NOT NULL AS "archived!", checks
+           FROM git_links WHERE id = $1"#,
+        id
+    )
+    .fetch_one(db)
+    .await?;
+    GitLinkRow::try_from(record)
 }
 
 pub(crate) fn git_state(state: &str) -> Result<GitState, DbError> {

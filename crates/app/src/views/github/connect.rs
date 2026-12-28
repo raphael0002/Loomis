@@ -450,6 +450,35 @@ impl Workspace {
         .detach();
     }
 
+    /// Asks the webhooks of this project's repos for what Loomis reads today, such as checks. One
+    /// that this person cannot change stays as it is; it still sends what it always did.
+    pub(super) fn renew_hooks(&self) {
+        let (Some(connect), Some(project)) = (&self.github_connect, self.selected) else {
+            return;
+        };
+        let Some(token) = connect.token.clone() else {
+            return;
+        };
+        if !self.may_connect(project) {
+            return;
+        }
+        let repos: Vec<_> = self
+            .engine
+            .model()
+            .repos(project)
+            .iter()
+            .map(|repo| (repo.id, repo.full_name.clone()))
+            .collect();
+        let api = connect.api.clone();
+        connect.profile.runtime.spawn(async move {
+            for (id, name) in repos {
+                let _ = api
+                    .renew_hook(&token, &name, &format!("/github/{id}"))
+                    .await;
+            }
+        });
+    }
+
     fn run_switch(&mut self, repo: RepoId, name: String, on: bool, cx: &mut Context<Self>) {
         let Some(connect) = &self.github_connect else {
             return;

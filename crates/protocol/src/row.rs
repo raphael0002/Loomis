@@ -621,6 +621,23 @@ pub struct GitLinkRow {
     pub state: GitState,
     /// Server time of the last event, milliseconds since 1970.
     pub updated_ms: i64,
+    /// Taken away from the issue by a person.
+    #[serde(default)]
+    pub archived: bool,
+    /// How the checks on a pull request's newest commit stand; `None` until one is heard of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<GitChecks>,
+}
+
+/// How the checks on a pull request stand, all taken together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GitChecks {
+    Running,
+    Passed,
+    Failed,
+    /// A state from a newer server.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What a git link points at.
