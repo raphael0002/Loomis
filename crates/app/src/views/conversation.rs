@@ -515,7 +515,7 @@ fn line_element(line: &Line, page: &tokens::PageColors, p: &theme::Palette) -> A
                         .max_w(relative(0.78))
                         .flex()
                         .when(said.mine, Div::justify_end)
-                        .child(motion::rise_over(id, message, 0, 300)),
+                        .child(motion::rise_over(id, message, 0, motion::RISE)),
                 )
                 .into_any_element()
         }

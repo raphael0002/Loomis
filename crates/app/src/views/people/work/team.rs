@@ -91,9 +91,9 @@ pub(super) fn render(
         width,
         [planned.into_any_element(), talk.into_any_element()],
     );
-    body.child(motion::rise_over("work-figures-in", strip, 0, 300))
-        .child(motion::rise_over("work-table-in", table, 30, 300))
-        .child(motion::rise_over("work-under-in", under, 60, 300))
+    body.child(motion::rise_over("work-figures-in", strip, 0, motion::RISE))
+        .child(motion::rise_over("work-table-in", table, 30, motion::RISE))
+        .child(motion::rise_over("work-under-in", under, 60, motion::RISE))
 }
 
 /// Workspace › People, the title with who can see the page, the period and Export.

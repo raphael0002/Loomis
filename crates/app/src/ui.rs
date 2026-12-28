@@ -619,7 +619,7 @@ pub(crate) fn form_button(id: &'static str, label: &'static str, main: bool) -> 
 
 /// A modal dialog over the dimmed window, near the top so it does not jump as it grows. The
 /// panel is `dialog`'s; the scrim takes every click outside it.
-pub(crate) fn scrim(panel: impl IntoElement) -> Div {
+pub(crate) fn scrim(panel: impl IntoElement + 'static) -> Div {
     div()
         .absolute()
         .inset_0()
@@ -630,7 +630,7 @@ pub(crate) fn scrim(panel: impl IntoElement) -> Div {
         .px(px(16.))
         .bg(hsla(0., 0., 0., 0.5))
         .occlude()
-        .child(panel)
+        .child(motion::panel_in(panel))
 }
 
 /// A dialog's panel with its title; the caller adds the key context, fields and footer.

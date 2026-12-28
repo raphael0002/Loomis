@@ -518,7 +518,12 @@ fn active(
             ("sprints-in-burndown", chart),
             ("sprints-in-load", load),
         ))
-        .child(motion::rise_over("sprints-in-tasks", tasks, 0, 300))
+        .child(motion::rise_over(
+            "sprints-in-tasks",
+            tasks,
+            0,
+            motion::RISE,
+        ))
         .into_any_element()
 }
 
@@ -1175,7 +1180,7 @@ fn upcoming(
             rows
         })
         .children(ui::corners(14., page.b1, page.bg));
-    motion::rise_over("sprints-in-upcoming", card, 0, 300).into_any_element()
+    motion::rise_over("sprints-in-upcoming", card, 0, motion::RISE).into_any_element()
 }
 
 /// A bar's track.

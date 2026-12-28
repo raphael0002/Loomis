@@ -2227,6 +2227,7 @@ impl Render for Workspace {
             .children(mentions)
             .children(self.dialog_layer())
             .children(chat::popups(self, window, cx).into_iter().flatten())
+            .child(crate::glide::wheel())
             .children(thread::layer(self, window))
             .children(sprints::change::layer(self, cx))
             .children(milestones::layer(self, window, cx))

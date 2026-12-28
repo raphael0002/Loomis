@@ -539,7 +539,9 @@ impl Dialog {
             .flex()
             .justify_center()
             .items_start()
-            .child(panel);
+            .child(motion::enter("panel-in", panel, |panel, t| {
+                panel.relative().top(px(14.0 * (1.0 - t)))
+            }));
         let shown = div()
             .w(view.width)
             .h(view.height)

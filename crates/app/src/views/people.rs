@@ -691,7 +691,7 @@ pub(super) fn render(
                                         ("settings-in", section as usize),
                                         body,
                                         0,
-                                        350,
+                                        motion::RISE,
                                     )),
                             ),
                     )

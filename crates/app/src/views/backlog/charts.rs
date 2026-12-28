@@ -192,8 +192,8 @@ pub(super) fn render(
     let items: Vec<&Item> = planned.iter().chain(backlog).collect();
     let split = split_card(project, &items, p, window, cx);
     let cells = [
-        motion::rise_over("backlog-size-in", size, 0, 300).into_any_element(),
-        motion::rise_over("backlog-split-in", split, 40, 300).into_any_element(),
+        motion::rise_over("backlog-size-in", size, 0, motion::RISE).into_any_element(),
+        motion::rise_over("backlog-split-in", split, 40, motion::RISE).into_any_element(),
     ];
     row([1.9, 1.], width, cells)
 }
