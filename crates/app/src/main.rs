@@ -15,6 +15,8 @@ mod links;
 mod motion;
 mod paths;
 mod scale;
+#[cfg(windows)]
+mod sender;
 mod shell;
 mod sound;
 mod spots;
@@ -137,6 +139,10 @@ fn prepare(args: &Args) -> Result<Ready, String> {
     })?;
     std::fs::create_dir_all(&dir)
         .map_err(|error| format!("Loomis could not create {}: {error}", dir.display()))?;
+    #[cfg(windows)]
+    if let Some(data) = dir.parent() {
+        sender::introduce(data);
+    }
     // One window per profile: two would share a cache and rotate each other's refresh token.
     // Never truncate: the file may belong to the window that already holds the lock.
     let lock = std::fs::OpenOptions::new()

@@ -928,14 +928,11 @@ fn desktop_toast(text: &str) -> bool {
 /// The system's own notification; `false` when it refuses it, so the window says it instead.
 #[cfg(windows)]
 fn desktop_toast(text: &str) -> bool {
+    let Some(id) = crate::sender::id() else {
+        return false;
+    };
     let mut toast = notify_rust::Notification::new();
-    toast.summary("Loomis").body(text);
-    // The installer tells Windows this name and its icon (installer/loomis.iss); without it
-    // Windows would show nothing.
-    let here = std::env::current_exe();
-    if here.is_ok_and(|exe| exe.with_file_name("unins000.exe").exists()) {
-        toast.app_id("Loomis.Desktop");
-    }
+    toast.summary("Loomis").body(text).app_id(id);
     toast.show().is_ok()
 }
 
