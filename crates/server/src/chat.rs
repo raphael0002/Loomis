@@ -3,8 +3,8 @@ use std::collections::HashMap;
 
 use domain::{
     AttachmentId, ChannelId, ChannelKind, DECISIONS_SHOWN, DELETED_MESSAGE_DAYS, INBOX_MAX,
-    IssueId, MESSAGE_PAGE, MessageId, NotificationId, Notify, PINS_MAX, RECENT_MESSAGES, Shout,
-    UNSENT_FILE_DAYS, UserId, Writers,
+    IssueId, MESSAGE_PAGE, MessageId, NotificationId, Notify, PINS_MAX, RECENT_MESSAGES, Room,
+    Shout, UNSENT_FILE_DAYS, UserId, Writers,
 };
 use protocol::{
     ChannelMemberRow, ChannelNotifyRow, ChannelReadRow, ChannelRow, ChatNoticeKind, ChatNoticeRow,
@@ -115,6 +115,71 @@ fn mark(by: Option<Uuid>, at_ms: Option<i64>) -> Option<Mark> {
 
 fn user_ids(ids: Vec<Uuid>) -> Vec<UserId> {
     ids.into_iter().map(UserId::from_uuid).collect()
+}
+
+/// A channel as one person stands to it.
+pub(crate) struct Standing {
+    pub(crate) room: Room,
+    pub(crate) creator: UserId,
+    pub(crate) archived: bool,
+    pub(crate) voice: bool,
+    pub(crate) name: String,
+    /// Most people in its call, if someone limited that.
+    pub(crate) call_places: Option<u8>,
+}
+
+/// How `user` stands to `channel`, whether they may read it or not; `None` when there is none.
+pub(crate) async fn standing(
+    tx: &mut Tx,
+    channel: ChannelId,
+    user: UserId,
+) -> Result<Option<Standing>, DbError> {
+    let found = sqlx::query!(
+        r#"SELECT c.kind, c.creator_id, c.writers, c.voice, c.name, c.call_places,
+               c.archived_at IS NOT NULL AS "archived!", cm.user_id IS NOT NULL AS "member!",
+               coalesce(cm.writes, false) AS "chosen!", coalesce(cm.manager, false) AS "manager!",
+               EXISTS (SELECT 1 FROM channel_bans b
+                       WHERE b.channel_id = c.id AND b.user_id = $2) AS "banned!"
+           FROM channels c
+           LEFT JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = $2
+           WHERE c.id = $1"#,
+        channel.as_uuid(),
+        user.as_uuid()
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    let creator = UserId::from_uuid(found.creator_id);
+    let made = creator == user;
+    let room = Room::new(channel_kind(&found.kind)?, found.member)
+        .written_by(writers(&found.writers)?, found.chosen || made)
+        .managed(found.manager || made)
+        .banned(found.banned);
+    Ok(Some(Standing {
+        room,
+        creator,
+        archived: found.archived,
+        voice: found.voice,
+        name: found.name,
+        call_places: call_places(found.call_places)?,
+    }))
+}
+
+/// A channel's name where anyone who may read the audit log sees it.
+pub(crate) fn called(kind: ChannelKind, name: &str) -> String {
+    match kind {
+        ChannelKind::Public => format!("#{name}"),
+        ChannelKind::Private => "a private channel".to_owned(),
+        ChannelKind::Client => "a client channel".to_owned(),
+        ChannelKind::Direct => "a direct message".to_owned(),
+    }
+}
+
+fn call_places(stored: Option<i16>) -> Result<Option<u8>, DbError> {
+    let places = stored.map(u8::try_from).transpose();
+    places.map_err(|_| DbError::Stored("call places"))
 }
 
 /// These messages as they stream, by number: a deleted one, and what passes on a deleted one,
@@ -284,7 +349,8 @@ pub(crate) async fn channel_rows(
     only: Option<ChannelId>,
 ) -> Result<Vec<ChannelRow>, DbError> {
     let found = sqlx::query!(
-        r#"SELECT id, kind, name, topic, creator_id, writers, voice, archived_at IS NOT NULL AS "archived!",
+        r#"SELECT id, kind, name, topic, creator_id, writers, voice, call_places,
+               archived_at IS NOT NULL AS "archived!",
                (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!"
            FROM channels WHERE $1::uuid IS NULL OR id = $1 ORDER BY created_at"#,
         only.map(ChannelId::as_uuid)
@@ -302,6 +368,7 @@ pub(crate) async fn channel_rows(
             archived: channel.archived,
             writers: writers(&channel.writers)?,
             voice: channel.voice,
+            call_places: call_places(channel.call_places)?,
         })
     });
     rows.collect()
@@ -341,7 +408,7 @@ pub(crate) async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, DbErr
     let me = view.user();
     // Others see how far someone has read, not that they marked it unread.
     let people = sqlx::query!(
-        r#"SELECT channel_id, user_id, notify, writes,
+        r#"SELECT channel_id, user_id, notify, writes, manager,
                CASE WHEN user_id = $1 THEN read_up_to
                     ELSE greatest(read_up_to, seen_up_to) END AS "read_up_to!",
                (extract(epoch FROM muted_until) * 1000)::bigint AS muted_until_ms
@@ -358,6 +425,7 @@ pub(crate) async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, DbErr
             user,
             removed: false,
             writes: person.writes,
+            manager: person.manager,
         }));
         rows.push(Row::ChannelRead(ChannelReadRow {
             channel,

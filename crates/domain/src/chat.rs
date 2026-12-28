@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::{
     Actor, ChannelId, DomainError, MembershipStatus, MessageId, Permission, RoleKind, UserId,
-    allowed, can_run_workspace,
+    allowed, call_places, can_moderate_channel, can_run_workspace,
 };
 
 /// Longest message, in characters.
@@ -120,20 +120,30 @@ pub enum Online {
 
 /// A channel as one person stands to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each says one thing, and any of them go together"
+)]
 pub struct Room {
     pub kind: ChannelKind,
     pub member: bool,
     /// They are among those who write, which is everyone unless [`Writers::Chosen`].
     pub writes: bool,
+    /// They made the channel or are one of its managers: they moderate it and its calls.
+    pub manages: bool,
+    /// Banned from it: it is closed to them, whatever its kind.
+    pub banned: bool,
 }
 
 impl Room {
-    /// One where everybody writes.
+    /// One where everybody writes, seen by someone who neither manages it nor is banned from it.
     pub const fn new(kind: ChannelKind, member: bool) -> Self {
         Self {
             kind,
             member,
             writes: true,
+            manages: false,
+            banned: false,
         }
     }
 
@@ -145,12 +155,24 @@ impl Room {
             ..self
         }
     }
+
+    /// `manages` is whether this person made the channel or is one of its managers.
+    #[must_use]
+    pub const fn managed(self, manages: bool) -> Self {
+        Self { manages, ..self }
+    }
+
+    #[must_use]
+    pub const fn banned(self, banned: bool) -> Self {
+        Self { banned, ..self }
+    }
 }
 
 /// Reading a channel, its people and its files. A guest reads only what is meant for guests, also
 /// when they were in a private channel before they became one.
 pub fn can_read_channel(actor: &Actor, room: Room) -> bool {
     actor.status == MembershipStatus::Active
+        && !room.banned
         && match room.kind {
             ChannelKind::Public => !actor.kind.guest(),
             ChannelKind::Private => room.member && !actor.kind.guest(),
@@ -158,9 +180,10 @@ pub fn can_read_channel(actor: &Actor, room: Room) -> bool {
         }
 }
 
-/// Writing, answering and reacting.
+/// Writing, answering and reacting; in a voice channel, speaking.
 pub fn can_post(actor: &Actor, room: Room) -> bool {
     can_read_channel(actor, room)
+        && !actor.timed_out
         && (room.kind != ChannelKind::Public || allowed(actor, Permission::PostPublicly))
         && (room.writes || can_run_workspace(actor))
 }
@@ -174,7 +197,10 @@ pub fn can_shout(actor: &Actor, room: Room) -> bool {
 
 /// Making a channel. A direct one opens with [`can_open_direct`] instead.
 pub fn can_create_channel(actor: &Actor, kind: ChannelKind) -> bool {
-    kind != ChannelKind::Direct && !actor.kind.guest() && allowed(actor, Permission::CreateChannels)
+    kind != ChannelKind::Direct
+        && !actor.kind.guest()
+        && !actor.timed_out
+        && allowed(actor, Permission::CreateChannels)
 }
 
 /// Whether a channel of this kind can be a voice channel. Who reads one may listen, and who may
@@ -183,9 +209,9 @@ pub const fn can_have_voice(kind: ChannelKind) -> bool {
     !matches!(kind, ChannelKind::Direct)
 }
 
-/// Whether one more person fits into a voice channel beside the `others` in it.
-pub const fn voice_has_room(others: usize) -> bool {
-    others < VOICE_MAX
+/// Whether one more person fits beside the `others` into the call of a channel limited to `most`.
+pub fn voice_has_room(others: usize, most: Option<u8>) -> bool {
+    others < call_places(most)
 }
 
 /// Beginning conversations at all: a guest answers, but does not begin one.
@@ -225,10 +251,11 @@ pub fn can_manage_channel(actor: &Actor, room: Room, creator: Option<UserId>) ->
     can_read_channel(actor, room)
         && room.kind != ChannelKind::Direct
         && !actor.kind.guest()
+        && !actor.timed_out
         && (creator == Some(actor.user) || can_run_workspace(actor))
 }
 
-/// Leaving, or taking someone out.
+/// Leaving, or taking someone out. Whoever moderates the channel takes out too: `powers_over`.
 pub fn can_remove_from_channel(
     actor: &Actor,
     room: Room,
@@ -247,14 +274,19 @@ pub fn can_edit_message(actor: &Actor, room: Room, author: UserId) -> bool {
     can_post(actor, room) && actor.user == author
 }
 
-/// The author, or whoever runs the workspace.
+/// The author, also while they may not write, or whoever moderates the channel. Nobody moderates
+/// a direct one.
 pub fn can_delete_message(actor: &Actor, room: Room, author: UserId) -> bool {
-    can_read_channel(actor, room) && (actor.user == author || can_run_workspace(actor))
+    can_read_channel(actor, room) && (actor.user == author || can_moderate_channel(actor, room))
 }
 
-/// Bringing a deleted message back: whoever deleted it, or runs the workspace.
-pub fn can_restore_message(actor: &Actor, room: Room, deleter: UserId) -> bool {
-    can_read_channel(actor, room) && (actor.user == deleter || can_run_workspace(actor))
+/// Bringing a deleted message back: whoever deleted it, or moderates the channel. What its author
+/// took back themselves stays away from those who only made or manage the channel.
+pub fn can_restore_message(actor: &Actor, room: Room, author: UserId, deleter: UserId) -> bool {
+    let by_right = author != deleter || allowed(actor, Permission::ModeratePeople);
+    can_read_channel(actor, room)
+        && !actor.timed_out
+        && (actor.user == deleter || (by_right && can_moderate_channel(actor, room)))
 }
 
 /// Pinning a message, marking it as a decision, or putting a task on it.

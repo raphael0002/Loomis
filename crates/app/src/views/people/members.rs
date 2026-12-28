@@ -615,6 +615,7 @@ impl Workspace {
         let op = Op::ArchiveMember {
             user,
             archived: true,
+            reason: String::new(),
         };
         if let Some(step) = self.edit(vec![op], cx) {
             self.show_undo(format!("{name} is suspended"), step, cx);
@@ -627,6 +628,7 @@ impl Workspace {
         let op = Op::ArchiveMember {
             user,
             archived: false,
+            reason: String::new(),
         };
         if let Some(step) = self.edit(vec![op], cx) {
             self.show_undo(format!("{name} can sign in again"), step, cx);

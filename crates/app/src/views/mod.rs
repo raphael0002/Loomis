@@ -1478,6 +1478,11 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
     if in_archived(model, op) {
         return Some("This project is archived. Restore it to change its tasks.");
     }
+    refused_by_rule(model, op)
+}
+
+/// The same in a project that is open.
+fn refused_by_rule(model: &client::Model, op: &Op) -> Option<&'static str> {
     let id = match op {
         Op::UpdateIssue { id, .. } | Op::MoveIssue { id, .. } => *id,
         Op::LogTime { day, .. } => return refused_time(model, op, Some(*day)),
@@ -1571,6 +1576,11 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::SetChannelNotify { .. }
         | Op::MuteChannel { .. }
         | Op::SetChannelWriters { .. }
+        | Op::TimeOut { .. }
+        | Op::BanFromChannel { .. }
+        | Op::BanFromWorkspace { .. }
+        | Op::SetChannelManager { .. }
+        | Op::SetCallPlaces { .. }
         | Op::UnreadFrom { .. }
         | Op::PostMessage { .. }
         | Op::EditMessage { .. }
@@ -1630,9 +1640,7 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
             .is_some_and(|issue| !issue.archived || patch.archived == Some(false)),
         Op::MoveIssue { id, .. } => model.issue(*id).is_some_and(|issue| !issue.archived),
         Op::PurgeIssue { id } => model.issue(*id).is_some(),
-        Op::SaveView { id, .. } | Op::ArchiveView { id, .. } => model
-            .view(*id)
-            .is_some_and(|view| model.is_open(view.project)),
+        Op::SaveView { id, .. } | Op::ArchiveView { id, .. } => view_open(model, *id),
         Op::SetMemberRole { user, .. }
         | Op::ArchiveMember { user, .. }
         | Op::AssignRole { user, .. }
@@ -1656,9 +1664,7 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::UpdateProject { id: project, .. } => model.is_open(*project),
         Op::ArchiveProject { id, .. } => model.project(*id).is_some(),
         Op::ArchiveCycle { id, .. } => model.cycle(*id).is_some(),
-        Op::UpdateCycle { id, .. } | Op::CompleteCycle { id, .. } => {
-            model.cycle(*id).is_some_and(|cycle| !cycle.archived)
-        }
+        Op::UpdateCycle { id, .. } | Op::CompleteCycle { id, .. } => cycle_open(model, *id),
         Op::SetMilestoneTarget { id, .. } => model.milestone(*id).is_some_and(|m| !m.archived),
         Op::RestorePlan { dates, link } => plan_there(model, dates, link.as_ref()),
         Op::Reschedule { item, .. } | Op::LockDates { item, .. } => plannable(model, *item),
@@ -1713,6 +1719,11 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::SetChannelNotify { .. }
         | Op::MuteChannel { .. }
         | Op::SetChannelWriters { .. }
+        | Op::TimeOut { .. }
+        | Op::BanFromChannel { .. }
+        | Op::BanFromWorkspace { .. }
+        | Op::SetChannelManager { .. }
+        | Op::SetCallPlaces { .. }
         | Op::UnreadFrom { .. }
         | Op::PostMessage { .. }
         | Op::EditMessage { .. }
@@ -1724,6 +1735,16 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::SaveMessage { .. }
         | Op::Unknown => true,
     }
+}
+
+fn view_open(model: &client::Model, id: domain::ViewId) -> bool {
+    model
+        .view(id)
+        .is_some_and(|view| model.is_open(view.project))
+}
+
+fn cycle_open(model: &client::Model, id: domain::CycleId) -> bool {
+    model.cycle(id).is_some_and(|cycle| !cycle.archived)
 }
 
 /// Whether this person took back the week that begins on `start`.

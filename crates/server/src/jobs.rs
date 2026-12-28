@@ -1,7 +1,7 @@
 //! The job queue: due jobs are claimed with `FOR UPDATE SKIP LOCKED`, so any number of workers
 //! never run one twice, and each runs in a transaction scoped to its workspace. A failed job keeps
-//! its error and retries with backoff. The only job so far is each workspace's nightly run:
-//! project snapshots, then pruning old mutation receipts.
+//! its error and retries with backoff. Each workspace's nightly run takes project snapshots, then
+//! prunes old mutation receipts.
 use std::{
     collections::HashMap,
     convert::Infallible,
@@ -41,7 +41,7 @@ pub(crate) async fn work(pool: PgPool, hub: Arc<Hub>) -> Infallible {
         ticks.tick().await;
         let mailer = crate::mail::Mailer::from_env();
         let online = |workspace| (started.elapsed() > SETTLED).then(|| hub.online(workspace));
-        if let Err(error) = run(&pool, mailer, HookReach::Public, online).await {
+        if let Err(error) = run(&pool, mailer, HookReach::Public, Some(&hub), online).await {
             tracing::warn!(%error, "job queue unavailable");
         }
     }
@@ -60,14 +60,16 @@ pub async fn run_due_jobs_with(
     mailer: crate::mail::Mailer,
     reach: HookReach,
 ) -> Result<u32, DbError> {
-    run(pool, mailer, reach, |_| Some(HashMap::new())).await
+    run(pool, mailer, reach, None, |_| Some(HashMap::new())).await
 }
 
-/// `online` says who is at a device in a workspace now, once that is known.
+/// `online` says who is at a device in a workspace now, once that is known; `hub` tells the open
+/// apps what changed.
 async fn run(
     pool: &PgPool,
     mailer: crate::mail::Mailer,
     reach: HookReach,
+    hub: Option<&Hub>,
     online: impl Fn(WorkspaceId) -> Option<HashMap<UserId, Online>>,
 ) -> Result<u32, DbError> {
     let mut ran = 0;
@@ -84,6 +86,10 @@ async fn run(
             "notices" => {
                 let workspace = WorkspaceId::from_uuid(job.workspace_id);
                 crate::notices::mail(pool, workspace, online(workspace).as_ref()).await
+            }
+            "bans" => {
+                let workspace = WorkspaceId::from_uuid(job.workspace_id);
+                crate::moderation::lift_ended(pool, hub, workspace).await
             }
             _ => Err(DbError::Stored("job kind")),
         };
@@ -133,7 +139,7 @@ async fn claim(pool: &PgPool) -> Result<Option<Claimed>, DbError> {
 async fn done(pool: &PgPool, id: Uuid, workspace: WorkspaceId, kind: &str) -> Result<(), DbError> {
     let mut tx = db::begin_write(pool, workspace).await?;
     // These set their own next time, like the earliest retry; they only have to let go.
-    if matches!(kind, "webhooks" | "mail" | "notices") {
+    if matches!(kind, "webhooks" | "mail" | "notices" | "bans") {
         sqlx::query!(
             "UPDATE jobs SET attempts = 0, locked_until = NULL, last_error = NULL WHERE id = $1",
             id

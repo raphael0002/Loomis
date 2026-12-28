@@ -46,7 +46,7 @@ use crate::{
     cache::{Cache, CacheError},
     device::{Device, Draft},
     emoji::Tone,
-    model::{InsightsOf, Model, Page, touches},
+    model::{InsightsOf, Model, Moved, Page, touches},
 };
 
 const FIRST_RETRY: Duration = Duration::from_millis(250);
@@ -240,6 +240,10 @@ enum Command {
     Keep,
     /// In this voice channel, or in none.
     Voice(Option<ChannelId>),
+    /// Muted there, and with the sound off.
+    CallState(bool, bool),
+    /// What a call is about. Dropped while offline.
+    CallAbout(ChannelId, String),
 }
 
 /// The conversation and the thread on screen.
@@ -379,6 +383,7 @@ impl Engine {
             chat: OpenChat::default(),
             away: false,
             voice: None,
+            call: None,
             typed: None,
             asked: HashSet::new(),
             paged: HashSet::new(),
@@ -596,6 +601,19 @@ impl Engine {
         self.tell(Command::Voice(channel));
     }
 
+    /// Call right after [`Engine::set_voice`] and whenever this person turned their microphone or
+    /// their sound off or on. The server takes an app that says this for one that follows
+    /// [`Model::moved`].
+    pub fn set_call_state(&self, muted: bool, sound_off: bool) {
+        self.tell(Command::CallState(muted, sound_off));
+    }
+
+    /// Says what the call in a channel is about, one line of `domain::call_about`; empty takes it
+    /// away. Shown once the server took it.
+    pub fn set_call_about(&self, channel: ChannelId, about: String) {
+        self.tell(Command::CallAbout(channel, about));
+    }
+
     /// A closed channel means the thread is gone; there is nothing left to tell.
     fn tell(&self, command: Command) {
         if let Some(commands) = &self.commands {
@@ -800,6 +818,8 @@ struct SyncTask {
     away: bool,
     /// The voice channel this device is in.
     voice: Option<ChannelId>,
+    /// Whether they are muted there and have the sound off, once the app said it.
+    call: Option<(bool, bool)>,
     /// Where and when others last heard that this person types.
     typed: Option<(ChannelId, Option<MessageId>, Instant)>,
     /// Messages asked for by id on this connection.
@@ -1016,11 +1036,17 @@ impl SyncTask {
                         self.shared.connection(Connection::Connecting, None);
                         return true;
                     }
-                    Some(Command::Older(..) | Command::Messages(..) | Command::Typing(..)) => {}
+                    Some(
+                        Command::Older(..)
+                        | Command::Messages(..)
+                        | Command::Typing(..)
+                        | Command::CallAbout(..),
+                    ) => {}
                     Some(Command::Keep) => self.keep_device(),
                     Some(Command::Chat(chat)) => self.chat = chat,
                     Some(Command::Away(away)) => self.away = away,
-                    Some(Command::Voice(channel)) => self.voice = channel,
+                    Some(Command::Voice(channel)) => self.moved_to(channel),
+                    Some(Command::CallState(muted, off)) => self.call = Some((muted, off)),
                     Some(Command::Watch(issue)) => self.watching = issue,
                     Some(Command::Insights(scopes)) => self.insights.watch(scopes),
                     // Pending in the model; sent with the others once connected.
@@ -1071,6 +1097,10 @@ impl SyncTask {
             greeting.push(ClientMessage::Voice {
                 channel: self.voice,
             });
+            greeting.extend(
+                self.call
+                    .map(|(muted, sound_off)| ClientMessage::CallState { muted, sound_off }),
+            );
         }
         (self.typed, self.look) = (None, false);
         self.asked.clear();
@@ -1138,12 +1168,14 @@ impl SyncTask {
                     | Command::Renew
                     | Command::Older(..)
                     | Command::Messages(..)
-                    | Command::Typing(..),
+                    | Command::Typing(..)
+                    | Command::CallAbout(..),
                 ) => {}
                 Some(Command::Keep) => self.keep_device(),
                 Some(Command::Chat(chat)) => self.chat = chat,
                 Some(Command::Away(away)) => self.away = away,
-                Some(Command::Voice(channel)) => self.voice = channel,
+                Some(Command::Voice(channel)) => self.moved_to(channel),
+                Some(Command::CallState(muted, off)) => self.call = Some((muted, off)),
                 Some(Command::Send(mutation)) => self.keep(&mutation),
                 Some(Command::Watch(issue)) => self.watching = issue,
                 Some(Command::Insights(scopes)) => self.insights.watch(scopes),
@@ -1300,6 +1332,14 @@ impl SyncTask {
         }
     }
 
+    /// In the call of `channel` now, or in none; how they are in it is said anew in each.
+    fn moved_to(&mut self, channel: Option<ChannelId>) {
+        if channel.is_none() {
+            self.call = None;
+        }
+        self.voice = channel;
+    }
+
     /// Sends what a chat command asks for; none of it is kept for later.
     async fn tell_chat(&mut self, socket: &mut Socket, command: Command) -> Result<(), Unsent> {
         let message = match command {
@@ -1333,9 +1373,14 @@ impl SyncTask {
                 ClientMessage::Here { away }
             }
             Command::Voice(channel) => {
-                self.voice = channel;
+                self.moved_to(channel);
                 ClientMessage::Voice { channel }
             }
+            Command::CallState(muted, sound_off) => {
+                self.call = Some((muted, sound_off));
+                ClientMessage::CallState { muted, sound_off }
+            }
+            Command::CallAbout(channel, about) => ClientMessage::CallAbout { channel, about },
             _ => return Ok(()),
         };
         send(socket, message).await
@@ -1469,7 +1514,10 @@ impl SyncTask {
             | ServerMessage::Typing { .. }
             | ServerMessage::Online { .. }
             | ServerMessage::VoiceOffered
-            | ServerMessage::Voice { .. }) => self.receive_chat(message)?,
+            | ServerMessage::Voice { .. }
+            | ServerMessage::InCall(_)
+            | ServerMessage::Call(_)
+            | ServerMessage::Moved { .. }) => self.receive_chat(message)?,
             ServerMessage::Unknown => return Ok(Received::Other),
         }
         self.shared.changed();
@@ -1505,6 +1553,11 @@ impl SyncTask {
             ServerMessage::Online { user, online } => self.shared.model().see_online(user, online),
             ServerMessage::VoiceOffered => self.shared.model().offer_voice(),
             ServerMessage::Voice { user, channel } => self.shared.model().see_voice(user, channel),
+            ServerMessage::InCall(call) => self.shared.model().see_in_call(call),
+            ServerMessage::Call(call) => self.shared.model().see_call(call),
+            ServerMessage::Moved { from, to, by } => {
+                self.shared.model().see_moved(Moved { from, to, by });
+            }
             _ => {}
         }
         Ok(())

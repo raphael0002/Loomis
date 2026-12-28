@@ -80,6 +80,22 @@ pub struct Me {
     /// Workspaces the user is an active member of; the client picks one to sync.
     #[serde(default)]
     pub workspaces: Vec<MyWorkspace>,
+    /// Those they were suspended or banned from, to say why they are not in the list above.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed: Vec<ClosedWorkspace>,
+}
+
+/// A workspace someone was suspended or banned from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClosedWorkspace {
+    pub id: WorkspaceId,
+    pub name: String,
+    pub banned: bool,
+    /// When a ban ends by itself. Server time, milliseconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

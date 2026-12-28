@@ -108,6 +108,9 @@ pub(crate) fn touches(row: &Row, scope: InsightsOf) -> bool {
         | Row::Message(_)
         | Row::SavedMessage(_)
         | Row::ChatNotice(_)
+        | Row::TimeOut(_)
+        | Row::ChannelBan(_)
+        | Row::WorkspaceBan(_)
         | Row::WeekNotice(_)
         | Row::Unknown => false,
     }

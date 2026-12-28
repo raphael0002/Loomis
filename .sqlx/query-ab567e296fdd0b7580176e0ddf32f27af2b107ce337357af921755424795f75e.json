@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT channel_id, user_id, notify, writes,\n               CASE WHEN user_id = $1 THEN read_up_to\n                    ELSE greatest(read_up_to, seen_up_to) END AS \"read_up_to!\",\n               (extract(epoch FROM muted_until) * 1000)::bigint AS muted_until_ms\n           FROM channel_members ORDER BY channel_id, user_id",
+  "query": "SELECT channel_id, user_id, by_id, name, reason,\n               (extract(epoch FROM at) * 1000)::bigint AS \"at_ms!\"\n           FROM channel_bans\n           WHERE ($1::uuid IS NULL OR channel_id = $1) AND ($2::uuid IS NULL OR user_id = $2)\n           ORDER BY at",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "channel_members",
+            "table": "channel_bans",
             "name": "channel_id"
           }
         }
@@ -20,48 +20,54 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "channel_members",
+            "table": "channel_bans",
             "name": "user_id"
           }
         }
       },
       {
         "ordinal": 2,
-        "name": "notify",
-        "type_info": "Text",
+        "name": "by_id",
+        "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "channel_members",
-            "name": "notify"
+            "table": "channel_bans",
+            "name": "by_id"
           }
         }
       },
       {
         "ordinal": 3,
-        "name": "writes",
-        "type_info": "Bool",
+        "name": "name",
+        "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "channel_members",
-            "name": "writes"
+            "table": "channel_bans",
+            "name": "name"
           }
         }
       },
       {
         "ordinal": 4,
-        "name": "read_up_to!",
-        "type_info": "Int8",
-        "origin": "Expression"
+        "name": "reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "channel_bans",
+            "name": "reason"
+          }
+        }
       },
       {
         "ordinal": 5,
-        "name": "muted_until_ms",
+        "name": "at_ms!",
         "type_info": "Int8",
         "origin": "Expression"
       }
     ],
     "parameters": {
       "Left": [
+        "Uuid",
         "Uuid"
       ]
     },
@@ -70,9 +76,9 @@
       false,
       false,
       false,
-      null,
+      false,
       null
     ]
   },
-  "hash": "7b9b83abc67b3b869acd8a5c5ca1a91014f3cb064d08da3916932f9f0b0856f5"
+  "hash": "ab567e296fdd0b7580176e0ddf32f27af2b107ce337357af921755424795f75e"
 }

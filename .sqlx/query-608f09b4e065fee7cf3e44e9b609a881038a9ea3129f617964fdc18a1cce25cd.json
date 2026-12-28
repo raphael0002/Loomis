@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO call_limits (workspace_id, channel_id, user_id, muted_by, sound_off_by) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (workspace_id, channel_id, user_id) DO UPDATE SET muted_by = EXCLUDED.muted_by, sound_off_by = EXCLUDED.sound_off_by",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "608f09b4e065fee7cf3e44e9b609a881038a9ea3129f617964fdc18a1cce25cd"
+}

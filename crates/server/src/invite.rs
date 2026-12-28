@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::{
     audit::{self, By, Kind},
     db::{self, DbError, Tx},
+    moderation,
     sync::Hub,
 };
 
@@ -30,7 +31,7 @@ pub(crate) struct Invitation<'a> {
 
 /// Stores an invitation and queues its mail; returns the invitations that changed: ones of the
 /// address that ran out make room for it. `Conflict` when the address is a member's, even a
-/// suspended one's, or is already invited.
+/// suspended one's, is already invited, or is banned.
 pub(crate) async fn create(
     tx: &mut Tx,
     workspace: WorkspaceId,
@@ -43,7 +44,7 @@ pub(crate) async fn create(
     )
     .fetch_one(&mut **tx)
     .await?;
-    if known {
+    if known || moderation::is_banned(tx, new.email).await? {
         return Err(DbError::Conflict);
     }
     let lapsed = sqlx::query_scalar!(
@@ -333,6 +334,7 @@ async fn join(
         r#"UPDATE invitations i SET used_at = now() FROM roles r
            WHERE i.email = $1 AND i.used_at IS NULL AND i.cancelled_at IS NULL
              AND i.expires_at > now() AND r.id = i.role_id
+             AND NOT EXISTS (SELECT 1 FROM workspace_bans b WHERE b.email = i.email)
            RETURNING i.id, i.role_id, i.projects, r.kind, r.name"#,
         email
     )

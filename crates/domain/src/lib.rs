@@ -15,6 +15,7 @@ mod import;
 mod insights;
 mod issue;
 mod member;
+mod moderation;
 mod money;
 mod notification;
 mod people;
@@ -90,6 +91,11 @@ pub use issue::{
 pub use member::{
     INVITE_DAYS, JOB_TITLE_MAX, NAME_MAX, WEEK_MINUTES_MAX, company_domain, invite_email,
     invitee_name, job_title, may_ask_to_join, member_name, valid_usual_day,
+};
+pub use moderation::{
+    CALL_ABOUT_MAX, CALL_PLACES_MIN, Powers, REASON_MAX, TIME_OUTS_MS, call_about, call_places,
+    can_ban_until, can_call_people, can_limit_call, can_moderate_channel, can_name_manager,
+    can_share_screen, can_time_out, can_time_out_until, moderation_reason, powers_over,
 };
 pub use money::{
     AMOUNT_MAX_MINOR, Billed, Billing, Burn, Cost, Currency, EXPENSE_CATEGORY_MAX,

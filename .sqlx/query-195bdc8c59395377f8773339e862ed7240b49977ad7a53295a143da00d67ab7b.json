@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE jobs SET run_at = COALESCE((SELECT min(until) FROM workspace_bans), now() + interval '1 day') WHERE workspace_id = $1 AND kind = 'bans'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "195bdc8c59395377f8773339e862ed7240b49977ad7a53295a143da00d67ab7b"
+}

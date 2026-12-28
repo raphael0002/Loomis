@@ -10,10 +10,11 @@ use std::{
 };
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use domain::{ChannelId, IssueId, Online, ProjectId, UserId, WorkspaceId};
+use domain::{ChannelId, IssueId, Online, ProjectId, UserId, WorkspaceId, call_about};
 use protocol::{
-    Change, ClientMessage, Envelope, Mutation, Op, PROTOCOL_VERSION, ProtocolError, RejectCode,
-    Row, ServerMessage, TimeZoneRow, decode, decode_row, encode, encode_row,
+    CallNow, Change, ClientMessage, Envelope, InCall, Mutation, Op, PROTOCOL_VERSION,
+    ProtocolError, RejectCode, Row, ServerMessage, TimeZoneRow, decode, decode_row, encode,
+    encode_row,
 };
 use sqlx::PgPool;
 use tokio::{
@@ -32,12 +33,12 @@ use crate::{
         self, DbError, IssueRecord, NotificationRecord, RecurringRecord, TemplateRecord,
         TimeEntryRecord, Tx, ViewRecord,
     },
-    history, insights, money,
+    history, insights, moderation, money,
     mutate::{self, MutationError},
-    presence::{Board, Move, Seen},
+    presence::{Board, Limits, Move, Seen},
     push::{self, News},
     view::View,
-    voice::{self, LiveKit},
+    voice::{self, Access, LiveKit, Place},
 };
 
 /// Committed batches a connection may fall behind by before it is told to reconnect.
@@ -114,6 +115,7 @@ type SentReport = (Option<ProjectId>, Option<i64>, ServerMessage);
 struct Channel {
     workspace: WorkspaceId,
     phones: Option<mpsc::Sender<News>>,
+    voice: Option<Arc<LiveKit>>,
     changes: broadcast::Sender<Arc<[Change]>>,
     write: Arc<tokio::sync::Mutex<()>>,
     presence: Board,
@@ -126,6 +128,14 @@ impl Channel {
             return;
         }
         let changes: Arc<[Change]> = changes.into();
+        if let Some(voice) = &self.voice {
+            if changes.iter().any(|change| voice::may_take(&change.row)) {
+                voice.watch(self.workspace);
+            }
+            if changes.iter().any(|change| voice::may_change(&change.row)) {
+                voice.look_soon();
+            }
+        }
         if let Some(phones) = &self.phones
             && changes.iter().any(|change| push::may_ring(&change.row))
             && phones
@@ -217,6 +227,7 @@ impl Hub {
             Arc::new(Channel {
                 workspace,
                 phones: self.phones.clone(),
+                voice: self.voice.clone(),
                 changes: broadcast::channel(LIVE_BUFFER).0,
                 write: Arc::new(tokio::sync::Mutex::new(())),
                 presence: Board::new(),
@@ -241,6 +252,39 @@ impl Hub {
     /// The voice channel of each person in `workspace` who is in one.
     pub(crate) fn talking(&self, workspace: WorkspaceId) -> HashMap<UserId, ChannelId> {
         self.channel(workspace).presence.talking()
+    }
+
+    /// Takes someone off the list of who is in `channel`'s call; with `since_ms` only if they were
+    /// there all the time since. Whether they were.
+    pub(crate) fn take_out(
+        &self,
+        (workspace, channel): Place,
+        user: UserId,
+        since_ms: Option<i64>,
+    ) -> bool {
+        let presence = &self.channel(workspace).presence;
+        presence.take_out(user, channel, since_ms)
+    }
+
+    /// Shows everyone in `channel` what moderators took from someone in its call.
+    pub(crate) fn limit(&self, (workspace, channel): Place, user: UserId, limits: Limits) {
+        self.channel(workspace)
+            .presence
+            .limit(user, channel, limits);
+    }
+
+    /// Asks someone's app to go from one call to another; since when they are in the first, or
+    /// `None` when their app would not understand.
+    pub(crate) fn send_on(
+        &self,
+        (workspace, from): Place,
+        to: ChannelId,
+        user: UserId,
+        by: UserId,
+    ) -> Option<i64> {
+        self.channel(workspace)
+            .presence
+            .send_on(user, (from, to), by)
     }
 
     /// How many people are in calls, over all workspaces.
@@ -314,6 +358,10 @@ pub(crate) struct Connection {
     online: HashMap<UserId, Online>,
     /// Which voice channel this client was last told each person is in; absent means none.
     voices: HashMap<UserId, ChannelId>,
+    /// How this client was last told each person is in their call.
+    how: HashMap<UserId, InCall>,
+    /// The calls this client was last told of.
+    calls: HashMap<ChannelId, CallNow>,
     /// When this client was last sent a report, to pace the next.
     reported: Option<Instant>,
     /// When the messages so far would have ended, sent one every `PACE`.
@@ -355,6 +403,8 @@ impl Connection {
             told: HashMap::new(),
             online: HashMap::new(),
             voices: HashMap::new(),
+            how: HashMap::new(),
+            calls: HashMap::new(),
             reported: None,
             paid: Instant::now(),
             report: None,
@@ -475,6 +525,7 @@ impl Connection {
         let before = (self.view.reach(), self.view.channel_reach());
         let access = self.view.access();
         let managed = self.view.managed();
+        let moderated = self.view.moderated();
         if !self.reload_view().await? {
             return Ok(Some(End::Close(CLOSE_POLICY, "membership ended")));
         }
@@ -489,8 +540,10 @@ impl Connection {
         let now = self.view.managed();
         let lead_moved =
             (managed.symmetric_difference(&now)).any(|project| before.0.contains(project));
-        // Money, people and invitations come or go whole with a role: only a snapshot is right.
+        // Money, people, invitations and bans come or go whole with a role: only a snapshot is
+        // right.
         if access != self.view.access()
+            || moderated != self.view.moderated()
             || lead_moved
             || self.lost_or_found_history(&before, cursor).await?
         {
@@ -503,25 +556,26 @@ impl Connection {
     async fn check_call(&self) -> Result<(), SyncError> {
         let channel = self.hub.channel(self.workspace);
         if let Some(place) = channel.presence.talks_at(self.slot.id, self.user)
-            && !self.may_talk(place).await?
+            && self.may_talk(place).await?.is_none()
         {
             self.end_call();
         }
         Ok(())
     }
 
-    async fn may_talk(&self, channel: ChannelId) -> Result<bool, SyncError> {
+    /// What the member may do in the call of `channel`; `None` when they may not be there.
+    async fn may_talk(&self, channel: ChannelId) -> Result<Option<Access>, SyncError> {
         let Some(voice) = &self.hub.voice else {
-            return Ok(false);
+            return Ok(None);
         };
         // Taken out, which their app may not have noticed: only a new pass brings them back.
         if voice.is_barred((self.workspace, channel), self.user) {
-            return Ok(false);
+            return Ok(None);
         }
         let mut tx = db::begin_read(&self.pool, self.workspace).await?;
         let access = voice::access(&mut tx, self.user, Some(self.session), channel).await?;
         tx.commit().await?;
-        Ok(access.is_some())
+        Ok(access)
     }
 
     fn end_call(&self) {
@@ -627,21 +681,53 @@ impl Connection {
                 channel.presence.set_online(self.slot.id, self.user, online);
                 Ok(None)
             }
-            ClientMessage::Voice { channel: place } => {
-                // Asked anew: `self.view` may not know yet the channel they just made.
-                let place = match place {
-                    Some(place) if self.may_talk(place).await? => Some(place),
-                    _ => None,
-                };
-                let ended = channel.presence.talk(self.slot.id, self.user, place);
-                if let (Some(voice), Some(ended)) = (&self.hub.voice, ended) {
-                    voice.put_out((self.workspace, ended), self.user);
-                }
+            told @ (ClientMessage::Voice { .. }
+            | ClientMessage::CallState { .. }
+            | ClientMessage::CallAbout { .. }) => {
+                self.told_of_call(channel, told).await?;
                 Ok(None)
             }
             // From newer clients.
             ClientMessage::Unknown => Ok(None),
         }
+    }
+
+    /// The app says which call it is in, how, or what the call is about.
+    async fn told_of_call(&self, channel: &Channel, told: ClientMessage) -> Result<(), SyncError> {
+        match told {
+            ClientMessage::Voice { channel: place } => {
+                // Asked anew: `self.view` may not know yet the channel they just made.
+                let place = match place {
+                    Some(place) => self
+                        .may_talk(place)
+                        .await?
+                        .map(|access| (place, access.limits)),
+                    None => None,
+                };
+                let ended = channel.presence.talk(self.slot.id, self.user, place);
+                if let (Some(voice), Some(ended)) = (&self.hub.voice, ended) {
+                    voice.put_out((self.workspace, ended), self.user);
+                }
+            }
+            ClientMessage::CallState { muted, sound_off } => {
+                (channel.presence).tell(self.slot.id, self.user, muted, sound_off);
+            }
+            ClientMessage::CallAbout {
+                channel: place,
+                about,
+            } => {
+                if let Ok(about) = call_about(&about)
+                    && self
+                        .may_talk(place)
+                        .await?
+                        .is_some_and(|access| access.speaks)
+                {
+                    channel.presence.set_about(place, about);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// Answers with a page of an issue's history or of messages, as the member may read them at
@@ -731,6 +817,19 @@ impl Connection {
                 send(socket, typing).await
             }
             Move::Talks(user, channel) => self.relay_voice(socket, user, channel).await,
+            Move::How(user) => self.relay_how(socket, user).await,
+            Move::Call(channel) => self.relay_call(socket, channel).await,
+            Move::Moved {
+                socket: of,
+                from,
+                to,
+                by,
+            } => {
+                if of != self.slot.id {
+                    return Ok(());
+                }
+                send(socket, ServerMessage::Moved { from, to, by }).await
+            }
         }
     }
 
@@ -750,7 +849,51 @@ impl Connection {
             Some(channel) => self.voices.insert(user, channel),
             None => self.voices.remove(&user),
         };
+        // An app forgets how someone was in a call with the call.
+        self.how.remove(&user);
         send(socket, ServerMessage::Voice { user, channel }).await
+    }
+
+    /// Tells the client how someone is in their call, when that changed for it and it knows that
+    /// they are in it.
+    async fn relay_how(&mut self, socket: &mut WebSocket, user: UserId) -> Result<(), SyncError> {
+        let now = self.hub.channel(self.workspace).presence.in_call(user);
+        let known = self.voices.get(&user);
+        let Some(now) = now.filter(|now| known == Some(&now.channel)) else {
+            return Ok(());
+        };
+        if self.how.insert(user, now) == Some(now) {
+            return Ok(());
+        }
+        send(socket, ServerMessage::InCall(now)).await
+    }
+
+    /// Tells the client when `channel`'s call began and what it is about, or that it is over, when
+    /// that changed for it.
+    async fn relay_call(
+        &mut self,
+        socket: &mut WebSocket,
+        channel: ChannelId,
+    ) -> Result<(), SyncError> {
+        let now = (self.hub.channel(self.workspace).presence)
+            .calls(Some(channel))
+            .pop()
+            .filter(|_| self.view.sees_channel(channel));
+        if self.cursor.is_none() || self.calls.get(&channel) == now.as_ref() {
+            return Ok(());
+        }
+        let told = if let Some(now) = now {
+            self.calls.insert(channel, now.clone());
+            now
+        } else {
+            self.calls.remove(&channel);
+            CallNow {
+                channel,
+                began_ms: None,
+                about: String::new(),
+            }
+        };
+        send(socket, ServerMessage::Call(told)).await
     }
 
     /// Tells the client how present someone else is, when that changed for it; someone it may not
@@ -833,6 +976,13 @@ impl Connection {
         for user in known.collect::<HashSet<_>>() {
             let channel = talking.get(&user).copied();
             self.relay_voice(socket, user, channel).await?;
+            self.relay_how(socket, user).await?;
+        }
+        let going = channel.presence.calls(None);
+        let going = going.into_iter().map(|call| call.channel);
+        let known: HashSet<_> = self.calls.keys().copied().chain(going).collect();
+        for channel in known {
+            self.relay_call(socket, channel).await?;
         }
         Ok(())
     }
@@ -1186,6 +1336,7 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     rows.extend(planning(tx, view).await?);
     rows.extend(own(tx, view).await?);
     rows.extend(chat::snapshot(tx, view).await?);
+    rows.extend(moderation::rows(tx).await?);
     if view.rates() || view.budgets() {
         rows.extend(money::rows(tx, view.rates()).await?);
     }

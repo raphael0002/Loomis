@@ -15,6 +15,7 @@ mod invite;
 mod jobs;
 mod limit;
 mod mail;
+mod moderation;
 mod money;
 mod mutate;
 mod notices;

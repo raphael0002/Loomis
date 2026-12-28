@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT m.status, m.can_view_financials, r.id AS role_id, r.kind,\n               r.levels::text AS \"levels!\"\n           FROM memberships m\n           JOIN roles r ON r.workspace_id = m.workspace_id\n               AND (r.id = m.role_id OR (m.role_id IS NULL AND r.kind = m.role))\n           WHERE m.user_id = $1",
+  "query": "SELECT m.status, m.can_view_financials, r.id AS role_id, r.kind,\n               r.levels::text AS \"levels!\",\n               EXISTS (SELECT 1 FROM time_outs t\n                       WHERE t.user_id = m.user_id AND t.until > now()) AS \"timed_out!\"\n           FROM memberships m\n           JOIN roles r ON r.workspace_id = m.workspace_id\n               AND (r.id = m.role_id OR (m.role_id IS NULL AND r.kind = m.role))\n           WHERE m.user_id = $1",
   "describe": {
     "columns": [
       {
@@ -52,6 +52,12 @@
         "name": "levels!",
         "type_info": "Text",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "timed_out!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -64,8 +70,9 @@
       false,
       false,
       false,
+      null,
       null
     ]
   },
-  "hash": "c8da2241dc4d8062d8aeb1f25f8535a43a6a563afea55422c980e301604fe93b"
+  "hash": "d1ceec2bbfddba65059ba5be2f5c62dde6d09cb0d80f0397b45432945168fc29"
 }
