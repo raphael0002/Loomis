@@ -2,6 +2,7 @@
 //! first call, or before somebody looks at the microphones.
 mod call;
 mod check;
+mod film;
 mod sound;
 
 use std::{
@@ -16,6 +17,11 @@ use protocol::VoicePass;
 use tokio::sync::watch;
 
 pub use check::{Check, Heard};
+pub use film::{
+    Film, Frame, NotShown, Picture, Pictures, Preview, Showing, Size,
+    camera::cameras,
+    screen::{Kind, Offer, Source, Style, offers},
+};
 pub use sound::{Device, Devices, devices};
 
 use sound::Sound;
@@ -47,6 +53,24 @@ pub struct Setup {
     pub volumes: BTreeMap<UserId, u16>,
     /// The same for everybody who is not named.
     pub volume: Option<u16>,
+    /// What is watched, and how large. Nothing else is sent here.
+    pub watched: BTreeMap<Film, Size>,
+    /// What this person shows. The server has to allow it before it is set.
+    pub screen: Option<Share>,
+    pub camera: Option<Camera>,
+}
+
+/// A screen or window that is shared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Share {
+    pub source: Source,
+    pub style: Style,
+}
+
+/// A camera by its id; `None` takes the first one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Camera {
+    pub device: Option<String>,
 }
 
 /// The loudest a person can be made, in percent.
@@ -92,6 +116,11 @@ pub struct State {
     pub weak: BTreeSet<UserId>,
     /// How the way to the call server is, once measured.
     pub connection: Option<Connection>,
+    /// What the others show.
+    pub shown: BTreeSet<Film>,
+    /// How it stands with what this person shows.
+    pub screen: Showing,
+    pub camera: Showing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +173,7 @@ pub enum Microphone {
 pub struct Call {
     setup: watch::Sender<Setup>,
     state: watch::Receiver<State>,
+    pictures: Pictures,
 }
 
 impl Call {
@@ -151,11 +181,13 @@ impl Call {
         pick_tls();
         let (setup, wanted) = watch::channel(setup);
         let (told, state) = watch::channel(State::default());
+        let pictures = Pictures::default();
+        let shown = pictures.clone();
         let call = async move |told: &watch::Sender<State>| {
             let Some(sound) = Sound::open() else {
                 return Some(End::NoSound);
             };
-            call::run(&pass, wanted, told, sound).await
+            Box::pin(call::run(&pass, wanted, told, sound, shown)).await
         };
         let started = on_own_thread("voice", async move || {
             if let Some(end) = call(&told).await {
@@ -167,7 +199,11 @@ impl Call {
         });
         // A thread that could not start dropped `told`, which reads as a lost call.
         drop(started);
-        Self { setup, state }
+        Self {
+            setup,
+            state,
+            pictures,
+        }
     }
 
     pub fn set(&self, setup: Setup) {
@@ -179,12 +215,23 @@ impl Call {
         self.state.clone()
     }
 
+    /// The pictures of what is watched, and of this person's own camera.
+    pub fn pictures(&self) -> Pictures {
+        self.pictures.clone()
+    }
+
     /// A call that a test plays: it tells the state, and sees the setup and the leaving.
     #[cfg(feature = "test-support")]
     pub fn played(setup: Setup) -> (Self, watch::Sender<State>, watch::Receiver<Setup>) {
         let (setup, wanted) = watch::channel(setup);
         let (told, state) = watch::channel(State::default());
-        (Self { setup, state }, told, wanted)
+        let pictures = Pictures::default();
+        let call = Self {
+            setup,
+            state,
+            pictures,
+        };
+        (call, told, wanted)
     }
 }
 

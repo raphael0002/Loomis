@@ -103,8 +103,8 @@ pub use member::{
     invitee_name, job_title, may_ask_to_join, member_name, valid_usual_day,
 };
 pub use moderation::{
-    CALL_ABOUT_MAX, CALL_PLACES_MIN, Powers, REASON_MAX, TIME_OUTS_MS, WIPE_DAYS, call_about,
-    call_places, can_ban_until, can_call_people, can_limit_call, can_moderate_channel,
+    CALL_ABOUT_MAX, CALL_PLACES_MIN, Powers, REASON_MAX, Show, Shows, TIME_OUTS_MS, WIPE_DAYS,
+    call_about, call_places, can_ban_until, can_call_people, can_limit_call, can_moderate_channel,
     can_name_manager, can_share_screen, can_time_out, can_time_out_until, moderation_reason,
     powers_over,
 };

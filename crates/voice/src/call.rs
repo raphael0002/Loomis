@@ -22,7 +22,13 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::{Connection, End, Microphone, Setup, Stage, State, check::Line, sound::Sound};
+use crate::{
+    Connection, End, Microphone, Pictures, Setup, Stage, State, check::Line, sound::Sound,
+};
+
+mod shows;
+
+use shows::Shows;
 
 /// Where a network blocks calls, joining would go on for more than a minute without an error.
 const JOIN_LIMIT: Duration = Duration::from_secs(20);
@@ -46,8 +52,10 @@ pub(crate) async fn run(
     mut setup: watch::Receiver<Setup>,
     state: &watch::Sender<State>,
     sound: Sound,
+    pictures: Pictures,
 ) -> Option<End> {
-    let joining = Talk::join(pass, setup.clone(), state, sound);
+    let (shows, mut news) = Shows::new(pictures);
+    let joining = Talk::join(pass, setup.clone(), state, sound, shows);
     let (mut talk, mut events) = tokio::select! {
         joined = joining => match joined {
             Ok(joined) => joined,
@@ -73,9 +81,11 @@ pub(crate) async fn run(
                 }
                 talk.apply().await;
             }
+            Some(news) = news.recv() => talk.shows.hear(news, state),
             _ = look.tick() => talk.look().await,
         }
     };
+    talk.shows.stop();
     // Closing takes a while, in which nobody may be heard.
     if let Some(voice) = &talk.voice {
         voice.mute();
@@ -102,6 +112,7 @@ struct Talk<'a> {
     missing: Missing,
     stopped: Stopped,
     lost: Lost,
+    shows: Shows,
 }
 
 impl<'a> Talk<'a> {
@@ -110,6 +121,7 @@ impl<'a> Talk<'a> {
         setup: watch::Receiver<Setup>,
         state: &'a watch::Sender<State>,
         mut sound: Sound,
+        shows: Shows,
     ) -> Result<(Self, Events), End> {
         sound.follow(&setup.borrow());
         let options = RoomOptions::default();
@@ -129,6 +141,7 @@ impl<'a> Talk<'a> {
             missing: Missing::default(),
             stopped: Stopped::default(),
             lost: Lost::default(),
+            shows,
         };
         talk.apply().await;
         talk.state.send_modify(|state| state.stage = Stage::In);
@@ -145,6 +158,9 @@ impl<'a> Talk<'a> {
             None => {}
         }
         self.sound.follow(&setup);
+        // Before the microphone: sharing that ends must not wait for it.
+        self.shows.follow(&self.room, &setup, self.state);
+        self.shows.watch(&self.room, &setup, self.state);
         for (person, publication) in self.voices() {
             play(&publication, person, &setup);
         }
@@ -299,12 +315,24 @@ impl<'a> Talk<'a> {
                 });
             }
             RoomEvent::TrackSubscribed {
+                track,
                 publication,
                 participant,
-                ..
             } => {
                 let who = id(participant.identity().as_str());
-                play(&publication, who, &self.setup.borrow());
+                let setup = self.setup.borrow();
+                match (track, who) {
+                    (RemoteTrack::Video(track), Some(who)) => {
+                        self.shows.arrived(who, &publication, &track, &setup);
+                    }
+                    _ => play(&publication, who, &setup),
+                }
+            }
+            RoomEvent::TrackPublished { .. }
+            | RoomEvent::TrackUnpublished { .. }
+            | RoomEvent::TrackMuted { .. }
+            | RoomEvent::TrackUnmuted { .. } => {
+                (self.shows).watch(&self.room, &self.setup.borrow(), self.state);
             }
             RoomEvent::ConnectionQualityChanged {
                 quality,
@@ -325,6 +353,7 @@ impl<'a> Talk<'a> {
                 if let Some(who) = id(somebody.identity().as_str()) {
                     self.state.send_if_modified(|state| state.weak.remove(&who));
                 }
+                (self.shows).watch(&self.room, &self.setup.borrow(), self.state);
             }
             RoomEvent::Reconnecting => self.state.send_modify(|state| {
                 state.stage = Stage::Reconnecting;

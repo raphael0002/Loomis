@@ -35,6 +35,8 @@
 	<string>12.0</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Others see you in the calls of your voice channels while your camera is on.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Others hear you in the calls of your voice channels.</string>
 	<key>NSPrincipalClass</key>

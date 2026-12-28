@@ -885,6 +885,10 @@ impl Workspace {
         if self.engine.model().is_not_disturbed() {
             return;
         }
+        // The others in the call would read it.
+        if self.screen_is_seen() {
+            return;
+        }
         let in_app = format!("{text}. G then I opens the Inbox.");
         if window.is_window_active() {
             return self.show_toast(in_app, cx);

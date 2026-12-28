@@ -28,6 +28,9 @@ pub struct CallPrefs {
     pub sounds: u8,
     /// Sounds turned off one by one, by their names.
     pub silent: BTreeSet<String>,
+    /// The camera taken last, by its id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
     /// A call goes on in a small window while Loomis is minimised.
     pub small_window: bool,
     /// Where that window and the cards of who calls were moved to on the screen.
@@ -61,6 +64,7 @@ impl Default for CallPrefs {
             release_ms: 200,
             sounds: 60,
             silent: BTreeSet::new(),
+            camera: None,
             small_window: true,
             small_at: None,
             cards_at: None,

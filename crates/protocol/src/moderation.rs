@@ -1,6 +1,6 @@
 //! Moderation on the wire: time outs, bans, how each person is in a call, and what others do to
 //! them there.
-use domain::{ChannelId, UserId, WorkspaceId};
+use domain::{ChannelId, Show, Shows, UserId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 
 /// Someone who may not write, react, speak or ring for a while. They get it, and whoever may time
@@ -71,6 +71,9 @@ pub struct InCall {
     /// Who turned their sound off: they hear nobody until that is lifted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sound_off_by: Option<UserId>,
+    /// What they show, as the server lets them.
+    #[serde(default, skip_serializing_if = "Shows::is_empty")]
+    pub shows: Shows,
 }
 
 /// The call of a channel as a whole: live, for everyone who may read it.
@@ -83,6 +86,16 @@ pub struct CallNow {
     /// What it is about; empty when nobody said.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub about: String,
+}
+
+/// `POST /voice/show`: before this person shows a screen or their camera in the call they are in,
+/// and once they no longer do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShowInCall {
+    pub workspace: WorkspaceId,
+    pub channel: ChannelId,
+    pub show: Show,
+    pub on: bool,
 }
 
 /// `POST /voice/moderate`: something done to someone in a call.

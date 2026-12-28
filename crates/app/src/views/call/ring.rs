@@ -43,6 +43,7 @@ use crate::{
         self,
         tokens::{self, FOCUS_RING, PageColors},
     },
+    unseen,
 };
 
 /// More who call at once are a number.
@@ -577,7 +578,11 @@ impl Workspace {
                 {
                     let text = format!("{} {}", card.who.name, card.does);
                     let in_app = format!("{text}. {} answers.", hint("Ctrl+Enter"));
-                    notify(text, in_app, cx);
+                    if this.screen_is_seen() {
+                        this.show_toast(in_app, cx);
+                    } else {
+                        notify(text, in_app, cx);
+                    }
                 }
                 // Whoever stopped ringing while it opened needs no card.
                 cx.notify();
@@ -664,6 +669,7 @@ impl Cards {
             if !workspace.calls.rings.shown {
                 return window.remove_window();
             }
+            unseen::hide(window, workspace.screen_is_seen());
             (this.calls, this.answers) = (workspace.cards(), workspace.calls.rings.answers);
             let wanted = workspace.cards_size();
             if std::mem::replace(&mut this.size, wanted) != wanted {
@@ -676,6 +682,7 @@ impl Cards {
         });
         beside::keep_place(window, |calls, at| calls.cards_at = Some(at), cx);
         let shown = workspace.read(cx);
+        unseen::hide(window, shown.screen_is_seen());
         Self {
             workspace: workspace.downgrade(),
             calls: shown.cards(),

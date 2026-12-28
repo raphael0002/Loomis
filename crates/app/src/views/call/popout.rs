@@ -22,6 +22,7 @@ use crate::{
         self,
         tokens::{self, PageColors},
     },
+    unseen,
 };
 
 /// Design px of the window's card, of who speaks in it, and of its buttons.
@@ -76,12 +77,14 @@ impl PopOut {
             if this.shown.is_none() {
                 window.remove_window();
             }
+            unseen::hide(window, workspace.read(cx).screen_is_seen());
             cx.notify();
         });
         // Nothing of a call is left once Loomis itself is closed.
         let gone = cx.observe_release_in(workspace, window, |_, _, window, _| {
             window.remove_window();
         });
+        unseen::hide(window, workspace.read(cx).screen_is_seen());
         beside::keep_place(window, |calls, at| calls.small_at = Some(at), cx);
         Self {
             workspace: workspace.downgrade(),

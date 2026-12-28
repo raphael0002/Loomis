@@ -265,6 +265,7 @@ fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
         .route("/push-device", put(push::register).delete(push::unregister))
         .route("/voice/join", post(voice::join))
         .route("/voice/moderate", post(voice::moderate))
+        .route("/voice/show", post(voice::show))
         .route("/calls/ring", post(calls::ring))
         .route("/calls/stop", post(calls::stop))
         .route("/calls/answer", post(calls::answer))
