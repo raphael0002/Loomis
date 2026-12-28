@@ -332,7 +332,7 @@ data class EmailChoices(val tasks: Boolean, val chat: Boolean, val github: Boole
 data class Place(val channel: String, val name: String, val thread: String? = null, val message: String? = null)
 
 @Serializable
-data class ChatsData(val chats: List<Chat>, val people: List<Colleague>, val canCreate: Boolean, val saved: Int = 0)
+data class ChatsData(val chats: List<Chat>, val people: List<Colleague>, val canCreate: Boolean, val saved: Int = 0, val voice: Boolean = false)
 
 /** A channel, or a direct chat with [person]. */
 @Serializable
@@ -351,6 +351,13 @@ data class Chat(
     val mutedUntil: Long? = null,
     /** Nothing about it is told now, for a while or for good. */
     val quiet: Boolean = false,
+    /** Calls into it ring here, unless it is [quiet]. */
+    val rings: Boolean = true,
+    /** It can have a call; [voice] channels are there for that. */
+    val calls: Boolean = false,
+    val voice: Boolean = false,
+    /** Who is in its call now. */
+    val inCall: List<Person> = emptyList(),
     /** Something was written here and not sent. */
     val draft: Boolean = false,
     /** This person is in it. */
@@ -428,6 +435,8 @@ data class Message(
     val large: Boolean = false,
     /** What happened, for a line that nobody wrote. */
     val event: String? = null,
+    /** The call that this line is about. */
+    val call: CallLine? = null,
     val reply: Replied? = null,
     val shared: Quote? = null,
     val createdMs: Long,

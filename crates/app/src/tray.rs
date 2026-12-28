@@ -1,9 +1,9 @@
-//! Your running timer in the Windows tray, where the tooltip names the task and the time so far,
-//! or in a Mac's menu bar, which shows both. Its menu stops the timer or brings Loomis to the
-//! front. Only `main` installs it, so tests and other platforms never touch the shell.
-use gpui_kit::{AnyWindowHandle, App, WeakEntity};
+//! Loomis in the Windows tray, where it stays while its window is closed, and your running timer
+//! there or in a Mac's menu bar. Only `main` installs it, so tests and other platforms never touch
+//! the shell.
+use gpui_kit::{AnyWindowHandle, App, WeakEntity, Window};
 
-use crate::views::Workspace;
+use crate::{front, views::Workspace};
 
 /// What the running timer says.
 pub(crate) struct Running {
@@ -22,31 +22,35 @@ mod system {
     #[cfg(windows)]
     use tray_icon::Icon;
     use tray_icon::{
-        TrayIcon, TrayIconBuilder,
-        menu::{Menu, MenuEvent, MenuId, MenuItem},
+        MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+        menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
     };
 
     use super::Running;
-    use crate::views::Workspace;
+    use crate::{front, views::Workspace};
 
     const STOP: &str = "stop-timer";
     const OPEN: &str = "open-loomis";
+    const QUIT: &str = "quit-loomis";
     /// Windows cuts tray tooltips at 127 characters.
     const TOOLTIP_MAX: usize = 120;
-    /// `build.rs` embeds `assets/app.ico` as group icon 1, and the tray's white-ink and
-    /// near-black icons as 2 and 3: a dark taskbar needs light ink, and the other way round.
+    /// `build.rs` embeds `assets/app.ico` as group icon 1.
     #[cfg(windows)]
     const ICON_RESOURCE: u16 = 1;
-    #[cfg(windows)]
-    const TRAY_LIGHT: u16 = 2;
-    #[cfg(windows)]
-    const TRAY_DARK: u16 = 3;
+
+    enum Press {
+        Open,
+        Stop,
+        Quit,
+    }
+
+    struct Shown {
+        icon: TrayIcon,
+        stop: MenuItem,
+    }
 
     struct Tray {
-        icon: Option<TrayIcon>,
-        /// Which icon resource the tray holds now, to swap it with the theme.
-        #[cfg(windows)]
-        icon_id: u16,
+        shown: Option<Shown>,
         /// The workspace and window the menu acts on.
         target: Option<(WeakEntity<Workspace>, AnyWindowHandle)>,
     }
@@ -54,35 +58,56 @@ mod system {
     impl Global for Tray {}
 
     pub(super) fn install(cx: &mut App) {
-        let (sender, mut clicks) = tokio::sync::mpsc::unbounded_channel::<MenuId>();
-        // Runs inside the tray window's message handler on the UI thread: just hand it over.
+        let (sender, mut presses) = tokio::sync::mpsc::unbounded_channel::<Press>();
+        let clicks = sender.clone();
+        // Both run inside the tray window's message handler on the UI thread: just hand it over.
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-            let _ = sender.send(event.id);
+            let press = match event.id.as_ref() {
+                STOP => Press::Stop,
+                OPEN => Press::Open,
+                QUIT => Press::Quit,
+                _ => return,
+            };
+            let _ = sender.send(press);
         })));
+        if cfg!(windows) {
+            TrayIconEvent::set_event_handler(Some(move |event| {
+                if let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } = event
+                {
+                    let _ = clicks.send(Press::Open);
+                }
+            }));
+        }
         cx.set_global(Tray {
-            icon: None,
-            #[cfg(windows)]
-            icon_id: ICON_RESOURCE,
+            shown: None,
             target: None,
         });
         cx.spawn(async move |cx| {
-            while let Some(id) = clicks.recv().await {
-                cx.update(|cx| clicked(&id, cx));
+            while let Some(press) = presses.recv().await {
+                cx.update(|cx| pressed(&press, cx));
             }
         })
         .detach();
     }
 
-    fn clicked(id: &MenuId, cx: &mut App) {
+    fn pressed(press: &Press, cx: &mut App) {
         let Some((workspace, window)) = cx.try_global::<Tray>().and_then(|t| t.target.clone())
         else {
             return;
         };
         // The window may have closed meanwhile; nothing to act on then.
-        if id == STOP {
-            let _ = workspace.update(cx, Workspace::stop_running_timer);
-        } else if id == OPEN {
-            let _ = window.update(cx, |_, window, _| window.activate_window());
+        match press {
+            Press::Stop => {
+                let _ = workspace.update(cx, Workspace::stop_running_timer);
+            }
+            Press::Open => {
+                let _ = window.update(cx, |_, window, cx| front::bring(window, cx));
+            }
+            Press::Quit => cx.quit(),
         }
     }
 
@@ -95,75 +120,75 @@ mod system {
         if !cx.has_global::<Tray>() {
             return Ok(());
         }
-        #[cfg(windows)]
-        let wanted = wanted_icon(cx);
-        let tray = cx.global_mut::<Tray>();
-        let Some(running) = running else {
-            tray.icon = None;
-            tray.target = None;
-            return Ok(());
-        };
-        tray.target = Some((workspace, window));
-        if tray.icon.is_none() {
-            match build() {
-                Ok(icon) => {
-                    tray.icon = Some(icon);
-                    // As built: a second timer's icon must get the theme's ink again.
-                    #[cfg(windows)]
-                    {
-                        tray.icon_id = ICON_RESOURCE;
-                    }
-                }
-                // A shell that refuses the icon once will refuse it again: report it once, stop
-                // trying.
-                Err(error) => {
-                    cx.remove_global::<Tray>();
-                    return Err(error);
-                }
-            }
-        }
-        let Some(icon) = &tray.icon else {
-            return Ok(());
-        };
-        #[cfg(windows)]
-        if tray.icon_id != wanted
-            && let Ok(image) = Icon::from_resource(wanted, None)
-            && icon.set_icon(Some(image)).is_ok()
-        {
-            // A theme change swaps the icon; a shell that refuses keeps the old one.
-            tray.icon_id = wanted;
-        }
-        #[cfg(target_os = "macos")]
-        icon.set_title(Some(&running.brief));
-        let tooltip: String = running.full.chars().take(TOOLTIP_MAX).collect();
-        let shown = icon.set_tooltip(Some(tooltip)).map_err(|e| e.to_string());
+        let shown = change(cx.global_mut::<Tray>(), running, (workspace, window));
+        // A shell that refuses once will refuse again: report it once, stop trying.
         if shown.is_err() {
             cx.remove_global::<Tray>();
         }
         shown
     }
 
-    /// The taskbar's theme is the app's: light taskbar, dark ink, and the other way round.
-    #[cfg(windows)]
-    fn wanted_icon(cx: &App) -> u16 {
-        if crate::theme::palette(cx).mode == crate::theme::Mode::Light {
-            TRAY_DARK
-        } else {
-            TRAY_LIGHT
+    fn change(
+        tray: &mut Tray,
+        running: Option<&Running>,
+        target: (WeakEntity<Workspace>, AnyWindowHandle),
+    ) -> Result<(), String> {
+        tray.target = Some(target);
+        // A Mac keeps a closed app in its Dock: its menu bar is for the timer alone.
+        if cfg!(target_os = "macos") && running.is_none() {
+            tray.shown = None;
+            return Ok(());
+        }
+        if tray.shown.is_none() {
+            tray.shown = Some(build().map_err(|error| error.to_string())?);
+        }
+        let Some(shown) = &tray.shown else {
+            return Ok(());
+        };
+        shown.stop.set_enabled(running.is_some());
+        #[cfg(target_os = "macos")]
+        shown
+            .icon
+            .set_title(running.map(|running| running.brief.as_str()));
+        let text = running.map_or("Loomis", |running| &running.full);
+        let tooltip: String = text.chars().take(TOOLTIP_MAX).collect();
+        let set = shown.icon.set_tooltip(Some(tooltip));
+        set.map_err(|error| error.to_string())
+    }
+
+    /// `workspace` is closed: someone signed out, or opened another one.
+    pub(super) fn forget(workspace: &WeakEntity<Workspace>, cx: &mut App) {
+        if cx.has_global::<Tray>() {
+            let tray = cx.global_mut::<Tray>();
+            if (tray.target.as_ref()).is_some_and(|(known, _)| known == workspace) {
+                (tray.shown, tray.target) = (None, None);
+            }
         }
     }
 
-    fn build() -> Result<TrayIcon, String> {
+    /// The workspace that can go on without `window`, as the tray or the Dock leads back to it.
+    pub(super) fn stands_for(window: AnyWindowHandle, cx: &App) -> Option<WeakEntity<Workspace>> {
+        let tray = cx.try_global::<Tray>()?;
+        let (workspace, its) = tray.target.as_ref()?;
+        let leads_back = tray.shown.is_some() || cfg!(target_os = "macos");
+        (leads_back && *its == window).then(|| workspace.clone())
+    }
+
+    fn build() -> Result<Shown, Box<dyn std::error::Error>> {
+        let stop = MenuItem::with_id(STOP, "Stop timer", false, None);
         let menu = Menu::with_items(&[
-            &MenuItem::with_id(STOP, "Stop timer", true, None),
             &MenuItem::with_id(OPEN, "Open Loomis", true, None),
-        ])
-        .map_err(|e| e.to_string())?;
-        let tray = TrayIconBuilder::new().with_menu(Box::new(menu));
+            &stop,
+            &PredefinedMenuItem::separator(),
+            &MenuItem::with_id(QUIT, "Quit Loomis", true, None),
+        ])?;
+        let tray = TrayIconBuilder::new()
+            .with_menu(Box::new(menu))
+            .with_menu_on_left_click(cfg!(target_os = "macos"));
         #[cfg(windows)]
-        let tray =
-            tray.with_icon(Icon::from_resource(ICON_RESOURCE, None).map_err(|e| e.to_string())?);
-        tray.build().map_err(|e| e.to_string())
+        let tray = tray.with_icon(Icon::from_resource(ICON_RESOURCE, None)?);
+        let icon = tray.build()?;
+        Ok(Shown { icon, stop })
     }
 }
 
@@ -175,8 +200,8 @@ pub(crate) fn install(cx: &mut App) {
     let _ = cx;
 }
 
-/// Shows what the timer says while one runs, and removes it with `None`. Does
-/// nothing unless `install` ran.
+/// Shows Loomis there for `workspace`, with what the timer says while one runs. Does nothing
+/// unless `install` ran.
 pub(crate) fn show(
     running: Option<&Running>,
     workspace: WeakEntity<Workspace>,
@@ -190,4 +215,29 @@ pub(crate) fn show(
         let _ = (running, workspace, window, cx);
         Ok(())
     }
+}
+
+pub(crate) fn forget(workspace: &WeakEntity<Workspace>, cx: &mut App) {
+    #[cfg(any(windows, target_os = "macos"))]
+    system::forget(workspace, cx);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = (workspace, cx);
+}
+
+/// Someone closes `window`: puts it away if Loomis goes on without it, and says so.
+pub(crate) fn takes(window: &mut Window, cx: &mut App) -> bool {
+    #[cfg(any(windows, target_os = "macos"))]
+    let workspace = system::stands_for(window.window_handle(), cx);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let workspace: Option<WeakEntity<Workspace>> = None;
+    // The workspace may be closing at this moment.
+    let stays = workspace.is_some_and(|workspace| {
+        workspace
+            .update(cx, |this, cx| this.closed(window, cx))
+            .unwrap_or(false)
+    });
+    if stays {
+        front::put_away(window, cx);
+    }
+    stays
 }

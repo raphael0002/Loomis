@@ -7,33 +7,38 @@ use std::{cell::Cell, rc::Rc};
 
 use client::CallPrefs;
 use gpui_kit::{
-    App, Bounds, Context, Div, FontWeight, Pixels, Point, SharedString, Size, Stateful, WeakEntity,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, point,
-    prelude::*,
+    AnyWindowHandle, App, Bounds, Context, Div, Entity, FontWeight, Pixels, Point, SharedString,
+    Size, Stateful, Task, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
+    WindowOptions, base::Root, div, point, prelude::*, transparent_black,
 };
+
+#[cfg(windows)]
+use raw_window_handle::HasWindowHandle;
 
 use super::super::{
     Workspace,
     people::kit::{self, Press},
     sidebar::tip,
 };
+#[cfg(windows)]
+use crate::unseen;
 use crate::{
     chrome,
     icons::Icon,
     scale::px,
-    theme::Palette,
+    theme::{self, Palette},
     ui::{
         self,
         tokens::{self, PageColors},
     },
 };
 
-/// Free around the card of such a window, for its shadow; in design px, like all here.
-pub(super) const AROUND: f32 = 12.;
+/// Between two cards in one such window; in design px, like all here.
+pub(super) const BETWEEN: f32 = 8.;
 /// The line on top of a card.
 pub(super) const TOP: f32 = 24.;
 /// From the edges of the screen.
-const EDGE: f32 = 6.;
+const EDGE: f32 = 16.;
 
 pub(super) trait Beside: 'static {
     fn workspace(&self) -> &WeakEntity<Workspace>;
@@ -104,6 +109,31 @@ pub(super) fn options(
     }
 }
 
+/// Opens such a window. The view that gpui puts around every other one paints the page's colour
+/// over all of the window; here only the cards show.
+pub(super) fn open<V: Render>(
+    options: WindowOptions,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> Task<gpui_kit::Result<AnyWindowHandle>> {
+    let opens = cx.open_window(options, |window, cx| {
+        theme::follow(window, cx);
+        let view = build(window, cx);
+        cx.new(|cx| Root::new(view, window, cx).bg(transparent_black()))
+    });
+    cx.spawn(async move |cx| {
+        let opened = opens.await?;
+        #[cfg(windows)]
+        if let Ok(Some(handle)) = opened.update(cx, |_, window, _| {
+            let handle = HasWindowHandle::window_handle(window).ok();
+            handle.map(|handle| handle.as_raw())
+        }) {
+            unseen::bare(handle);
+        }
+        Ok(opened.into())
+    })
+}
+
 /// The nearest place to `at` where all of `room` is in `free`.
 fn within(at: Point<Pixels>, room: Size<Pixels>, free: Bounds<Pixels>) -> Point<Pixels> {
     let last = free.bottom_right() - point(room.width, room.height);
@@ -141,7 +171,8 @@ pub(super) fn keep_place<V: Beside>(
     .detach();
 }
 
-/// A card that floats over other programs. All of it that is no button moves it.
+/// A card that floats over other programs. All of it that is no button moves it. It has no shadow:
+/// its window is as large as the card, and would cut it off.
 pub(super) fn floating(p: &Palette) -> Div {
     let page = tokens::page(p.mode);
     div()
@@ -149,8 +180,7 @@ pub(super) fn floating(p: &Palette) -> Div {
         .rounded(px(16.))
         .bg(page.card)
         .border_1()
-        .border_color(page.b2)
-        .shadow(ui::hovered(p))
+        .border_color(page.b3)
         .flex()
         .flex_col()
         .child(chrome::drag_area())

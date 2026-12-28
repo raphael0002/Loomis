@@ -366,6 +366,13 @@ internal fun BellSheet(data: ChatData, onWriters: () -> Unit, onClosed: () -> Un
                     SheetRow("Until tomorrow") { mute(tomorrowMs(nowMs(), here.local)) }
                 }
             }
+            if (chat.calls && chat.joined) {
+                Part("Calls")
+                SheetRow("Calls ring", if (chat.quiet) "Not while this is muted" else null, turned = chat.rings) {
+                    haptics.toggle(!chat.rings)
+                    actions.send(Call.SetChatRings(chat.id, !chat.rings))
+                }
+            }
             val writers = data.writers
             if (writers != null) {
                 Part("Who can write")

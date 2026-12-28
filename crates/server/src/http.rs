@@ -20,7 +20,7 @@ use axum::{
     routing::{delete, get, post, put},
     serve::ListenerExt,
 };
-use domain::{CHAT_FILE_MAX_BYTES, UserId, WorkspaceId};
+use domain::{UserId, WorkspaceId};
 use protocol::{
     AuthConfig, EmailChoices, MAX_FRAME, Me, Provider, RefreshRequest, SignInNumber, SignInRequest,
     StatementRequest, Tokens,
@@ -34,7 +34,7 @@ use crate::{
     audit::By,
     auth::{self, AccountSheet, AuthError, OidcProvider},
     calls, db,
-    files::{self, Signer},
+    files::{self, FileStore, Signer},
     limit::{self, Limiter},
     notices,
     push::{self, Firebase},
@@ -59,6 +59,7 @@ pub(crate) struct AppState {
     http: reqwest::Client,
     pub(crate) hub: Arc<Hub>,
     pub(crate) signer: Arc<Signer>,
+    pub(crate) files: FileStore,
 }
 
 fn auth_routes(limit: Arc<Limiter>) -> Router<AppState> {
@@ -76,13 +77,30 @@ fn auth_routes(limit: Arc<Limiter>) -> Router<AppState> {
 
 /// Serves until `shutdown` resolves, then drains in-flight requests. Sign-in offers `providers`
 /// in order, the first being the default; none turns sign-in off. Without `firebase` no phone is
-/// notified, without `livekit` there are no voice channels.
+/// notified, without `livekit` there are no voice channels. Files are kept in the database.
 pub async fn serve(
     listener: TcpListener,
     pool: PgPool,
     providers: impl IntoIterator<Item = OidcProvider>,
     firebase: Option<Firebase>,
     livekit: Option<LiveKit>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let files = FileStore::database();
+    serve_with_files(
+        listener, pool, providers, firebase, livekit, files, shutdown,
+    )
+    .await
+}
+
+/// [`serve`], with what is in files kept in `files`.
+pub async fn serve_with_files(
+    listener: TcpListener,
+    pool: PgPool,
+    providers: impl IntoIterator<Item = OidcProvider>,
+    firebase: Option<Firebase>,
+    livekit: Option<LiveKit>,
+    files: FileStore,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
     let (news, committed) = push::queue();
@@ -96,11 +114,13 @@ pub async fn serve(
             livekit.map(Arc::new),
         )),
         signer: Arc::new(Signer::new()?),
+        files,
     };
-    let (auth_limit, sync_limit, files_limit, hooks_limit, api_limit, join_limit) = (
+    let (auth_limit, sync_limit, files_limit, views_limit, hooks_limit, api_limit, join_limit) = (
         Arc::new(per_client()),
         Arc::new(per_client()),
         Arc::new(per_client()),
+        Arc::new(views()),
         Arc::new(hooks()),
         Arc::new(per_client()),
         Arc::new(joins()),
@@ -113,7 +133,7 @@ pub async fn serve(
                 Arc::clone(&sync_limit),
                 limited,
             ));
-    let attachments = file_routes(Arc::clone(&files_limit));
+    let attachments = file_routes(Arc::clone(&files_limit), Arc::clone(&views_limit));
     let api = api_routes(Arc::clone(&api_limit));
     let hooks = hook_routes(Arc::clone(&hooks_limit));
     let join = join_routes(Arc::clone(&join_limit));
@@ -121,6 +141,7 @@ pub async fn serve(
         auth_limit,
         sync_limit,
         files_limit,
+        views_limit,
         hooks_limit,
         api_limit,
         join_limit,
@@ -135,6 +156,7 @@ pub async fn serve(
         }
     };
     let looking = voice::work(state.pool.clone(), Arc::clone(&state.hub));
+    let filing = files::work(state.files.clone(), state.pool.clone());
     let calling = calls::work(state.pool.clone(), Arc::clone(&state.hub));
     let telling = status::work(state.pool.clone(), Arc::clone(&state.hub));
     let (pool, hub) = (state.pool.clone(), Arc::clone(&state.hub));
@@ -173,18 +195,24 @@ pub async fn serve(
         never = looking => match never {},
         never = calling => match never {},
         never = telling => match never {},
+        never = filing => match never {},
     }
 }
 
-/// The routes of attachments, under the per-client limit.
-fn file_routes(limit: Arc<Limiter>) -> Router<AppState> {
-    // The body limit refuses a larger upload before it is read; other than for chat, less fits.
-    Router::new()
+/// The routes of files. Looking at them has a limit of its own, as one page may show many.
+fn file_routes(limit: Arc<Limiter>, views: Arc<Limiter>) -> Router<AppState> {
+    // An upload is read piece by piece, and stops by itself at what its workspace allows.
+    let changes = Router::new()
         .route("/attachments", post(files::upload))
         .route("/attachments/{id}/link", get(files::link))
         .route("/files/{id}", get(files::download))
-        .layer(DefaultBodyLimit::max(CHAT_FILE_MAX_BYTES))
-        .route_layer(middleware::from_fn_with_state(limit, limited))
+        .route_layer(middleware::from_fn_with_state(limit, limited));
+    Router::new()
+        .route("/attachments/{id}/file", get(files::file))
+        .route("/attachments/{id}/copy", get(files::copy))
+        .route("/attachments/{id}/details", get(files::details))
+        .route_layer(middleware::from_fn_with_state(views, limited))
+        .merge(changes)
 }
 
 /// The routes of the public API, of the app's Settings and of its People page, under the per-client limit.
@@ -230,9 +258,14 @@ fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
             "/workspaces/{workspace}/email",
             get(crate::settings::email_choices).put(crate::settings::choose_email),
         )
+        .route(
+            "/workspaces/{workspace}/file-settings",
+            get(files::settings).put(files::change_settings),
+        )
         .route("/push-device", put(push::register).delete(push::unregister))
         .route("/voice/join", post(voice::join))
         .route("/voice/moderate", post(voice::moderate))
+        .route("/voice/show", post(voice::show))
         .route("/calls/ring", post(calls::ring))
         .route("/calls/stop", post(calls::stop))
         .route("/calls/answer", post(calls::answer))
@@ -278,6 +311,11 @@ fn per_client() -> Limiter {
     Limiter::new(120, 2)
 }
 
+/// A page full of pictures asks for dozens at once, for each of the people behind one address.
+fn views() -> Limiter {
+    Limiter::new(1_200, 40)
+}
+
 /// GitHub delivers every workspace's hooks from a few shared addresses and does not retry a
 /// refused delivery on its own, so the bucket is wide; with the body cap it still bounds what a
 /// burst holds in memory (200 x 2 MB, and the few large ones `github` lets in).
@@ -306,7 +344,7 @@ async fn limited(
 }
 
 /// Every minute: forget refilled rate-limit buckets. Every hour: purge dead sessions.
-async fn housekeeping(pool: PgPool, limiters: [Arc<Limiter>; 6]) -> std::convert::Infallible {
+async fn housekeeping(pool: PgPool, limiters: [Arc<Limiter>; 7]) -> std::convert::Infallible {
     const SWEEP: Duration = Duration::from_secs(60);
     const SWEEPS_PER_PURGE: u32 = 60;
     let mut ticks = tokio::time::interval(SWEEP);

@@ -86,6 +86,14 @@ pub(crate) fn enter<E: IntoElement + 'static>(
     child.with_animation(id, Animation::new(ENTER).with_easing(ease_standard), style)
 }
 
+/// Fades in once, where nothing may move: a window that is no larger than what it shows.
+pub(crate) fn fade(
+    id: impl Into<ElementId>,
+    child: impl IntoElement + 'static,
+) -> gpui_kit::AnimationElement<gpui_kit::Div> {
+    enter(id, div().child(child), Styled::opacity)
+}
+
 /// A screen arriving: fades in from 70 % while rising `rise` pixels.
 pub(crate) fn fade_rise(
     id: impl Into<ElementId>,

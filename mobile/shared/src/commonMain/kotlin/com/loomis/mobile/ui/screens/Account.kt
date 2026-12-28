@@ -18,13 +18,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Call
+import com.loomis.mobile.core.Event
+import com.loomis.mobile.core.Looked
 import com.loomis.mobile.ui.model.EmailChoices
 import com.loomis.mobile.ui.model.Link
 import com.loomis.mobile.ui.parts.Alerts
@@ -42,6 +47,7 @@ import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SheetRows
+import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.LocalHaptics
@@ -49,6 +55,7 @@ import com.loomis.mobile.ui.theme.Look
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.type
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
@@ -58,6 +65,8 @@ internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
     val haptics = LocalHaptics.current
     val colors = LoomisTheme.colors
     var asking by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    var looked by remember { mutableStateOf("Whether a newer Loomis is out") }
     if (asking) {
         return Confirm(
             if (session.waiting == 1) "1 change is not sent yet" else "${session.waiting} changes are not sent yet",
@@ -104,12 +113,61 @@ internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
                     alerts.turn(!alerts.on)
                 }
             }
+            val calls = actions.loomis.calls.collectAsStateWithLifecycle().value
+            if (calls != null && actions.loomis.chats.collectAsStateWithLifecycle().value?.voice == true) {
+                SheetRow("Let calls ring", calls.ringsFrom.said) {
+                    go.open(Over.RingsFrom)
+                    close()
+                }
+            }
             SheetRow("Email", "What you get when you have not read it here") {
                 go.open(Over.Email)
                 close()
             }
+            SheetRow("Check for updates", looked) {
+                if (looked == LOOKING) return@SheetRow
+                haptics.tick()
+                looked = LOOKING
+                scope.launch {
+                    val reply = actions.loomis.call(Call.LookForUpdate)
+                    val found = reply.read(Looked.serializer())
+                    val newer = found?.newer
+                    looked = reply.error ?: "This is the newest one, ${found?.running}"
+                    if (newer != null) {
+                        go.open(Over.Update(newer))
+                        close()
+                    }
+                }
+            }
             SheetRow("Server", session.server.substringAfter("://"), session.link.said, onClick = null)
             SheetRow("Sign out", color = colors.bad.text) { if (session.waiting > 0) asking = true else actions.send(Call.SignOut) }
+        }
+    }
+}
+
+private const val LOOKING = "Looking…"
+
+/** Offers a newer version now or later. However it closes, it does not come by itself again today. */
+@Composable
+internal fun UpdateSheet(found: Event.Update, onClosed: () -> Unit) {
+    val actions = LocalActions.current
+    val browser = LocalUriHandler.current
+    val colors = LoomisTheme.colors
+    val closed = {
+        actions.send(Call.PutOffUpdate(found.version))
+        onClosed()
+    }
+    Sheet("Loomis ${found.version} is out", closed) { close ->
+        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
+            Text(
+                "Your phone downloads it. Open the file once it is there: it takes the place of this version, and you stay signed in.",
+                Modifier.padding(start = 2.dp, bottom = 8.dp),
+                colors.text2,
+                style = type(15.5f, line = 1.5f),
+            )
+            MainButton("Update now", { browser.openUri(found.file); close() })
+            WideButton("Later", close)
+            WideButton("What’s new", { browser.openUri(found.page) }, outline = true)
         }
     }
 }

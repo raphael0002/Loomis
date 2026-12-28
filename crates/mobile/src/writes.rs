@@ -15,10 +15,11 @@ use crate::{
 };
 
 mod chat;
+mod people;
 mod time;
 
 pub(crate) use chat::{
-    create_channel, draft, file_message, may_upload, open_direct, read_chat, save_draft,
+    belong, create_channel, draft, file_message, may_upload, open_direct, read_chat, save_draft,
     task_from_message,
 };
 
@@ -140,6 +141,10 @@ pub(crate) fn ops(engine: &Engine, call: Call) -> Result<Vec<Op>, String> {
         | Call::SetRingsFrom { .. }
         | Call::SetWriters { .. }
         | Call::NotifyChat { .. }) => chat::ops(&model, &view, call)?,
+        call @ (Call::SetChannelMember { .. }
+        | Call::SetManager { .. }
+        | Call::KeepOut(_)
+        | Call::LetIn { .. }) => people::ops(&model, &view, call)?,
         other => time::ops(&model, &view, other)?,
     })
 }

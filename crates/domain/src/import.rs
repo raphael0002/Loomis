@@ -48,9 +48,8 @@ impl Record {
     }
 }
 
-/// A CSV text as records: the first row names the columns, quoted fields may hold commas,
-/// doubled quotes and newlines, and a byte-order mark is skipped.
-pub fn parse_records(text: &str) -> Result<Vec<Record>, DomainError> {
+/// The rows of a CSV text with the line each starts on, and whether it ended within quotes.
+fn read_rows(text: &str, comma: char) -> (Vec<(usize, Vec<String>)>, bool) {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut rows: Vec<(usize, Vec<String>)> = Vec::new();
     let mut at = 1;
@@ -69,7 +68,7 @@ pub fn parse_records(text: &str) -> Result<Vec<Record>, DomainError> {
                 quoted = !quoted;
                 seen = true;
             }
-            ',' if !quoted => {
+            c if c == comma && !quoted => {
                 row.push(std::mem::take(&mut field));
                 seen = true;
             }
@@ -90,12 +89,33 @@ pub fn parse_records(text: &str) -> Result<Vec<Record>, DomainError> {
             }
         }
     }
-    if quoted {
-        return Err(DomainError::InvalidExport);
-    }
     if seen || !field.is_empty() || !row.is_empty() {
         row.push(field);
         rows.push((at, row));
+    }
+    (rows, quoted)
+}
+
+/// The rows of a CSV text, to look at: what it separates its fields by is taken from its first
+/// line, and a text cut off anywhere is read as far as it goes.
+pub fn csv_rows(text: &str) -> Vec<Vec<String>> {
+    let first = text.lines().next().unwrap_or_default();
+    let count = |comma: &char| first.matches(*comma).count();
+    // The last of equals wins: the comma, when nothing else is clear.
+    let comma = [';', '\t', ',']
+        .into_iter()
+        .max_by_key(count)
+        .unwrap_or(',');
+    let (rows, _) = read_rows(text, comma);
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
+/// A CSV text as records: the first row names the columns, quoted fields may hold commas,
+/// doubled quotes and newlines, and a byte-order mark is skipped.
+pub fn parse_records(text: &str) -> Result<Vec<Record>, DomainError> {
+    let (rows, open) = read_rows(text, ',');
+    if open {
+        return Err(DomainError::InvalidExport);
     }
     let mut rows = rows.into_iter();
     let Some((_, header)) = rows.next() else {

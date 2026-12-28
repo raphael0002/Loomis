@@ -1,21 +1,15 @@
 //! The composer under a conversation and under a thread, with a draft for each, and the field a
 //! sent message is changed in (`Inbox.dc.html:192-199`).
-use std::{
-    cell::RefCell,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{cell::RefCell, path::PathBuf};
 
-use client::{Connection, Draft};
+use client::{Connection, Draft, FileSource, NewFile};
 use domain::{
-    AttachmentId, CHAT_FILE_MAX_BYTES, ChannelId, FILES_PER_MESSAGE_MAX, IssueId, MessageId,
-    PROGRAM_HEAD, Presence, SHOUT_ASKS_ABOVE, Shout, UserId, is_program, mention_handle,
-    mention_handles, message_text,
+    AttachmentId, ChannelId, FILES_PER_MESSAGE_MAX, IssueId, MessageId, Presence, SHOUT_ASKS_ABOVE,
+    Shout, UserId, attachment_name, mention_handle, mention_handles, message_text,
 };
 use gpui_kit::{
-    AnyElement, App, BoxShadow, ClipboardEntry, ClipboardItem, Div, Entity, FocusHandle, Focusable,
-    FontWeight, Image, ImageFormat, PathPromptOptions, Role, SharedString, Subscription, Task,
-    Toggled, Window,
+    AnyElement, App, BoxShadow, ClipboardItem, Div, Entity, FocusHandle, Focusable, FontWeight,
+    PathPromptOptions, Role, SharedString, Subscription, Task, Toggled, Window,
     component::{
         Disableable as _,
         input::{InputEvent, TextareaState},
@@ -45,6 +39,7 @@ use crate::{
     },
     views::{
         confirm::{self, Question},
+        files::{NO_FOLDERS, on_clipboard, on_disk, percent},
         mention,
         people::kit,
         planning::{issue_key, moment, size_text},
@@ -54,9 +49,6 @@ use crate::{
 
 /// A channel, or a thread in it: each keeps its own draft.
 pub(in crate::views) type Place = (ChannelId, Option<MessageId>);
-
-/// A picture larger than this is sent without being kept to draw.
-const DRAWN_MAX: usize = 12 * 1024 * 1024;
 
 pub(super) struct Composer {
     pub(super) input: Entity<TextareaState>,
@@ -80,25 +72,27 @@ pub(super) struct Reply {
 }
 
 /// A file on its way to the server, before its message is.
+impl Composer {
+    pub(super) fn sending(&self) -> usize {
+        let going = |file: &&Upload| matches!(file.state, Progress::Sending(_));
+        self.files.iter().filter(going).count()
+    }
+}
+
 struct Upload {
     key: Uuid,
     name: String,
     size: Option<u64>,
     /// Where it is read from; nowhere for one that is there already.
-    source: Option<Source>,
+    source: Option<FileSource>,
     state: Progress,
     /// Reads and sends it; a cross stops it.
     run: Option<Task<()>>,
 }
 
-#[derive(Clone)]
-enum Source {
-    File(PathBuf),
-    Pasted(Arc<Image>),
-}
-
 enum Progress {
-    Sending,
+    /// So much of it is there, from 0 to 100.
+    Sending(u64),
     Ready(AttachmentId),
     Failed(String),
 }
@@ -107,51 +101,6 @@ enum Progress {
 pub(super) struct Edit {
     pub(super) input: Entity<TextareaState>,
     _events: Subscription,
-}
-
-/// The format of a picture Loomis can draw, by its ending.
-pub(super) fn picture_format(name: &str) -> Option<ImageFormat> {
-    Some(match message::ending(name).as_str() {
-        "PNG" => ImageFormat::Png,
-        "JPG" | "JPEG" => ImageFormat::Jpeg,
-        "GIF" => ImageFormat::Gif,
-        "WEBP" => ImageFormat::Webp,
-        "BMP" => ImageFormat::Bmp,
-        _ => return None,
-    })
-}
-
-/// The file at `path`, whole; or why it cannot be sent.
-fn read_file(name: &str, path: &Path) -> Result<Vec<u8>, String> {
-    let unreadable = |_| "it could not be read".to_owned();
-    let size = std::fs::metadata(path).map_err(unreadable)?.len();
-    if size > u64::try_from(CHAT_FILE_MAX_BYTES).unwrap_or(u64::MAX) {
-        return Err("files can be at most 50 MB".to_owned());
-    }
-    let bytes = std::fs::read(path).map_err(unreadable)?;
-    checked(name, bytes)
-}
-
-fn checked(name: &str, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
-    if bytes.is_empty() {
-        Err("it is empty".to_owned())
-    } else if is_program(name, &bytes[..bytes.len().min(PROGRAM_HEAD)]) {
-        Err("programs cannot be sent".to_owned())
-    } else {
-        Ok(bytes)
-    }
-}
-
-fn refusal(error: &client::AuthError) -> String {
-    use client::AuthError;
-    match error {
-        AuthError::Server(413) => "files can be at most 50 MB".to_owned(),
-        AuthError::Server(403 | 404) => "you cannot add files here".to_owned(),
-        AuthError::Server(415) => "this kind of file cannot be sent".to_owned(),
-        AuthError::Server(401) => "your session is being renewed, try again".to_owned(),
-        AuthError::Http(_) => "the server could not be reached".to_owned(),
-        other => other.to_string(),
-    }
 }
 
 /// The handles in `text` that are drawn as mentions: in code or an address they are only words.
@@ -413,7 +362,7 @@ impl Workspace {
         for file in &composer.files {
             match file.state {
                 Progress::Ready(id) => files.push(id),
-                Progress::Sending => {
+                Progress::Sending(_) => {
                     self.show_toast("Your files are still on their way.", cx);
                     return None;
                 }
@@ -628,7 +577,7 @@ impl Workspace {
             };
             // The window may be gone; nothing to attach to then.
             let _ = this.update_in(cx, |this, window, cx| {
-                this.attach_paths(place, paths, window, cx);
+                this.attach_paths(place, &paths, window, cx);
             });
         })
         .detach();
@@ -637,24 +586,21 @@ impl Workspace {
     pub(super) fn attach_paths(
         &mut self,
         place: Place,
-        paths: Vec<PathBuf>,
+        paths: &[PathBuf],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let files = paths.into_iter().map(|path| {
-            let name = path.file_name().map_or_else(
-                || "file".to_owned(),
-                |name| name.to_string_lossy().into_owned(),
-            );
-            (name, Source::File(path))
-        });
-        self.attach_files(place, files.collect(), window, cx);
+        let files = on_disk(paths);
+        if files.is_empty() {
+            return self.show_toast(NO_FOLDERS, cx);
+        }
+        self.attach_files(place, files, window, cx);
     }
 
     fn attach_files(
         &mut self,
         place: Place,
-        files: Vec<(String, Source)>,
+        files: Vec<(String, FileSource)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -670,7 +616,7 @@ impl Workspace {
                 name,
                 size: None,
                 source: Some(source),
-                state: Progress::Sending,
+                state: Progress::Sending(0),
                 run: None,
             });
         }
@@ -699,47 +645,37 @@ impl Workspace {
         let (name, Some(source)) = (file.name.clone(), file.source.clone()) else {
             return;
         };
+        let id = AttachmentId::from_uuid(key);
+        let file = NewFile {
+            id,
+            name: attachment_name(&name),
+            source,
+        };
+        let mut going = self.engine.send_file(AttachTo::Channel(place.0), file);
         let run = cx.spawn(async move |this, cx| {
-            let named = name.clone();
-            let read = cx.background_executor().spawn(async move {
-                match source {
-                    Source::File(path) => read_file(&named, &path),
-                    Source::Pasted(image) => checked(&named, image.bytes.clone()),
-                }
-            });
-            let bytes = read.await;
-            let sent = this.update(cx, |this, cx| {
-                cx.notify();
-                let file = this.file(place, key)?;
-                let bytes = match bytes {
-                    Ok(bytes) => bytes,
-                    Err(reason) => {
-                        file.state = Progress::Failed(reason);
-                        return None;
+            while going.sent.changed().await.is_ok() {
+                let so_far = *going.sent.borrow_and_update();
+                let known = this.update(cx, |this, cx| {
+                    if let Some(file) = this.file(place, key) {
+                        let part = percent(so_far.bytes, so_far.of);
+                        if !matches!(file.state, Progress::Sending(shown) if shown == part) {
+                            file.state = Progress::Sending(part);
+                            cx.notify();
+                        }
+                        file.size = so_far.of;
                     }
-                };
-                file.size = u64::try_from(bytes.len()).ok();
-                let kind = picture_format(&name).filter(|_| bytes.len() <= DRAWN_MAX);
-                let image = kind.map(|kind| Arc::new(Image::from_bytes(kind, bytes.clone())));
-                let to = AttachTo::Channel(place.0);
-                Some((this.engine.upload(to, name, bytes), image))
-            });
-            let Ok(Some((sent, image))) = sent else {
-                return;
+                });
+                if known.is_err() {
+                    return;
+                }
+            }
+            let state = match going.done.await {
+                Some(Ok(())) => Progress::Ready(id),
+                Some(Err(error)) => Progress::Failed(error.to_string()),
+                None => Progress::Failed("Loomis was stopped".to_owned()),
             };
-            let outcome = sent.await;
             // The window may have closed meanwhile; a file with no message goes away by itself.
             let _ = this.update(cx, |this, cx| {
-                let state = match outcome {
-                    Ok(Ok(id)) => {
-                        if let (Some(chat), Some(image)) = (&mut this.chat, image) {
-                            chat.pictures.insert(id, image);
-                        }
-                        Progress::Ready(id)
-                    }
-                    Ok(Err(error)) => Progress::Failed(refusal(&error)),
-                    Err(_) => Progress::Failed("Loomis was stopped".to_owned()),
-                };
                 if let Some(file) = this.file(place, key) {
                     file.state = state;
                 }
@@ -747,7 +683,7 @@ impl Workspace {
             });
         });
         if let Some(file) = self.file(place, key) {
-            file.state = Progress::Sending;
+            file.state = Progress::Sending(0);
             file.run = Some(run);
         }
         cx.notify();
@@ -791,29 +727,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let mut files = Vec::new();
-        for entry in item.entries() {
-            match entry {
-                ClipboardEntry::Image(image) => {
-                    let ending = match image.format {
-                        ImageFormat::Jpeg => "jpg",
-                        ImageFormat::Gif => "gif",
-                        ImageFormat::Webp => "webp",
-                        ImageFormat::Bmp => "bmp",
-                        _ => "png",
-                    };
-                    let source = Source::Pasted(Arc::new(image.clone()));
-                    files.push((format!("Screenshot.{ending}"), source));
-                }
-                ClipboardEntry::ExternalPaths(paths) => {
-                    let paths = paths.paths().to_vec();
-                    self.attach_paths(place, paths, window, cx);
-                    return true;
-                }
-                // Programs put a picture beside the text they copy; the text is meant.
-                ClipboardEntry::String(_) => return false,
-            }
-        }
+        let files = on_clipboard(item);
         let any = !files.is_empty();
         if any {
             self.attach_files(place, files, window, cx);
@@ -1441,13 +1355,13 @@ fn chip(place: Place, file: &Upload, p: &Palette, cx: &mut Context<Workspace>) -
     let (key, name) = (file.key, file.name.clone());
     let size = file.size.map(size_text);
     let (line, ink) = match &file.state {
-        // ponytail: the client says only when a file is there, so no part done can be shown.
-        Progress::Sending => ("Uploading…".to_owned(), page.mu),
+        Progress::Sending(0) => ("Uploading…".to_owned(), page.mu),
+        Progress::Sending(percent) => (format!("Uploading, {percent}%"), page.mu),
         Progress::Ready(_) => (size.unwrap_or_default(), page.mu),
         Progress::Failed(reason) => (format!("Not sent: {reason}"), page.bad_fg),
     };
     let tile = match file.state {
-        Progress::Sending => div()
+        Progress::Sending(_) => div()
             .size(px(28.))
             .flex_none()
             .flex()

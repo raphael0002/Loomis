@@ -8,7 +8,7 @@ use client::{
     address, cache_path, forget, keep_fresh, prefs_path,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, App, Div, Entity, FocusHandle, FontWeight, Role, SharedString,
+    Animation, AnimationExt as _, Div, Entity, FocusHandle, FontWeight, Role, SharedString,
     Subscription, Task, TimedTransformation, Transformation, Window,
     component::{
         Sizable as _,
@@ -31,6 +31,7 @@ mod film;
 mod showcase;
 
 use crate::{
+    front,
     icons::Icon,
     links, motion,
     paths::save_server,
@@ -215,7 +216,7 @@ impl Shell {
                 }
                 let followed = this.update_in(cx, |this, window, cx| {
                     if left.is_some() {
-                        to_front(window, cx);
+                        front::bring(window, cx);
                     }
                     if let Some(links::Left::Page(link)) = left {
                         let link = Some(link);
@@ -558,7 +559,7 @@ impl Shell {
             self.revoke(tokens.access_token);
             return self.show_sign_in(Some(no_place(&me.closed)), window, cx);
         };
-        to_front(window, cx);
+        front::bring(window, cx);
         let last = LastSession {
             workspace: workspace.id,
             user: me.user,
@@ -658,13 +659,6 @@ fn no_place(closed: &[ClosedWorkspace]) -> SharedString {
         why.extend([" \u{201c}", &first.reason, "\u{201d}"]);
     }
     why.into()
-}
-
-/// Brings the window in front of the browser. Windows may only flash it in the taskbar; on a Mac
-/// the app has to come forward too.
-fn to_front(window: &Window, cx: &App) {
-    cx.activate(true);
-    window.activate_window();
 }
 
 fn no_answer(server: &str, answered: bool) -> SharedString {

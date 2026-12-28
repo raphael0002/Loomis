@@ -27,12 +27,12 @@ use super::{
         workspaces::SubmitWorkspace,
     },
     Why, bar,
-    beside::{self, AROUND, Beside, Corner, tell},
+    beside::{self, BETWEEN, Beside, Corner, tell},
     online,
     seat::Rung,
 };
 use crate::{
-    busy,
+    busy, front,
     icons::Icon,
     keys::hint,
     motion,
@@ -43,6 +43,7 @@ use crate::{
         self,
         tokens::{self, FOCUS_RING, PageColors},
     },
+    unseen,
 };
 
 /// More who call at once are a number.
@@ -111,7 +112,7 @@ fn height(cards: usize, answers: bool, more: bool) -> f32 {
             0.
         },
     );
-    cards * (CARD + AROUND) + AROUND + answers * ANSWER + if more { MORE } else { 0. }
+    cards * (CARD + BETWEEN) - BETWEEN + answers * ANSWER + if more { MORE } else { 0. }
 }
 
 /// Why somebody could not be called.
@@ -286,8 +287,7 @@ impl Workspace {
                     Ok(Ok(())) => {
                         this.go_in(channel, cx);
                         this.open_channel(channel, window, cx);
-                        cx.activate(true);
-                        window.activate_window();
+                        front::bring(window, cx);
                     }
                     Ok(Err(AuthError::Server(_))) => this.show_toast("That call is over", cx),
                     _ => this.show_toast(Why::Offline.text(), cx),
@@ -308,8 +308,7 @@ impl Workspace {
             // Loomis may be closing.
             let _ = main.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |this, cx| this.open_channel(channel, window, cx));
-                cx.activate(true);
-                window.activate_window();
+                front::bring(window, cx);
             });
         });
         shows.detach();
@@ -519,7 +518,8 @@ impl Workspace {
                 RingState::NoAnswer | RingState::Unknown => "No answer".to_owned(),
             };
             let live = matches!(ring.state, RingState::Ringing | RingState::Accepted);
-            (ring.user, Rung { text, live })
+            let again = model.ring_again_at(ring.user).map(moment);
+            (ring.user, Rung { text, live, again })
         });
         going.collect()
     }
@@ -565,8 +565,7 @@ impl Workspace {
         let room = (self.cards_size(), answers);
         let options = beside::options(room, self.prefs.calls().cards_at, Corner::Top, window, cx);
         let workspace = cx.entity();
-        let opens = gpui_kit::open_window(options, cx, move |window, cx| {
-            theme::follow(window, cx);
+        let opens = beside::open(options, cx, move |window, cx| {
             cx.new(|cx| Cards::new(&workspace, window, cx))
         });
         cx.spawn(async move |this, cx| {
@@ -578,7 +577,11 @@ impl Workspace {
                 {
                     let text = format!("{} {}", card.who.name, card.does);
                     let in_app = format!("{text}. {} answers.", hint("Ctrl+Enter"));
-                    notify(text, in_app, cx);
+                    if this.screen_is_seen() {
+                        this.show_toast(in_app, cx);
+                    } else {
+                        notify(text, in_app, cx);
+                    }
                 }
                 // Whoever stopped ringing while it opened needs no card.
                 cx.notify();
@@ -612,7 +615,7 @@ fn doubt(model: &client::Model, user: UserId) -> Option<Question> {
 
 /// Whether Ctrl+Enter sends what someone writes here: then it takes no call, which would open
 /// their microphone. A message field with nothing in it has nothing to send.
-fn sends(window: &Window, cx: &App) -> bool {
+pub(in crate::views) fn sends(window: &Window, cx: &App) -> bool {
     let forms: [&dyn Action; 4] = [
         &SubmitIssue,
         &SubmitProject,
@@ -665,6 +668,7 @@ impl Cards {
             if !workspace.calls.rings.shown {
                 return window.remove_window();
             }
+            unseen::hide(window, workspace.screen_is_seen());
             (this.calls, this.answers) = (workspace.cards(), workspace.calls.rings.answers);
             let wanted = workspace.cards_size();
             if std::mem::replace(&mut this.size, wanted) != wanted {
@@ -677,6 +681,7 @@ impl Cards {
         });
         beside::keep_place(window, |calls, at| calls.cards_at = Some(at), cx);
         let shown = workspace.read(cx);
+        unseen::hide(window, shown.screen_is_seen());
         Self {
             workspace: workspace.downgrade(),
             calls: shown.cards(),
@@ -713,7 +718,7 @@ fn list(this: &Cards, p: &Palette, cx: &mut Context<Cards>) -> AnyElement {
             if still {
                 card.into_any_element()
             } else {
-                motion::fade_rise(id, card, -14.).into_any_element()
+                motion::fade(id, card).into_any_element()
             }
         })
         .collect();
@@ -721,11 +726,10 @@ fn list(this: &Cards, p: &Palette, cx: &mut Context<Cards>) -> AnyElement {
         .id("rings")
         .role(Role::Group)
         .aria_label("Calls for you")
-        .size_full()
-        .p(px(AROUND))
+        .w(px(WIDTH))
         .flex()
         .flex_col()
-        .gap(px(AROUND))
+        .gap(px(BETWEEN))
         .children(cards)
         .when(more > 0, |list| {
             let text = if more == 1 {
@@ -900,6 +904,7 @@ fn answers(channel: ChannelId, page: &PageColors, cx: &mut Context<Cards>) -> Di
             .text_size(px(13.))
             .cursor_pointer()
             .hover(move |row| row.bg(hov))
+            .active(|row| row.opacity(tokens::PRESSED))
             .focus_visible(|row| row.border_color(FOCUS_RING))
             .on_click(cx.listener(move |this, _, window, cx| say(this, window, cx)))
             .child(said)

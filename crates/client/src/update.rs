@@ -6,12 +6,12 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::Command,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use domain::{UpdateStep, Version, server_matters, update_step};
+use domain::{UpdateStep, Version, asks_about_update, server_matters, update_step};
 use reqwest::{Response, StatusCode};
 use sha2::{Digest, Sha256};
 
@@ -95,6 +95,29 @@ impl Installer {
     }
 }
 
+/// Holds the version someone chose Later for; when is the file's own time.
+const PUT_OFF: &str = "update-later";
+
+/// The version put off in the app's folder `dir`, and when.
+#[must_use]
+pub fn put_off(dir: &Path) -> Option<(Version, SystemTime)> {
+    let file = dir.join(PUT_OFF);
+    let version = fs::read_to_string(&file).ok()?.parse().ok()?;
+    Some((version, fs::metadata(&file).ok()?.modified().ok()?))
+}
+
+/// Keeps for the next start that `version` was put off now.
+pub fn keep_put_off(dir: &Path, version: Version) -> io::Result<()> {
+    fs::write(dir.join(PUT_OFF), version.to_string())
+}
+
+/// Whether to ask about `version` now, or it was put off not long ago.
+#[must_use]
+pub fn asks_now(version: Version, put_off: Option<(Version, SystemTime)>) -> bool {
+    let ago = |(was, at): (Version, SystemTime)| at.elapsed().ok().map(|ago| (was, ago));
+    asks_about_update(version, put_off.and_then(ago))
+}
+
 /// The releases a build looks at and the keys it trusts.
 #[derive(Clone)]
 pub struct Updates {
@@ -133,6 +156,14 @@ impl Updates {
 
     pub fn running(&self) -> Version {
         self.running
+    }
+
+    /// Where `version` for Android phones is.
+    pub fn phone_file(&self, version: Version) -> String {
+        format!(
+            "{0}/download/v{version}/Loomis-{version}.apk",
+            self.releases
+        )
     }
 
     /// The running version's release page.

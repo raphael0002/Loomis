@@ -95,6 +95,36 @@ pub(super) fn sound(this: &Workspace, id: &'static str) -> Control {
     }
 }
 
+pub(super) const fn camera(on: bool, id: &'static str) -> Control {
+    let (label, icon) = if on {
+        ("Turn the camera off", Icon::Camera)
+    } else {
+        ("Turn the camera on", Icon::CameraOff)
+    };
+    Control {
+        id,
+        label,
+        tip: label,
+        icon,
+        red: false,
+    }
+}
+
+pub(super) const fn share(on: bool, id: &'static str) -> Control {
+    let label = if on {
+        "Stop sharing your screen"
+    } else {
+        "Share your screen"
+    };
+    Control {
+        id,
+        label,
+        tip: label,
+        icon: Icon::ScreenShare,
+        red: false,
+    }
+}
+
 pub(super) const fn leave(id: &'static str) -> Control {
     Control {
         id,
@@ -138,6 +168,7 @@ fn button(
         .items_center()
         .justify_center()
         .cursor_pointer()
+        .active(|button| button.opacity(tokens::PRESSED))
         .focus_visible(|button| button.border_color(FOCUS_RING))
         .on_click(cx.listener(move |this, _, window, cx| press(this, window, cx)))
         .child(ui::icon(control.icon, 15., ink));
@@ -228,6 +259,7 @@ pub(in crate::views) fn bar(
         .rounded(px(4.))
         .border_1()
         .border_color(transparent_black())
+        .active(|title| title.opacity(tokens::PRESSED))
         .focus_visible(|title| title.border_color(FOCUS_RING))
         .cursor_pointer()
         .text_size(px(12.5))
@@ -277,14 +309,54 @@ pub(in crate::views) fn bar(
             .text_color(t.tx2)
             .child(text)
     });
+    let shares = this.calls.share.is_some().then(|| sharing(&t, cx));
     Some(
         card(&t)
             .id("call-bar")
             .role(Role::Group)
             .aria_label(format!("Call in {name}"))
             .child(row)
+            .children(shares)
             .children(trouble),
     )
+}
+
+/// That others see the screen, and the way to end it.
+fn sharing(t: &tokens::Sidebar, cx: &mut Context<Workspace>) -> Div {
+    let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+        this.stop_sharing(cx);
+    };
+    let label = "Stop sharing your screen".into();
+    let stop = kit::pressable("call-share-stop".into(), label, press, cx)
+        .h(px(24.))
+        .px(px(9.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(transparent_black())
+        .bg(t.stop_bg)
+        .text_color(t.stop_fg)
+        .text_size(px(12.))
+        .child("Stop");
+    div()
+        .pl(px(12.))
+        .pr(px(6.))
+        .py(px(6.))
+        .border_t_1()
+        .border_color(t.bd)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(ui::icon(Icon::ScreenShare, 14., t.stop_fg))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.))
+                .text_color(t.tx2)
+                .child("You\u{2019}re sharing"),
+        )
+        .child(stop)
 }
 
 /// Why the call ended, with the way back.
@@ -314,6 +386,7 @@ fn over(
             .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
+            .active(|button| button.opacity(tokens::PRESSED))
             .focus_visible(|button| button.border_color(FOCUS_RING))
             .child(label)
     };

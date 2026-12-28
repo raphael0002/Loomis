@@ -14,12 +14,17 @@ Restart=on-failure
 RestartSec=2
 # SIGTERM drains open requests; the server gives sockets 10 s before it exits.
 TimeoutStopSec=20
-MemoryMax=512M
+# The server, and beside it the helper that opens one picture or document at a time; if memory runs
+# out only the helper goes.
+MemoryMax=1G
+OOMPolicy=continue
 TasksMax=512
 LimitNOFILE=65536
 
 NoNewPrivileges=true
 ProtectSystem=strict
+# LOOMIS_FILES_DIR; the postgres group reads it for the backup.
+ReadWritePaths=-/srv/files
 ProtectHome=true
 PrivateTmp=true
 PrivateDevices=true
@@ -38,7 +43,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 CapabilityBoundingSet=
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
-UMask=0077
+UMask=0027
 
 [Install]
 WantedBy=multi-user.target

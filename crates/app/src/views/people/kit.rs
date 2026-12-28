@@ -195,6 +195,7 @@ pub(in crate::views) fn pressable<V: 'static>(
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
+        .active(|button| button.opacity(tokens::PRESSED))
         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             cx.stop_propagation();
@@ -444,6 +445,8 @@ pub(in crate::views) fn close(
     cx: &mut Context<Workspace>,
 ) {
     if !this.close_confirm(window, cx)
+        && !this.close_choice(window, cx)
+        && !this.close_file_popup(window, cx)
         && !this.close_form(window, cx)
         && !this.close_people_popup(window, cx)
     {

@@ -9,10 +9,13 @@ use protocol::{
     ApiTokenRow, AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, EmailChoices,
     ImportDone, ImportRequest, InviteLink, InviteLinkChange, JoinVoice, MadeApiToken, Me,
     ModerateCall, MyWorkspace, NewApiToken, NewWorkspace, PeopleReport, PersonReport, Provider,
-    PushDevice, RefreshRequest, SessionRow, SignInNumber, SignInRequest, StatementRequest, Tokens,
-    VoicePass,
+    PushDevice, RefreshRequest, SessionRow, ShowInCall, SignInNumber, SignInRequest,
+    StatementRequest, Tokens, VoicePass,
 };
-use reqwest::{StatusCode, Url, header::CONTENT_TYPE};
+use reqwest::{
+    StatusCode, Url,
+    header::{CONTENT_LENGTH, CONTENT_TYPE},
+};
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -23,6 +26,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
+use crate::files::{FILE_TIMEOUT, NewFile};
 use finish::Ending;
 
 mod finish;
@@ -66,7 +70,7 @@ pub enum AuthError {
 
 /// Sign-in calls against one Loomis server.
 pub struct Auth {
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
     server: Url,
 }
 
@@ -289,6 +293,15 @@ impl Auth {
         Ok(check(response)?.json().await?)
     }
 
+    /// Before this person shows a screen or their camera in the call they are in, and once they no
+    /// longer do. The server answers 403 when they may not, 404 when they are not in that call, 409
+    /// when as many as fit show one already and 503 without voice.
+    pub async fn show_in_call(&self, access_token: &str, ask: ShowInCall) -> Result<(), AuthError> {
+        let url = self.url("voice/show")?;
+        let request = self.http.post(url).json(&ask);
+        check(request.bearer_auth(access_token).send().await?).map(drop)
+    }
+
     /// Does something to someone in a call. The server answers 403 when this person may not, 404
     /// when the other is not in that call or may not join the one to move to, 409 when that is
     /// full and 503 without voice.
@@ -362,6 +375,43 @@ impl Auth {
                 },
             }
         }
+    }
+
+    /// What the workspace takes as files.
+    pub(crate) async fn file_settings(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+    ) -> Result<protocol::FileSettings, AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/file-settings"))?;
+        let response = self.http.get(url).bearer_auth(access_token).send().await?;
+        Ok(check(response)?.json().await?)
+    }
+
+    /// Sends `file` as its bytes are read; `size` is how many there are.
+    pub(crate) async fn attach(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        to: protocol::AttachTo,
+        file: &NewFile,
+        (body, size): (reqwest::Body, u64),
+    ) -> Result<(), AuthError> {
+        let mut url = self.url("attachments")?;
+        url.query_pairs_mut()
+            .append_pair("workspace", &workspace.to_string())
+            .append_pair(to.query().0, &to.query().1)
+            .append_pair("id", &file.id.to_string())
+            .append_pair("name", &file.name);
+        let request = self
+            .http
+            .post(url)
+            .bearer_auth(access_token)
+            .header(CONTENT_TYPE, mime_for(&file.name))
+            .header(CONTENT_LENGTH, size)
+            .timeout(FILE_TIMEOUT)
+            .body(body);
+        check(request.send().await?).map(drop)
     }
 
     /// A link to the file that a browser can open for the next few minutes.
@@ -604,7 +654,7 @@ impl Auth {
         Ok(check(response)?.json().await?)
     }
 
-    fn url(&self, path: &str) -> Result<Url, AuthError> {
+    pub(crate) fn url(&self, path: &str) -> Result<Url, AuthError> {
         self.server.join(path).map_err(|_| AuthError::BadUrl)
     }
 }

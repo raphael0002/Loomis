@@ -9,7 +9,7 @@ use gpui_kit::{
 use super::{
     super::{Workspace, people::kit},
     bar::{self, Control},
-    beside::{self, AROUND, Beside, Corner, TOP, little, tell},
+    beside::{self, Beside, Corner, TOP, little, tell},
     screen::{hang_up, leave, round, running},
     seat::Seat,
     tile,
@@ -22,6 +22,7 @@ use crate::{
         self,
         tokens::{self, PageColors},
     },
+    unseen,
 };
 
 /// Design px of the window's card, of who speaks in it, and of its buttons.
@@ -76,12 +77,14 @@ impl PopOut {
             if this.shown.is_none() {
                 window.remove_window();
             }
+            unseen::hide(window, workspace.read(cx).screen_is_seen());
             cx.notify();
         });
         // Nothing of a call is left once Loomis itself is closed.
         let gone = cx.observe_release_in(workspace, window, |_, _, window, _| {
             window.remove_window();
         });
+        unseen::hide(window, workspace.read(cx).screen_is_seen());
         beside::keep_place(window, |calls, at| calls.small_at = Some(at), cx);
         Self {
             workspace: workspace.downgrade(),
@@ -99,7 +102,6 @@ impl Render for PopOut {
         let shown = shown.map(|shown| small(shown, self.asks, &p, cx));
         div()
             .size_full()
-            .p(px(AROUND))
             .text_color(p.text)
             .font_family(theme::FONT)
             .line_height(gpui_kit::relative(1.3))
@@ -155,16 +157,14 @@ impl Workspace {
     }
 
     fn open_small(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let around = AROUND * 2. + EDGE * 2. + 2.;
-        let high = around + TOP + GAP + TILE + GAP + BUTTONS;
-        let room = gpui_kit::size(px(WIDTH + AROUND * 2.), px(high));
+        let high = EDGE * 2. + 2. + TOP + GAP + TILE + GAP + BUTTONS;
+        let room = gpui_kit::size(px(WIDTH), px(high));
         let kept = self.prefs.calls().small_at;
         let none = gpui_kit::px(0.);
         let options = beside::options((room, none), kept, Corner::Bottom, window, cx);
         let by_itself = self.calls.small.by_itself;
         let workspace = cx.entity();
-        let opens = gpui_kit::open_window(options, cx, move |window, cx| {
-            theme::follow(window, cx);
+        let opens = beside::open(options, cx, move |window, cx| {
             cx.new(|cx| PopOut::new(&workspace, window, cx))
         });
         cx.spawn(async move |this, cx| {
@@ -172,10 +172,10 @@ impl Workspace {
             // Loomis may be gone, and the window goes with it.
             let _ = this.update(cx, |this, cx| match opened {
                 // Loomis came back while it opened.
-                Ok((window, _)) if by_itself && !this.calls.small.by_itself => {
+                Ok(window) if by_itself && !this.calls.small.by_itself => {
                     close(Some(window), cx);
                 }
-                Ok((window, _)) => this.calls.small.window = Some(window),
+                Ok(window) => this.calls.small.window = Some(window),
                 Err(error) => {
                     this.show_toast(format!("The window did not open: {error}"), cx);
                 }

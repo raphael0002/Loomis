@@ -6,8 +6,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use domain::{ALONE_ASKS_MS, ALONE_MAX_MS, UserId};
-use voice::Connection;
+use domain::{ALONE_ASKS_MS, ALONE_MAX_MS, Show, Shows, UserId, WAITS_ASKS_MS, WAITS_MAX_MS};
+use voice::{Connection, Film};
 
 use super::{super::chat::Who, glide::Glide, peek::Peek};
 
@@ -15,8 +15,8 @@ use super::{super::chat::Who, glide::Glide, peek::Peek};
 const STAYS: Duration = Duration::from_secs(5);
 /// Alone this long, and Loomis asks whether they are still there; it leaves for them if nobody
 /// answers.
-const ASKS: Duration = Duration::from_mins(5);
-const LEAVES: Duration = Duration::from_mins(6);
+const ASKS: Duration = Duration::from_millis(WAITS_ASKS_MS.unsigned_abs());
+const LEAVES: Duration = Duration::from_millis(WAITS_MAX_MS.unsigned_abs());
 
 /// The same in the call of two, where there is nobody else to come.
 const ASKS_DIRECT: Duration = Duration::from_millis(ALONE_ASKS_MS.unsigned_abs());
@@ -28,6 +28,26 @@ pub(super) struct Rung {
     pub(super) text: String,
     /// They may still come.
     pub(super) live: bool,
+    /// Rung too often: when they may be rung again.
+    pub(super) again: Option<String>,
+}
+
+/// What has a tile of its own; the shared screens come first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Spot {
+    Screen(UserId),
+    Person(UserId),
+}
+
+impl Spot {
+    /// What can be seen there.
+    pub(super) const fn film(self) -> Film {
+        let (who, show) = match self {
+            Self::Screen(who) => (who, Show::Screen),
+            Self::Person(who) => (who, Show::Camera),
+        };
+        Film { who, show }
+    }
 }
 
 /// A person in the call as a tile shows them.
@@ -49,6 +69,8 @@ pub(super) struct Seat {
     /// Muted on this computer only.
     pub(super) silenced: bool,
     pub(super) weak: bool,
+    /// Whether others can see their screen or camera.
+    pub(super) shows: Shows,
     /// What to say in place of the signs: "Connecting".
     pub(super) state: Option<&'static str>,
     /// They are not in the call, but were rung.
@@ -69,6 +91,8 @@ impl Seat {
             (self.muted && !self.deaf, &muted),
             (self.silenced, "muted for you"),
             (self.weak, "bad connection"),
+            (self.shows.has(Show::Screen), "shares their screen"),
+            (self.shows.has(Show::Camera), "camera on"),
         ];
         let signs = signs.iter().filter(|(on, _)| *on).map(|(_, name)| *name);
         let rung = self.rung.as_ref().map(|rung| rung.text.as_str());
@@ -86,8 +110,10 @@ pub(super) struct Screen {
     pub(super) chat: bool,
     /// The call of two.
     pub(super) direct: bool,
-    /// Whoever fills the room.
-    pub(super) large: Option<UserId>,
+    /// What fills the room.
+    pub(super) large: Option<Spot>,
+    /// The shared screens that were there already.
+    known: Vec<Spot>,
     /// Whom the small window showed last.
     pub(super) last: Option<UserId>,
     /// The call has the whole screen; the pointer last moved there then.
@@ -98,7 +124,7 @@ pub(super) struct Screen {
     pub(super) order: Vec<UserId>,
     pub(super) peek: Peek,
     moved: Option<Instant>,
-    pub(super) tiles: Glide<UserId, Seat>,
+    pub(super) tiles: Glide<Spot, (Spot, Seat)>,
     /// Since when nobody else is there.
     alone: Option<Instant>,
 }
@@ -109,6 +135,7 @@ impl Default for Screen {
             chat: false,
             direct: false,
             large: None,
+            known: Vec::new(),
             last: None,
             full: None,
             size: Rc::default(),
@@ -119,6 +146,21 @@ impl Default for Screen {
             tiles: Glide::default(),
             alone: None,
         }
+    }
+}
+
+impl Screen {
+    /// A screen that somebody else begins to share fills the room, unless something does already.
+    /// Someone who then wants to see everybody is left in peace.
+    pub(super) fn follow(&mut self, screens: &[Spot], me: Option<UserId>) {
+        let gone = |large: &Spot| matches!(large, Spot::Screen(_)) && !screens.contains(large);
+        if self.large.as_ref().is_some_and(gone) {
+            self.large = None;
+        }
+        let mut new = screens.iter().filter(|screen| !self.known.contains(screen));
+        let new = new.find(|&&screen| me.map(Spot::Screen) != Some(screen));
+        self.large = self.large.or(new.copied());
+        self.known = screens.to_vec();
     }
 }
 
@@ -152,7 +194,9 @@ impl Screen {
                 self.order.push(*user);
             }
         }
-        if self.large.is_some_and(|large| !people.contains(&large)) {
+        if let Some(Spot::Person(large)) = self.large
+            && !people.contains(&large)
+        {
             self.large = None;
         }
         let rests = self

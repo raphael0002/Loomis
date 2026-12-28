@@ -7,6 +7,7 @@ mod auth;
 mod chat;
 mod codec;
 mod envelope;
+mod files;
 mod insights;
 mod message;
 mod moderation;
@@ -32,13 +33,15 @@ pub use codec::{
     encode_mutation, encode_row,
 };
 pub use envelope::{Envelope, PROTOCOL_VERSION, accepts};
+pub use files::{FileCopy, FileDetails, FileSettings, FileState};
 pub use insights::{
     CycleDay, CycleDone, CyclePoint, CycleProgress, CycleReport, FlowDay, MoneyReport, Report,
     Series, StatusTime,
 };
 pub use message::{Change, ClientMessage, Here, RejectCode, ServerMessage, StatusOf};
 pub use moderation::{
-    CallAction, CallNow, ChannelBanRow, InCall, ModerateCall, TimeOutRow, WorkspaceBanRow,
+    CallAction, CallNow, ChannelBanRow, InCall, ModerateCall, ShowInCall, TimeOutRow,
+    WorkspaceBanRow,
 };
 pub use mutation::{
     Assignee, CyclePatch, IssuePatch, LinkState, Mutation, Op, PlanDates, ProjectPatch, Secret,
@@ -54,11 +57,11 @@ pub use ring::{
 };
 pub use row::{
     ActivityField, ActivityRow, AttachmentRow, Billing, BillingRow, BudgetKind, BudgetRow,
-    CalendarRow, CommentRow, CurrencyRow, CycleRow, DayOff, DependencyRow, ExpenseRow, GitKind,
-    GitLinkRow, GitState, InvitationRow, InvitationState, IssueRow, LabelRow, MemberRow,
-    MilestoneLinkRow, MilestoneRow, NotificationKind, NotificationRow, ProjectCostRow,
-    ProjectMemberRow, ProjectProfitRow, ProjectRow, PurgedRow, RateRow, ReactionRow, RecurringRow,
-    RepoRow, RoleRow, Row, StateRow, TemplateRow, TimeEntryRow, TimeSource, TimeZoneRow, ViewRow,
-    WebhookKind, WebhookRow, WeekApprovalRow, WeekNoticeKind, WeekNoticeRow, WorkspaceRow,
-    usual_week,
+    CalendarRow, CommentRow, CurrencyRow, CycleRow, DayOff, DependencyRow, ExpenseRow,
+    FilePurgedRow, GitKind, GitLinkRow, GitState, InvitationRow, InvitationState, IssueRow,
+    LabelRow, MemberRow, MilestoneLinkRow, MilestoneRow, NotificationKind, NotificationRow,
+    ProjectCostRow, ProjectMemberRow, ProjectProfitRow, ProjectRow, PurgedRow, RateRow,
+    ReactionRow, RecurringRow, RepoRow, RoleRow, Row, StateRow, TemplateRow, TimeEntryRow,
+    TimeSource, TimeZoneRow, ViewRow, WebhookKind, WebhookRow, WeekApprovalRow, WeekNoticeKind,
+    WeekNoticeRow, WorkspaceRow, usual_week,
 };

@@ -168,9 +168,7 @@ async fn limit(
 }
 
 async fn apply(livekit: &LiveKit, place: Place, user: UserId, now: Access) {
-    let done = livekit
-        .permit(&room_name(place), &user.to_string(), now)
-        .await;
+    let done = livekit.change(place, user, now).await;
     if let Err(error) = done {
         tracing::warn!(%error, "someone keeps old rights in a call until the next look");
     }

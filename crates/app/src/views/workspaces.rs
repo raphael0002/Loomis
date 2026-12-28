@@ -12,7 +12,9 @@ use gpui_kit::{
 use protocol::{MyWorkspace, Op};
 
 use super::{
-    CreateWorkspace, Dismiss, FocusNext, FocusPrevious, Workspace, WorkspaceEvent, chat::Tab,
+    CreateWorkspace, Dismiss, FocusNext, FocusPrevious, Workspace, WorkspaceEvent,
+    chat::Tab,
+    confirm::{self, Question},
     planning::today,
 };
 use crate::{
@@ -136,7 +138,8 @@ impl Workspace {
             let model = self.engine.model();
             model.member(model.me()).is_some()
         };
-        if loaded && self.connection == Connection::Online {
+        // Someone may only have asked for the window.
+        if loaded && self.connection == Connection::Online && cx.has_global::<Waiting>() {
             let waiting = cx.global_mut::<Waiting>();
             waiting.looks = waiting.looks.saturating_add(1);
         }
@@ -173,6 +176,14 @@ impl Workspace {
             }
             To::Timesheet => self.open_week(monday, false, window, cx),
             To::Approvals => self.open_week(monday, true, window, cx),
+            To::File(id) => {
+                if !self.follow_file_link(id, window, cx) {
+                    if !over {
+                        return;
+                    }
+                    self.show_toast("That file was deleted, or is not yours to see.", cx);
+                }
+            }
             To::Task(key) => {
                 let found = {
                     let model = self.engine.model();
@@ -205,8 +216,32 @@ impl Workspace {
         self.close_menus(window, cx);
         let to = self.workspaces.iter().find(|space| space.id == id);
         if let Some(to) = to.filter(|_| id != self.engine.workspace()) {
-            cx.emit(WorkspaceEvent::Open(to.clone()));
+            self.leave_for(to.clone(), window, cx);
         }
+    }
+
+    /// Opens `to`, after a question when files are still being sent from here.
+    fn leave_for(&self, to: MyWorkspace, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(files) = self.files_on_the_way() else {
+            return cx.emit(WorkspaceEvent::Open(to));
+        };
+        self.load_workspaces(window, cx);
+        // It is looked at again and again, and would ask as often.
+        let has_link = cx.has_global::<Waiting>();
+        let link = has_link.then(|| cx.global_mut::<Waiting>().link.take());
+        let question = Question {
+            title: format!("Open {}?", to.name),
+            text: files,
+            verb: "Open",
+            icon: Icon::Upload,
+        };
+        let yes = move |_: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            if let Some(link) = link {
+                cx.global_mut::<Waiting>().link = link;
+            }
+            cx.emit(WorkspaceEvent::Open(to));
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     pub(super) fn create_workspace(
@@ -251,7 +286,7 @@ impl Workspace {
                 match made {
                     Ok(made) if waiting => {
                         this.dialog = None;
-                        cx.emit(WorkspaceEvent::Open(made));
+                        this.leave_for(made, window, cx);
                     }
                     Ok(_) => this.load_workspaces(window, cx),
                     Err(error) => dialog.update(cx, |dialog, cx| {

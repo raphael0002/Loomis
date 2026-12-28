@@ -31,15 +31,23 @@ gpui = { package = "gpui-pre", version = "=0.3.16" }
 gpui-kit = "=0.13.0"
 # Only for its switch: the picture of the window that the theme change needs (theme/wave.rs).
 gpui-platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["test-support"] }
+hayro = "=0.10.0"
 hmac = "=0.13.0"
+# Unpacks what cameras send (voice) and hands pictures to the window (app).
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 insta = "=1.49.0"
 jiff = "=1.1.1"
 jni = "=0.22.4"
 keyring-core = "=1.1.0"
 livekit = { version = "=0.15.0", features = ["rustls-tls-native-roots"] }
+# The cameras. Its own unpacking would bring a second library written in C.
+nokhwa = { version = "=0.10.11", default-features = false }
 notify-rust = { version = "=4.19.0", default-features = false }
 proptest = "=1.12.0"
 protocol = { path = "crates/protocol" }
+quick-xml = { version = "=0.41.0", default-features = false }
+# Names a window to the system, to keep it out of a shared screen (app, unseen.rs).
+raw-window-handle = "=0.6.2"
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "json", "form"] }
 # LiveKit brings a second TLS library beside ours; this picks which one is used.
 rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
@@ -61,7 +69,9 @@ tracing-subscriber = { version = "=0.3.23", default-features = false, features =
 tray-icon = { version = "=0.28.0", default-features = false }
 uuid = { version = "=1.29.3", default-features = false, features = ["std", "serde"] }
 voice = { path = "crates/voice" }
+webp = { version = "=0.3.1", default-features = false }
 windows-native-keyring-store = "=1.1.0"
+zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

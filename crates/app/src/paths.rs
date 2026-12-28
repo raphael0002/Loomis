@@ -59,11 +59,20 @@ pub(crate) fn save_server(dir: &Path, server: &str) -> std::io::Result<()> {
 
 /// Where exports are offered to go: the user's Documents folder, else their home, else the working directory.
 pub(crate) fn documents() -> PathBuf {
+    at_home("Documents")
+}
+
+/// Where a file is offered to be downloaded to.
+pub(crate) fn downloads() -> PathBuf {
+    at_home("Downloads")
+}
+
+fn at_home(folder: &str) -> PathBuf {
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from);
     match home {
-        Some(home) if home.join("Documents").is_dir() => home.join("Documents"),
+        Some(home) if home.join(folder).is_dir() => home.join(folder),
         Some(home) => home,
         None => std::env::current_dir().unwrap_or_default(),
     }

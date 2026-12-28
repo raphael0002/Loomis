@@ -1,4 +1,6 @@
 //! Moderation: who acts on whom in a channel, in its call and in the workspace, and for how long.
+use serde::{Deserialize, Serialize};
+
 use crate::{
     Actor, ChannelKind, DomainError, Held, Permission, RoleKind, Room, UserId, VOICE_MAX, allowed,
     can_manage_channel, can_manage_member, can_post, can_read_channel,
@@ -120,6 +122,61 @@ pub fn can_call_people(actor: &Actor, room: Room) -> bool {
 /// Showing a screen or a camera in a call: whoever may speak there and has the right.
 pub fn can_share_screen(actor: &Actor, room: Room) -> bool {
     can_post(actor, room) && allowed(actor, Permission::ShareScreen)
+}
+
+/// What someone shows in a call beside their voice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Show {
+    Screen,
+    Camera,
+}
+
+impl Show {
+    pub const ALL: [Self; 2] = [Self::Screen, Self::Camera];
+
+    /// How many people show this at once in one call. The server passes each picture on to
+    /// everyone in it.
+    pub const fn most(self) -> usize {
+        match self {
+            Self::Screen => 2,
+            Self::Camera => 9,
+        }
+    }
+
+    /// Whether one more may show this in a call where `others` do.
+    pub const fn has_room(self, others: usize) -> bool {
+        others < self.most()
+    }
+}
+
+/// Everything one person shows in a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Shows {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub screen: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub camera: bool,
+}
+
+impl Shows {
+    pub const fn has(self, show: Show) -> bool {
+        match show {
+            Show::Screen => self.screen,
+            Show::Camera => self.camera,
+        }
+    }
+
+    #[must_use]
+    pub const fn with(self, show: Show, on: bool) -> Self {
+        match show {
+            Show::Screen => Self { screen: on, ..self },
+            Show::Camera => Self { camera: on, ..self },
+        }
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        !self.screen && !self.camera
+    }
 }
 
 /// Whether a time out may end at `until_ms`: later than now, and no more than the longest offered.

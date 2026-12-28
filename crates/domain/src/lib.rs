@@ -7,6 +7,7 @@ mod comment;
 mod cycles;
 mod day;
 mod error;
+mod files;
 mod gantt;
 mod github;
 mod home;
@@ -61,6 +62,12 @@ pub use cycles::{
 };
 pub use day::{Day, parse_day};
 pub use error::DomainError;
+pub use files::{
+    CopySize, DATABASE_FILE_MAX_BYTES, FILE_HEAD, FILE_MAX_BYTES, FILE_TEXT_MAX_BYTES, FileKind,
+    FileRefusal, FileRules, FileType, FileUse, PERSON_HOUR_BYTES, PICTURE_PIXELS_MAX, Quality,
+    can_change_file_rules, copy_size, disk_has_room, disk_name, file_name, file_rename, file_text,
+    file_type, has_copies, has_words, may_store, opens_outside, square_of,
+};
 pub use gantt::{Edge, Scale, Span, due_for, start_for, violated, would_cycle};
 pub use github::{
     GitEvent, HookHealth, IssueRef, Move, PullDelivery, PullState, automation, branch_name,
@@ -77,8 +84,8 @@ pub use id::{
     RoleId, TemplateId, TimeEntryId, UserId, ViewId, WebhookId, WorkflowStateId, WorkspaceId,
 };
 pub use import::{
-    Export, ImportFormat, ImportedIssue, Record, csv_cell, import, import_format, import_priority,
-    landing_state, parse_records, read_export, status_category,
+    Export, ImportFormat, ImportedIssue, Record, csv_cell, csv_rows, import, import_format,
+    import_priority, landing_state, parse_records, read_export, status_category,
 };
 pub use insights::{
     Change, Dates, Lasts, StageTime, WIP_LIMIT, axis_top, burn_rate, change, cumulative_cost,
@@ -96,8 +103,8 @@ pub use member::{
     invitee_name, job_title, may_ask_to_join, member_name, valid_usual_day,
 };
 pub use moderation::{
-    CALL_ABOUT_MAX, CALL_PLACES_MIN, Powers, REASON_MAX, TIME_OUTS_MS, WIPE_DAYS, call_about,
-    call_places, can_ban_until, can_call_people, can_limit_call, can_moderate_channel,
+    CALL_ABOUT_MAX, CALL_PLACES_MIN, Powers, REASON_MAX, Show, Shows, TIME_OUTS_MS, WIPE_DAYS,
+    call_about, call_places, can_ban_until, can_call_people, can_limit_call, can_moderate_channel,
     can_name_manager, can_share_screen, can_time_out, can_time_out_until, moderation_reason,
     powers_over,
 };
@@ -120,10 +127,10 @@ pub use people::{
     usual_range, weekend_minutes, worth_a_talk,
 };
 pub use permission::{
-    Action, Actor, FinanceDenied, Held, Target, allowed, can, can_change_role, can_create_project,
-    can_invite, can_invite_as, can_lead, can_manage_member, can_purge, can_run_workspace,
-    can_set_lead, can_set_project_role, can_set_week_hours, can_track_time, can_view_emails,
-    can_view_members, finance_denied, project_role_for, reaches,
+    Action, Actor, FinanceDenied, Held, Target, allowed, can, can_change_file, can_change_role,
+    can_create_project, can_invite, can_invite_as, can_lead, can_manage_member, can_purge,
+    can_run_workspace, can_set_lead, can_set_project_role, can_set_week_hours, can_track_time,
+    can_view_emails, can_view_members, finance_denied, project_role_for, reaches,
 };
 pub use planning::{
     ATTACHMENT_LINK_SECS, ATTACHMENT_MAX_BYTES, ATTACHMENT_NAME_MAX, ESTIMATE_MAX, LABEL_NAME_MAX,
@@ -138,8 +145,8 @@ pub use project::{
 };
 pub use ring::{
     ALONE_ASKS_MS, ALONE_MAX_MS, Alone, Called, Going, JOIN_MS, RING_MS, RINGS_AT_ONCE, RINGS_MAX,
-    RINGS_PAUSE_MS, RINGS_WITHIN_MS, Ringing, RingsFrom, SHORT_ANSWER_MAX, SHORT_ANSWERS, alone,
-    can_ring, has_calls, rings_again_at, short_answer,
+    RINGS_PAUSE_MS, RINGS_WITHIN_MS, Ringing, RingsFrom, SHORT_ANSWER_MAX, SHORT_ANSWERS,
+    WAITS_ASKS_MS, WAITS_MAX_MS, alone, can_ring, has_calls, rings_again_at, short_answer,
 };
 pub use role::{MembershipStatus, ProjectRole, WorkspaceRole};
 pub use schedule::{
@@ -159,7 +166,9 @@ pub use time::{
     seconds_clock_text, snapped_length, snapped_start, start_fits, swept, timer_totals, total_text,
 };
 pub use timeline::{Facts, IssueNow, Rewind, Was, longest_in_status, rewind, time_in_status};
-pub use update::{UPDATE_LOOK_EVERY, UpdateStep, Version, server_matters, update_step};
+pub use update::{
+    UPDATE_LOOK_EVERY, UpdateStep, Version, asks_about_update, server_matters, update_step,
+};
 pub use view::{
     FILTER_MAX, Facets, Filter, Grouping, Layout, Order, Ranked, VIEW_NAME_MAX, VIEWS_MAX,
     priority_rank, view_name,

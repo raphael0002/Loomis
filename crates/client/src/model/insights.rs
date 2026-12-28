@@ -90,6 +90,7 @@ pub(crate) fn touches(row: &Row, scope: InsightsOf) -> bool {
         | Row::Label(_)
         | Row::Milestone(_)
         | Row::Attachment(_)
+        | Row::FilePurged(_)
         | Row::Repo(_)
         | Row::GitLink(_)
         | Row::WeekApproval(_)

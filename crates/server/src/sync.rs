@@ -10,7 +10,9 @@ use std::{
 };
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use domain::{ChannelId, ChosenStatus, IssueId, ProjectId, Shown, UserId, WorkspaceId, call_about};
+use domain::{
+    ChannelId, ChosenStatus, IssueId, ProjectId, Shown, Shows, UserId, WorkspaceId, call_about,
+};
 use protocol::{
     CallNow, Change, ClientMessage, Envelope, Here, InCall, Mutation, Op, PROTOCOL_VERSION,
     ProtocolError, RejectCode, Row, ServerMessage, StatusOf, TimeZoneRow, decode, decode_row,
@@ -433,6 +435,11 @@ impl Hub {
         self.channel(workspace)
             .presence
             .limit(user, channel, limits);
+    }
+
+    /// Shows everyone in `channel` what someone shows in its call.
+    pub(crate) fn show(&self, (workspace, channel): Place, user: UserId, shows: Shows) {
+        self.channel(workspace).presence.show(user, channel, shows);
     }
 
     /// Asks someone's app to go from one call to another; since when they are in the first, or
@@ -1700,8 +1707,8 @@ async fn planning(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
         db::AttachmentRecord,
         r#"SELECT id, issue_id, project_id AS "project_id!", filename, size, mime, uploader_id,
                (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
-               false AS "archived!"
-           FROM attachments WHERE archived_at IS NULL AND project_id = ANY($1)
+               archived_at IS NOT NULL AS "archived!"
+           FROM attachments WHERE project_id = ANY($1)
            ORDER BY issue_id, created_at"#,
         &reach
     )

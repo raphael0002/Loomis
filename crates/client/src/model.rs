@@ -189,6 +189,11 @@ impl Rows {
         }
     }
 
+    fn file_purged(&mut self, id: AttachmentId) -> Entity {
+        self.attachments.remove(&id);
+        Entity::Attachment(id)
+    }
+
     fn put(&mut self, row: Row) -> Option<Entity> {
         match row {
             Row::Project(project) => Some(Entity::Project(keep(
@@ -275,6 +280,7 @@ impl Rows {
                 self.purged(purged.issue);
                 Some(Entity::Issue(purged.issue))
             }
+            Row::FilePurged(file) => Some(self.file_purged(file.id)),
             Row::Channel(_)
             | Row::ChannelMember(_)
             | Row::ChannelRead(_)
@@ -410,7 +416,9 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         | Op::ArchiveCycle { id, .. }
         | Op::UpdateCycle { id, .. }
         | Op::CompleteCycle { id, .. } => Some(Entity::Cycle(*id)),
-        Op::ArchiveAttachment { id, .. } => Some(Entity::Attachment(*id)),
+        Op::ArchiveAttachment { id, .. }
+        | Op::RenameAttachment { id, .. }
+        | Op::EraseAttachment { id } => Some(Entity::Attachment(*id)),
         Op::StartTimer { .. }
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
@@ -625,10 +633,9 @@ impl Model {
             | Op::ArchiveCycle { .. }
             | Op::UpdateCycle { .. }
             | Op::CompleteCycle { .. } => self.cycle_inverse(op),
-            Op::ArchiveAttachment { id, .. } => Some(Op::ArchiveAttachment {
-                id: *id,
-                archived: self.shown.attachments.get(id)?.archived,
-            }),
+            Op::ArchiveAttachment { id, .. } | Op::RenameAttachment { id, .. } => {
+                self.file_inverse(*id, op)
+            }
             Op::UpdateTimeEntry { .. } | Op::WithdrawWeek { .. } => self.time_inverse(op),
             Op::CreateTemplate { .. }
             | Op::ArchiveTemplate { .. }
@@ -660,10 +667,8 @@ impl Model {
             }),
             Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => self.workspace_inverse(op),
             chat_change!() => self.chat_inverse(op),
-            Op::SetRingsFrom { .. } => Some(Op::SetRingsFrom {
-                from: self.rings_from(),
-            }),
-            Op::WipeMessages { .. }
+            Op::SetRingsFrom { .. }
+            | Op::WipeMessages { .. }
             | Op::TimeOut { .. }
             | Op::BanFromChannel { .. }
             | Op::BanFromWorkspace { .. }
@@ -684,6 +689,7 @@ impl Model {
             | Op::CreateMilestone { .. }
             // Purging is for good.
             | Op::PurgeIssue { .. }
+            | Op::EraseAttachment { .. }
             | Op::StartTimer { .. }
             | Op::StopTimer { .. }
             | Op::LogTime { .. }
@@ -695,6 +701,20 @@ impl Model {
             | Op::CreateIssueFromTemplate { .. }
             | Op::Unknown => None,
         }
+    }
+
+    fn file_inverse(&self, id: AttachmentId, op: &Op) -> Option<Op> {
+        let was = self.shown.attachments.get(&id)?;
+        Some(match op {
+            Op::RenameAttachment { .. } => Op::RenameAttachment {
+                id,
+                name: was.name.clone(),
+            },
+            _ => Op::ArchiveAttachment {
+                id,
+                archived: was.archived,
+            },
+        })
     }
 
     /// `inverse` for a saved view.
@@ -1319,6 +1339,8 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::UpdateCycle { .. }
         | Op::CompleteCycle { .. }
         | Op::ArchiveAttachment { .. }
+        | Op::RenameAttachment { .. }
+        | Op::EraseAttachment { .. }
         | Op::PurgeIssue { .. }
         | Op::AddDependency { .. }
         | Op::RemoveDependency { .. }

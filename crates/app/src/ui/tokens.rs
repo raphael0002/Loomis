@@ -44,6 +44,9 @@ pub(crate) fn money_series(mode: Mode) -> Rgba {
 }
 
 pub(crate) const FOCUS_RING: Rgba = argb(0x6366F1FF);
+
+/// How much of a button is left while it is held down.
+pub(crate) const PRESSED: f32 = 0.72;
 /// The Inbox's kind badges, the same in both themes (`Inbox.dc.html:181`).
 pub(crate) const KIND_MENTION: Rgba = argb(0x6366F1FF);
 pub(crate) const KIND_ASSIGNED: Rgba = argb(0x0D9488FF);

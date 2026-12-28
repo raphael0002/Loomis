@@ -10,6 +10,7 @@ mod confirm;
 mod conversation;
 mod docs;
 mod emoji;
+mod files;
 mod github;
 mod history;
 mod home;
@@ -68,7 +69,7 @@ use gpui_kit::{
 };
 use protocol::{InvitationState, LinkState, MyWorkspace, Op, PlanDates, RejectCode};
 
-use crate::{icons::Icon, motion, spots, theme, ui, ui::tokens};
+use crate::{icons::Icon, motion, spots, theme, tray, ui, ui::tokens};
 use list::IssueList;
 use new_project::{NewProject, Submitted};
 
@@ -124,6 +125,7 @@ actions!(
         Project8,
         Project9,
         OpenPeople,
+        CheckForUpdates,
         OpenRates,
         OpenWork,
         InvitePeople,
@@ -147,6 +149,16 @@ actions!(
         PickMilestone,
         PickCycle,
         AttachFile,
+        PasteFiles,
+        NextFile,
+        PreviousFile,
+        ZoomFileIn,
+        ZoomFileOut,
+        FitFile,
+        FileDetailsKey,
+        FileMenuKey,
+        SaveFile,
+        DeleteFile,
         ArchiveIssue,
         ToggleDone,
         PurgeIssue,
@@ -258,6 +270,24 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", mention::Choose, Some("Mention > Input")),
         KeyBinding::new("tab", mention::Choose, Some("Mention > Input")),
         KeyBinding::new("escape", mention::Close, Some("Mention > Input")),
+        KeyBinding::new("right", NextFile, Some(files::CONTEXT)),
+        KeyBinding::new("left", PreviousFile, Some(files::CONTEXT)),
+        KeyBinding::new("=", ZoomFileIn, Some(files::CONTEXT)),
+        KeyBinding::new("shift-=", ZoomFileIn, Some(files::CONTEXT)),
+        KeyBinding::new("+", ZoomFileIn, Some(files::CONTEXT)),
+        KeyBinding::new("-", ZoomFileOut, Some(files::CONTEXT)),
+        KeyBinding::new("0", FitFile, Some(files::CONTEXT)),
+        KeyBinding::new("i", FileDetailsKey, Some(files::CONTEXT)),
+        KeyBinding::new("up", PreviousIssue, Some(files::CONTEXT)),
+        KeyBinding::new("down", NextIssue, Some(files::CONTEXT)),
+        KeyBinding::new("pageup", PageUp, Some(files::CONTEXT)),
+        KeyBinding::new("pagedown", PageDown, Some(files::CONTEXT)),
+        KeyBinding::new("home", PageStart, Some(files::CONTEXT)),
+        KeyBinding::new("end", PageEnd, Some(files::CONTEXT)),
+        keys::bind("ctrl-z", Undo, Some(files::CONTEXT)),
+        KeyBinding::new("delete", DeleteFile, Some(files::ON_FILE)),
+        KeyBinding::new("shift-f10", FileMenuKey, Some(files::ON_FILE)),
+        keys::bind("ctrl-s", SaveFile, Some(files::ON_FILE)),
         KeyBinding::new("up", sidebar::Up, Some(sidebar::CONTEXT)),
         KeyBinding::new("down", sidebar::Down, Some(sidebar::CONTEXT)),
         // Before sign-in there is no workspace, so the sign-in screen takes these keys itself.
@@ -354,6 +384,7 @@ pub(crate) struct Workspace {
     github: Option<github::Screen>,
     /// The project's documents, shown instead of the issues while open.
     docs: Option<docs::Screen>,
+    files: files::Files,
     /// This device's GitHub sign-in and the repos it reaches.
     github_connect: Option<github::Connect>,
     /// The backlog beside the sprints, for planning, shown instead of the issues while open.
@@ -413,6 +444,52 @@ struct Step {
 }
 
 impl Workspace {
+    fn follow_window(window: &mut Window, cx: &mut Context<Self>) {
+        // Messages count as read only in front.
+        cx.observe_window_activation(window, |this, window, cx| {
+            this.offer_update(window, cx);
+            cx.notify();
+        })
+        .detach();
+        // A call goes on in its small window while this one is minimised.
+        cx.observe_window_visibility(window, |this, seen, window, cx| {
+            this.minimised(!seen.is_visible(), window, cx);
+        })
+        .detach();
+        let this = cx.weak_entity();
+        cx.on_release(move |_, cx| tray::forget(&this, cx)).detach();
+    }
+
+    /// Someone closes the window; whether Loomis goes on without it. A call then moves to its small
+    /// window.
+    pub(crate) fn closed(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if !self.prefs.stays() {
+            return false;
+        }
+        self.minimised(true, window, cx);
+        // It is told again if it could not be kept.
+        if self.prefs.tell_stays().unwrap_or(true) {
+            let place = if crate::keys::MAC {
+                "Dock"
+            } else {
+                "system tray"
+            };
+            let text = format!(
+                "Loomis keeps running, so calls and messages still reach you. Open it or quit it \
+                 from the {place}."
+            );
+            inbox::notify(text.clone(), text, cx);
+        }
+        true
+    }
+
+    pub(in crate::views) fn toggle_stays(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = self.prefs.set_stays(!self.prefs.stays()) {
+            self.show_toast(format!("Loomis could not save that: {error}"), cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn new(
         mut engine: Engine,
         prefs: Prefs,
@@ -435,17 +512,15 @@ impl Workspace {
         focus.focus(window, cx);
         // A focused row can scroll out of the list; the keyboard must keep working.
         cx.on_focus_lost(window, |this, window, cx| {
-            this.page_focus().focus(window, cx);
+            this.files
+                .over_page()
+                .unwrap_or_else(|| this.page_focus())
+                .clone()
+                .focus(window, cx);
         })
         .detach();
-        // Messages count as read only in front.
-        cx.observe_window_activation(window, |_, _, cx| cx.notify())
-            .detach();
-        // A call goes on in its small window while this one is minimised.
-        cx.observe_window_visibility(window, |this, seen, window, cx| {
-            this.minimised(!seen.is_visible(), window, cx);
-        })
-        .detach();
+        cx.on_release(Self::let_go_of_pictures).detach();
+        Self::follow_window(window, cx);
         if let Some(here) = crate::idle::watch() {
             Self::follow_here(here, cx);
         }
@@ -502,6 +577,7 @@ impl Workspace {
             timesheet: None,
             github: None,
             docs: None,
+            files: files::Files::default(),
             github_connect: None,
             backlog: None,
             sprints: None,
@@ -536,7 +612,10 @@ impl Workspace {
             loop {
                 let now = *here.borrow_and_update();
                 if this
-                    .update(cx, |this, _| this.engine.set_here(now))
+                    .update(cx, |this, cx| {
+                        this.engine.set_here(now);
+                        this.follow_place(now, cx);
+                    })
                     .is_err()
                     || here.changed().await.is_err()
                 {
@@ -618,7 +697,7 @@ impl Workspace {
 
     /// Asks before signing out, which also deletes writes the server has not got yet.
     fn ask_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = match self.engine.model().waiting() {
+        let mut text = match self.engine.model().waiting() {
             0 => "You need to sign in again to use Loomis on this computer.".to_owned(),
             1 => "1 change has not reached the server yet. Signing out deletes it.".to_owned(),
             waiting => {
@@ -627,6 +706,9 @@ impl Workspace {
                 )
             }
         };
+        if let Some(files) = self.files_on_the_way() {
+            text.extend([" ", &files]);
+        }
         let question = confirm::Question {
             title: "Sign out of Loomis?".to_owned(),
             text,
@@ -680,6 +762,7 @@ impl Workspace {
             cx.emit(WorkspaceEvent::NeedsAuth);
         }
         if connection == Connection::Online && self.connection != Connection::Online {
+            self.retry_missing_art();
             self.load_workspaces(window, cx);
         }
         self.connection = connection;
@@ -1420,7 +1503,20 @@ impl Workspace {
     /// or view name, description edit, title edit, the X selection, panel, then the newest toast.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        if self.close_confirm(window, cx) || self.let_go(cx) {
+        if self.close_confirm(window, cx)
+            || self.close_choice(window, cx)
+            || self.let_go(cx)
+            || self.close_file_popup(window, cx)
+        {
+            return;
+        }
+        if self.files.viewer.is_some() {
+            let over = self.close_title_menu(window, cx)
+                || self.close_palette(window, cx)
+                || self.close_picker(window, cx);
+            if !over {
+                self.close_viewer(window, cx);
+            }
             return;
         }
         if self.bar.menu_open() {
@@ -1534,10 +1630,11 @@ fn refused(model: &client::Model, op: &Op) -> Option<&'static str> {
 }
 
 /// The same in a project that is open.
+#[expect(clippy::too_many_lines, reason = "one line for each change there is")]
 fn refused_by_rule(model: &client::Model, op: &Op) -> Option<&'static str> {
-    let id = match op {
-        Op::UpdateIssue { id, .. } | Op::MoveIssue { id, .. } => *id,
-        Op::LogTime { .. } | Op::UpdateTimeEntry { .. } => return refused_time(model, op),
+    match op {
+        Op::UpdateIssue { id, .. } | Op::MoveIssue { id, .. } => refused_edit(model, op, *id),
+        Op::LogTime { .. } | Op::UpdateTimeEntry { .. } => refused_time(model, op),
         Op::CreateProject { .. }
         // The thread offers comment actions only to people who may use them.
         | Op::CreateComment { .. }
@@ -1568,6 +1665,8 @@ fn refused_by_rule(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::CreateMilestone { .. }
         | Op::SetMilestoneTarget { .. }
         | Op::ArchiveAttachment { .. }
+        | Op::RenameAttachment { .. }
+        | Op::EraseAttachment { .. }
         | Op::PurgeIssue { .. }
         // Timers check EditIssue where they start.
         | Op::StartTimer { .. }
@@ -1642,9 +1741,8 @@ fn refused_by_rule(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::SetMessageCard { .. }
         | Op::ReactToMessage { .. }
         | Op::SaveMessage { .. }
-        | Op::Unknown => return None,
-    };
-    refused_edit(model, op, id)
+        | Op::Unknown => None,
+    }
 }
 
 /// Why this user may not make the edit `op` to the task `id`.
@@ -1683,6 +1781,10 @@ fn in_archived(model: &client::Model, op: &Op) -> bool {
         .is_some_and(|project| project.archived)
 }
 
+fn knows(model: &client::Model, file: domain::AttachmentId) -> bool {
+    model.attachment(file).is_some()
+}
+
 /// False when the row an undo op targets is gone: an archived issue (unless the op restores
 /// it), or a row this device no longer has. A deleted view stays: undoing its delete is the point.
 fn still_there(model: &client::Model, op: &Op) -> bool {
@@ -1692,6 +1794,7 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
             .is_some_and(|issue| !issue.archived || patch.archived == Some(false)),
         Op::MoveIssue { id, .. } => model.issue(*id).is_some_and(|issue| !issue.archived),
         Op::PurgeIssue { id } => model.issue(*id).is_some(),
+        Op::ArchiveAttachment { id, .. } | Op::RenameAttachment { id, .. } => knows(model, *id),
         Op::SaveView { id, .. } | Op::ArchiveView { id, .. } => view_open(model, *id),
         Op::SetMemberRole { user, .. }
         | Op::ArchiveMember { user, .. }
@@ -1753,7 +1856,7 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::ReadNotifications { .. }
         | Op::CreateLabel { .. }
         | Op::CreateMilestone { .. }
-        | Op::ArchiveAttachment { .. }
+        | Op::EraseAttachment { .. }
         | Op::StartTimer { .. }
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
@@ -1859,6 +1962,9 @@ fn subject(op: &Op, model: &client::Model) -> Option<String> {
         Op::UpdateProject { id, .. } | Op::ArchiveProject { id, .. } => {
             model.project(*id).map(|project| project.name.clone())
         }
+        Op::ArchiveAttachment { id, .. }
+        | Op::RenameAttachment { id, .. }
+        | Op::EraseAttachment { id } => model.attachment(*id).map(|file| file.name.clone()),
         _ => None,
     }
 }
@@ -1947,6 +2053,7 @@ impl Render for Workspace {
         let p = theme::palette(cx);
         // Every way of moving (clicks, keys, the palette) ends in a render: note the place here.
         self.history.visit(self.place());
+        files::redraw(self, window, cx);
         // A call that has the whole screen is all there is, under the same menus.
         self.follow_full_call(window, cx);
         let full = self.full_call();
@@ -2019,12 +2126,15 @@ impl Render for Workspace {
             .children(thread::layer(self, window))
             .children(sprints::change::layer(self, cx))
             .children(people::forms::layer(self, window, cx))
+            .children(files::layer(self, window, cx))
             .children(self.picker.as_ref().map(|picker| picker.layer(window)))
             .children(
                 self.palette
                     .as_ref()
                     .map(|palette| palette_layer(palette.view())),
             )
+            .children(files::layers(self, window, cx).into_iter().flatten())
+            .children(call::layer(self, window, cx))
             .children(confirm::layer(self, window, cx))
             .children(self.toast_layer(&p, cx))
             .children(theme::wave::front(window, cx))
@@ -2150,6 +2260,7 @@ fn planning_actions(
         )
         .on_action(cx.listener(move |this, _: &PickCycle, window, cx| cycle(this, window, cx)))
         .on_action(cx.listener(|this, _: &AttachFile, window, cx| this.attach(window, cx)))
+        .on_action(cx.listener(|this, _: &PasteFiles, _, cx| this.paste_here(cx)))
         .on_action(cx.listener(|this, _: &ArchiveIssue, window, cx| {
             let tasks = this.targets();
             this.archive_or_restore(&tasks, window, cx);

@@ -612,7 +612,7 @@ pub(super) fn pane(
             .drag_over::<ExternalPaths>(move |pane, _, _, _| pane.bg(over))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 if let Some(place) = this.writing_place(Side::Log) {
-                    this.attach_paths(place, paths.paths().to_vec(), window, cx);
+                    this.attach_paths(place, paths.paths(), window, cx);
                 }
             }))
             .child(head)

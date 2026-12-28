@@ -6,14 +6,13 @@ use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
-    sync::Arc,
     time::Duration,
 };
 
-use domain::{AttachmentId, ChannelId, IssueId, MessageId, NotificationId, Notify, UserId};
+use domain::{ChannelId, IssueId, MessageId, NotificationId, Notify, UserId};
 use gpui_kit::{
-    AnyElement, Bounds, Div, Entity, FocusHandle, Focusable, FontWeight, Image, KeyBinding, Pixels,
-    Rgba, Role, SharedString, Stateful, Subscription, Task, Window, actions,
+    AnyElement, Bounds, Div, Entity, FocusHandle, Focusable, FontWeight, KeyBinding, Pixels, Rgba,
+    Role, SharedString, Stateful, Subscription, Task, Window, actions,
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
@@ -62,7 +61,7 @@ pub(super) use compose::{Place, may_shout, told};
 pub(super) use create::Pick;
 pub(super) use list::frame;
 pub(super) use menus::popups;
-pub(super) use message::{shout_name, summary};
+pub(super) use message::{file_tile, shout_name, summary};
 
 actions!(
     chat,
@@ -243,8 +242,6 @@ pub(super) struct Chat {
     aside: Option<(u64, ChannelId, Rc<side::Details>)>,
     /// The pins as last read, in the same way.
     pinned: Option<(u64, ChannelId, Rc<pins::Pins>)>,
-    /// Pictures this device sent, drawn from its own bytes.
-    pictures: HashMap<AttachmentId, Arc<Image>>,
     typing: Option<Task<()>>,
 }
 
@@ -379,6 +376,12 @@ struct Room {
 }
 
 impl Chat {
+    /// How many files are being sent for messages that are not sent yet.
+    pub(super) fn files_on_the_way(&self) -> usize {
+        let composers = self.composers.values();
+        composers.map(compose::Composer::sending).sum()
+    }
+
     fn new(habits: habits::Habits, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search messages"));
         let events = cx.subscribe_in(&search, window, |this, search, event, _, cx| {
@@ -434,7 +437,6 @@ impl Chat {
             dialog: None,
             forward: None,
             emoji: None,
-            pictures: HashMap::new(),
             typing: None,
         }
     }

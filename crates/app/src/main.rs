@@ -7,6 +7,7 @@ mod busy;
 mod chrome;
 mod components;
 mod export;
+mod front;
 mod icons;
 mod idle;
 mod keys;
@@ -20,6 +21,7 @@ mod spots;
 mod theme;
 mod tray;
 mod ui;
+mod unseen;
 mod updates;
 mod views;
 
@@ -146,9 +148,9 @@ fn prepare(args: &Args) -> Result<Ready, String> {
     match lock.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {
-            if let Some(url) = &args.open
-                && links::leave(&dir, url).is_ok()
-            {
+            // It may be closed to the tray: whoever starts it again wants to see it.
+            let url = args.open.as_deref().unwrap_or(links::FRONT);
+            if links::leave(&dir, url).is_ok() {
                 std::process::exit(0);
             }
             return Err(format!(
@@ -249,6 +251,7 @@ fn open<V: Render>(
         ..WindowOptions::default()
     };
     open_window(options, cx, |window, cx| {
+        window.on_window_should_close(cx, |window, cx| !tray::takes(window, cx));
         when_closed(window, cx, |cx| cx.quit());
         theme::follow(window, cx);
         build(window, cx)
@@ -302,6 +305,8 @@ fn main() {
         views::bind_keys(cx);
         idle::start();
         tray::install(cx);
+        #[cfg(windows)]
+        front::quit_when_asked(cx);
         #[cfg(target_os = "macos")]
         app_menu::install(cx);
         theme::load_fonts(cx).expect("bundled font");

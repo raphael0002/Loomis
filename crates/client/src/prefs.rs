@@ -51,6 +51,10 @@ pub struct SoundDevice {
     pub name: String,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "switches that have nothing to do with each other"
+)]
 pub struct Prefs {
     conn: Connection,
     timer_carry: Option<TimerCarry>,
@@ -58,6 +62,10 @@ pub struct Prefs {
     hidden: bool,
     /// Moving your issue into or out of a started status starts or stops your timer.
     auto_timer: bool,
+    /// Closing the window leaves Loomis in the tray.
+    stays: bool,
+    /// Whether someone was told so.
+    told_stays: bool,
     /// How much larger than its fit the interface is drawn; 1 by default.
     zoom: f64,
     /// The theme picked, dark or light; `None` follows the computer.
@@ -117,6 +125,8 @@ impl Prefs {
             .filter(|width| width.is_finite());
         let hidden = setting("hidden")?.is_some_and(|hidden| hidden != 0.0);
         let auto_timer = setting("auto_timer")?.is_some_and(|on| on != 0.0);
+        let stays = setting("stays")?.is_none_or(|on| on != 0.0);
+        let told_stays = setting("told_stays")?.is_some();
         let zoom = setting("zoom")?
             .filter(|zoom| zoom.is_finite() && (0.5..=2.0).contains(zoom))
             .unwrap_or(1.0);
@@ -140,6 +150,8 @@ impl Prefs {
             width,
             hidden,
             auto_timer,
+            stays,
+            told_stays,
             zoom,
             dark: dark.map(|dark| dark != 0.0),
             reduce_motion: reduce_motion.map(|on| on != 0.0),
@@ -176,6 +188,27 @@ impl Prefs {
     /// Whether moving your issue into or out of a started status starts or stops your timer.
     pub fn auto_timer(&self) -> bool {
         self.auto_timer
+    }
+
+    /// Whether Loomis goes on in the tray when its window is closed.
+    pub fn stays(&self) -> bool {
+        self.stays
+    }
+
+    pub fn set_stays(&mut self, on: bool) -> Result<(), CacheError> {
+        self.set("stays", f64::from(u8::from(on)))?;
+        self.stays = on;
+        Ok(())
+    }
+
+    /// Whether to say that Loomis goes on; only the first time.
+    pub fn tell_stays(&mut self) -> Result<bool, CacheError> {
+        if self.told_stays {
+            return Ok(false);
+        }
+        self.set("told_stays", 1.0)?;
+        self.told_stays = true;
+        Ok(true)
     }
 
     pub fn zoom(&self) -> f64 {
@@ -248,6 +281,10 @@ impl Prefs {
         self.set_zoom(other.zoom)?;
         self.set_hidden(other.hidden)?;
         self.set_auto_timer(other.auto_timer)?;
+        self.set_stays(other.stays)?;
+        if other.told_stays {
+            self.tell_stays()?;
+        }
         self.set_microphone(other.microphone.clone())?;
         self.set_speaker(other.speaker.clone())?;
         self.change_calls(|calls| *calls = other.calls.clone())?;

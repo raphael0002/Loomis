@@ -23,6 +23,7 @@ mod chat;
 pub(crate) mod home;
 mod reports;
 mod time;
+mod voice;
 
 /// How many finished tasks a list shows.
 const DONE_SHOWN: usize = 30;
@@ -101,6 +102,12 @@ impl<'a> View<'a> {
                 .map_or(Event::Gone { screen }, Event::Kept),
             Screen::Saved => Event::Kept(self.saved()),
             Screen::Calls => Event::Calls(self.calls()),
+            Screen::Voice { channel } => self
+                .voice(channel)
+                .map_or(Event::Gone { screen }, |data| Event::Voice(Box::new(data))),
+            Screen::Person { user, channel } => self
+                .person_data(user, channel)
+                .map_or(Event::Gone { screen }, |data| Event::Person(Box::new(data))),
             Screen::Reports => Event::Reports(self.reports()),
             Screen::Time => Event::Time(self.time()),
             Screen::Compose => Event::Compose(self.compose()),

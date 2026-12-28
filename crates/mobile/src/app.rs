@@ -11,15 +11,16 @@ use std::{
 
 use client::{
     Asked, Auth, AuthError, Cache, Config, Connection, Ended, Engine, HOSTED_SERVER, InsightsOf,
-    LastSession, OUTBOX_MAX, TokenStore, Trouble, Updates, Way, address, cache_path, forget,
-    keep_fresh,
+    LastSession, OUTBOX_MAX, TokenStore, Trouble, Updates, Way, address, asks_now, cache_path,
+    forget, keep_fresh, keep_put_off, put_off,
 };
 use domain::{
     AttachmentId, CHAT_FILE_MAX_BYTES, ChannelId, ChosenStatus, MessageId, QUICK_STATUS,
     STATUS_TEXT_MAX, TYPING_MS, UPDATE_LOOK_EVERY, UserId, WorkspaceId, is_program,
 };
 use protocol::{
-    AttachTo, EmailChoices, Here, Me, MessageScope, Op, Provider, RejectCode, Tokens, WhyNotRung,
+    AttachTo, CallAction, EmailChoices, Here, JoinVoice, Me, MessageScope, ModerateCall, Op,
+    Provider, RejectCode, Tokens, WhyNotRung,
 };
 use serde_json::Value;
 use tokio::{
@@ -32,16 +33,16 @@ use uuid::Uuid;
 use crate::{
     mentions::first_name,
     message::{
-        Call, Called, Draft, Emoji, EmojiBook, Event, Link, NotRung, OwnStatus, Person, QuickText,
-        Reply, Screen, Session, StatusTexts, WorkspaceChoice,
+        Call, Called, Door, Draft, Emoji, EmojiBook, Event, Link, Looked, Newer, NotRung,
+        OwnStatus, Person, QuickText, Reply, Screen, Session, StatusTexts, WorkspaceChoice,
     },
     parcels::{Parcel, Parcels, State},
     rich::Texts,
     screens::View,
     vault,
     writes::{
-        GONE, UNEXPECTED, back, create_channel, create_project, create_task, draft, file_message,
-        may_upload, open_direct, ops, read_chat, save_draft, task_from_message,
+        GONE, UNEXPECTED, back, belong, create_channel, create_project, create_task, draft,
+        file_message, may_upload, open_direct, ops, read_chat, save_draft, task_from_message,
     },
 };
 
@@ -227,6 +228,8 @@ struct Live {
     parcels: Parcels,
     /// The texts on the open screens, so that no change elsewhere has them read again.
     texts: Texts,
+    /// The call this phone is in, as the engine was told.
+    in_call: Option<ChannelId>,
 }
 
 impl Live {
@@ -305,36 +308,69 @@ impl Desk {
             self.load();
             self.next_file();
             self.publish();
-            self.look_for_update();
+            self.look_when_due();
         }
     }
 
-    fn look_for_update(&mut self) {
-        let (Some(updates), Some(account)) = (&self.updates, &self.account) else {
+    fn look_when_due(&mut self) {
+        if self.updates.is_none() || self.account.is_none() {
             return;
-        };
+        }
         let looked = self.looked.and_then(|looked| looked.elapsed().ok());
         if self.away || looked.is_some_and(|ago| ago < UPDATE_LOOK_EVERY) {
             return;
         }
+        self.look_for_update(None);
+    }
+
+    /// Looks for a newer version; whoever asked under `id` hears what came of it.
+    fn look_for_update(&mut self, id: Option<i64>) {
+        let (Some(updates), Some(account)) = (&self.updates, &self.account) else {
+            if let Some(id) = id {
+                let why = "This Loomis was not made for a release, so it has no newer one.";
+                self.answer(id, Err(why.into()));
+            }
+            return;
+        };
         self.looked = Some(SystemTime::now());
         let (updates, server) = (updates.clone(), account.site.server.clone());
-        let host = Arc::clone(&self.host);
+        let (host, mail) = (Arc::clone(&self.host), self.mail.clone());
+        let later = put_off(&self.dir);
+        // Asked for, it is shown at once and not a second time.
+        let quiet = (self.live.as_ref()).is_some_and(|it| it.engine.model().is_not_disturbed());
+        let asks = id.is_none() && !quiet;
         self.runtime.spawn(async move {
-            let Ok(Some(found)) = updates.look(&server).await else {
-                return;
+            let found = updates.look(&server).await;
+            let newer = match &found {
+                // The server's turn first: nothing this person can do yet.
+                Ok(Some(found)) if !matches!(found.way, Way::ServerFirst(_)) => Some(Newer {
+                    version: found.version.to_string(),
+                    page: found.page.clone(),
+                    file: updates.phone_file(found.version),
+                    asks: asks && asks_now(found.version, later),
+                }),
+                _ => None,
             };
-            // The server's turn first: nothing this person can do yet.
-            if matches!(found.way, Way::ServerFirst(_)) {
-                return;
-            }
-            let event = Event::Update {
-                version: found.version.to_string(),
-                page: found.page,
-            };
-            if let Ok(event) = serde_json::to_vec(&event) {
+            if let Some(newer) = &newer
+                && let Ok(event) = serde_json::to_vec(&Event::Update(newer.clone()))
+            {
                 host.event(&event);
             }
+            let Some(id) = id else {
+                return;
+            };
+            let answer = match found {
+                Ok(Some(found)) if newer.is_none() => Err(format!(
+                    "Loomis {} is out. Your server has to be updated first.",
+                    found.version
+                )),
+                Ok(_) => done(Looked {
+                    running: updates.running().to_string(),
+                    newer,
+                }),
+                Err(_) => Err("Loomis could not look. Check your connection and try again.".into()),
+            };
+            let _ = mail.send(Mail::Answer(id, answer));
         });
     }
 
@@ -598,6 +634,7 @@ impl Desk {
             current: None,
             parcels: Parcels::open(Parcels::beside(&cache)),
             texts: Texts::default(),
+            in_call: None,
         });
         self.reason = None;
         self.undo.clear();
@@ -880,6 +917,17 @@ impl Desk {
                 }
                 Some(Ok(DONE))
             }
+            Call::LookForUpdate => {
+                self.look_for_update(Some(id));
+                None
+            }
+            Call::PutOffUpdate { version } => {
+                // Without the file the next start only asks sooner.
+                if let Ok(version) = version.parse() {
+                    keep_put_off(&self.dir, version).ok();
+                }
+                Some(Ok(DONE))
+            }
             Call::SignOut => {
                 self.close(None);
                 Some(Ok(DONE))
@@ -934,7 +982,14 @@ impl Desk {
             call @ (Call::Ring { .. }
             | Call::CallPeople { .. }
             | Call::StopRing { .. }
-            | Call::AnswerRing { .. }) => self.ring(id, call).err().map(Err),
+            | Call::AnswerRing { .. }
+            | Call::DeclineElsewhere { .. }) => self.ring(id, call).err().map(Err),
+            Call::JoinCall { channel } => self.join_call(id, channel).err().map(Err),
+            Call::ModerateCall {
+                channel,
+                user,
+                action,
+            } => self.moderate(id, channel, user, action).err().map(Err),
             other => Some(self.act(other)),
         }
     }
@@ -967,6 +1022,10 @@ impl Desk {
                 accept,
                 said,
             } => self.reply(id, engine.answer_ring(channel, accept, said), |()| Ok(DONE)),
+            Call::DeclineElsewhere { workspace, channel } => {
+                let asked = engine.decline_elsewhere(workspace, channel);
+                self.reply(id, asked, |()| Ok(DONE));
+            }
             _ => {}
         }
         Ok(())
@@ -978,17 +1037,93 @@ impl Desk {
         asked: Asked<T>,
         answer: impl FnOnce(T) -> Answer + Send + 'static,
     ) {
+        self.await_answer(id, asked, |got| match got {
+            Ok(got) => answer(got),
+            Err(AuthError::Server(404)) => Err("That call is over.".into()),
+            Err(AuthError::Server(503)) => Err("This server has no calls.".into()),
+            Err(AuthError::Server(_)) => Err("You cannot call there.".into()),
+            Err(_) => Err(format!("That did not work: {NO_ANSWER}.")),
+        });
+    }
+
+    fn await_answer<T: Send + 'static>(
+        &self,
+        id: i64,
+        asked: Asked<T>,
+        answer: impl FnOnce(Result<T, AuthError>) -> Answer + Send + 'static,
+    ) {
         let mail = self.mail.clone();
         self.runtime.spawn(async move {
-            let answer = match asked.await {
-                Ok(Ok(got)) => answer(got),
-                Ok(Err(AuthError::Server(404))) => Err("That call is over.".into()),
-                Ok(Err(AuthError::Server(503))) => Err("This server has no calls.".into()),
-                Ok(Err(AuthError::Server(_))) => Err("You cannot call there.".into()),
-                Ok(Err(_)) | Err(_) => Err(format!("That did not work: {NO_ANSWER}.")),
-            };
-            let _ = mail.send(Mail::Answer(id, answer));
+            let got = asked.await.unwrap_or(Err(AuthError::Timeout));
+            let _ = mail.send(Mail::Answer(id, answer(got)));
         });
+    }
+
+    fn join_call(&self, id: i64, channel: ChannelId) -> Result<(), String> {
+        let engine = &self.live.as_ref().ok_or(SIGN_IN)?.engine;
+        let asked = engine.ask(async move |auth, token, workspace| {
+            auth.join_voice(&token, JoinVoice { workspace, channel })
+                .await
+        });
+        self.await_answer(id, asked, |got| {
+            done(match got {
+                Ok(pass) => Door::Open(pass),
+                Err(AuthError::Server(403 | 404)) => Door::NoAccess,
+                Err(AuthError::Server(409)) => Door::Full,
+                Err(AuthError::Server(401)) => Door::Offline,
+                Err(AuthError::Server(_)) => Door::Off,
+                Err(_) => Door::Offline,
+            })
+        });
+        Ok(())
+    }
+
+    /// Says it to the server, and puts this person into an open channel whose call they joined.
+    fn in_call(&mut self, channel: Option<ChannelId>, muted: bool, sound_off: bool) -> Answer {
+        let live = self.live.as_mut().ok_or(SIGN_IN)?;
+        let mut ops = Vec::new();
+        if live.in_call != channel {
+            live.in_call = channel;
+            live.engine.set_voice(channel);
+            ops.extend(channel.and_then(|channel| belong(&live.engine, channel)));
+        }
+        if channel.is_some() {
+            live.engine.set_call_state(muted, sound_off);
+        }
+        self.mutate(ops)?;
+        Ok(DONE)
+    }
+
+    fn moderate(
+        &self,
+        id: i64,
+        channel: ChannelId,
+        user: UserId,
+        action: CallAction,
+    ) -> Result<(), String> {
+        let engine = &self.live.as_ref().ok_or(SIGN_IN)?.engine;
+        let asked = engine.ask(async move |auth, token, workspace| {
+            let ask = ModerateCall {
+                workspace,
+                channel,
+                user,
+                action,
+            };
+            auth.moderate_call(&token, ask).await
+        });
+        self.await_answer(id, asked, |got| {
+            let error = match got {
+                Ok(()) => return Ok(DONE),
+                Err(AuthError::Server(403)) => "You may not do that to them.",
+                Err(AuthError::Server(404)) => "They are not in the call any more.",
+                Err(AuthError::Server(409)) => "That call is full.",
+                Err(AuthError::Server(401)) => "You\u{2019}re offline. Nothing was changed.",
+                Err(AuthError::Server(_)) => "Calls do not work right now.",
+                Err(_) => "You\u{2019}re offline. Nothing was changed.",
+            };
+            Err(error.into())
+        });
+        Ok(())
     }
 
     fn set_status(&self, status: OwnStatus) -> Answer {
@@ -1258,6 +1393,11 @@ impl Desk {
                 let ops = read_chat(&live.engine, channel, thread);
                 self.edit(ops)
             }
+            Call::InCall {
+                channel,
+                muted,
+                sound_off,
+            } => self.in_call(channel, muted, sound_off),
             Call::CloseRing { channel, user } => {
                 live.engine.close_ring(channel, user);
                 Ok(DONE)
@@ -1271,8 +1411,9 @@ impl Desk {
                 name,
                 private,
                 members,
+                voice,
             } => {
-                let (id, op) = create_channel(&live.engine, &name, private, members)?;
+                let (id, op) = create_channel(&live.engine, &name, private, members, voice)?;
                 let Done { undo, .. } = self.edit(vec![op])?;
                 Ok(Done { undo, ..done(id)? })
             }

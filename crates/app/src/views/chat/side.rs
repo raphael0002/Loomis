@@ -2,7 +2,7 @@
 //! (`Inbox.dc.html:200-231`).
 use std::rc::Rc;
 
-use domain::{AttachmentId, ChannelId, ChannelKind, IssueId, MessageId, UserId};
+use domain::{ChannelId, ChannelKind, IssueId, MessageId, UserId};
 use gpui_kit::{
     AnyElement, BoxShadow, Div, FontWeight, MouseButton, Rgba, Role, SharedString, Stateful,
     Window, component::tooltip::Tooltip, div, prelude::*, relative, transparent_black,
@@ -18,6 +18,7 @@ use crate::{
     icons::Icon,
     motion,
     scale::px,
+    spots,
     theme::{self, Palette, StatusLook},
     ui::{
         self,
@@ -25,6 +26,7 @@ use crate::{
     },
     views::{
         confirm::{self, Question},
+        files::{From, Item, file_keys, tile},
         people::{forms::Step, kit},
         planning::{date_text, day_at, issue_key, today},
         status,
@@ -51,8 +53,7 @@ struct Task {
 }
 
 struct File {
-    id: AttachmentId,
-    name: String,
+    item: Item,
     line: String,
 }
 
@@ -165,8 +166,7 @@ fn read(this: &Workspace, channel: ChannelId) -> Option<Details> {
     });
     let files = model.channel_files(channel).into_iter().take(LISTED);
     let files = files.map(|(message, file)| File {
-        id: file.id,
-        name: file.name.clone(),
+        item: Item::said(file, message.id, message.author, Some(message.created_ms)),
         line: format!(
             "{} · {}",
             who(&model, slots, message.author).first(),
@@ -410,7 +410,7 @@ pub(super) fn details(
         (details.heard.as_ref()).map(|now| heard(channel, now, details.rings, p, cx)),
         kept(&details, p, cx),
         mentioned_tasks(&details, p, cx),
-        files(&details, p, cx),
+        files(this, &details, p, cx),
         Some(people(channel, &details, p, cx)),
         banned(channel, &details, p, cx),
         ending(channel, &details, p, cx),
@@ -646,7 +646,7 @@ fn row(id: SharedString, label: String, tall: f32, page: &PageColors) -> Statefu
         .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
 }
 
-fn two_lines(name: String, line: String, page: &PageColors) -> Div {
+fn two_lines(name: impl IntoElement, line: String, page: &PageColors) -> Div {
     div()
         .flex_1()
         .min_w_0()
@@ -711,29 +711,36 @@ fn mentioned_tasks(details: &Details, p: &Palette, cx: &mut Context<Workspace>) 
     })
 }
 
-fn files(details: &Details, p: &Palette, cx: &mut Context<Workspace>) -> Option<Div> {
+fn files(
+    this: &mut Workspace,
+    details: &Details,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Option<Div> {
     if details.files.is_empty() {
         return None;
     }
-    Some({
-        let page = tokens::page(p.mode);
-        let rows = details.files.iter().map(|file| {
-            let (id, name) = (file.id, SharedString::from(file.name.clone()));
-            row(
-                format!("chat-listed-{id}").into(),
-                format!("Open {name}, {}", file.line),
-                44.,
-                &page,
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_attachment(id, name.clone(), window, cx);
-            }))
-            .child(message::file_tile(&file.name, 30., 8., &page))
-            .child(two_lines(file.name.clone(), file.line.clone(), &page))
-        });
-        let rows: Vec<_> = rows.collect();
-        section("Files", &page).child(div().children(rows))
-    })
+    let page = tokens::page(p.mode);
+    let all: Rc<[Item]> = details.files.iter().map(|file| file.item.clone()).collect();
+    let rows = details.files.iter().map(|File { item, line }| {
+        let art = tile(this, item, (30., 8.), &page, cx);
+        let (open, all) = (item.clone(), Rc::clone(&all));
+        let row = row(
+            format!("chat-listed-{}", item.id).into(),
+            format!("Open {}, {line}", item.name),
+            44.,
+            &page,
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.preview_among(&open, From::Chat(all.to_vec()), window, cx);
+        }))
+        .child(spots::spot(None))
+        .child(art)
+        .child(two_lines(item.name.clone(), line.clone(), &page));
+        file_keys(row, item, cx)
+    });
+    let rows: Vec<_> = rows.collect();
+    Some(section("Files", &page).child(div().children(rows)))
 }
 
 fn people(channel: ChannelId, details: &Details, p: &Palette, cx: &mut Context<Workspace>) -> Div {

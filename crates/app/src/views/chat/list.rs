@@ -2,7 +2,7 @@
 //! (`Inbox.dc.html:85-141`).
 use std::{collections::HashMap, rc::Rc};
 
-use domain::{ChannelId, ChannelKind, MessageId, UserId};
+use domain::{ChannelId, ChannelKind, MessageId, Shows, UserId};
 use gpui_kit::{
     AnyElement, Div, FontWeight, MouseButton, Role, SharedString, Stateful, Window,
     component::tooltip::Tooltip, div, prelude::*, transparent_black,
@@ -25,7 +25,7 @@ use crate::{
         tokens::{self, PageColors},
     },
     views::{
-        call::limited,
+        call::{limited, live},
         people::kit,
         planning::{chat_clock_at, date_text, day_at, today},
         status,
@@ -478,7 +478,10 @@ fn row(
     let speaking = this.calls.speaking(entry.id);
     let people = entry.talking.iter();
     let talking: Vec<_> = people
-        .map(|(user, who)| talker((*user, entry.id), who, speaking.contains_key(user), p, cx))
+        .map(|(user, who)| {
+            let now = (speaking.contains_key(user), this.shows_in(*user, entry.id));
+            talker((*user, entry.id), who, now, p, cx)
+        })
         .collect();
     let (id, voice) = (entry.id, entry.voice);
     let selector = format!("channel-{}", entry.name);
@@ -607,12 +610,18 @@ fn only_chat(entry: &Entry, p: &Palette, cx: &mut Context<Workspace>) -> ui::But
 fn talker(
     (user, channel): (UserId, ChannelId),
     who: &Who,
-    speaks: bool,
+    (speaks, shows): (bool, Shows),
     p: &Palette,
     cx: &Context<Workspace>,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
-    let state = if speaks { ", speaking" } else { "" };
+    let states = [
+        (speaks, ", speaking"),
+        (shows.screen, ", shares their screen"),
+        (shows.camera, ", camera on"),
+    ];
+    let states = states.iter().filter(|(on, _)| *on);
+    let state: String = states.map(|(_, state)| *state).collect();
     div()
         .id(SharedString::from(format!("chat-talker-{user}")))
         .role(Role::ListItem)
@@ -645,6 +654,10 @@ fn talker(
                 .text_color(if speaks { page.tx } else { page.tx3 })
                 .child(who.name.clone()),
         )
+        .when(shows.camera, |row| {
+            row.child(ui::icon(Icon::Camera, 14., page.mu))
+        })
+        .when(shows.screen, |row| row.child(live()))
 }
 
 fn badge(entry: &Entry, page: &PageColors) -> Div {

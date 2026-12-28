@@ -245,6 +245,14 @@ pub enum Op {
         id: AttachmentId,
         archived: bool,
     },
+    RenameAttachment {
+        id: AttachmentId,
+        name: String,
+    },
+    /// Deletes a removed file for good, before its time. For whoever may purge; there is no Undo.
+    EraseAttachment {
+        id: AttachmentId,
+    },
     /// Deletes an archived issue for good. Admins and owners only; there is no Undo.
     PurgeIssue {
         id: IssueId,

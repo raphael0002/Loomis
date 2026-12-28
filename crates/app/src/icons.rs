@@ -101,6 +101,8 @@ icons! {
     Csv => stroke "1.8", "M4 5h16v14H4zM4 10h16M10 5v14";
     ExportMain => stroke "2.2", "M12 4v11M7.5 11l4.5 4.5l4.5-4.5M5 20h14";
     Upload => stroke "1.8", "M12 15V4M7 9l5-5l5 5M20 15v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4";
+    Download => stroke "1.8", "M12 4v11M7 10l5 5l5-5M20 15v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4";
+    About => stroke "1.8", "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M12 11v5M12 8v.01";
     // Timesheet: the week's arrow back, Copy last week, a row's cross, billable, and an entry's
     // menu (Timesheet.dc.html:108-136, 275).
     Previous => stroke "2", "M15 6l-6 6l6 6";
@@ -204,6 +206,9 @@ icons! {
     Shrink => stroke "1.8", "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5";
     Phone => stroke "1.8", "M5 4h4l2 5l-2.500 1.500a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z";
     HangUp => stroke "1.8", "M3 14.5c0-1.5.8-2.7 2.200-3.5a14 14 0 0 1 13.6 0c1.400.8 2.200 2 2.200 3.5v1.200a1 1 0 0 1-1.200 1l-3.300-.7a1 1 0 0 1-.8-1v-2a11 11 0 0 0-7.400 0v2a1 1 0 0 1-.8 1l-3.300.7a1 1 0 0 1-1.200-1z";
+    ScreenShare => stroke "1.8", "M5 4h14a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 19 16H5a1.5 1.5 0 0 1-1.500-1.500v-9A1.5 1.5 0 0 1 5 4zM8 20h8M12 16v4M12 13V7.500M9.500 10L12 7.500l2.500 2.500";
+    Camera => stroke "1.8", "M4.500 6h9A1.5 1.5 0 0 1 15 7.500v9a1.5 1.5 0 0 1-1.500 1.500h-9A1.5 1.5 0 0 1 3 16.500v-9A1.5 1.5 0 0 1 4.500 6zM15 10.500l6-3.500v10l-6-3.500";
+    CameraOff => stroke "1.8", "M9.500 6h4A1.5 1.5 0 0 1 15 7.500v4M4.200 6A1.5 1.5 0 0 0 3 7.500v9A1.5 1.5 0 0 0 4.500 18h9a1.5 1.5 0 0 0 1.500-1.300M15 10.500l6-3.500v10l-3-1.750M4 4l16 16";
     Stop => fill "M6 6h12v12H6z";
     Play => fill "M7 4.5v15a1 1 0 0 0 1.5.9l12-7.5a1 1 0 0 0 0-1.8l-12-7.5A1 1 0 0 0 7 4.5z";
     StatusBacklog => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2" stroke-dasharray="1.5 3.2"/>"##;

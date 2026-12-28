@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ((SELECT COALESCE(sum(size), 0) FROM file_contents)\n                   + (SELECT COALESCE(sum(size), 0) FROM attachments WHERE content IS NULL)\n               )::bigint AS \"bytes!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "bytes!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "768d76d918d7785aa5cfe3c7b32c98357b9fa0def86bea1ae3489f09ae6ff568"
+}

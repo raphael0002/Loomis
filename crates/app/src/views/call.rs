@@ -4,6 +4,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -11,13 +12,20 @@ use client::{AuthError, Connection, SoundDevice, now_ms};
 use domain::{ChannelId, UserId, call_places};
 use gpui_kit::{AsyncApp, Context, Div, Stateful, Task, WeakEntity, Window, prelude::*};
 use protocol::{JoinVoice, VoicePass};
-use tokio::sync::{oneshot, watch};
-use voice::{Call, Check, Devices, End, Heard, Microphone, Setup, Stage, State, Talking};
+use tokio::sync::{mpsc, oneshot, watch};
+use voice::{
+    Call, Camera, Check, Device, Devices, End, Film, Heard, Microphone, Offer, Preview, Setup,
+    Share, Size, Stage, State, Style, Talking,
+};
 
+use choose::Choosing;
+use films::Films;
 use hear::Talk;
 use popout::Small;
 use ring::Rings;
 use seat::Screen;
+use show::Shown;
+use theater::Theater;
 
 use super::{ToggleCall, ToggleMicrophone, ToggleSound, Workspace};
 use crate::{
@@ -28,6 +36,8 @@ use crate::{
 
 mod bar;
 mod beside;
+mod choose;
+mod films;
 mod glide;
 mod grid;
 mod hear;
@@ -37,11 +47,17 @@ mod popout;
 mod ring;
 pub(super) mod screen;
 mod seat;
+mod show;
+mod signs;
+mod theater;
 mod tile;
 
 pub(super) use bar::{bar, card, rail};
+pub(super) use choose::layer;
 pub(super) use menus::COMPUTERS;
+pub(super) use ring::sends;
 pub(super) use screen::limited;
+pub(super) use tile::live;
 
 /// Lost calls tried again in a row, each after a longer wait.
 const TRIES: u32 = 5;
@@ -184,7 +200,7 @@ pub(super) enum Line {
 /// Takes a talk key; `None` when another program has it.
 type Hold = Box<dyn Fn(&str) -> Option<TalkKey>>;
 
-/// The way to the computer's sound, which a test replaces.
+/// The way to the computer's sound, screens and cameras, which a test replaces.
 struct Sound {
     join: Box<dyn Fn(VoicePass, Setup) -> Call>,
     check: Box<dyn Fn(Setup) -> Check>,
@@ -192,6 +208,9 @@ struct Sound {
     play: Box<dyn FnMut(Noise, Way)>,
     ring: Box<dyn FnMut(Noise, Way) -> Option<Ringing>>,
     hold: Hold,
+    offers: Box<dyn Fn() -> mpsc::UnboundedReceiver<Offer>>,
+    cameras: Arc<dyn Fn() -> Vec<Device> + Send + Sync>,
+    preview: Box<dyn Fn(Film, Option<String>) -> Preview>,
 }
 
 struct Current {
@@ -261,6 +280,18 @@ pub(super) struct Calls {
     full: bool,
     small: Small,
     rings: Rings,
+    /// The screens and cameras of the others, and the own camera.
+    films: Films,
+    /// What the call was last asked to send.
+    passed: BTreeMap<Film, Size>,
+    /// What this person shows, once the server gave a place for it.
+    share: Option<Share>,
+    camera: Option<Camera>,
+    /// How a screen was shared last.
+    style: Style,
+    shown: Shown,
+    choosing: Option<Choosing>,
+    theater: Option<Theater>,
     sound: Sound,
 }
 
@@ -282,6 +313,14 @@ impl Calls {
             full: false,
             small: Small::default(),
             rings: Rings::default(),
+            films: Films::default(),
+            passed: BTreeMap::new(),
+            share: None,
+            camera: None,
+            style: Style::default(),
+            shown: Shown::default(),
+            choosing: None,
+            theater: None,
             sound: Sound {
                 join: Box::new(Call::join),
                 check: Box::new(Check::start),
@@ -298,6 +337,9 @@ impl Calls {
                         .flatten()
                 }),
                 hold: Box::new(TalkKey::take),
+                offers: Box::new(voice::offers),
+                cameras: Arc::new(voice::cameras),
+                preview: Box::new(Preview::start),
             },
         }
     }
@@ -361,6 +403,7 @@ impl Workspace {
             let why = format!("This call is full: {places} of {places}");
             return self.show_toast(why, cx);
         }
+        self.stop_showing(cx);
         self.engine.set_voice(None);
         self.calls.stop_test();
         self.calls.ended = None;
@@ -386,10 +429,12 @@ impl Workspace {
     }
 
     pub(super) fn leave_call(&mut self, cx: &mut Context<Self>) {
+        self.stop_showing(cx);
         if let Some(current) = self.calls.current.take() {
             self.stop_rings(current.channel);
             self.follow_waiting();
             self.engine.set_voice(None);
+            self.forget_films(|_| true, cx);
             self.follow_talk_key(cx);
             if current.tries.began {
                 self.hear(Noise::Leave);
@@ -468,6 +513,7 @@ impl Workspace {
         self.follow_time_out(cx);
         self.follow_moved(window, cx);
         self.follow_rights(cx);
+        self.follow_shown(cx);
         self.hear_people();
         self.follow_rings(window, cx);
         self.follow_small(window, cx);
@@ -581,6 +627,9 @@ impl Workspace {
             talking: self.calls.talk.talking(),
             volumes: self.prefs.calls().volumes(),
             volume: Some(self.prefs.calls().volume),
+            watched: self.watched(),
+            screen: self.calls.share,
+            camera: self.calls.camera.clone(),
         }
     }
 
@@ -589,7 +638,10 @@ impl Workspace {
         if let Some(current) = &self.calls.current
             && let Some(call) = &current.call
         {
-            call.set(self.call_setup(self.may_speak(current.channel) && self.held().0.is_none()));
+            let setup = self.call_setup(self.may_speak(current.channel) && self.held().0.is_none());
+            let watched = setup.watched.clone();
+            call.set(setup);
+            self.calls.passed = watched;
         }
         self.tell_state();
         if let Some(testing) = &self.calls.testing {
@@ -612,6 +664,13 @@ impl Workspace {
 
     /// Goes into the current call, `after` a while.
     fn enter(&mut self, after: Duration, cx: &mut Context<Self>) {
+        // What was shown does not come back by itself: nobody may be looking at it any more.
+        let shown = self.shows_something();
+        self.stop_showing(cx);
+        self.forget_films(|_| true, cx);
+        if shown {
+            self.show_toast("Sharing stopped. Start it again once you are back.", cx);
+        }
         let Some(current) = &mut self.calls.current else {
             return;
         };
@@ -658,6 +717,8 @@ impl Workspace {
         if let Some(sound) = sound {
             self.hear(sound);
         }
+        self.follow_showing(cx);
+        self.follow_films(cx);
         self.follow_waiting();
         self.hear_people();
         cx.notify();
@@ -704,6 +765,8 @@ impl Workspace {
             }
             Next::End(why) => {
                 let channel = current.channel;
+                self.stop_showing(cx);
+                self.forget_films(|_| true, cx);
                 self.calls.ended = Some((channel, why));
                 self.calls.current = None;
                 self.stop_rings(channel);
@@ -835,11 +898,14 @@ async fn attend(
     if slept(seen, now_ms()) {
         return Why::Slept;
     }
-    let joined = this.update(cx, |this, _| {
+    let joined = this.update(cx, |this, cx| {
         let (muted_by, sound_off_by) = this.held();
         let speaks = this.may_speak(channel) && muted_by.is_none();
-        let call = (this.calls.sound.join)(pass, this.call_setup(speaks));
+        let setup = this.call_setup(speaks);
+        this.calls.passed.clone_from(&setup.watched);
+        let call = (this.calls.sound.join)(pass, setup);
         let updates = call.watch();
+        this.follow_pictures(call.pictures(), cx);
         if let Some(current) = &mut this.calls.current {
             current.call = Some(call);
             current.speaks = speaks;

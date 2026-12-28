@@ -15,17 +15,16 @@ use gpui_kit::{
     prelude::*,
     relative, transparent_black,
 };
-use protocol::{AttachTo, Op};
+use protocol::AttachTo;
 
 use super::{
     OpenDocs, Workspace,
-    confirm::{self, Question},
+    files::{Item, art_or_tile, file_keys, more, sending, tile, trash_button},
     planning::{date_text, size_text, today},
     project_header::avatar_slots,
     sprints::{
         kit::{self, Person},
         lines::{Line, Rows, Walk, lines},
-        picks::glyph,
         rise,
     },
     team,
@@ -85,8 +84,7 @@ pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> State
 /// One document as the page lists it.
 #[derive(Clone)]
 struct Doc {
-    id: AttachmentId,
-    name: SharedString,
+    item: Item,
     /// "PDF", "DOCX", or "FILE" when the name has no extension.
     kind: SharedString,
     size: String,
@@ -114,7 +112,7 @@ impl Doc {
     fn by(&self, other: &Self, column: Column) -> Ordering {
         let text = |a: &str, b: &str| a.to_lowercase().cmp(&b.to_lowercase());
         match column {
-            Column::Name => text(&self.name, &other.name),
+            Column::Name => text(&self.item.name, &other.item.name),
             Column::Kind => text(&self.kind, &other.kind),
             Column::Owner => text(self.owner_name(), other.owner_name()),
             Column::Added => self.added_ms.cmp(&other.added_ms),
@@ -170,14 +168,18 @@ impl Workspace {
         let Some(project) = self.selected else {
             return;
         };
-        let order: Vec<_> = self.shown_docs(project).iter().map(|doc| doc.id).collect();
+        let order: Vec<_> = self
+            .shown_docs(project)
+            .iter()
+            .map(|doc| doc.item.id)
+            .collect();
         if let Some(screen) = self.docs.as_mut().filter(|screen| !screen.grid) {
             screen.walk.step(&order, delta, window, cx);
         }
     }
 
     /// Whether this user may add and remove `project`'s documents: whoever may edit its issues.
-    fn may_edit_docs(&self, project: ProjectId) -> bool {
+    pub(super) fn may_edit_docs(&self, project: ProjectId) -> bool {
         let model = self.engine.model();
         let (Some(actor), Some(row)) = (model.actor(Some(project)), model.project(project)) else {
             return false;
@@ -190,58 +192,15 @@ impl Workspace {
     }
 
     fn upload_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.selected else {
-            return;
-        };
-        if !self.can_write(cx) {
-            return;
+        if let Some(project) = self.selected {
+            self.pick_files_for(AttachTo::Project(project), window, cx);
         }
-        if !self.may_edit_docs(project) {
-            return self.show_toast(
-                "You can read this project's documents but not add them.",
-                cx,
-            );
-        }
-        Self::pick_and_upload(AttachTo::Project(project), "Upload", window, cx);
     }
 
     fn drop_docs(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
-        let Some(project) = self.selected else {
-            return;
-        };
-        if !self.can_write(cx) {
-            return;
+        if let Some(project) = self.selected {
+            self.drop_files(AttachTo::Project(project), paths, cx);
         }
-        if !self.may_edit_docs(project) {
-            return self.show_toast(
-                "You can read this project's documents but not add them.",
-                cx,
-            );
-        }
-        let files: Vec<_> = paths
-            .paths()
-            .iter()
-            .filter(|path| path.is_file())
-            .cloned()
-            .collect();
-        Self::upload_paths(AttachTo::Project(project), files, cx);
-    }
-
-    fn remove_doc(id: AttachmentId, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let question = Question {
-            title: format!("Delete {name}?"),
-            text: "It leaves the project’s documents for everyone.".to_owned(),
-            verb: "Delete",
-            icon: Icon::Trash,
-        };
-        let done = format!("Deleted {name}.");
-        let op = Op::ArchiveAttachment { id, archived: true };
-        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-            if let Some(step) = this.edit(vec![op], cx) {
-                this.show_undo(done, step, cx);
-            }
-        };
-        confirm::ask(question, yes, window, cx);
     }
 
     /// Every document of the project, newest first.
@@ -260,8 +219,7 @@ impl Workspace {
                     .unwrap_or("file")
                     .to_uppercase();
                 Doc {
-                    id: file.id,
-                    name: file.name.clone().into(),
+                    item: Item::stored(file),
                     kind: kind.into(),
                     size: size_text(file.size),
                     owner: model.member(file.uploader).map(|member| Person {
@@ -279,7 +237,7 @@ impl Workspace {
     fn shown_docs(&self, project: ProjectId) -> Vec<Doc> {
         let mut docs = self.project_docs(project);
         if let Some(screen) = &self.docs {
-            docs.retain(|doc| doc.name.to_lowercase().contains(&screen.query));
+            docs.retain(|doc| doc.item.name.to_lowercase().contains(&screen.query));
             let (column, down) = screen.sort;
             docs.sort_by(|a, b| {
                 let order = a.by(b, column);
@@ -314,17 +272,20 @@ pub(super) fn render(
         let none = kit::nothing("No documents found", "Try a shorter search.", &page);
         kit::card(&page).child(none).into_any_element()
     } else if screen.grid {
-        let grid = grid(&shown, (width, may), cx);
+        let grid = grid(&shown, width, cx);
         rise("docs-grid-in", grid, 0).into_any_element()
     } else {
         let sort = screen.sort;
-        let list = list(shown, (sort, width, may), &p, cx);
+        let list = list(shown, (sort, width), &p, cx);
         rise("docs-list-in", list, 40).into_any_element()
     };
     let recent = recent.then(|| {
         let newest = &all[..all.len().min(RECENT)];
-        recently_added(newest, (width, may), &p, cx)
+        recently_added(this, newest, width, &p, cx)
     });
+    let to = AttachTo::Project(project);
+    let under = sending(this, to, &p, cx);
+    let under = (!under.is_empty()).then(|| kit::card(&page).p(px(6.)).children(under));
     let screen = this.docs.as_ref()?;
     let (accent, hover) = (page.acc, page.drop_bg);
     Some(
@@ -354,6 +315,7 @@ pub(super) fn render(
                     .gap(px(18.))
                     .child(header)
                     .child(toolbar)
+                    .children(under)
                     .children(recent)
                     .child(body),
             )
@@ -425,6 +387,11 @@ fn toolbar(
     let Some(screen) = &this.docs else {
         return div();
     };
+    let trash = this.selected.and_then(|project| {
+        let of = AttachTo::Project(project);
+        let count = this.engine.model().trashed(project, None).len();
+        (count > 0).then(|| trash_button(count, of, &page, cx))
+    });
     let search = kit::search_field(
         ("docs-search", "Search titles"),
         (&screen.search, 230.),
@@ -464,6 +431,7 @@ fn toolbar(
         .items_center()
         .justify_end()
         .gap(px(10.))
+        .children(trash)
         .child(search)
         .child(views)
         .when(may, |bar| {
@@ -489,8 +457,9 @@ fn empty(may: bool, page: &tokens::PageColors) -> Div {
 
 /// The newest documents as cards.
 fn recently_added(
+    this: &mut Workspace,
     docs: &[Doc],
-    look: (f32, bool),
+    width: f32,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
@@ -508,7 +477,7 @@ fn recently_added(
                 .text_color(tokens::page(p.mode).tx3)
                 .child("Recently added"),
         )
-        .child(cards(docs, look, p, cx));
+        .child(cards(this, docs, width, p, cx));
     rise("docs-recent-in", section, 0).into_any_element()
 }
 
@@ -521,28 +490,34 @@ fn across(width: f32) -> u16 {
 }
 
 /// One row of cards.
-fn cards(docs: &[Doc], (width, may): (f32, bool), p: &Palette, cx: &mut Context<Workspace>) -> Div {
+fn cards(
+    this: &mut Workspace,
+    docs: &[Doc],
+    width: f32,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
     div()
         .grid()
         .grid_cols(across(width))
         .gap(px(GAP))
-        .children(docs.iter().map(|doc| card(doc, may, p, cx)))
+        .children(docs.iter().map(|doc| card(this, doc, p, cx)))
 }
 
 /// Every document as a card, the rows in view drawn.
-fn grid(docs: &[Doc], look: (f32, bool), cx: &mut Context<Workspace>) -> Stateful<Div> {
+fn grid(docs: &[Doc], width: f32, cx: &mut Context<Workspace>) -> Stateful<Div> {
     let rows = Rows {
         items: docs
-            .chunks(across(look.0).into())
+            .chunks(across(width).into())
             .map(<[Doc]>::to_vec)
             .collect(),
         height: CARD_HEIGHT + GAP,
-        id: |row: &Vec<Doc>| row[0].id,
+        id: |row: &Vec<Doc>| row[0].item.id,
         walk: |this| this.docs.as_mut().map(|screen| &mut screen.walk),
     };
     let draw =
-        move |_: &mut Workspace, row: &Vec<Doc>, line: &Line, cx: &mut Context<Workspace>| {
-            cards(row, look, line.p, cx).into_any_element()
+        move |this: &mut Workspace, row: &Vec<Doc>, line: &Line, cx: &mut Context<Workspace>| {
+            cards(this, row, width, line.p, cx).into_any_element()
         };
     div()
         .id("doc-grid")
@@ -551,86 +526,36 @@ fn grid(docs: &[Doc], look: (f32, bool), cx: &mut Context<Workspace>) -> Statefu
         .child(lines(rows, draw, cx))
 }
 
-/// Opens the document in the browser, by a signed link.
+/// Opens the document in the preview.
 fn open(doc: &Doc, cx: &Context<Workspace>) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> {
-    let (id, name) = (doc.id, doc.name.clone());
+    let item = doc.item.clone();
     let workspace = cx.entity();
     move |_, window, cx| {
         cx.stop_propagation();
-        workspace.update(cx, |this, cx| {
-            this.open_attachment(id, name.clone(), window, cx);
-        });
+        workspace.update(cx, |this, cx| this.preview(&item, window, cx));
     }
 }
 
-/// Remove, seen while the pointer or the keyboard is on the document.
-fn remove(
-    doc: &Doc,
-    (selector, focused): (&'static str, bool),
-    page: &tokens::PageColors,
-    cx: &mut Context<Workspace>,
-) -> Div {
-    let (id, name) = (doc.id, doc.name.clone());
-    kit::on_hover(
-        div().flex_none().child(
-            glyph(selector.into(), "Delete".to_owned(), Icon::Trash, page).on_click(cx.listener(
-                move |_, _, window, cx| {
-                    cx.stop_propagation();
-                    Workspace::remove_doc(id, &name, window, cx);
-                },
-            )),
-        ),
-        focused,
-    )
-}
-
-/// The top of a card: the corner of a page with the name, kind and size on it.
-fn preview(doc: &Doc, p: &Palette) -> Div {
-    let page = tokens::page(p.mode);
-    div()
-        .h(px(104.))
-        .pt(px(16.))
-        .px(px(18.))
-        .bg(page.soft)
-        .rounded_t(px(13.))
-        .border_b_1()
-        .border_color(page.line)
-        .overflow_hidden()
-        .child(
-            div()
-                .h_full()
-                .pt(px(12.))
-                .px(px(14.))
-                .rounded_t(px(8.))
-                .bg(page.card)
-                .border_t_1()
-                .border_x_1()
-                .border_color(page.b1)
-                .shadow(ui::resting(p))
-                .text_size(px(8.5))
-                .line_height(relative(1.55))
-                .text_color(page.mu)
-                .child(
-                    div()
-                        .pb(px(3.))
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(page.tx)
-                        .truncate()
-                        .child(doc.name.clone()),
-                )
-                .child(format!("{}, {}", doc.kind, doc.size)),
-        )
+/// The ⋯ of a document, seen while the pointer or the keyboard is on it.
+fn menu(doc: &Doc, focused: bool, page: &tokens::PageColors, cx: &mut Context<Workspace>) -> Div {
+    let more = more(&doc.item, page, cx);
+    kit::on_hover(div().flex_none().child(more), focused)
 }
 
 /// A document as a card: a page with its name and kind, its name, and who added it when.
-fn card(doc: &Doc, may: bool, p: &Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {
+fn card(
+    this: &mut Workspace,
+    doc: &Doc,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
     let page = tokens::page(p.mode);
+    let art = art_or_tile(this, &doc.item, (104., 13.), &page, cx);
     let (edge, lift) = (page.b4, ui::hovered(p));
     let title = div()
         .id("doc-title")
         .role(Role::Button)
-        .aria_label(SharedString::from(format!("Open {}", doc.name)))
+        .aria_label(SharedString::from(format!("Open {}", doc.item.name)))
         .tab_index(0)
         .flex_1()
         .min_w_0()
@@ -644,7 +569,7 @@ fn card(doc: &Doc, may: bool, p: &Palette, cx: &mut Context<Workspace>) -> State
         .text_color(page.tx)
         .cursor_pointer()
         .on_click(open(doc, cx))
-        .child(doc.name.clone());
+        .child(doc.item.name.clone());
     let foot = div()
         .pt(px(12.))
         .pr(px(10.))
@@ -660,9 +585,7 @@ fn card(doc: &Doc, may: bool, p: &Palette, cx: &mut Context<Workspace>) -> State
                 .items_center()
                 .gap(px(6.))
                 .child(title)
-                .when(may, |line| {
-                    line.child(remove(doc, ("doc-card-remove", false), &page, cx))
-                }),
+                .child(more(&doc.item, &page, cx)),
         )
         .child(
             div()
@@ -674,13 +597,13 @@ fn card(doc: &Doc, may: bool, p: &Palette, cx: &mut Context<Workspace>) -> State
                 .child(kit::face(doc.owner.as_ref(), 18., p))
                 .child(format!("{} \u{b7} {}", doc.kind, doc.added())),
         );
-    let selector = format!("doc-card-{}", doc.name);
-    div()
-        .id(SharedString::from(format!("doc-card-{}", doc.id)))
+    let selector = format!("doc-card-{}", doc.item.name);
+    let card = div()
+        .id(SharedString::from(format!("doc-card-{}", doc.item.id)))
         .debug_selector(move || selector.clone())
         .group("task-row")
         .role(Role::ListItem)
-        .aria_label(doc.name.clone())
+        .aria_label(doc.item.name.clone())
         .h(px(CARD_HEIGHT))
         .min_w_0()
         .rounded(px(14.))
@@ -690,8 +613,9 @@ fn card(doc: &Doc, may: bool, p: &Palette, cx: &mut Context<Workspace>) -> State
         .flex()
         .flex_col()
         .hover(move |card| card.border_color(edge).shadow(lift.clone()))
-        .child(preview(doc, p))
-        .child(foot)
+        .child(art)
+        .child(foot);
+    file_keys(card, &doc.item, cx)
 }
 
 /// The cells of a line, as wide as their columns; Type and Owner leave a narrow page.
@@ -722,7 +646,7 @@ fn cells(line: Stateful<Div>, width: f32, cells: [Div; 4]) -> Stateful<Div> {
 /// The documents as a table whose headings sort it.
 fn list(
     docs: Vec<Doc>,
-    (sort, width, may): ((Column, bool), f32, bool),
+    (sort, width): ((Column, bool), f32),
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
@@ -735,10 +659,10 @@ fn list(
         Rows {
             items: docs,
             height: 46.,
-            id: |doc: &Doc| doc.id,
+            id: |doc: &Doc| doc.item.id,
             walk: |this| this.docs.as_mut().map(|screen| &mut screen.walk),
         },
-        move |_, doc, line, cx| row(doc, line, (width, may), cx),
+        move |this, doc, line, cx| row(this, doc, line, width, cx),
         cx,
     );
     kit::card(&page)
@@ -805,16 +729,18 @@ fn heading(
 
 /// One document: its tile, name, kind, who added it and when. Its size is in the tooltip.
 fn row(
+    this: &mut Workspace,
     doc: &Doc,
     line: &Line,
-    (width, may): (f32, bool),
+    width: f32,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let page = tokens::page(line.p.mode);
     let added = doc.added();
+    let art = tile(this, &doc.item, (30., 9.), &page, cx);
     let label = format!(
         "{}, {} \u{b7} {} \u{b7} {added}",
-        doc.name,
+        doc.item.name,
         doc.size,
         doc.owner_name()
     );
@@ -822,17 +748,7 @@ fn row(
         .flex()
         .items_center()
         .gap(px(11.))
-        .child(
-            div()
-                .size(px(30.))
-                .flex_none()
-                .rounded(px(9.))
-                .bg(page.info_bg)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(ui::icon(Icon::Doc, 15., page.info_fg)),
-        )
+        .child(art)
         .child(
             div()
                 .debug_selector(|| "doc-open".to_owned())
@@ -842,11 +758,9 @@ fn row(
                 .text_size(px(13.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(page.tx)
-                .child(doc.name.clone()),
+                .child(doc.item.name.clone()),
         )
-        .when(may, |name| {
-            name.child(remove(doc, ("doc-remove", line.focused), &page, cx))
-        });
+        .child(menu(doc, line.focused, &page, cx));
     let owner = div()
         .flex()
         .items_center()
@@ -861,7 +775,7 @@ fn row(
         );
     let size = SharedString::from(doc.size.clone());
     let base = kit::row(
-        format!("doc-{}", doc.id).into(),
+        format!("doc-{}", doc.item.id).into(),
         (Role::ListItem, label),
         line,
         (0., false),
@@ -871,6 +785,7 @@ fn row(
     .text_size(px(13.))
     .tooltip(move |window, cx| Tooltip::new(size.clone()).build(window, cx))
     .on_click(open(doc, cx));
+    let base = file_keys(base, &doc.item, cx);
     let cell = |text: SharedString| div().text_color(page.tx3).truncate().child(text);
     cells(
         base,

@@ -17,6 +17,8 @@ firebase = "26.0.3"
 fragment = "1.9.2"
 credentials = "1.6.0"
 googleid = "1.2.1"
+livekit = "2.32.0"
+telecom = "1.1.0"
 
 [libraries]
 compose-runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "compose" }
@@ -36,6 +38,8 @@ fragment = { module = "androidx.fragment:fragment", version.ref = "fragment" }
 credentials = { module = "androidx.credentials:credentials", version.ref = "credentials" }
 credentials-play = { module = "androidx.credentials:credentials-play-services-auth", version.ref = "credentials" }
 googleid = { module = "com.google.android.libraries.identity.googleid:googleid", version.ref = "googleid" }
+livekit = { module = "io.livekit:livekit-android", version.ref = "livekit" }
+telecom = { module = "androidx.core:core-telecom", version.ref = "telecom" }
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
 
 [plugins]

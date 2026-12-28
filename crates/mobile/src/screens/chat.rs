@@ -42,6 +42,7 @@ impl View<'_> {
                 .model
                 .actor(None)
                 .is_some_and(|me| can_create_channel(&me, ChannelKind::Private)),
+            voice: self.model.voice_offered(),
             saved: self.model.saved_messages().len(),
         }
     }
@@ -76,6 +77,12 @@ impl View<'_> {
             quiet: self.model.is_quiet(row.id),
             rings: self.model.channel_rings(row.id),
             calls: self.model.has_calls(row.id),
+            voice: row.voice,
+            in_call: self
+                .seats(row.id)
+                .into_iter()
+                .map(|seat| seat.person)
+                .collect(),
             draft: self.model.has_draft(row.id),
             joined: room.is_some_and(|room| room.member),
             can_post: me.zip(room).is_some_and(|(me, room)| can_post(&me, room)),
@@ -95,7 +102,7 @@ impl View<'_> {
         other.map_or(LEFT, |member| &member.name).to_owned()
     }
 
-    fn first(&self, user: UserId) -> String {
+    pub(super) fn first(&self, user: UserId) -> String {
         let member = self.model.member(user);
         first_name(member.map_or(LEFT, |member| &member.name)).to_owned()
     }

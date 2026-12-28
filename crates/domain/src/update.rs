@@ -6,6 +6,13 @@ use crate::DomainError;
 /// How often a running app looks for a new version; it also looks at each start.
 pub const UPDATE_LOOK_EVERY: Duration = Duration::from_hours(24);
 
+/// Whether an app asks about `version` now. `put_off` is the one someone chose Later for, and how
+/// long ago.
+#[must_use]
+pub fn asks_about_update(version: Version, put_off: Option<(Version, Duration)>) -> bool {
+    put_off.is_none_or(|(was, ago)| was != version || ago >= UPDATE_LOOK_EVERY)
+}
+
 /// Servers up to here do not tell their version.
 const SILENT_SERVER: Version = Version(0, 2, 0);
 

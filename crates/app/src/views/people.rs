@@ -230,6 +230,7 @@ const fn project_role_label(role: ProjectRole) -> &'static str {
 /// Opening Settings, inviting and changing people, wherever focus is in the workspace.
 pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
     root.on_action(cx.listener(|this, _: &OpenPeople, window, cx| this.open_people(window, cx)))
+        .on_action(cx.listener(Workspace::check_for_updates))
         .on_action(cx.listener(|this, _: &OpenRates, window, cx| this.open_rates(window, cx)))
         .on_action(cx.listener(|this, _: &InvitePeople, window, cx| {
             this.start_invite(window, cx);

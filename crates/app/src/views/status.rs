@@ -442,7 +442,8 @@ pub(super) fn own_words(this: &Workspace) -> String {
     }
 }
 
-/// The card over this person's own picture: their status, then Settings, the theme and Sign out.
+/// The card over this person's own picture: their status, then Settings, the theme, updates and
+/// Sign out.
 /// The design does not draw it; it takes the title bar menus' look (UX-07 item 14).
 pub(super) fn card(this: &Workspace, face: Div, p: &Palette, cx: &Context<Workspace>) -> Div {
     let page = tokens::page(p.mode);
@@ -485,6 +486,12 @@ pub(super) fn card(this: &Workspace, face: Div, p: &Palette, cx: &Context<Worksp
         ))
         .child(row(
             REST + 2,
+            ("account-update", Icon::Download, "Check for updates"),
+            hint("G then U"),
+            Box::new(super::CheckForUpdates),
+        ))
+        .child(row(
+            REST + 3,
             ("sign-out", Icon::LogOut, "Sign out"),
             "",
             Box::new(super::LogOut),
