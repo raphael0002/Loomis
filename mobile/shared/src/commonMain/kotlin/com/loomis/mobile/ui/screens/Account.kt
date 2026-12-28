@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.ui.model.EmailChoices
 import com.loomis.mobile.ui.model.Link
@@ -102,6 +103,13 @@ internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
                 SheetRow("Notifications", "Mentions, tasks and messages while Loomis is closed", turned = alerts.on) {
                     haptics.toggle(!alerts.on)
                     alerts.turn(!alerts.on)
+                }
+            }
+            val calls = actions.loomis.calls.collectAsStateWithLifecycle().value
+            if (calls != null && actions.loomis.chats.collectAsStateWithLifecycle().value?.voice == true) {
+                SheetRow("Let calls ring", calls.ringsFrom.said) {
+                    go.open(Over.RingsFrom)
+                    close()
                 }
             }
             SheetRow("Email", "What you get when you have not read it here") {

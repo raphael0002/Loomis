@@ -47,8 +47,11 @@ import androidx.compose.ui.unit.dp
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Session
 import com.loomis.mobile.core.Spot
+import com.loomis.mobile.ui.model.Invitee
 import com.loomis.mobile.ui.model.Link
+import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.ProjectRef
+import com.loomis.mobile.ui.model.Status as Presence
 import com.loomis.mobile.ui.model.Task
 import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Entering
@@ -98,6 +101,14 @@ sealed interface Over {
     data object NewProject : Over
     data object Switch : Over
     data object Alerts : Over
+    data class Join(val channel: String) : Over
+    data class Invite(val channel: String) : Over
+    data class Someone(val user: String, val channel: String?) : Over
+    data object Outputs : Over
+    data object RingsFrom : Over
+
+    /** Someone who is away or not to be disturbed, before they are called, or rung [into] a channel's call. */
+    data class Doubt(val person: Person, val status: Presence, val into: Pair<String, Invitee>? = null) : Over
 }
 
 /** Where the screens can send a person. */
@@ -120,6 +131,14 @@ interface Go {
     /** Closes the page of this task, unless the person has gone on from it. */
     fun leaveTask(id: String)
     fun leaveTimer()
+
+    /** The page of the call this phone is in. */
+    fun call()
+    fun leaveCall()
+
+    /** Calls someone, after a question where they may not want that. */
+    fun dial(person: Person, status: Presence)
+    fun invite(channel: String, one: Invitee)
 }
 
 val LocalGo = staticCompositionLocalOf<Go> { error("no Go") }
@@ -130,6 +149,9 @@ internal val LocalRecent = staticCompositionLocalOf { mutableStateListOf<Task>()
 
 /** Goes up when the tab in view is pressed again: its page returns to the top. */
 internal val LocalTop = compositionLocalOf { 0 }
+
+/** Something above the pages keeps clear of the phone's own bar already. */
+internal val LocalCovered = compositionLocalOf { false }
 
 /** The page that came in last. Coming back to it from a task, it stands there already. */
 internal val LocalEntered = staticCompositionLocalOf { arrayOfNulls<Any>(1) }
@@ -150,7 +172,7 @@ internal fun TabPage(
         if (top != seen[0]) list.animateScrollToItem(0)
         seen[0] = top
     }
-    val status = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val status = if (LocalCovered.current) 0.dp else WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val entered = LocalEntered.current
     key(fresh, loaded) {
         val now = listOf(title, fresh, loaded)

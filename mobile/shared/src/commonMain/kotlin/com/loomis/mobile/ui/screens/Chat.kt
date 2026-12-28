@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Screen
+import com.loomis.mobile.ui.model.CallWent
 import com.loomis.mobile.ui.model.ChannelKind
 import com.loomis.mobile.ui.model.Chat
 import com.loomis.mobile.ui.model.ChatData
@@ -75,6 +76,7 @@ import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.Place
 import com.loomis.mobile.ui.model.SearchHits
 import com.loomis.mobile.ui.model.Shout
+import com.loomis.mobile.ui.model.Status
 import com.loomis.mobile.ui.model.Task
 import com.loomis.mobile.ui.model.Unsent
 import com.loomis.mobile.ui.parts.AboutBar
@@ -87,7 +89,6 @@ import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.Loading
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
-import com.loomis.mobile.ui.parts.line
 import com.loomis.mobile.ui.parts.LocalPhone
 import com.loomis.mobile.ui.parts.LocalPrefs
 import com.loomis.mobile.ui.parts.Picked
@@ -106,6 +107,7 @@ import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.floats
 import com.loomis.mobile.ui.parts.inside
 import com.loomis.mobile.ui.parts.jsonSaver
+import com.loomis.mobile.ui.parts.line
 import com.loomis.mobile.ui.parts.moment
 import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.parts.nowMs
@@ -496,6 +498,12 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
             actions.send(Call.UnreadFrom(message.id), "Unread from here")
         }
 
+        override fun call(message: Message) {
+            val author = message.author
+            if (message.call?.went == CallWent.Runs) go.open(Over.Join(channel))
+            else if (author != null) go.dial(author, loomis.chats.value?.people?.find { it.person.id == author.id }?.status ?: Status(author.presence))
+        }
+
         override fun follow(link: Follow) {
             when (link) {
                 is Follow.Task -> go.task(link.id)
@@ -509,6 +517,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
         PageHead(line = true, end = {
             if (thread == null && data != null) {
                 if (data.pins > 0) PinsButton(data.pins) { sheets.show(ChatOver.Pins) }
+                if (data.chat.calls) CallButton(data.chat)
                 IconAction(if (data.chat.quiet) Icons.Mute else Icons.Bell, if (data.chat.quiet) "Notifications, muted" else "Notifications", { sheets.show(ChatOver.Bell) }, size = 22.dp)
             }
         }) {
@@ -663,6 +672,23 @@ private fun PinsButton(pins: Int, onClick: () -> Unit) = Row(
 ) {
     Icon(Icons.Pin, null, Modifier.size(21.dp))
     Text("$pins", Modifier.clearAndSetSemantics { }, style = type(13.5f, Strong))
+}
+
+/** Calls the person, or shows who is in the call and the way in. */
+@Composable
+private fun CallButton(chat: Chat) {
+    val go = LocalGo.current
+    val own by LocalCalling.current.own.collectAsStateWithLifecycle()
+    val runs = chat.inCall.isNotEmpty()
+    val person = chat.person
+    val label = if (own?.channel == chat.id) "Open the call" else if (runs || person == null) "Join the call" else "Call ${person.name}"
+    IconAction(Icons.Phone, label, {
+        when {
+            own?.channel == chat.id -> go.call()
+            person == null || runs -> go.open(Over.Join(chat.id))
+            else -> go.dial(person, chat.status ?: Status(person.presence))
+        }
+    }, size = 21.dp, tint = if (runs) LoomisTheme.colors.ok.text else LoomisTheme.colors.text)
 }
 
 @Composable

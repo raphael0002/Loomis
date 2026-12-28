@@ -69,6 +69,9 @@ interface Phone {
     /** The page behind the phone's own bars is dark, whatever the look. */
     fun lightBars(on: Boolean)
 
+    /** Asks for the microphone. Who [insist]s is shown where to allow it once the phone does not ask any more. */
+    fun microphone(insist: Boolean = false, then: (Boolean) -> Unit)
+
     /** Null where this app has no way to get them. */
     val alerts: Alerts?
 }
@@ -101,7 +104,7 @@ class Toast(val text: String, val undo: Boolean)
 
 /** Sends changes, says what was refused, and offers Undo. */
 class Actions(val loomis: Loomis, private val scope: CoroutineScope, private val haptics: Haptics) {
-    internal val sheets = mutableListOf<OpenSheet>()
+    internal val sheets = mutableStateListOf<OpenSheet>()
 
     var toast by mutableStateOf<Toast?>(null)
         private set

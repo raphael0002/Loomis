@@ -62,7 +62,7 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(bars, bars)
             }
             LaunchedEffect(prefs.look) { tellPhone(prefs.look) }
-            LoomisApp(app.loomis, prefs, phone, app.tapped, reducedMotion = still, here = ::here, opening = opening, onShown = ::reportFullyDrawn)
+            LoomisApp(app.loomis, app.calling, app.ringer, prefs, phone, app.tapped, reducedMotion = still, here = ::here, opening = opening, onShown = ::reportFullyDrawn)
         }
     }
 

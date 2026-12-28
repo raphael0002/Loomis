@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -85,17 +87,23 @@ import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import com.loomis.mobile.core.Call
+import com.loomis.mobile.core.Calling
 import com.loomis.mobile.core.Loomis
+import com.loomis.mobile.core.Ringer
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.core.Session
 import com.loomis.mobile.core.Spot
 import com.loomis.mobile.core.Target
+import com.loomis.mobile.ui.model.Invitee
+import com.loomis.mobile.ui.model.Person
+import com.loomis.mobile.ui.model.Status
 import com.loomis.mobile.ui.model.Task
 import com.loomis.mobile.ui.parts.Actions
 import com.loomis.mobile.ui.parts.ClockText
@@ -137,6 +145,7 @@ import com.loomis.mobile.ui.theme.type
 import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -160,10 +169,15 @@ private data object SearchRoute
 @Serializable
 private data object TimerRoute
 
+@Serializable
+private data object CallRoute
+
 /** The whole app. The platform gives where data comes from, its small store, its clock, what only it can do, the page a notification was [tapped] for, and on a cold start the [opening]. */
 @Composable
 fun LoomisApp(
     loomis: Loomis,
+    calling: Calling,
+    ringer: Ringer,
     prefs: Prefs,
     phone: Phone,
     tapped: MutableStateFlow<Target?>,
@@ -199,6 +213,7 @@ fun LoomisApp(
             LocalPhone provides phone,
             LocalPrefs provides prefs,
             LocalHere provides now,
+            LocalCalling provides calling,
         ) {
             Box(Modifier.fillMaxSize().background(LoomisTheme.colors.ground)) {
                 Opened(opening, firstScreenReady(loomis, session), onShown) {
@@ -208,7 +223,7 @@ fun LoomisApp(
                         session?.takeIf { (it is Session.SignedIn) == signedIn }?.let { last[0] = it }
                         when (val shown = last[0]) {
                             // Another workspace or person starts over at Today.
-                            is Session.SignedIn -> key(shown.workspace, shown.me.id) { Shell(prefs, shown, tapped) }
+                            is Session.SignedIn -> key(shown.workspace, shown.me.id) { Shell(prefs, shown, ringer, tapped) }
                             is Session.SignedOut -> SignInScreen(loomis, shown)
                             null -> Unit
                         }
@@ -243,7 +258,7 @@ private const val LOOKS = 20
 private const val LOOK_MS = 500L
 
 @Composable
-private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateFlow<Target?>) {
+private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tapped: MutableStateFlow<Target?>) {
     val nav = rememberNavController()
     val actions = LocalActions.current
     val loomis = actions.loomis
@@ -257,6 +272,15 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
     val taskDraft = rememberSaveable(stateSaver = jsonSaver(TaskDraft.serializer())) { mutableStateOf(TaskDraft()) }
     val timeDraft = rememberSaveable(stateSaver = jsonSaver(TimeDraft.serializer())) { mutableStateOf(TimeDraft()) }
     val projectDraft = rememberSaveable(stateSaver = jsonSaver(ProjectDraft.serializer())) { mutableStateOf(ProjectDraft()) }
+
+    val calling = LocalCalling.current
+    val phone = LocalPhone.current
+    val scope = rememberCoroutineScope()
+    val ringing = remember { arrayOfNulls<Job>(1) }
+    /** One after the other: a double tap calls once. */
+    fun ring(what: suspend () -> Unit) {
+        if (ringing[0]?.isActive != true) phone.speak(calling) { ringing[0] = scope.launch { what() } }
+    }
 
     val go = remember(nav) {
         object : Go {
@@ -294,6 +318,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
                         place.day = day?.takeIf { here.today !in it..it + 6 }
                     }
                     Spot.Approvals -> tab(Tab.Reports)
+                    Spot.Call -> if (calling.own.value != null) call()
                 }
             }
             override fun open(over: Over) = openSheet(over)
@@ -318,6 +343,16 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
             override fun leaveTimer() {
                 nav.popBackStack(TimerRoute, true)
             }
+            override fun call() {
+                if (!nav.popBackStack(CallRoute, false)) nav.navigate(CallRoute) { launchSingleTop = true }
+            }
+            override fun leaveCall() {
+                if (nav.currentBackStackEntry?.destination?.hasRoute<CallRoute>() == true) nav.popBackStack()
+            }
+            override fun dial(person: Person, status: Status) =
+                if (status.doubtful) openSheet(Over.Doubt(person, status)) else ring { calling.call(person.id, person.name) }
+            override fun invite(channel: String, one: Invitee) =
+                if (one.status.doubtful) openSheet(Over.Doubt(one.person, one.status, channel to one)) else ring { calling.invite(channel, one) }
         }
     }
     LaunchedEffect(loomis) { snapshotFlow { watching.screens.distinct() }.distinctUntilChanged().collect(loomis::watch) }
@@ -373,7 +408,22 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
             task != null -> go.task(task)
         }
     }
-    val alerts = LocalPhone.current.alerts
+    // A call that was just joined, made or answered is shown.
+    val taken by calling.taken.collectAsStateWithLifecycle()
+    LaunchedEffect(taken) { if (calling.own.value != null) go.call() }
+    val own by calling.own.collectAsStateWithLifecycle()
+    val onCall = nav.currentBackStackEntryAsState().value?.destination?.hasRoute<CallRoute>() == true
+    val seesCall by rememberUpdatedState(onCall)
+    LaunchedEffect(calling) { calling.news.collect { if (!it.shows || !seesCall) actions.say(it.text) } }
+    // Under a sheet the card would not be seen, so Android shows its own then.
+    LifecycleStartEffect(ringer) {
+        val looks = scope.launch { snapshotFlow { actions.sheets.isEmpty() }.collect { ringer.inApp.value = it } }
+        onStopOrDispose {
+            looks.cancel()
+            ringer.inApp.value = false
+        }
+    }
+    val alerts = phone.alerts
     LaunchedEffect(session.loaded) {
         if (!session.loaded || alerts?.unasked != true) return@LaunchedEffect
         // After the first look around.
@@ -391,7 +441,16 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
             Watch(Screen.Tasks)
             Watch(Screen.Chats)
         }
-        Pages(nav, place)
+        val bar = own.takeIf { !onCall }
+        Box(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize()) {
+                CallBar(bar)
+                Box(Modifier.weight(1f).then(if (bar != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
+                    CompositionLocalProvider(LocalCovered provides (bar != null)) { Pages(nav, place) }
+                }
+            }
+            IncomingCards(ringer, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp))
+        }
         val closed = sheets::closed
         // Another sheet of the same kind is a new one.
         key(sheets.open) {
@@ -411,6 +470,14 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
                 Over.NewProject -> ProjectSheet(projectDraft, closed)
                 Over.Switch -> SwitchSheet(closed)
                 Over.Alerts -> if (alerts != null) AlertsSheet(alerts, closed)
+                is Over.Join -> JoinSheet(sheet.channel, closed)
+                is Over.Invite -> InviteSheet(sheet.channel, closed)
+                is Over.Someone -> PersonSheet(sheet.user, sheet.channel, closed)
+                Over.Outputs -> OutputsSheet(closed)
+                Over.RingsFrom -> RingsFromSheet(closed)
+                is Over.Doubt -> DoubtSheet(sheet.person, sheet.status, {
+                    ring { if (sheet.into == null) calling.call(sheet.person.id, sheet.person.name) else calling.invite(sheet.into.first, sheet.into.second) }
+                }, closed)
             }
         }
     }
@@ -466,6 +533,7 @@ private fun Pages(nav: NavHostController, place: Place) {
         Modifier.fillMaxSize(),
         enterTransition = {
             if (targetState.destination.hasRoute<TimerRoute>()) EnterTransition.None
+            else if (targetState.destination.hasRoute<CallRoute>()) slideInVertically(tween(200, easing = Glide)) { far } + fadeIn(tween(200, easing = Glide))
             else slideInHorizontally(tween(280, easing = Glide)) { far } + fadeIn(tween(280, easing = Glide))
         },
         exitTransition = { ExitTransition.KeepUntilTransitionsFinished },
@@ -482,6 +550,7 @@ private fun Pages(nav: NavHostController, place: Place) {
         }
         composable<SearchRoute> { SearchPage() }
         composable<TimerRoute> { TimerPage(transition) }
+        composable<CallRoute> { CallPage() }
     }
 }
 
