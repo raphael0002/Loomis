@@ -918,9 +918,10 @@ fn with_devices(
     page: &PageColors,
     cx: &mut Context<Workspace>,
 ) -> Div {
-    let (id, label) = match line {
-        Line::Microphone => ("call-dock-microphones", "Choose the microphone"),
-        Line::Speaker => ("call-dock-speakers", "Choose the loudspeaker, and how loud"),
+    let id = line.button();
+    let label = match line {
+        Line::Microphone => "Choose the microphone",
+        Line::Speaker => "Choose the loudspeaker, and how loud",
     };
     let hov = page.hov;
     let arrow = div()
@@ -942,12 +943,12 @@ fn with_devices(
         .hover(move |arrow| arrow.bg(hov))
         .active(|arrow| arrow.opacity(tokens::PRESSED))
         .focus_visible(|arrow| arrow.border_color(FOCUS_RING))
-        .on_click(cx.listener(move |this, event, window, cx| {
-            spots::click(event);
-            this.open_device_menu(line, window, cx);
-        }))
-        .child(ui::icon(Icon::ChevronDown, 12., page.mu));
+        .on_click(cx.listener(move |this, _, window, cx| this.open_device_menu(line, window, cx)))
+        // The menu opens over it.
+        .child(ui::icon(Icon::ChevronUp, 12., page.mu));
     div()
+        .relative()
+        .child(spots::name(id))
         .flex()
         .items_center()
         .child(button)

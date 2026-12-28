@@ -20,6 +20,7 @@ use crate::{
     icons::Icon,
     motion,
     scale::px,
+    spots,
     theme::{self, Palette},
     ui::{
         self,
@@ -63,6 +64,11 @@ pub(in crate::views) fn live() -> Div {
         .child("LIVE")
 }
 
+/// What the tile of `user` is called.
+pub(super) fn id(user: UserId) -> SharedString {
+    format!("call-tile-{user}").into()
+}
+
 /// The tile of one person, with what their camera sees; `alone` when there is nobody to enlarge
 /// them among.
 pub(super) fn tile(
@@ -99,8 +105,8 @@ pub(super) fn tile(
         (false, true) => format!("{}. Show everybody", seat.label()),
         (false, false) => format!("{}. Enlarge", seat.label()),
     };
-    let id = SharedString::from(format!("call-tile-{user}"));
-    let selector = id.to_string();
+    let id = id(user);
+    let (selector, place) = (id.to_string(), id.clone());
     div()
         .id(id)
         .debug_selector(move || selector)
@@ -127,6 +133,7 @@ pub(super) fn tile(
         .items_center()
         .justify_center()
         .focus_visible(|tile| tile.border_color(FOCUS_RING))
+        .child(spots::name(place))
         .child(face)
         .child(foot)
         .when(!alone && !shown.left, |tile| {

@@ -7,7 +7,7 @@ use gpui_kit::{ClickEvent, Div, FocusHandle, Stateful, Window, div, prelude::*};
 use protocol::{CallAction, ModerateCall, Op};
 use voice::{Device, Devices, Film};
 
-use super::{super::Workspace, Line, bar};
+use super::{super::Workspace, Line, bar, tile};
 use crate::{
     icons::Icon,
     scale::px,
@@ -98,6 +98,14 @@ impl Line {
         }
     }
 
+    /// What the call's controls call its button.
+    pub(super) const fn button(self) -> &'static str {
+        match self {
+            Self::Microphone => "call-dock-microphones",
+            Self::Speaker => "call-dock-speakers",
+        }
+    }
+
     pub(in crate::views) fn of(self, devices: &Devices) -> &[Device] {
         match self {
             Self::Microphone => &devices.microphones,
@@ -163,9 +171,8 @@ impl Workspace {
         self.set_device(line, device, cx);
     }
 
+    /// The menu of `line`, at its button in the call's controls.
     pub(super) fn open_device_menu(&mut self, line: Line, window: &Window, cx: &mut Context<Self>) {
-        // By the time they are found the press may be forgotten.
-        let place = spots::pressed(window).unwrap_or_default();
         let open = move |this: &mut Self,
                          (_, at): (usize, usize),
                          window: &mut Window,
@@ -177,6 +184,7 @@ impl Workspace {
                 };
                 Level::new((now, LOUDEST, 5), 100, set, cx)
             });
+            let place = spots::named(line.button()).unwrap_or_default();
             this.open_call_menu(Which::Device(line), place, at, window, cx);
         };
         self.look_for_devices(line, open, window, cx);
@@ -198,7 +206,9 @@ impl Workspace {
             };
             Level::new((now, LOUDEST, 5), 100, set, cx)
         });
-        let place = spots::pressed(window).unwrap_or_default();
+        // By a key, it opens at their tile.
+        let place = spots::pressed(window).or_else(|| spots::named(&tile::id(user)));
+        let place = place.unwrap_or_default();
         self.open_call_menu(Which::Person(user, channel), place, 0, window, cx);
     }
 
