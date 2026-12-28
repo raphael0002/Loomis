@@ -59,3 +59,7 @@ version = "0.3.22"
 
 [target.'cfg(target_os = "linux")'.build-dependencies.pkg-config]
 version = "0.3.22"
+
+# Upstream names it and uses it nowhere on this platform.
+[package.metadata.cargo-machete]
+ignored = ["log"]
