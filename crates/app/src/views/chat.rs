@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use super::{
     Workspace,
+    aside::Kept,
     call::screen::{self, Aside},
     conversation,
     menu::Menu,
@@ -44,6 +45,7 @@ use crate::{
 mod compose;
 mod create;
 mod decisions;
+mod details;
 mod forward;
 mod habits;
 mod list;
@@ -52,6 +54,7 @@ mod menus;
 mod message;
 mod pins;
 mod read;
+mod sheet;
 mod side;
 mod talk;
 mod text;
@@ -239,7 +242,13 @@ pub(super) struct Chat {
     /// The emoji of the open menu.
     emoji: Option<menus::Emoji>,
     /// The details as last read, and what they were read from.
-    aside: Option<(u64, ChannelId, Rc<side::Details>)>,
+    aside: Option<(u64, ChannelId, Rc<details::Details>)>,
+    /// What they keep between draws.
+    details_kept: Kept,
+    /// Every file of a conversation, while they are looked through.
+    sheet: Option<sheet::Sheet>,
+    /// The topic being written, and whose it is.
+    topic: Option<(ChannelId, Entity<InputState>)>,
     /// The pins as last read, in the same way.
     pinned: Option<(u64, ChannelId, Rc<pins::Pins>)>,
     typing: Option<Task<()>>,
@@ -303,6 +312,14 @@ fn who(model: &client::Model, slots: &HashMap<UserId, ui::Face>, user: UserId) -
             .map_or_else(|| "Former member".to_owned(), |m| m.name.clone()),
         slot: slots.get(&user).copied(),
     }
+}
+
+/// Whether a direct conversation with `user` is there or can open.
+fn may_message(model: &client::Model, user: UserId) -> bool {
+    let open = domain::direct_channel(model.me(), user);
+    let may = model.actor(None).zip(model.member(user));
+    model.channel(open).is_some()
+        || may.is_some_and(|(me, them)| domain::can_open_direct(&me, user, them.status))
 }
 
 /// "#design", "standup" for a voice channel, or the other person's name.
@@ -382,6 +399,14 @@ impl Chat {
         composers.map(compose::Composer::sending).sum()
     }
 
+    pub(super) const fn details_kept(&self) -> &Kept {
+        &self.details_kept
+    }
+
+    pub(super) const fn details_kept_mut(&mut self) -> &mut Kept {
+        &mut self.details_kept
+    }
+
     fn new(habits: habits::Habits, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search messages"));
         let events = cx.subscribe_in(&search, window, |this, search, event, _, cx| {
@@ -432,6 +457,9 @@ impl Chat {
             menu_at: Bounds::default(),
             target: None,
             aside: None,
+            details_kept: Kept::new(cx),
+            sheet: None,
+            topic: None,
             pinned: None,
             back: None,
             dialog: None,
@@ -647,6 +675,8 @@ impl Workspace {
 
     /// The conversation on the screen is `channel`'s.
     fn turn_to(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        // A topic half written is not lost.
+        self.keep_topic(cx);
         let new_after = self.engine.model().read_up_to(channel);
         let Some(chat) = &mut self.chat else {
             return;
@@ -659,6 +689,8 @@ impl Workspace {
         }
         chat.decisions = None;
         chat.open = Some(channel);
+        chat.topic = None;
+        chat.details_kept.start_over();
         chat.thread = None;
         chat.hovered = None;
         chat.seek = None;
@@ -882,12 +914,7 @@ impl Workspace {
 
     /// Whether this person may open a direct conversation with `user`.
     pub(super) fn may_message(&self, user: UserId) -> bool {
-        let model = self.engine.model();
-        let open = model
-            .channel(domain::direct_channel(model.me(), user))
-            .is_some();
-        let may = model.actor(None).zip(model.member(user));
-        open || may.is_some_and(|(me, them)| domain::can_open_direct(&me, user, them.status))
+        may_message(&self.engine.model(), user)
     }
 
     /// Everything the page draws from follows the model: called before each draw.
@@ -1092,7 +1119,8 @@ impl Workspace {
         if !self.chat_shown() {
             return false;
         }
-        if self.cancel_edit(window, cx)
+        if self.leave_topic(window, cx)
+            || self.cancel_edit(window, cx)
             || self.cancel_reply_here(window, cx)
             || self.dismiss_decision_search(window, cx)
         {
@@ -1507,7 +1535,7 @@ pub(super) fn render(
     let side = open.filter(|_| beside).and_then(|channel| match thread {
         Some(first) => side::thread(this, channel, first, room, p, window, cx),
         None if details && (!room.single || this.asked_details()) => {
-            side::details(this, channel, room, p, cx)
+            details::details(this, channel, room, p, cx)
         }
         None => None,
     });

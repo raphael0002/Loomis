@@ -96,7 +96,7 @@ pub(super) enum Act {
     Delete,
 }
 
-const NOTIFY: [(Notify, &str); 3] = [
+pub(super) const NOTIFY: [(Notify, &str); 3] = [
     (Notify::All, "Every message"),
     (Notify::Mentions, "Mentions and replies"),
     (Notify::Nothing, "Nothing (muted)"),
@@ -121,7 +121,7 @@ pub(super) fn heard_name(model: &client::Model, channel: ChannelId) -> String {
 const HOUR_MS: i64 = 60 * 60 * 1000;
 
 /// How long a channel can be muted for, and when each is over.
-fn mutes(now_ms: i64) -> [(&'static str, i64); 3] {
+pub(super) fn mutes(now_ms: i64) -> [(&'static str, i64); 3] {
     [
         ("Mute for 1 hour", now_ms + HOUR_MS),
         ("Mute for 8 hours", now_ms + 8 * HOUR_MS),
@@ -295,7 +295,8 @@ impl Workspace {
             }
             cx.notify();
         }
-        open
+        // The files stay under a menu that was opened from them.
+        open || self.close_files(window, cx)
     }
 
     /// What this person can do with message `id`, in the menu's order.
@@ -669,7 +670,7 @@ impl Workspace {
 }
 
 /// The projects this person may add a task to, by name.
-fn task_projects(model: &client::Model) -> Vec<(ProjectId, String)> {
+pub(super) fn task_projects(model: &client::Model) -> Vec<(ProjectId, String)> {
     let may = |project: &protocol::ProjectRow| {
         let target = Target {
             visibility: project.visibility,
@@ -953,8 +954,9 @@ pub(in crate::views) fn popups(
     this: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-) -> [Option<AnyElement>; 3] {
+) -> [Option<AnyElement>; 4] {
     [
+        super::sheet::layer(this, window, cx),
         layer(this, window, cx),
         super::create::layer(this, window, cx),
         super::forward::layer(this, window, cx),
