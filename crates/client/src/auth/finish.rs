@@ -52,7 +52,7 @@ const STYLE: &str = "\
 body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px 16px;\
 background:radial-gradient(720px 420px at 50% -60px,var(--glow),transparent),var(--page);color:var(--soft);\
 text-align:center;font:15px/23px 'Segoe UI',-apple-system,BlinkMacSystemFont,Roboto,Helvetica,Arial,sans-serif}\
-main{width:100%;max-width:400px;min-height:340px;padding:40px 32px 32px;background:var(--card);\
+main{width:100%;max-width:400px;min-height:366px;padding:40px 32px 32px;background:var(--card);\
 border:1px solid var(--edge);border-radius:18px;box-shadow:var(--shade)}\
 .sign{position:relative;width:72px;height:72px;margin:0 auto}\
 .mark{display:block;position:absolute;inset:10px;border-radius:14px;color:#FFF;\
