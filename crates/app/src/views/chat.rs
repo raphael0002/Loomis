@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use domain::{AttachmentId, ChannelId, IssueId, MessageId, NotificationId, Notify, UserId};
+use domain::{ChannelId, IssueId, MessageId, NotificationId, Notify, UserId};
 use gpui_kit::{
     AnyElement, Bounds, Div, Entity, FocusHandle, Focusable, FontWeight, KeyBinding, Pixels, Rgba,
     Role, SharedString, Stateful, Subscription, Task, Window, actions,

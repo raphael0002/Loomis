@@ -338,9 +338,8 @@ impl Write {
             | Op::ArchiveAttachment { .. }
             | Op::RenameAttachment { .. }
             | Op::EraseAttachment { .. }
-            | Op::PurgeIssue { .. }
-            | Op::AddDependency { .. }
-            | Op::RemoveDependency { .. } => self.planning_op(op).await,
+            | Op::PurgeIssue { .. } => self.planning_op(op).await,
+            Op::AddDependency { .. } | Op::RemoveDependency { .. } => self.link_op(op).await,
             Op::StartTimer { .. }
             | Op::StopTimer { .. }
             | Op::LogTime { .. }

@@ -1453,6 +1453,21 @@ impl SyncTask {
         }
     }
 
+    /// Erases this device's copies of files that are gone for good.
+    fn forget_files(&self, fresh: &[Change]) {
+        for change in fresh {
+            match &change.row {
+                Row::FilePurged(file) => self.books.erase(file.id),
+                Row::Purged(task) => {
+                    for file in self.shared.read().files_of(task.issue) {
+                        self.books.erase(file);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Hands on notifications this device sees for the first time, or renewed, unread.
     fn announce(&self, fresh: &[Change]) {
         let model = self.shared.read();
@@ -1627,17 +1642,7 @@ impl SyncTask {
                 let cursor = self.shared.read().cursor();
                 let fresh: Vec<_> = changes.into_iter().filter(|c| c.sync_id > cursor).collect();
                 self.announce(&fresh);
-                for change in &fresh {
-                    match &change.row {
-                        Row::FilePurged(file) => self.books.erase(file.id),
-                        Row::Purged(task) => {
-                            for file in self.shared.read().files_of(task.issue) {
-                                self.books.erase(file);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+                self.forget_files(&fresh);
                 let applied = {
                     let model = self.shared.read();
                     let cached = fresh.iter().filter(|change| model.caches(&change.row));

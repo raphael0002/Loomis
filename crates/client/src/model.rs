@@ -633,14 +633,9 @@ impl Model {
             | Op::ArchiveCycle { .. }
             | Op::UpdateCycle { .. }
             | Op::CompleteCycle { .. } => self.cycle_inverse(op),
-            Op::ArchiveAttachment { id, .. } => Some(Op::ArchiveAttachment {
-                id: *id,
-                archived: self.shown.attachments.get(id)?.archived,
-            }),
-            Op::RenameAttachment { id, .. } => Some(Op::RenameAttachment {
-                id: *id,
-                name: self.shown.attachments.get(id)?.name.clone(),
-            }),
+            Op::ArchiveAttachment { id, .. } | Op::RenameAttachment { id, .. } => {
+                self.file_inverse(*id, op)
+            }
             Op::UpdateTimeEntry { .. } | Op::WithdrawWeek { .. } => self.time_inverse(op),
             Op::CreateTemplate { .. }
             | Op::ArchiveTemplate { .. }
@@ -672,10 +667,8 @@ impl Model {
             }),
             Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => self.workspace_inverse(op),
             chat_change!() => self.chat_inverse(op),
-            Op::SetRingsFrom { .. } => Some(Op::SetRingsFrom {
-                from: self.rings_from(),
-            }),
-            Op::WipeMessages { .. }
+            Op::SetRingsFrom { .. }
+            | Op::WipeMessages { .. }
             | Op::TimeOut { .. }
             | Op::BanFromChannel { .. }
             | Op::BanFromWorkspace { .. }
@@ -708,6 +701,20 @@ impl Model {
             | Op::CreateIssueFromTemplate { .. }
             | Op::Unknown => None,
         }
+    }
+
+    fn file_inverse(&self, id: AttachmentId, op: &Op) -> Option<Op> {
+        let was = self.shown.attachments.get(&id)?;
+        Some(match op {
+            Op::RenameAttachment { .. } => Op::RenameAttachment {
+                id,
+                name: was.name.clone(),
+            },
+            _ => Op::ArchiveAttachment {
+                id,
+                archived: was.archived,
+            },
+        })
     }
 
     /// `inverse` for a saved view.

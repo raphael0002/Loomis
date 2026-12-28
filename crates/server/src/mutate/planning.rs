@@ -64,6 +64,13 @@ impl Write {
             Op::RenameAttachment { id, name } => self.rename_attachment(id, &name).await,
             Op::EraseAttachment { id } => self.erase_attachment(id).await,
             Op::PurgeIssue { id } => self.purge_issue(id).await,
+            _ => Err(reject(RejectCode::Invalid)),
+        }
+    }
+
+    pub(super) async fn link_op(&mut self, op: protocol::Op) -> Result<(), MutationError> {
+        use protocol::Op;
+        match op {
             Op::AddDependency { blocker, blocked } => {
                 self.set_dependency(blocker, blocked, true).await
             }

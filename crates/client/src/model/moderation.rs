@@ -204,6 +204,9 @@ impl Model {
                 user: *user,
                 on: self.channel_managers(*channel).contains(user),
             }),
+            Op::SetRingsFrom { .. } => Some(Op::SetRingsFrom {
+                from: self.rings_from(),
+            }),
             // What was brought back is not deleted again by an undo.
             Op::WipeMessages {
                 user,
