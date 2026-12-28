@@ -36,6 +36,7 @@ use super::{
     picker::{Choice, Picker, Value},
     planning,
     sidebar::control,
+    unsaved,
 };
 use crate::{
     components::segmented::{self, Size},
@@ -99,11 +100,18 @@ impl Tab {
 }
 
 impl Thread {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+    /// The thread of a task whose half-written comment is `draft`.
+    pub(super) fn new(
+        draft: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Self {
+        let blank = draft.trim().is_empty();
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 10)
                 .placeholder("Write a comment. Use @ to mention someone.")
+                .default_value(draft)
         });
         let events =
             cx.subscribe_in(
@@ -117,13 +125,7 @@ impl Thread {
                     InputEvent::Focus | InputEvent::Blur => cx.notify(),
                     InputEvent::Change => {
                         this.mention_typed(composer.entity_id(), cx);
-                        let blank = composer.read(cx).value().trim().is_empty();
-                        if let Some(panel) = &mut this.panel
-                            && panel.thread.blank != blank
-                        {
-                            panel.thread.blank = blank;
-                            cx.notify();
-                        }
+                        this.comment_typed(composer.read(cx).value(), cx);
                     }
                     InputEvent::PressEnter { .. } => {}
                 },
@@ -134,7 +136,7 @@ impl Thread {
             tab: Tab::Comments,
             loaded: false,
             left: None,
-            blank: true,
+            blank,
             tabs: [
                 cx.focus_handle().tab_stop(true),
                 cx.focus_handle().tab_stop(true),
@@ -337,6 +339,9 @@ impl Workspace {
             }
         };
         if self.mutate(op, cx) {
+            if mode == Mode::New {
+                self.comments.remove(&issue);
+            }
             self.reset_composer(window, cx);
             // A new comment joins the list over the composer, which stays in view.
             if mode == Mode::New
@@ -347,16 +352,72 @@ impl Workspace {
         }
     }
 
+    /// A comment half written waits while a reply or an edit takes its place, and while its task
+    /// is closed.
+    fn comment_typed(&mut self, text: SharedString, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.panel else {
+            return;
+        };
+        let blank = text.trim().is_empty();
+        if panel.thread.blank != blank {
+            panel.thread.blank = blank;
+            cx.notify();
+        }
+        if panel.thread.mode != Mode::New {
+            return;
+        }
+        if blank {
+            self.comments.remove(&panel.issue);
+        } else {
+            self.comments.insert(panel.issue, text);
+        }
+    }
+
+    /// Back to a new comment, as far as it was written.
     fn reset_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mention = None;
         if let Some(panel) = &mut self.panel {
+            let draft = self.comments.get(&panel.issue).cloned();
+            let draft = draft.unwrap_or_default();
             panel.thread.mode = Mode::New;
-            panel
-                .thread
-                .composer
-                .update(cx, |composer, cx| composer.set_value("", window, cx));
+            panel.thread.blank = draft.trim().is_empty();
+            (panel.thread.composer)
+                .update(cx, |composer, cx| composer.set_value(draft, window, cx));
         }
         cx.notify();
+    }
+
+    /// Whether the reply or the edit in the composer says something that is not sent.
+    fn comment_unsaved(&self, cx: &gpui_kit::App) -> Option<&'static str> {
+        let thread = &self.panel.as_ref()?.thread;
+        let text = thread.composer.read(cx).value();
+        match thread.mode {
+            Mode::New => None,
+            Mode::Reply(_) => (!text.trim().is_empty()).then_some("this reply"),
+            Mode::Edit(id) => {
+                let model = self.engine.model();
+                let same = model.comment(id).is_some_and(|c| *c.body_md == *text);
+                (!same).then_some("your changes to this comment")
+            }
+        }
+    }
+
+    /// Stops the reply or the edit; the focus goes back to its comment.
+    fn drop_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let thread = self.panel.as_ref().map(|panel| &panel.thread);
+        let back = thread.and_then(|thread| match thread.mode {
+            Mode::New => None,
+            Mode::Reply(id) | Mode::Edit(id) => thread.items.get(&id).cloned(),
+        });
+        self.reset_composer(window, cx);
+        if let Some(back) = back {
+            back.focus(window, cx);
+        }
+        if let Some(panel) = &mut self.panel
+            && let Some(left) = panel.thread.left.take()
+        {
+            panel.scroll.set_offset(left);
+        }
     }
 
     /// Esc: stops a reply or an edit (focus goes back to its comment), else leaves the composer.
@@ -365,16 +426,10 @@ impl Workspace {
             return false;
         };
         let thread = &panel.thread;
-        if let Mode::Reply(id) | Mode::Edit(id) = thread.mode {
-            let back = thread.items.get(&id).cloned();
-            self.reset_composer(window, cx);
-            if let Some(back) = back {
-                back.focus(window, cx);
-            }
-            if let Some(panel) = &mut self.panel
-                && let Some(left) = panel.thread.left.take()
-            {
-                panel.scroll.set_offset(left);
+        if thread.mode != Mode::New {
+            match self.comment_unsaved(cx) {
+                Some(what) => unsaved::ask(what, Self::drop_comment, window, cx),
+                None => self.drop_comment(window, cx),
             }
             return true;
         }
@@ -408,9 +463,12 @@ impl Workspace {
         else {
             return;
         };
-        self.reset_composer(window, cx);
+        self.mention = None;
         if let Some(panel) = &mut self.panel {
+            let composer = panel.thread.composer.clone();
             panel.thread.mode = Mode::Reply(parent);
+            panel.thread.blank = true;
+            composer.update(cx, |composer, cx| composer.set_value("", window, cx));
             panel.thread.left = Some(panel.scroll.offset());
         }
         self.focus_composer(window, cx);
@@ -434,6 +492,7 @@ impl Workspace {
         if let Some(panel) = &mut self.panel {
             self.mention = None;
             panel.thread.mode = Mode::Edit(id);
+            panel.thread.blank = false;
             panel.thread.left = Some(panel.scroll.offset());
             panel
                 .thread

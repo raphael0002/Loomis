@@ -245,6 +245,21 @@ pub(super) struct Chat {
     typing: Option<Task<()>>,
 }
 
+impl Chat {
+    /// What closing the dialog that is open here would lose. An open menu closes first.
+    pub(super) fn unsaved(&self, cx: &gpui_kit::App) -> Option<&'static str> {
+        let channel = self.dialog.as_ref().is_some_and(|dialog| dialog.typed(cx));
+        let note = self.forward.as_ref().is_some_and(|dialog| dialog.typed(cx));
+        if self.menu.kind().is_some() {
+            None
+        } else if channel {
+            Some("what you filled in")
+        } else {
+            note.then_some("your note")
+        }
+    }
+}
+
 /// What waits for this person: the badge on Inbox, and each tab's own.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(super) struct Counts {

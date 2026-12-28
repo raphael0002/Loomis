@@ -15,8 +15,12 @@ use gpui_kit::{
 use protocol::{AttachTo, AttachmentRow, FileCopy, FileDetails, MessageFile, Op};
 use uuid::Uuid;
 
-use super::{Workspace, chat::Chat};
-use crate::{links, paths, scale::px, spots};
+use super::{
+    Workspace,
+    chat::Chat,
+    confirm::{self, Question},
+};
+use crate::{icons::Icon, links, paths, scale::px, spots};
 
 mod card;
 mod popup;
@@ -549,16 +553,23 @@ impl Workspace {
         if !self.may_change_file(item) {
             return self.show_toast("You can look at this file but not delete it.", cx);
         }
-        let op = Op::ArchiveAttachment {
-            id: item.id,
-            archived: true,
+        let question = Question {
+            title: format!("Delete the file \u{201c}{}\u{201d}?", item.name),
+            text: "It goes to the trash for everyone. You can restore it from there.".to_owned(),
+            verb: "Delete file",
+            icon: Icon::Trash,
         };
-        // The preview goes on to the next one.
-        let next = self.viewer_after(item.id);
-        if let Some(step) = self.edit(vec![op], cx) {
-            self.show_undo(format!("Moved {} to the trash.", item.name), step, cx);
-            self.leave_viewer_file(next, window, cx);
-        }
+        let (id, name) = (item.id, item.name.clone());
+        let yes = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            let op = Op::ArchiveAttachment { id, archived: true };
+            // The preview goes on to the next one.
+            let next = this.viewer_after(id);
+            if let Some(step) = this.edit(vec![op], cx) {
+                this.show_undo(format!("Moved {name} to the trash."), step, cx);
+                this.leave_viewer_file(next, window, cx);
+            }
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     pub(super) fn restore_file(&mut self, id: AttachmentId, name: &str, cx: &mut Context<Self>) {

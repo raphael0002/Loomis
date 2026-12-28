@@ -28,7 +28,7 @@ use domain::{
     can_run_workspace, can_set_project_role,
 };
 use gpui_kit::{
-    AnyElement, Div, Entity, FocusHandle, FontWeight, MouseDownEvent, Role, ScrollHandle,
+    AnyElement, App, Div, Entity, FocusHandle, FontWeight, MouseDownEvent, Role, ScrollHandle,
     SharedString, Stateful, Subscription, Window,
     component::input::{InputEvent, InputState},
     div,
@@ -122,6 +122,21 @@ pub(super) struct People {
     /// Waits for the key that becomes the talk key.
     recording: Option<Subscription>,
     _find: Subscription,
+}
+
+impl People {
+    /// What closing the dialog of Settings that is open would lose. An open menu closes first.
+    pub(super) fn unsaved(&self, cx: &App) -> Option<&'static str> {
+        let inviting = self.invite.as_ref().is_some_and(|invite| invite.typed(cx));
+        let connecting = self.connecting.as_ref().is_some_and(|open| open.typed(cx));
+        if self.menu.kind().is_some() {
+            None
+        } else if inviting {
+            Some("this invitation")
+        } else {
+            connecting.then_some("this connection")
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

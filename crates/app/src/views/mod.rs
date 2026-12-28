@@ -46,12 +46,16 @@ mod timeline;
 mod timesheet;
 mod title_bar;
 mod triage;
+mod unsaved;
 mod updates;
 mod view_bar;
 mod workspaces;
 
 use crate::keys::{self, hint};
-use std::{collections::VecDeque, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    time::Duration,
+};
 
 use crate::scale::px;
 use client::{Connection, Engine, EngineError, Prefs, Status, Trouble};
@@ -345,6 +349,8 @@ pub(crate) struct Workspace {
     /// The List and Board tabs.
     layout_tabs: [FocusHandle; 3],
     panel: Option<panel::Panel>,
+    /// Comments half written, by their task.
+    comments: HashMap<IssueId, SharedString>,
     picker: Option<panel::OpenPicker>,
     /// The `@` being completed in a comment or message.
     mention: Option<mention::Mention>,
@@ -575,6 +581,7 @@ impl Workspace {
             bar: view_bar::Bar::new(cx),
             layout_tabs: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
             panel: None,
+            comments: HashMap::new(),
             picker: None,
             mention: None,
             palette: None,
@@ -1566,7 +1573,8 @@ impl Workspace {
             self.focus.focus(window, cx);
             return;
         }
-        if self.close_form(window, cx)
+        if self.keep_unsaved(window, cx)
+            || self.close_form(window, cx)
             || self.close_people_popup(window, cx)
             || self.close_work_popup(window, cx)
             || self.close_chat_popup(window, cx)
@@ -1575,10 +1583,10 @@ impl Workspace {
         {
             return;
         }
-        if self.dialog.take().is_some()
-            || self.issue_dialog.take().is_some()
-            || self.bar.close_naming()
-        {
+        if self.close_new(window, cx) {
+            return;
+        }
+        if self.bar.close_naming() {
             self.focus.focus(window, cx);
             return;
         }

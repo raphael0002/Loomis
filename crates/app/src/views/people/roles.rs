@@ -24,6 +24,7 @@ use super::{
         confirm::{self, Question},
         menu::{self, Mark, Side, Text},
         project_header::avatar_slots,
+        unsaved,
     },
     Open, Section, WALK, kit, menu_rows, people_count, with_menu,
 };
@@ -356,6 +357,17 @@ impl Workspace {
             let name = naming.name.clone();
             name.update(cx, |name, cx| name.focus(window, cx));
         }
+    }
+
+    fn ask_discard_role(&mut self, id: RoleId, window: &mut Window, cx: &mut Context<Self>) {
+        let what = self.saved_role(id).map_or_else(
+            || "this new role".to_owned(),
+            |role| format!("the changes to \u{201c}{}\u{201d}", role.name),
+        );
+        let yes = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.discard_role(id, window, cx);
+        };
+        unsaved::ask(&what, yes, window, cx);
     }
 
     fn discard_role(&mut self, id: RoleId, window: &mut Window, cx: &mut Context<Self>) {
@@ -984,7 +996,7 @@ pub(super) fn foot(
         }
     };
     let discard = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
-        this.discard_role(id, window, cx);
+        this.ask_discard_role(id, window, cx);
     };
     let save = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
         this.ask_save_role(id, window, cx);

@@ -14,6 +14,7 @@ use crate::{
     spots,
     ui::{level::Level, tokens::PageColors},
     views::{
+        confirm::{self, Question},
         menu::{self, Mark, Step, Text},
         people::{Section, forms::Step as Keep},
     },
@@ -346,7 +347,7 @@ impl Workspace {
             Row::Mute => CallAction::Mute { on: !muted },
             Row::SoundOff => CallAction::SoundOff { on: !sound_off },
             Row::To(to) => CallAction::Move { to },
-            Row::Disconnect => CallAction::Disconnect,
+            Row::Disconnect => return self.ask_to_cut_off(user, channel, window, cx),
             Row::Remove => return self.ask_to_remove(channel, user, window, cx),
             Row::Manager => return self.turn_manager(user, channel, cx),
             Row::Keep(step) => return self.open_moderation(step, user, window, cx),
@@ -354,6 +355,32 @@ impl Workspace {
             _ => return,
         };
         self.moderate(user, channel, action, cx);
+    }
+
+    fn ask_to_cut_off(
+        &mut self,
+        user: UserId,
+        channel: ChannelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = {
+            let model = self.engine.model();
+            model.member(user).map(|member| member.name.clone())
+        };
+        let Some(name) = name else {
+            return;
+        };
+        let question = Question {
+            title: format!("Take {name} out of the call?"),
+            text: "Their call ends at once. They can join again.".to_owned(),
+            verb: "Take out",
+            icon: Icon::HangUp,
+        };
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            this.moderate(user, channel, CallAction::Disconnect, cx);
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     fn is_manager(&self, user: UserId, channel: ChannelId) -> bool {

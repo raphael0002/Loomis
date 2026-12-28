@@ -69,6 +69,11 @@ pub(super) struct NewIssue {
 impl EventEmitter<Submitted> for NewIssue {}
 
 impl NewIssue {
+    /// Whether closing it would lose a title.
+    pub(super) const fn typed(&self) -> bool {
+        !self.blank
+    }
+
     /// `statuses` are in board order, the task starting in the one at `start`; it goes to `me`
     /// when they are among `people`.
     pub(super) fn new(
