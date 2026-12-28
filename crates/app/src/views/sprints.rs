@@ -7,6 +7,7 @@ pub(super) mod kit;
 pub(super) mod lines;
 pub(super) mod menu;
 pub(super) mod picks;
+pub(super) mod start;
 mod tasks;
 
 use std::time::Duration;
@@ -30,8 +31,7 @@ use super::{
     ArchiveSprint, OpenSprints, Workspace,
     confirm::{self, Question},
     planning::{date_text, issue_key, today},
-    project_header::avatar_slots,
-    team,
+    project_header::{self, avatar_slots},
 };
 use crate::{
     components::segmented::{self, Size},
@@ -87,9 +87,8 @@ pub(super) struct Screen {
     everyone: FocusHandle,
     add: FocusHandle,
     edit: FocusHandle,
-    /// "Complete sprint", and the dialog it opens.
+    /// "Complete sprint".
     finish: FocusHandle,
-    closing: Option<change::Closing>,
     plan: FocusHandle,
 }
 
@@ -128,7 +127,6 @@ struct Sprint {
 
 /// What the page shows of the project's sprints.
 struct Sprints {
-    project: String,
     current: Option<Sprint>,
     next: Option<Sprint>,
     /// The ended ones, oldest first.
@@ -190,7 +188,6 @@ impl Workspace {
                 add: cx.focus_handle().tab_stop(true),
                 edit: cx.focus_handle().tab_stop(true),
                 finish: cx.focus_handle().tab_stop(true),
-                closing: None,
                 plan: cx.focus_handle().tab_stop(true),
             };
             screen.focus.focus(window, cx);
@@ -209,22 +206,30 @@ impl Workspace {
         true
     }
 
-    /// Archives the sprint the open tab shows. Its tasks go back to the backlog; Undo brings all
-    /// of it back.
+    /// Removes the sprint the page shows.
     fn archive_sprint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((id, name)) = self.sprint_to("archive", cx) else {
-            return;
-        };
+        if let Some((id, name)) = self.sprint_to("remove", cx) {
+            Self::ask_to_remove_sprint(id, name, window, cx);
+        }
+    }
+
+    /// Its tasks go back to the backlog; Undo brings all of it back.
+    pub(super) fn ask_to_remove_sprint(
+        id: CycleId,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let question = Question {
-            title: format!("Archive {name}?"),
+            title: format!("Remove {name}?"),
             text: "Its tasks go back to the backlog.".to_owned(),
-            verb: "Archive sprint",
-            icon: Icon::Vault,
+            verb: "Remove sprint",
+            icon: Icon::Trash,
         };
         let op = Op::ArchiveCycle { id, archived: true };
         let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
             if let Some(step) = this.edit(vec![op], cx) {
-                this.show_undo(format!("Archived {name}."), step, cx);
+                this.show_undo(format!("Removed {name}."), step, cx);
             }
         };
         confirm::ask(question, yes, window, cx);
@@ -285,9 +290,6 @@ impl Workspace {
             .collect();
         issues.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
         let mut sprints = Sprints {
-            project: model
-                .project(project)
-                .map_or_else(String::new, |row| row.name.clone()),
             current: None,
             next: None,
             ended: Vec::new(),
@@ -448,7 +450,7 @@ pub(super) fn render(
         Tab::Done if sprints.ended.is_empty() => empty("No sprint has ended yet.", &page),
         Tab::Done => ended(&sprints.ended, width, &p),
     };
-    let header = header(this, project, &sprints, &p, cx);
+    let header = header(this, project, &sprints, window, &p, cx);
     let toolbar = toolbar(this, &sprints, project, window, &p, cx);
     let bar = (tab == Tab::Active)
         .then(|| {
@@ -579,69 +581,46 @@ fn goal(sprint: &Sprint, page: &tokens::PageColors) -> Stateful<Div> {
         .child(text)
 }
 
-/// Breadcrumb, the sprint's name, phase and dates, the team, and Complete sprint while one runs.
+/// The page's top, with Complete sprint while one runs, then the sprint's name, phase and dates.
 fn header(
     this: &mut Workspace,
     project: ProjectId,
     sprints: &Sprints,
+    window: &Window,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
     let page = tokens::page(p.mode);
-    let stack = team::stack(this, project, "sprints-team", p, cx);
     let running = sprints.current.is_some();
     let complete = running.then(|| change::complete_button(this, project, p, cx));
-    let complete = complete.flatten();
-    let headline = sprints.headline();
-    let title = headline.map_or_else(|| "Sprints".to_owned(), |sprint| sprint.name.clone());
-    let title_row = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_x(px(10.))
-        .gap_y(px(8.))
-        .child(kit::title("sprints-title", title, &page))
-        .children(headline.map(|sprint| phase_pill(sprint.phase, &page)))
-        .children(headline.map(|sprint| {
-            div()
-                .text_size(px(13.))
-                .text_color(page.mu)
-                .child(dates(sprint.starts, sprint.ends))
-        }));
+    let complete = complete.flatten().map(IntoElement::into_any_element);
+    let top = project_header::top(this, project, ("sprints-team", complete), window, p, cx);
+    let named = sprints.headline().map(|sprint| {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(10.))
+            .gap_y(px(8.))
+            .child(kit::title("sprints-title", sprint.name.clone(), &page))
+            .child(phase_pill(sprint.phase, &page))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(page.mu)
+                    .child(dates(sprint.starts, sprint.ends)),
+            )
+    });
     div()
         .flex()
-        .flex_wrap()
-        .items_end()
-        .gap_x(px(16.))
-        .gap_y(px(12.))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(240.))
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(ui::breadcrumb(
-                    "sprints-crumbs",
-                    [this.title.clone(), sprints.project.clone().into()],
-                    "Sprints",
-                    &page,
-                ))
-                .child(title_row),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(10.))
-                .child(stack)
-                .children(complete),
-        )
+        .flex_col()
+        .gap(px(18.))
+        .child(top)
+        .children(named)
 }
 
 /// "Active", "Upcoming" or "Completed" after a 6 px dot, 24 px tall.
-fn phase_pill(phase: CyclePhase, page: &tokens::PageColors) -> Div {
+pub(super) fn phase_pill(phase: CyclePhase, page: &tokens::PageColors) -> Div {
     let (name, fill, ink) = match phase {
         CyclePhase::Current => ("Active", page.info_bg, page.info_fg),
         CyclePhase::Upcoming => ("Upcoming", page.seg, page.tx2),

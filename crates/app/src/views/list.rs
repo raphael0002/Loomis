@@ -30,9 +30,7 @@ use super::{
     mine::Kind,
     panel::{PRIORITIES, Property, priority_label},
     picker::Value,
-    planning,
-    project_header::{self, Fit},
-    scroll,
+    planning, project_header, scroll,
     sidebar::control,
     view_bar::{self, ViewState, facets},
 };
@@ -1665,9 +1663,9 @@ pub(super) fn render(
         this.engine
             .model()
             .project(id)
-            .map(|p| (p.id, SharedString::from(p.name.clone()), p.key.clone()))
+            .map(|p| (p.id, p.key.clone()))
     });
-    let Some((project, name, key)) = project else {
+    let Some((project, key)) = project else {
         return card
             .items_center()
             .justify_center()
@@ -1683,8 +1681,7 @@ pub(super) fn render(
     }
     this.ensure_search(window, cx);
     let bar = view_bar::render(this, cx);
-    let fit = Fit::of(page_width(this, window), 890.);
-    let header = project_header::render(this, project, name, bar, fit, &p, cx);
+    let header = project_header::render(this, project, bar, window, &p, cx);
     let filtered = !this.view.filter.is_empty();
     let searched = !this.view.query.trim().is_empty();
     let list = &this.list;

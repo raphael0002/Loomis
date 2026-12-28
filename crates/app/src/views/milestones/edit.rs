@@ -405,7 +405,8 @@ pub(in crate::views) fn layer(
     Some(shown.show(&dialog.ends, body, &page, window, cx))
 }
 
-fn labelled(name: &'static str, field: impl IntoElement) -> Div {
+/// A field under its name.
+pub(in crate::views) fn labelled(name: &'static str, field: impl IntoElement) -> Div {
     div()
         .flex()
         .flex_col()
@@ -419,7 +420,7 @@ fn labelled(name: &'static str, field: impl IntoElement) -> Div {
         .child(field)
 }
 
-fn field(
+pub(in crate::views) fn field(
     state: &Entity<InputState>,
     label: &'static str,
     wrong: bool,

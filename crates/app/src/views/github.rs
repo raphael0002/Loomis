@@ -31,6 +31,7 @@ use super::{
     confirm::{self, Question},
     panel::Aim,
     picker::{Picker, Typed},
+    project_header,
     sidebar::control,
     sprints::{kit, lines::Walk, menu::Menus, rise},
 };
@@ -655,10 +656,10 @@ pub(super) fn render(
     let p = theme::palette(cx);
     let project = this.selected?;
     let may = this.may_connect(project);
-    let (key, name, repos) = {
+    let (key, repos) = {
         let model = this.engine.model();
         let row = model.project(project)?;
-        let (key, name) = (row.key.clone(), row.name.clone());
+        let key = row.key.clone();
         let repos: Vec<Repo> = model
             .repos(project)
             .into_iter()
@@ -676,18 +677,14 @@ pub(super) fn render(
                 }
             })
             .collect();
-        (key, name, repos)
+        (key, repos)
     };
     let screen = this.github.as_mut()?;
     // A repo disconnected since keeps no focus and no longer narrows the list.
     let known = |id: &RepoId| repos.iter().any(|repo| repo.id == *id);
     screen.rows.retain(|id, _| known(id));
     screen.repo = screen.repo.filter(known);
-    let header = header(
-        [this.title.clone(), name.into()],
-        repos.len(),
-        &tokens::page(p.mode),
-    );
+    let header = project_header::top(this, project, ("github-team", None), window, &p, cx);
     let connected = !repos.is_empty();
     let width = this.page_width(window);
     let lists = activity::render(this, project, may, window, &p, cx)?;
@@ -726,46 +723,6 @@ pub(super) fn render(
             )
             .into_any_element(),
     )
-}
-
-/// Workspace › project › GitHub, and the title with Connected and the repo count.
-fn header(crumbs: [SharedString; 2], repos: usize, page: &tokens::PageColors) -> Div {
-    let count = match repos {
-        1 => "1 repository".to_owned(),
-        n => format!("{n} repositories"),
-    };
-    let connected = div()
-        .id("github-connected")
-        .role(Role::Label)
-        .aria_label("Connected")
-        .h(px(24.))
-        .px(px(9.))
-        .rounded_full()
-        .bg(page.ok_bg)
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(page.ok_fg)
-        .child(div().size(px(6.)).rounded_full().bg(page.ok_fg))
-        .child("Connected");
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .child(ui::breadcrumb("github-crumbs", crumbs, "GitHub", page))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_x(px(10.))
-                .gap_y(px(8.))
-                .child(kit::title("github-title", "GitHub".to_owned(), page))
-                .when(repos > 0, |row| row.child(connected))
-                .child(div().text_size(px(13.)).text_color(page.mu).child(count)),
-        )
 }
 
 /// Settings: the rules beside the repos, then this computer's GitHub account.

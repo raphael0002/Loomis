@@ -37,6 +37,7 @@ pub(crate) use planning::moment;
 mod portraits;
 mod project_header;
 mod project_menu;
+mod project_tabs;
 mod reports;
 mod scroll;
 mod shapes;
@@ -216,6 +217,8 @@ actions!(
         OpenTimeline,
         OpenDocs,
         OpenSprints,
+        NewSprint,
+        StartSprint,
         ArchiveSprint,
         EditSprint,
         CompleteSprint,
@@ -359,8 +362,10 @@ pub(crate) struct Workspace {
     layout: Layout,
     view: view_bar::ViewState,
     bar: view_bar::Bar,
-    /// The List and Board tabs.
-    layout_tabs: [FocusHandle; 4],
+    /// The tabs under the project's name, and More.
+    layout_tabs: [FocusHandle; project_tabs::TABS.len() + 1],
+    /// The menus of the pages that keep none of their own: the board, the list and Documents.
+    page_menu: sprints::menu::Menus,
     panel: Option<panel::Panel>,
     /// Comments half written, by their task.
     comments: HashMap<IssueId, thread::Written>,
@@ -425,6 +430,9 @@ pub(crate) struct Workspace {
     /// The current sprint's progress, the next one and the ended ones, shown instead of the
     /// issues while open.
     sprints: Option<sprints::Screen>,
+    /// The dialogs that start and complete a sprint, over any page.
+    starting: Option<sprints::start::Starting>,
+    closing: Option<sprints::change::Closing>,
     /// The milestones and releases, shown instead of the issues while open.
     milestones: Option<milestones::Screen>,
     /// A project's Triage queue, shown instead of its issues while open.
@@ -588,7 +596,9 @@ impl Workspace {
             layout: Layout::List,
             view: view_bar::ViewState::default(),
             bar: view_bar::Bar::new(cx),
-            layout_tabs: [(); 4].map(|()| cx.focus_handle().tab_stop(true)),
+            layout_tabs: [(); project_tabs::TABS.len() + 1]
+                .map(|()| cx.focus_handle().tab_stop(true)),
+            page_menu: sprints::menu::Menus::default(),
             panel: None,
             comments: HashMap::new(),
             picker: None,
@@ -623,6 +633,8 @@ impl Workspace {
             github_connect: None,
             backlog: None,
             sprints: None,
+            starting: None,
+            closing: None,
             milestones: None,
             triage: None,
             timeline: None,
@@ -1356,7 +1368,8 @@ impl Workspace {
     }
 
     /// The screen shown instead of the issues, if one is open. It eases in when the screen
-    /// changes, not on every redraw of the same one.
+    /// changes, not on every redraw of the same one. A page of the project does not: its tabs
+    /// stay where they are, and only what is under them comes in.
     fn screen(
         &mut self,
         window: &mut Window,
@@ -1378,27 +1391,30 @@ impl Workspace {
             ("reports", shown)
         } else if let Some(shown) = timesheet::render(self, window, cx) {
             ("timesheet", shown)
-        } else if let Some(shown) = github::render(self, window, cx) {
-            ("github", shown)
-        } else if let Some(shown) = docs::render(self, window, cx) {
-            ("docs", shown)
-        } else if let Some(shown) = backlog::render(self, window, cx) {
-            ("backlog", shown)
-        } else if let Some(shown) = sprints::render(self, window, cx) {
-            ("sprints", shown)
-        } else if let Some(shown) = milestones::render(self, window, cx) {
-            ("milestones", shown)
         } else if let Some(shown) = triage::render(self, window, cx) {
             ("triage", shown)
         } else {
-            let shown = timeline::render(self, window, cx)?;
-            ("timeline", shown)
+            return self.project_page(window, cx);
         };
         Some(
             motion::fade_rise((ElementId::from("screen"), id), shown, 4.)
                 .map_element(|el| el.flex_1().min_w_0().h_full())
                 .into_any_element(),
         )
+    }
+
+    /// The open project's page under one of its tabs, other than its board and list.
+    fn project_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        github::render(self, window, cx)
+            .or_else(|| docs::render(self, window, cx))
+            .or_else(|| backlog::render(self, window, cx))
+            .or_else(|| sprints::render(self, window, cx))
+            .or_else(|| milestones::render(self, window, cx))
+            .or_else(|| timeline::render(self, window, cx))
     }
 
     /// The open screen, or the issues.
@@ -1636,6 +1652,7 @@ impl Workspace {
             || self.close_palette(window, cx)
             || self.close_picker(window, cx)
             || self.close_completing(window, cx)
+            || self.close_starting(window, cx)
         {
             return;
         }
@@ -1651,6 +1668,7 @@ impl Workspace {
             || self.close_chat_popup(window, cx)
             || self.leave_full_call(window, cx)
             || self.close_comment_emoji(window, cx)
+            || self.close_backlog_add(window, cx)
         {
             return;
         }
@@ -2244,6 +2262,7 @@ impl Render for Workspace {
             .children(chat::popups(self, window, cx).into_iter().flatten())
             .children(thread::layer(self, window))
             .children(sprints::change::layer(self, cx))
+            .children(sprints::start::layer(self, window, cx))
             .children(milestones::layer(self, window, cx))
             .children(people::forms::layer(self, window, cx))
             .children(files::layer(self, window, cx))
