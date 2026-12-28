@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use domain::{
-    Actor, AttachmentId, CommentId, CycleId, Day, Filter, GitLinkId, Grouping, Health,
+    Actor, AttachmentId, CommentId, CycleId, Day, Filter, FolderId, GitLinkId, Grouping, Health,
     InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkRule, LinkedMoves,
     MembershipStatus, MilestoneId, MilestoneKind, NotificationId, Order, Permission, PictureId,
     PlanItem, Priority, ProjectId, ProjectRole, Reaction, RecurringId, RepoId, Rights, RoleId,
@@ -11,8 +11,8 @@ use domain::{
     WorkflowStateId, WorkspaceId, WorkspaceRole,
 };
 use protocol::{
-    ActivityField, AttachmentRow, CalendarRow, CommentRow, CycleRow, DayOff, GitChecks, GitKind,
-    GitLinkRow, GitState, InvitationRow, InvitationState, IssueRow, LinkState, MemberRow,
+    ActivityField, AttachmentRow, CalendarRow, CommentRow, CycleRow, DayOff, FolderRow, GitChecks,
+    GitKind, GitLinkRow, GitState, InvitationRow, InvitationState, IssueRow, LinkState, MemberRow,
     MilestoneRow, NotificationKind, NotificationRow, ProjectRow, Provider, RecurringRow, RepoRow,
     RoleRow, Row, TemplateRow, TimeEntryRow, TimeSource, ViewRow, WebhookKind, WorkspaceRow,
     encode_row,
@@ -319,7 +319,8 @@ pub(crate) async fn log_change(
         Row::Label(_) => "label",
         Row::Milestone(_) => "milestone",
         Row::Attachment(_) => "attachment",
-        Row::Purged(_) | Row::FilePurged(_) => "purge",
+        Row::Purged(_) | Row::FilePurged(_) | Row::FolderPurged(_) => "purge",
+        Row::Folder(_) => "folder",
         Row::TimeEntry(_) => "time_entry",
         Row::Rate(_) => "rate",
         Row::Budget(_) => "budget",
@@ -864,6 +865,7 @@ pub(crate) struct AttachmentRecord {
     pub(crate) uploader_id: Uuid,
     pub(crate) created_ms: i64,
     pub(crate) archived: bool,
+    pub(crate) folder_id: Option<Uuid>,
 }
 
 impl TryFrom<AttachmentRecord> for AttachmentRow {
@@ -880,7 +882,29 @@ impl TryFrom<AttachmentRecord> for AttachmentRow {
             uploader: UserId::from_uuid(record.uploader_id),
             created_ms: record.created_ms,
             archived: record.archived,
+            folder: record.folder_id.map(FolderId::from_uuid),
         })
+    }
+}
+
+/// A `folders` row.
+pub(crate) struct FolderRecord {
+    pub(crate) id: Uuid,
+    pub(crate) project_id: Uuid,
+    pub(crate) parent_id: Option<Uuid>,
+    pub(crate) name: String,
+    pub(crate) archived: bool,
+}
+
+impl From<FolderRecord> for FolderRow {
+    fn from(record: FolderRecord) -> Self {
+        Self {
+            id: FolderId::from_uuid(record.id),
+            project: ProjectId::from_uuid(record.project_id),
+            parent: record.parent_id.map(FolderId::from_uuid),
+            name: record.name,
+            archived: record.archived,
+        }
     }
 }
 

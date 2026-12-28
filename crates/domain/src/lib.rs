@@ -8,6 +8,7 @@ mod cycles;
 mod day;
 mod error;
 mod files;
+mod folders;
 mod gantt;
 mod github;
 mod home;
@@ -67,7 +68,10 @@ pub use files::{
     CopySize, DATABASE_FILE_MAX_BYTES, FILE_HEAD, FILE_MAX_BYTES, FILE_TEXT_MAX_BYTES, FileKind,
     FileRefusal, FileRules, FileType, FileUse, PERSON_HOUR_BYTES, PICTURE_PIXELS_MAX, Quality,
     can_change_file_rules, copy_size, disk_has_room, disk_name, file_name, file_rename, file_text,
-    file_type, has_copies, has_words, may_store, opens_outside, square_of,
+    file_type, free_file_name, has_copies, has_words, may_store, opens_outside, square_of,
+};
+pub use folders::{
+    FOLDER_DEPTH_MAX, FOLDER_NAME_MAX, Folder, Folders, folder_name, folder_name_from_disk,
 };
 pub use gantt::{Edge, Scale, Span, due_for, start_for, violated, would_cycle};
 pub use github::{
@@ -80,10 +84,10 @@ pub use home::{
     progress_percent, progress_step, standing, task_percent, timesheet, week_hours, week_start,
 };
 pub use id::{
-    AttachmentId, ChannelId, CommentId, CycleId, ExpenseId, GitLinkId, InvitationId, IssueId,
-    LabelId, MessageId, MilestoneId, NotificationId, PictureId, ProjectId, RateId, RecurringId,
-    RepoId, RoleId, TemplateId, TimeEntryId, UserId, ViewId, WebhookId, WorkflowStateId,
-    WorkspaceId,
+    AttachmentId, ChannelId, CommentId, CycleId, ExpenseId, FolderId, GitLinkId, InvitationId,
+    IssueId, LabelId, MessageId, MilestoneId, NotificationId, PictureId, ProjectId, RateId,
+    RecurringId, RepoId, RoleId, TemplateId, TimeEntryId, UserId, ViewId, WebhookId,
+    WorkflowStateId, WorkspaceId,
 };
 pub use import::{
     Export, ImportFormat, ImportedIssue, Record, csv_cell, csv_rows, import, import_format,

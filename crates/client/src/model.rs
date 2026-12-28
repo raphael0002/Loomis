@@ -7,15 +7,15 @@ use std::{
 };
 
 use domain::{
-    AttachmentId, ChannelId, CommentId, CycleId, DEFAULT_STATES, Day, ExpenseId, GitLinkId,
-    InvitationId, IssueId, LabelId, LinkedMoves, MessageId, MilestoneId, NotificationId, PlanItem,
-    ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, RingsFrom, RoleId, SortKey,
-    TemplateId, TimeEntryId, UserId, VIEWS_MAX, ViewId, WebhookId, WorkflowStateId,
+    AttachmentId, ChannelId, CommentId, CycleId, DEFAULT_STATES, Day, ExpenseId, FolderId,
+    GitLinkId, InvitationId, IssueId, LabelId, LinkedMoves, MessageId, MilestoneId, NotificationId,
+    PlanItem, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, RingsFrom, RoleId,
+    SortKey, TemplateId, TimeEntryId, UserId, VIEWS_MAX, ViewId, WebhookId, WorkflowStateId,
 };
 use protocol::{
     Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, CalendarRow, Change, ChannelBanRow,
-    ChannelRow, ChatNoticeRow, CommentRow, CycleRow, DependencyRow, ExpenseRow, GitLinkRow,
-    InvitationRow, IssuePatch, IssueRow, LabelRow, MemberRow, MessageFile, MessageRow,
+    ChannelRow, ChatNoticeRow, CommentRow, CycleRow, DependencyRow, ExpenseRow, FolderRow,
+    GitLinkRow, InvitationRow, IssuePatch, IssueRow, LabelRow, MemberRow, MessageFile, MessageRow,
     MilestoneLinkRow, MilestonePatch, MilestoneRow, Mutation, NotificationRow, Op, ProjectCostRow,
     ProjectMemberRow, ProjectPatch, ProjectProfitRow, ProjectRow, RateRow, RecurringRow, RepoRow,
     RoleRow, Row, SavedMessageRow, Set, StateRow, TemplateRow, TimeEntryRow, TimeOutRow, ViewRow,
@@ -26,6 +26,7 @@ use uuid::Uuid;
 use crate::device::Device;
 
 mod chat;
+mod folders;
 mod github;
 mod inbox;
 mod insights;
@@ -73,6 +74,7 @@ struct Rows {
     milestones: HashMap<MilestoneId, MilestoneRow>,
     cycles: HashMap<CycleId, CycleRow>,
     attachments: HashMap<AttachmentId, AttachmentRow>,
+    folders: HashMap<FolderId, FolderRow>,
     /// Your own entries only; the server sends no one else's.
     time_entries: HashMap<TimeEntryId, TimeEntryRow>,
     /// Money reaches finance members only; everyone gets hours budgets.
@@ -189,11 +191,6 @@ impl Rows {
         }
     }
 
-    fn file_purged(&mut self, id: AttachmentId) -> Entity {
-        self.attachments.remove(&id);
-        Entity::Attachment(id)
-    }
-
     fn put(&mut self, row: Row) -> Option<Entity> {
         match row {
             Row::Project(project) => Some(Entity::Project(keep(
@@ -227,11 +224,9 @@ impl Rows {
                 milestone,
             ))),
             Row::Cycle(cycle) => Some(Entity::Cycle(keep(&mut self.cycles, cycle.id, cycle))),
-            Row::Attachment(attachment) => Some(Entity::Attachment(keep(
-                &mut self.attachments,
-                attachment.id,
-                attachment,
-            ))),
+            Row::Attachment(_) | Row::FilePurged(_) | Row::Folder(_) | Row::FolderPurged(_) => {
+                self.put_file(row)
+            }
             Row::TimeEntry(entry) => {
                 self.time_entries.insert(entry.id, entry);
                 Some(Entity::Time)
@@ -280,7 +275,6 @@ impl Rows {
                 self.purged(purged.issue);
                 Some(Entity::Issue(purged.issue))
             }
-            Row::FilePurged(file) => Some(self.file_purged(file.id)),
             Row::Channel(_)
             | Row::ChannelMember(_)
             | Row::ChannelRead(_)
@@ -319,6 +313,7 @@ enum Entity {
     Milestone(MilestoneId),
     Cycle(CycleId),
     Attachment(AttachmentId),
+    Folder(FolderId),
     /// A start may stop another timer, so all your entries count as one.
     Time,
     Rate(RateId),
@@ -371,6 +366,20 @@ macro_rules! chat_change {
     };
 }
 
+/// The writes to files and folders that have an Undo, and `more`.
+macro_rules! file_change {
+    ($($more:pat),*) => {
+        Op::ArchiveAttachment { .. }
+            | Op::RenameAttachment { .. }
+            | Op::MoveAttachment { .. }
+            | Op::CreateFolder { .. }
+            | Op::RenameFolder { .. }
+            | Op::MoveFolder { .. }
+            | Op::ArchiveFolder { .. }
+            $(| $more)*
+    };
+}
+
 fn entity(me: UserId, op: &Op) -> Option<Entity> {
     match op {
         Op::CreateProject { id, .. }
@@ -417,9 +426,7 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         | Op::ArchiveCycle { id, .. }
         | Op::UpdateCycle { id, .. }
         | Op::CompleteCycle { id, .. } => Some(Entity::Cycle(*id)),
-        Op::ArchiveAttachment { id, .. }
-        | Op::RenameAttachment { id, .. }
-        | Op::EraseAttachment { id } => Some(Entity::Attachment(*id)),
+        file_change!(Op::EraseAttachment { .. }, Op::EraseFolder { .. }) => folders::entity(op),
         Op::StartTimer { .. }
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
@@ -643,9 +650,7 @@ impl Model {
             | Op::ArchiveCycle { .. }
             | Op::UpdateCycle { .. }
             | Op::CompleteCycle { .. } => self.cycle_inverse(op),
-            Op::ArchiveAttachment { id, .. } | Op::RenameAttachment { id, .. } => {
-                self.file_inverse(*id, op)
-            }
+            file_change!() => self.file_inverse(op),
             Op::UpdateTimeEntry { .. } | Op::WithdrawWeek { .. } => self.time_inverse(op),
             Op::CreateTemplate { .. }
             | Op::ArchiveTemplate { .. }
@@ -703,6 +708,7 @@ impl Model {
             // Purging is for good.
             | Op::PurgeIssue { .. }
             | Op::EraseAttachment { .. }
+            | Op::EraseFolder { .. }
             | Op::StartTimer { .. }
             | Op::StopTimer { .. }
             | Op::LogTime { .. }
@@ -714,20 +720,6 @@ impl Model {
             | Op::CreateIssueFromTemplate { .. }
             | Op::Unknown => None,
         }
-    }
-
-    fn file_inverse(&self, id: AttachmentId, op: &Op) -> Option<Op> {
-        let was = self.shown.attachments.get(&id)?;
-        Some(match op {
-            Op::RenameAttachment { .. } => Op::RenameAttachment {
-                id,
-                name: was.name.clone(),
-            },
-            _ => Op::ArchiveAttachment {
-                id,
-                archived: was.archived,
-            },
-        })
     }
 
     /// `inverse` for a saved view.
@@ -1105,12 +1097,10 @@ impl Model {
         match entity {
             Entity::Project(id) => self.restore_project(id),
             Entity::Issue(id) => {
-                let confirmed = self.confirmed.issues.get(&id).cloned();
-                restore(&mut self.shown.issues, id, confirmed);
+                restore_map(&mut self.shown.issues, &self.confirmed.issues, id);
             }
             Entity::View(id) => {
-                let confirmed = self.confirmed.views.get(&id).cloned();
-                restore(&mut self.shown.views, id, confirmed);
+                restore_map(&mut self.shown.views, &self.confirmed.views, id);
             }
             Entity::Member(_)
             | Entity::Role(_)
@@ -1126,8 +1116,7 @@ impl Model {
             }
             Entity::RingsFrom => self.shown.rings_from = self.confirmed.rings_from,
             Entity::Comment(id) => {
-                let confirmed = self.confirmed.comments.get(&id).cloned();
-                restore(&mut self.shown.comments, id, confirmed);
+                restore_map(&mut self.shown.comments, &self.confirmed.comments, id);
             }
             Entity::Reaction(key) => {
                 let confirmed = self.confirmed.reactions.contains(&key);
@@ -1141,13 +1130,14 @@ impl Model {
             }
             Entity::Label(id) => restore_map(&mut self.shown.labels, &self.confirmed.labels, id),
             Entity::Milestone(id) => {
-                let confirmed = self.confirmed.milestones.get(&id).cloned();
-                restore(&mut self.shown.milestones, id, confirmed);
+                restore_map(&mut self.shown.milestones, &self.confirmed.milestones, id);
             }
             Entity::Cycle(id) => restore_map(&mut self.shown.cycles, &self.confirmed.cycles, id),
             Entity::Attachment(id) => {
-                let confirmed = self.confirmed.attachments.get(&id).cloned();
-                restore(&mut self.shown.attachments, id, confirmed);
+                restore_map(&mut self.shown.attachments, &self.confirmed.attachments, id);
+            }
+            Entity::Folder(id) => {
+                restore_map(&mut self.shown.folders, &self.confirmed.folders, id);
             }
             Entity::Time => self
                 .shown
@@ -1159,8 +1149,7 @@ impl Model {
                 restore(&mut self.shown.budgets, (project, kind), confirmed);
             }
             Entity::Expense(id) => {
-                let confirmed = self.confirmed.expenses.get(&id).cloned();
-                restore(&mut self.shown.expenses, id, confirmed);
+                restore_map(&mut self.shown.expenses, &self.confirmed.expenses, id);
             }
             Entity::Billing(project) => {
                 restore_map(&mut self.shown.billing, &self.confirmed.billing, project);
@@ -1171,12 +1160,10 @@ impl Model {
                 (user, monday),
             ),
             Entity::Template(id) => {
-                let confirmed = self.confirmed.templates.get(&id).cloned();
-                restore(&mut self.shown.templates, id, confirmed);
+                restore_map(&mut self.shown.templates, &self.confirmed.templates, id);
             }
             Entity::Recurring(id) => {
-                let confirmed = self.confirmed.recurring.get(&id).cloned();
-                restore(&mut self.shown.recurring, id, confirmed);
+                restore_map(&mut self.shown.recurring, &self.confirmed.recurring, id);
             }
             Entity::Dependency(from, to) => {
                 let key = (from, to);
@@ -1193,12 +1180,10 @@ impl Model {
             Entity::TimeZone => self.shown.time_zone.clone_from(&self.confirmed.time_zone),
             Entity::Workspace => self.shown.workspace.clone_from(&self.confirmed.workspace),
             Entity::Repo(id) => {
-                let confirmed = self.confirmed.repos.get(&id).cloned();
-                restore(&mut self.shown.repos, id, confirmed);
+                restore_map(&mut self.shown.repos, &self.confirmed.repos, id);
             }
             Entity::GitLink(id) => {
-                let confirmed = self.confirmed.git_links.get(&id).cloned();
-                restore(&mut self.shown.git_links, id, confirmed);
+                restore_map(&mut self.shown.git_links, &self.confirmed.git_links, id);
             }
         }
         for pending in &self.pending {
@@ -1376,9 +1361,6 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::ArchiveCycle { .. }
         | Op::UpdateCycle { .. }
         | Op::CompleteCycle { .. }
-        | Op::ArchiveAttachment { .. }
-        | Op::RenameAttachment { .. }
-        | Op::EraseAttachment { .. }
         | Op::PurgeIssue { .. }
         | Op::AddDependency { .. }
         | Op::RemoveDependency { .. }
@@ -1391,6 +1373,9 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::SetProjectDates { .. }
         | Op::UpdateProject { .. }
         | Op::ArchiveProject { .. } => planning::apply_op(rows, op),
+        file_change!(Op::EraseAttachment { .. }, Op::EraseFolder { .. }) => {
+            folders::apply(rows, op);
+        }
         Op::StartTimer { .. }
         | Op::StopTimer { .. }
         | Op::LogTime { .. }

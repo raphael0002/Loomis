@@ -1,10 +1,10 @@
 //! Client write requests. The server validates, applies and acknowledges each one.
 use domain::{
-    AttachmentId, ChannelId, ChannelKind, CommentId, CycleId, Day, ExpenseId, Filter, GitLinkId,
-    Grouping, Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkedMoves,
-    MessageId, MilestoneId, MilestoneKind, NotificationId, Notify, Order, PlanItem, Priority,
-    ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights, RingsFrom, RoleId,
-    Shout, SortKey, Span, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId,
+    AttachmentId, ChannelId, ChannelKind, CommentId, CycleId, Day, ExpenseId, Filter, FolderId,
+    GitLinkId, Grouping, Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link,
+    LinkedMoves, MessageId, MilestoneId, MilestoneKind, NotificationId, Notify, Order, PlanItem,
+    Priority, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights, RingsFrom,
+    RoleId, Shout, SortKey, Span, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId,
     WorkflowStateId, WorkspaceRole, Writers,
 };
 use serde::{Deserialize, Serialize};
@@ -262,6 +262,36 @@ pub enum Op {
     /// Deletes a removed file for good, before its time. For whoever may purge; there is no Undo.
     EraseAttachment {
         id: AttachmentId,
+    },
+    /// Puts a document in a folder of its project, or at the top.
+    MoveAttachment {
+        id: AttachmentId,
+        folder: Option<FolderId>,
+    },
+    /// A folder for documents. Where its name is taken it gets a number, as does one that is
+    /// renamed, moved or brought back.
+    CreateFolder {
+        id: FolderId,
+        project: ProjectId,
+        parent: Option<FolderId>,
+        name: String,
+    },
+    RenameFolder {
+        id: FolderId,
+        name: String,
+    },
+    MoveFolder {
+        id: FolderId,
+        parent: Option<FolderId>,
+    },
+    /// Removes a folder with all that lies in it; `archived: false` is its Undo.
+    ArchiveFolder {
+        id: FolderId,
+        archived: bool,
+    },
+    /// Deletes a removed folder and what lies in it for good. For whoever may purge; no Undo.
+    EraseFolder {
+        id: FolderId,
     },
     /// Deletes an archived issue for good. Admins and owners only; there is no Undo.
     PurgeIssue {

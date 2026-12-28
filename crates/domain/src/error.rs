@@ -73,6 +73,14 @@ pub enum DomainError {
     InvalidFileRules,
     #[error("not a name for this file")]
     InvalidFileName,
+    #[error("not a name for a folder")]
+    InvalidFolderName,
+    #[error("a folder cannot be moved into itself")]
+    FolderInItself,
+    #[error("folders can be at most 8 deep")]
+    FolderTooDeep,
+    #[error("the folder is in the trash")]
+    FolderGone,
     #[error("invalid version")]
     InvalidVersion,
 }

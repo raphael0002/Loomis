@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE attachments SET filename = $2 WHERE id = $1\n               RETURNING id, issue_id, project_id AS \"project_id!\", filename, size, mime, uploader_id,\n                   (extract(epoch FROM created_at) * 1000)::bigint AS \"created_ms!\",\n                   archived_at IS NOT NULL AS \"archived!\"",
+  "query": "INSERT INTO attachments (id, workspace_id, project_id, issue_id, filename, size,\n                   mime, uploader_id, content, folder_id)\n               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)\n               RETURNING id, issue_id, project_id AS \"project_id!\", filename, size, mime, uploader_id,\n                   (extract(epoch FROM created_at) * 1000)::bigint AS \"created_ms!\",\n                   false AS \"archived!\", folder_id",
   "describe": {
     "columns": [
       {
@@ -91,12 +91,31 @@
         "name": "archived!",
         "type_info": "Bool",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "folder_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "attachments",
+            "name": "folder_id"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
         "Uuid",
-        "Text"
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int8",
+        "Text",
+        "Uuid",
+        "Bytea",
+        "Uuid"
       ]
     },
     "nullable": [
@@ -108,8 +127,9 @@
       false,
       false,
       null,
-      null
+      null,
+      true
     ]
   },
-  "hash": "8a5c07431617c00fa81ffe3763c0ac018cfbe2c3d89635d2c82387d6f29aa982"
+  "hash": "bf371ddf7bc784abd965f1f45f167ed20d526adeca4b64e74abd56aa788d2e78"
 }

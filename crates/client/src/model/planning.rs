@@ -337,18 +337,6 @@ impl Model {
         files.sort_by_key(|a| (a.created_ms, a.id));
         files
     }
-
-    /// The project's own documents that are not removed, newest first.
-    pub fn documents(&self, project: ProjectId) -> Vec<&AttachmentRow> {
-        let mut files: Vec<_> = self
-            .shown
-            .attachments
-            .values()
-            .filter(|a| a.project == project && a.issue.is_none() && !a.archived)
-            .collect();
-        files.sort_by_key(|a| std::cmp::Reverse((a.created_ms, a.id)));
-        files
-    }
 }
 
 /// The planning fields of an issue patch, as the server will store them.
@@ -592,19 +580,6 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
         | Op::UpdateCycle { .. }
         | Op::CompleteCycle { .. } => {
             change_cycle(rows, op);
-        }
-        Op::ArchiveAttachment { id, archived } => {
-            if let Some(file) = rows.attachments.get_mut(id) {
-                file.archived = *archived;
-            }
-        }
-        Op::RenameAttachment { id, name } => {
-            if let Some(file) = rows.attachments.get_mut(id) {
-                file.name.clone_from(name);
-            }
-        }
-        Op::EraseAttachment { id } => {
-            rows.attachments.remove(id);
         }
         // Only the issue goes: its comments, files and notifications go with the server's row.
         Op::PurgeIssue { id } => purge(rows, *id),

@@ -25,6 +25,7 @@ mod chat;
 mod comments;
 mod cycles;
 mod expense;
+mod folders;
 mod github;
 mod import;
 mod moderation;
@@ -271,6 +272,31 @@ struct Write {
     around: Around,
 }
 
+/// The writes to chat.
+macro_rules! chat_op {
+    () => {
+        Op::CreateChannel { .. }
+            | Op::UpdateChannel { .. }
+            | Op::OpenDirect { .. }
+            | Op::SetChannelMember { .. }
+            | Op::ReadChannel { .. }
+            | Op::SetChannelNotify { .. }
+            | Op::MuteChannel { .. }
+            | Op::SetChannelRings { .. }
+            | Op::SetRingsFrom { .. }
+            | Op::SetChannelWriters { .. }
+            | Op::UnreadFrom { .. }
+            | Op::PostMessage { .. }
+            | Op::EditMessage { .. }
+            | Op::DeleteMessage { .. }
+            | Op::PinMessage { .. }
+            | Op::DecideMessage { .. }
+            | Op::SetMessageCard { .. }
+            | Op::ReactToMessage { .. }
+            | Op::SaveMessage { .. }
+    };
+}
+
 impl Write {
     /// Writes as `user`, who must be an active member, signed in a way the workspace allows.
     async fn start(
@@ -340,6 +366,12 @@ impl Write {
             | Op::RenameAttachment { .. }
             | Op::EraseAttachment { .. }
             | Op::PurgeIssue { .. } => self.planning_op(op).await,
+            Op::MoveAttachment { .. }
+            | Op::CreateFolder { .. }
+            | Op::RenameFolder { .. }
+            | Op::MoveFolder { .. }
+            | Op::ArchiveFolder { .. }
+            | Op::EraseFolder { .. } => self.folder_op(op).await,
             Op::AddDependency { .. } | Op::RemoveDependency { .. } => self.link_op(op).await,
             Op::StartTimer { .. }
             | Op::StopTimer { .. }
@@ -383,25 +415,7 @@ impl Write {
             | Op::TriageIssue { .. } => self.template_op(op).await,
             Op::CreateRecurring { .. } | Op::ArchiveRecurring { .. } => self.repeat_op(op).await,
             Op::ConnectWebhook { .. } | Op::ArchiveWebhook { .. } => self.webhook_op(op).await,
-            Op::CreateChannel { .. }
-            | Op::UpdateChannel { .. }
-            | Op::OpenDirect { .. }
-            | Op::SetChannelMember { .. }
-            | Op::ReadChannel { .. }
-            | Op::SetChannelNotify { .. }
-            | Op::MuteChannel { .. }
-            | Op::SetChannelRings { .. }
-            | Op::SetRingsFrom { .. }
-            | Op::SetChannelWriters { .. }
-            | Op::UnreadFrom { .. }
-            | Op::PostMessage { .. }
-            | Op::EditMessage { .. }
-            | Op::DeleteMessage { .. }
-            | Op::PinMessage { .. }
-            | Op::DecideMessage { .. }
-            | Op::SetMessageCard { .. }
-            | Op::ReactToMessage { .. }
-            | Op::SaveMessage { .. } => self.chat_op(op).await,
+            chat_op!() => self.chat_op(op).await,
             Op::TimeOut { .. }
             | Op::BanFromChannel { .. }
             | Op::BanFromWorkspace { .. }

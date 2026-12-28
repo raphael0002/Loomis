@@ -1659,7 +1659,7 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     Ok(rows.into_iter().filter_map(|row| view.shown(row)).collect())
 }
 
-/// Live labels, milestones and cycles, and attachment metadata (never bytes).
+/// Live labels, milestones and cycles, with what is planned and linked, and the files.
 async fn planning(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     let reach = reach_of(view);
     let mut rows = Vec::new();
@@ -1704,20 +1704,7 @@ async fn planning(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     for cycle in cycles {
         rows.push(Row::Cycle(cycle.try_into()?));
     }
-    let attachments = sqlx::query_as!(
-        db::AttachmentRecord,
-        r#"SELECT id, issue_id, project_id AS "project_id!", filename, size, mime, uploader_id,
-               (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
-               archived_at IS NOT NULL AS "archived!"
-           FROM attachments WHERE project_id = ANY($1)
-           ORDER BY issue_id, created_at"#,
-        &reach
-    )
-    .fetch_all(&mut **tx)
-    .await?;
-    for attachment in attachments {
-        rows.push(Row::Attachment(attachment.try_into()?));
-    }
+    rows.extend(files(tx, &reach).await?);
     rows.extend(templates_and_repeats(tx).await?);
     let links = db::plan_links(tx, None).await?;
     rows.extend(
@@ -1752,6 +1739,35 @@ async fn planning(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     .await?;
     for link in links {
         rows.push(Row::GitLink(link.try_into()?));
+    }
+    Ok(rows)
+}
+
+/// The folders of these projects and the metadata of their files (never bytes).
+async fn files(tx: &mut Tx, reach: &[Uuid]) -> Result<Vec<Row>, SyncError> {
+    let mut rows = Vec::new();
+    let folders = sqlx::query_as!(
+        db::FolderRecord,
+        r#"SELECT id, project_id, parent_id, name, archived_at IS NOT NULL AS "archived!"
+           FROM folders WHERE project_id = ANY($1)"#,
+        reach
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    rows.extend(folders.into_iter().map(|folder| Row::Folder(folder.into())));
+    let attachments = sqlx::query_as!(
+        db::AttachmentRecord,
+        r#"SELECT id, issue_id, project_id AS "project_id!", filename, size, mime, uploader_id,
+               (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
+               archived_at IS NOT NULL AS "archived!", folder_id
+           FROM attachments WHERE project_id = ANY($1)
+           ORDER BY issue_id, created_at"#,
+        reach
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for attachment in attachments {
+        rows.push(Row::Attachment(attachment.try_into()?));
     }
     Ok(rows)
 }

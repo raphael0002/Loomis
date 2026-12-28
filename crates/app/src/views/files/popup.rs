@@ -224,7 +224,7 @@ impl Workspace {
                 None => return Vec::new(),
             },
             AttachTo::Project(project) => (project, None),
-            AttachTo::Channel(_) => return Vec::new(),
+            AttachTo::Folder(_) | AttachTo::Channel(_) => return Vec::new(),
         };
         let files = model.trashed(project, issue).into_iter();
         files.map(Item::stored).collect()

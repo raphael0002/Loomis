@@ -136,6 +136,8 @@ impl View {
             Row::Attachment(attachment) => self.sees_project(attachment.project),
             Row::Purged(purged) => self.sees_project(purged.project),
             Row::FilePurged(file) => self.sees_project(file.project),
+            Row::Folder(folder) => self.sees_project(folder.project),
+            Row::FolderPurged(folder) => self.sees_project(folder.project),
             Row::Repo(repo) => self.sees_project(repo.project),
             Row::GitLink(link) => self.sees_project(link.project),
             Row::Cycle(cycle) => self.sees_project(cycle.project),
@@ -282,6 +284,8 @@ impl View {
             | Row::Attachment(_)
             | Row::Purged(_)
             | Row::FilePurged(_)
+            | Row::Folder(_)
+            | Row::FolderPurged(_)
             | Row::TimeEntry(_)
             | Row::Rate(_)
             | Row::Budget(_)

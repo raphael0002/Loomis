@@ -287,7 +287,7 @@ impl GitHub {
             return Ok(());
         };
         let asked = |event: &&str| hook.events.iter().any(|had| had == event || had == "*");
-        if EVENTS.iter().all(|event| asked(event)) {
+        if EVENTS.iter().all(asked) {
             return Ok(());
         }
         let body = json!({ "events": EVENTS });

@@ -1,7 +1,7 @@
 //! Entity rows streamed to clients. Archive is a field: rows are never deleted.
 use domain::{
-    Approval, AttachmentId, Calendar, CommentId, CycleId, Day, ExpenseId, Filter, GitLinkId,
-    Grouping, Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkRule,
+    Approval, AttachmentId, Calendar, CommentId, CycleId, Day, ExpenseId, Filter, Folder, FolderId,
+    GitLinkId, Grouping, Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkRule,
     LinkedMoves, MembershipStatus, MilestoneId, MilestoneKind, NotificationId, Order, PictureId,
     PlanItem, Priority, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights,
     RoleId, RoleKind, SortKey, StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility,
@@ -99,6 +99,10 @@ pub enum Row {
     RingsFrom(RingsFromRow),
     /// A removed file that was erased for good; streamed with its project.
     FilePurged(FilePurgedRow),
+    /// A folder of a project's documents; streamed with its project.
+    Folder(FolderRow),
+    /// A removed folder that was erased for good.
+    FolderPurged(FolderPurgedRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -498,6 +502,38 @@ pub struct AttachmentRow {
     pub created_ms: i64,
     #[serde(default)]
     pub archived: bool,
+    /// The folder a document lies in; `None` at the top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<FolderId>,
+}
+
+/// When it was made is in its id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderRow {
+    pub id: FolderId,
+    pub project: ProjectId,
+    /// `None` at the top.
+    pub parent: Option<FolderId>,
+    pub name: String,
+    /// In the trash itself. What lies in it is not marked, though it is in the trash too.
+    pub archived: bool,
+}
+
+impl FolderRow {
+    pub fn folder(&self) -> Folder<'_> {
+        Folder {
+            id: self.id,
+            parent: self.parent,
+            name: &self.name,
+            archived: self.archived,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderPurgedRow {
+    pub id: FolderId,
+    pub project: ProjectId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
