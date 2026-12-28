@@ -137,9 +137,9 @@ impl Picker {
 
     pub(super) fn dated_width(&self) -> f32 {
         if self.alone() {
-            month::WIDTH + 2. * ALONE
+            month::WIDTH + 2. * (ALONE + 1.)
         } else {
-            LIST_WIDTH + month::WIDTH + 2. * EDGE
+            LIST_WIDTH + month::WIDTH + 2. * (EDGE + 1.)
         }
     }
 
