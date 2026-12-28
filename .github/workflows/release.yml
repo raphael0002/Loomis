@@ -55,6 +55,7 @@ jobs:
           LK_CUSTOM_WEBRTC=$(bash installer/webrtc.sh win-x64)
           export LK_CUSTOM_WEBRTC
           cargo build --release --locked -p app
+          bash installer/notices.sh target/webrtc/win-x64-release/LICENSE.md target/notices.md
       - name: Installer
         shell: pwsh
         env:
@@ -63,7 +64,8 @@ jobs:
           # For the checks: the same program under a newer number, and what people had before.
           foreach ($version in $env:VERSION, '999.0.0') {
             $to = if ($version -eq $env:VERSION) { "$PWD\target\installer" } else { "$PWD\target\check" }
-            & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$version" "/O$to" installer\loomis.iss
+            & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$version" "/DNotices=$PWD\target\notices.md" `
+              "/O$to" installer\loomis.iss
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
           gh release download v0.2.0 --pattern Loomis-Setup-0.2.0.exe --dir target\check
@@ -81,7 +83,7 @@ jobs:
       - name: The portable app and the notices
         run: |
           cp target/release/loomis.exe "target/installer/Loomis-$VERSION-portable.exe"
-          cp target/webrtc/win-x64-release/LICENSE.md target/installer/Loomis-third-party-notices.md
+          cp target/notices.md target/installer/Loomis-third-party-notices.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: loomis-windows
@@ -187,11 +189,12 @@ jobs:
             export LK_CUSTOM_WEBRTC
             cargo build --release --locked -p app --target "$target"
           done
+          bash installer/notices.sh target/webrtc/mac-arm64-release/LICENSE.md target/notices.md
       - name: Disk image
         run: |
           bash installer/macos/package.sh "$VERSION" \
             target/aarch64-apple-darwin/release/loomis target/x86_64-apple-darwin/release/loomis \
-            target/webrtc/mac-arm64-release/LICENSE.md
+            target/notices.md
           size=$(stat -f %z "target/installer/Loomis-$VERSION.dmg")
           echo "$size bytes"
           if [ "$size" -ge $((40 * 1024 * 1024)) ]; then

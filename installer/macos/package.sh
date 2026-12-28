@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Makes a universal Loomis.app and target/installer/Loomis-<version>.dmg from two built binaries
-# and the notices of the sound library in them:
+# and the notices of the libraries in them:
 #   installer/macos/package.sh <version> <aarch64 binary> <x86_64 binary> <notices>
 set -euo pipefail
 
