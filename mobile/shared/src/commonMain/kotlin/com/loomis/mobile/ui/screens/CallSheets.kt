@@ -44,6 +44,7 @@ import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.ChipButton
 import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.Form
+import com.loomis.mobile.ui.parts.Harsh
 import com.loomis.mobile.ui.parts.Group
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
@@ -241,7 +242,6 @@ internal fun PersonSheet(user: String, channel: String?, onClosed: () -> Unit) {
             "Take out",
             { if (channel != null) actions.send(Call.ModerateCall(channel, user, CallAction.Disconnect), "$name is out of the call") },
             onClosed,
-            no = "Cancel",
         )
         Deed.Remove -> Confirm(
             "Take $name out of the channel?",
@@ -249,7 +249,6 @@ internal fun PersonSheet(user: String, channel: String?, onClosed: () -> Unit) {
             "Take out",
             { if (channel != null) actions.send(Call.SetChannelMember(channel, user, false), "$name is no longer in this channel") },
             onClosed,
-            no = "Cancel",
         )
         Deed.TimeOut, Deed.Ban, Deed.Suspend, Deed.BanAll -> KeepOutSheet(data, step, onClosed)
     }
@@ -441,7 +440,7 @@ private fun KeepOutSheet(data: PersonData, step: Deed, onClosed: () -> Unit) {
     }
     Sheet(title, onClosed) { close ->
         Form({
-            MainButton(verb, {
+            Harsh(verb, {
                 haptics.reject()
                 val (what, done) = when (step) {
                     Deed.TimeOut -> Keep.TimeOut(length) to "$name is timed out until ${endOf(nowMs() + length, here)}"
@@ -451,7 +450,7 @@ private fun KeepOutSheet(data: PersonData, step: Deed, onClosed: () -> Unit) {
                 }
                 actions.send(Call.KeepOut(data.person.id, what, reason.trim()), done)
                 close()
-            })
+            }, close)
         }) {
             Text(about, color = LoomisTheme.colors.text2, style = type(15f, line = 1.5f))
             if (step == Deed.TimeOut) Group("For how long") { data.timeOutsMs.forEach { ms -> ChipButton(length(ms), ms == length, { length = ms }) } }

@@ -9,6 +9,7 @@ import com.loomis.mobile.ui.model.HomeData
 import com.loomis.mobile.ui.model.InboxData
 import com.loomis.mobile.ui.model.KeptData
 import com.loomis.mobile.ui.model.PersonData
+import com.loomis.mobile.ui.model.PlansData
 import com.loomis.mobile.ui.model.ProjectData
 import com.loomis.mobile.ui.model.ProjectsData
 import com.loomis.mobile.ui.model.ReportsData
@@ -54,6 +55,7 @@ interface Loomis {
     /** What was opened, so going back to it shows it at once. */
     val openProjects: StateFlow<Map<String, ProjectData>>
     val openTimelines: StateFlow<Map<String, TimelineData>>
+    val openPlans: StateFlow<Map<String, PlansData>>
     val openTasks: StateFlow<Map<String, TaskData>>
     val openChats: StateFlow<Map<Screen.Chat, ChatData>>
 
@@ -97,6 +99,7 @@ abstract class EventLoomis : Loomis {
     final override val update = MutableStateFlow<Event.Update?>(null)
     final override val openProjects = MutableStateFlow<Map<String, ProjectData>>(emptyMap())
     final override val openTimelines = MutableStateFlow<Map<String, TimelineData>>(emptyMap())
+    final override val openPlans = MutableStateFlow<Map<String, PlansData>>(emptyMap())
     final override val openTasks = MutableStateFlow<Map<String, TaskData>>(emptyMap())
     final override val openChats = MutableStateFlow<Map<Screen.Chat, ChatData>>(emptyMap())
     final override val kept = MutableStateFlow<Map<String?, KeptData>>(emptyMap())
@@ -160,6 +163,7 @@ abstract class EventLoomis : Loomis {
             is Event.Project -> openProjects.update { it + (event.data.card.project.id to event.data) }
             is Event.Task -> openTasks.update { it + (event.data.task.id to event.data) }
             is Event.Timeline -> openTimelines.update { it + (event.data.project.id to event.data) }
+            is Event.Plans -> openPlans.update { it + (event.data.project.id to event.data) }
             is Event.Inbox -> inbox.value = event.data
             is Event.Chats -> chats.value = event.data
             is Event.Chat -> openChats.update { it + (Screen.Chat(event.data.chat.id, event.data.thread) to event.data) }
@@ -175,6 +179,7 @@ abstract class EventLoomis : Loomis {
                 when (val screen = event.screen) {
                     is Screen.Project -> openProjects.update { it - screen.id }
                     is Screen.Timeline -> openTimelines.update { it - screen.id }
+                    is Screen.Plans -> openPlans.update { it - screen.id }
                     is Screen.Chat -> openChats.update { it - screen }
                     is Screen.Task -> openTasks.update { it - screen.id }
                     is Screen.Voice -> openVoices.update { it - screen.channel }
@@ -199,6 +204,7 @@ abstract class EventLoomis : Loomis {
         compose.value = null
         openProjects.value = emptyMap()
         openTimelines.value = emptyMap()
+        openPlans.value = emptyMap()
         openTasks.value = emptyMap()
         openChats.value = emptyMap()
         kept.value = emptyMap()

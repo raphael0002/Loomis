@@ -82,7 +82,6 @@ internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
             if (session.waiting == 0) "Sign out" else "Sign out anyway",
             { actions.send(Call.SignOut) },
             onClosed,
-            no = "Stay signed in",
         )
     }
     Sheet(session.me.name, onClosed) { close ->

@@ -1,11 +1,15 @@
 package com.loomis.mobile.ui.parts
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
@@ -47,6 +51,8 @@ import com.loomis.mobile.ui.model.Priority
 import com.loomis.mobile.ui.model.State
 import com.loomis.mobile.ui.model.StatusCategory
 import com.loomis.mobile.ui.theme.DoneGreen
+import com.loomis.mobile.ui.theme.Glide
+import com.loomis.mobile.ui.theme.LocalReducedMotion
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.Tone
@@ -210,6 +216,25 @@ fun Dot(color: Color, modifier: Modifier = Modifier, size: Dp = 12.dp) = Box(mod
 fun Meter(part: Float, color: Color, modifier: Modifier = Modifier) {
     Box(modifier.height(8.dp).clip(round(4)).background(LoomisTheme.colors.track)) {
         Box(Modifier.fillMaxHeight().fillMaxWidth(part.coerceIn(0f, 1f)).fills().background(color, round(4)))
+    }
+}
+
+/** How much is done, as a ring that fills; a tick once it is all [done]. */
+@Composable
+fun Ring(part: Float, done: Boolean, modifier: Modifier = Modifier, size: Dp = 42.dp) {
+    val colors = LoomisTheme.colors
+    val come = entrance(700, Glide)
+    val full by animateFloatAsState(if (done) 1f else part.coerceIn(0f, 1f), if (LocalReducedMotion.current) snap() else tween(350, easing = Glide))
+    val ink by animateColorAsState(if (done) DoneGreen else colors.accent, moving.defaultEffectsSpec())
+    Box(modifier.size(size), Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val band = Stroke(4.5.dp.toPx(), cap = StrokeCap.Round)
+            val inset = band.width / 2
+            val arc = Size(this.size.width - band.width, this.size.height - band.width)
+            drawArc(colors.edge, 0f, 360f, false, Offset(inset, inset), arc, style = band)
+            if (full > 0f) drawArc(ink, -90f, 360f * full * come(), false, Offset(inset, inset), arc, style = band)
+        }
+        if (done) Icon(Icons.Tick, null, Modifier.size(size * 0.4f), tint = colors.ok.text)
     }
 }
 

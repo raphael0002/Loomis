@@ -41,6 +41,7 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -170,7 +171,9 @@ internal fun TaskPage(id: String) {
     val open by actions.loomis.openTasks.collectAsStateWithLifecycle()
     val data = open[id]
     val list = rememberLazyListState()
-    val words = rememberTextFieldState()
+    val unsent = LocalUnsent.current
+    val words = rememberTextFieldState(unsent[id].orEmpty())
+    DisposableEffect(id) { onDispose { unsent[id] = words.text.toString() } }
     val focus = remember { FocusRequester() }
     val sending = rememberOnce()
     var reply by rememberSaveable { mutableStateOf<String?>(null) }
@@ -381,6 +384,7 @@ private fun Facts(data: TaskData) {
     val colors = LoomisTheme.colors
     val task = data.task
     val edit = { field: Field -> if (task.canEdit) ({ go.open(Over.Edit(task, field)) }) else null }
+    val plan = { kind: PlanKind -> if (task.canEdit) ({ go.open(Over.PlanOf(task, kind)) }) else null }
     val (due, tint) = task.dueWord(data.today, false)
     val facts = listOf(
         Fact("Assignee", task.assignee?.name ?: "Nobody", colors.text, edit(Field.Assignee)),
@@ -389,6 +393,8 @@ private fun Facts(data: TaskData) {
         Fact("Project", task.project.name, colors.text) { go.open(Over.Facts(task.project)) },
         Fact("Priority", task.priority.label, if (task.priority == Priority.Urgent) colors.bad.text else colors.text, edit(Field.Priority)),
         Fact("Starts", data.start?.let { dueDay(it, data.today) } ?: "No date", colors.text, edit(Field.Start)),
+        Fact("Milestone", data.milestone?.name ?: "None", colors.text, plan(PlanKind.Milestone)),
+        Fact("Release", data.release?.name ?: "None", colors.text, plan(PlanKind.Release)),
         Fact("Labels", task.labels.joinToString { it.name }.ifEmpty { "None" }, colors.text, edit(Field.Labels)),
     )
     Column(Modifier.padding(top = 14.dp), Arrangement.spacedBy(8.dp)) {

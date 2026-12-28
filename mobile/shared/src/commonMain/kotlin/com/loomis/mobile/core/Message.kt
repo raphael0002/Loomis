@@ -15,6 +15,7 @@ import com.loomis.mobile.ui.model.Notify
 import com.loomis.mobile.ui.model.OwnStatus
 import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.PersonData
+import com.loomis.mobile.ui.model.PlansData
 import com.loomis.mobile.ui.model.Priority
 import com.loomis.mobile.ui.model.ProjectData
 import com.loomis.mobile.ui.model.ProjectsData
@@ -158,7 +159,7 @@ sealed interface Call {
 
     @Serializable
     @SerialName("EditEntry")
-    data class EditEntry(val id: String, val minutes: Int, val note: String) : Call
+    data class EditEntry(val id: String, val minutes: Int, val note: String, val day: Int) : Call
 
     @Serializable
     @SerialName("DeleteEntry")
@@ -179,6 +180,29 @@ sealed interface Call {
     @Serializable
     @SerialName("MoveMilestone")
     data class MoveMilestone(val id: String, val day: Int) : Call
+
+    /** A new milestone of a project, or a [release]. Replies with its id. */
+    @Serializable
+    @SerialName("MakePlan")
+    data class MakePlan(val project: String, val release: Boolean, val name: String, val about: String, val day: Int?) : Call
+
+    @Serializable
+    @SerialName("EditPlan")
+    data class EditPlan(val id: String, val name: String, val about: String, val day: Int?) : Call
+
+    /** Its tasks stay in the project. */
+    @Serializable
+    @SerialName("RemovePlan")
+    data class RemovePlan(val id: String) : Call
+
+    /** Marks a release as out today. Its unfinished tasks go to the release [rest]: itself keeps them, null takes them out. */
+    @Serializable
+    @SerialName("Ship")
+    data class Ship(val id: String, val rest: String?) : Call
+
+    @Serializable
+    @SerialName("Unship")
+    data class Unship(val id: String) : Call
 
     /** Replies with the id of the chat. */
     @Serializable
@@ -463,6 +487,14 @@ sealed interface TaskChange {
     data class Start(val value: Int?) : TaskChange
 
     @Serializable
+    @SerialName("Milestone")
+    data class Milestone(val value: String?) : TaskChange
+
+    @Serializable
+    @SerialName("Release")
+    data class Release(val value: String?) : TaskChange
+
+    @Serializable
     @SerialName("Estimate")
     data class Estimate(val value: Int?) : TaskChange
 
@@ -510,6 +542,11 @@ sealed interface Screen {
     @Serializable
     @SerialName("Timeline")
     data class Timeline(val id: String) : Screen
+
+    /** The milestones and releases of the project [id]. */
+    @Serializable
+    @SerialName("Plans")
+    data class Plans(val id: String) : Screen
 
     @Serializable
     @SerialName("Inbox")
@@ -597,6 +634,7 @@ sealed interface Event {
     data class Project(val data: ProjectData) : Event
     data class Task(val data: TaskData) : Event
     data class Timeline(val data: TimelineData) : Event
+    data class Plans(val data: PlansData) : Event
     data class Inbox(val data: InboxData) : Event
     data class Chats(val data: ChatsData) : Event
     data class Chat(val data: ChatData) : Event
@@ -627,6 +665,7 @@ sealed interface Event {
                 "Project" -> Project(read(ProjectData.serializer()))
                 "Task" -> Task(read(TaskData.serializer()))
                 "Timeline" -> Timeline(read(TimelineData.serializer()))
+                "Plans" -> Plans(read(PlansData.serializer()))
                 "Inbox" -> Inbox(read(InboxData.serializer()))
                 "Chats" -> Chats(read(ChatsData.serializer()))
                 "Chat" -> Chat(read(ChatData.serializer()))

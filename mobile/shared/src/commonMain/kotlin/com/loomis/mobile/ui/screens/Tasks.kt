@@ -69,7 +69,10 @@ internal fun TasksScreen(place: Place) {
     }
     val chips: LazyListScope.() -> Unit = {
         head()
-        if (projects != null && chosen != null) item("projects") { ProjectChips(projects, chosen.id) { place.project = it } }
+        if (projects != null && chosen != null) {
+            item("projects") { ProjectChips(projects, chosen.id) { place.project = it } }
+            item("plans") { PlansEntry(chosen.id) }
+        }
     }
     val fresh = place.view to chosen?.id
     if (place.view == TaskView.Board) BoardView(chosen, list, fresh, chips) else TimelineView(chosen, list, fresh, chips)
