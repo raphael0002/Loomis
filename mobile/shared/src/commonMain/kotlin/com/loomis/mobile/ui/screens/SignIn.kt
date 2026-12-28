@@ -37,6 +37,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -68,6 +70,9 @@ import com.loomis.mobile.ui.theme.type
 import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+
+/** The Loomis tile, the same in both themes, as the launcher icon has it. */
+private val BRAND = Brush.linearGradient(listOf(Color(0xFF8B7BFF), Color(0xFF4632D9)))
 
 private enum class Step { Ways, Address, Waiting }
 
@@ -132,8 +137,8 @@ internal fun SignInScreen(loomis: Loomis, session: Session.SignedOut) {
     val colors = LoomisTheme.colors
     Box(Modifier.fillMaxSize().background(colors.ground).safeDrawingPadding().imePadding(), Alignment.Center) {
         Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 32.dp)) {
-            Box(Modifier.size(72.dp).background(colors.main, Corners.Card), Alignment.Center) {
-                Icon(Icons.Symbol, null, Modifier.size(42.dp).landing(colors.onMain), tint = colors.onMain)
+            Box(Modifier.size(72.dp).background(BRAND, Corners.Card), Alignment.Center) {
+                Icon(Icons.Symbol, null, Modifier.size(53.dp).landing(Color.White), tint = Color.White)
             }
             Title("Sign in to Loomis", Modifier.padding(top = 26.dp, bottom = 6.dp))
             val out = moving.fastEffectsSpec<Float>()

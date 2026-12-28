@@ -45,8 +45,8 @@ body{margin:0;padding:16px;background:var(--page);color:var(--soft);text-align:c
 font:15px/23px 'Segoe UI',-apple-system,BlinkMacSystemFont,Roboto,Helvetica,Arial,sans-serif}\
 main{box-sizing:border-box;max-width:440px;margin:12vh auto 0;padding:40px 32px 32px;\
 background:var(--card);border:1px solid var(--edge);border-radius:14px}\
-svg{display:block;width:52px;height:52px;margin:0 auto;border-radius:16px;background:var(--ink);\
-color:var(--card)}\
+svg{display:block;width:52px;height:52px;margin:0 auto;border-radius:12px;color:#FFF;\
+background:linear-gradient(135deg,#8B7BFF,#4632D9)}\
 h1{margin:24px 0 8px;color:var(--ink);font-size:22px;line-height:30px;font-weight:600;\
 overflow-wrap:anywhere}\
 p{margin:0}\
@@ -55,7 +55,7 @@ color:var(--card);font-weight:600;text-decoration:none}\
 a:focus-visible{outline:2px solid var(--ink);outline-offset:3px}\
 .last{font-size:13px}";
 
-const MARK: &str = r#"<svg viewBox="-85 -85 426 426" aria-hidden="true"><path fill="currentColor" d="M76 40H180A36 36 0 0 1 216 76V78A6 6 0 0 1 210 84H150V111A6 6 0 0 1 144 117H84V144A6 6 0 0 1 78 150H46A6 6 0 0 1 40 144V76A36 36 0 0 1 76 40ZM180 216H76A36 36 0 0 1 40 180V178A6 6 0 0 1 46 172H106V145A6 6 0 0 1 112 139H172V112A6 6 0 0 1 178 106H210A6 6 0 0 1 216 112V180A36 36 0 0 1 180 216Z"/></svg>"#;
+const MARK: &str = r#"<svg viewBox="-45 -45 346 346" aria-hidden="true"><path fill="currentColor" d="M45 51A27 27 0 0 1 99 51L99 109A48 48 0 0 0 147 157L147 211A102 102 0 0 1 45 109ZM211 205A27 27 0 0 1 157 205L157 147A48 48 0 0 0 109 99L109 45A102 102 0 0 1 211 147Z"/></svg>"#;
 
 /// What the page may load: its own style and script, nothing from anywhere.
 pub(crate) fn policy() -> String {

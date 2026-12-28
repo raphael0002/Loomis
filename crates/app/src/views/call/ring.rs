@@ -791,7 +791,7 @@ fn card(
     let label = format!("{} {}. {}", shown.who.name, shown.does, shown.place);
     let selector = format!("ring-card-{}", shown.who.first().to_lowercase());
     let grip = ui::icon(Icon::Grip, 13., page.b4).into_any_element();
-    let top = beside::top(theme::logo(px(18.), p), "Incoming call", &page, [grip]);
+    let top = beside::top(theme::logo(px(18.)), "Incoming call", &page, [grip]);
     beside::floating(p)
         .id(format!("ring-card-{channel}"))
         .debug_selector(move || selector)
