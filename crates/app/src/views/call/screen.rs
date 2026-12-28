@@ -25,6 +25,7 @@ use super::{
     films::pixels,
     glide::Place,
     grid::{GAP, Grid, LEAST},
+    menus::Which,
     peek,
     seat::{Alone, Quality, Seat, Spot},
     tile::{bars, rung_tile, screen_tile, tile},
@@ -809,8 +810,8 @@ fn dock(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<Di
         this.toggle_sound(cx);
     };
     let deafen = round(&bar::sound(this, "call-dock-sound"), &page, press, cx);
-    let mute = with_devices(mute, Line::Microphone, &page, cx);
-    let deafen = with_devices(deafen, Line::Speaker, &page, cx);
+    let mute = with_devices(this, mute, Line::Microphone, &page, cx);
+    let deafen = with_devices(this, deafen, Line::Speaker, &page, cx);
     let shows = shows(this, call.channel, &page, cx);
     let bar = div()
         .id("call-dock")
@@ -914,14 +915,8 @@ fn shows(
         let press = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
             this.choose_camera(window, cx);
         };
-        with_arrow(
-            camera,
-            "call-dock-cameras",
-            "Choose the camera",
-            press,
-            page,
-            cx,
-        )
+        let name = ("call-dock-cameras", "Choose the camera", true);
+        with_arrow(camera, name, press, page, cx)
     } else {
         div().child(camera)
     };
@@ -930,14 +925,8 @@ fn shows(
         let press = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
             this.change_share(window, cx);
         };
-        with_arrow(
-            share,
-            "call-dock-sources",
-            "Share something else",
-            press,
-            page,
-            cx,
-        )
+        let name = ("call-dock-sources", "Share something else", true);
+        with_arrow(share, name, press, page, cx)
     } else {
         div().child(share)
     };
@@ -946,6 +935,7 @@ fn shows(
 
 /// `button` with the arrow to the devices of `line` beside it.
 fn with_devices(
+    this: &Workspace,
     button: Stateful<Div>,
     line: Line,
     page: &PageColors,
@@ -958,15 +948,16 @@ fn with_devices(
     let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
         this.open_device_menu(line, window, cx);
     };
-    with_arrow(button, line.button(), label, press, page, cx)
+    // Its name would lie over the menu.
+    let named = !this.is_call_menu(Which::Device(line));
+    with_arrow(button, (line.button(), label, named), press, page, cx)
 }
 
 /// `button` with an arrow beside it to what it can be set to. Both together are named `id` for
 /// the menu that opens over them.
 fn with_arrow(
     button: Stateful<Div>,
-    id: &'static str,
-    label: &'static str,
+    (id, label, named): (&'static str, &'static str, bool),
     press: impl Press,
     page: &PageColors,
     cx: &mut Context<Workspace>,
@@ -1000,7 +991,7 @@ fn with_arrow(
         .flex()
         .items_center()
         .child(button)
-        .child(tip(arrow, label))
+        .child(if named { tip(arrow, label) } else { arrow })
 }
 
 /// A line over the controls.

@@ -10,7 +10,7 @@ use super::{
         Workspace,
         people::kit::{self, Press},
     },
-    films::Films,
+    films::{Films, Shot},
     glide::Shown,
     seat::{Rung, Seat, Spot},
 };
@@ -328,11 +328,11 @@ fn blank(
 }
 
 /// A button on a dark ground, whatever the theme.
-fn on_stage(
+pub(super) fn on_stage<V: 'static>(
     id: &'static str,
     label: impl Into<SharedString>,
-    press: impl Press,
-    cx: &mut Context<Workspace>,
+    press: impl Press<V>,
+    cx: &mut Context<V>,
 ) -> Stateful<Div> {
     kit::pressable(id.into(), label.into(), press, cx)
         .h(px(32.))
@@ -382,7 +382,8 @@ fn over_screen(film: Film, title: &str, cx: &mut Context<Workspace>) -> Div {
     let hide = move |this: &mut Workspace, _: &mut gpui_kit::Window, cx: &mut Context<_>| {
         this.hide_film(film, cx);
     };
-    let hide = on_stage("call-tile-hide", format!("Hide {title}"), hide, cx).child("Hide");
+    let label = format!("Stop watching {title}");
+    let hide = on_stage("call-tile-hide", label, hide, cx).child("Stop watching");
     div()
         .absolute()
         .top(px(8.))
@@ -422,15 +423,9 @@ fn foot(
         .children(signs(seat, small, page))
 }
 
-/// One person of the call alone, with `count` of how many there are. Nothing on it is pressed.
-pub(super) fn portrait(seat: &Seat, count: String, height: f32, p: &Palette) -> Stateful<Div> {
-    let page = tokens::page(p.mode);
-    let (fill, ink) = seat.who.colours(p);
-    let name = match &seat.rung {
-        Some(rung) => format!("{}: {}", seat.who.first(), rung.text),
-        None => name(seat),
-    };
-    let count = div()
+/// How many are in the call, in the corner of the small window's picture.
+fn counted(count: String, page: &PageColors) -> Div {
+    div()
         .absolute()
         .top(px(8.))
         .right(px(8.))
@@ -440,7 +435,75 @@ pub(super) fn portrait(seat: &Seat, count: String, height: f32, p: &Palette) -> 
         .bg(page.card)
         .text_size(px(11.5))
         .text_color(page.tx2)
-        .child(count);
+        .child(count)
+}
+
+/// A shared screen alone, with `count` of how many are in the call.
+pub(super) fn projection(
+    title: String,
+    count: String,
+    height: f32,
+    picture: Option<&Shot>,
+    p: &Palette,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let waits = picture.is_none().then(|| {
+        let line = div().text_size(px(13.)).text_color(page.tx2);
+        line.child("The picture is on its way\u{2026}")
+    });
+    let picture = picture.map(|of| {
+        let picture = img(of.image.clone());
+        picture.size_full().object_fit(ObjectFit::Contain)
+    });
+    div()
+        .id("call-projection")
+        .role(Role::Image)
+        .aria_label(format!("{title}, live"))
+        .relative()
+        .flex_none()
+        .h(px(height))
+        .rounded(px(12.))
+        .overflow_hidden()
+        .bg(page.soft)
+        .flex()
+        .items_center()
+        .justify_center()
+        .children(picture)
+        .children(waits)
+        .child(
+            div()
+                .absolute()
+                .left(px(8.))
+                .right(px(8.))
+                .bottom(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(live())
+                .child(on_picture(caption(title, true))),
+        )
+        .child(counted(count, &page))
+}
+
+/// One person of the call alone, with what their camera sees and `count` of how many there are.
+pub(super) fn portrait(
+    seat: &Seat,
+    count: String,
+    height: f32,
+    picture: Option<&Shot>,
+    p: &Palette,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let (fill, ink) = seat.who.colours(p);
+    let name = match &seat.rung {
+        Some(rung) => format!("{}: {}", seat.who.first(), rung.text),
+        None => name(seat),
+    };
+    let filmed = picture.map(|of| {
+        let picture = img(of.image.clone());
+        let picture = picture.absolute().inset_0().size_full();
+        picture.rounded(px(10.)).object_fit(ObjectFit::Cover)
+    });
     div()
         .id("call-portrait")
         .role(Role::Image)
@@ -460,8 +523,9 @@ pub(super) fn portrait(seat: &Seat, count: String, height: f32, p: &Palette) -> 
         .items_center()
         .justify_center()
         .child(initials(seat, height * 0.46, ink, fill))
-        .child(foot(seat, name, false, ink, false, &page))
-        .child(count)
+        .children(filmed)
+        .child(foot(seat, name, false, ink, picture.is_some(), &page))
+        .child(counted(count, &page))
 }
 
 /// Someone who is rung into the call, or did not come: the place they would take, and what can be

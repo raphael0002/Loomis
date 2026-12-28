@@ -214,6 +214,11 @@ impl Workspace {
         }
     }
 
+    pub(in crate::views) fn is_call_menu(&self, which: Which) -> bool {
+        let chat = self.chat.as_ref();
+        chat.is_some_and(|chat| chat.menu.is_open(Kind::Call(which)))
+    }
+
     fn open_emoji(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         let (often, tone) = (self.engine.often_used(), self.engine.tone());
         let picker = cx.new(|cx| EmojiPicker::new(&often, tone, window, cx));
