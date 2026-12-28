@@ -15,6 +15,8 @@ minSdk = "26"
 ndk = "28.2.13676358"
 firebase = "26.0.3"
 fragment = "1.9.2"
+credentials = "1.6.0"
+googleid = "1.2.1"
 
 [libraries]
 compose-runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "compose" }
@@ -31,6 +33,9 @@ serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-jso
 coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 firebase-messaging = { module = "com.google.firebase:firebase-messaging", version.ref = "firebase" }
 fragment = { module = "androidx.fragment:fragment", version.ref = "fragment" }
+credentials = { module = "androidx.credentials:credentials", version.ref = "credentials" }
+credentials-play = { module = "androidx.credentials:credentials-play-services-auth", version.ref = "credentials" }
+googleid = { module = "com.google.android.libraries.identity.googleid:googleid", version.ref = "googleid" }
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
 
 [plugins]

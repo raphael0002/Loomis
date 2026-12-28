@@ -18,7 +18,12 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
 
 /** The real thing: calls and events cross to Rust as JSON. Make one per process. */
-class RustLoomis(context: Context, open: (Intent) -> Unit, private val signInEnded: (Boolean) -> Unit) : EventLoomis() {
+class RustLoomis(
+    context: Context,
+    open: (Intent) -> Unit,
+    googleSheet: (clientId: String, nonce: String) -> String?,
+    private val signInEnded: (Boolean) -> Unit,
+) : EventLoomis() {
     private val waiting = ConcurrentHashMap<Long, CompletableDeferred<Reply>>()
     private val lastId = AtomicLong()
     private val signingIn = AtomicInteger()
@@ -28,6 +33,7 @@ class RustLoomis(context: Context, open: (Intent) -> Unit, private val signInEnd
         val host = AndroidHost(
             context.applicationContext,
             open,
+            googleSheet,
             onReply = { id, json -> waiting.remove(id)?.complete(read(json) { LoomisJson.decodeFromString<Reply>(it) } ?: UNREADABLE) },
             onEvent = { json -> read(json, Event::parse)?.let(::accept) },
         )

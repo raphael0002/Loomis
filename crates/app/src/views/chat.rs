@@ -116,7 +116,7 @@ pub(super) fn bindings() -> [KeyBinding; 7] {
         keys::bind("ctrl-shift-x", Strike, writes),
         keys::bind("ctrl-e", MarkCode, writes),
         keys::bind("ctrl-shift-h", HideText, writes),
-        keys::bind("ctrl-shift-u", LinkText, writes),
+        keys::bind("ctrl-shift-k", LinkText, writes),
     ]
 }
 
@@ -595,6 +595,13 @@ impl Workspace {
             chat.reading = true;
         }
         self.write_message(Side::Log, window, cx);
+    }
+
+    /// The channel on the screen.
+    pub(super) fn channel_shown(&self) -> Option<ChannelId> {
+        self.inbox.as_ref()?;
+        let chat = self.chat.as_ref()?;
+        chat.open.filter(|_| chat.tab == Tab::Messages)
     }
 
     /// The voice channel on the screen.

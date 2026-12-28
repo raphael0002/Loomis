@@ -62,6 +62,9 @@ dependencies {
     implementation(libs.activity.compose)
     implementation(libs.compose.foundation)
     implementation(libs.firebase.messaging)
+    implementation(libs.credentials)
+    implementation(libs.credentials.play)
+    implementation(libs.googleid)
     constraints {
         implementation(libs.fragment) {
             because("Firebase brings one from before permission questions worked with it")

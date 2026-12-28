@@ -479,14 +479,19 @@ pub(super) fn layer(
         .flex()
         .justify_end()
         .gap(px(8.))
+        .py(px(12.))
+        .px(px(20.))
+        .border_t_1()
+        .border_color(page.b1)
         .child(kit::button("channel-cancel", "Cancel", &page, close, cx).child("Cancel"))
         .child(
             kit::primary("channel-save", verb, &page, Workspace::save_channel, cx)
                 .track_focus(&dialog.ends.last)
                 .child(verb),
         );
-    let body = div()
+    let fields = div()
         .id("channel-dialog-body")
+        .flex_1()
         .min_h_0()
         .overflow_y_scroll()
         .p(px(20.))
@@ -535,8 +540,8 @@ pub(super) fn layer(
                 .when(dialog.writers == Writers::Chosen, |body| {
                     body.child(people(this, dialog, &p, window, cx))
                 })
-        })
-        .child(foot);
+        });
+    let body = div().min_h_0().flex().flex_col().child(fields).child(foot);
     let shown = kit::Dialog {
         id: "channel-dialog",
         label: title.into(),

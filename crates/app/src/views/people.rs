@@ -100,7 +100,7 @@ pub(super) struct People {
     row: ScrollHandle,
     /// The rows of Members, by the person's or the invitation's id.
     rows: HashMap<Uuid, FocusHandle>,
-    section: Section,
+    pub(super) section: Section,
     tabs: [FocusHandle; Section::ALL.len()],
     listed: Listed,
     listed_tabs: [FocusHandle; Listed::ALL.len()],
@@ -126,6 +126,7 @@ pub(super) enum Section {
     Profile,
     Preferences,
     Shortcuts,
+    About,
     General,
     Members,
     Roles,
@@ -136,10 +137,11 @@ pub(super) enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Profile,
         Self::Preferences,
         Self::Shortcuts,
+        Self::About,
         Self::General,
         Self::Members,
         Self::Roles,
@@ -151,7 +153,15 @@ impl Section {
 
     /// The list's groups, each with its sections.
     const GROUPS: [(&str, &[Self]); 3] = [
-        ("You", &[Self::Profile, Self::Preferences, Self::Shortcuts]),
+        (
+            "You",
+            &[
+                Self::Profile,
+                Self::Preferences,
+                Self::Shortcuts,
+                Self::About,
+            ],
+        ),
         (
             "Workspace",
             &[
@@ -165,12 +175,18 @@ impl Section {
         ("Money and tools", &[Self::Rates, Self::Integrations]),
     ];
 
+    /// The section whose row has the id `id`.
+    pub(super) fn named(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|section| section.look().0 == id)
+    }
+
     /// Its row's id, name and icon.
-    const fn look(self) -> (&'static str, &'static str, Icon) {
+    pub(super) const fn look(self) -> (&'static str, &'static str, Icon) {
         match self {
             Self::Profile => ("settings-profile", "Profile", Icon::User),
             Self::Preferences => ("settings-preferences", "Preferences", Icon::NavPreferences),
             Self::Shortcuts => ("settings-shortcuts", "Shortcuts", Icon::Keyboard),
+            Self::About => ("settings-about", "About", Icon::Mark),
             Self::General => ("settings-general", "General", Icon::Settings),
             Self::Members => ("settings-members", "Members", Icon::NavMembers),
             Self::Roles => ("settings-roles", "Roles", Icon::NavRoles),
@@ -299,6 +315,7 @@ impl Workspace {
             Section::Profile
             | Section::Preferences
             | Section::Shortcuts
+            | Section::About
             | Section::Integrations => true,
             Section::General => runs || roles || self.may_rates(),
             Section::Members => can_invite(&actor) || roles,
@@ -600,6 +617,7 @@ pub(super) fn render(
         Section::Profile => profile::render(this, &p, cx)?,
         Section::Preferences => general::preferences(this, &p, window, cx),
         Section::Shortcuts => sections::shortcuts(this.may_create_project(), &p),
+        Section::About => super::updates::about(this, &p, cx),
         Section::General => general::general(this, &p, window, cx),
         Section::Members => members::render(this, &p, window, cx)?,
         Section::Roles => roles::render(this, &p, window, cx),

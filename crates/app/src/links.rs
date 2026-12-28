@@ -1,5 +1,6 @@
 //! `loomis://open/<workspace>/<what>`, the link behind an email's button. Any page or program can
-//! open one, so it only ever shows a page, and only what it names in this exact form.
+//! open one, so it only ever shows a page, and only what it names in this exact form. `loomis://open`
+//! alone, from the page a sign-in ends on, only brings the window to the front.
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -9,6 +10,7 @@ use std::{
 use domain::WorkspaceId;
 use gpui_kit::Global;
 
+const FRONT: &str = "loomis://open";
 const OPEN: &str = "loomis://open/";
 /// How often the open window looks whether a link came.
 pub(crate) const EVERY: Duration = Duration::from_millis(400);
@@ -21,6 +23,14 @@ const LINK_MAX: u64 = 256;
 pub(crate) struct Link {
     pub(crate) workspace: WorkspaceId,
     pub(crate) to: To,
+}
+
+/// What was left for the open window.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Left {
+    /// Come to the front, and nothing else.
+    Front,
+    Page(Link),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,7 +58,7 @@ impl Waiting {
 
 impl Global for Waiting {}
 
-pub(crate) fn parse(url: &str) -> Option<Link> {
+fn parse(url: &str) -> Option<Link> {
     let (workspace, what) = url.strip_prefix(OPEN)?.split_once('/')?;
     let to = match what.trim_end_matches('/') {
         "inbox" => To::Inbox,
@@ -88,7 +98,7 @@ pub(crate) fn leave(profile: &Path, url: &str) -> io::Result<()> {
 
 /// The link left for this window, if one was; it is taken once. An old one was left for a window
 /// that closed.
-pub(crate) fn take(profile: &Path) -> Option<Link> {
+pub(crate) fn take(profile: &Path) -> Option<Left> {
     let taken = profile.join("open.taken");
     fs::rename(place(profile), &taken).ok()?;
     let file = fs::metadata(&taken).ok()?;
@@ -96,7 +106,10 @@ pub(crate) fn take(profile: &Path) -> Option<Link> {
     if old || file.len() > LINK_MAX {
         return None;
     }
-    parse(fs::read_to_string(&taken).ok()?.trim())
+    match fs::read_to_string(&taken).ok()?.trim() {
+        FRONT | OPEN => Some(Left::Front),
+        url => parse(url).map(Left::Page),
+    }
 }
 
 #[cfg(test)]

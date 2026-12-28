@@ -8,7 +8,7 @@ use client::{
     address, cache_path, forget, keep_fresh, prefs_path,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, Div, Entity, FocusHandle, FontWeight, Role, SharedString,
+    Animation, AnimationExt as _, App, Div, Entity, FocusHandle, FontWeight, Role, SharedString,
     Subscription, Task, TimedTransformation, Transformation, Window,
     component::{
         Sizable as _,
@@ -209,20 +209,24 @@ impl Shell {
                 let look = cx
                     .background_executor()
                     .spawn(async move { links::take(&dir) });
-                let link = look.await;
-                if link.is_none() && !waits {
+                let left = look.await;
+                if left.is_none() && !waits {
                     continue;
                 }
                 let followed = this.update_in(cx, |this, window, cx| {
-                    if link.is_some() {
-                        window.activate_window();
+                    if left.is_some() {
+                        to_front(window, cx);
+                    }
+                    if let Some(links::Left::Page(link)) = left {
+                        let link = Some(link);
                         cx.set_global(links::Waiting { link, looks: 0 });
                     }
                     // Before a sign-in it waits for the workspace to open.
                     if let Screen::Ready { workspace, .. } = &this.screen {
                         workspace.update(cx, |workspace, cx| workspace.look_for_link(window, cx));
                     }
-                    cx.global::<links::Waiting>().link.is_some()
+                    cx.try_global::<links::Waiting>()
+                        .is_some_and(|waiting| waiting.link.is_some())
                 });
                 let Ok(still) = followed else {
                     return;
@@ -289,7 +293,9 @@ impl Shell {
         });
         let profile = self.profile.clone();
         workspace.update(cx, |workspace, cx| {
+            let server = profile.server.clone();
             workspace.attach_github(profile, window, cx);
+            workspace.follow_updates(server, window, cx);
         });
         let events = cx.subscribe_in(
             &workspace,
@@ -512,12 +518,7 @@ impl Shell {
         let profile = Arc::clone(&self.profile);
         let signing_in = self.profile.runtime.spawn(async move {
             let device = device_name();
-            let tokens = profile
-                .auth
-                .sign_in(provider, &device, open_browser)
-                .await?;
-            let me = profile.auth.me(&tokens.access_token).await?;
-            Ok::<_, AuthError>((tokens, me))
+            profile.auth.sign_in(provider, &device, open_browser).await
         });
         let abort = signing_in.abort_handle();
         let bridge = cx.spawn_in(window, async move |this, cx| {
@@ -558,6 +559,7 @@ impl Shell {
             let reason = "Your account is not in a workspace yet. Ask an admin to invite you.";
             return self.show_sign_in(Some(reason.into()), window, cx);
         };
+        to_front(window, cx);
         let last = LastSession {
             workspace: workspace.id,
             user: me.user,
@@ -642,6 +644,13 @@ impl Shell {
     }
 }
 
+/// Brings the window in front of the browser. Windows may only flash it in the taskbar; on a Mac
+/// the app has to come forward too.
+fn to_front(window: &Window, cx: &App) {
+    cx.activate(true);
+    window.activate_window();
+}
+
 fn no_answer(server: &str, answered: bool) -> SharedString {
     if answered {
         return format!("{server} is not a Loomis server. Change the address below.").into();
@@ -701,7 +710,7 @@ fn device_name() -> String {
 }
 
 /// Opens `url` in the default browser.
-fn open_browser(url: &str) -> std::io::Result<()> {
+pub(crate) fn open_browser(url: &str) -> std::io::Result<()> {
     if !browsable(url) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,

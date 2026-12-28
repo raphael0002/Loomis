@@ -19,23 +19,32 @@ import javax.crypto.spec.GCMParameterSpec
 internal class AndroidHost(
     context: Context,
     private val open: (Intent) -> Unit,
+    private val sheet: (clientId: String, nonce: String) -> String?,
     private val onReply: (Long, String) -> Unit,
     private val onEvent: (String) -> Unit,
 ) : Host {
+    private val screen = context.resources.displayMetrics
     private val store = context.getSharedPreferences("secrets", Context.MODE_PRIVATE)
 
     override fun reply(id: Long, reply: ByteArray) = onReply(id, reply.decodeToString())
 
     override fun event(event: ByteArray) = onEvent(event.decodeToString())
 
-    /** Throws when the phone has no browser, so Rust can say so at once. */
+    /**
+     * Opens the page as a sheet over the app, or as a whole page in a browser that has no sheets.
+     * Throws when the phone has no browser, so Rust can say so at once.
+     */
     override fun browse(url: String) {
         val uri = Uri.parse(url)
         if (uri.scheme != "https" && uri.scheme != "http") return
         val tab = Intent(Intent.ACTION_VIEW, uri)
             .putExtras(Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) })
+            .putExtra("androidx.browser.customtabs.extra.INITIAL_ACTIVITY_HEIGHT_PX", screen.heightPixels * SHEET_PERCENT / 100)
+            .putExtra("androidx.browser.customtabs.extra.TOOLBAR_CORNER_RADIUS_DP", SHEET_CORNERS_DP)
         open(tab)
     }
+
+    override fun googleSheet(clientId: String, nonce: String): String? = sheet(clientId, nonce)
 
     @Synchronized
     override fun secret(key: String): String? {
@@ -97,5 +106,9 @@ internal class AndroidHost(
         const val CIPHER = "AES/GCM/NoPadding"
         const val IV_BYTES = 12
         const val TAG_BITS = 128
+
+        /** Google and GitHub need the room above a keyboard. */
+        const val SHEET_PERCENT = 85
+        const val SHEET_CORNERS_DP = 16
     }
 }

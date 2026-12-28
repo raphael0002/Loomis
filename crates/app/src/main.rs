@@ -18,6 +18,7 @@ mod spots;
 mod theme;
 mod tray;
 mod ui;
+mod updates;
 mod views;
 
 use std::{fs::File, sync::Arc};
@@ -257,6 +258,13 @@ fn open<V: Render>(
     reason = "startup: a bundled asset that fails to load is a broken build"
 )]
 fn main() {
+    // The uninstaller asks for this when a person also removes their data; no window opens.
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--forget-sign-ins") {
+        let forgotten = credential_store()
+            .and_then(|store| client::forget_sign_ins(&store).map_err(|error| error.to_string()));
+        std::process::exit(i32::from(forgotten.is_err()));
+    }
     let ready = args().and_then(|args| prepare(&args).map(|ready| (args, ready)));
     // Held until the app quits: one window per profile.
     let (lock, ready) = match ready {
@@ -293,6 +301,7 @@ fn main() {
                 } else {
                     format!("Loomis ({})", args.profile)
                 };
+                updates::install(&profile, cx);
                 open(cx, title, (1280., 800.), move |window, cx| {
                     cx.new(|cx| {
                         Shell::watch_links(profile.dir.clone(), window, cx);

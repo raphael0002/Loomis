@@ -91,8 +91,7 @@ struct Talk<'a> {
     /// This person's voice, once a microphone was there to send it.
     voice: Option<LocalAudioTrack>,
     missing: Missing,
-    /// Looks in a row that found the microphone not running.
-    stopped: u8,
+    stopped: Stopped,
 }
 
 impl<'a> Talk<'a> {
@@ -117,7 +116,7 @@ impl<'a> Talk<'a> {
             state,
             voice: None,
             missing: Missing::default(),
-            stopped: 0,
+            stopped: Stopped::default(),
         };
         talk.apply().await;
         talk.state.send_modify(|state| state.stage = Stage::In);
@@ -184,17 +183,17 @@ impl<'a> Talk<'a> {
     }
 
     fn look_at_microphone(&mut self) {
-        let runs = self.voice.is_none() || self.sound.records();
-        self.stopped = if runs {
-            0
-        } else {
-            self.stopped.saturating_add(1)
+        let (speak, silent) = {
+            let setup = self.setup.borrow();
+            (setup.speak, setup.silent())
         };
-        let microphone = if !self.setup.borrow().speak {
+        let wanted = self.voice.is_some() && !silent;
+        let refused = self.stopped.look(wanted, self.sound.records());
+        let microphone = if !speak {
             Microphone::Fine
         } else if !self.sound.has_microphone() {
             Microphone::Missing
-        } else if self.stopped >= PATIENCE {
+        } else if refused {
             Microphone::Refused
         } else {
             Microphone::Fine
@@ -268,6 +267,23 @@ fn end(reason: DisconnectReason) -> End {
         DisconnectReason::DuplicateIdentity => End::Elsewhere,
         DisconnectReason::ParticipantRemoved | DisconnectReason::RoomDeleted => End::TakenOut,
         _ => End::Lost,
+    }
+}
+
+/// Looks in a row that found the microphone not running although it should.
+#[derive(Default)]
+struct Stopped(u8);
+
+impl Stopped {
+    /// Whether the computer does not let the microphone run. It is not `wanted` while this
+    /// person is muted: it is off then, which says nothing.
+    fn look(&mut self, wanted: bool, runs: bool) -> bool {
+        self.0 = if wanted && !runs {
+            self.0.saturating_add(1)
+        } else {
+            0
+        };
+        self.0 >= PATIENCE
     }
 }
 

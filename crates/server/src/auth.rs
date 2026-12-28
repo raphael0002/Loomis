@@ -4,7 +4,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{NAME_MAX, UserId, WorkspaceId};
-use protocol::{Change, Me, MyWorkspace, Provider, Row, SessionRow, SignInRequest, Tokens};
+use protocol::{
+    Change, Me, MyWorkspace, Provider, Row, SessionRow, SignInRequest, StatementRequest, Tokens,
+};
 use reqwest::Url;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -14,8 +16,13 @@ use uuid::Uuid;
 use crate::{
     audit::{self, By, Kind},
     db::{self, DbError},
+    files::Signer,
     sync::Hub,
 };
+pub use google::AccountSheet;
+pub(crate) use google::new_number;
+
+mod google;
 
 const ACCESS_SECONDS: i32 = 15 * 60;
 const REFRESH_SECONDS: i32 = 30 * 24 * 60 * 60;
@@ -46,6 +53,8 @@ pub struct OidcProvider {
     /// GitHub only: where its user and email APIs are.
     pub user_api: String,
     pub emails_api: String,
+    /// Google only: its account sheet in our Android app.
+    pub sheet: Option<AccountSheet>,
 }
 
 /// Microsoft's tenant of personal accounts; they own their email, work accounts must prove it.
@@ -67,6 +76,7 @@ impl OidcProvider {
             redirect: None,
             user_api: String::new(),
             emails_api: String::new(),
+            sheet: None,
         }
     }
 
@@ -103,6 +113,7 @@ impl OidcProvider {
             redirect: None,
             user_api: String::new(),
             emails_api: String::new(),
+            sheet: None,
         }
     }
 
@@ -123,6 +134,7 @@ impl OidcProvider {
             redirect,
             user_api: "https://api.github.com/user".into(),
             emails_api: "https://api.github.com/user/emails".into(),
+            sheet: None,
         }
     }
 
@@ -151,6 +163,7 @@ impl OidcProvider {
             redirect: None,
             user_api: String::new(),
             emails_api: String::new(),
+            sheet: None,
         })
     }
 }
@@ -249,10 +262,7 @@ pub(crate) fn verify_id_token(
     else {
         return Err(InvalidIdToken("not a JWT"));
     };
-    let payload = URL_SAFE_NO_PAD
-        .decode(payload)
-        .map_err(|_| InvalidIdToken("encoding"))?;
-    let claims: Claims = serde_json::from_slice(&payload).map_err(|_| InvalidIdToken("claims"))?;
+    let claims = claims(payload)?;
     let email_owned = match provider.kind {
         Provider::Google => {
             if !provider.issuers.contains(&claims.iss) {
@@ -285,11 +295,25 @@ pub(crate) fn verify_id_token(
     if !audience || !presenter {
         return Err(InvalidIdToken("audience"));
     }
-    if claims.exp <= now {
-        return Err(InvalidIdToken("expired"));
-    }
     if claims.nonce != nonce {
         return Err(InvalidIdToken("nonce"));
+    }
+    identity(claims, email_owned, now)
+}
+
+fn claims(payload: &str) -> Result<Claims, AuthError> {
+    let payload = URL_SAFE_NO_PAD
+        .decode(payload)
+        .map_err(|_| AuthError::InvalidIdToken("encoding"))?;
+    serde_json::from_slice(&payload).map_err(|_| AuthError::InvalidIdToken("claims"))
+}
+
+/// The account in an ID token that is for this server, if it is still good and the provider says
+/// that the email is its own.
+fn identity(claims: Claims, email_owned: bool, now: u64) -> Result<Identity, AuthError> {
+    use AuthError::InvalidIdToken;
+    if claims.exp <= now {
+        return Err(InvalidIdToken("expired"));
     }
     if !email_owned {
         return Err(InvalidIdToken("email not verified"));
@@ -398,10 +422,7 @@ pub(crate) async fn sign_in(
     if !(43..=128).contains(&verifier.len()) || !verifier.bytes().all(unreserved) {
         return Err(AuthError::BadRequest("code_verifier"));
     }
-    let device = &request.device_name;
-    if device.chars().count() > MAX_DEVICE_NAME || device.chars().any(char::is_control) {
-        return Err(AuthError::BadRequest("device_name"));
-    }
+    check_device(&request.device_name)?;
     let identity = if provider.kind == Provider::GitHub {
         github_identity(
             http,
@@ -448,8 +469,41 @@ pub(crate) async fn sign_in(
         let body: TokenResponse = response.json().await.map_err(|_| AuthError::Provider)?;
         verify_id_token(&body.id_token, provider, &request.nonce, unix_now())?
     };
-    let user = link_user(pool, hub, provider.kind, &identity).await?;
-    let (session, tokens) = create_session(pool, user, provider.kind, &request.device_name).await?;
+    admit(pool, hub, provider.kind, &identity, &request.device_name).await
+}
+
+/// Signs in with the statement Google's account sheet gave the phone.
+pub(crate) async fn sign_in_with_statement(
+    pool: &PgPool,
+    hub: &Hub,
+    http: &reqwest::Client,
+    signer: &Signer,
+    sheet: &AccountSheet,
+    request: &StatementRequest,
+) -> Result<Tokens, AuthError> {
+    check_device(&request.device_name)?;
+    let statement = &request.id_token;
+    let identity = sheet.identity(http, signer, statement).await?;
+    admit(pool, hub, Provider::Google, &identity, &request.device_name).await
+}
+
+fn check_device(name: &str) -> Result<(), AuthError> {
+    if name.chars().count() > MAX_DEVICE_NAME || name.chars().any(char::is_control) {
+        return Err(AuthError::BadRequest("device_name"));
+    }
+    Ok(())
+}
+
+/// Lets in whoever the provider says this is, if a workspace has or invites them.
+async fn admit(
+    pool: &PgPool,
+    hub: &Hub,
+    provider: Provider,
+    identity: &Identity,
+    device: &str,
+) -> Result<Tokens, AuthError> {
+    let user = link_user(pool, hub, provider, identity).await?;
+    let (session, tokens) = create_session(pool, user, provider, device).await?;
     let by = By {
         user,
         session: Some(session),
@@ -459,7 +513,7 @@ pub(crate) async fn sign_in(
     if workspaces_of(pool, user).await?.is_empty() {
         crate::invite::accept(pool, hub, by, &identity.email).await?;
     }
-    let what = format!("Signed in with {}", provider.kind.name());
+    let what = format!("Signed in with {}", provider.name());
     note_everywhere(pool, by, Kind::SignIn, &what).await?;
     Ok(tokens)
 }

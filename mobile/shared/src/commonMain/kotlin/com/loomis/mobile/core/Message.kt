@@ -503,6 +503,10 @@ sealed interface Event {
     data class Gone(val screen: Screen) : Event
     data class Notice(val text: String) : Event
 
+    /** A newer Loomis is out, on [page]. */
+    @Serializable
+    data class Update(val version: String, val page: String) : Event
+
     companion object {
         /** The data sits beside the tag, so the tag picks the shape. Null for an event this app does not know. */
         fun parse(json: String): Event? {
@@ -524,6 +528,7 @@ sealed interface Event {
                 "Time" -> Time(read(TimeData.serializer()))
                 "Compose" -> Compose(read(ComposeData.serializer()))
                 "Gone" -> Gone(LoomisJson.decodeFromJsonElement(Screen.serializer(), body.jsonObject.getValue("screen")))
+                "Update" -> read(Update.serializer())
                 "Notice" -> Notice(body.jsonObject.getValue("text").jsonPrimitive.content)
                 else -> null
             }
