@@ -59,6 +59,8 @@ pub(super) enum Kind {
     /// New message, New channel.
     New,
     Notify,
+    /// A channel of the list, or a direct conversation.
+    Row(ChannelId),
     Message,
     /// The answers to a message.
     Emoji,
@@ -165,6 +167,7 @@ impl Workspace {
                 let count = NOTIFY.len() + more;
                 (count, if muted { NOTIFY.len() } else { at.unwrap_or(0) })
             }
+            Kind::Row(channel) => (self.row_acts(channel).len(), 0),
             Kind::Pins => {
                 let model = self.engine.model();
                 let open = self.chat.as_ref().and_then(|chat| chat.open);
@@ -284,18 +287,21 @@ impl Workspace {
         let Some(chat) = &mut self.chat else {
             return false;
         };
-        let open = chat.menu.close().is_some()
-            || chat.dialog.take().is_some()
-            || chat.forward.take().is_some();
+        let mut back = None;
+        let mut open = chat.menu.close().is_some();
+        if !open && let Some(dialog) = chat.dialog.take() {
+            (open, back) = (true, dialog.back);
+        }
+        open = open || chat.forward.take().is_some();
         if open {
             chat.emoji = None;
             chat.target = None;
-            if let Some(back) = chat.back.take() {
+            if let Some(back) = back.or_else(|| chat.back.take()) {
                 back.focus(window, cx);
             }
             cx.notify();
         }
-        // The files stay under a menu that was opened from them.
+        // The files and the settings stay under a menu that was opened from them.
         open || self.close_files(window, cx)
     }
 
@@ -704,6 +710,7 @@ fn layer(
     let (width, panel) = match kind {
         Kind::New => (200., new_menu(&rows, &page, cx)),
         Kind::Notify => (260., notify_menu(this, &rows, &page, cx)?),
+        Kind::Row(channel) => (240., row_menu(this, channel, &rows, &page, cx)),
         Kind::Message => (MESSAGE_WIDTH, message_menu(this, target?, &rows, &page, cx)),
         Kind::Emoji | Kind::Write(_) => return None,
         Kind::Reacted => (REACTED_WIDTH, pins::reactions(this, target?, &rows, &p, cx)),
@@ -842,6 +849,80 @@ fn notify_menu(
             .child(line(page))
             .children(quiet),
     )
+}
+
+/// What a row of the list's menu does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RowAct {
+    /// Mutes it until then, or not any more.
+    Mute(&'static str, Option<i64>),
+    Settings,
+    CopyLink,
+    Leave,
+}
+
+impl Workspace {
+    fn row_acts(&self, channel: ChannelId) -> Vec<RowAct> {
+        let model = self.engine.model();
+        let mut acts = Vec::new();
+        let Some((room, actor)) = model.room(channel).zip(model.actor(None)) else {
+            return acts;
+        };
+        if room.member && model.muted_until(channel).is_some() {
+            acts.push(RowAct::Mute("Unmute", None));
+        } else if room.member {
+            let mutes = mutes(client::now_ms());
+            acts.extend(mutes.map(|(name, until)| RowAct::Mute(name, Some(until))));
+        }
+        if room.kind == ChannelKind::Direct {
+            return acts;
+        }
+        acts.extend([RowAct::CopyLink, RowAct::Settings]);
+        let creator = model.channel(channel).and_then(|row| row.creator);
+        let leaves = domain::can_remove_from_channel(&actor, room, creator, model.me());
+        acts.extend((room.member && leaves).then_some(RowAct::Leave));
+        acts
+    }
+}
+
+fn row_menu(
+    this: &Workspace,
+    channel: ChannelId,
+    rows: &[FocusHandle],
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> Panel {
+    let mut panel = surface("Channel", 240., page, cx);
+    for (at, act) in this.row_acts(channel).into_iter().enumerate() {
+        let (id, name, icon) = match act {
+            RowAct::Mute(name, None) => ("mute".to_owned(), name, Icon::Bell),
+            RowAct::Mute(name, Some(_)) => (format!("mute-{at}"), name, Icon::Clock),
+            RowAct::Settings => ("settings".to_owned(), "Channel settings", Icon::Settings),
+            RowAct::CopyLink => ("link".to_owned(), "Copy link", Icon::Link),
+            RowAct::Leave => ("leave".to_owned(), "Leave channel", Icon::LogOut),
+        };
+        let text = menu::Text {
+            danger: act == RowAct::Leave,
+            ..entry(name, icon, "")
+        };
+        let pick =
+            move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| match act
+            {
+                RowAct::Mute(_, until) => this.mute_channel(channel, until, cx),
+                RowAct::Settings => this.edit_channel(channel, window, cx),
+                RowAct::CopyLink => this.copy_channel_link(channel, cx),
+                RowAct::Leave => this.ask_to_leave(channel, window, cx),
+            };
+        let id = format!("chat-row-{id}");
+        panel = panel
+            .when(act == RowAct::CopyLink && at > 0, |panel| {
+                panel.child(line(page))
+            })
+            .child(menu::item(id, rows.get(at), text, false, page).on_click(
+                cx.listener(move |this, _, window, cx| this.pick_in_menu(pick, window, cx)),
+            ));
+    }
+    panel
 }
 
 /// Between two kinds of rows.

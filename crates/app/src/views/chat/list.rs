@@ -4,7 +4,7 @@ use std::{collections::HashMap, rc::Rc};
 
 use domain::{ChannelId, ChannelKind, MessageId, Shows, UserId};
 use gpui_kit::{
-    AnyElement, Div, FontWeight, MouseButton, Role, SharedString, Stateful, Window,
+    AnyElement, Div, FontWeight, MouseButton, MouseDownEvent, Role, SharedString, Stateful, Window,
     component::tooltip::Tooltip, div, prelude::*, transparent_black,
 };
 
@@ -515,6 +515,7 @@ fn row(
                 .when_some(tip, |row, tip| {
                     row.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 })
+                .map(|row| with_menu(row, id, cx))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if voice {
                         this.go_to_voice(id, window, cx);
@@ -572,6 +573,16 @@ fn row(
         .children(about(entry, &page))
         .children(talking)
         .into_any_element()
+}
+
+/// A right click on the row offers what can be done with the channel, where it was pressed.
+fn with_menu(row: Stateful<Div>, channel: ChannelId, cx: &Context<Workspace>) -> Stateful<Div> {
+    let open = cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+        cx.stop_propagation();
+        this.open_chat_menu(Kind::Row(channel), None, window, cx);
+        this.chat_menu_at(event.position);
+    });
+    row.on_mouse_down(MouseButton::Right, open)
 }
 
 /// How full the call is, where that is limited or nobody fits in any more.

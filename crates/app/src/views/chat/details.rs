@@ -31,6 +31,7 @@ use crate::{
 };
 
 mod parts;
+pub(super) mod settings;
 
 /// Most tasks listed, and most files before one looks at all of them.
 const LISTED: usize = 20;
@@ -321,7 +322,25 @@ fn other_of(model: &client::Model, slots: &HashMap<UserId, ui::Face>, user: User
     }
 }
 
-/// The panel. It is read again only when the model moved on.
+/// The details of `channel`, read again only when the model moved on.
+fn known(this: &mut Workspace, channel: ChannelId) -> Option<Rc<Details>> {
+    let version = this.engine.watch().borrow().version;
+    let chat = this.chat.as_ref()?;
+    let known = chat
+        .aside
+        .as_ref()
+        .filter(|known| (known.0, known.1) == (version, channel));
+    if let Some((_, _, details)) = known {
+        return Some(Rc::clone(details));
+    }
+    let details = Rc::new(read(this, channel)?);
+    if let Some(chat) = &mut this.chat {
+        chat.aside = Some((version, channel, Rc::clone(&details)));
+    }
+    Some(details)
+}
+
+/// The panel.
 pub(super) fn details(
     this: &mut Workspace,
     channel: ChannelId,
@@ -329,21 +348,7 @@ pub(super) fn details(
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
-    let version = this.engine.watch().borrow().version;
-    let chat = this.chat.as_ref()?;
-    let known = chat
-        .aside
-        .as_ref()
-        .filter(|known| (known.0, known.1) == (version, channel));
-    let details = if let Some((_, _, details)) = known {
-        Rc::clone(details)
-    } else {
-        let details = Rc::new(read(this, channel)?);
-        if let Some(chat) = &mut this.chat {
-            chat.aside = Some((version, channel, Rc::clone(&details)));
-        }
-        details
-    };
+    let details = known(this, channel)?;
     let head = head(this, channel, &details, p, cx);
     let parts = parts::all(this, channel, &details, p, cx);
     let foot = foot(this, channel, &details, p, cx);
@@ -398,7 +403,7 @@ fn head(
         .child(actions(this, channel, details, p, cx))
 }
 
-/// The kind of channel, the way to its name and settings, and Close.
+/// The kind of channel, the way to its settings, and Close.
 fn place(
     this: &mut Workspace,
     channel: ChannelId,
@@ -416,8 +421,9 @@ fn place(
         ChannelKind::Private => ("Private channel", Icon::DatesLocked),
         ChannelKind::Client => ("Client channel", Icon::Hash),
     };
-    let edit = details.may.manage.then(|| {
-        icon_button("chat-edit-channel", "Edit channel", Icon::Edit, &edit, p)
+    let edit = details.other.is_none().then(|| {
+        let (id, name) = ("chat-edit-channel", "Channel settings");
+        icon_button(id, name, Icon::Settings, &edit, p)
             .size(px(28.))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.edit_channel(channel, window, cx);
@@ -532,11 +538,7 @@ fn actions(
             p,
             cx,
         )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            let link = links::channel(this.engine.workspace(), channel);
-            cx.write_to_clipboard(ClipboardItem::new_string(link));
-            this.show_toast("Channel link copied", cx);
-        }))
+        .on_click(cx.listener(move |this, _, _, cx| this.copy_channel_link(channel, cx)))
     });
     div()
         .mt(px(6.))
@@ -637,7 +639,18 @@ fn foot(
 }
 
 impl Workspace {
-    fn ask_to_leave(&mut self, channel: ChannelId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn copy_channel_link(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        let link = links::channel(self.engine.workspace(), channel);
+        cx.write_to_clipboard(ClipboardItem::new_string(link));
+        self.show_toast("Channel link copied", cx);
+    }
+
+    pub(super) fn ask_to_leave(
+        &mut self,
+        channel: ChannelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (name, kind, user) = {
             let model = self.engine.model();
             let Some(row) = model.channel(channel) else {
@@ -655,7 +668,7 @@ impl Workspace {
             verb: "Leave",
             icon: Icon::LogOut,
         };
-        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+        let yes = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             let op = Op::SetChannelMember {
                 channel,
                 user,
@@ -663,6 +676,7 @@ impl Workspace {
             };
             // No Undo: out of a private channel, one cannot let oneself back in.
             if this.send(vec![op], cx) {
+                this.close_chat_popup(window, cx);
                 this.show_toast(format!("You left #{name}"), cx);
             }
         };
@@ -680,7 +694,7 @@ impl Workspace {
             verb: "Archive",
             icon: Icon::Trash,
         };
-        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+        let yes = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             let op = Op::UpdateChannel {
                 id: channel,
                 name: None,
@@ -688,6 +702,7 @@ impl Workspace {
                 archived: Some(true),
             };
             if let Some(step) = this.edit(vec![op], cx) {
+                this.close_chat_popup(window, cx);
                 this.show_undo(format!("Archived #{name}"), step, cx);
             }
         };

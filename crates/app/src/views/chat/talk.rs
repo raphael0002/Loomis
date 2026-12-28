@@ -720,7 +720,7 @@ fn header(
                 .as_ref()
                 .map(|other| other.face_on(34., page.bg, p)),
         )
-        .child(named(title, fits, &page))
+        .child(named(title, fits, &page, cx))
         .children(title.calls.map(|user| {
             let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
                 this.call_person(user, window, cx);
@@ -808,7 +808,34 @@ fn pins(count: usize, p: &Palette, cx: &mut Context<Workspace>) -> AnyElement {
     .into_any_element()
 }
 
-fn named(title: &Title, fits: &Fits, page: &PageColors) -> Div {
+/// Its name; a channel's opens its settings.
+fn named(title: &Title, fits: &Fits, page: &PageColors, cx: &mut Context<Workspace>) -> Div {
+    let name = div().min_w_0().truncate().child(title.name.clone());
+    let name = if title.other.is_some() {
+        name.into_any_element()
+    } else {
+        let label = format!("Settings of {}", title.name);
+        let press = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+            if let Some(channel) = this.chat.as_ref().and_then(|chat| chat.open) {
+                this.edit_channel(channel, window, cx);
+            }
+        };
+        let hov = page.hov;
+        kit::pressable("chat-title-settings".into(), label.into(), press, cx)
+            .min_w_0()
+            .flex_shrink(1.)
+            .mx(px(-6.))
+            .px(px(5.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(transparent_black())
+            .hover(move |name| name.bg(hov))
+            .text_size(px(16.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(name)
+            .child(ui::icon(Icon::ChevronDown, 12., page.mu))
+            .into_any_element()
+    };
     div()
         .flex_1()
         .min_w_0()
@@ -831,11 +858,11 @@ fn named(title: &Title, fits: &Fits, page: &PageColors) -> Div {
                         .role(Role::Heading)
                         .aria_label(title.name.clone())
                         .min_w_0()
-                        .truncate()
+                        .flex()
                         .text_size(px(16.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(page.tx)
-                        .child(title.name.clone()),
+                        .child(name),
                 )
                 .when(title.kind == ChannelKind::Client, |row| {
                     let text = if fits.words {
