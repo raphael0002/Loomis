@@ -188,7 +188,7 @@ fn signs(seat: &Seat, small: bool, page: &PageColors) -> Vec<Div> {
     // A moderator did it: the person cannot undo it.
     let held = |icon| {
         if seat.by.is_some() {
-            let ink = ui::icon(icon, size * 0.54, page.bad_bg);
+            let ink = ui::icon(icon, size * 0.54, page.card);
             round().bg(page.bad_fg).child(ink)
         } else {
             sign(icon, page.bad_fg)

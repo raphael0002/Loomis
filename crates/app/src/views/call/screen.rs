@@ -441,7 +441,8 @@ pub(in crate::views) fn limited(model: &client::Model, channel: ChannelId) -> Op
     Some(format!("{count}/{}", domain::call_places(Some(most))))
 }
 
-/// What the call is about, which whoever may speak in it can say.
+/// What the call is about, which whoever may speak in it can say. It drops to a second line, which
+/// is not drawn, where there is no room for a few words.
 fn about(
     this: &Workspace,
     channel: ChannelId,
@@ -455,15 +456,24 @@ fn about(
             .map_or_else(String::new, |call| call.about.clone())
     };
     let ink = if said.is_empty() { page.mu } else { page.tx2 };
-    let room = div().flex_1().min_w_0().flex();
+    let line = div().flex_1().flex_basis(px(120.)).h_full().min_w_0();
+    let line = line.flex().items_center();
+    let room = |line: Div| {
+        let room = div().flex_1().min_w_0().h(px(32.)).overflow_hidden();
+        let first = div().w(px(1.)).h_full();
+        room.flex()
+            .flex_wrap()
+            .content_start()
+            .child(first)
+            .child(line)
+    };
     if !this.may_speak(channel) {
-        return room.child(
-            div()
-                .truncate()
-                .text_size(px(13.))
-                .text_color(ink)
-                .child(said),
-        );
+        let said = div()
+            .truncate()
+            .text_size(px(13.))
+            .text_color(ink)
+            .child(said);
+        return room(line.child(said));
     }
     let (label, text) = if said.is_empty() {
         let ask = "What\u{2019}s this call about?".to_owned();
@@ -473,30 +483,32 @@ fn about(
     };
     let hov = page.hov;
     let press = cx.listener(move |this, _, window, cx| this.open_about(channel, window, cx));
-    room.child(
-        div()
-            .id("call-about")
-            .debug_selector(|| "call-about".to_owned())
-            .role(Role::Button)
-            .aria_label(label)
-            .tab_index(0)
-            .min_w_0()
-            .px(px(7.))
-            .py(px(4.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(transparent_black())
-            .cursor_pointer()
-            .hover(move |it| it.bg(hov))
-            .focus_visible(|it| it.border_color(tokens::FOCUS_RING))
-            .on_click(press)
-            .child(
-                div()
-                    .truncate()
-                    .text_size(px(13.))
-                    .text_color(ink)
-                    .child(text),
-            ),
+    room(
+        line.child(
+            div()
+                .id("call-about")
+                .debug_selector(|| "call-about".to_owned())
+                .role(Role::Button)
+                .aria_label(label)
+                .tab_index(0)
+                .min_w_0()
+                .px(px(7.))
+                .py(px(4.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(transparent_black())
+                .cursor_pointer()
+                .hover(move |it| it.bg(hov))
+                .focus_visible(|it| it.border_color(tokens::FOCUS_RING))
+                .on_click(press)
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(ink)
+                        .child(text),
+                ),
+        ),
     )
 }
 

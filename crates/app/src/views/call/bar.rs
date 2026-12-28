@@ -42,7 +42,12 @@ pub(super) fn microphone(this: &Workspace, call: &Current, id: &'static str) -> 
     let held = this.held().0.is_some();
     let silent = this.calls.silent() || held;
     let speaks = this.may_speak(call.channel);
+    let waits = {
+        let model = this.engine.model();
+        model.time_out(model.me()).is_some()
+    };
     let (label, tip) = match (speaks, silent) {
+        (false, _) if waits => ("You are timed out", "You are timed out"),
         (false, _) => ("You can only listen", "You can only listen here"),
         _ if held => ("Muted by a moderator", "Muted by a moderator"),
         (true, true) => ("Unmute", "Unmute  Ctrl+Shift+U"),

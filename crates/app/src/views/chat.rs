@@ -1035,6 +1035,11 @@ impl Workspace {
 
     fn details_shown(&self, window: &Window) -> bool {
         let asked = self.chat.as_ref().and_then(|chat| chat.details);
+        let open = self.chat.as_ref().and_then(|chat| chat.open);
+        // Beside a call they only come when someone asks for them.
+        if open.is_some_and(|channel| self.call_aside(channel, 0.).is_some()) {
+            return asked == Some(true);
+        }
         let wide = crate::scale::design(window.viewport_size().width) >= ROOMY;
         asked.unwrap_or_else(|| wide && !self.room(window).floats)
     }
@@ -1504,11 +1509,7 @@ pub(super) fn render(
         let parts = call.into_iter().collect();
         return Some(whole(this, list.flatten(), parts, cx));
     }
-    let details = if aside.is_some() {
-        this.asked_details()
-    } else {
-        this.details_shown(window)
-    };
+    let details = this.details_shown(window);
     let room = if call.is_some() {
         Room {
             single: false,
