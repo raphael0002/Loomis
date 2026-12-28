@@ -1,13 +1,13 @@
 //! A shared screen in a window of its own, for a second monitor.
 use domain::Show;
 use gpui_kit::{
-    AnyWindowHandle, App, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, ObjectFit,
-    Render, Role, SharedString, Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds,
-    WindowOptions, black, div, img, prelude::*, size, white,
+    AnyWindowHandle, App, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, Render, Role,
+    SharedString, Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions,
+    black, div, prelude::*, size, white,
 };
 use voice::Film;
 
-use super::{super::Workspace, films::Shot};
+use super::{super::Workspace, films::Shot, tile};
 use crate::{scale::px, theme};
 
 const ROOM: (f32, f32) = (1120., 660.);
@@ -77,11 +77,7 @@ impl View {
 
 impl Render for View {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let picture = self.shot.as_ref().map(|shot| {
-            img(shot.image.clone())
-                .size_full()
-                .object_fit(ObjectFit::Contain)
-        });
+        let picture = self.shot.as_ref().map(tile::whole);
         let waits = picture.is_none().then(|| {
             div()
                 .text_size(px(14.))
@@ -93,6 +89,7 @@ impl Render for View {
             .role(Role::Image)
             .aria_label(self.title.clone())
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .bg(black())
             .text_color(white())

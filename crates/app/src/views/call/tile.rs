@@ -1,7 +1,7 @@
 //! One person of a call: their face, their name, and what is always seen of how they are.
 use domain::{Show, UserId};
 use gpui_kit::{
-    BoxShadow, Context, Div, FontWeight, KeyDownEvent, MouseButton, ObjectFit, Rgba, Role,
+    BoxShadow, Context, Div, FontWeight, Img, KeyDownEvent, MouseButton, ObjectFit, Rgba, Role,
     SharedString, Stateful, div, img, prelude::*, transparent_black, white,
 };
 
@@ -220,10 +220,8 @@ pub(super) fn screen_tile(
     let picture = films.shots.get(&film).filter(|_| !hidden);
     let inside = match picture {
         Some(of) => {
-            let picture = img(of.image.clone())
-                .size_full()
-                .object_fit(ObjectFit::Contain);
-            let picture = div().size_full().child(picture);
+            let picture = whole(of).debug_selector(|| "call-shared-picture".to_owned());
+            let picture = div().relative().size_full().child(picture);
             motion::enter("call-shared-picture", picture, Styled::opacity).into_any_element()
         }
         None => blank(seat, film, hidden, small, &page, cx).into_any_element(),
@@ -423,6 +421,16 @@ fn foot(
         .children(signs(seat, small, page))
 }
 
+/// All of a picture in the middle of its place, which has to be `relative`. In the flow a high one
+/// would take the room its own shape asks for, and be cut off.
+pub(super) fn whole(shot: &Shot) -> Img {
+    img(shot.image.clone())
+        .absolute()
+        .inset_0()
+        .size_full()
+        .object_fit(ObjectFit::Contain)
+}
+
 /// How many are in the call, in the corner of the small window's picture.
 fn counted(count: String, page: &PageColors) -> Div {
     div()
@@ -452,11 +460,13 @@ pub(super) fn projection(
         line.child("The picture is on its way\u{2026}")
     });
     let picture = picture.map(|of| {
-        let picture = img(of.image.clone());
-        picture.size_full().object_fit(ObjectFit::Contain)
+        whole(of)
+            .debug_selector(|| "pop-out-picture".to_owned())
+            .rounded(px(10.))
     });
     div()
         .id("call-projection")
+        .debug_selector(|| "pop-out-stage".to_owned())
         .role(Role::Image)
         .aria_label(format!("{title}, live"))
         .relative()
@@ -465,6 +475,8 @@ pub(super) fn projection(
         .rounded(px(12.))
         .overflow_hidden()
         .bg(page.soft)
+        .border_2()
+        .border_color(page.b2)
         .flex()
         .items_center()
         .justify_center()

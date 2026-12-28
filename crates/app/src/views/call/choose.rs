@@ -12,7 +12,7 @@ use voice::{Camera, Device, Film, Kind, NotShown, Offer, Pictures, Preview, Shar
 use super::{
     super::{Workspace, list, people::kit},
     films::{self, Shot},
-    show,
+    show, tile,
 };
 use crate::{
     components::{scroller::Scroller, segmented},
@@ -607,10 +607,7 @@ fn card(
 ) -> Stateful<Div> {
     let (source, hov) = (offer.source, page.hov);
     let picture = match &offer.shot {
-        Some(shot) => img(shot.image.clone())
-            .size_full()
-            .object_fit(ObjectFit::Contain)
-            .into_any_element(),
+        Some(shot) => tile::whole(shot).into_any_element(),
         None => ui::icon(Icon::ScreenShare, 22., page.mu2).into_any_element(),
     };
     let id = SharedString::from(format!("choose-{at}"));
@@ -625,6 +622,7 @@ fn card(
         }
     });
     let picture = div()
+        .relative()
         .w_full()
         .h(px(CARD.1))
         .rounded(px(8.))
