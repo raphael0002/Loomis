@@ -66,6 +66,11 @@ pub(crate) fn file(workspace: WorkspaceId, id: AttachmentId) -> String {
     format!("{OPEN}{workspace}/{FILE}{id}")
 }
 
+/// The link to a task by its key, for whoever may see it.
+pub(crate) fn task(workspace: WorkspaceId, key: &str) -> String {
+    format!("{OPEN}{workspace}/{key}")
+}
+
 fn parse(url: &str) -> Option<Link> {
     let (workspace, what) = url.strip_prefix(OPEN)?.split_once('/')?;
     let to = match what.trim_end_matches('/') {

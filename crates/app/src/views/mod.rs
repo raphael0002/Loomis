@@ -52,7 +52,10 @@ mod view_bar;
 mod workspaces;
 
 use crate::keys::{self, hint};
-use std::{collections::VecDeque, time::Duration};
+use std::{
+    collections::{HashSet, VecDeque},
+    time::Duration,
+};
 
 use crate::scale::px;
 use client::{Connection, Engine, EngineError, Prefs, Status, Trouble};
@@ -380,6 +383,8 @@ pub(crate) struct Workspace {
     roles: people::Roles,
     /// The Inbox, shown instead of the issues while open.
     inbox: Option<inbox::Inbox>,
+    /// The folded parts of the Inbox's task details; they stay folded when it closes.
+    details_folded: HashSet<conversation::details::Part>,
     /// The chat on the Inbox: kept while the Inbox is closed, with every draft.
     chat: Option<chat::Chat>,
     chat_counts: chat::Counted,
@@ -599,6 +604,7 @@ impl Workspace {
             work: None,
             roles: people::Roles::default(),
             inbox: None,
+            details_folded: HashSet::new(),
             chat: None,
             chat_counts: chat::Counted::default(),
             mutes: None,
@@ -1639,6 +1645,7 @@ impl Workspace {
             || self.leave_worker(window, cx)
             || self.close_work(window, cx)
             || self.dismiss_chat(window, cx)
+            || self.leave_subtask(window, cx)
             || self.leave_details(window, cx)
             || self.close_inbox(window, cx)
             || self.close_budget(window, cx)

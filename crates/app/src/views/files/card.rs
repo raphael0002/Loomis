@@ -453,7 +453,7 @@ fn card(
         )
 }
 
-fn row(
+pub(in crate::views) fn row(
     this: &mut Workspace,
     item: &Item,
     page: &PageColors,
