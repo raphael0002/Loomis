@@ -19,15 +19,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -35,6 +42,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.loomis.mobile.ui.model.Health
 import com.loomis.mobile.ui.model.Person
+import com.loomis.mobile.ui.model.Presence
 import com.loomis.mobile.ui.model.Priority
 import com.loomis.mobile.ui.model.State
 import com.loomis.mobile.ui.model.StatusCategory
@@ -130,6 +138,53 @@ fun Letters(text: String, fill: Color, color: Color, modifier: Modifier = Modifi
     }
 }
 
+private val Bitten = PathParser().parsePathString("M10.8 0.1A12 12 0 1 0 23.9 13.2A9.3 9.3 0 0 1 10.8 0.1z").toPath()
+private val Handset = PathParser().parsePathString(
+    "M12 0a12 12 0 1 0 0 24a12 12 0 1 0 0-24zM19 15.4v2.1a1.4 1.4 0 0 1-1.5 1.4a13.9 13.9 0 0 1-6-2.2a13.7 13.7 0 0 1-4.2-4.2" +
+        "a13.9 13.9 0 0 1-2.2-6.1A1.4 1.4 0 0 1 6.5 5h2.1a1.4 1.4 0 0 1 1.4 1.2a9 9 0 0 0 .5 2a1.4 1.4 0 0 1-.3 1.4l-.9 1a11.2 11.2 0 0 0 4.2 4.2" +
+        "l.9-.9a1.4 1.4 0 0 1 1.5-.3a9 9 0 0 0 2 .5A1.4 1.4 0 0 1 19 15.4z",
+).toPath().apply { fillType = PathFillType.EvenOdd }
+private val Barred = PathParser().parsePathString("M12 0a12 12 0 1 0 0 24a12 12 0 1 0 0-24zM7 9.5h10a2.5 2.5 0 0 1 0 5H7a2.5 2.5 0 0 1 0-5z").toPath()
+    .apply { fillType = PathFillType.EvenOdd }
+
+/** The sign of a status, [wide] from [at]: a disc, a moon, a telephone, a bar, a ring. None needs its colour. */
+private fun DrawScope.sign(presence: Presence, color: Color, at: Offset, wide: Float) = translate(at.x, at.y) {
+    scale(wide / 24f, Offset.Zero) {
+        when (presence) {
+            Presence.Online -> drawCircle(color, 12f, Offset(12f, 12f))
+            Presence.Away -> drawPath(Bitten, color)
+            Presence.InCall -> drawPath(Handset, color)
+            Presence.DoNotDisturb -> drawPath(Barred, color)
+            Presence.Offline -> drawCircle(color, 9.5f, Offset(12f, 12f), style = Stroke(5f))
+        }
+    }
+}
+
+/** The sign alone, beside its name. */
+@Composable
+fun PresenceMark(presence: Presence, modifier: Modifier = Modifier, size: Dp = 18.dp) {
+    val color = LoomisTheme.colors.presence(presence)
+    Canvas(modifier.size(size)) { sign(presence, color, Offset.Zero, this.size.minDimension) }
+}
+
+/** Cuts the corner out of a picture and puts the sign there, so that it stands on any ground. */
+@Composable
+private fun Modifier.signed(presence: Presence, size: Dp): Modifier {
+    if (size < SIGNED_FROM) return this
+    val color = LoomisTheme.colors.presence(presence)
+    return graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+        drawContent()
+        val wide = (size * 0.3f).coerceIn(9.dp, 14.dp).toPx()
+        val at = Offset(this.size.width - wide, this.size.height - wide)
+        drawCircle(Color.Black, wide / 2 + 2.dp.toPx(), at + Offset(wide / 2, wide / 2), blendMode = BlendMode.Clear)
+        sign(presence, color, at, wide)
+    }
+}
+
+/** A smaller picture has no room for a sign beside its letters. */
+private val SIGNED_FROM = 24.dp
+
+/** A person's letters in their colours, with the sign of their status. */
 @Composable
 fun Avatar(person: Person?, modifier: Modifier = Modifier, size: Dp = 28.dp) {
     if (person == null) {
@@ -140,7 +195,7 @@ fun Avatar(person: Person?, modifier: Modifier = Modifier, size: Dp = 28.dp) {
         return
     }
     val (fill, text) = LoomisTheme.colors.avatar(person.slot)
-    Letters(initials(person.name), fill, text, modifier, size, scale = if (size < 40.dp) 0.35f else 0.32f)
+    Letters(initials(person.name), fill, text, modifier.signed(person.presence, size), size, scale = if (size < 40.dp) 0.35f else 0.32f)
 }
 
 /** The small square in a project's colour. */

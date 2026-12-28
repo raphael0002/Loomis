@@ -14,10 +14,10 @@ use client::{
     LastSession, OUTBOX_MAX, TokenStore, Trouble, address, cache_path, forget, keep_fresh,
 };
 use domain::{
-    AttachmentId, CHAT_FILE_MAX_BYTES, ChannelId, MessageId, TYPING_MS, UserId, WorkspaceId,
-    is_program,
+    AttachmentId, CHAT_FILE_MAX_BYTES, ChannelId, ChosenStatus, MessageId, TYPING_MS, UserId,
+    WorkspaceId, is_program,
 };
-use protocol::{AttachTo, EmailChoices, Me, MessageScope, Op, Provider, RejectCode, Tokens};
+use protocol::{AttachTo, EmailChoices, Here, Me, MessageScope, Op, Provider, RejectCode, Tokens};
 use serde_json::Value;
 use tokio::{
     runtime::Runtime,
@@ -28,7 +28,8 @@ use uuid::Uuid;
 
 use crate::{
     message::{
-        Call, Draft, Emoji, EmojiBook, Event, Link, Person, Reply, Screen, Session, WorkspaceChoice,
+        Call, Draft, Emoji, EmojiBook, Event, Link, OwnStatus, Person, Reply, Screen, Session,
+        WorkspaceChoice,
     },
     parcels::{Parcel, Parcels, State},
     rich::Texts,
@@ -505,7 +506,7 @@ impl Desk {
             .map_err(client::EngineError::from)
             .and_then(|store| Engine::start(config, store))
             .map_err(|e| format!("Loomis cannot open its local copy: {e}"))?;
-        engine.set_away(self.away);
+        engine.set_here(whereabouts(self.away));
         let mut status = engine.watch();
         let (mail, wake) = (self.mail.clone(), Arc::clone(&account.wake));
         let watching = self.runtime.spawn(async move {
@@ -823,7 +824,7 @@ impl Desk {
             Call::Away { away } => {
                 self.away = away;
                 if let Some(live) = &self.live {
-                    live.engine.set_away(away);
+                    live.engine.set_here(whereabouts(away));
                     if !away {
                         live.engine.retry();
                         self.tell_reach();
@@ -831,6 +832,7 @@ impl Desk {
                 }
                 Some(Ok(DONE))
             }
+            Call::SetStatus { status } => Some(self.set_status(status)),
             Call::Push { token } => {
                 self.reach = Some(token.map_or(Reach::Nowhere, Reach::At));
                 self.tell_reach();
@@ -868,6 +870,17 @@ impl Desk {
             Call::Email { choices } => self.email(id, choices).err().map(Err),
             other => Some(self.act(other)),
         }
+    }
+
+    fn set_status(&self, status: OwnStatus) -> Answer {
+        let live = self.live.as_ref().ok_or(SIGN_IN)?;
+        let chosen = ChosenStatus::from(status).checked(client::now_ms());
+        let chosen = chosen.map_err(|e| format!("Your status was not changed: {e}."))?;
+        if !live.engine.model().keeps_status() {
+            return Err("Your Loomis server is too old for statuses. Ask for an update.".into());
+        }
+        live.engine.set_status(chosen);
+        Ok(DONE)
     }
 
     /// Checks a file beside this thread; `add_file` takes it from there.
@@ -1256,6 +1269,11 @@ impl Desk {
     }
 }
 
+/// In a pocket a person is away, and gone once the app has been there for a while (ADR 0015).
+const fn whereabouts(away: bool) -> Here {
+    if away { Here::IN_POCKET } else { Here::ACTIVE }
+}
+
 fn session(live: &Live, account: &Account, view: &View) -> Session {
     let inbox = view.inbox();
     // A mention counts with its chat.
@@ -1272,7 +1290,9 @@ fn session(live: &Live, account: &Account, view: &View) -> Session {
             id: live.last.user,
             name: live.last.user_name.clone(),
             slot: 0,
+            presence: model.presence(model.me()),
         }),
+        status: model.chosen_status().into(),
         workspaces: account.workspaces.clone(),
         link: match (status.connection, status.trouble) {
             (Connection::Online, _) => Link::Online,

@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
@@ -40,6 +39,7 @@ import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.core.Spot
 import com.loomis.mobile.ui.model.ChannelKind
+import com.loomis.mobile.ui.model.Colleague
 import com.loomis.mobile.ui.model.Chat
 import com.loomis.mobile.ui.model.InboxItem
 import com.loomis.mobile.ui.model.InboxKind
@@ -72,6 +72,7 @@ import com.loomis.mobile.ui.parts.among
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.layoutOut
+import com.loomis.mobile.ui.parts.line
 import com.loomis.mobile.ui.parts.moment
 import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.parts.rememberOnce
@@ -83,7 +84,6 @@ import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
-import com.loomis.mobile.ui.theme.StepGreen
 import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.type
 import kotlinx.serialization.builtins.serializer
@@ -210,21 +210,14 @@ internal fun ChatMark(chat: Chat, size: Dp) {
         Letters("#", tone.fill, tone.text, size = size, shape = round(if (size > 40.dp) 16 else 12), scale = 0.44f)
         return
     }
-    Box {
-        Avatar(person, size = size)
-        if (chat.online) Online(Modifier.align(Alignment.BottomEnd))
-    }
+    Avatar(person, size = size)
 }
-
-@Composable
-private fun Online(modifier: Modifier) =
-    Box(modifier.offset(1.dp, 1.dp).size(14.dp).background(LoomisTheme.colors.ground, CircleShape).padding(3.dp).background(StepGreen, CircleShape))
 
 @Composable
 private fun ChatRow(chat: Chat, here: Here, onOpen: () -> Unit, modifier: Modifier) {
     val colors = LoomisTheme.colors
     val new = chat.unread > 0
-    val states = listOfNotNull("Active now".takeIf { chat.online }, "Muted".takeIf { chat.quiet }, "Not sent yet".takeIf { chat.draft })
+    val states = listOfNotNull(chat.status?.line(here), "Muted".takeIf { chat.quiet }, "Not sent yet".takeIf { chat.draft })
     Row(
         modifier.fillMaxWidth().tap(onOpen).semantics { if (states.isNotEmpty()) stateDescription = states.joinToString() }.heightIn(min = 76.dp).padding(horizontal = 20.dp, vertical = 10.dp),
         Arrangement.spacedBy(14.dp),
@@ -297,6 +290,9 @@ private fun ActivityRow(item: InboxItem, at: String, today: Int, onOpen: () -> U
     }
 }
 
+/** "Designer · Away". */
+internal fun Colleague.about(here: Here): String = listOf(role, status.line(here)).filter { it.isNotEmpty() }.joinToString(" · ")
+
 /** Someone to write to, or a new channel for more than one. */
 @Composable
 internal fun PeopleSheet(onClosed: () -> Unit) {
@@ -304,7 +300,8 @@ internal fun PeopleSheet(onClosed: () -> Unit) {
     val go = LocalGo.current
     val actions = LocalActions.current
     val data by actions.loomis.chats.collectAsStateWithLifecycle()
-    val people = data?.people.orEmpty().map { Option<String?>(it.person.id, it.person.name, it.role) { Avatar(it.person, size = 36.dp) } }
+    val here = LocalHere.current
+    val people = data?.people.orEmpty().map { Option<String?>(it.person.id, it.person.name, it.about(here)) { Avatar(it.person, size = 36.dp) } }
     val info = LoomisTheme.colors.info
     val channel = Option<String?>(null, "New channel", "Talk with several people") { Letters("#", info.fill, info.text, shape = Corners.Small, scale = 0.44f) }
     Picker("Message someone", if (data?.canCreate == true) people + channel else people, emptySet(), { user ->

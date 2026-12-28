@@ -3,10 +3,9 @@ use std::{cmp::Reverse, collections::HashMap, sync::Arc};
 
 use client::{Delivery, format};
 use domain::{
-    ChannelId, ChannelKind, MESSAGE_EMOJI, MembershipStatus, MessageId, Online, Room,
-    SHOUT_ASKS_ABOVE, Shout, UserId, Writers, can_create_channel, can_delete_message,
-    can_edit_message, can_manage_channel, can_mark_message, can_open_direct, can_post, can_shout,
-    mention_handle,
+    ChannelId, ChannelKind, MESSAGE_EMOJI, MembershipStatus, MessageId, Room, SHOUT_ASKS_ABOVE,
+    Shout, UserId, Writers, can_create_channel, can_delete_message, can_edit_message,
+    can_manage_channel, can_mark_message, can_open_direct, can_post, can_shout, mention_handle,
 };
 use protocol::{ChannelRow, MessageEvent, MessageFile, MessageRow, MessageScope, SharedMessage};
 
@@ -59,7 +58,7 @@ impl View<'_> {
             name: self.chat_name(row),
             topic: row.topic.clone(),
             person: other.and_then(|user| self.person(user)),
-            online: other.is_some_and(|user| self.online(user)),
+            status: other.map(|user| self.model.status(user).into()),
             people: self.model.channel_members(row.id).len(),
             last: last.get(&row.id).map(|message| LastWord {
                 author: if row.kind == ChannelKind::Direct {
@@ -94,10 +93,6 @@ impl View<'_> {
         other.map_or(LEFT, |member| &member.name).to_owned()
     }
 
-    fn online(&self, user: UserId) -> bool {
-        self.model.online(user) == Online::Active
-    }
-
     fn first(&self, user: UserId) -> String {
         let member = self.model.member(user);
         first_name(member.map_or(LEFT, |member| &member.name)).to_owned()
@@ -124,7 +119,7 @@ impl View<'_> {
                 Some(Colleague {
                     person: self.person(member.user)?,
                     role: title.or(role).unwrap_or_default().to_owned(),
-                    online: self.online(member.user),
+                    status: self.model.status(member.user).into(),
                 })
             })
             .collect();
@@ -225,7 +220,7 @@ impl View<'_> {
             everyone: others.len(),
             here: others
                 .iter()
-                .filter(|user| Shout::Here.reaches(self.model.online(**user)))
+                .filter(|user| Shout::Here.reaches(self.model.presence(**user)))
                 .count(),
             asks_above: SHOUT_ASKS_ABOVE,
         }

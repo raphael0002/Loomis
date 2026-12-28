@@ -399,6 +399,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
                 null -> Unit
                 Over.Account -> AccountSheet(prefs, closed)
                 Over.Email -> EmailSheet(closed)
+                Over.Status -> StatusSheet(closed)
                 is Over.Make -> MakeSheet(sheet.time, taskDraft, timeDraft, place.day, closed)
                 is Over.Menu -> TaskMenu(sheet.task, sheet.page, sheet.archived, closed)
                 is Over.Edit -> EditSheet(sheet.task, sheet.field, closed)

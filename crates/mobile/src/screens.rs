@@ -111,6 +111,7 @@ impl<'a> View<'a> {
             id: user,
             name: member.name.clone(),
             slot: self.slots.get(&user).copied().unwrap_or(0),
+            presence: self.model.presence(user),
         })
     }
 

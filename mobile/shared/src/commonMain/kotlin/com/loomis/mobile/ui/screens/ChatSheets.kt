@@ -64,14 +64,13 @@ import com.loomis.mobile.ui.parts.Trouble
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.count
+import com.loomis.mobile.ui.parts.endOf
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.inside
 import com.loomis.mobile.ui.parts.moment
 import com.loomis.mobile.ui.parts.nowMs
 import com.loomis.mobile.ui.parts.oftenUsed
 import com.loomis.mobile.ui.parts.rememberOnce
-import com.loomis.mobile.ui.parts.shortDay
-import com.loomis.mobile.ui.parts.timeOf
 import com.loomis.mobile.ui.parts.underline
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
@@ -83,24 +82,12 @@ import kotlinx.serialization.builtins.serializer
 /** How many places a message goes to at once; the core checks it too. */
 private const val FORWARD_MAX = 5
 
-private const val HOUR_MS = 3_600_000L
+internal const val HOUR_MS = 3_600_000L
 
 /** Eight in the morning of the next day, on this phone's clock. */
 internal fun tomorrowMs(now: Long, local: (Long) -> Long): Long {
     val here = local(now)
     return now + (here.floorDiv(DAY_MS) + 1) * DAY_MS + 8 * HOUR_MS - here
-}
-
-/** "10:50 am" today, "Dec 9, 8:00 am" on another day. */
-internal fun muteEnd(ms: Long, here: Here, now: Long = nowMs()): String {
-    val day = here.local(ms).floorDiv(DAY_MS).toInt()
-    val today = here.local(now).floorDiv(DAY_MS).toInt()
-    val time = timeOf(ms, here)
-    return when (day) {
-        today -> time
-        today + 1 -> "tomorrow, $time"
-        else -> "${shortDay(day, today)}, $time"
-    }
 }
 
 @Composable
@@ -231,11 +218,12 @@ internal fun ForwardSheet(message: Message, onClosed: () -> Unit) {
     var chosen by remember { mutableStateOf(emptySet<String>()) }
     var asking by remember { mutableStateOf(false) }
     val sending = rememberOnce()
-    val goals = remember(data) {
+    val here = LocalHere.current
+    val goals = remember(data, here) {
         val chats = data?.chats.orEmpty().filter { it.canPost }
         val met = chats.mapNotNullTo(HashSet()) { it.person?.id }
         chats.map { Goal(it.id, it.name, if (it.kind == ChannelKind.Client) "A client can see this" else null, it.kind == ChannelKind.Client, false) { ChatMark(it, 36.dp) } } +
-            data?.people.orEmpty().filter { it.person.id !in met }.map { Goal(it.person.id, it.person.name, it.role, client = false, person = true) { Avatar(it.person, size = 36.dp) } }
+            data?.people.orEmpty().filter { it.person.id !in met }.map { Goal(it.person.id, it.person.name, it.about(here), client = false, person = true) { Avatar(it.person, size = 36.dp) } }
     }
     val picked = goals.filter { it.id in chosen }
     Sheet(if (asking) "Send it to a client?" else "Forward to", onClosed) { close ->
@@ -369,10 +357,10 @@ internal fun BellSheet(data: ChatData, onWriters: () -> Unit, onClosed: () -> Un
                     Part("Mute for a while")
                     val mute = { until: Long? ->
                         haptics.tick()
-                        actions.send(Call.MuteChat(chat.id, until), if (until == null) "You hear about it again" else "Muted until ${muteEnd(until, here)}")
+                        actions.send(Call.MuteChat(chat.id, until), if (until == null) "You hear about it again" else "Muted until ${endOf(until, here)}")
                         close()
                     }
-                    if (chat.mutedUntil != null) SheetRow("Unmute now", "Muted until ${muteEnd(chat.mutedUntil, here)}") { mute(null) }
+                    if (chat.mutedUntil != null) SheetRow("Unmute now", "Muted until ${endOf(chat.mutedUntil, here)}") { mute(null) }
                     SheetRow("For 1 hour") { mute(nowMs() + HOUR_MS) }
                     SheetRow("For 8 hours") { mute(nowMs() + 8 * HOUR_MS) }
                     SheetRow("Until tomorrow") { mute(tomorrowMs(nowMs(), here.local)) }

@@ -45,6 +45,7 @@ import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Letters
 import com.loomis.mobile.ui.parts.LinkRow
 import com.loomis.mobile.ui.parts.LocalActions
+import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.SoftField
 import com.loomis.mobile.ui.parts.TextAction
@@ -63,6 +64,7 @@ internal fun SearchPage() {
     val actions = LocalActions.current
     val loomis = actions.loomis
     val recent = LocalRecent.current
+    val here = LocalHere.current
     val focus = remember { FocusRequester() }
     val words = rememberTextFieldState()
     val query = words.text.trim().toString()
@@ -106,7 +108,9 @@ internal fun SearchPage() {
                     Letters(project.name.take(1).uppercase(), LoomisTheme.colors.deep(project.color), Color.White, shape = Corners.Small)
                 }
             }
-            items(found.people, key = { it.person.id }) { (person, role) -> Hit(person.name, role, { openDirect(person.id, go, actions) }) { Avatar(person, size = 36.dp) } }
+            items(found.people, key = { it.person.id }) { one ->
+                Hit(one.person.name, one.about(here), { openDirect(one.person.id, go, actions) }) { Avatar(one.person, size = 36.dp) }
+            }
             items(found.tasks, key = { it.id }) { TaskHit(it, go) }
         }
     }

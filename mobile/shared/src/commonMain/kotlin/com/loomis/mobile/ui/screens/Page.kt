@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.loomis.mobile.core.Call
@@ -56,6 +57,7 @@ import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalBottomSpace
+import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Title
 import com.loomis.mobile.ui.parts.arrives
@@ -84,6 +86,7 @@ enum class TaskView(val title: String) { Mine("Mine"), Board("Board"), Timeline(
 sealed interface Over {
     data object Account : Over
     data object Email : Over
+    data object Status : Over
     data class Make(val time: Boolean) : Over
     data class Menu(val task: Task, val page: Boolean = false, val archived: Boolean = false) : Over
     data class Edit(val task: Task, val field: Field) : Over
@@ -173,9 +176,10 @@ internal fun TabPage(
 private fun Who() {
     val go = LocalGo.current
     val session = LocalSession.current
+    val said = session.said(LocalHere.current)
     Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         Row(
-            Modifier.weight(1f, fill = false).press({ go.open(Over.Account) }, CircleShape).semantics { contentDescription = "Your account and settings" }
+            Modifier.weight(1f, fill = false).press({ go.open(Over.Account) }, CircleShape).semantics { contentDescription = "Your account, status and settings"; stateDescription = said }
                 .heightIn(min = 48.dp).padding(start = 6.dp, end = 8.dp),
             Arrangement.spacedBy(10.dp),
             Alignment.CenterVertically,

@@ -2,9 +2,9 @@
 //! arrive on their own. A day is its number since 1970-01-01, times are milliseconds since then,
 //! and every rule (who may edit, what is late) is worked out here: the app only draws it.
 use domain::{
-    AttachmentId, ChannelId, ChannelKind, CommentId, Day, Health, IssueId, LabelId, MessageId,
-    MilestoneId, NotificationId, Notify, Priority, ProjectId, Reaction, Shout, StatusCategory,
-    TimeEntryId, UserId, WorkflowStateId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, Choice, ChosenStatus, CommentId, Day, Health, IssueId,
+    LabelId, MessageId, MilestoneId, NotificationId, Notify, Presence, Priority, ProjectId,
+    Reaction, Shout, Shown, StatusCategory, TimeEntryId, UserId, WorkflowStateId, WorkspaceId,
 };
 use protocol::{EmailChoices, Provider};
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,10 @@ pub enum Call {
     /// The app went to the background, or came back.
     Away {
         away: bool,
+    },
+    /// What this person sets their own status to, all of it.
+    SetStatus {
+        status: OwnStatus,
     },
     /// Where Firebase reaches this app, for whoever is signed in; none turns notifications off.
     Push {
@@ -447,6 +451,8 @@ pub enum Session {
         workspace: WorkspaceId,
         workspace_name: String,
         me: Person,
+        /// What they set their status to.
+        status: OwnStatus,
         workspaces: Vec<WorkspaceChoice>,
         link: Link,
         /// False until the workspace first arrives: screens are empty because nothing is here yet.
@@ -485,6 +491,69 @@ pub struct Person {
     pub name: String,
     /// Which avatar colour they have, counting from 0; the app wraps round its palette.
     pub slot: usize,
+    /// The sign on their picture.
+    pub presence: Presence,
+}
+
+/// What stands beside that sign in words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    pub presence: Presence,
+    /// When do not disturb ends.
+    pub until_ms: Option<i64>,
+    pub text: String,
+    pub last_seen_ms: Option<i64>,
+}
+
+impl From<Shown> for Status {
+    fn from(shown: Shown) -> Self {
+        Self {
+            presence: shown.presence,
+            until_ms: shown.until_ms,
+            text: shown.text,
+            last_seen_ms: shown.last_seen_ms,
+        }
+    }
+}
+
+/// What a person chose about their own status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnStatus {
+    pub choice: Choice,
+    #[serde(default)]
+    pub until_ms: Option<i64>,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub text_until_ms: Option<i64>,
+    #[serde(default)]
+    pub hides_last_seen: bool,
+}
+
+impl From<ChosenStatus> for OwnStatus {
+    fn from(chosen: ChosenStatus) -> Self {
+        Self {
+            choice: chosen.choice,
+            until_ms: chosen.until_ms,
+            text: chosen.text,
+            text_until_ms: chosen.text_until_ms,
+            hides_last_seen: chosen.hides_last_seen,
+        }
+    }
+}
+
+impl From<OwnStatus> for ChosenStatus {
+    fn from(own: OwnStatus) -> Self {
+        Self {
+            choice: own.choice,
+            until_ms: own.until_ms,
+            text: own.text,
+            text_until_ms: own.text_until_ms,
+            hides_last_seen: own.hides_last_seen,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -892,7 +961,8 @@ pub struct Chat {
     pub name: String,
     pub topic: String,
     pub person: Option<Person>,
-    pub online: bool,
+    /// Theirs.
+    pub status: Option<Status>,
     pub people: usize,
     pub last: Option<LastWord>,
     pub unread: usize,
@@ -924,7 +994,7 @@ pub struct Colleague {
     pub person: Person,
     /// Their title, or the name of their role.
     pub role: String,
-    pub online: bool,
+    pub status: Status,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
