@@ -4,7 +4,7 @@ use std::{collections::HashMap, time::Duration};
 
 use domain::{
     Action, AutoTimer, Day, DomainError, IssueId, IssueType, Priority, ProjectId, StatusCategory,
-    TITLE_MAX, Target, WorkflowStateId, can, issue_title,
+    TITLE_MAX, Target, WorkflowStateId, can, is_late, issue_title,
 };
 use gpui_kit::{
     AnyElement, ClickEvent, Div, Easing, FocusHandle, FontWeight, KeyboardButton,
@@ -20,8 +20,9 @@ use super::{
         LogTime, PickAssignee, PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone,
         PickParent, PickPriority, PickStart, PickStatus, ToggleDone, ToggleTimer, Workspace,
         panel::{Property, priority_label},
+        people::clock,
         picker::Value,
-        planning::{date_text, issue_key, today},
+        planning::{date_text, day_and_minute, issue_key, today},
     },
     Kind, Target as Line,
 };
@@ -84,6 +85,8 @@ pub(super) struct Task {
     look: StatusLook,
     pub(super) priority: Priority,
     due: Option<Day>,
+    /// The time it is due on that day, in minutes after midnight.
+    minute: Option<u16>,
     pub(super) done: bool,
     /// My timer runs on it.
     running: bool,
@@ -101,6 +104,7 @@ impl Task {
             look: StatusLook::of(mine.state),
             priority: mine.issue.priority,
             due: mine.issue.due,
+            minute: mine.issue.due_minute,
             done: !mine.is_open(),
             running: model
                 .running_timer()
@@ -109,12 +113,12 @@ impl Task {
     }
 
     /// "WEB-2 Soon, Website, Today, tracking", as a screen reader says the row.
-    pub(super) fn label(&self, today: Day) -> String {
+    pub(super) fn label(&self, now: (Day, u16)) -> String {
         let mut parts = vec![format!("{} {}", self.key, self.title), self.project.clone()];
         if self.done {
             parts.push("done".to_owned());
         } else if self.due.is_some() {
-            parts.push(due_label(self.due, self.done, today));
+            parts.push(due_label((self.due, self.minute), self.done, now));
         }
         if self.running {
             parts.push("tracking".to_owned());
@@ -132,23 +136,30 @@ impl Task {
 }
 
 /// "Overdue", "Today", "Tomorrow", "Dec 18" or "No date"; a done task says its date
-/// (`dueL`, `Dashboard.dc.html:200`).
-pub(in crate::views) fn due_label(due: Option<Day>, done: bool, today: Day) -> String {
+/// (`dueL`, `Dashboard.dc.html:200`). Due at a time today, it says that: "5:00 pm".
+pub(in crate::views) fn due_label(
+    (due, minute): (Option<Day>, Option<u16>),
+    done: bool,
+    now: (Day, u16),
+) -> String {
+    let today = now.0;
     match due {
         None => "No date".to_owned(),
         Some(due) if done => date_text(due, today),
-        Some(due) if due < today => "Overdue".to_owned(),
-        Some(due) if due == today => "Today".to_owned(),
+        Some(due) if is_late(due, minute, now) => "Overdue".to_owned(),
+        Some(due) if due == today => minute.map_or_else(|| "Today".to_owned(), clock),
         Some(due) if due == today.plus(1) => "Tomorrow".to_owned(),
         Some(due) => date_text(due, today),
     }
 }
 
 /// A due date's colour and weight (`dueFg`, `dueW`; `Dashboard.dc.html:276`).
-fn due_tone(task: &Task, today: Day, page: &tokens::PageColors) -> (Rgba, FontWeight) {
+fn due_tone(task: &Task, now: (Day, u16), page: &tokens::PageColors) -> (Rgba, FontWeight) {
     match task.due {
-        Some(due) if !task.done && due < today => (page.bad_fg, FontWeight::MEDIUM),
-        Some(due) if !task.done && due == today => (page.warn_fg, FontWeight::MEDIUM),
+        Some(due) if !task.done && is_late(due, task.minute, now) => {
+            (page.bad_fg, FontWeight::MEDIUM)
+        }
+        Some(due) if !task.done && due == now.0 => (page.warn_fg, FontWeight::MEDIUM),
         Some(_) if !task.done => (page.tx3, FontWeight::NORMAL),
         _ => (page.mu, FontWeight::NORMAL),
     }
@@ -322,12 +333,12 @@ fn title(task: &Task, page: &tokens::PageColors) -> Div {
 /// The due date, right-aligned in 86 px; it opens the due picker.
 pub(super) fn due(
     task: &Task,
-    today: Day,
+    now: (Day, u16),
     page: &tokens::PageColors,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
-    let (ink, weight) = due_tone(task, today, page);
-    let text = due_label(task.due, task.done, today);
+    let (ink, weight) = due_tone(task, now, page);
+    let text = due_label((task.due, task.minute), task.done, now);
     let label = format!("Due {text}. Change due date");
     pick("due", task, label, Property::Due, page, cx)
         .w(px(86.))
@@ -392,12 +403,12 @@ fn row(
     window: &Window,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    let (page, today, id) = (tokens::page(p.mode), today(), task.id);
+    let (page, now, id) = (tokens::page(p.mode), day_and_minute(), task.id);
     let group = SharedString::from(format!("task-row-{id}"));
     let inner = div()
         .id(SharedString::from(format!("mine-issue-{id}")))
         .role(Role::ListItem)
-        .aria_label(task.label(today))
+        .aria_label(task.label(now))
         .track_focus(focus)
         .size_full()
         // The clear frame turns into the focus ring.
@@ -431,7 +442,7 @@ fn row(
         .child(status(task, &page, cx))
         .child(title(task, &page))
         .when(fit.wide, |row| row.child(project(task, &page, p.accent)))
-        .child(due(task, today, &page, cx).when(!fit.wide, Styled::w_auto))
+        .child(due(task, now, &page, cx).when(!fit.wide, Styled::w_auto))
         .child(timer(task, &group, focus.is_focused(window), &page, cx));
     div()
         .group(group)

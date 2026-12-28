@@ -9,7 +9,7 @@ use gpui_kit::{Div, FontWeight, Rgba, Role, SharedString, Stateful, Window, div,
 use super::{
     super::{
         Workspace,
-        planning::{WEEKDAYS, date_text, weekday},
+        planning::{WEEKDAYS, date_text, due_now, weekday},
     },
     task::Mine,
     work::{Shown, Work},
@@ -96,7 +96,7 @@ impl Plan {
                 let pieces = due.map(|task| Piece {
                     name: task.issue.title.clone().into(),
                     colour: Some(task.project.color.clone()),
-                    late: task.issue.due.is_some_and(|due| due < today),
+                    late: due_now(task.issue).is_some_and(|due| due < today),
                     amount: size(task),
                 });
                 (day, cut(pieces.collect()))

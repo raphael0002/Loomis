@@ -17,7 +17,7 @@ impl View<'_> {
         let mine: Vec<_> = self
             .model
             .mine()
-            .filter_map(|issue| Some((self.category(issue)?, issue.due)))
+            .filter_map(|issue| Some((self.category(issue)?, self.due_now(issue))))
             .collect();
         let counts = home_counts(&mine, self.today);
         let me = self.model.member(self.model.me());

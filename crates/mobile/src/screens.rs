@@ -5,7 +5,7 @@ use client::{Hit, Model, Unread};
 use domain::{
     Action, ChannelId, Day, DueGroup as Due, Health, IssueId, MembershipStatus, ProjectId,
     REACTIONS, StatusCategory, Target, UserId, WorkflowStateId, can, can_create_project,
-    can_track_time, health, leaf_progress, progress_percent, progress_step, shown_health,
+    can_track_time, due_as, health, leaf_progress, progress_percent, progress_step, shown_health,
 };
 use protocol::{IssueRow, LabelRow, MessageRow, ProjectRow, StateRow};
 
@@ -35,6 +35,8 @@ const HITS: usize = 30;
 pub(crate) struct View<'a> {
     pub(crate) model: &'a Model,
     pub(crate) today: Day,
+    /// Minutes since midnight.
+    minute: u16,
     states: HashMap<WorkflowStateId, &'a StateRow>,
     slots: HashMap<UserId, usize>,
     /// Each parent's sub-tasks, finished and counted.
@@ -63,9 +65,11 @@ impl<'a> View<'a> {
                 *sums = (sums.0 + done, sums.1 + counted);
             }
         }
+        let (today, minute) = model.day_and_minute();
         Self {
             model,
-            today: model.today(),
+            today,
+            minute,
             states,
             slots: users.into_iter().zip(0..).collect(),
             subtasks,
@@ -185,6 +189,15 @@ impl<'a> View<'a> {
         tasks
     }
 
+    /// Late from the minute it was due, when it was due at one.
+    fn due_group(&self, issue: &IssueRow) -> Due {
+        Due::of(self.due_now(issue), self.today)
+    }
+
+    fn due_now(&self, issue: &IssueRow) -> Option<Day> {
+        due_as(issue.due, issue.due_minute, (self.today, self.minute))
+    }
+
     fn task(&self, issue: &IssueRow) -> Option<Task> {
         let project = self.model.project(issue.project)?;
         let state = self.states.get(&issue.state)?;
@@ -205,7 +218,8 @@ impl<'a> View<'a> {
                 .map(label)
                 .collect(),
             due: issue.due,
-            due_group: due_group(issue.due, self.today),
+            due_minute: issue.due_minute,
+            due_group: due(self.due_group(issue)),
             estimate: issue.estimate,
             subtasks: progress(done, total),
             can_edit,
@@ -229,7 +243,14 @@ impl<'a> View<'a> {
             .mine()
             .filter(|issue| !issue.triage && !self.finished(issue))
             .collect();
-        tasks.sort_by_key(|issue| (issue.due.is_none(), issue.due, issue.id));
+        tasks.sort_by_key(|issue| {
+            (
+                issue.due.is_none(),
+                issue.due,
+                issue.due_minute.unwrap_or(u16::MAX),
+                issue.id,
+            )
+        });
         tasks
     }
 
@@ -247,7 +268,7 @@ impl<'a> View<'a> {
                 group: due(group),
                 tasks: open
                     .iter()
-                    .filter(|issue| Due::of(issue.due, self.today) == group)
+                    .filter(|issue| self.due_group(issue) == group)
                     .filter_map(|issue| self.task(issue))
                     .collect(),
             })
@@ -499,10 +520,6 @@ fn progress(done: u32, total: u32) -> Progress {
         total,
         percent: progress_percent(done, total),
     }
-}
-
-fn due_group(day: Option<Day>, today: Day) -> DueGroup {
-    due(Due::of(day, today))
 }
 
 fn due(group: Due) -> DueGroup {

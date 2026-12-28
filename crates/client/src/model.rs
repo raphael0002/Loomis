@@ -578,18 +578,25 @@ impl Model {
 
     /// The day it is on the workspace's clock, as everyone in it counts days.
     pub fn today(&self) -> Day {
+        self.day_and_minute().0
+    }
+
+    /// [`Self::today`] and the minutes since its midnight.
+    pub fn day_and_minute(&self) -> (Day, u16) {
         let now = crate::now_ms();
         let local = jiff::Timestamp::from_millisecond(now)
             .and_then(|at| at.in_tz(self.time_zone()))
             .ok()
             .and_then(|at| {
-                Day::from_ymd(
+                let day = Day::from_ymd(
                     at.year().into(),
                     u32::try_from(at.month()).ok()?,
                     u32::try_from(at.day()).ok()?,
-                )
+                )?;
+                let minute = u16::from(at.hour().unsigned_abs()) * 60;
+                Some((day, minute + u16::from(at.minute().unsigned_abs())))
             });
-        local.unwrap_or_else(|| Day::from_ms(now))
+        local.unwrap_or_else(|| (Day::from_ms(now), 0))
     }
 
     /// The workspace's name and sign-in rules; `None` until a server that sends them did.
@@ -838,6 +845,10 @@ impl Model {
             milestone: patch.milestone.map(|_| Set::from_option(was.milestone)),
             labels: patch.labels.as_ref().map(|_| was.labels.clone()),
             due: (ends || patch.due.is_some()).then(|| Set::from_option(was.due)),
+            // Clearing the date took the time with it.
+            due_minute: (patch.due_minute.is_some()
+                || (patch.due == Some(Set::Clear) && was.due_minute.is_some()))
+            .then(|| Set::from_option(was.due_minute)),
             start: (starts || patch.start.is_some()).then(|| Set::from_option(was.start)),
             estimate: patch.estimate.map(|_| Set::from_option(was.estimate)),
             cycle: patch.cycle.map(|_| Set::from_option(was.cycle)),
@@ -1429,6 +1440,7 @@ fn apply_create_issue(rows: &mut Rows, op: &Op) {
         cycle: None,
         labels: Vec::new(),
         due: None,
+        due_minute: None,
         start: None,
         estimate: None,
         logged_minutes: 0,

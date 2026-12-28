@@ -891,24 +891,7 @@ impl Desk {
     /// `None` when the answer comes later.
     fn call(&mut self, id: i64, call: Call) -> Option<Answer> {
         match call {
-            Call::Providers { server } => {
-                let site = match self.site(&server) {
-                    Ok(site) => site,
-                    Err(error) => return Some(Err(error)),
-                };
-                let mail = self.mail.clone();
-                self.runtime.spawn(async move {
-                    let answer = match site.auth.providers().await {
-                        Ok(providers) => done(providers),
-                        Err(_) => Err(format!(
-                            "No answer from {}. Check the address and your connection.",
-                            site.server
-                        )),
-                    };
-                    let _ = mail.send(Mail::Answer(id, answer));
-                });
-                None
-            }
+            Call::Providers { server } => self.providers(id, &server).err().map(Err),
             Call::SignIn { server, provider } => self.sign_in(id, &server, provider).err().map(Err),
             Call::CancelSignIn => {
                 if let Some((waiting, task)) = self.signing_in.take() {
@@ -992,6 +975,22 @@ impl Desk {
             } => self.moderate(id, channel, user, action).err().map(Err),
             other => Some(self.act(other)),
         }
+    }
+
+    fn providers(&self, id: i64, server: &str) -> Result<(), String> {
+        let site = self.site(server)?;
+        let mail = self.mail.clone();
+        self.runtime.spawn(async move {
+            let answer = match site.auth.providers().await {
+                Ok(providers) => done(providers),
+                Err(_) => Err(format!(
+                    "No answer from {}. Check the address and your connection.",
+                    site.server
+                )),
+            };
+            let _ = mail.send(Mail::Answer(id, answer));
+        });
+        Ok(())
     }
 
     /// Rings people, stops that, or answers a ring; the server's word is awaited beside this
@@ -1422,18 +1421,7 @@ impl Desk {
                 self.mutate(ops)?;
                 done(task)
             }
-            Call::ReactMessage { id, emoji, on } => {
-                let call = Call::ReactMessage {
-                    id,
-                    emoji: emoji.clone(),
-                    on,
-                };
-                let ops = ops(&live.engine, call)?;
-                if on {
-                    live.engine.used_emoji(&emoji);
-                }
-                self.edit(ops)
-            }
+            Call::ReactMessage { id, emoji, on } => self.react(id, &emoji, on),
             Call::Undo => {
                 let step = self.undo.last().ok_or("Nothing to undo.")?.clone();
                 self.mutate(step)?;
@@ -1465,6 +1453,20 @@ impl Desk {
                 self.edit(ops)
             }
         }
+    }
+
+    fn react(&mut self, id: MessageId, emoji: &str, on: bool) -> Answer {
+        let live = self.live.as_ref().ok_or(SIGN_IN)?;
+        let call = Call::ReactMessage {
+            id,
+            emoji: emoji.to_owned(),
+            on,
+        };
+        let ops = ops(&live.engine, call)?;
+        if on {
+            live.engine.used_emoji(emoji);
+        }
+        self.edit(ops)
     }
 
     fn switch(&mut self, to: WorkspaceId) -> Answer {

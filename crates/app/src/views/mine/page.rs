@@ -16,7 +16,7 @@ use super::{
         home::{empty, glow, overdue_note, strip, tasks_text},
         list,
         panel::Property,
-        planning::today,
+        planning::{day_and_minute, today},
         project_header::{self, Fit},
         view_bar,
     },
@@ -351,7 +351,7 @@ fn compose_bar(
         let row = model.project(compose.project)?;
         (row.name.clone(), theme::hex(&row.color, p.accent))
     };
-    let due = super::task::due_label(compose.due, false, today());
+    let due = super::task::due_label((compose.due, None), false, day_and_minute());
     let focused = compose.field.read(cx).focus_handle(cx).is_focused(window);
     let place = |kind: Kind, button: Stateful<Div>, cx: &mut Context<Workspace>| {
         div()

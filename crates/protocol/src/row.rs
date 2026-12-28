@@ -186,6 +186,9 @@ pub struct IssueRow {
     pub labels: Vec<LabelId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<Day>,
+    /// Minutes after midnight on `due`, on the workspace's clock; never without `due`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_minute: Option<u16>,
     /// When work starts; the timeline's bar runs from here to due.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<Day>,

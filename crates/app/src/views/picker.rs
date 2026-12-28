@@ -23,6 +23,8 @@ use gpui_kit::{
 
 use crate::{icons::Icon, theme, ui};
 
+pub(super) mod dates;
+
 actions!(picker, [Up, Down]);
 
 /// Bound as "Picker > Input" so ↑/↓ reach the list while the filter field has focus.
@@ -46,6 +48,8 @@ pub(super) enum Value {
     Cycle(Option<CycleId>),
     Start(Option<Day>),
     Due(Option<Day>),
+    /// The time it is due on its day, in minutes after midnight.
+    DueTime(Option<u16>),
     Estimate(Option<u16>),
     /// A time to log, in minutes.
     Minutes(u16),
@@ -94,6 +98,8 @@ pub(super) struct Typed {
 
 pub(super) enum PickerEvent {
     Picked(Value),
+    /// As `Picked`, with the picker staying open for more.
+    Kept(Value),
     /// The typed-text option: the query as typed.
     Typed(String),
     /// A click outside: the picker closes and focus goes back where it was.
@@ -117,6 +123,7 @@ pub(super) struct Picker {
     faces: HashMap<UserId, ui::Face>,
     /// That option for the current query.
     offer: Option<SharedString>,
+    dates: Option<dates::Dates>,
     query: Entity<InputState>,
     /// Keeps the highlighted option in view.
     scroll: ScrollHandle,
@@ -152,6 +159,7 @@ impl Picker {
             typed: None,
             faces: HashMap::new(),
             offer: None,
+            dates: None,
             query,
             scroll,
             _events: events,
@@ -181,6 +189,21 @@ impl Picker {
         self.query
             .update(cx, |query, cx| query.set_value(text, window, cx));
         self
+    }
+
+    pub(super) const fn width(&self) -> f32 {
+        if self.dates.is_some() {
+            dates::WIDTH
+        } else {
+            WIDTH
+        }
+    }
+
+    /// Whether days and a time are saved as they are picked, so leaving is all that is left.
+    fn saves(&self) -> bool {
+        self.dates
+            .as_ref()
+            .is_some_and(|dates| dates.time.is_some())
     }
 
     /// Rows a keyboard can reach: the matches, then the typed option.
@@ -295,8 +318,43 @@ fn swatch(value: Value, p: &theme::Palette) -> Option<gpui_kit::Div> {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(cx);
+        let list = self.list(&p, cx);
+        let panel = ui::popover(&p)
+            .id("picker")
+            .debug_selector(|| "picker".to_owned())
+            .key_context(if self.dates.is_some() {
+                dates::KEYS
+            } else {
+                CONTEXT
+            })
+            .on_action(cx.listener(|this, _: &Up, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &Down, _, cx| this.step(1, cx)))
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                this.take_typed_time(window, cx);
+                cx.emit(PickerEvent::ClickedAway);
+            }))
+            .w(px(self.width()))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .p_2()
+                    .border_b_1()
+                    .border_color(p.border)
+                    .child(Input::new(&self.query).aria_label("Filter")),
+            )
+            .child(div().flex().child(list).children(self.month(window, cx)))
+            .children(self.time_row(cx))
+            .children(self.footer(&p, cx));
+        self.go_round(panel, cx)
+    }
+}
+
+impl Picker {
+    /// What can be picked, or typed.
+    fn list(&self, p: &theme::Palette, cx: &mut Context<Self>) -> gpui_kit::Div {
         let options: Vec<_> = self
             .shown
             .iter()
@@ -348,36 +406,24 @@ impl Render for Picker {
                         ))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| this.choose(index, cx)))
-                    .when_some(checked, |option, checked| option.child(tick(checked, &p)))
+                    .when_some(checked, |option, checked| option.child(tick(checked, p)))
                     .when_some(choice.icon, |option, look| {
                         option.child(theme::status_icon(("icon", index), look, cx))
                     })
-                    .children(swatch(choice.value, &p))
-                    .children(self.lead(choice, &p))
+                    .children(swatch(choice.value, p))
+                    .children(self.lead(choice, p))
                     .child(div().flex_1().truncate().child(choice.label.clone()))
                     .when_some(choice.detail, |option, detail| {
                         option.child(div().text_color(p.text_muted).child(detail))
                     })
             })
             .collect();
-        let offer = self.offer_row(&p, cx);
-        ui::popover(&p)
-            .id("picker")
-            .debug_selector(|| "picker".to_owned())
-            .key_context(CONTEXT)
-            .on_action(cx.listener(|this, _: &Up, _, cx| this.step(-1, cx)))
-            .on_action(cx.listener(|this, _: &Down, _, cx| this.step(1, cx)))
-            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(PickerEvent::ClickedAway)))
-            .w(px(WIDTH))
+        let offer = self.offer_row(p, cx);
+        div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .p_2()
-                    .border_b_1()
-                    .border_color(p.border)
-                    .child(Input::new(&self.query).aria_label("Filter")),
-            )
             .child(
                 div()
                     .id("options")
@@ -391,15 +437,12 @@ impl Render for Picker {
                     .children(options)
                     .children(offer)
                     .when(self.rows() == 0 && !self.only_hint(), |list| {
-                        list.child(no_match(&p))
+                        list.child(no_match(p))
                     }),
             )
-            .children(self.hint_row(&p))
-            .children(self.footer(&p, cx))
+            .children(self.hint_row(p))
     }
-}
 
-impl Picker {
     /// The face before a person's name, or the glyph before Invite.
     fn lead(&self, choice: &Choice, p: &theme::Palette) -> Option<gpui_kit::Div> {
         match choice.value {
@@ -443,6 +486,14 @@ impl Picker {
         let confirm = if self.checked.is_some() {
             ui::text_button("picker-confirm", "Done")
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(super::Dismiss), cx))
+        } else if self.saves() && self.offer.is_none() {
+            ui::text_button("picker-confirm", "Done").on_click(cx.listener(
+                |this, _, window, cx| {
+                    if this.take_typed_time(window, cx) {
+                        window.dispatch_action(Box::new(super::Dismiss), cx);
+                    }
+                },
+            ))
         } else {
             self.typed.as_ref()?;
             let label = self.offer.clone().unwrap_or_else(|| "Confirm".into());
@@ -461,7 +512,7 @@ impl Picker {
                 .flex()
                 .justify_end()
                 .gap_2()
-                .child(
+                .children((!self.saves()).then(|| {
                     ui::text_button("picker-cancel", "Cancel")
                         .debug_selector(|| "picker-cancel".to_owned())
                         .outline()
@@ -469,8 +520,8 @@ impl Picker {
                         .tab_stop(false)
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(super::Dismiss), cx);
-                        }),
-                )
+                        })
+                }))
                 .child(
                     confirm
                         .debug_selector(|| "picker-confirm".to_owned())

@@ -68,7 +68,11 @@ impl View<'_> {
                     self.first(message.author)
                 },
                 mine: message.author == self.model.me(),
-                text: self.said(message),
+                text: if message.call.is_some() {
+                    short_call(&self.said(message))
+                } else {
+                    self.said(message)
+                },
                 created_ms: message.created_ms,
             }),
             unread: unread.map_or(0, |unread| unread.messages.max(unread.to_me)),
@@ -499,6 +503,12 @@ impl View<'_> {
             }
         })
     }
+}
+
+/// "Call · 24 minutes", without who was in it.
+fn short_call(said: &str) -> String {
+    let parts: Vec<&str> = said.splitn(3, " · ").take(2).collect();
+    parts.join(" · ")
 }
 
 fn files(files: &[MessageFile]) -> Vec<File> {

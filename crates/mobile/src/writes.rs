@@ -2,9 +2,10 @@
 //! refused here at once, in words.
 use client::{Engine, Model};
 use domain::{
-    Action, Approval, CommentId, DEFAULT_STATES, DomainError, IssueId, IssueType, PlanItem,
-    Priority, ProjectId, READ_BATCH_MAX, SortKey, Span, Visibility, WorkflowStateId, comment_body,
-    done_toggle, issue_title, place, project_name, start_state, suggest_key, valid_key,
+    Action, Approval, CommentId, DEFAULT_STATES, Day, DomainError, IssueId, IssueType, MilestoneId,
+    PlanItem, Priority, ProjectId, READ_BATCH_MAX, SortKey, Span, Visibility, WorkflowStateId,
+    comment_body, done_toggle, issue_title, place, project_name, start_state, suggest_key,
+    valid_key,
 };
 use protocol::{Assignee, IssuePatch, IssueRow, Op, Set};
 use uuid::Uuid;
@@ -113,19 +114,7 @@ pub(crate) fn ops(engine: &Engine, call: Call) -> Result<Vec<Op>, String> {
             })
             .collect(),
         Call::MoveMilestone { id, day } => {
-            let row = model.milestone(id).filter(|row| !row.archived);
-            if !view.may(row.ok_or(GONE)?.project, None, Action::PlanTimeline) {
-                return Err(NOT_ALLOWED.into());
-            }
-            let to = Span {
-                start: day,
-                end: day,
-            };
-            vec![Op::Reschedule {
-                item: PlanItem::Milestone(id),
-                to: to.checked().map_err(sentence)?,
-                skip_days_off: true,
-            }]
+            vec![move_milestone(&model, &view, id, day)?]
         }
         call @ (Call::SendMessage { .. }
         | Call::EditMessage { .. }
@@ -149,6 +138,22 @@ pub(crate) fn ops(engine: &Engine, call: Call) -> Result<Vec<Op>, String> {
     })
 }
 
+fn move_milestone(model: &Model, view: &View, id: MilestoneId, day: Day) -> Result<Op, String> {
+    let row = model.milestone(id).filter(|row| !row.archived);
+    if !view.may(row.ok_or(GONE)?.project, None, Action::PlanTimeline) {
+        return Err(NOT_ALLOWED.into());
+    }
+    let to = Span {
+        start: day,
+        end: day,
+    };
+    Ok(Op::Reschedule {
+        item: PlanItem::Milestone(id),
+        to: to.checked().map_err(sentence)?,
+        skip_days_off: true,
+    })
+}
+
 fn patch(change: TaskChange) -> Result<IssuePatch, String> {
     let mut patch = IssuePatch::default();
     match change {
@@ -162,6 +167,10 @@ fn patch(change: TaskChange) -> Result<IssuePatch, String> {
         }
         TaskChange::Labels { value } => patch.labels = Some(value),
         TaskChange::Due { value } => patch.due = Some(Set::from_option(value)),
+        TaskChange::DueAt { day, minute } => {
+            patch.due = Some(Set::To(day));
+            patch.due_minute = Some(Set::from_option(minute));
+        }
         TaskChange::Start { value } => patch.start = Some(Set::from_option(value)),
         TaskChange::Estimate { value } => patch.estimate = Some(Set::from_option(value)),
         TaskChange::Archived { value } => patch.archived = Some(value),
@@ -180,6 +189,7 @@ pub(crate) fn create_task(engine: &Engine, call: Call) -> Result<(IssueId, Vec<O
         assignee,
         labels,
         due,
+        due_minute,
         parent,
     } = call
     else {
@@ -204,6 +214,7 @@ pub(crate) fn create_task(engine: &Engine, call: Call) -> Result<(IssueId, Vec<O
             patch: IssuePatch {
                 labels: (!labels.is_empty()).then_some(labels),
                 due: due.map(Set::To),
+                due_minute: due.and(due_minute).map(Set::To),
                 parent: parent.map(Set::To),
                 ..IssuePatch::default()
             },

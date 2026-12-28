@@ -750,6 +750,18 @@ pub(super) fn ago(ms: i64) -> String {
     }
 }
 
+/// The same day twice says that only its time changed.
+fn due_change(old: Option<&str>, new: Option<&str>) -> String {
+    match new.and_then(|day| day.parse().ok()) {
+        Some(_) if new == old => "changed the time it is due".to_owned(),
+        Some(day) => format!(
+            "set the due date to {}",
+            planning::date_text(day, planning::today())
+        ),
+        None => "removed the due date".to_owned(),
+    }
+}
+
 /// ("Ada", "moved it from Todo to In progress"); `None` for fields from a newer server.
 fn activity_text(model: &client::Model, row: &ActivityRow) -> Option<(String, String)> {
     let actor = row.actor.map_or_else(
@@ -838,13 +850,7 @@ fn activity_text(model: &client::Model, row: &ActivityRow) -> Option<(String, St
             Some(_) => "moved it to a new cycle".to_owned(),
             None => "took it out of the cycle".to_owned(),
         },
-        ActivityField::Due => match new.and_then(|day| day.parse().ok()) {
-            Some(day) => format!(
-                "set the due date to {}",
-                planning::date_text(day, planning::today())
-            ),
-            None => "removed the due date".to_owned(),
-        },
+        ActivityField::Due => due_change(old, new),
         ActivityField::Estimate => match new.and_then(|points| points.parse().ok()) {
             Some(points) => format!("estimated it at {}", planning::points_text(points)),
             None => "removed the estimate".to_owned(),

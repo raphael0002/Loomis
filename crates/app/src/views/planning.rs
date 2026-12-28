@@ -5,8 +5,8 @@ use std::cell::RefCell;
 use crate::scale::px;
 use domain::{
     Action, CYCLE_DAYS_MAX, CycleId, CyclePhase, Day, IssueId, LabelId, MilestoneId, SortKey,
-    Target, can, can_purge, creates_cycle, cycle_dates, estimate, issue_labels, label_name,
-    milestone_name, parse_dates, phase,
+    Target, can, can_purge, creates_cycle, cycle_dates, due_as, estimate, is_late, issue_labels,
+    label_name, milestone_name, parse_dates, phase,
 };
 use gpui_kit::{SharedString, Window, div, prelude::*};
 use protocol::{AttachTo, CycleRow, IssuePatch, IssueRow, Op, Set};
@@ -119,9 +119,40 @@ pub(super) fn morning_after(now_ms: i64) -> i64 {
     ms_at(day_at(now_ms).plus(1), MORNING).unwrap_or(now_ms + DAY_MS)
 }
 
+/// The day of a time given alone: today, or tomorrow once it has passed.
+pub(super) fn next_day_at(minute: u16) -> Day {
+    let (today, now) = day_and_minute();
+    today.plus(i32::from(minute <= now))
+}
+
+/// The day a task's due date counts as right now, see [`due_as`].
+pub(super) fn due_now(issue: &IssueRow) -> Option<Day> {
+    due_as(issue.due, issue.due_minute, day_and_minute())
+}
+
 /// Now in the workspace's time zone; this computer's before the first sync.
 pub(super) fn now() -> jiff::ZonedDateTime {
     zoned(jiff::Timestamp::from_millisecond(client::now_ms()).unwrap_or_default())
+}
+
+/// Today and the minutes since its midnight, on the workspace's clock.
+pub(super) fn day_and_minute() -> (Day, u16) {
+    let now = now();
+    let minute = i32::from(now.hour()) * 60 + i32::from(now.minute());
+    (
+        day_of(&now).unwrap_or_else(today),
+        u16::try_from(minute).unwrap_or_default(),
+    )
+}
+
+/// "Jan 15", or "Jan 15, 5:00 pm" when it is due at a time.
+pub(super) fn due_text(due: (Day, Option<u16>), today: Day) -> String {
+    let (day, minute) = due;
+    let day = date_text(day, today);
+    match minute {
+        Some(minute) => format!("{day}, {}", super::people::clock(minute)),
+        None => day,
+    }
 }
 
 /// "09:05": the workspace's wall clock at `ms` (since 1970); empty if it can't be read.
@@ -207,9 +238,10 @@ pub(super) fn day_text(day: Day, today: Day) -> String {
 
 /// How far off a due date is, as the sheet says it beside the date, and whether that is late:
 /// "Completed" once the work is closed, else "Due today", "In 3 days" or "Overdue by 1 day"
-/// (`Main.dc.html:436`).
-pub(super) fn due_note(due: Day, today: Day, closed: bool) -> (String, bool) {
-    let left = due.days() - today.days();
+/// (`Main.dc.html:436`). Due at a time, it is overdue from that minute on.
+pub(super) fn due_note(due: (Day, Option<u16>), now: (Day, u16), closed: bool) -> (String, bool) {
+    let left = due.0.days() - now.0.days();
+    let late = is_late(due.0, due.1, now) && !closed;
     let days = |n: i32| {
         if n == 1 {
             "1 day".to_owned()
@@ -219,11 +251,12 @@ pub(super) fn due_note(due: Day, today: Day, closed: bool) -> (String, bool) {
     };
     let note = match left {
         _ if closed => "Completed".to_owned(),
+        0 if late => "Overdue".to_owned(),
         0 => "Due today".to_owned(),
         left if left < 0 => format!("Overdue by {}", days(-left)),
         left => format!("In {}", days(left)),
     };
-    (note, left < 0 && !closed)
+    (note, late)
 }
 
 /// A sprint as the sheet names it: "Sprint 14 · Dec 7 – 20", or "Sprint 15 · Dec 21 – Jan 3"
@@ -948,6 +981,7 @@ impl Workspace {
                 offer: std::rc::Rc::new(offer_target),
                 hint: "Or type a date as YYYY-MM-DD.",
             })
+            .dated(target, Value::Due, cx)
         });
     }
 

@@ -773,6 +773,9 @@ pub struct IssuePatch {
     pub labels: Option<Vec<LabelId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<Set<Day>>,
+    /// Minutes after midnight on the workspace's clock. Clearing `due` clears it too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_minute: Option<Set<u16>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<Set<Day>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -27,7 +27,7 @@ use super::{
         menu::Menu,
         panel::{Property, priority_label},
         picker::Value,
-        planning::{date_text, issue_key, today},
+        planning::{date_text, day_and_minute, due_now, issue_key, today},
         refused,
     },
     Kind as Screen,
@@ -135,7 +135,8 @@ pub(in crate::views) struct Work {
     aside: (Board, IssueList),
     shown: Shown,
     /// What `shown` was read for: the model's version, the layout and the view.
-    read: Option<(u64, Layout, View)>,
+    /// With the time, as a task gets late at its minute.
+    read: Option<(u64, Layout, View, (Day, u16))>,
     /// Bumped when the view changes, so the board and list start at the top again.
     rev: u64,
     pub(super) compose: Option<Compose>,
@@ -242,7 +243,7 @@ fn rank<'a>(sort: Sort, open: bool, issue: &IssueRow, project: &'a str) -> Rank<
 /// The key a task falls under.
 fn key_of(task: &Mine, by: By, today: Day) -> GroupKey {
     match by {
-        By::Due => GroupKey::Due(DueGroup::of(task.issue.due, today)),
+        By::Due => GroupKey::Due(DueGroup::of(due_now(task.issue), today)),
         By::Status => GroupKey::Stage(StatusLook::of(task.state)),
         By::Project => GroupKey::Project(task.project.id),
         By::Priority => GroupKey::Priority(task.issue.priority),
@@ -407,7 +408,8 @@ impl Workspace {
     pub(super) fn refresh_work(&mut self, cx: &App) {
         // Before the model, so a write in between is read next time.
         let version = self.engine.watch().borrow().version;
-        let today = today();
+        let clock = day_and_minute();
+        let today = clock.0;
         let Some(work) = self.work_mut() else {
             return;
         };
@@ -422,15 +424,15 @@ impl Workspace {
             day: work.day,
             today,
         };
-        let now = (version, layout, view);
+        let now = (version, layout, view, clock);
         let read = (work.read.as_ref() != Some(&now)).then(|| self.read_work(&now.2, layout));
         let Some(work) = self.mine.as_mut().and_then(|mine| mine.work.as_mut()) else {
             return;
         };
-        let built = |rev| (version, None, rev, now.2.today);
+        let built = |rev| (version, None, rev, clock);
         let built = if let Some(shown) = read {
             work.shown = shown;
-            if work.read.as_ref().is_none_or(|(.., was)| *was != now.2) {
+            if work.read.as_ref().is_none_or(|was| was.2 != now.2) {
                 work.rev += 1;
             }
             let built = built(work.rev);
@@ -454,7 +456,7 @@ impl Workspace {
         open.sort_unstable_by_key(|task| (task.issue.due, task.issue.number, task.issue.id));
         for task in &open {
             let review = StatusLook::of(task.state).review;
-            let (due, points) = (task.issue.due, task.issue.estimate);
+            let (due, points) = (due_now(task.issue), task.issue.estimate);
             load.add(task.state.category, review, due, points, view.today);
             projects.insert(task.project.id);
         }
@@ -610,11 +612,14 @@ impl Workspace {
             };
             match key {
                 GroupKey::Due(group) => {
+                    let date = group.date(today);
                     let patch = IssuePatch {
-                        due: Some(group.date(today).map_or(Set::Clear, Set::To)),
+                        due: Some(date.map_or(Set::Clear, Set::To)),
+                        // Late today, it is on time again only without that time.
+                        due_minute: (date.is_some() && date == issue.due).then_some(Set::Clear),
                         ..IssuePatch::default()
                     };
-                    let moves = DueGroup::of(issue.due, today) != group;
+                    let moves = DueGroup::of(due_now(issue), today) != group;
                     return Ok(moves.then_some(Op::UpdateIssue { id, patch }));
                 }
                 GroupKey::Stage(stage) => {

@@ -27,6 +27,7 @@ mod palette;
 mod panel;
 mod people;
 mod picker;
+use picker::dates;
 mod pins;
 mod planning;
 pub(crate) use planning::moment;
@@ -265,6 +266,16 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", FocusPrevious, Some("SettingsDialog > Input")),
         KeyBinding::new("up", picker::Up, Some("Picker > Input")),
         KeyBinding::new("down", picker::Down, Some("Picker > Input")),
+        KeyBinding::new("tab", FocusNext, Some("Dates > Input")),
+        KeyBinding::new("shift-tab", FocusPrevious, Some("Dates > Input")),
+        KeyBinding::new("left", dates::DayBefore, Some(dates::DAYS)),
+        KeyBinding::new("right", dates::DayAfter, Some(dates::DAYS)),
+        KeyBinding::new("up", dates::WeekBefore, Some(dates::DAYS)),
+        KeyBinding::new("down", dates::WeekAfter, Some(dates::DAYS)),
+        KeyBinding::new("pageup", dates::MonthBefore, Some(dates::DAYS)),
+        KeyBinding::new("pagedown", dates::MonthAfter, Some(dates::DAYS)),
+        KeyBinding::new("enter", dates::TakeDay, Some(dates::DAYS)),
+        KeyBinding::new("space", dates::TakeDay, Some(dates::DAYS)),
         KeyBinding::new("up", mention::Up, Some("Mention > Input")),
         KeyBinding::new("down", mention::Down, Some("Mention > Input")),
         KeyBinding::new("enter", mention::Choose, Some("Mention > Input")),
@@ -447,7 +458,7 @@ impl Workspace {
     fn follow_window(window: &mut Window, cx: &mut Context<Self>) {
         // Messages count as read only in front.
         cx.observe_window_activation(window, |this, window, cx| {
-            this.offer_update(window, cx);
+            this.offer_update_between(window, cx);
             cx.notify();
         })
         .detach();
@@ -458,6 +469,18 @@ impl Workspace {
         .detach();
         let this = cx.weak_entity();
         cx.on_release(move |_, cx| tray::forget(&this, cx)).detach();
+        // What is due gets late, and a day ends, also while nothing else happens.
+        cx.spawn(async move |this, cx| {
+            loop {
+                let into = client::now_ms().rem_euclid(60_000);
+                let left = Duration::from_millis(u64::try_from(60_020 - into).unwrap_or(60_000));
+                cx.background_executor().timer(left).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Someone closes the window; whether Loomis goes on without it. A call then moves to its small
@@ -466,6 +489,7 @@ impl Workspace {
         if !self.prefs.stays() {
             return false;
         }
+        self.close_showing(cx);
         self.minimised(true, window, cx);
         // It is told again if it could not be kept.
         if self.prefs.tell_stays().unwrap_or(true) {
@@ -1756,7 +1780,7 @@ fn refused_edit(model: &client::Model, op: &Op, id: IssueId) -> Option<&'static 
     };
     if can(&actor, Action::EditIssue, &target) {
         let dates = matches!(op, Op::UpdateIssue { patch, .. }
-            if patch.due.is_some() || patch.start.is_some());
+            if patch.due.is_some() || patch.due_minute.is_some() || patch.start.is_some());
         return (dates && !can(&actor, Action::PlanTimeline, &target))
             .then_some("You can't change dates in this project.");
     }
@@ -2127,7 +2151,7 @@ impl Render for Workspace {
             .children(sprints::change::layer(self, cx))
             .children(people::forms::layer(self, window, cx))
             .children(files::layer(self, window, cx))
-            .children(self.picker.as_ref().map(|picker| picker.layer(window)))
+            .children(self.picker.as_ref().map(|picker| picker.layer(window, cx)))
             .children(
                 self.palette
                     .as_ref()

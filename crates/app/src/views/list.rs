@@ -8,7 +8,7 @@ use client::Engine;
 use domain::{
     BulkMove, DueGroup, Grouping, IssueId, MembershipStatus, MilestoneId, Order, Priority,
     ProjectId, Ranked, StatusCategory, UserId, WorkflowStateId, bulk_target, can_create_project,
-    priority_rank,
+    is_late, priority_rank,
 };
 use gpui_kit::{
     AnyElement, Div, DragMoveEvent, ElementId, FocusHandle, FontWeight, ListAlignment, ListOffset,
@@ -170,7 +170,7 @@ pub(super) struct Group {
 
 /// What the rows or cards were built for: the model's version, the project (none for My tasks),
 /// the view's revision and the day.
-pub(super) type Built = (u64, Option<ProjectId>, u64, domain::Day);
+pub(super) type Built = (u64, Option<ProjectId>, u64, (domain::Day, u16));
 
 /// What a row or card says of its project on a page that shows several.
 #[derive(Clone)]
@@ -278,7 +278,8 @@ struct Lookup {
     names: HashMap<UserId, SharedString>,
     slots: HashMap<UserId, ui::Face>,
     states: HashMap<WorkflowStateId, (theme::StatusLook, SharedString)>,
-    today: domain::Day,
+    /// Today and the minutes since its midnight.
+    now: (domain::Day, u16),
 }
 
 impl Lookup {
@@ -298,7 +299,7 @@ impl Lookup {
             states: states
                 .map(|s| (s.id, (theme::StatusLook::of(s), s.name.clone().into())))
                 .collect(),
-            today: planning::today(),
+            now: planning::day_and_minute(),
         }
     }
 
@@ -360,8 +361,11 @@ fn line_of(issue: &IssueRow, lookup: &Lookup) -> Line {
     );
     let due = issue.due.map(|day| {
         (
-            planning::long_date(day).into(),
-            day < lookup.today && !closed,
+            match issue.due_minute {
+                Some(_) => planning::due_text((day, issue.due_minute), lookup.now.0).into(),
+                None => planning::long_date(day).into(),
+            },
+            is_late(day, issue.due_minute, lookup.now) && !closed,
         )
     });
     Line {
@@ -549,7 +553,7 @@ impl IssueList {
         view: &ViewState,
     ) {
         let version = engine.watch().borrow().version;
-        let built = (version, Some(project), view.rev, planning::today());
+        let built = (version, Some(project), view.rev, planning::day_and_minute());
         if self.built == Some(built) {
             return;
         }

@@ -761,7 +761,7 @@ impl Write {
         }
         let (before, visibility) = self.editable(id).await?;
         let project = before.project;
-        if patch.due.is_some() || patch.start.is_some() {
+        if patch.due.is_some() || patch.due_minute.is_some() || patch.start.is_some() {
             let (actor, _) = self.in_project(project).await?;
             if !can(&actor, Action::PlanTimeline, &visibility_only(visibility)) {
                 return Err(reject(RejectCode::Forbidden));
@@ -793,6 +793,8 @@ impl Write {
                    milestone_id = CASE WHEN $11 THEN $12 ELSE milestone_id END,
                    due_date = CASE WHEN $13 THEN DATE '1970-01-01' + $14::integer
                                    ELSE due_date END,
+                   due_minute = CASE WHEN $13 AND $14::integer IS NULL THEN NULL
+                                     WHEN $23 THEN $24 ELSE due_minute END,
                    estimate_points = CASE WHEN $15 THEN $16 ELSE estimate_points END,
                    cycle_id = CASE WHEN $17 THEN $18 ELSE cycle_id END,
                    start_date = CASE WHEN $19 THEN DATE '1970-01-01' + $20::integer
@@ -827,6 +829,8 @@ impl Write {
             plan.start.and_then(Set::into_option),
             color.is_some(),
             color.and_then(Set::into_option),
+            plan.due_minute.is_some(),
+            plan.due_minute.and_then(Set::into_option),
         )
         .execute(&mut *self.tx)
         .await?;

@@ -31,7 +31,7 @@ use super::{
         Kind, Target,
         task::{Fit, lines, mine},
     },
-    planning::{self, date_text, today},
+    planning::{self, date_text, due_now, today},
     project_header::{self, avatar_slots},
     reports,
     sprints::kit::Person,
@@ -1029,18 +1029,18 @@ impl Workspace {
         let all = mine(&model);
         let tabs = RANGES.map(|(range, ..)| {
             all.iter()
-                .filter(|o| o.is_open() && range.holds(o.issue.due, today))
+                .filter(|o| o.is_open() && range.holds(due_now(o.issue), today))
                 .count()
         });
         let mut picked: Vec<_> = all
             .iter()
             .filter(|o| o.is_open() || home.listed.contains_key(&o.issue.id))
-            .filter(|o| home.range.holds(o.issue.due, today))
+            .filter(|o| home.range.holds(due_now(o.issue), today))
             .collect();
         picked.sort_by_key(|o| (o.issue.due, &o.project.key, o.issue.number));
         let dues: Vec<_> = all
             .iter()
-            .map(|o| (o.state.category, o.issue.due))
+            .map(|o| (o.state.category, due_now(o.issue)))
             .collect();
         Some(Tasks {
             rows: picked.iter().map(|o| o.issue.id).collect(),

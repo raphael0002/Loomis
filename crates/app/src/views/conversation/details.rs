@@ -16,7 +16,7 @@ use super::{
     super::{
         Workspace, github,
         panel::{Property, priority_label},
-        planning::{date_text, due_note, today},
+        planning::{date_text, day_and_minute, due_note, due_text, today},
         sidebar::control,
         team,
         thread::ago,
@@ -129,8 +129,9 @@ impl Details {
             assignee: talk.assignee.clone(),
             start: row.start.map(|day| date_text(day, today())),
             due: row.due.map(|due| {
-                let (note, late) = due_note(due, today(), closed);
-                (date_text(due, today()), note, late)
+                let due = (due, row.due_minute);
+                let (note, late) = due_note(due, day_and_minute(), closed);
+                (due_text(due, today()), note, late)
             }),
             priority: row.priority,
             estimate: row.estimate,

@@ -603,6 +603,7 @@ pub(crate) struct IssueRecord {
     pub(crate) labels: Vec<Uuid>,
     /// Days since 1970-01-01.
     pub(crate) due: Option<i32>,
+    pub(crate) due_minute: Option<i16>,
     /// Days since 1970-01-01.
     pub(crate) start: Option<i32>,
     pub(crate) estimate: Option<i16>,
@@ -642,6 +643,11 @@ impl TryFrom<IssueRecord> for IssueRow {
             cycle: record.cycle_id.map(CycleId::from_uuid),
             labels: record.labels.into_iter().map(LabelId::from_uuid).collect(),
             due: record.due.map(Day::from_days),
+            due_minute: record
+                .due_minute
+                .map(u16::try_from)
+                .transpose()
+                .map_err(|_| DbError::Stored("due minute"))?,
             start: record.start.map(Day::from_days),
             estimate: record
                 .estimate
@@ -975,7 +981,8 @@ pub(crate) async fn issue(tx: &mut Tx, id: IssueId) -> Result<Option<IssueRow>, 
                parent_id, milestone_id, cycle_id,
                ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id
                      ORDER BY label_id) AS "labels!",
-               due_date - DATE '1970-01-01' AS due, estimate_points AS estimate,
+               due_date - DATE '1970-01-01' AS due, due_minute,
+               estimate_points AS estimate,
                start_date - DATE '1970-01-01' AS start,
                (SELECT COALESCE(sum(minutes), 0) FROM time_entries
                  WHERE issue_id = issues.id AND archived_at IS NULL)::bigint AS "logged!",

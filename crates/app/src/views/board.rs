@@ -12,7 +12,8 @@ use std::{
 use crate::scale::px;
 use client::Engine;
 use domain::{
-    Day, IssueId, Priority, ProjectId, SortKey, StatusCategory, UserId, WorkflowStateId, place,
+    Day, IssueId, Priority, ProjectId, SortKey, StatusCategory, UserId, WorkflowStateId, is_late,
+    place,
 };
 use gpui_kit::{
     Along, AnimationExt, AnyElement, Axis, Div, DragMoveEvent, FocusHandle, FontWeight,
@@ -85,7 +86,8 @@ struct Lookup {
     slots: HashMap<UserId, ui::Face>,
     category: HashMap<WorkflowStateId, StatusCategory>,
     subs: HashMap<IssueId, (u32, u32)>,
-    today: Day,
+    /// Today and the minutes since its midnight.
+    now: (Day, u16),
 }
 
 impl Lookup {
@@ -94,7 +96,7 @@ impl Lookup {
         model: &client::Model,
         projects: Projects,
         project: Option<ProjectId>,
-        today: Day,
+        now: (Day, u16),
     ) -> Self {
         let category = model
             .states()
@@ -110,7 +112,7 @@ impl Lookup {
             slots: super::project_header::avatar_slots(model),
             subs: sub_issues(model, project, &category),
             category,
-            today,
+            now,
         }
     }
 }
@@ -130,8 +132,8 @@ fn card_of(issue: &IssueRow, lookup: &Lookup, pulls: usize) -> Card {
     });
     let due = issue.due.map(|day| {
         (
-            planning::date_text(day, lookup.today).into(),
-            day < lookup.today && !closed,
+            planning::due_text((day, issue.due_minute), lookup.now.0).into(),
+            is_late(day, issue.due_minute, lookup.now) && !closed,
         )
     });
     let subs = lookup.subs.get(&issue.id).copied().unwrap_or_default();
@@ -490,8 +492,8 @@ impl Board {
         view: &ViewState,
     ) {
         let version = engine.watch().borrow().version;
-        let today = planning::today();
-        let built = (version, Some(project), view.rev, today);
+        let clock = planning::day_and_minute();
+        let built = (version, Some(project), view.rev, clock);
         if self.built == Some(built) {
             return;
         }
@@ -514,7 +516,7 @@ impl Board {
         // The board keeps the hand-made order whatever the view's order: dragging sets it.
         // Equal keys (two clients appending at once) fall back to the id, so every window agrees.
         issues.sort_by(|a, b| (&a.sort_key, a.id).cmp(&(&b.sort_key, b.id)));
-        let lookup = Lookup::new(&model, Projects::One(key.to_owned()), Some(project), today);
+        let lookup = Lookup::new(&model, Projects::One(key.to_owned()), Some(project), clock);
         let mut columns: Vec<Column> = states
             .iter()
             .map(|state| Column {
@@ -548,7 +550,12 @@ impl Board {
             return;
         }
         let model = engine.model();
-        let lookup = Lookup::new(&model, Projects::all(&model), None, built.3);
+        let lookup = Lookup::new(
+            &model,
+            Projects::all(&model),
+            None,
+            planning::day_and_minute(),
+        );
         let entry = |id: &IssueId| {
             Some(Entry {
                 id: *id,

@@ -1629,7 +1629,8 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
                parent_id, milestone_id, cycle_id,
                ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id
                      ORDER BY label_id) AS "labels!",
-               due_date - DATE '1970-01-01' AS due, estimate_points AS estimate,
+               due_date - DATE '1970-01-01' AS due, due_minute,
+               estimate_points AS estimate,
                start_date - DATE '1970-01-01' AS start,
                (SELECT COALESCE(sum(minutes), 0) FROM time_entries
                  WHERE issue_id = issues.id AND archived_at IS NULL)::bigint AS "logged!",

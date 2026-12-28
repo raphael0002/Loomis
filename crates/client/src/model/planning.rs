@@ -334,6 +334,12 @@ pub(super) fn apply_patch(issue: &mut IssueRow, patch: &IssuePatch) {
     if let Some(due) = patch.due {
         issue.due = due.into_option();
     }
+    if let Some(minute) = patch.due_minute {
+        issue.due_minute = minute.into_option();
+    }
+    if issue.due.is_none() {
+        issue.due_minute = None;
+    }
     if let Some(start) = patch.start {
         issue.start = start.into_option();
     }
@@ -609,6 +615,7 @@ fn apply_template_op(rows: &mut Rows, op: &Op) {
                     cycle: None,
                     labels: shape.labels.clone(),
                     due: None,
+                    due_minute: None,
                     start: None,
                     estimate: shape.estimate,
                     logged_minutes: 0,

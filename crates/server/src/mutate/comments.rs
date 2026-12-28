@@ -383,7 +383,8 @@ fn changed_fields(before: Option<&IssueRow>, after: &IssueRow) -> Vec<Entry> {
         let cycle = |issue: &IssueRow| issue.cycle.map(|id| id.to_string());
         entries.push(("cycle", cycle(before), cycle(after)));
     }
-    if before.due != after.due {
+    // Apps read these as days: the same one twice says that its time changed.
+    if (before.due, before.due_minute) != (after.due, after.due_minute) {
         let due = |issue: &IssueRow| issue.due.map(|day| day.to_string());
         entries.push(("due", due(before), due(after)));
     }

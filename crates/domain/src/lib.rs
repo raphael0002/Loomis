@@ -161,9 +161,10 @@ pub use status::{
 pub use time::{
     APPROVAL_NOTE_MAX, Approval, AutoTimer, ENTRY_MAX_MINUTES, ENTRY_SNAPSHOT_DAYS, NOTE_MAX,
     Retimed, TIME_STEP, Worklog, auto_timer, can_approve_week, can_edit_entry, clock_text,
-    day_clock_text, day_holds, duration_text, elapsed_minutes, loggable, logged_text, parse_clock,
-    parse_day_time, parse_hours, parse_worklog, parse_worklog_on, paused_seconds, retime,
-    seconds_clock_text, snapped_length, snapped_start, start_fits, swept, timer_totals, total_text,
+    day_clock_text, day_holds, due_as, duration_text, elapsed_minutes, is_late, loggable,
+    logged_text, minute_of_day, parse_clock, parse_day_time, parse_hours, parse_worklog,
+    parse_worklog_on, paused_seconds, retime, seconds_clock_text, snapped_length, snapped_start,
+    start_fits, swept, timer_totals, total_text,
 };
 pub use timeline::{Facts, IssueNow, Rewind, Was, longest_in_status, rewind, time_in_status};
 pub use update::{

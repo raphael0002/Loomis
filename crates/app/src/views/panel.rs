@@ -128,8 +128,9 @@ pub(super) struct OpenPicker {
 
 impl OpenPicker {
     /// The picker under the control it opened from.
-    pub(super) fn layer(&self, window: &Window) -> impl IntoElement {
-        spots::popup(self.at, super::picker::WIDTH, self.view.clone(), window)
+    pub(super) fn layer(&self, window: &Window, cx: &gpui_kit::App) -> impl IntoElement {
+        let width = self.view.read(cx).width();
+        spots::popup(self.at, width, self.view.clone(), window)
     }
 }
 
@@ -635,6 +636,11 @@ impl Workspace {
             | Property::Parent => Aim::Issues(property, ids),
         };
         let slots = avatar_slots(&self.engine.model());
+        let dated = (self.engine.model().issue(first)).and_then(|issue| match property {
+            Property::Due => Some((issue.due, Some(issue.due_minute))),
+            Property::Start => Some((issue.start, None)),
+            _ => None,
+        });
         self.show_picker(aim, window, cx, |window, cx| {
             let Options {
                 title,
@@ -652,6 +658,15 @@ impl Workspace {
             }
             if property == Property::Assignee {
                 picker = picker.faces(slots);
+            }
+            match dated {
+                Some((chosen, Some(minute))) => {
+                    picker = picker
+                        .dated(chosen, Value::Due, cx)
+                        .timed(minute, window, cx);
+                }
+                Some((chosen, None)) => picker = picker.dated(chosen, Value::Start, cx),
+                None => {}
             }
             picker
         });
@@ -678,6 +693,12 @@ impl Workspace {
             }
             match event {
                 PickerEvent::Picked(value) => this.picked(*value, window, cx),
+                PickerEvent::Kept(value) => {
+                    if let Some(Aim::Field(_, ids)) = this.picker.as_ref().map(|open| &open.aim) {
+                        let ids = ids.clone();
+                        this.pick_all(&ids, *value, cx);
+                    }
+                }
                 PickerEvent::Typed(text) => this.typed(text, window, cx),
                 PickerEvent::ClickedAway => {
                     this.close_picker(window, cx);
@@ -1087,6 +1108,13 @@ impl Workspace {
                 due: Some(Set::from_option(due)),
                 ..IssuePatch::default()
             }),
+            Value::DueTime(minute) if minute != issue.due_minute => patch(IssuePatch {
+                due: minute
+                    .filter(|_| issue.due.is_none())
+                    .map(|minute| Set::To(planning::next_day_at(minute))),
+                due_minute: Some(Set::from_option(minute)),
+                ..IssuePatch::default()
+            }),
             Value::Estimate(points) if points != issue.estimate => patch(IssuePatch {
                 estimate: Some(Set::from_option(points)),
                 ..IssuePatch::default()
@@ -1105,6 +1133,7 @@ impl Workspace {
             | Value::Cycle(_)
             | Value::Start(_)
             | Value::Due(_)
+            | Value::DueTime(_)
             | Value::Estimate(_)
             | Value::Minutes(_)
             | Value::UsualDay(_)
@@ -1773,8 +1802,13 @@ impl Grid {
             )
         });
         let due = issue.due.map(|day| {
-            let (note, late) = planning::due_note(day, today, closed);
-            (planning::long_date(day), note, late)
+            let at = (day, issue.due_minute);
+            let (note, late) = planning::due_note(at, planning::day_and_minute(), closed);
+            let text = match issue.due_minute {
+                Some(_) => planning::due_text(at, today),
+                None => planning::long_date(day),
+            };
+            (text, note, late)
         });
         let sprint = issue
             .cycle

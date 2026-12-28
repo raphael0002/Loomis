@@ -78,6 +78,8 @@ pub enum Call {
         #[serde(default)]
         due: Option<Day>,
         #[serde(default)]
+        due_minute: Option<u16>,
+        #[serde(default)]
         parent: Option<IssueId>,
     },
     EditTask {
@@ -444,15 +446,38 @@ pub enum Call {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t")]
 pub enum TaskChange {
-    Title { value: String },
-    Description { value: String },
-    Priority { value: Priority },
-    Assignee { value: Option<UserId> },
-    Labels { value: Vec<LabelId> },
-    Due { value: Option<Day> },
-    Start { value: Option<Day> },
-    Estimate { value: Option<u16> },
-    Archived { value: bool },
+    Title {
+        value: String,
+    },
+    Description {
+        value: String,
+    },
+    Priority {
+        value: Priority,
+    },
+    Assignee {
+        value: Option<UserId>,
+    },
+    Labels {
+        value: Vec<LabelId>,
+    },
+    Due {
+        value: Option<Day>,
+    },
+    /// A day and the time on it; no time is the whole day.
+    DueAt {
+        day: Day,
+        minute: Option<u16>,
+    },
+    Start {
+        value: Option<Day>,
+    },
+    Estimate {
+        value: Option<u16>,
+    },
+    Archived {
+        value: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -751,6 +776,8 @@ pub struct Task {
     pub assignee: Option<Person>,
     pub labels: Vec<Label>,
     pub due: Option<Day>,
+    /// The time it is due on that day, in minutes after midnight.
+    pub due_minute: Option<u16>,
     pub due_group: DueGroup,
     pub estimate: Option<u16>,
     pub subtasks: Progress,

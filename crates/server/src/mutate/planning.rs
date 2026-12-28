@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use domain::{
     Action, AttachmentId, Day, IssueId, LabelId, MilestoneId, PlanItem, ProjectId, SortKey, Target,
     UserId, can, can_change_file, can_purge, creates_cycle, estimate, file_name, issue_labels,
-    label_color, label_name, milestone_name,
+    label_color, label_name, milestone_name, minute_of_day,
 };
 use protocol::{
     AttachmentRow, DependencyRow, FilePurgedRow, IssuePatch, IssueRow, LabelRow, MilestoneRow,
@@ -25,6 +25,7 @@ pub(super) struct Plan {
     pub(super) milestone: Option<Set<Uuid>>,
     pub(super) labels: Option<Vec<LabelId>>,
     pub(super) due: Option<Set<i32>>,
+    pub(super) due_minute: Option<Set<i16>>,
     pub(super) start: Option<Set<i32>>,
     pub(super) estimate: Option<Set<i16>>,
     pub(super) cycle: Option<Set<Uuid>>,
@@ -188,7 +189,21 @@ impl Write {
             Some(Set::Clear) => Some(Set::Clear),
             None => None,
         };
+        let due_minute = match patch.due_minute {
+            Some(Set::To(minute)) => {
+                let dated = match patch.due {
+                    Some(due) => due.into_option().is_some(),
+                    None => issue.due.is_some(),
+                };
+                let minute = minute_of_day(minute).filter(|_| dated);
+                let minute = minute.and_then(|minute| i16::try_from(minute).ok());
+                Some(Set::To(minute.ok_or(reject(RejectCode::Invalid))?))
+            }
+            Some(Set::Clear) => Some(Set::Clear),
+            None => None,
+        };
         Ok(Plan {
+            due_minute,
             cycle,
             parent,
             milestone,
