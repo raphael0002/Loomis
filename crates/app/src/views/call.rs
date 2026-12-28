@@ -41,6 +41,7 @@ mod tile;
 
 pub(super) use bar::{bar, card, rail};
 pub(super) use menus::COMPUTERS;
+pub(super) use ring::sends;
 pub(super) use screen::limited;
 
 /// Lost calls tried again in a row, each after a longer wait.

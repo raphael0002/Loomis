@@ -565,8 +565,7 @@ impl Workspace {
         let room = (self.cards_size(), answers);
         let options = beside::options(room, self.prefs.calls().cards_at, Corner::Top, window, cx);
         let workspace = cx.entity();
-        let opens = gpui_kit::open_window(options, cx, move |window, cx| {
-            theme::follow(window, cx);
+        let opens = beside::open(options, cx, move |window, cx| {
             cx.new(|cx| Cards::new(&workspace, window, cx))
         });
         cx.spawn(async move |this, cx| {
@@ -612,7 +611,7 @@ fn doubt(model: &client::Model, user: UserId) -> Option<Question> {
 
 /// Whether Ctrl+Enter sends what someone writes here: then it takes no call, which would open
 /// their microphone. A message field with nothing in it has nothing to send.
-fn sends(window: &Window, cx: &App) -> bool {
+pub(in crate::views) fn sends(window: &Window, cx: &App) -> bool {
     let forms: [&dyn Action; 4] = [
         &SubmitIssue,
         &SubmitProject,

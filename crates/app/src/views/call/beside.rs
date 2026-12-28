@@ -7,9 +7,9 @@ use std::{cell::Cell, rc::Rc};
 
 use client::CallPrefs;
 use gpui_kit::{
-    App, Bounds, Context, Div, FontWeight, Pixels, Point, SharedString, Size, Stateful, WeakEntity,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, point,
-    prelude::*,
+    AnyWindowHandle, App, Bounds, Context, Div, Entity, FontWeight, Pixels, Point, SharedString,
+    Size, Stateful, Task, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
+    WindowOptions, base::Root, div, point, prelude::*, transparent_black,
 };
 
 use super::super::{
@@ -21,7 +21,7 @@ use crate::{
     chrome,
     icons::Icon,
     scale::px,
-    theme::Palette,
+    theme::{self, Palette},
     ui::{
         self,
         tokens::{self, PageColors},
@@ -102,6 +102,21 @@ pub(super) fn options(
         window_background: WindowBackgroundAppearance::Transparent,
         ..WindowOptions::default()
     }
+}
+
+/// Opens such a window. The view that gpui puts around every other one paints the page's colour
+/// over all of the window; here only the cards show.
+pub(super) fn open<V: Render>(
+    options: WindowOptions,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> Task<gpui_kit::Result<AnyWindowHandle>> {
+    let opens = cx.open_window(options, |window, cx| {
+        theme::follow(window, cx);
+        let view = build(window, cx);
+        cx.new(|cx| Root::new(view, window, cx).bg(transparent_black()))
+    });
+    cx.spawn(async move |_| Ok(opens.await?.into()))
 }
 
 /// The nearest place to `at` where all of `room` is in `free`.

@@ -163,8 +163,7 @@ impl Workspace {
         let options = beside::options((room, none), kept, Corner::Bottom, window, cx);
         let by_itself = self.calls.small.by_itself;
         let workspace = cx.entity();
-        let opens = gpui_kit::open_window(options, cx, move |window, cx| {
-            theme::follow(window, cx);
+        let opens = beside::open(options, cx, move |window, cx| {
             cx.new(|cx| PopOut::new(&workspace, window, cx))
         });
         cx.spawn(async move |this, cx| {
@@ -172,10 +171,10 @@ impl Workspace {
             // Loomis may be gone, and the window goes with it.
             let _ = this.update(cx, |this, cx| match opened {
                 // Loomis came back while it opened.
-                Ok((window, _)) if by_itself && !this.calls.small.by_itself => {
+                Ok(window) if by_itself && !this.calls.small.by_itself => {
                     close(Some(window), cx);
                 }
-                Ok((window, _)) => this.calls.small.window = Some(window),
+                Ok(window) => this.calls.small.window = Some(window),
                 Err(error) => {
                     this.show_toast(format!("The window did not open: {error}"), cx);
                 }
