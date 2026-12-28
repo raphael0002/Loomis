@@ -302,7 +302,11 @@ fn head(
         .when(removed > 0, |head| {
             head.child(trash_button(removed, AttachTo::Issue(issue), &page, cx))
         })
-        .child(ui::action_button("attach-file", "Add", keys::hint("Shift+A"), AttachFile).ghost())
+        .child(
+            ui::action_button("attach-file", "Add", keys::hint("Shift+A"), AttachFile)
+                .accessibility_label("Add files")
+                .ghost(),
+        )
         .child(views)
 }
 
