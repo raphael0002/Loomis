@@ -12,7 +12,7 @@ use gpui_kit::{
 use super::{
     super::{
         CreateIssue, Workspace,
-        project_header::{health_pill, project_health},
+        project_header::{health_pill, milestones_tab, project_health},
         sprints::{
             kit,
             menu::{self, Look, Row},
@@ -205,6 +205,7 @@ fn tabs(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> gpui_kit:
         .child(tab("Board", 1).on_click(to(Layout::Board)))
         .child(tab("List", 0).on_click(to(Layout::List)))
         .child(tab("Timeline", 2))
+        .child(milestones_tab(&this.layout_tabs[3], p, cx).min_w(px(84.)))
 }
 
 fn zoom(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> gpui_kit::Stateful<Div> {

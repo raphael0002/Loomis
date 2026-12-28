@@ -353,7 +353,7 @@ pub(crate) struct Workspace {
     view: view_bar::ViewState,
     bar: view_bar::Bar,
     /// The List and Board tabs.
-    layout_tabs: [FocusHandle; 3],
+    layout_tabs: [FocusHandle; 4],
     panel: Option<panel::Panel>,
     picker: Option<panel::OpenPicker>,
     /// The `@` being completed in a comment or message.
@@ -549,15 +549,7 @@ impl Workspace {
         });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        // A focused row can scroll out of the list; the keyboard must keep working.
-        cx.on_focus_lost(window, |this, window, cx| {
-            this.files
-                .over_page()
-                .unwrap_or_else(|| this.page_focus())
-                .clone()
-                .focus(window, cx);
-        })
-        .detach();
+        Self::keep_focus(window, cx);
         cx.on_release(Self::let_go_of_pictures).detach();
         Self::follow_window(window, cx);
         if let Some(here) = crate::idle::watch() {
@@ -587,7 +579,7 @@ impl Workspace {
             layout: Layout::List,
             view: view_bar::ViewState::default(),
             bar: view_bar::Bar::new(cx),
-            layout_tabs: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
+            layout_tabs: [(); 4].map(|()| cx.focus_handle().tab_stop(true)),
             panel: None,
             picker: None,
             mention: None,
@@ -645,6 +637,18 @@ impl Workspace {
 
     pub(crate) fn engine(&self) -> &Engine {
         &self.engine
+    }
+
+    /// A focused row can scroll out of the list; the keyboard must keep working.
+    fn keep_focus(window: &mut Window, cx: &mut Context<Self>) {
+        cx.on_focus_lost(window, |this, window, cx| {
+            this.files
+                .over_page()
+                .unwrap_or_else(|| this.page_focus())
+                .clone()
+                .focus(window, cx);
+        })
+        .detach();
     }
 
     /// Tells the server whether this person is at the computer.

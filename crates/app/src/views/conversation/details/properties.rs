@@ -33,6 +33,7 @@ pub(super) struct Values {
     labels: Vec<(String, String)>,
     sprint: Option<String>,
     milestone: Option<String>,
+    release: Option<String>,
     estimate: Option<u16>,
     start: Option<String>,
     parent: Option<String>,
@@ -50,6 +51,7 @@ impl Values {
         let labels = row.labels.iter().filter_map(|id| model.label(*id));
         let sprint = row.cycle.and_then(|id| model.cycle(id));
         let milestone = row.milestone.and_then(|id| model.milestone(id));
+        let release = row.release.and_then(|id| model.milestone(id));
         let parent = row.parent.and_then(|id| model.issue(id));
         Self {
             assignee: talk.assignee.clone(),
@@ -64,6 +66,7 @@ impl Values {
                 .collect(),
             sprint: sprint.filter(|sprint| !sprint.archived).map(sprint_text),
             milestone: milestone.map(|milestone| milestone.name.clone()),
+            release: release.map(|release| release.name.clone()),
             estimate: row.estimate,
             start: row.start.map(|day| date_text(day, today())),
             parent: parent.map(|parent| format!("{} {}", issue_key(model, parent), parent.title)),
@@ -204,6 +207,7 @@ pub(super) fn more(
 ) -> AnyElement {
     let values = &details.properties;
     let (sprint, milestone) = (values.sprint.clone(), values.milestone.clone());
+    let release = values.release.clone();
     let (start, parent) = (values.start.clone(), values.parent.clone());
     let points = values.estimate.map(points_text);
     let kind = Some(type_label(values.kind).to_owned());
@@ -221,6 +225,13 @@ pub(super) fn more(
             Icon::Flag,
             "Add to milestone",
             milestone,
+        ),
+        (
+            Property::Release,
+            "Release",
+            Icon::Release,
+            "Add to release",
+            release,
         ),
         (
             Property::Estimate,

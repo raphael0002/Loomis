@@ -1683,7 +1683,7 @@ pub(super) fn render(
     }
     this.ensure_search(window, cx);
     let bar = view_bar::render(this, cx);
-    let fit = Fit::of(page_width(this, window), 780.);
+    let fit = Fit::of(page_width(this, window), 890.);
     let header = project_header::render(this, project, name, bar, fit, &p, cx);
     let filtered = !this.view.filter.is_empty();
     let searched = !this.view.query.trim().is_empty();

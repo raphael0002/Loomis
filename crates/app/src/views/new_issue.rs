@@ -125,7 +125,7 @@ impl NewIssue {
         let due = cx.new(|cx| InputState::new(window, cx).placeholder("Due date"));
         let day = cx.new(|cx| {
             let label = ("new-issue-due", "Due date");
-            DayField::new(label, due.clone(), Rc::new(|_| true), window, cx)
+            DayField::new(label, due.clone(), Rc::new(|_| true), window, cx).clearable()
         });
         let typed = cx.subscribe_in(&due, window, |this, _, event, _, cx| {
             if matches!(event, InputEvent::Change) && this.due(cx).is_ok() {

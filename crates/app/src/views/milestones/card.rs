@@ -101,6 +101,7 @@ fn when(one: &Planned, page: &tokens::PageColors) -> (String, Rgba) {
 /// "6 of 10 tasks done", "No tasks yet".
 fn count(one: &Planned) -> String {
     match (one.done, one.total) {
+        (_, 0) if one.row.released.is_some() => "No tasks".to_owned(),
         (_, 0) => "No tasks yet".to_owned(),
         (done, 1) => format!("{done} of 1 task done"),
         (done, total) => format!("{done} of {total} tasks done"),
@@ -152,6 +153,9 @@ pub(super) fn draw(
     let open = screen.open.contains(&id);
     let focus = screen.walk.focus(id, cx);
     let menu = menu(this, &one, may, p, cx);
+    // An empty one asks for its first tasks where it stands.
+    let first = (may && one.tasks.is_empty() && !open && one.row.released.is_none())
+        .then(|| add_button(&one, "first", &page, cx));
     let (when, ink) = when(&one, &page);
     let count = count(&one);
     let about = one.row.description.clone();
@@ -170,7 +174,7 @@ pub(super) fn draw(
         .min_h(px(64.))
         .py(px(12.))
         .pl(px(16.))
-        .pr(px(56.))
+        .pr(px(if first.is_some() { 172. } else { 56. }))
         .flex()
         .items_center()
         .gap(px(14.))
@@ -205,7 +209,16 @@ pub(super) fn draw(
             page.mu,
         ));
     let inside = open.then(|| inside(one, may, &page, cx));
-    let more = div().absolute().top(px(17.)).right(px(14.)).child(menu);
+    let more = div()
+        .absolute()
+        .top_0()
+        .h(px(64.))
+        .right(px(14.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .children(first)
+        .child(menu);
     kit::card(&page)
         .child(div().relative().child(head).child(more))
         .children(inside)
@@ -242,14 +255,15 @@ fn names(name: SharedString, (count, about): (&str, &str), page: &tokens::PageCo
         )
 }
 
-/// The tasks of an open one, and the button that adds more.
-fn inside(one: Planned, may: bool, page: &tokens::PageColors, cx: &mut Context<Workspace>) -> Div {
-    let (id, kind) = (one.row.id, one.row.kind);
-    let words = words(kind);
-    let ship = may && kind == MilestoneKind::Release && one.row.released.is_none();
-    let none = one.tasks.is_empty();
-    let add = form::button(
-        format!("planned-add-{}", id.as_uuid()),
+fn add_button(
+    one: &Planned,
+    part: &'static str,
+    page: &tokens::PageColors,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let id = one.row.id;
+    form::button(
+        format!("planned-{part}-{}", id.as_uuid()),
         format!("Add tasks to {}", one.row.name),
         page,
         move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
@@ -258,7 +272,16 @@ fn inside(one: Planned, may: bool, page: &tokens::PageColors, cx: &mut Context<W
         cx,
     )
     .child(ui::icon(Icon::Plus, 14., page.tx3))
-    .child("Add tasks");
+    .child("Add tasks")
+}
+
+/// The tasks of an open one, and the button that adds more.
+fn inside(one: Planned, may: bool, page: &tokens::PageColors, cx: &mut Context<Workspace>) -> Div {
+    let (id, kind) = (one.row.id, one.row.kind);
+    let words = words(kind);
+    let ship = may && kind == MilestoneKind::Release && one.row.released.is_none();
+    let none = one.tasks.is_empty();
+    let add = add_button(&one, "add", page, cx);
     let ship = ship.then(|| {
         form::button(
             format!("planned-ship-{}", id.as_uuid()),

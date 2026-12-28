@@ -101,10 +101,6 @@ impl DayField {
     }
 
     /// The date may be left out: an x empties the field.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "for a form whose date may be empty")
-    )]
     pub(in crate::views) fn clearable(mut self) -> Self {
         self.clearable = true;
         self

@@ -126,7 +126,7 @@ impl Workspace {
         let target = field("Pick a date", target.map_or_else(String::new, field_date));
         let day = cx.new(|cx| {
             let label = ("planned-date", "Target date, optional");
-            DayField::new(label, target.clone(), Rc::new(|_| true), window, cx)
+            DayField::new(label, target.clone(), Rc::new(|_| true), window, cx).clearable()
         });
         let heard = |this: &mut Self,
                      _: &Entity<InputState>,

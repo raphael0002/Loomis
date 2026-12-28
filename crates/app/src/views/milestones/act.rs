@@ -162,8 +162,12 @@ impl Workspace {
         if left == 0 {
             return self.ship_now(&row, Some(id), cx);
         }
+        let (them, title) = match left {
+            1 => ("it", "Where does the unfinished task go".to_owned()),
+            left => ("them", format!("Where do the {left} unfinished tasks go")),
+        };
         let mut choices = vec![plain(
-            format!("Leave them in {}", row.name),
+            format!("Leave {them} in {}", row.name),
             Value::Release(Some(id)),
         )];
         choices.extend(
@@ -173,15 +177,14 @@ impl Workspace {
                 .into_iter()
                 .filter(|other| other.id != id && other.released.is_none())
                 .map(|other| {
-                    let name = format!("Move them to {}", other.name);
+                    let name = format!("Move {them} to {}", other.name);
                     plain(name, Value::Release(Some(other.id)))
                 }),
         );
-        choices.push(plain("Take them out of the release", Value::Release(None)));
-        let title = match left {
-            1 => "1 task is not done. Where does it go?".to_owned(),
-            left => format!("{left} tasks are not done. Where do they go?"),
-        };
+        choices.push(plain(
+            format!("Take {them} out of the release"),
+            Value::Release(None),
+        ));
         self.show_picker(Aim::Ship(id), window, cx, |window, cx| {
             Picker::new(title, choices, None, window, cx)
         });
