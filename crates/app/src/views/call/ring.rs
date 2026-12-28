@@ -797,7 +797,7 @@ fn card(
         .child(words);
     let label = format!("{} {}. {}", shown.who.name, shown.does, shown.place);
     let selector = format!("ring-card-{}", shown.who.first().to_lowercase());
-    let top = beside::top(theme::logo(px(18.), p), "Incoming call", &page, None);
+    let top = beside::top(theme::logo(px(18.)), "Incoming call", &page, None);
     beside::floating(p)
         .id(format!("ring-card-{channel}"))
         .debug_selector(move || selector)

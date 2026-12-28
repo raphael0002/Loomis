@@ -11,9 +11,8 @@ import androidx.compose.ui.unit.dp
 
 /** Lucide (ISC licence) and the desktop app's own marks in its style: strokes on a 24 grid. */
 object Icons {
-    /** The Loomis symbol, from crates/app/assets/symbol.svg, on a 256 grid. */
-    internal const val SYMBOL = "M76 40H180A36 36 0 0 1 216 76V78A6 6 0 0 1 210 84H150V111A6 6 0 0 1 144 117H84V144A6 6 0 0 1 78 150H46A6 6 0 0 1 40 144V76A36 36 0 0 1 76 40Z" +
-        "M180 216H76A36 36 0 0 1 40 180V178A6 6 0 0 1 46 172H106V145A6 6 0 0 1 112 139H172V112A6 6 0 0 1 178 106H210A6 6 0 0 1 216 112V180A36 36 0 0 1 180 216Z"
+    /** The Loomis symbol, on a 256 grid. */
+    internal const val SYMBOL = "M45 51A27 27 0 0 1 99 51L99 109A48 48 0 0 0 147 157L147 211A102 102 0 0 1 45 109ZM211 205A27 27 0 0 1 157 205L157 147A48 48 0 0 0 109 99L109 45A102 102 0 0 1 211 147Z"
 
     val Today = stroke("M5 11l7-6l7 6v8a1 1 0 0 1-1 1h-4v-5h-4v5H6a1 1 0 0 1-1-1z")
     val Tasks = stroke("M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM8 12l3 3l5-6")

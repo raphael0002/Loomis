@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use crate::scale::px;
 use gpui_kit::{
     App, AssetSource, Global, IntoElement, ParentElement, Pixels, Rgba, Role, SharedString, Styled,
-    Window, WindowAppearance, div, prelude::*, svg,
+    Window, WindowAppearance, div, linear_color_stop, linear_gradient, prelude::*, svg,
 };
 
 use crate::{icons::Icon, ui::tokens};
@@ -489,21 +489,30 @@ pub(crate) fn tabular() -> gpui_kit::FontFeatures {
         .clone()
 }
 
-/// The Loomis mark: three bars on a rounded square, as in the reference's title bar.
-pub(crate) fn logo(size: Pixels, p: &Palette) -> impl IntoElement {
+/// The colours of the Loomis tile, from its top left to its bottom right.
+pub(crate) const BRAND: [Rgba; 2] = [hex_const(0x8b_7b_ff), hex_const(0x46_32_d9)];
+
+/// The Loomis mark on its tile, as the app's icon shows it, the same in both themes.
+pub(crate) fn logo(size: Pixels) -> impl IntoElement {
+    let mark = if size < px(32.) {
+        Icon::Mark
+    } else {
+        Icon::MarkLarge
+    };
     div()
         .flex_none()
         .size(size)
-        .rounded(size * 0.3)
-        .bg(p.primary)
-        .flex()
-        .items_center()
-        .justify_center()
+        .rounded(size * 0.23)
+        .bg(linear_gradient(
+            135.,
+            linear_color_stop(BRAND[0], 0.),
+            linear_color_stop(BRAND[1], 1.),
+        ))
         .child(
             svg()
-                .path(Icon::Mark.path())
-                .size(size * 0.6)
-                .text_color(p.on_primary),
+                .path(mark.path())
+                .size(size)
+                .text_color(gpui_kit::white()),
         )
 }
 

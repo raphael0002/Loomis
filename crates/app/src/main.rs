@@ -214,7 +214,7 @@ impl Render for Failure {
             .text_color(p.text)
             .text_size(px(13.))
             .font_family(theme::FONT)
-            .child(theme::logo(px(32.), &theme::palette(cx)))
+            .child(theme::logo(px(32.)))
             .child(
                 div()
                     .id("failure")
