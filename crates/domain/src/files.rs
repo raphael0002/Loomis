@@ -413,7 +413,9 @@ pub fn file_rename(old: &str, typed: &str) -> Result<String, DomainError> {
     let ending = |name: &str| {
         let at = name.rfind('.').filter(|&at| at > 0)?;
         let ending = &name[at..];
-        (ending.len() > 1 && !ending.contains(' ')).then(|| ending.to_owned())
+        // "Budget v1.2" ends in a number, not in a kind of file.
+        let kind = ending.len() > 1 && !ending.contains(' ');
+        (kind && !ending[1..].bytes().all(|b| b.is_ascii_digit())).then(|| ending.to_owned())
     };
     let typed = file_name(typed.trim())?;
     match ending(old) {
@@ -422,6 +424,22 @@ pub fn file_rename(old: &str, typed: &str) -> Result<String, DomainError> {
         }
         _ => Ok(typed),
     }
+}
+
+/// `name` without the end of its stem, when it is longer than every disk and program takes: with
+/// its folders, many programs of Windows read no more than 260 units.
+fn shortened(name: &str) -> String {
+    const UNITS: usize = 120;
+    const BYTES: usize = 240;
+    let at = name.rfind('.').filter(|at| name.len() - at <= 20);
+    let (mut stem, ending) = name.split_at(at.unwrap_or(name.len()));
+    let units = |text: &str| text.encode_utf16().count();
+    while units(stem) + units(ending) > UNITS || stem.len() + ending.len() > BYTES {
+        let mut letters = stem.chars();
+        letters.next_back();
+        stem = letters.as_str();
+    }
+    format!("{stem}{ending}")
 }
 
 /// What a file may be called on a person's disk. Whatever its name in Loomis is, this one names a
@@ -434,6 +452,7 @@ pub fn disk_name(name: &str) -> String {
         .filter(|c| !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
         .map(|c| if "<>:\"/\\|?*".contains(c) { '_' } else { c })
         .collect();
+    let name = shortened(&name);
     // Windows drops these, and another name would come out than the one that was checked.
     let name = name.trim_matches([' ']).trim_end_matches(['.', ' ']);
     let stem = name.split('.').next().unwrap_or_default().trim_end();
@@ -457,18 +476,41 @@ pub fn disk_name(name: &str) -> String {
     }
 }
 
-/// Whether a file may be handed to the program that opens its kind: never a program itself, and
-/// no page that could run scripts there.
+/// Whether a file may be handed to the program that opens its kind: never a program itself, no
+/// page that could run scripts there, and no source that its language runs when it is opened.
 pub fn opens_outside(name: &str, head: &[u8]) -> bool {
     const PAGES: [&str; 8] = [
         "htm", "html", "xhtml", "xht", "shtml", "mht", "mhtml", "svg",
+    ];
+    const SOURCES: [&str; 18] = [
+        "ahk",
+        "applescript",
+        "au3",
+        "fish",
+        "jl",
+        "jnlp",
+        "lua",
+        "php",
+        "pl",
+        "py",
+        "pyc",
+        "pyw",
+        "pyz",
+        "pyzw",
+        "rb",
+        "scpt",
+        "tcl",
+        "terminal",
     ];
     let ending = name
         .trim_end_matches(['.', ' '])
         .rsplit_once('.')
         .map_or("", |(_, ending)| ending);
     !is_program(name, head)
-        && !PAGES.iter().any(|page| ending.eq_ignore_ascii_case(page))
+        && !PAGES
+            .iter()
+            .chain(&SOURCES)
+            .any(|other| ending.eq_ignore_ascii_case(other))
         && !matches!(
             file_type(name, head, None).mime.as_str(),
             "text/html" | "image/svg+xml"
