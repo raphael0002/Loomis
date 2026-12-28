@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::{
     ActivityRow, CallNow, CommentRow, InCall, MessageRow, MessageScope, Mutation, ReactionRow,
-    Report, Row,
+    Report, Rings, Row,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +162,7 @@ pub enum ServerMessage {
         to: ChannelId,
         by: UserId,
     },
+    Rings(Rings),
     #[serde(other)]
     Unknown,
 }

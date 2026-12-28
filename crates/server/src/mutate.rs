@@ -115,6 +115,19 @@ pub(crate) async fn apply_live(
     apply_among(online, pool, workspace, user, session, mutation).await
 }
 
+/// Runs one op inside a transaction that goes on, for a request that does more than that; what it
+/// changed.
+pub(crate) async fn within(
+    tx: Tx,
+    workspace: WorkspaceId,
+    (user, session): (UserId, Option<Uuid>),
+    op: Op,
+) -> Result<(Tx, Vec<Change>), MutationError> {
+    let mut write = Write::start(tx, workspace, user, session).await?;
+    write.run(op).await?;
+    Ok((write.tx, write.changes))
+}
+
 async fn apply_among(
     online: HashMap<UserId, Online>,
     pool: &PgPool,
@@ -351,6 +364,8 @@ impl Write {
             | Op::ReadChannel { .. }
             | Op::SetChannelNotify { .. }
             | Op::MuteChannel { .. }
+            | Op::SetChannelRings { .. }
+            | Op::SetRingsFrom { .. }
             | Op::SetChannelWriters { .. }
             | Op::UnreadFrom { .. }
             | Op::PostMessage { .. }
@@ -364,6 +379,7 @@ impl Write {
             Op::TimeOut { .. }
             | Op::BanFromChannel { .. }
             | Op::BanFromWorkspace { .. }
+            | Op::WipeMessages { .. }
             | Op::SetChannelManager { .. }
             | Op::SetCallPlaces { .. } => self.moderation_op(op).await,
             Op::Unknown => Err(reject(RejectCode::Invalid)),

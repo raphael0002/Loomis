@@ -12,6 +12,7 @@ mod message;
 mod moderation;
 mod mutation;
 mod people;
+mod ring;
 mod row;
 
 pub use auth::{
@@ -46,6 +47,10 @@ pub use mutation::{
 pub use people::{
     PeopleQuery, PeopleReport, PersonReport, PersonWork, UsualRanges, WorkEvent, WorkEventKind,
     WorkedTask, opened_page,
+};
+pub use ring::{
+    AnswerRing, CallRecord, CallState, NotRung, RingComing, RingGoing, RingPeople, RingState,
+    Rings, RingsFromRow, Rung, StopRing, WhyNotRung,
 };
 pub use row::{
     ActivityField, ActivityRow, AttachmentRow, Billing, BillingRow, BudgetKind, BudgetRow,

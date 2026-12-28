@@ -14,6 +14,7 @@ use protocol::{
 use uuid::Uuid;
 
 use crate::{
+    calls,
     db::{DbError, Tx},
     view::View,
 };
@@ -104,6 +105,7 @@ pub(crate) const fn shout_sql(shout: Shout) -> &'static str {
 fn event(stored: &str) -> MessageEvent {
     match stored {
         "pin" => MessageEvent::Pin,
+        "call" => MessageEvent::Call,
         _ => MessageEvent::Unknown,
     }
 }
@@ -221,6 +223,7 @@ pub(crate) async fn message_rows(tx: &mut Tx, ids: &[Uuid]) -> Result<Vec<Messag
     let files = files(tx, &shown).await?;
     let files = |message: &Uuid| files.get(message).cloned().unwrap_or_default();
     let mut reactions = reactions(tx, ids).await?;
+    let mut calls = calls::records(tx, ids).await?;
     let rows = found.into_iter().map(|m| {
         let shared = m.shared_id.zip(m.shared_channel).zip(m.shared_author);
         let row = MessageRow {
@@ -233,6 +236,7 @@ pub(crate) async fn message_rows(tx: &mut Tx, ids: &[Uuid]) -> Result<Vec<Messag
             reply_to: m.reply_to.map(MessageId::from_uuid),
             shout: m.shout.as_deref().map(shout).transpose()?,
             event: m.event.as_deref().map(event),
+            call: calls.remove(&m.id),
             created_ms: m.created_ms,
             edited_ms: m.edited_ms,
             deleted: m.deleted,
@@ -330,6 +334,7 @@ pub(crate) async fn notice_rows(
             "mention" => ChatNoticeKind::Mention,
             "reply" => ChatNoticeKind::Reply,
             "shout" => ChatNoticeKind::Shout,
+            "missed_call" => ChatNoticeKind::MissedCall,
             _ => ChatNoticeKind::Unknown,
         },
         channel: ChannelId::from_uuid(notice.channel_id),
@@ -381,7 +386,8 @@ pub(crate) async fn notify_row(
     user: UserId,
 ) -> Result<Option<ChannelNotifyRow>, DbError> {
     let found = sqlx::query!(
-        "SELECT notify, (extract(epoch FROM muted_until) * 1000)::bigint AS muted_until_ms \
+        "SELECT notify, rings_off, \
+             (extract(epoch FROM muted_until) * 1000)::bigint AS muted_until_ms \
          FROM channel_members WHERE channel_id = $1 AND user_id = $2",
         channel.as_uuid(),
         user.as_uuid()
@@ -394,6 +400,7 @@ pub(crate) async fn notify_row(
             user,
             notify: notify(&found.notify)?,
             muted_until_ms: found.muted_until_ms,
+            rings_off: found.rings_off,
         })
     });
     row.transpose()
@@ -408,7 +415,7 @@ pub(crate) async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, DbErr
     let me = view.user();
     // Others see how far someone has read, not that they marked it unread.
     let people = sqlx::query!(
-        r#"SELECT channel_id, user_id, notify, writes, manager,
+        r#"SELECT channel_id, user_id, notify, rings_off, writes, manager,
                CASE WHEN user_id = $1 THEN read_up_to
                     ELSE greatest(read_up_to, seen_up_to) END AS "read_up_to!",
                (extract(epoch FROM muted_until) * 1000)::bigint AS muted_until_ms
@@ -438,6 +445,7 @@ pub(crate) async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, DbErr
             user,
             notify: notify(&person.notify)?,
             muted_until_ms: person.muted_until_ms,
+            rings_off: person.rings_off,
         }));
     }
     let recent = sqlx::query_scalar!(
@@ -477,6 +485,7 @@ pub(crate) async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, DbErr
     }));
     let notices = notice_rows(tx, me, None).await?;
     rows.extend(notices.into_iter().map(Row::ChatNotice));
+    rows.push(Row::RingsFrom(calls::rings_from_row(tx, me).await?));
     Ok(rows)
 }
 

@@ -310,6 +310,7 @@ pub(crate) async fn log_change(
         Row::TimeOut(_) => "time_out",
         Row::ChannelBan(_) => "channel_ban",
         Row::WorkspaceBan(_) => "workspace_ban",
+        Row::RingsFrom(_) => "rings_from",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
     let sync_id = sqlx::query_scalar!(

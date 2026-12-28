@@ -1,7 +1,8 @@
 //! Time outs, bans, channel managers and how many people a call holds. Who may do what to whom is
 //! decided by `domain`; each is written to the audit log with it.
 use domain::{
-    ChannelId, MembershipStatus, Powers, UserId, can_ban_until, can_limit_call, can_manage_channel,
+    ChannelId, DELETED_MESSAGE_DAYS, MembershipStatus, Permission, Powers, UserId, WIPE_DAYS,
+    allowed, can_ban_until, can_limit_call, can_manage_channel, can_moderate_channel,
     can_name_manager, can_time_out_until, moderation_reason, powers_over,
 };
 use protocol::{ChannelBanRow, ChannelMemberRow, MemberRow, Op, RejectCode, Row, TimeOutRow};
@@ -12,7 +13,9 @@ use super::{
     people::held,
     reject,
 };
-use crate::{audit::Kind, mail, moderation};
+use uuid::Uuid;
+
+use crate::{audit::Kind, chat, mail, moderation};
 
 impl Write {
     pub(super) async fn moderation_op(&mut self, op: Op) -> Result<(), MutationError> {
@@ -57,6 +60,11 @@ impl Write {
                 self.set_channel_manager(channel, user, on).await
             }
             Op::SetCallPlaces { channel, most } => self.set_call_places(channel, most).await,
+            Op::WipeMessages {
+                user,
+                channel,
+                days,
+            } => self.wipe_messages(user, channel, days).await,
             _ => Err(reject(RejectCode::Invalid)),
         }
     }
@@ -71,6 +79,137 @@ impl Write {
         let place = place.map(|place| (place.room, Some(place.creator)));
         let powers = powers_over(&self.actor, place, user, &held(&role));
         Ok((member, powers))
+    }
+
+    /// Deletes what `user` wrote in the last `days`, in `channel` or wherever the actor moderates,
+    /// or brings back what this deleted before.
+    async fn wipe_messages(
+        &mut self,
+        user: UserId,
+        channel: Option<ChannelId>,
+        days: Option<u8>,
+    ) -> Result<(), MutationError> {
+        if days.is_some_and(|days| !WIPE_DAYS.contains(&days)) {
+            return Err(reject(RejectCode::Invalid));
+        }
+        let (channels, place, name) = if let Some(channel) = channel {
+            let place = self.channel(channel).await?;
+            let (member, powers) = self.over(Some(&place), user).await?;
+            if !powers.ban {
+                return Err(reject(RejectCode::Forbidden));
+            }
+            (vec![channel.as_uuid()], place.called(), member.name)
+        } else {
+            let (member, powers) = self.over(None, user).await?;
+            if !powers.ban_workspace {
+                return Err(reject(RejectCode::Forbidden));
+            }
+            let moderated = self.moderated_channels().await?;
+            (moderated, "all channels".to_owned(), member.name)
+        };
+        let changed = if let Some(days) = days {
+            self.wipe(user, &channels, days).await?
+        } else {
+            self.unwipe(user, &channels).await?
+        };
+        let many = changed.len();
+        if many > 0 {
+            let messages = if many == 1 { "message" } else { "messages" };
+            let line = match days {
+                Some(1) => {
+                    format!("Deleted {many} {messages} of {name} from the last day in {place}")
+                }
+                Some(days) => {
+                    format!(
+                        "Deleted {many} {messages} of {name} from the last {days} days in {place}"
+                    )
+                }
+                None => format!("Brought back {many} deleted {messages} of {name} in {place}"),
+            };
+            self.audit(Kind::Member, &line).await?;
+        }
+        self.log_wiped(&changed).await?;
+        if self.changes.is_empty() {
+            // Nothing to delete: an acknowledged write still names a change.
+            self.log_member(user, "update").await?;
+        }
+        Ok(())
+    }
+
+    /// The channels whose messages the actor may delete.
+    async fn moderated_channels(&mut self) -> Result<Vec<Uuid>, MutationError> {
+        let ids = sqlx::query_scalar!("SELECT id FROM channels WHERE kind <> 'direct'")
+            .fetch_all(&mut *self.tx)
+            .await?;
+        let mut moderated = Vec::new();
+        for id in ids {
+            let me = self.actor.user;
+            let found = chat::standing(&mut self.tx, ChannelId::from_uuid(id), me).await?;
+            if found.is_some_and(|found| can_moderate_channel(&self.actor, found.room)) {
+                moderated.push(id);
+            }
+        }
+        Ok(moderated)
+    }
+
+    /// Lines about what happened stay: they are about others too.
+    async fn wipe(
+        &mut self,
+        user: UserId,
+        channels: &[Uuid],
+        days: u8,
+    ) -> Result<Vec<Uuid>, MutationError> {
+        let ids = sqlx::query_scalar!(
+            "UPDATE messages SET deleted_at = now(), deleted_by = $3, wiped = true \
+             WHERE author_id = $1 AND channel_id = ANY($2) AND deleted_at IS NULL \
+               AND event IS NULL AND created_at > now() - make_interval(days => $4) \
+             RETURNING id",
+            user.as_uuid(),
+            channels,
+            self.actor.user.as_uuid(),
+            i32::from(days)
+        )
+        .fetch_all(&mut *self.tx)
+        .await?;
+        Ok(ids)
+    }
+
+    /// Only what this actor may bring back one by one too: see `can_restore_message`.
+    async fn unwipe(
+        &mut self,
+        user: UserId,
+        channels: &[Uuid],
+    ) -> Result<Vec<Uuid>, MutationError> {
+        let anyones = allowed(&self.actor, Permission::ModeratePeople);
+        let ids = sqlx::query_scalar!(
+            "UPDATE messages SET deleted_at = NULL, deleted_by = NULL, wiped = false \
+             WHERE author_id = $1 AND channel_id = ANY($2) AND wiped \
+               AND (deleted_by = $3 OR $4) \
+               AND deleted_at > now() - make_interval(days => $5) \
+             RETURNING id",
+            user.as_uuid(),
+            channels,
+            self.actor.user.as_uuid(),
+            anyones,
+            DELETED_MESSAGE_DAYS
+        )
+        .fetch_all(&mut *self.tx)
+        .await?;
+        Ok(ids)
+    }
+
+    /// Logs these messages with every message that shows them: those that pass one on, and those
+    /// they answer.
+    async fn log_wiped(&mut self, ids: &[Uuid]) -> Result<(), MutationError> {
+        let shown = sqlx::query_scalar!(
+            r#"SELECT id AS "id!" FROM messages WHERE id = ANY($1) OR shared_id = ANY($1)
+               UNION SELECT thread_id FROM messages
+                     WHERE id = ANY($1) AND thread_id IS NOT NULL"#,
+            ids
+        )
+        .fetch_all(&mut *self.tx)
+        .await?;
+        self.log_messages(&shown).await
     }
 
     async fn time_out(

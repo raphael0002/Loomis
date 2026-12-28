@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.answer FROM rings r JOIN calls c ON c.id = r.call_id WHERE r.user_id = $1 AND c.channel_id = $2 AND c.ended_at IS NULL ORDER BY r.at DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "answer",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rings",
+            "name": "answer"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "7a63ffbeb2c24fd721ab362174d357bc36d4df43f6c2c11f70a661f5e5186e83"
+}

@@ -143,6 +143,7 @@ impl View<'_> {
                 ChatNoticeKind::Mention => InboxKind::Named,
                 ChatNoticeKind::Reply => InboxKind::Answered,
                 ChatNoticeKind::Shout => InboxKind::Shouted,
+                ChatNoticeKind::MissedCall => InboxKind::Called,
                 ChatNoticeKind::Unknown => return None,
             },
             actor: self.person(row.actor),

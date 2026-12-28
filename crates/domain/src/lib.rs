@@ -22,6 +22,7 @@ mod people;
 mod permission;
 mod planning;
 mod project;
+mod ring;
 mod role;
 mod schedule;
 mod sort_key;
@@ -94,9 +95,10 @@ pub use member::{
     invitee_name, job_title, may_ask_to_join, member_name, valid_usual_day,
 };
 pub use moderation::{
-    CALL_ABOUT_MAX, CALL_PLACES_MIN, Powers, REASON_MAX, TIME_OUTS_MS, call_about, call_places,
-    can_ban_until, can_call_people, can_limit_call, can_moderate_channel, can_name_manager,
-    can_share_screen, can_time_out, can_time_out_until, moderation_reason, powers_over,
+    CALL_ABOUT_MAX, CALL_PLACES_MIN, Powers, REASON_MAX, TIME_OUTS_MS, WIPE_DAYS, call_about,
+    call_places, can_ban_until, can_call_people, can_limit_call, can_moderate_channel,
+    can_name_manager, can_share_screen, can_time_out, can_time_out_until, moderation_reason,
+    powers_over,
 };
 pub use money::{
     AMOUNT_MAX_MINOR, Billed, Billing, Burn, Cost, Currency, EXPENSE_CATEGORY_MAX,
@@ -132,6 +134,11 @@ pub use planning::{
 pub use project::{
     Health, PROJECT_NAME_MAX, Visibility, health, leaf_progress, project_name, shown_health,
     suggest_key, valid_key,
+};
+pub use ring::{
+    ALONE_ASKS_MS, ALONE_MAX_MS, Alone, Called, Going, JOIN_MS, RING_MS, RINGS_AT_ONCE, RINGS_MAX,
+    RINGS_PAUSE_MS, RINGS_WITHIN_MS, Ringing, RingsFrom, SHORT_ANSWER_MAX, SHORT_ANSWERS, alone,
+    can_ring, has_calls, rings_again_at, short_answer,
 };
 pub use role::{MembershipStatus, ProjectRole, WorkspaceRole};
 pub use schedule::{

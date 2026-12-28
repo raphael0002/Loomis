@@ -20,8 +20,9 @@ use domain::{
 };
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
-    AttachTo, Change, ClientMessage, Envelope, MAX_FRAME, MessageFile, MessageRow, MessageScope,
-    Mutation, Op, PROTOCOL_VERSION, ProtocolError, RejectCode, Row, ServerMessage, decode, encode,
+    AnswerRing, AttachTo, Change, ClientMessage, Envelope, MAX_FRAME, MessageFile, MessageRow,
+    MessageScope, Mutation, NotRung, Op, PROTOCOL_VERSION, ProtocolError, RejectCode, RingPeople,
+    Rings, Row, Rung, ServerMessage, StopRing, decode, encode,
 };
 use reqwest::Url;
 use tokio::{
@@ -46,7 +47,7 @@ use crate::{
     cache::{Cache, CacheError},
     device::{Device, Draft},
     emoji::Tone,
-    model::{InsightsOf, Model, Moved, Page, touches},
+    model::{InsightsOf, Model, Moved, Page, RingKey, touches},
 };
 
 const FIRST_RETRY: Duration = Duration::from_millis(250);
@@ -650,6 +651,9 @@ impl Engine {
     }
 }
 
+/// The answer to a request outside the sync socket, once it is here.
+pub type Asked<T> = oneshot::Receiver<Result<T, AuthError>>;
+
 /// What calls outside the sync socket need, on the engine's runtime.
 struct Files {
     auth: Arc<Auth>,
@@ -689,6 +693,108 @@ impl Engine {
     pub fn attachment_link(&self, id: AttachmentId) -> oneshot::Receiver<Result<Url, AuthError>> {
         self.ask(async move |auth, token, workspace| {
             auth.attachment_link(&token, workspace, id).await
+        })
+    }
+
+    /// Rings `users` into the call of a channel; [`Model::rings_going`] then says how it goes. For
+    /// a conversation of two the channel is `domain::direct_channel`, which need not exist yet.
+    /// Gives back whom nothing was tried for, and why.
+    pub fn ring(&self, channel: ChannelId, users: Vec<UserId>) -> Asked<Vec<NotRung>> {
+        self.ring_into(channel, users, None)
+    }
+
+    /// Makes a private voice channel for this person and `users`, and rings them all into it.
+    pub fn call_people(
+        &self,
+        name: String,
+        users: Vec<UserId>,
+    ) -> (ChannelId, Asked<Vec<NotRung>>) {
+        let channel = ChannelId::from_uuid(Uuid::now_v7());
+        (channel, self.ring_into(channel, users, Some(name)))
+    }
+
+    fn ring_into(
+        &self,
+        channel: ChannelId,
+        users: Vec<UserId>,
+        name: Option<String>,
+    ) -> Asked<Vec<NotRung>> {
+        let (shared, runtime) = (Arc::clone(&self.shared), self.files.runtime.clone());
+        self.ask(async move |auth, token, workspace| {
+            let ask = RingPeople {
+                workspace,
+                channel,
+                users,
+                name,
+            };
+            let Rung { rings, refused } = auth.ring(&token, "ring", &ask).await?;
+            shared.model().wait_to_ring(&refused);
+            take_rings(&shared, rings, &runtime);
+            Ok(refused)
+        })
+    }
+
+    /// Stops ringing `user`, or everyone this person rings into that call. Gone here at once, and
+    /// back if the server cannot be told.
+    pub fn stop_ringing(&self, channel: ChannelId, user: Option<UserId>) -> Asked<()> {
+        let hidden = self.shared.model().hide_rings(channel, false, user);
+        self.end_ring(hidden, async move |auth, token, workspace| {
+            let ask = StopRing {
+                workspace,
+                channel,
+                user,
+            };
+            auth.ring(&token, "stop", &ask).await
+        })
+    }
+
+    /// Takes what rings for this person into a channel, on all their devices, or declines it.
+    /// `said` goes to the caller with a decline: `domain::short_answer`, empty for none. After
+    /// taking it, join the call as any other.
+    pub fn answer_ring(&self, channel: ChannelId, accept: bool, said: String) -> Asked<()> {
+        let hidden = self.shared.model().hide_rings(channel, true, None);
+        self.end_ring(hidden, async move |auth, token, workspace| {
+            let ask = AnswerRing {
+                workspace,
+                channel,
+                accept,
+                said,
+            };
+            auth.ring(&token, "answer", &ask).await
+        })
+    }
+
+    /// Puts away how a ring went, on this device.
+    pub fn close_ring(&self, channel: ChannelId, user: UserId) {
+        self.shared.model().hide_rings(channel, false, Some(user));
+        self.shared.changed();
+    }
+
+    fn end_ring<F>(
+        &self,
+        hidden: Vec<RingKey>,
+        request: impl FnOnce(Arc<Auth>, String, WorkspaceId) -> F,
+    ) -> Asked<()>
+    where
+        F: Future<Output = Result<Rings, AuthError>> + Send + 'static,
+    {
+        self.shared.changed();
+        let (shared, runtime) = (Arc::clone(&self.shared), self.files.runtime.clone());
+        self.ask(|auth, token, workspace| {
+            let asked = request(auth, token, workspace);
+            async move {
+                match asked.await {
+                    Ok(rings) => {
+                        take_rings(&shared, rings, &runtime);
+                        Ok(())
+                    }
+                    Err(error) => {
+                        shared.model().show_rings(&hidden);
+                        shared.changed();
+                        Err(error)
+                    }
+                }
+            }
         })
     }
 
@@ -1517,7 +1623,8 @@ impl SyncTask {
             | ServerMessage::Voice { .. }
             | ServerMessage::InCall(_)
             | ServerMessage::Call(_)
-            | ServerMessage::Moved { .. }) => self.receive_chat(message)?,
+            | ServerMessage::Moved { .. }
+            | ServerMessage::Rings(_)) => self.receive_chat(message)?,
             ServerMessage::Unknown => return Ok(Received::Other),
         }
         self.shared.changed();
@@ -1555,6 +1662,9 @@ impl SyncTask {
             ServerMessage::Voice { user, channel } => self.shared.model().see_voice(user, channel),
             ServerMessage::InCall(call) => self.shared.model().see_in_call(call),
             ServerMessage::Call(call) => self.shared.model().see_call(call),
+            ServerMessage::Rings(told) => {
+                take_rings(&self.shared, told, &tokio::runtime::Handle::current());
+            }
             ServerMessage::Moved { from, to, by } => {
                 self.shared.model().see_moved(Moved { from, to, by });
             }
@@ -1562,6 +1672,32 @@ impl SyncTask {
         }
         Ok(())
     }
+}
+
+/// Shows how the rings stand, and shows it again whenever one ends by itself: that needs no word
+/// from the server.
+fn take_rings(shared: &Arc<Shared>, told: Rings, runtime: &tokio::runtime::Handle) {
+    let ends = {
+        let (mut model, now) = (shared.model(), crate::now_ms());
+        model.take_rings(told, now);
+        model.ring_ends(now)
+    };
+    shared.changed();
+    if ends.is_none() {
+        return;
+    }
+    let shared = Arc::clone(shared);
+    runtime.spawn(async move {
+        loop {
+            let now = crate::now_ms();
+            let Some(end) = shared.read().ring_ends(now) else {
+                return;
+            };
+            let wait = u64::try_from(end - now).unwrap_or(0);
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            shared.changed();
+        }
+    });
 }
 
 /// A loaded message as the cache takes it: no change of its own, so it moves no cursor.

@@ -28,7 +28,9 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    auth, chat,
+    auth,
+    calls::{self, Soon},
+    chat,
     db::{
         self, DbError, IssueRecord, NotificationRecord, RecurringRecord, TemplateRecord,
         TimeEntryRecord, Tx, ViewRecord,
@@ -36,7 +38,7 @@ use crate::{
     history, insights, moderation, money,
     mutate::{self, MutationError},
     presence::{Board, Limits, Move, Seen},
-    push::{self, News},
+    push::{self, News, PhoneRing},
     view::View,
     voice::{self, Access, LiveKit, Place},
 };
@@ -79,6 +81,8 @@ pub(crate) struct Hub {
     phones: Option<mpsc::Sender<News>>,
     /// What carries the calls; none when this server has no voice.
     voice: Option<Arc<LiveKit>>,
+    /// Whose calls are to be looked at.
+    calls: Arc<Soon>,
 }
 
 /// An admitted socket's id and the signal that pushes it out.
@@ -116,6 +120,7 @@ struct Channel {
     workspace: WorkspaceId,
     phones: Option<mpsc::Sender<News>>,
     voice: Option<Arc<LiveKit>>,
+    calls: Arc<Soon>,
     changes: broadcast::Sender<Arc<[Change]>>,
     write: Arc<tokio::sync::Mutex<()>>,
     presence: Board,
@@ -134,12 +139,13 @@ impl Channel {
             }
             if changes.iter().any(|change| voice::may_change(&change.row)) {
                 voice.look_soon();
+                self.calls.look_at(self.workspace);
             }
         }
         if let Some(phones) = &self.phones
             && changes.iter().any(|change| push::may_ring(&change.row))
             && phones
-                .try_send((self.workspace, Arc::clone(&changes)))
+                .try_send(News::Changes(self.workspace, Arc::clone(&changes)))
                 .is_err()
         {
             tracing::warn!("too much waits for phones; notifications dropped");
@@ -189,7 +195,12 @@ impl Hub {
             next_socket: AtomicU64::new(0),
             phones,
             voice,
+            calls: Arc::default(),
         }
+    }
+
+    pub(crate) fn calls(&self) -> &Soon {
+        &self.calls
     }
 
     pub(crate) fn voice(&self) -> Option<&Arc<LiveKit>> {
@@ -228,6 +239,7 @@ impl Hub {
                 workspace,
                 phones: self.phones.clone(),
                 voice: self.voice.clone(),
+                calls: Arc::clone(&self.calls),
                 changes: broadcast::channel(LIVE_BUFFER).0,
                 write: Arc::new(tokio::sync::Mutex::new(())),
                 presence: Board::new(),
@@ -254,6 +266,37 @@ impl Hub {
         self.channel(workspace).presence.talking()
     }
 
+    /// How everyone in `workspace` is who is in a call.
+    pub(crate) fn in_calls_of(&self, workspace: WorkspaceId) -> HashMap<UserId, InCall> {
+        self.channel(workspace).presence.everyone_in_calls()
+    }
+
+    /// The channels to whose call someone may still return who lost the connection.
+    pub(crate) fn awaited(&self, workspace: WorkspaceId) -> HashSet<ChannelId> {
+        self.channel(workspace).presence.awaited()
+    }
+
+    /// When the call that goes on in a channel began.
+    pub(crate) fn began(&self, workspace: WorkspaceId, channel: ChannelId) -> Option<i64> {
+        let calls = self.channel(workspace).presence.calls(Some(channel));
+        calls.first()?.began_ms
+    }
+
+    /// Tells the devices of `user` how the rings stand.
+    pub(crate) fn tell_rings(&self, workspace: WorkspaceId, user: UserId) {
+        self.channel(workspace).presence.ring(user);
+    }
+
+    /// Rings phones, and stops them.
+    pub(crate) fn ring_phones(&self, workspace: WorkspaceId, rings: Vec<PhoneRing>) {
+        if let Some(phones) = &self.phones
+            && !rings.is_empty()
+            && phones.try_send(News::Rings(workspace, rings)).is_err()
+        {
+            tracing::warn!("too much waits for phones; rings dropped");
+        }
+    }
+
     /// Takes someone off the list of who is in `channel`'s call; with `since_ms` only if they were
     /// there all the time since. Whether they were.
     pub(crate) fn take_out(
@@ -263,7 +306,9 @@ impl Hub {
         since_ms: Option<i64>,
     ) -> bool {
         let presence = &self.channel(workspace).presence;
-        presence.take_out(user, channel, since_ms)
+        let there = presence.take_out(user, channel, since_ms);
+        self.calls.look_at(workspace);
+        there
     }
 
     /// Shows everyone in `channel` what moderators took from someone in its call.
@@ -374,10 +419,12 @@ pub(crate) struct Connection {
 impl Drop for Connection {
     // Also when the task is cancelled mid-await, so no one is left looking forever.
     fn drop(&mut self) {
-        self.hub
-            .channel(self.workspace)
-            .presence
-            .leave(self.slot.id, self.user);
+        let presence = &self.hub.channel(self.workspace).presence;
+        let talked = presence.talks_at(self.slot.id, self.user).is_some();
+        presence.leave(self.slot.id, self.user);
+        if talked {
+            self.hub.calls.look_at(self.workspace);
+        }
     }
 }
 
@@ -583,6 +630,7 @@ impl Connection {
         let place = presence.talks_at(self.slot.id, self.user);
         if let (Some(voice), Some(place)) = (&self.hub.voice, place) {
             presence.talk(self.slot.id, self.user, None);
+            self.hub.calls.look_at(self.workspace);
             voice.put_out((self.workspace, place), self.user);
         }
     }
@@ -705,6 +753,7 @@ impl Connection {
                     None => None,
                 };
                 let ended = channel.presence.talk(self.slot.id, self.user, place);
+                self.hub.calls.look_at(self.workspace);
                 if let (Some(voice), Some(ended)) = (&self.hub.voice, ended) {
                     voice.put_out((self.workspace, ended), self.user);
                 }
@@ -819,6 +868,8 @@ impl Connection {
             Move::Talks(user, channel) => self.relay_voice(socket, user, channel).await,
             Move::How(user) => self.relay_how(socket, user).await,
             Move::Call(channel) => self.relay_call(socket, channel).await,
+            Move::Rings(user) if user == self.user => self.tell_rings(socket).await,
+            Move::Rings(_) => Ok(()),
             Move::Moved {
                 socket: of,
                 from,
@@ -831,6 +882,18 @@ impl Connection {
                 send(socket, ServerMessage::Moved { from, to, by }).await
             }
         }
+    }
+
+    /// Tells the client what rings for its person and whom they ring. Only once it caught up, as a
+    /// ring names a channel.
+    async fn tell_rings(&self, socket: &mut WebSocket) -> Result<(), SyncError> {
+        if self.cursor.is_none() || self.hub.voice.is_none() {
+            return Ok(());
+        }
+        let mut tx = db::begin_read(&self.pool, self.workspace).await?;
+        let rings = calls::rings_of(&mut tx, self.user).await?;
+        tx.commit().await?;
+        send(socket, ServerMessage::Rings(rings)).await
     }
 
     /// Tells the client which voice channel someone is in, when that changed for it; one it may
@@ -984,7 +1047,7 @@ impl Connection {
         for channel in known {
             self.relay_call(socket, channel).await?;
         }
-        Ok(())
+        self.tell_rings(socket).await
     }
 
     async fn mutate(

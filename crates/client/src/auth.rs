@@ -302,6 +302,21 @@ impl Auth {
         check(request.bearer_auth(access_token).send().await?).map(drop)
     }
 
+    /// Rings people, or stops or answers a ring: `what` is the last part of the address, and the
+    /// answer says how all rings of this person stand then. 404 when the call or the one called is
+    /// not theirs to reach, 403 when they may not ring, 503 without voice.
+    pub(crate) async fn ring<T: DeserializeOwned>(
+        &self,
+        access_token: &str,
+        what: &str,
+        ask: &impl Serialize,
+    ) -> Result<T, AuthError> {
+        let url = self.url(&format!("calls/{what}"))?;
+        let request = self.http.post(url).json(ask);
+        let response = request.bearer_auth(access_token).send().await?;
+        Ok(check(response)?.json().await?)
+    }
+
     /// Uploads `bytes` as a file on `issue`; its row then arrives through sync.
     pub async fn upload(
         &self,

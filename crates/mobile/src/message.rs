@@ -3,8 +3,8 @@
 //! and every rule (who may edit, what is late) is worked out here: the app only draws it.
 use domain::{
     AttachmentId, ChannelId, ChannelKind, CommentId, Day, Health, IssueId, LabelId, MessageId,
-    MilestoneId, NotificationId, Notify, Priority, ProjectId, Reaction, Shout, StatusCategory,
-    TimeEntryId, UserId, WorkflowStateId, WorkspaceId,
+    MilestoneId, NotificationId, Notify, Priority, ProjectId, Reaction, RingsFrom, Shout,
+    StatusCategory, TimeEntryId, UserId, WorkflowStateId, WorkspaceId,
 };
 use protocol::{EmailChoices, Provider};
 use serde::{Deserialize, Serialize};
@@ -274,6 +274,44 @@ pub enum Call {
         #[serde(default)]
         until_ms: Option<i64>,
     },
+    /// Rings people into the call of a channel; one other person in the chat with them, which need
+    /// not exist yet: its id is what `OpenDirect` would reply. Replies with a list of `NotRung`.
+    Ring {
+        channel: ChannelId,
+        users: Vec<UserId>,
+    },
+    /// Makes a private voice channel and rings everyone into it. Replies with `Called`.
+    CallPeople {
+        name: String,
+        users: Vec<UserId>,
+    },
+    /// Stops ringing `user`, or everyone this person rings into that call.
+    StopRing {
+        channel: ChannelId,
+        #[serde(default)]
+        user: Option<UserId>,
+    },
+    /// Takes the call that rings, or declines it, with a short answer if they like.
+    AnswerRing {
+        channel: ChannelId,
+        accept: bool,
+        #[serde(default)]
+        said: String,
+    },
+    /// Puts away how a ring went.
+    CloseRing {
+        channel: ChannelId,
+        user: UserId,
+    },
+    /// Whose calls ring for this person.
+    SetRingsFrom {
+        from: RingsFrom,
+    },
+    /// Whether calls into this chat ring for this person.
+    SetChatRings {
+        channel: ChannelId,
+        on: bool,
+    },
     /// Who writes in a channel: everyone, or `people` of it.
     SetWriters {
         channel: ChannelId,
@@ -398,6 +436,8 @@ pub enum Screen {
     },
     /// The messages this person keeps for later.
     Saved,
+    /// What rings, and whom this person rings: to be watched all the time.
+    Calls,
     Time,
     Reports,
     /// What the new-task sheet offers.
@@ -418,6 +458,7 @@ pub enum Event {
     Chats(ChatsData),
     Chat(Box<ChatData>),
     Kept(KeptData),
+    Calls(CallsData),
     Time(TimeData),
     Reports(ReportsData),
     Compose(ComposeData),
@@ -823,6 +864,8 @@ pub enum InboxKind {
     Answered,
     /// A message told everyone in its channel.
     Shouted,
+    /// They missed a call.
+    Called,
     /// On a task that is theirs.
     Commented,
     /// It has another status.
@@ -906,6 +949,10 @@ pub struct Chat {
     pub muted_until: Option<i64>,
     /// Nothing about it is told now, for a while or for good.
     pub quiet: bool,
+    /// This person lets calls into it ring; while it is `quiet` they do not all the same.
+    pub rings: bool,
+    /// It can have a call.
+    pub calls: bool,
     /// Something was written here and not sent.
     pub draft: bool,
     /// This person is in it, and it is not archived.
@@ -967,6 +1014,96 @@ pub struct ChatData {
     pub writers: Option<WhoWrites>,
     /// This person's files that are not sent yet.
     pub going: Vec<Going>,
+}
+
+/// All times are by this device's clock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallsData {
+    /// What rings now, the first one first.
+    pub coming: Vec<Coming>,
+    /// Whom this person rings, and how it went for those they rang.
+    pub going: Vec<Rings>,
+    pub rings_from: RingsFrom,
+    /// What can be said with one touch when declining.
+    pub answers: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Coming {
+    pub channel: ChannelId,
+    /// The channel's name, or the other person's in a direct one.
+    pub name: String,
+    pub by: Person,
+    /// It ends by itself then.
+    pub until_ms: i64,
+    /// This person is in another call: a small card, one soft sound, no ringtone.
+    pub soft: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rings {
+    pub channel: ChannelId,
+    pub person: Person,
+    pub until_ms: i64,
+    pub went: RingWent,
+    /// What they answered when they declined; may be empty.
+    pub said: String,
+    /// Until when they are not to be disturbed, if they said so.
+    pub quiet_until: Option<i64>,
+    /// They are in another call.
+    pub in_call: bool,
+    /// They were rung too often: not before then.
+    pub again_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RingWent {
+    Rings,
+    Accepted,
+    Declined,
+    NoAnswer,
+    /// They are not to be disturbed: it did not ring.
+    Quiet,
+}
+
+/// A call as its line in the chat shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallLine {
+    pub went: CallWent,
+    pub began_ms: i64,
+    /// Since when there were two in it: from here to the end it lasted.
+    pub met_ms: Option<i64>,
+    pub ended_ms: Option<i64>,
+    /// Who was in it, the first one first.
+    pub people: Vec<Person>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallWent {
+    Runs,
+    Over,
+    /// Nobody came.
+    Missed,
+}
+
+/// Someone who was not rung.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotRung {
+    pub user: UserId,
+    /// They are in this very call: just join it.
+    pub here: bool,
+    /// A sentence to show.
+    pub why: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Called {
+    pub channel: ChannelId,
+    pub refused: Vec<NotRung>,
 }
 
 /// A file on its way into a chat.
@@ -1033,6 +1170,8 @@ pub struct Message {
     pub large: bool,
     /// What happened, for a line that nobody wrote: "Ravi pinned a message".
     pub event: Option<String>,
+    /// The call that this line is about.
+    pub call: Option<CallLine>,
     pub reply: Option<Replied>,
     /// The message it passes on: who said it, and what.
     pub shared: Option<Quote>,

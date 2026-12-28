@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE rings SET answer = $2, said = $3, ended_at = to_timestamp($4::bigint::float8 / 1000) WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9d2cb7461c7f7a27bf63c8d1c92d84de6bdee2d8b26358b347f4433a9013daad"
+}

@@ -14,7 +14,8 @@ use std::{
 use axum::{Json, extract::State, http::StatusCode};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{
-    ChannelId, UserId, VOICE_MAX, WorkspaceId, can_post, can_read_channel, voice_has_room,
+    ChannelId, UserId, VOICE_MAX, WorkspaceId, can_post, can_read_channel, has_calls,
+    voice_has_room,
 };
 use hmac::{Hmac, KeyInit, Mac};
 use protocol::{JoinVoice, Row, Secret, VoicePass};
@@ -487,7 +488,8 @@ pub(crate) async fn access(
     };
     let found = chat::standing(tx, channel, user)
         .await?
-        .filter(|found| found.voice && !found.archived && can_read_channel(&actor, found.room));
+        .filter(|found| has_calls(found.room.kind, found.voice) && !found.archived)
+        .filter(|found| can_read_channel(&actor, found.room));
     let Some(found) = found else {
         return Ok(None);
     };

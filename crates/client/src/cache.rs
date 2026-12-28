@@ -500,6 +500,7 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
             Some(("channel_ban", id))
         }
         Row::WorkspaceBan(row) => Some(("workspace_ban", row.user.as_uuid())),
+        Row::RingsFrom(row) => Some(("rings_from", row.user.as_uuid())),
         // One per workspace, and each workspace has its own cache.
         Row::Currency(_) => Some(("currency", Uuid::nil())),
         Row::TimeZone(_) => Some(("time_zone", Uuid::nil())),

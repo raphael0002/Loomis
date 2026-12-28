@@ -9,8 +9,8 @@ use std::{
 use domain::{
     AttachmentId, ChannelId, CommentId, CycleId, DEFAULT_STATES, Day, ExpenseId, GitLinkId,
     InvitationId, IssueId, LabelId, LinkedMoves, MessageId, MilestoneId, NotificationId, PlanItem,
-    ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, RoleId, SortKey, TemplateId,
-    TimeEntryId, UserId, VIEWS_MAX, ViewId, WebhookId, WorkflowStateId,
+    ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, RingsFrom, RoleId, SortKey,
+    TemplateId, TimeEntryId, UserId, VIEWS_MAX, ViewId, WebhookId, WorkflowStateId,
 };
 use protocol::{
     Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, CalendarRow, Change, ChannelBanRow,
@@ -33,6 +33,7 @@ mod moderation;
 mod money;
 mod people;
 mod planning;
+mod ring;
 mod schedule;
 mod search;
 mod thread;
@@ -45,6 +46,7 @@ pub(crate) use insights::touches;
 pub use insights::{Insights, InsightsOf};
 pub use moderation::Moved;
 use moderation::Stands;
+pub(crate) use ring::Key as RingKey;
 pub use search::Hit;
 pub use thread::History;
 pub(crate) use thread::Page;
@@ -110,6 +112,7 @@ struct Rows {
     /// How far this user has read, and the other person of each direct channel.
     channel_reads: HashMap<(ChannelId, UserId), i64>,
     channel_notify: HashMap<ChannelId, Hears>,
+    rings_from: RingsFrom,
     /// Each channel's newest messages, and others as they were asked for: see `chat`.
     messages: HashMap<MessageId, MessageRow>,
     saved: HashMap<MessageId, SavedMessageRow>,
@@ -279,6 +282,10 @@ impl Rows {
             | Row::SavedMessage(_)
             | Row::ChatNotice(_) => self.put_chat(row),
             Row::TimeOut(_) | Row::ChannelBan(_) | Row::WorkspaceBan(_) => self.put_moderation(row),
+            Row::RingsFrom(row) => {
+                self.rings_from = row.from;
+                Some(Entity::RingsFrom)
+            }
             Row::WeekNotice(notice) => {
                 self.week_notices.insert(notice.id, notice);
                 Some(Entity::Inbox)
@@ -327,6 +334,8 @@ enum Entity {
     Workspace,
     Repo(RepoId),
     TimeOut(UserId),
+    /// Whose calls ring for this person.
+    RingsFrom,
     /// A channel with its people and bans, and what this user read and hears of it.
     Channel(ChannelId),
     Message(MessageId),
@@ -343,6 +352,7 @@ macro_rules! chat_change {
             | Op::SetChannelMember { .. }
             | Op::SetChannelNotify { .. }
             | Op::MuteChannel { .. }
+            | Op::SetChannelRings { .. }
             | Op::SetChannelWriters { .. }
             | Op::EditMessage { .. }
             | Op::DeleteMessage { .. }
@@ -448,7 +458,9 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
             Op::ReadChannel { .. },
             Op::PostMessage { .. }
         ) => chat::entity(me, op),
-        Op::Unknown => None,
+        Op::SetRingsFrom { .. } => Some(Entity::RingsFrom),
+        // The server alone knows what it deletes and brings back.
+        Op::WipeMessages { .. } | Op::Unknown => None,
     }
 }
 
@@ -647,7 +659,11 @@ impl Model {
             }),
             Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => self.workspace_inverse(op),
             chat_change!() => self.chat_inverse(op),
-            Op::TimeOut { .. }
+            Op::SetRingsFrom { .. } => Some(Op::SetRingsFrom {
+                from: self.rings_from(),
+            }),
+            Op::WipeMessages { .. }
+            | Op::TimeOut { .. }
             | Op::BanFromChannel { .. }
             | Op::BanFromWorkspace { .. }
             | Op::SetChannelManager { .. }
@@ -1056,6 +1072,7 @@ impl Model {
                 self.restore_chat(entity);
                 self.restore_moderation(entity);
             }
+            Entity::RingsFrom => self.shown.rings_from = self.confirmed.rings_from,
             Entity::Comment(id) => {
                 let confirmed = self.confirmed.comments.get(&id).cloned();
                 restore(&mut self.shown.comments, id, confirmed);
@@ -1351,7 +1368,8 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::BanFromWorkspace { .. }
         | Op::SetChannelManager { .. }
         | Op::SetCallPlaces { .. } => moderation::apply_op(me, rows, op),
-        Op::Unknown => {}
+        Op::SetRingsFrom { from } => rows.rings_from = *from,
+        Op::WipeMessages { .. } | Op::Unknown => {}
     }
 }
 

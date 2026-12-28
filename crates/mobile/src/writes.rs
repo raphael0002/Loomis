@@ -139,6 +139,8 @@ pub(crate) fn ops(engine: &Engine, call: Call) -> Result<Vec<Op>, String> {
         | Call::UnreadFrom { .. }
         | Call::ForwardMessage { .. }
         | Call::MuteChat { .. }
+        | Call::SetChatRings { .. }
+        | Call::SetRingsFrom { .. }
         | Call::SetWriters { .. }
         | Call::NotifyChat { .. }) => chat::ops(&model, &view, call)?,
         other => time::ops(&model, &view, other)?,

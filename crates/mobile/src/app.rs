@@ -10,7 +10,7 @@ use std::{
 };
 
 use client::{
-    Auth, AuthError, Cache, Config, Connection, Ended, Engine, HOSTED_SERVER, InsightsOf,
+    Asked, Auth, AuthError, Cache, Config, Connection, Ended, Engine, HOSTED_SERVER, InsightsOf,
     LastSession, OUTBOX_MAX, TokenStore, Trouble, Updates, Way, address, cache_path, forget,
     keep_fresh,
 };
@@ -18,7 +18,9 @@ use domain::{
     AttachmentId, CHAT_FILE_MAX_BYTES, ChannelId, MessageId, TYPING_MS, UPDATE_LOOK_EVERY, UserId,
     WorkspaceId, is_program,
 };
-use protocol::{AttachTo, EmailChoices, Me, MessageScope, Op, Provider, RejectCode, Tokens};
+use protocol::{
+    AttachTo, EmailChoices, Me, MessageScope, Op, Provider, RejectCode, Tokens, WhyNotRung,
+};
 use serde_json::Value;
 use tokio::{
     runtime::Runtime,
@@ -28,8 +30,10 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
+    mentions::first_name,
     message::{
-        Call, Draft, Emoji, EmojiBook, Event, Link, Person, Reply, Screen, Session, WorkspaceChoice,
+        Call, Called, Draft, Emoji, EmojiBook, Event, Link, NotRung, Person, Reply, Screen,
+        Session, WorkspaceChoice,
     },
     parcels::{Parcel, Parcels, State},
     rich::Texts,
@@ -926,8 +930,64 @@ impl Desk {
             Call::CancelFile { id } => Some(self.cancel_file(id)),
             Call::FileLink { id: file } => self.file_link(id, file).err().map(Err),
             Call::Email { choices } => self.email(id, choices).err().map(Err),
+            call @ (Call::Ring { .. }
+            | Call::CallPeople { .. }
+            | Call::StopRing { .. }
+            | Call::AnswerRing { .. }) => self.ring(id, call).err().map(Err),
             other => Some(self.act(other)),
         }
+    }
+
+    /// Rings people, stops that, or answers a ring; the server's word is awaited beside this
+    /// thread.
+    fn ring(&self, id: i64, call: Call) -> Result<(), String> {
+        let engine = &self.live.as_ref().ok_or(SIGN_IN)?.engine;
+        match call {
+            Call::Ring { channel, users } => {
+                let names = first_names(engine, &users);
+                self.reply(id, engine.ring(channel, users), move |refused| {
+                    done(not_rung(&names, refused))
+                });
+            }
+            Call::CallPeople { name, users } => {
+                let name = domain::channel_name(&name).map_err(|_| "Give the call a name.")?;
+                let names = first_names(engine, &users);
+                let (channel, asked) = engine.call_people(name, users);
+                self.reply(id, asked, move |refused| {
+                    let refused = not_rung(&names, refused);
+                    done(Called { channel, refused })
+                });
+            }
+            Call::StopRing { channel, user } => {
+                self.reply(id, engine.stop_ringing(channel, user), |()| Ok(DONE));
+            }
+            Call::AnswerRing {
+                channel,
+                accept,
+                said,
+            } => self.reply(id, engine.answer_ring(channel, accept, said), |()| Ok(DONE)),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn reply<T: Send + 'static>(
+        &self,
+        id: i64,
+        asked: Asked<T>,
+        answer: impl FnOnce(T) -> Answer + Send + 'static,
+    ) {
+        let mail = self.mail.clone();
+        self.runtime.spawn(async move {
+            let answer = match asked.await {
+                Ok(Ok(got)) => answer(got),
+                Ok(Err(AuthError::Server(404))) => Err("That call is over.".into()),
+                Ok(Err(AuthError::Server(503))) => Err("This server has no calls.".into()),
+                Ok(Err(AuthError::Server(_))) => Err("You cannot call there.".into()),
+                Ok(Err(_)) | Err(_) => Err(format!("That did not work: {NO_ANSWER}.")),
+            };
+            let _ = mail.send(Mail::Answer(id, answer));
+        });
     }
 
     /// Checks a file beside this thread; `add_file` takes it from there.
@@ -1186,6 +1246,10 @@ impl Desk {
                 let ops = read_chat(&live.engine, channel, thread);
                 self.edit(ops)
             }
+            Call::CloseRing { channel, user } => {
+                live.engine.close_ring(channel, user);
+                Ok(DONE)
+            }
             Call::OpenDirect { user } => {
                 let (id, ops) = open_direct(&live.engine, user)?;
                 self.mutate(ops)?;
@@ -1430,6 +1494,34 @@ fn settles_in(current: Option<Instant>) -> Option<Duration> {
 }
 
 const NO_ANSWER: &str = "the server could not be reached";
+
+fn first_names(engine: &Engine, users: &[UserId]) -> HashMap<UserId, String> {
+    let model = engine.model();
+    let known = users.iter().filter_map(|&user| model.member(user));
+    known
+        .map(|member| (member.user, first_name(&member.name).to_owned()))
+        .collect()
+}
+
+fn not_rung(names: &HashMap<UserId, String>, refused: Vec<protocol::NotRung>) -> Vec<NotRung> {
+    let one = |no: protocol::NotRung| {
+        let name = names.get(&no.user).map_or("They", String::as_str);
+        let why = match no.why {
+            WhyNotRung::TooOften { .. } => {
+                format!("You called {name} a few times. Try again in some minutes.")
+            }
+            WhyNotRung::NotInChannel => format!("{name} is not in this channel."),
+            WhyNotRung::InThisCall => format!("{name} is already here."),
+            WhyNotRung::Unknown => format!("{name} was not called."),
+        };
+        NotRung {
+            user: no.user,
+            here: no.why == WhyNotRung::InThisCall,
+            why,
+        }
+    };
+    refused.into_iter().map(one).collect()
+}
 
 fn no_choices(what: &str, error: &AuthError) -> String {
     let why = match error {

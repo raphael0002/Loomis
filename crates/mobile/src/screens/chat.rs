@@ -75,6 +75,8 @@ impl View<'_> {
             notify: self.model.channel_notify(row.id),
             muted_until: self.model.muted_until(row.id),
             quiet: self.model.is_quiet(row.id),
+            rings: self.model.channel_rings(row.id),
+            calls: self.model.has_calls(row.id),
             draft: self.model.has_draft(row.id),
             joined: room.is_some_and(|room| room.member),
             can_post: me.zip(room).is_some_and(|(me, room)| can_post(&me, room)),
@@ -306,6 +308,7 @@ impl View<'_> {
             said: self.said(row),
             large: format::only_emoji(&row.text),
             event: row.event.map(|event| self.happened(row, event)),
+            call: self.call_line(row),
             reply: self.reply(row),
             shared: row.shared.as_ref().map(|shared| self.quote(shared)),
             created_ms: row.created_ms,
@@ -351,8 +354,8 @@ impl View<'_> {
         match event {
             MessageEvent::Pin if row.author == self.model.me() => "You pinned a message".into(),
             MessageEvent::Pin => format!("{} pinned a message", self.first(row.author)),
-            // From a newer version: what the server says of it.
-            MessageEvent::Unknown => row.text.clone(),
+            // A call, for screens that show none; or from a newer version: what the server says.
+            MessageEvent::Call | MessageEvent::Unknown => row.text.clone(),
         }
     }
 

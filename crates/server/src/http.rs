@@ -33,7 +33,7 @@ use uuid::Uuid;
 use crate::{
     audit::By,
     auth::{self, AccountSheet, AuthError, OidcProvider},
-    db,
+    calls, db,
     files::{self, Signer},
     limit::{self, Limiter},
     notices,
@@ -142,6 +142,7 @@ pub async fn serve(
         }
     };
     let looking = voice::work(state.pool.clone(), Arc::clone(&state.hub));
+    let calling = calls::work(state.pool.clone(), Arc::clone(&state.hub));
     let app = Router::new()
         .route("/healthz", get(healthz))
         .route("/version", get(version))
@@ -171,6 +172,7 @@ pub async fn serve(
         never = jobs => match never {},
         never = pushing => match never {},
         never = looking => match never {},
+        never = calling => match never {},
     }
 }
 
@@ -220,6 +222,9 @@ fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
         .route("/push-device", put(push::register).delete(push::unregister))
         .route("/voice/join", post(voice::join))
         .route("/voice/moderate", post(voice::moderate))
+        .route("/calls/ring", post(calls::ring))
+        .route("/calls/stop", post(calls::stop))
+        .route("/calls/answer", post(calls::answer))
         .route(
             "/workspaces/{workspace}/invite-link",
             get(crate::settings::invite_link).put(crate::settings::change_invite_link),

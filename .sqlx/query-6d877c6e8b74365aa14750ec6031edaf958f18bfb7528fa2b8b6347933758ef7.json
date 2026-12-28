@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE messages SET deleted_at = NULL, deleted_by = NULL, wiped = false WHERE author_id = $1 AND channel_id = ANY($2) AND wiped AND (deleted_by = $3 OR $4) AND deleted_at > now() - make_interval(days => $5) RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Uuid",
+        "Bool",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6d877c6e8b74365aa14750ec6031edaf958f18bfb7528fa2b8b6347933758ef7"
+}
