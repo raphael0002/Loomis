@@ -7,23 +7,36 @@ use std::{
 
 use client::{AuthError, Connection, SoundDevice, now_ms};
 use domain::{ChannelId, UserId};
-use gpui_kit::{AsyncApp, Context, Div, Stateful, Task, WeakEntity, prelude::*};
+use gpui_kit::{
+    AnyWindowHandle, AsyncApp, Context, Div, Stateful, Task, WeakEntity, Window, prelude::*,
+};
 use protocol::{JoinVoice, VoicePass};
 use tokio::sync::{oneshot, watch};
 use voice::{Call, Check, Devices, End, Heard, Microphone, Setup, Stage, State, Talking};
 
 use hear::Talk;
+use seat::Screen;
 
 use super::{ToggleCall, ToggleMicrophone, ToggleSound, Workspace};
 use crate::{
     keys::talk::TalkKey,
     sound::{Sound as Noise, Sounds, Way},
+    ui::level::Level,
 };
 
 mod bar;
+mod glide;
+mod grid;
 mod hear;
+pub(super) mod menus;
+mod peek;
+mod popout;
+pub(super) mod screen;
+mod seat;
+mod tile;
 
 pub(super) use bar::{bar, rail};
+pub(super) use menus::COMPUTERS;
 
 /// Lost calls tried again in a row, each after a longer wait.
 const TRIES: u32 = 5;
@@ -31,6 +44,7 @@ const TRIES: u32 = 5;
 const BACK: Duration = Duration::from_mins(1);
 /// This long without a connection, and the call is over.
 const OFFLINE: Duration = Duration::from_secs(90);
+const SECOND: Duration = Duration::from_secs(1);
 /// Between two looks at the clock.
 const LOOK: Duration = Duration::from_secs(5);
 /// A gap that only a computer that slept leaves; no wait above is as long.
@@ -183,6 +197,9 @@ struct Current {
     since: Option<Instant>,
     /// Who was in it at the last look, once this person was.
     people: Option<BTreeSet<UserId>>,
+    screen: Screen,
+    /// Runs its clock.
+    _tick: Task<()>,
     /// Follows the call; dropping it ends the following.
     follow: Task<()>,
 }
@@ -220,6 +237,15 @@ pub(super) struct Calls {
     deaf: bool,
     talk: Talk,
     testing: Option<Testing>,
+    /// What was plugged in when a list of devices last opened.
+    found: Devices,
+    looking: Option<Task<()>>,
+    /// The slider of the open menu.
+    level: Option<Level>,
+    /// The window has the whole screen because of a call.
+    full: bool,
+    /// The small window, which may be closed by now.
+    out: Option<AnyWindowHandle>,
     sound: Sound,
 }
 
@@ -233,6 +259,11 @@ impl Calls {
             deaf: false,
             talk: Talk::default(),
             testing: None,
+            found: Devices::default(),
+            looking: None,
+            level: None,
+            full: false,
+            out: None,
             sound: Sound {
                 join: Box::new(Call::join),
                 check: Box::new(Check::start),
@@ -266,11 +297,6 @@ impl Calls {
     pub(super) fn stop_test(&mut self) {
         self.testing = None;
     }
-
-    /// Asks what is plugged in.
-    pub(super) fn devices(&self) -> oneshot::Receiver<Option<Devices>> {
-        (self.sound.devices)()
-    }
 }
 
 impl Workspace {
@@ -279,12 +305,31 @@ impl Workspace {
         (self.calls.current.as_ref()).is_some_and(|call| call.channel == channel)
     }
 
+    /// One click on a voice channel: its page, and into its call.
+    pub(super) fn go_to_voice(
+        &mut self,
+        channel: ChannelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let offered = self.engine.model().voice_offered();
+        if offered && !self.is_calling(channel) {
+            if online(&self.engine.watch().borrow()) {
+                self.join_call(channel, cx);
+            } else {
+                self.show_toast(Why::Offline.text(), cx);
+            }
+        }
+        self.open_channel(channel, window, cx);
+    }
+
     pub(super) fn join_call(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         self.engine.set_voice(None);
         self.calls.stop_test();
         self.calls.ended = None;
         // Hearing nobody in a new call would look like a broken one.
         self.calls.deaf = false;
+        self.calls.muted = self.prefs.calls().microphone_off;
         self.calls.current = Some(Current {
             channel,
             call: None,
@@ -293,6 +338,8 @@ impl Workspace {
             tries: Tries::default(),
             since: None,
             people: None,
+            screen: Screen::default(),
+            _tick: tick(cx),
             follow: Task::ready(()),
         });
         self.enter(Duration::ZERO, cx);
@@ -339,7 +386,7 @@ impl Workspace {
             calls.muted = true;
         }
         let muted = calls.muted;
-        self.pass_setup(cx);
+        self.change_calls(|calls| calls.microphone_off = muted, cx);
         self.hear(if muted { Noise::Mute } else { Noise::Unmute });
     }
 
@@ -636,6 +683,21 @@ async fn attend(
             return Why::Lost;
         }
     }
+}
+
+/// Tells the workspace every second of a call that time goes by.
+fn tick(cx: &Context<Workspace>) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        loop {
+            cx.background_executor().timer(SECOND).await;
+            if this
+                .update(cx, |this, cx| this.tick_call(Instant::now(), cx))
+                .is_err()
+            {
+                return;
+            }
+        }
+    })
 }
 
 fn online(status: &client::Status) -> bool {

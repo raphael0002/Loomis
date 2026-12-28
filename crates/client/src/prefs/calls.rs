@@ -16,6 +16,8 @@ pub const LOUDEST: u16 = 200;
 pub struct CallPrefs {
     /// How loud all calls are, in percent.
     pub volume: u16,
+    /// How the microphone was left; it is off in the very first call.
+    pub microphone_off: bool,
     /// Heard only while the key is held.
     pub push_to_talk: bool,
     /// The key for that, written the Windows way (`ctrl-shift-space`).
@@ -48,6 +50,7 @@ impl Default for CallPrefs {
     fn default() -> Self {
         Self {
             volume: 100,
+            microphone_off: true,
             push_to_talk: false,
             talk_key: "f8".to_owned(),
             release_ms: 200,

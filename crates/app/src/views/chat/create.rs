@@ -134,7 +134,7 @@ impl Workspace {
     }
 
     /// Who joins `channel`; the picker stays open for the next one.
-    pub(super) fn add_people(
+    pub(in crate::views) fn add_people(
         &mut self,
         channel: ChannelId,
         window: &mut Window,

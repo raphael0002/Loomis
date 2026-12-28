@@ -22,7 +22,9 @@ use protocol::{ChannelRow, MessageScope, Op};
 use uuid::Uuid;
 
 use super::{
-    Workspace, conversation,
+    Workspace,
+    call::screen::{self, Aside},
+    conversation,
     menu::Menu,
     people::kit::{self, Press},
     project_header::avatar_slots,
@@ -30,6 +32,7 @@ use super::{
 use crate::{
     components::segmented::{self, Size},
     icons::Icon,
+    motion,
     scale::px,
     spots,
     theme::{self, Palette},
@@ -271,13 +274,13 @@ pub(super) type Counted = Cell<Option<(u64, Counts)>>;
 
 /// Someone as the page shows them.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Who {
-    name: String,
-    slot: Option<usize>,
+pub(super) struct Who {
+    pub(super) name: String,
+    pub(super) slot: Option<usize>,
 }
 
 impl Who {
-    fn first(&self) -> &str {
+    pub(super) fn first(&self) -> &str {
         conversation::first_name(&self.name)
     }
 
@@ -329,7 +332,17 @@ fn online(model: &client::Model, user: UserId) -> Online {
     model.online(user)
 }
 
-/// "#design", or the other person's name.
+/// "#design", "standup" for a voice channel, or the other person's name.
+fn channel_label(model: &client::Model, channel: &ChannelRow) -> String {
+    let title = channel_title(model, channel);
+    if channel.voice || model.direct_with(channel.id).is_some() {
+        title
+    } else {
+        format!("#{title}")
+    }
+}
+
+/// The name of a channel, or the other person's.
 fn channel_title(model: &client::Model, channel: &ChannelRow) -> String {
     match model.direct_with(channel.id) {
         Some(other) => model
@@ -383,6 +396,10 @@ struct Room {
     tight: bool,
     /// The right side lies over the conversation.
     floats: bool,
+    /// The conversation stands beside the call of its channel, or over it.
+    call: Option<Aside>,
+    /// For the conversation and what is beside it.
+    wide: f32,
 }
 
 impl Chat {
@@ -952,8 +969,10 @@ impl Workspace {
     /// the decision log always does.
     fn on_screen(&self, side: Side, window: &Window) -> bool {
         let single = self.room(window).single;
+        let open = self.chat.as_ref().and_then(|chat| chat.open);
         self.chat_shown()
             && !(single && self.panel.is_some())
+            && !open.is_some_and(|channel| self.call_covers(channel))
             && (self.chat.as_ref()).is_some_and(|chat| match side {
                 Side::Log => {
                     let covered = chat.thread.is_some() || self.asked_details();
@@ -986,10 +1005,13 @@ impl Workspace {
 
     fn room(&self, window: &Window) -> Room {
         let width = self.page_width(window);
+        let single = width < SINGLE;
         Room {
-            single: width < SINGLE,
+            single,
             tight: width < TIGHT,
             floats: width < FLOATS,
+            call: None,
+            wide: width - if single { 0. } else { list::WIDTH },
         }
     }
 
@@ -1024,6 +1046,7 @@ impl Workspace {
     /// The cursor goes to the composer under `side`; where there is none, the list has the keyboard.
     fn write_message(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         let place = self.writing_place(side);
+        let place = place.filter(|place| !self.call_covers(place.0));
         match place.filter(|place| self.writes(*place) == Some((true, false))) {
             Some(place) => {
                 let input = self.composer(place, window, cx).input.clone();
@@ -1032,6 +1055,42 @@ impl Workspace {
             None => self.focus_chat(window, cx),
         }
         cx.notify();
+    }
+
+    /// The cursor in the field of the open channel, where there is one.
+    pub(super) fn write_to_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.write_message(Side::Log, window, cx);
+    }
+
+    /// Whether this person may write in `channel` as they are, without joining it first.
+    pub(super) fn may_write_in(&self, channel: ChannelId) -> bool {
+        self.writes((channel, None)) == Some((true, false))
+    }
+
+    /// Names `user` in the message being written to `channel`.
+    pub(super) fn mention_in(
+        &mut self,
+        channel: ChannelId,
+        user: UserId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = {
+            let model = self.engine.model();
+            let member = model.member(user);
+            member.and_then(|member| domain::mention_handle(&member.email))
+        };
+        if let Some(handle) = handle {
+            self.add_to_composer((channel, None), &format!("@{handle} "), true, window, cx);
+        }
+    }
+
+    /// `user` as the chat and its calls show them.
+    pub(super) fn who_is(&self, model: &client::Model, user: UserId) -> Who {
+        match &self.chat {
+            Some(chat) => who(model, &chat.slots, user),
+            None => who(model, &HashMap::new(), user),
+        }
     }
 
     /// Where the composer under `side` writes to.
@@ -1060,6 +1119,10 @@ impl Workspace {
         }
         let room = self.room(window);
         let details = self.details_shown(window);
+        let called = self.chat.as_ref().and_then(|chat| chat.open);
+        if called.is_some_and(|channel| self.is_calling(channel)) && self.shrink_call() {
+            return true;
+        }
         let Some(chat) = &mut self.chat else {
             return false;
         };
@@ -1421,8 +1484,34 @@ pub(super) fn render(
         let chat = this.chat.as_ref()?;
         (chat.reading, chat.open, chat.thread)
     };
-    let details = this.details_shown(window);
+    let beside = !room.single || reading;
     let list = (!room.single || !reading).then(|| list::pane(this, room, p, window, cx));
+    let aside = open
+        .filter(|_| beside)
+        .and_then(|channel| this.call_aside(channel, room.wide));
+    let call = aside
+        .filter(|aside| *aside != Aside::Instead)
+        .and_then(|_| screen::page(this, p, window, cx));
+    if aside == Some(Aside::Closed) {
+        let parts = call.into_iter().collect();
+        return Some(whole(this, list.flatten(), parts, cx));
+    }
+    let details = if aside.is_some() {
+        this.asked_details()
+    } else {
+        this.details_shown(window)
+    };
+    let room = if call.is_some() {
+        Room {
+            single: false,
+            tight: true,
+            floats: true,
+            call: aside,
+            wide: screen::CHAT,
+        }
+    } else {
+        room
+    };
     let talk = match open {
         Some(channel) if !room.single || reading => talk::pane(
             this,
@@ -1438,7 +1527,6 @@ pub(super) fn render(
         }
         _ => None,
     };
-    let beside = !room.single || reading;
     let side = open.filter(|_| beside).and_then(|channel| match thread {
         Some(first) => side::thread(this, channel, first, room, p, window, cx),
         None if details && (!room.single || this.asked_details()) => {
@@ -1446,28 +1534,59 @@ pub(super) fn render(
         }
         None => None,
     });
-    let focus = this.inbox.as_ref()?.focus.clone();
-    Some(
-        message_keys(
-            div()
-                .id("inbox")
-                .key_context("Inbox")
-                .track_focus(&focus)
-                .role(Role::Region)
-                .aria_label("Inbox"),
-            cx,
-        )
-        .flex_1()
-        .min_w_0()
+    let Some(call) = call else {
+        let parts = talk.into_iter().chain(side).collect();
+        return Some(whole(this, list.flatten(), parts, cx));
+    };
+    let page = tokens::page(p.mode);
+    let messages = div()
+        .relative()
+        .w(px(screen::CHAT))
         .h_full()
         .flex()
-        .relative()
         .overflow_hidden()
-        .children(list.flatten())
+        .border_l_1()
+        .border_color(page.b1)
+        .bg(page.bg)
         .children(talk)
-        .children(side)
-        .into_any_element(),
+        .children(side);
+    let messages = motion::sheet_in("call-messages", messages);
+    let place = if aside == Some(Aside::Over) {
+        let place = div().absolute().top_0().bottom_0().right_0();
+        place.occlude().shadow(ui::lifted(p))
+    } else {
+        div().flex_none().h_full()
+    };
+    let parts = vec![call, place.child(messages).into_any_element()];
+    Some(whole(this, list.flatten(), parts, cx))
+}
+
+/// The page itself, which its keys belong to.
+fn whole(
+    this: &Workspace,
+    list: Option<AnyElement>,
+    parts: Vec<AnyElement>,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let focus = this.inbox.as_ref().map(|inbox| &inbox.focus);
+    message_keys(
+        div()
+            .id("inbox")
+            .key_context("Inbox")
+            .when_some(focus, InteractiveElement::track_focus)
+            .role(Role::Region)
+            .aria_label("Inbox"),
+        cx,
     )
+    .flex_1()
+    .min_w_0()
+    .h_full()
+    .flex()
+    .relative()
+    .overflow_hidden()
+    .children(list)
+    .children(parts)
+    .into_any_element()
 }
 
 fn nothing_open(p: &Palette) -> AnyElement {

@@ -10,7 +10,7 @@ use gpui_kit::{
 use protocol::Op;
 
 use super::{
-    Room, Side, Who, Workspace, channel_title,
+    Room, Side, Who, Workspace, channel_label, channel_title,
     menus::{Kind, heard_name},
     message, online, online_name, talk, tool, who, with_presence,
 };
@@ -321,11 +321,7 @@ fn header(
 fn place_line(this: &Workspace, channel: ChannelId) -> Option<String> {
     let model = this.engine.model();
     let row = model.channel(channel)?;
-    let name = channel_title(&model, row);
-    Some(match row.kind {
-        ChannelKind::Direct => name,
-        _ => format!("#{name}"),
-    })
+    Some(channel_label(&model, row))
 }
 
 /// The thread under `first`, with its own composer.

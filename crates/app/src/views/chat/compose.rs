@@ -28,7 +28,7 @@ use protocol::{AttachTo, Op};
 use uuid::Uuid;
 
 use super::{
-    EMPTY, Side, Spot, Workspace, channel_title,
+    EMPTY, Side, Spot, Workspace, channel_label, channel_title,
     marks::{self, WRITES},
     menus::Kind,
     message::{self, Original},
@@ -295,13 +295,13 @@ impl Workspace {
             return "Reply in thread".to_owned();
         }
         let model = self.engine.model();
-        let name = model
+        let label = model
             .channel(channel)
-            .map_or_else(String::new, |row| channel_title(&model, row));
+            .map_or_else(String::new, |row| channel_label(&model, row));
         if model.direct_with(channel).is_some() {
-            format!("Message {}", super::conversation::first_name(&name))
+            format!("Message {}", super::conversation::first_name(&label))
         } else {
-            format!("Message #{name}")
+            format!("Message {label}")
         }
     }
 

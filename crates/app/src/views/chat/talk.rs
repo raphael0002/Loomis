@@ -14,7 +14,7 @@ use gpui_kit::{
 use protocol::{MessageRow, MessageScope, Op};
 
 use super::{
-    Chat, GONE, Room, Side, Who, Workspace, channel_title, list,
+    Chat, GONE, Room, Side, Who, Workspace, channel_label, channel_title,
     menus::{self, Kind},
     message, online, online_name,
     read::{self, Line},
@@ -28,7 +28,7 @@ use crate::{
         self,
         tokens::{self, PageColors},
     },
-    views::planning::today,
+    views::{people::kit, planning::today},
 };
 
 /// This close to the top, older messages are asked for.
@@ -519,6 +519,16 @@ fn call(
                 .text_color(page.tx2)
                 .child(text),
         )
+        .when(this.is_calling(channel), |row| {
+            // No room for both: this leads back to the people.
+            let press = |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+                this.toggle_call_chat(window, cx);
+            };
+            row.child(
+                kit::button("chat-call-show", "Show the call", &page, press, cx)
+                    .child("Show the call"),
+            )
+        })
         .child(this.join_button(channel, &page, cx))
 }
 
@@ -555,12 +565,10 @@ pub(super) fn pane(
         (title(&this.engine.model(), chat, channel)?, beside)
     };
     let label = format!("Conversation, {}", title.name);
-    let wide = this.page_width(window)
-        - if room.single { 0. } else { list::WIDTH }
-        - if beside { side::WIDTH } else { 0. };
+    let wide = room.wide - if beside { side::WIDTH } else { 0. };
     let fits = fits(&title, room, wide);
     let head = header(&title, room, details, &fits, p, cx);
-    let call = title.voice.then(|| call(this, channel, p, cx));
+    let call = (title.voice && room.call.is_none()).then(|| call(this, channel, p, cx));
     let log = log(this, Side::Log, p, cx)?;
     let typing = typing(this, Side::Log, p);
     let composer = this.writing(Side::Log, room.tight, p, window, cx);
@@ -1114,7 +1122,7 @@ pub(super) fn start(this: &Workspace, p: &Palette) -> AnyElement {
         )
     } else {
         (
-            format!("Welcome to #{name}"),
+            format!("Welcome to {}", channel_label(&model, row)),
             "Share the first update, or add people from the details panel.",
         )
     };

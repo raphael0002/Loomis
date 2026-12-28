@@ -114,9 +114,6 @@ pub(super) struct People {
     email: Asked<EmailChoices>,
     link: Asked<InviteLink>,
     connecting: Option<Connecting>,
-    /// What was plugged in when a list of devices last opened.
-    sound: voice::Devices,
-    looking: Option<gpui_kit::Task<()>>,
     levels: sound::Levels,
     /// Waits for the key that becomes the talk key.
     recording: Option<Subscription>,
@@ -279,8 +276,6 @@ impl Workspace {
                 log: Log::new(window, cx),
                 devices: Asked::default(),
                 email: Asked::default(),
-                sound: voice::Devices::default(),
-                looking: None,
                 levels: sound::Levels::new(self.prefs.calls(), cx),
                 recording: None,
                 link: Asked::default(),

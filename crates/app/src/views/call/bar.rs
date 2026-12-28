@@ -28,17 +28,17 @@ use crate::{
 };
 
 /// A control of the call, as the card and the rail show it.
-struct Control {
-    id: &'static str,
-    label: &'static str,
+pub(super) struct Control {
+    pub(super) id: &'static str,
+    pub(super) label: &'static str,
     /// The label with its shortcut.
-    tip: &'static str,
-    icon: Icon,
+    pub(super) tip: &'static str,
+    pub(super) icon: Icon,
     /// Drawn in red: something is off, or ends.
-    red: bool,
+    pub(super) red: bool,
 }
 
-fn microphone(this: &Workspace, call: &Current, id: &'static str) -> Control {
+pub(super) fn microphone(this: &Workspace, call: &Current, id: &'static str) -> Control {
     let silent = this.calls.silent();
     let speaks = this.may_speak(call.channel);
     let (label, tip) = match (speaks, silent) {
@@ -59,7 +59,7 @@ fn microphone(this: &Workspace, call: &Current, id: &'static str) -> Control {
     }
 }
 
-const fn sound(this: &Workspace, id: &'static str) -> Control {
+pub(super) const fn sound(this: &Workspace, id: &'static str) -> Control {
     let off = this.calls.deaf;
     let (label, tip, icon) = if off {
         (
@@ -83,7 +83,7 @@ const fn sound(this: &Workspace, id: &'static str) -> Control {
     }
 }
 
-const fn leave(id: &'static str) -> Control {
+pub(super) const fn leave(id: &'static str) -> Control {
     Control {
         id,
         label: "Leave the call",
@@ -153,7 +153,7 @@ fn buttons(
     [mute, deafen, hang_up]
 }
 
-fn name(this: &Workspace, channel: ChannelId) -> SharedString {
+pub(super) fn name(this: &Workspace, channel: ChannelId) -> SharedString {
     let model = this.engine.model();
     let row = model.channel(channel);
     row.map_or_else(|| "a channel".into(), |row| row.name.clone().into())
@@ -411,8 +411,9 @@ impl Workspace {
                 .child(ui::icon(Icon::HangUp, 15., page.bad_fg))
                 .child("Leave");
         }
-        let press = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+        let press = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             this.join_call(channel, cx);
+            this.open_channel(channel, window, cx);
         };
         kit::primary("chat-call-join", "Join the call", page, press, cx)
             .child(ui::icon(Icon::Voice, 15., page.onpri))

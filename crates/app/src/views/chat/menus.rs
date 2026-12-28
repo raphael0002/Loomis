@@ -32,6 +32,7 @@ use crate::{
         tokens::{self, PageColors},
     },
     views::{
+        call::{self, menus::Which},
         confirm::{self, Question},
         emoji::{self, Closed, EmojiPicker, Picked, ToneSet},
         menu,
@@ -67,6 +68,8 @@ pub(super) enum Kind {
     /// Emoji for the composer under one side.
     Write(Side),
     Attach(Side),
+    /// A device of a call, or a person in one.
+    Call(Which),
 }
 
 /// What can be done with a message.
@@ -183,6 +186,7 @@ impl Workspace {
             }
             Kind::Reacted => (target.map_or(0, |(_, id)| pins::reacted_count(self, id)), 0),
             Kind::Message => (acts.len(), 0),
+            Kind::Call(which) => (self.call_menu_len(which), 0),
             Kind::Emoji if !acts.contains(&Act::React) => return,
             // The picker takes the keyboard.
             Kind::Emoji | Kind::Write(_) => (1, 0),
@@ -204,6 +208,24 @@ impl Workspace {
             self.open_emoji(kind, window, cx);
         }
         cx.notify();
+    }
+
+    /// Opens a menu of the call at `place`, its row `focused` with the keyboard.
+    pub(in crate::views) fn open_call_menu(
+        &mut self,
+        which: Which,
+        place: gpui_kit::Bounds<Pixels>,
+        focused: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_chat_menu(Kind::Call(which), None, window, cx);
+        if let Some(chat) = &mut self.chat {
+            chat.menu_at = place;
+            if let Some(row) = chat.menu.rows().get(focused) {
+                row.focus(window, cx);
+            }
+        }
     }
 
     fn open_emoji(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
@@ -699,6 +721,10 @@ fn layer(
         Kind::Reacted => (REACTED_WIDTH, pins::reactions(this, target?, &rows, &p, cx)),
         Kind::Pins => (PINS_WIDTH, pins::panel(this, &rows, &p, cx)),
         Kind::Attach(side) => (240., attach_menu(side, &rows, &page, cx)),
+        Kind::Call(which) => {
+            let step = Workspace::step_chat_menu;
+            call::menus::panel(this, which, &rows, &page, step, cx)
+        }
     };
     let panel = panel
         .debug_selector(|| "chat-menu".to_owned())

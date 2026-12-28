@@ -1,15 +1,15 @@
 //! Settings' Voice and sounds: the devices of calls, a test of the microphone, the talk key, and
 //! what Loomis sounds like.
-use client::{CallPrefs, LOUDEST, SoundDevice};
+use client::{CallPrefs, LOUDEST};
 use gpui_kit::{
     ClickEvent, Div, Keystroke, Role, SharedString, Stateful, Window, div, prelude::*, relative,
 };
-use voice::{Device, Devices, Heard};
+use voice::Heard;
 
 use super::{
     super::{
         Workspace,
-        call::{Line, NO_MICROPHONE, REFUSED},
+        call::{COMPUTERS, Line, NO_MICROPHONE, REFUSED},
         menu::{self, Side, Text},
     },
     Open, WALK, kit, menu_rows, with_menu,
@@ -23,63 +23,10 @@ use crate::{
     ui::{self, level::Level, tokens::PageColors},
 };
 
-const COMPUTERS: &str = "Computer\u{2019}s default";
-
-impl Line {
-    const fn id(self) -> &'static str {
-        match self {
-            Self::Microphone => "microphone",
-            Self::Speaker => "speaker",
-        }
-    }
-
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Microphone => "Microphone",
-            Self::Speaker => "Loudspeaker",
-        }
-    }
-
-    fn of(self, devices: &Devices) -> &[Device] {
-        match self {
-            Self::Microphone => &devices.microphones,
-            Self::Speaker => &devices.speakers,
-        }
-    }
-}
-
-impl Workspace {
-    fn device(&self, line: Line) -> Option<&SoundDevice> {
-        match line {
-            Line::Microphone => self.prefs.microphone(),
-            Line::Speaker => self.prefs.speaker(),
-        }
-    }
-
-    /// Looks what is plugged in, then opens the list of it.
-    fn open_devices(&mut self, line: Line, window: &Window, cx: &mut Context<Self>) {
-        let found = self.calls.devices();
-        let Some(people) = &mut self.people else {
-            return;
-        };
-        people.looking = Some(cx.spawn_in(window, async move |this, cx| {
-            let found = found.await.ok().flatten();
-            // The window may be gone.
-            let _ = this.update_in(cx, |this, window, cx| {
-                let Some(found) = found else {
-                    return this.show_toast("This computer has no sound device", cx);
-                };
-                let chosen = this.device(line).map(|device| device.id.clone());
-                let mut listed = line.of(&found).iter();
-                let at = chosen.and_then(|id| listed.position(|device| device.id == id));
-                let count = line.of(&found).len() + 1;
-                if let Some(people) = &mut this.people {
-                    people.sound = found;
-                }
-                let at = at.map_or(0, |at| at + 1);
-                this.open_people_menu(Open::Sound(line), (count, at), window, cx);
-            });
-        }));
+const fn id(line: Line) -> &'static str {
+    match line {
+        Line::Microphone => "microphone",
+        Line::Speaker => "speaker",
     }
 }
 
@@ -329,37 +276,38 @@ fn select(
     let chosen = this.device(line);
     let value = chosen.map_or(COMPUTERS, |device| &device.name).to_owned();
     let open = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
-        this.open_devices(line, window, cx);
+        let kind = Open::Sound(line);
+        let open = move |this: &mut Workspace,
+                         rows: (usize, usize),
+                         window: &mut Window,
+                         cx: &mut Context<Workspace>| {
+            this.open_people_menu(kind, rows, window, cx);
+        };
+        this.look_for_devices(line, open, window, cx);
     };
     let label = format!("{}, {value}. Change", line.name());
-    let button = kit::button(line.id(), label, page, open, cx)
+    let button = kit::button(id(line), label, page, open, cx)
         .h(px(34.))
         .max_w(px(250.))
         .child(div().min_w_0().truncate().child(value))
         .child(ui::icon(Icon::ChevronDown, 12., page.mu));
     let kind = Open::Sound(line);
     with_menu(this, (kind, Side::Right), button, window, cx, |rows, cx| {
-        let none = Devices::default();
-        let found = this.people.as_ref().map_or(&none, |people| &people.sound);
-        let devices = line.of(found).iter().map(Some);
-        let choices = std::iter::once(None).chain(devices).zip(rows).enumerate();
-        let items: Vec<_> = choices
-            .map(|(at, (device, focus))| {
+        let items: Vec<_> = (rows.iter().enumerate())
+            .map(|(at, focus)| {
+                // The computer's own comes first.
+                let device = at.checked_sub(1);
+                let (name, on) = this.device_row(line, device);
                 let text = Text {
-                    name: device.map_or(COMPUTERS, |device| &device.name).to_owned(),
+                    name,
                     ..Text::default()
                 };
-                let picked = device.map(|device| SoundDevice {
-                    id: device.id.clone(),
-                    name: device.name.clone(),
-                });
-                let on = picked.as_ref().map(|device| &device.id) == chosen.map(|now| &now.id);
                 let pick = cx.listener(move |this, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     this.close_people_popup(window, cx);
-                    this.set_device(line, picked.clone(), cx);
+                    this.pick_device(line, device, cx);
                 });
-                let id = SharedString::from(format!("{}-{at}", line.id()));
+                let id = SharedString::from(format!("{}-{at}", id(line)));
                 menu::item(id, Some(focus), text, on, page).on_click(pick)
             })
             .collect();

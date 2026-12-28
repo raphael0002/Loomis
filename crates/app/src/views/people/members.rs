@@ -324,7 +324,17 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn person_name(&self, user: UserId) -> String {
+    /// The row of `user` in Settings.
+    pub(in crate::views) fn show_member(
+        &mut self,
+        user: UserId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_person(Listed::Active, user.as_uuid(), window, cx);
+    }
+
+    pub(in crate::views) fn person_name(&self, user: UserId) -> String {
         let model = self.engine.model();
         model
             .member(user)

@@ -4,8 +4,8 @@ use std::{collections::HashMap, rc::Rc};
 
 use domain::{ChannelId, ChannelKind, MessageId, Online, UserId};
 use gpui_kit::{
-    AnyElement, Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*,
-    transparent_black,
+    AnyElement, Div, FontWeight, MouseButton, Role, SharedString, Stateful, Window, div,
+    prelude::*, transparent_black,
 };
 
 use super::{
@@ -459,9 +459,9 @@ fn row(
     let speaking = this.calls.speaking(entry.id);
     let people = entry.talking.iter();
     let talking: Vec<_> = people
-        .map(|(user, who)| talker(*user, who, speaking.contains_key(user), p))
+        .map(|(user, who)| talker((*user, entry.id), who, speaking.contains_key(user), p, cx))
         .collect();
-    let id = entry.id;
+    let (id, voice) = (entry.id, entry.voice);
     let selector = format!("channel-{}", entry.name);
     let page = tokens::page(p.mode);
     let unread = entry.unread > 0;
@@ -490,7 +490,11 @@ fn row(
                 .when(!open, |row| row.hover(move |row| row.bg(page.hov)))
                 .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_channel(id, window, cx);
+                    if voice {
+                        this.go_to_voice(id, window, cx);
+                    } else {
+                        this.open_channel(id, window, cx);
+                    }
                 }))
                 .child(match &entry.other {
                     Some((who, online)) => {
@@ -534,14 +538,35 @@ fn row(
                             .child("Muted"),
                     )
                 })
-                .when(unread, |row| row.child(badge(entry, &page))),
+                .when(unread, |row| row.child(badge(entry, &page)))
+                .when(voice, |row| row.child(only_chat(entry, p, cx))),
         )
         .children(talking)
         .into_any_element()
 }
 
+/// Opens the messages of a voice channel and joins nothing.
+fn only_chat(entry: &Entry, p: &Palette, cx: &mut Context<Workspace>) -> ui::Button {
+    let id = entry.id;
+    tool(
+        format!("chat-only-{}", entry.name),
+        format!("Open the chat of {}", entry.name),
+        (Icon::Chat, 13.),
+        p,
+        move |this, window, cx| this.open_voice_chat(id, window, cx),
+        cx,
+    )
+    .size(px(24.))
+}
+
 /// Someone in the call of the channel above.
-fn talker(user: UserId, who: &Who, speaks: bool, p: &Palette) -> Stateful<Div> {
+fn talker(
+    (user, channel): (UserId, ChannelId),
+    who: &Who,
+    speaks: bool,
+    p: &Palette,
+    cx: &Context<Workspace>,
+) -> Stateful<Div> {
     let page = tokens::page(p.mode);
     let state = if speaks { ", speaking" } else { "" };
     div()
@@ -549,6 +574,17 @@ fn talker(user: UserId, who: &Who, speaks: bool, p: &Palette) -> Stateful<Div> {
         .role(Role::ListItem)
         .aria_label(format!("{} in the call{state}", who.name))
         .h(px(28.))
+        .cursor_pointer()
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.open_talker_menu(user, channel, window, cx);
+            }),
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.open_talker_menu(user, channel, window, cx);
+        }))
         // Under the channel's name.
         .pl(px(32.))
         .pr(px(8.))

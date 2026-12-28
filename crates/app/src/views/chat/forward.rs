@@ -11,7 +11,7 @@ use gpui_kit::{
 use protocol::{MessageRow, Op};
 
 use super::{
-    GONE, Who, Workspace, avatar_slots, channel_title, compose::mentioned, message::summary,
+    GONE, Who, Workspace, avatar_slots, channel_label, compose::mentioned, message::summary,
     talk::kind_icon, who,
 };
 use crate::{
@@ -92,7 +92,7 @@ fn places(model: &client::Model, message: &MessageRow) -> Vec<Place> {
         .map(|(_, user)| person(*user))
         .chain(channels.map(|row| Place {
             to: To::Channel(row.id),
-            name: format!("#{}", channel_title(model, row)),
+            name: channel_label(model, row),
             kind: row.kind,
             voice: row.voice,
             person: None,
@@ -346,9 +346,7 @@ pub(super) fn layer(
             )
         });
         let name = |to: &To| match *to {
-            To::Channel(id) => model
-                .channel(id)
-                .map(|row| format!("#{}", channel_title(&model, row))),
+            To::Channel(id) => model.channel(id).map(|row| channel_label(&model, row)),
             To::Person(user) => Some(who(&model, &slots, user).name),
         };
         let chosen: Vec<String> = dialog.chosen.iter().filter_map(name).collect();

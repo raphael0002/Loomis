@@ -1403,6 +1403,7 @@ impl Workspace {
             || self.close_people_popup(window, cx)
             || self.close_work_popup(window, cx)
             || self.close_chat_popup(window, cx)
+            || self.leave_full_call(window, cx)
             || self.close_comment_emoji(window, cx)
         {
             return;
@@ -1863,10 +1864,16 @@ impl Render for Workspace {
         let p = theme::palette(cx);
         // Every way of moving (clicks, keys, the palette) ends in a render: note the place here.
         self.history.visit(self.place());
-        let banner = banner(self, cx);
-        let lost = lost_banner(self, cx);
-        let (sidebar, peeked) = sidebar::place(self, window, cx);
-        let title_bar = title_bar::render(self, window, cx);
+        // A call that has the whole screen is all there is, under the same menus.
+        self.follow_full_call(window, cx);
+        let full = self.full_call();
+        let whole = full.then(|| call::screen::page(self, &p, window, cx));
+        let (sidebar, peeked) = if full {
+            (None, None)
+        } else {
+            sidebar::place(self, window, cx)
+        };
+        let title_bar = (!full).then(|| title_bar::render(self, window, cx));
         let mentions = self.mention_layer(window, cx);
         div()
             .id("workspace")
@@ -1918,25 +1925,9 @@ impl Render for Workspace {
             .text_color(p.text)
             .text_size(px(13.))
             .font_family(theme::FONT)
-            .child(title_bar)
-            .child(
-                div().flex_1().min_h_0().flex().children(sidebar).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .flex()
-                        .flex_col()
-                        .bg(p.surface)
-                        .child(spots::name("page"))
-                        .when(!self.folded(), |main| {
-                            main.border_l_1().border_color(p.border)
-                        })
-                        .children(banner)
-                        .children(lost)
-                        .child(self.content(window, cx)),
-                ),
-            )
+            .children(title_bar)
+            .children(whole.flatten())
+            .children((!full).then(|| self.beside(sidebar, window, cx)))
             .children(self.sheet_layer(window, cx))
             .children(peeked)
             .children(mentions)
@@ -1958,6 +1949,38 @@ impl Render for Workspace {
 }
 
 impl Workspace {
+    /// The sidebar and the open page.
+    fn beside(
+        &mut self,
+        sidebar: Option<gpui_kit::AnyElement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        let p = theme::palette(cx);
+        let banner = banner(self, cx);
+        let lost = lost_banner(self, cx);
+        let main = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(p.surface)
+            .child(spots::name("page"))
+            .when(!self.folded(), |main| {
+                main.border_l_1().border_color(p.border)
+            })
+            .children(banner)
+            .children(lost)
+            .child(self.content(window, cx));
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .children(sidebar)
+            .child(main)
+    }
+
     /// The toasts, centred 24 px above the bottom edge.
     fn toast_layer(&self, p: &theme::Palette, cx: &mut Context<Self>) -> Option<gpui_kit::Div> {
         if self.toasts.is_empty() {

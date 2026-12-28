@@ -1,0 +1,820 @@
+//! The page of the call this person is in: everybody in a grid, and the controls over it.
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use domain::{ChannelId, UserId};
+use gpui_kit::{
+    AnyElement, Context, Div, FontWeight, Role, Stateful, Window, canvas, div, prelude::*,
+    transparent_black,
+};
+use voice::{Connection, Stage};
+
+use super::{
+    super::{
+        Workspace,
+        people::kit::{self, Press},
+        sidebar::tip,
+    },
+    Line,
+    bar::{self, Control},
+    glide::Place,
+    grid::{GAP, Grid, LEAST},
+    peek,
+    seat::{Alone, Quality, Seat},
+    tile::{bars, tile},
+};
+use crate::{
+    icons::Icon,
+    keys::hint,
+    scale::{design, px},
+    spots,
+    theme::{self, Palette},
+    ui::{
+        self,
+        tokens::{self, FOCUS_RING, PageColors},
+    },
+};
+
+/// Around the tiles, and under them for the controls.
+const EDGE: f32 = 16.;
+const DOCK: f32 = 84.;
+const ONLY_ONE: &str = "You\u{2019}re the only one here";
+/// Between the last move of the pointer and the controls leaving a full screen.
+const RESTS: Duration = Duration::from_secs(3);
+/// A tile below the large one.
+const SMALL: (f32, f32) = (132., 100.);
+
+/// How wide the channel's messages are beside the tiles.
+pub(in crate::views) const CHAT: f32 = 380.;
+
+/// Where the channel's messages go while its call is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::views) enum Aside {
+    Closed,
+    Beside,
+    /// Over the right part of the tiles.
+    Over,
+    /// No room for both.
+    Instead,
+}
+
+impl Aside {
+    fn of(open: bool, wide: f32) -> Self {
+        match wide {
+            _ if !open => Self::Closed,
+            wide if wide >= CHAT + 480. => Self::Beside,
+            wide if wide >= 640. => Self::Over,
+            _ => Self::Instead,
+        }
+    }
+}
+
+impl Workspace {
+    /// How the call of `channel` shares `wide` px with the messages; `None` when this person is
+    /// not in it.
+    pub(in crate::views) fn call_aside(&self, channel: ChannelId, wide: f32) -> Option<Aside> {
+        let current = self.calls.current.as_ref()?;
+        (current.channel == channel).then(|| Aside::of(current.screen.chat, wide))
+    }
+
+    /// The call's page stands where the messages of `channel` would be.
+    pub(in crate::views) fn call_covers(&self, channel: ChannelId) -> bool {
+        let current = self.calls.current.as_ref();
+        current.is_some_and(|call| call.channel == channel && !call.screen.chat)
+    }
+
+    pub(in crate::views) fn toggle_call_chat(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = &mut self.calls.current else {
+            return;
+        };
+        // The whole screen has no room for the messages: out of it, and there they are.
+        let full = current.screen.full.take().is_some();
+        current.screen.chat = full || !current.screen.chat;
+        // Into the field, or out of the one that goes away.
+        self.write_to_channel(window, cx);
+    }
+
+    /// The messages of a voice channel, beside its call when this person is in it.
+    pub(in crate::views) fn open_voice_chat(
+        &mut self,
+        channel: ChannelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(current) = &mut self.calls.current
+            && current.channel == channel
+        {
+            current.screen.chat = true;
+        }
+        self.open_channel(channel, window, cx);
+    }
+
+    /// Fills the room with `user`, or shows everybody again.
+    pub(super) fn enlarge(&mut self, user: UserId, cx: &mut Context<Self>) {
+        if let Some(current) = &mut self.calls.current {
+            let large = &mut current.screen.large;
+            *large = (*large != Some(user)).then_some(user);
+            cx.notify();
+        }
+    }
+
+    /// Back to everybody; false when nobody fills the room.
+    pub(in crate::views) fn shrink_call(&mut self) -> bool {
+        let current = self.calls.current.as_mut();
+        current.is_some_and(|call| call.screen.large.take().is_some())
+    }
+
+    pub(super) fn open_seat_menu(
+        &mut self,
+        user: UserId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(channel) = self.calls.current.as_ref().map(|call| call.channel) {
+            self.open_talker_menu(user, channel, window, cx);
+        }
+    }
+
+    /// Runs every second of a call: its clock, and leaving it when everybody else is long gone.
+    pub(super) fn tick_call(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let Some(current) = &mut self.calls.current else {
+            return;
+        };
+        if current.state.stage != Stage::In {
+            return;
+        }
+        let model = self.engine.model();
+        let me = model.me();
+        let others = model.in_voice(current.channel).into_iter();
+        let others = others.filter(|user| *user != me).count();
+        drop(model);
+        let alone = current.screen.count(others, now);
+        if alone == Alone::Leave {
+            self.leave_call(cx);
+            self.show_toast("You left the call: nobody else was there", cx);
+        }
+        cx.notify();
+    }
+
+    fn stay_in_call(&mut self, cx: &mut Context<Self>) {
+        if let Some(current) = &mut self.calls.current {
+            current.screen.stay();
+            cx.notify();
+        }
+    }
+
+    /// Everybody in the call as they are now, this person too while they still join.
+    pub(super) fn seats(&self) -> Vec<Seat> {
+        let Some(call) = &self.calls.current else {
+            return Vec::new();
+        };
+        let model = self.engine.model();
+        let me = model.me();
+        let mut people = model.in_voice(call.channel);
+        if !people.contains(&me) {
+            people.push(me);
+        }
+        let state = match call.state.stage {
+            Stage::In => None,
+            _ if call.tries.began => Some("Reconnecting"),
+            _ => Some("Connecting"),
+        };
+        let prefs = self.prefs.calls();
+        let quiet = self.calls.silent() || !self.may_speak(call.channel);
+        let seat = |user: UserId| Seat {
+            user,
+            who: self.who_is(&model, user),
+            me: user == me,
+            speaks: call.state.speaking.get(&user).copied().unwrap_or(0),
+            muted: user == me && quiet,
+            deaf: user == me && self.calls.deaf,
+            silenced: prefs.muted(user),
+            weak: call.state.weak.contains(&user),
+            state: state.filter(|_| user == me),
+        };
+        people.into_iter().map(seat).collect()
+    }
+}
+
+/// "4:07", and "1:04:07" from an hour on.
+fn running(time: Duration) -> String {
+    let seconds = time.as_secs();
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours == 0 {
+        format!("{minutes}:{seconds:02}")
+    } else {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    }
+}
+
+impl Workspace {
+    /// The call over the whole screen and nothing else, or back beside the rest of Loomis.
+    fn toggle_full_call(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(call) = &mut self.calls.current else {
+            return;
+        };
+        let full = call.screen.full.take().is_none();
+        call.screen.full = full.then(Instant::now);
+        self.follow_full_call(window, cx);
+        cx.notify();
+    }
+
+    /// Keeps the window as the call wants it, also once the call is over.
+    pub(in crate::views) fn follow_full_call(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let full = self.full_call();
+        if std::mem::replace(&mut self.calls.full, full) == full {
+            return;
+        }
+        // Whatever had the keys is built anew at another place, and Esc must still be heard.
+        self.focus.focus(window, cx);
+        if window.is_fullscreen() != full {
+            window.toggle_fullscreen();
+        }
+    }
+
+    /// Out of the full screen; false when the call does not have it.
+    pub(in crate::views) fn leave_full_call(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let full = self.full_call();
+        if full {
+            self.toggle_full_call(window, cx);
+        }
+        full
+    }
+
+    pub(in crate::views) fn full_call(&self) -> bool {
+        let current = self.calls.current.as_ref();
+        current.is_some_and(|call| call.screen.full.is_some())
+    }
+
+    /// The pointer moved: the controls of a full screen come back.
+    fn stir_call(&mut self, cx: &mut Context<Self>) {
+        let current = self.calls.current.as_mut();
+        if let Some(stirred) = current.and_then(|call| call.screen.full.as_mut()) {
+            let hidden = stirred.elapsed() >= RESTS;
+            *stirred = Instant::now();
+            if hidden {
+                cx.notify();
+            }
+        }
+    }
+}
+
+/// The whole page of the call.
+pub(in crate::views) fn page(
+    this: &mut Workspace,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<AnyElement> {
+    let channel = this.calls.current.as_ref()?.channel;
+    let page = tokens::page(p.mode);
+    let head = head(this, channel, p, cx);
+    let room = room(this, p, window, cx)?;
+    let peek = peek::peek(this, p, cx);
+    let screen = &this.calls.current.as_ref()?.screen;
+    let rests = screen.full.is_some_and(|at| at.elapsed() >= RESTS);
+    let dock = (!rests).then(|| dock(this, p, cx)).flatten();
+    let name = bar::name(this, channel);
+    Some(
+        div()
+            .id("call-screen")
+            .debug_selector(|| "call-screen".to_owned())
+            .role(Role::Group)
+            .aria_label(format!("The call in {name}"))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(page.bg)
+            .on_mouse_move(cx.listener(|this, _, _, cx| this.stir_call(cx)))
+            .child(head)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(room)
+                    .children(peek)
+                    .children(dock),
+            )
+            .into_any_element(),
+    )
+}
+
+/// The channel, how long this person is in, how good the connection is, and what can be opened.
+fn head(
+    this: &Workspace,
+    channel: ChannelId,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let name = bar::name(this, channel);
+    let current = this.calls.current.as_ref();
+    let time = current.and_then(|call| call.since).map(|since| {
+        div()
+            .id("call-time")
+            .flex_none()
+            .font_features(theme::tabular())
+            .text_size(px(13.))
+            .text_color(page.mu)
+            .child(running(since.elapsed()))
+    });
+    let way = current.and_then(|call| call.state.connection);
+    let (unread, invites) = {
+        let model = this.engine.model();
+        let waits = model.unread_channels().get(&channel).copied();
+        let actor = model.actor(None).zip(model.room(channel));
+        (
+            waits.map_or(0, |waits| waits.messages),
+            actor.is_some_and(|(actor, room)| domain::can_add_people(&actor, room)),
+        )
+    };
+    let shown = current.is_some_and(|call| call.screen.chat);
+    let label = match (shown, unread) {
+        (true, _) => "Hide the messages".to_owned(),
+        (false, 0) => "Show the messages".to_owned(),
+        (false, count) => format!("Show the messages, {count} unread"),
+    };
+    let press = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+        this.toggle_call_chat(window, cx);
+    };
+    let messages = kit::button("call-chat", label, &page, press, cx)
+        .h(px(32.))
+        .when(shown, |button| button.bg(page.sel))
+        .child(ui::icon(Icon::Chat, 14., page.tx3))
+        .child("Chat")
+        .when(unread > 0 && !shown, |button| {
+            button.child(
+                div()
+                    .px(px(5.))
+                    .rounded_full()
+                    .bg(page.acc_fill)
+                    .text_color(p.on_accent)
+                    .text_size(px(11.))
+                    .child(unread.to_string()),
+            )
+        });
+    let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+        this.add_people(channel, window, cx);
+    };
+    let invite = invites.then(|| {
+        kit::button("call-invite", "Add people to the channel", &page, press, cx)
+            .h(px(32.))
+            .child(ui::icon(Icon::Invite, 14., page.tx3))
+            .child("Add people")
+    });
+    div()
+        .id("call-head")
+        .flex_none()
+        .h(px(56.))
+        .pl(px(20.))
+        .pr(px(16.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .border_b_1()
+        .border_color(page.b1)
+        .child(ui::icon(Icon::Voice, 17., page.mu))
+        .child(
+            div()
+                .id("call-title")
+                .role(Role::Heading)
+                .aria_label(name.clone())
+                .min_w_0()
+                .truncate()
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(name),
+        )
+        .children(time)
+        .children(way.map(|way| connection(way, &page)))
+        .child(div().flex_1())
+        .children(invite)
+        .child(messages)
+        .children(windows(this.full_call(), &page, cx))
+}
+
+/// The call in a small window, and over the whole screen.
+fn windows(full: bool, page: &PageColors, cx: &mut Context<Workspace>) -> [Stateful<Div>; 2] {
+    let small = square(
+        "call-pop-out",
+        "Open in a small window",
+        Icon::Outward,
+        page,
+    );
+    let (label, icon) = if full {
+        ("Leave the full screen", Icon::Shrink)
+    } else {
+        ("Full screen", Icon::Enlarge)
+    };
+    let whole = square("call-full", label, icon, page);
+    [
+        small.on_click(cx.listener(|this, _, _, cx| this.pop_out(cx))),
+        whole.on_click(cx.listener(|this, _, window, cx| this.toggle_full_call(window, cx))),
+    ]
+}
+
+/// A square button of the page's head.
+fn square(id: &'static str, label: &'static str, icon: Icon, page: &PageColors) -> Stateful<Div> {
+    let hov = page.hov;
+    let button = div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .role(Role::Button)
+        .aria_label(label)
+        .tab_index(0)
+        .flex_none()
+        .size(px(32.))
+        .rounded(px(9.))
+        .border_1()
+        .border_color(page.b2)
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |button| button.bg(hov))
+        .focus_visible(|button| button.border_color(FOCUS_RING))
+        .child(ui::icon(icon, 15., page.tx3));
+    tip(button, label)
+}
+
+/// Three bars and the milliseconds; in words under the pointer.
+fn connection(way: Connection, page: &PageColors) -> Stateful<Div> {
+    let quality = Quality::of(way);
+    let ink = match quality {
+        Quality::Good => page.ok_fg,
+        Quality::Weak => page.warn_fg,
+        Quality::Bad => page.bad_fg,
+    };
+    let text = quality.text(way);
+    let shown = div()
+        .id("call-connection")
+        .role(Role::Image)
+        .aria_label(text.clone())
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(12.5))
+        .font_features(theme::tabular())
+        .text_color(page.mu)
+        .child(bars(quality.bars(), ink, page.b4))
+        .child(format!("{} ms", way.delay));
+    tip(shown, text)
+}
+
+/// The people, each in their place.
+fn room(
+    this: &mut Workspace,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<Div> {
+    let now = Instant::now();
+    let seats = this.seats();
+    let call = this.calls.current.as_mut()?;
+    let screen = &mut call.screen;
+    let size = Rc::clone(&screen.size);
+    let (width, height) = size.get();
+    let (wide, high) = (width - EDGE * 2., height - EDGE - DOCK);
+    // While the window changes its size the tiles stay with it instead of gliding behind.
+    let still = cx.reduce_motion() || screen.drawn != (width, height);
+    screen.drawn = (width, height);
+
+    let people: Vec<UserId> = seats.iter().map(|seat| seat.user).collect();
+    let count = people.len();
+    let grid = Grid::new(count, wide, high);
+    let scrolls = grid.height() > high + 0.5;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a handful of rows"
+    )]
+    let rows = ((high + GAP) / (grid.tile.1 + GAP)).max(1.) as usize;
+    let seen = scrolls.then_some(rows * grid.columns);
+    screen.arrange(&people, &call.state.speaking, seen, now);
+    let large = screen.large;
+    let places: Vec<(UserId, Place)> = if let Some(large) = large {
+        spotlight(&screen.order, large, (wide, high))
+    } else {
+        let order = screen.order.iter().enumerate();
+        let place = |(at, user): (usize, &UserId)| {
+            let (left, top) = grid.place(at, count, wide, high);
+            (*user, [left, top, grid.tile.0, grid.tile.1])
+        };
+        order.map(place).collect()
+    };
+    // Nothing has been measured before the first picture.
+    if width > 0. {
+        let wanted = places.into_iter().filter_map(|(user, place)| {
+            let seat = seats.iter().find(|seat| seat.user == user)?;
+            Some((user, seat.clone(), place))
+        });
+        screen.tiles.go(wanted, now, still);
+    }
+    if screen.tiles.moves(now) {
+        window.request_animation_frame();
+    }
+    let below = if scrolls && large.is_none() {
+        grid.height()
+    } else {
+        high.max(0.)
+    };
+    let tiles: Vec<_> = (screen.tiles.shown(now).iter())
+        .map(|shown| tile(shown, large, count == 1, p, cx))
+        .collect();
+
+    let this = cx.weak_entity();
+    let measure = canvas(
+        move |bounds, window, _| {
+            let now = (design(bounds.size.width), design(bounds.size.height));
+            if size.replace(now) != now {
+                window.on_next_frame(move |_, cx| {
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                });
+            }
+        },
+        |_, (), _, _| {},
+    );
+    let list = div()
+        .id("call-room")
+        .debug_selector(|| "call-room".to_owned())
+        .role(Role::List)
+        .aria_label("People in the call")
+        .size_full()
+        .overflow_y_scroll()
+        .child(
+            div()
+                .relative()
+                .mx(px(EDGE))
+                .mt(px(EDGE))
+                .mb(px(DOCK))
+                .h(px(below))
+                .children(tiles),
+        );
+    Some(
+        div()
+            .relative()
+            .size_full()
+            .child(measure.absolute().size_full())
+            .child(list),
+    )
+}
+
+/// `large` fills the room; the others stand in a row below as far as they fit.
+fn spotlight(order: &[UserId], large: UserId, (wide, high): (f32, f32)) -> Vec<(UserId, Place)> {
+    let others = order.iter().copied().filter(|user| *user != large);
+    let mut row: Vec<(UserId, f32)> = Vec::new();
+    let mut end = 0.;
+    if high > SMALL.1 * 2.5 {
+        for user in others {
+            if end + SMALL.0 > wide {
+                break;
+            }
+            row.push((user, end));
+            end += SMALL.0 + GAP;
+        }
+    }
+    if row.is_empty() {
+        return vec![(large, [0., 0., wide, high.max(LEAST.1)])];
+    }
+    let top = high - SMALL.1;
+    let shift = (wide - (end - GAP)) / 2.;
+    let row = row.into_iter();
+    let row = row.map(|(user, left)| (user, [shift + left, top, SMALL.0, SMALL.1]));
+    std::iter::once((large, [0., 0., wide, top - GAP]))
+        .chain(row)
+        .collect()
+}
+
+/// What needs an answer, and the controls, floating over the tiles.
+fn dock(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<Div> {
+    let page = tokens::page(p.mode);
+    let call = this.calls.current.as_ref()?;
+    let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+        this.toggle_microphone(cx);
+    };
+    let mute = round(
+        &bar::microphone(this, call, "call-dock-mute"),
+        &page,
+        press,
+        cx,
+    );
+    let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+        this.toggle_sound(cx);
+    };
+    let deafen = round(&bar::sound(this, "call-dock-sound"), &page, press, cx);
+    let mute = with_devices(mute, Line::Microphone, &page, cx);
+    let deafen = with_devices(deafen, Line::Speaker, &page, cx);
+    let bar = div()
+        .id("call-dock")
+        .debug_selector(|| "call-dock".to_owned())
+        .role(Role::Toolbar)
+        .aria_label("Call controls")
+        .occlude()
+        .p(px(6.))
+        .rounded_full()
+        .bg(page.card)
+        .border_1()
+        .border_color(page.b2)
+        .shadow(ui::lifted(p))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(mute)
+        .child(deafen)
+        .child(hang_up("call-dock-leave", p, cx));
+    let trouble = call.trouble().map(|text| {
+        note(&page)
+            .id("call-notice")
+            .role(Role::Alert)
+            .aria_label(text)
+            .child(text)
+    });
+    let asks = call.screen.forgotten(Instant::now()) != Alone::Fine;
+    let lonely =
+        (!asks && call.screen.order.len() == 1 && call.state.stage == Stage::In).then(|| {
+            note(&page)
+                .id("call-lonely")
+                .role(Role::Status)
+                .aria_label(ONLY_ONE)
+                .child(ONLY_ONE)
+        });
+    let asks = asks.then(|| {
+        let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+            this.stay_in_call(cx);
+        };
+        note(&page)
+            .id("call-alone")
+            .role(Role::Alert)
+            .aria_label("Still there? Nobody else is in the call. You leave it in a minute.")
+            .occlude()
+            .child("Still there? Nobody else is in the call. You leave it in a minute.")
+            .child(kit::button("call-stay", "Stay in the call", &page, press, cx).child("Stay"))
+    });
+    Some(
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(16.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .children(trouble)
+            .children(lonely)
+            .children(asks)
+            .child(bar),
+    )
+}
+
+/// `button` with the arrow to the devices of `line` beside it.
+fn with_devices(
+    button: Stateful<Div>,
+    line: Line,
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let (id, label) = match line {
+        Line::Microphone => ("call-dock-microphones", "Choose the microphone"),
+        Line::Speaker => ("call-dock-speakers", "Choose the loudspeaker, and how loud"),
+    };
+    let hov = page.hov;
+    let arrow = div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .role(Role::Button)
+        .aria_label(label)
+        .tab_index(0)
+        .flex_none()
+        .w(px(24.))
+        .h(px(44.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(transparent_black())
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |arrow| arrow.bg(hov))
+        .focus_visible(|arrow| arrow.border_color(FOCUS_RING))
+        .on_click(cx.listener(move |this, event, window, cx| {
+            spots::click(event);
+            this.open_device_menu(line, window, cx);
+        }))
+        .child(ui::icon(Icon::ChevronDown, 12., page.mu));
+    div()
+        .flex()
+        .items_center()
+        .child(button)
+        .child(tip(arrow, label))
+}
+
+/// A line over the controls.
+fn note(page: &PageColors) -> Div {
+    div()
+        .mx(px(EDGE))
+        .px(px(12.))
+        .py(px(7.))
+        .rounded(px(10.))
+        .bg(page.card)
+        .border_1()
+        .border_color(page.b2)
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .text_size(px(13.))
+        .text_color(page.tx2)
+}
+
+pub(super) fn hang_up(id: &'static str, p: &Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    let Control {
+        id,
+        label,
+        tip: text,
+        icon,
+        ..
+    } = bar::leave(id);
+    let button = div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .role(Role::Button)
+        .aria_label(label)
+        .tab_index(0)
+        .flex_none()
+        .h(px(44.))
+        .px(px(18.))
+        .rounded_full()
+        .border_1()
+        .border_color(transparent_black())
+        .bg(p.danger)
+        .text_color(p.on_accent)
+        .text_size(px(13.5))
+        .font_weight(FontWeight::MEDIUM)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .cursor_pointer()
+        .hover(|button| button.opacity(0.9))
+        .focus_visible(|button| button.border_color(FOCUS_RING))
+        .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx)))
+        .child(ui::icon(icon, 17., p.on_accent))
+        .child("Leave");
+    tip(button, hint(text))
+}
+
+/// A 44 px button of the controls; red while what it stands for is off.
+pub(super) fn round(
+    control: &Control,
+    page: &PageColors,
+    press: impl Press,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let (id, red, hov) = (control.id, control.red, page.hov);
+    let (fill, ink) = if red {
+        (page.bad_bg, page.bad_fg)
+    } else {
+        (page.seg, page.tx)
+    };
+    let button = div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .role(Role::Button)
+        .aria_label(control.label)
+        .tab_index(0)
+        .flex_none()
+        .size(px(44.))
+        .rounded_full()
+        .border_1()
+        .border_color(transparent_black())
+        .bg(fill)
+        .when(!red, |button| button.hover(move |button| button.bg(hov)))
+        .focus_visible(|button| button.border_color(FOCUS_RING))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, window, cx| press(this, window, cx)))
+        .child(ui::icon(control.icon, 19., ink));
+    tip(button, hint(control.tip))
+}
+
+#[cfg(test)]
+mod tests;
