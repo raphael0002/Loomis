@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT channel_id, user_id, notify, writes, manager,\n               CASE WHEN user_id = $1 THEN read_up_to\n                    ELSE greatest(read_up_to, seen_up_to) END AS \"read_up_to!\",\n               (extract(epoch FROM muted_until) * 1000)::bigint AS muted_until_ms\n           FROM channel_members ORDER BY channel_id, user_id",
+  "query": "SELECT channel_id, user_id, notify, rings_off, writes, manager,\n               CASE WHEN user_id = $1 THEN read_up_to\n                    ELSE greatest(read_up_to, seen_up_to) END AS \"read_up_to!\",\n               (extract(epoch FROM muted_until) * 1000)::bigint AS muted_until_ms\n           FROM channel_members ORDER BY channel_id, user_id",
   "describe": {
     "columns": [
       {
@@ -38,6 +38,17 @@
       },
       {
         "ordinal": 3,
+        "name": "rings_off",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "channel_members",
+            "name": "rings_off"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "writes",
         "type_info": "Bool",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "manager",
         "type_info": "Bool",
         "origin": {
@@ -59,13 +70,13 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "read_up_to!",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "muted_until_ms",
         "type_info": "Int8",
         "origin": "Expression"
@@ -82,9 +93,10 @@
       false,
       false,
       false,
+      false,
       null,
       null
     ]
   },
-  "hash": "b3a45c932f79f27b09bb3feccde4df77038034179be402bdebe308d0b01abbcb"
+  "hash": "7087ae15e0a92f50215f0f4697bfc0a284338a733f3e842ea0ddeb8217afd66a"
 }

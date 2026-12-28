@@ -3,8 +3,8 @@ use domain::{
     AttachmentId, ChannelId, ChannelKind, CommentId, CycleId, Day, ExpenseId, Filter, Grouping,
     Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkedMoves, MessageId,
     MilestoneId, NotificationId, Notify, Order, PlanItem, Priority, ProjectId, ProjectRole, RateId,
-    Reaction, RecurringId, RepoId, Rights, RoleId, Shout, SortKey, Span, TemplateId, TimeEntryId,
-    UserId, ViewId, Visibility, WebhookId, WorkflowStateId, WorkspaceRole, Writers,
+    Reaction, RecurringId, RepoId, Rights, RingsFrom, RoleId, Shout, SortKey, Span, TemplateId,
+    TimeEntryId, UserId, ViewId, Visibility, WebhookId, WorkflowStateId, WorkspaceRole, Writers,
 };
 use serde::{Deserialize, Serialize};
 
@@ -142,6 +142,23 @@ pub enum Op {
     SetCallPlaces {
         channel: ChannelId,
         most: Option<u8>,
+    },
+    /// Deletes what someone wrote in the last `days` (one of `domain::WIPE_DAYS`), in one channel or
+    /// in all that the caller moderates; `None` brings back what this deleted. For whoever may ban
+    /// them there.
+    WipeMessages {
+        user: UserId,
+        channel: Option<ChannelId>,
+        days: Option<u8>,
+    },
+    /// Whose calls ring for the caller.
+    SetRingsFrom {
+        from: RingsFrom,
+    },
+    /// Whether calls into a channel ring for the caller.
+    SetChannelRings {
+        channel: ChannelId,
+        on: bool,
     },
     /// `None` takes the member out of the project.
     SetProjectRole {

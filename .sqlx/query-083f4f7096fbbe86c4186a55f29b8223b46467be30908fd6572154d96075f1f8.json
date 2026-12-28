@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT notify, (extract(epoch FROM muted_until) * 1000)::bigint AS muted_until_ms FROM channel_members WHERE channel_id = $1 AND user_id = $2",
+  "query": "SELECT notify, rings_off, (extract(epoch FROM muted_until) * 1000)::bigint AS muted_until_ms FROM channel_members WHERE channel_id = $1 AND user_id = $2",
   "describe": {
     "columns": [
       {
@@ -16,6 +16,17 @@
       },
       {
         "ordinal": 1,
+        "name": "rings_off",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "channel_members",
+            "name": "rings_off"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
         "name": "muted_until_ms",
         "type_info": "Int8",
         "origin": "Expression"
@@ -29,8 +40,9 @@
     },
     "nullable": [
       false,
+      false,
       null
     ]
   },
-  "hash": "27ef29585f8fc8e6120ff330a831ea334ec6554904eabf1ba45f3774af5fac9f"
+  "hash": "083f4f7096fbbe86c4186a55f29b8223b46467be30908fd6572154d96075f1f8"
 }

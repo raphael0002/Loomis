@@ -204,6 +204,16 @@ impl Model {
                 user: *user,
                 on: self.channel_managers(*channel).contains(user),
             }),
+            // What was brought back is not deleted again by an undo.
+            Op::WipeMessages {
+                user,
+                channel,
+                days,
+            } => days.map(|_| Op::WipeMessages {
+                user: *user,
+                channel: *channel,
+                days: None,
+            }),
             Op::SetCallPlaces { channel, .. } => Some(Op::SetCallPlaces {
                 channel: *channel,
                 most: self.channel(*channel)?.call_places,

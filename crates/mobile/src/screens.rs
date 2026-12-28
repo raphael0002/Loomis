@@ -18,6 +18,7 @@ use crate::{
     rich::Texts,
 };
 
+mod calls;
 mod chat;
 pub(crate) mod home;
 mod reports;
@@ -99,6 +100,7 @@ impl<'a> View<'a> {
                 .pins(channel)
                 .map_or(Event::Gone { screen }, Event::Kept),
             Screen::Saved => Event::Kept(self.saved()),
+            Screen::Calls => Event::Calls(self.calls()),
             Screen::Reports => Event::Reports(self.reports()),
             Screen::Time => Event::Time(self.time()),
             Screen::Compose => Event::Compose(self.compose()),

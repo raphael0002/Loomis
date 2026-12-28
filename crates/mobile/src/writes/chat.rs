@@ -166,6 +166,11 @@ fn channel(model: &Model, call: Call) -> Result<Op, String> {
             }
             Op::MuteChannel { channel, until_ms }
         }
+        Call::SetChatRings { channel, on } => {
+            open_room(model, channel, |_, room| room.member)?;
+            Op::SetChannelRings { channel, on }
+        }
+        Call::SetRingsFrom { from } => Op::SetRingsFrom { from },
         Call::SetWriters {
             channel,
             everyone,

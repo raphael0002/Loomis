@@ -3,19 +3,21 @@
 use domain::{
     AttachmentId, ChannelId, ChannelKind, DELETED_MESSAGE_DAYS, FILES_PER_MESSAGE_MAX, IssueId,
     MAIL_AFTER_MINUTES, MENTIONS_MAX, MessageId, NotificationId, Notify, PINS_MAX,
-    REACTIONS_PER_MESSAGE_MAX, Room, Shout, UserId, Writers, can_add_to_channel,
+    REACTIONS_PER_MESSAGE_MAX, RingsFrom, Room, Shout, UserId, Writers, can_add_to_channel,
     can_create_channel, can_delete_message, can_edit_message, can_have_voice, can_manage_channel,
     can_mark_message, can_mute, can_open_direct, can_post, can_read_channel,
     can_remove_from_channel, can_reply, can_restore_message, can_shout, channel_name,
     channel_topic, direct_channel, is_direct, message_emoji, message_text,
 };
-use protocol::{Change, ChannelMemberRow, ChannelReadRow, Op, RejectCode, Row, SavedMessageRow};
+use protocol::{
+    Change, ChannelMemberRow, ChannelReadRow, Op, RejectCode, RingsFromRow, Row, SavedMessageRow,
+};
 use uuid::Uuid;
 
 use super::{MutationError, Write, planning::NewAttachment, reject};
 use crate::{
     audit::Kind,
-    chat,
+    calls, chat,
     db::{self, DbError},
     mail, notices,
 };
@@ -100,6 +102,8 @@ impl Write {
                 self.set_channel_notify(channel, notify).await
             }
             Op::MuteChannel { channel, until_ms } => self.mute_channel(channel, until_ms).await,
+            Op::SetChannelRings { channel, on } => self.set_channel_rings(channel, on).await,
+            Op::SetRingsFrom { from } => self.set_rings_from(from).await,
             Op::SetChannelWriters {
                 channel,
                 writers,
@@ -586,6 +590,39 @@ impl Write {
         self.log_notify(channel, user).await
     }
 
+    /// Whether calls into a channel ring for the actor.
+    async fn set_channel_rings(
+        &mut self,
+        channel: ChannelId,
+        on: bool,
+    ) -> Result<(), MutationError> {
+        self.channel(channel).await?;
+        let user = self.actor.user;
+        sqlx::query!(
+            "UPDATE channel_members SET rings_off = NOT $3::boolean \
+             WHERE channel_id = $1 AND user_id = $2",
+            channel.as_uuid(),
+            user.as_uuid(),
+            on
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        self.log_notify(channel, user).await
+    }
+
+    async fn set_rings_from(&mut self, from: RingsFrom) -> Result<(), MutationError> {
+        let user = self.actor.user;
+        sqlx::query!(
+            "UPDATE memberships SET rings_from = $2 WHERE user_id = $1",
+            user.as_uuid(),
+            calls::rings_from_sql(from)
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        let row = Row::RingsFrom(RingsFromRow { user, from });
+        self.log_in(None, row, user.as_uuid()).await
+    }
+
     /// Hears nothing of a channel until then; without a time, or with one that is over, as they
     /// chose before.
     async fn mute_channel(
@@ -962,7 +999,7 @@ impl Write {
 
     /// Logs these messages as they are now, and takes away what was logged about them before: a
     /// device that was away must not be sent what a message said before it was edited or deleted.
-    async fn log_messages(&mut self, ids: &[Uuid]) -> Result<(), MutationError> {
+    pub(super) async fn log_messages(&mut self, ids: &[Uuid]) -> Result<(), MutationError> {
         sqlx::query!(
             "DELETE FROM change_log WHERE entity = 'message' AND entity_id = ANY($1)",
             ids
@@ -1040,7 +1077,8 @@ impl Write {
             return Err(reject(RejectCode::NotFound));
         }
         sqlx::query!(
-            "UPDATE messages SET deleted_at = NULL, deleted_by = NULL WHERE id = $1",
+            "UPDATE messages SET deleted_at = NULL, deleted_by = NULL, wiped = false \
+             WHERE id = $1",
             id.as_uuid()
         )
         .execute(&mut *self.tx)

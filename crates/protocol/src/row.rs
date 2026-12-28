@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ChannelBanRow, ChannelMemberRow, ChannelNotifyRow, ChannelReadRow, ChannelRow, ChatNoticeRow,
-    LinkState, MessageRow, Provider, SavedMessageRow, TimeOutRow, WorkspaceBanRow,
+    LinkState, MessageRow, Provider, RingsFromRow, SavedMessageRow, TimeOutRow, WorkspaceBanRow,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +96,7 @@ pub enum Row {
     TimeOut(TimeOutRow),
     ChannelBan(ChannelBanRow),
     WorkspaceBan(WorkspaceBanRow),
+    RingsFrom(RingsFromRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,

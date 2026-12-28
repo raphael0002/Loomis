@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use axum::{Json, extract::State, http::StatusCode};
-use domain::{ChannelId, Held, Powers, UserId, can_read_channel, powers_over, voice_has_room};
+use domain::{
+    ChannelId, Held, Powers, UserId, can_read_channel, has_calls, powers_over, voice_has_room,
+};
 use protocol::{CallAction, ModerateCall};
 
 use super::{Access, LiveKit, Place, access, room_name};
@@ -90,7 +92,8 @@ async fn over(tx: &mut Tx, by: By, channel: ChannelId, user: UserId) -> Result<O
         .ok_or(ApiError::NotFound)?;
     let found = chat::standing(tx, channel, by.user)
         .await?
-        .filter(|found| found.voice && !found.archived && can_read_channel(&actor, found.room))
+        .filter(|found| has_calls(found.room.kind, found.voice) && !found.archived)
+        .filter(|found| can_read_channel(&actor, found.room))
         .ok_or(ApiError::NotFound)?;
     let member = db::member_row(tx, user).await?.ok_or(ApiError::NotFound)?;
     let role = db::role_rows(tx, member.role_id)

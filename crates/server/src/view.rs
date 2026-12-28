@@ -183,6 +183,7 @@ impl View {
             Row::SavedMessage(saved) => self.owns_in(saved.user, saved.channel),
             Row::ChatNotice(notice) => self.owns_in(notice.user, notice.channel),
             Row::WeekNotice(notice) => notice.user == self.actor.user,
+            Row::RingsFrom(row) => row.user == self.actor.user,
             // The person it is about, and whoever can end it.
             Row::TimeOut(out) => out.user == self.actor.user || can_time_out(&self.actor),
             Row::ChannelBan(ban) => ban.user == self.actor.user || self.moderates(ban.channel),
@@ -305,6 +306,7 @@ impl View {
             | Row::SavedMessage(_)
             | Row::ChatNotice(_)
             | Row::WeekNotice(_)
+            | Row::RingsFrom(_)
             | Row::WorkspaceBan(_)
             | Row::Unknown => false,
         })

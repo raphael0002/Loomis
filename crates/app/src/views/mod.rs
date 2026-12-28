@@ -1586,6 +1586,9 @@ fn refused_by_rule(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::BanFromWorkspace { .. }
         | Op::SetChannelManager { .. }
         | Op::SetCallPlaces { .. }
+        | Op::WipeMessages { .. }
+        | Op::SetRingsFrom { .. }
+        | Op::SetChannelRings { .. }
         | Op::UnreadFrom { .. }
         | Op::PostMessage { .. }
         | Op::EditMessage { .. }
@@ -1729,6 +1732,9 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::BanFromWorkspace { .. }
         | Op::SetChannelManager { .. }
         | Op::SetCallPlaces { .. }
+        | Op::WipeMessages { .. }
+        | Op::SetRingsFrom { .. }
+        | Op::SetChannelRings { .. }
         | Op::UnreadFrom { .. }
         | Op::PostMessage { .. }
         | Op::EditMessage { .. }

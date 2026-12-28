@@ -112,6 +112,7 @@ pub(crate) fn touches(row: &Row, scope: InsightsOf) -> bool {
         | Row::ChannelBan(_)
         | Row::WorkspaceBan(_)
         | Row::WeekNotice(_)
+        | Row::RingsFrom(_)
         | Row::Unknown => false,
     }
 }

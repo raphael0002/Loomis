@@ -22,6 +22,7 @@ use super::{
     Entity, Model, Rows, keep,
     moderation::{Calls, Stands},
     restore, restore_map,
+    ring::Ringing,
 };
 
 /// Most messages asked for by id at once, as the server allows.
@@ -58,6 +59,7 @@ pub(super) struct Chat {
     /// The voice channel each person is in who is in one.
     voices: HashMap<UserId, ChannelId>,
     pub(super) calls: Calls,
+    pub(super) ringing: Ringing,
     /// The server this device is connected to has voice channels.
     voice_offered: bool,
 }
@@ -92,9 +94,15 @@ impl Chat {
             online: live.online,
             voices: live.voices,
             calls: live.calls,
+            ringing: live.ringing,
             voice_offered: live.voice_offered,
             ..Self::of(rows)
         };
+    }
+
+    /// The call someone is in.
+    pub(super) fn voice_of(&self, user: UserId) -> Option<ChannelId> {
+        self.voices.get(&user).copied()
     }
 
     pub(super) fn forget_live(&mut self) {
@@ -102,6 +110,7 @@ impl Chat {
         self.online.clear();
         self.voices.clear();
         self.calls = Calls::default();
+        self.ringing.forget_live();
         self.voice_offered = false;
         // An answer that was on its way will not come.
         let reaches = self.channels.values_mut().chain(self.threads.values_mut());
@@ -116,6 +125,7 @@ impl Chat {
 pub(super) struct Hears {
     notify: Notify,
     muted_until: Option<i64>,
+    pub(super) rings_off: bool,
 }
 
 impl Hears {
@@ -313,7 +323,7 @@ impl Model {
         self.hears(channel).at(crate::now_ms()) == Notify::Nothing
     }
 
-    fn hears(&self, channel: ChannelId) -> Hears {
+    pub(super) fn hears(&self, channel: ChannelId) -> Hears {
         let hears = self.shown.channel_notify.get(&channel).copied();
         hears.unwrap_or_default()
     }
@@ -633,6 +643,7 @@ impl Model {
             None => self.chat.voices.remove(&user),
         };
         self.chat.calls.placed(self.me, user, channel);
+        self.see_alone(crate::now_ms());
     }
 
     pub(crate) const fn offer_voice(&mut self) {
@@ -860,6 +871,10 @@ impl Model {
                 channel: *channel,
                 until_ms: self.muted_until(*channel),
             }),
+            Op::SetChannelRings { channel, .. } => Some(Op::SetChannelRings {
+                channel: *channel,
+                on: self.channel_rings(*channel),
+            }),
             Op::SetChannelWriters { channel, .. } => Some(Op::SetChannelWriters {
                 channel: *channel,
                 writers: self.channel(*channel)?.writers,
@@ -987,6 +1002,7 @@ impl Rows {
                 let hears = Hears {
                     notify: row.notify,
                     muted_until: row.muted_until_ms,
+                    rings_off: row.rings_off,
                 };
                 self.channel_notify.insert(row.channel, hears);
                 Some(Entity::Channel(row.channel))
@@ -1034,6 +1050,7 @@ pub(super) fn entity(me: UserId, op: &Op) -> Option<Entity> {
         | Op::ReadChannel { channel, .. }
         | Op::SetChannelNotify { channel, .. }
         | Op::MuteChannel { channel, .. }
+        | Op::SetChannelRings { channel, .. }
         | Op::SetChannelWriters { channel, .. } => Some(Entity::Channel(*channel)),
         Op::UnreadFrom { .. } => Some(Entity::Reading),
         Op::PostMessage { id, .. }
@@ -1121,6 +1138,9 @@ pub(super) fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         }
         Op::SetChannelNotify { channel, notify } => {
             rows.channel_notify.entry(*channel).or_default().notify = *notify;
+        }
+        Op::SetChannelRings { channel, on } => {
+            rows.channel_notify.entry(*channel).or_default().rings_off = !on;
         }
         Op::MuteChannel { channel, until_ms } => {
             rows.channel_notify.entry(*channel).or_default().muted_until = *until_ms;
@@ -1223,6 +1243,7 @@ fn post(me: UserId, rows: &mut Rows, op: &Op) {
         reply_to: *reply_to,
         shout: *shout,
         event: None,
+        call: None,
         created_ms: made_ms(id.as_uuid()),
         edited_ms: None,
         deleted: false,

@@ -14,6 +14,8 @@ pub const TIME_OUTS_MS: [i64; 5] = [
     DAY_MS,
     7 * DAY_MS,
 ];
+/// How much of what someone wrote may be deleted with their ban, in days.
+pub const WIPE_DAYS: [u8; 2] = [1, 7];
 /// How far the clock of whoever sets an end may be ahead of the server's.
 const CLOCK_SLACK_MS: i64 = 5 * MINUTE_MS;
 /// Longest reason of a time out or a ban, in characters.
@@ -154,7 +156,7 @@ pub fn call_about(raw: &str) -> Result<&str, DomainError> {
     one_line(raw, CALL_ABOUT_MAX)
 }
 
-fn one_line(raw: &str, most: usize) -> Result<&str, DomainError> {
+pub(crate) fn one_line(raw: &str, most: usize) -> Result<&str, DomainError> {
     let line = raw.trim();
     if line.chars().any(char::is_control) {
         Err(DomainError::InvalidName)

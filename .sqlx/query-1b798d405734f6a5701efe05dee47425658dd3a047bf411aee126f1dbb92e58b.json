@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO call_people (workspace_id, call_id, user_id, came_at) VALUES ($1, $2, $3, clock_timestamp()) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1b798d405734f6a5701efe05dee47425658dd3a047bf411aee126f1dbb92e58b"
+}

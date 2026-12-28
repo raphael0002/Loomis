@@ -1,0 +1,63 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.message_id AS \"message_id!\", c.ended_at IS NOT NULL AS \"over!\",\n               (extract(epoch FROM c.began_at) * 1000)::bigint AS \"began_ms!\",\n               (extract(epoch FROM c.met_at) * 1000)::bigint AS met_ms,\n               (extract(epoch FROM c.ended_at) * 1000)::bigint AS ended_ms,\n               ARRAY(SELECT p.user_id FROM call_people p WHERE p.call_id = c.id\n                     ORDER BY p.came_at, p.user_id) AS \"people!\"\n           FROM calls c WHERE c.message_id = ANY($1)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "message_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "calls",
+            "name": "message_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "over!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "began_ms!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "met_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "ended_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "people!",
+        "type_info": "UuidArray",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      true,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "5c445808b794ac99c659ac76ab33b6e468650f9c97b768e819c1a3070a8531e4"
+}

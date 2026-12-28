@@ -240,6 +240,7 @@ async fn nightly(pool: &PgPool, workspace: WorkspaceId) -> Result<(), DbError> {
     .execute(&mut *tx)
     .await?;
     crate::chat::purge(&mut tx).await?;
+    crate::calls::purge(&mut tx).await?;
     tx.commit().await?;
     Ok(())
 }

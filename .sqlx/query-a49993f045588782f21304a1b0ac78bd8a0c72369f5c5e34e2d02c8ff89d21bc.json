@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM rings WHERE until < now() - interval '1 day' AND ended_at IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "a49993f045588782f21304a1b0ac78bd8a0c72369f5c5e34e2d02c8ff89d21bc"
+}

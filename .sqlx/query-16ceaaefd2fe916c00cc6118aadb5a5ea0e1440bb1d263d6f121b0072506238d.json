@@ -1,0 +1,61 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT ON (c.channel_id) c.channel_id, r.by_id, r.how = 'soft' AS \"soft!\",\n               (extract(epoch FROM r.at) * 1000)::bigint AS \"at_ms!\",\n               (extract(epoch FROM r.until) * 1000)::bigint AS \"until_ms!\"\n           FROM rings r JOIN calls c ON c.id = r.call_id\n           WHERE r.user_id = $1 AND r.ended_at IS NULL AND r.how IN ('loud', 'soft')\n             AND r.until > clock_timestamp()\n           ORDER BY c.channel_id, r.at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "channel_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "calls",
+            "name": "channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "by_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "rings",
+            "name": "by_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "soft!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "at_ms!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "until_ms!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "16ceaaefd2fe916c00cc6118aadb5a5ea0e1440bb1d263d6f121b0072506238d"
+}

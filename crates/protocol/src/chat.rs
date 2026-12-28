@@ -5,7 +5,7 @@ use domain::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::Secret;
+use crate::{CallRecord, Secret};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelRow {
@@ -80,6 +80,9 @@ pub struct ChannelNotifyRow {
     /// Until then they hear nothing about it. Server time, milliseconds since 1970.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub muted_until_ms: Option<i64>,
+    /// Calls into it do not ring.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rings_off: bool,
 }
 
 /// A message with everything on it, so one row always shows it as it is now. A deleted one keeps
@@ -104,6 +107,9 @@ pub struct MessageRow {
     /// What happened, for a line that nobody wrote; `text` says it for apps that do not know it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<MessageEvent>,
+    /// The call that a [`MessageEvent::Call`] is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<CallRecord>,
     /// Server time, milliseconds since 1970.
     pub created_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -155,6 +161,7 @@ impl MessageRow {
             deleted: true,
             reply_to: None,
             shout: None,
+            call: None,
             mentions: Vec::new(),
             files: Vec::new(),
             card: None,
@@ -172,6 +179,8 @@ impl MessageRow {
 pub enum MessageEvent {
     /// The author pinned the message in `reply_to`.
     Pin,
+    /// The author began the call in [`MessageRow::call`].
+    Call,
     /// An event from a newer server.
     #[serde(other)]
     Unknown,
@@ -238,6 +247,8 @@ pub enum ChatNoticeKind {
     Reply,
     /// It tells everyone in the channel, or those who are online.
     Shout,
+    /// Their call was not taken; the message is the line about the call.
+    MissedCall,
     /// A kind from a newer server.
     #[serde(other)]
     Unknown,

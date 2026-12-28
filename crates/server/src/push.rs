@@ -15,10 +15,10 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
-use domain::{ChannelKind, IssueId, UserId, WorkspaceId, rings_phone, toast_worthy};
+use domain::{ChannelId, ChannelKind, IssueId, UserId, WorkspaceId, rings_phone, toast_worthy};
 use protocol::{
-    Change, ChatNoticeKind, MessageRow, NotificationKind, PUSH_TOKEN_MAX, PushDevice, Row,
-    WeekNoticeKind,
+    Change, ChatNoticeKind, ChatNoticeRow, MessageRow, NotificationKind, PUSH_TOKEN_MAX,
+    PushDevice, Row, WeekNoticeKind,
 };
 use reqwest::header::RETRY_AFTER;
 use serde::Deserialize;
@@ -46,7 +46,7 @@ const SCOPE: &str = "https://www.googleapis.com/auth/firebase.messaging";
 const LOGIN_SECONDS: u64 = 3600;
 const RENEW_EARLY: Duration = Duration::from_secs(60);
 /// How long Google keeps a notification for a phone that is off.
-const KEEP: &str = "86400s";
+const KEEP: Duration = Duration::from_hours(24);
 /// Batches of changes that may wait; past that a notification is dropped, never a write held up.
 const WAITING_MAX: usize = 256;
 /// Notifications on their way at once.
@@ -56,8 +56,23 @@ const PAUSE: Duration = Duration::from_secs(1);
 /// Google asks for a minute after "too many"; where it asks for more, the notification is dropped.
 const QUOTA_PAUSE: Duration = Duration::from_secs(60);
 
-/// What was committed in a workspace, for the phones.
-pub(crate) type News = (WorkspaceId, Arc<[Change]>);
+/// What happened in a workspace, for the phones.
+pub(crate) enum News {
+    /// This was committed.
+    Changes(WorkspaceId, Arc<[Change]>),
+    /// These began to ring, or stopped.
+    Rings(WorkspaceId, Vec<PhoneRing>),
+}
+
+/// A call that rings on someone's phones, or does no more.
+pub(crate) struct PhoneRing {
+    pub(crate) user: UserId,
+    pub(crate) by: UserId,
+    pub(crate) channel: ChannelId,
+    /// The phone ends it then by itself; for nobody it rings after that.
+    pub(crate) until_ms: i64,
+    pub(crate) stops: bool,
+}
 
 pub(crate) fn queue() -> (mpsc::Sender<News>, mpsc::Receiver<News>) {
     mpsc::channel(WAITING_MAX)
@@ -220,6 +235,7 @@ impl Firebase {
         let access = self.access().await?;
         let url = format!("{}/v1/projects/{}/messages:send", self.api, self.project);
         let priority = if push.urgent { "HIGH" } else { "NORMAL" };
+        let ttl = format!("{}s", push.left().as_secs());
         let answer = self
             .http
             .post(url)
@@ -227,7 +243,7 @@ impl Firebase {
             .json(&json!({"message": {
                 "token": push.token,
                 "data": *push.data,
-                "android": {"priority": priority, "ttl": KEEP},
+                "android": {"priority": priority, "ttl": ttl},
             }}))
             .send()
             .await
@@ -268,6 +284,17 @@ struct Push {
     /// Wakes a sleeping phone: what is for this person, not for a whole channel.
     urgent: bool,
     data: Arc<BTreeMap<&'static str, String>>,
+    /// Nothing after this moment, in milliseconds since 1970: a call that rings.
+    until_ms: Option<i64>,
+}
+
+impl Push {
+    /// How much longer it is worth something.
+    fn left(&self) -> Duration {
+        self.until_ms.map_or(KEEP, |until| {
+            Duration::from_millis(u64::try_from(until - mail::now_ms()).unwrap_or(0))
+        })
+    }
 }
 
 /// Sends what is committed to the phones it is for, for as long as the server runs.
@@ -281,12 +308,18 @@ pub(crate) async fn work(
     let mut told = HashMap::new();
     let mut sending = JoinSet::new();
     loop {
-        let (workspace, changes) = tokio::select! {
-            Some(batch) = news.recv() => batch,
+        let news = tokio::select! {
+            Some(news) = news.recv() => news,
             Some(_) = sending.join_next() => continue,
             else => std::future::pending().await,
         };
-        let pushes = match pushes(&pool, &hub, workspace, &changes, &mut told).await {
+        let pushes = match news {
+            News::Changes(workspace, changes) => {
+                pushes(&pool, &hub, workspace, &changes, &mut told).await
+            }
+            News::Rings(workspace, rings) => calls(&pool, workspace, &rings).await,
+        };
+        let pushes = match pushes {
             Ok(pushes) => pushes,
             Err(error) => {
                 tracing::warn!(%error, "phone notifications not made");
@@ -304,6 +337,10 @@ pub(crate) async fn work(
 
 async fn deliver(pool: PgPool, firebase: Arc<Firebase>, push: Push) {
     for attempt in 0..TRIES {
+        // Too late to ring.
+        if push.left() < Duration::from_secs(1) {
+            return;
+        }
         match firebase.send(&push).await {
             Ok(()) => return,
             Err(Refused::Gone) => {
@@ -377,12 +414,74 @@ async fn pushes(
                     token,
                     urgent: ring.urgent,
                     data: Arc::clone(&data),
+                    until_ms: None,
                 });
             }
         }
     }
     tx.commit().await?;
     Ok(pushes)
+}
+
+/// The phones of those who are called, whatever other devices they are at: every device rings. A
+/// phone knows the channel by its id, and nothing is sent to one that may not read it.
+async fn calls(
+    pool: &PgPool,
+    workspace: WorkspaceId,
+    rings: &[PhoneRing],
+) -> Result<Vec<Push>, DbError> {
+    let mut tx = db::begin_read(pool, workspace).await?;
+    let mut pushes = Vec::new();
+    for ring in rings {
+        let mut data = BTreeMap::from([
+            (
+                "kind",
+                if ring.stops { "ring_stop" } else { "ring" }.to_owned(),
+            ),
+            ("workspace", workspace.to_string()),
+            ("channel", ring.channel.to_string()),
+            ("user", ring.by.to_string()),
+            ("until", ring.until_ms.to_string()),
+        ]);
+        if !ring.stops {
+            data.insert("by", name(&mut tx, ring.by).await?);
+        }
+        let data = Arc::new(data);
+        for (token, user, session) in devices(&mut tx, &[ring.user]).await? {
+            let view = View::load(&mut tx, user, Some(session)).await?;
+            if ring.stops || view.is_some_and(|view| view.sees_channel(ring.channel)) {
+                pushes.push(Push {
+                    token,
+                    urgent: true,
+                    data: Arc::clone(&data),
+                    until_ms: Some(ring.until_ms),
+                });
+            }
+        }
+    }
+    tx.commit().await?;
+    Ok(pushes)
+}
+
+async fn name(tx: &mut Tx, user: UserId) -> Result<String, DbError> {
+    let name = sqlx::query_scalar!("SELECT name FROM users WHERE id = $1", user.as_uuid())
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok(name)
+}
+
+/// Whether the last ring of a missed call was one that phones rang for. That it did not ring is
+/// what they wanted; it is in their Inbox.
+async fn rang(tx: &mut Tx, notice: &ChatNoticeRow) -> Result<bool, DbError> {
+    let how = sqlx::query_scalar!(
+        "SELECT r.how FROM rings r JOIN calls c ON c.id = r.call_id \
+         WHERE c.message_id = $1 AND r.user_id = $2 ORDER BY r.at DESC LIMIT 1",
+        notice.message.as_uuid(),
+        notice.user.as_uuid()
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(how.as_deref() == Some("loud"))
 }
 
 /// An answer rings through its notice, if at all.
@@ -425,7 +524,8 @@ async fn ring(tx: &mut Tx, row: &Row) -> Result<Option<Ring>, DbError> {
                     data.insert("shout", "true".into());
                     "message"
                 }
-                ChatNoticeKind::Unknown => return Ok(None),
+                ChatNoticeKind::MissedCall if rang(tx, row).await? => "missed_call",
+                ChatNoticeKind::MissedCall | ChatNoticeKind::Unknown => return Ok(None),
             };
             data.insert("kind", kind.into());
             data.insert("channel", row.channel.to_string());
@@ -457,10 +557,7 @@ async fn ring(tx: &mut Tx, row: &Row) -> Result<Option<Ring>, DbError> {
         _ => return Ok(None),
     };
     if let Some(by) = by {
-        let name = sqlx::query_scalar!("SELECT name FROM users WHERE id = $1", by.as_uuid())
-            .fetch_one(&mut **tx)
-            .await?;
-        data.insert("by", name);
+        data.insert("by", name(tx, by).await?);
     }
     Ok(Some(Ring {
         users,

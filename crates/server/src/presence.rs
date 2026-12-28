@@ -2,7 +2,7 @@
 //! workspace. In memory only: never written to PostgreSQL, gone when the server restarts, rebuilt
 //! as clients reconnect.
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -16,7 +16,7 @@ use crate::mail::now_ms;
 /// Moves are small and frequent; a receiver that falls behind just misses some.
 const BUFFER: usize = 256;
 /// Whoever is back in a call this soon after their connection was lost was there all the time.
-const AGAIN: Duration = Duration::from_secs(60);
+pub(crate) const AGAIN: Duration = Duration::from_secs(60);
 
 /// Where a person is looking, on any of their devices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +51,8 @@ pub(crate) enum Move {
     How(UserId),
     /// This channel's call began, ended or is about something else.
     Call(ChannelId),
+    /// What rings for this person, or whom they ring, is new; the database says what.
+    Rings(UserId),
     /// Whoever talks from this socket is to go to another call.
     Moved {
         socket: u64,
@@ -353,6 +355,26 @@ impl Board {
         talkers
             .map(|(&user, talker)| (user, talker.channel))
             .collect()
+    }
+
+    /// How everyone is who is in a call.
+    pub(crate) fn everyone_in_calls(&self) -> HashMap<UserId, InCall> {
+        let users = self.talking().into_keys();
+        users
+            .filter_map(|user| Some((user, self.in_call(user)?)))
+            .collect()
+    }
+
+    /// The channels to whose call someone may still return who lost the connection.
+    pub(crate) fn awaited(&self) -> HashSet<ChannelId> {
+        let calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        let lost = calls.lost.values().filter(|(at, ..)| at.elapsed() < AGAIN);
+        lost.map(|&(_, channel, _)| channel).collect()
+    }
+
+    /// Tells every device of `user` how the rings stand.
+    pub(crate) fn ring(&self, user: UserId) {
+        self.moves.send(Move::Rings(user)).ok();
     }
 
     /// How `user` is in their call, if they are in one.
