@@ -1430,8 +1430,14 @@ impl SyncTask {
                 let fresh: Vec<_> = changes.into_iter().filter(|c| c.sync_id > cursor).collect();
                 self.announce(&fresh);
                 for change in &fresh {
-                    if let Row::FilePurged(file) = &change.row {
-                        self.books.erase(file.id);
+                    match &change.row {
+                        Row::FilePurged(file) => self.books.erase(file.id),
+                        Row::Purged(task) => {
+                            for file in self.shared.read().files_of(task.issue) {
+                                self.books.erase(file);
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 let applied = {

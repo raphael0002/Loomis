@@ -272,6 +272,15 @@ impl Model {
         files
     }
 
+    /// All files the issue ever had and that are not erased.
+    pub(crate) fn files_of(&self, issue: IssueId) -> Vec<AttachmentId> {
+        let files = self.shown.attachments.values();
+        files
+            .filter(|file| file.issue == Some(issue))
+            .map(|file| file.id)
+            .collect()
+    }
+
     /// The issue's attachments that are not removed, oldest first.
     pub fn attachments(&self, issue: IssueId) -> Vec<&AttachmentRow> {
         let mut files: Vec<_> = self

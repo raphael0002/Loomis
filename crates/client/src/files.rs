@@ -19,7 +19,7 @@ use reqwest::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    sync::{Semaphore, oneshot, watch},
+    sync::{Semaphore, SemaphorePermit, oneshot, watch},
     task::AbortHandle,
     time::timeout,
 };
@@ -134,12 +134,19 @@ pub(crate) struct Shelf {
 }
 
 impl Shelf {
-    /// Beside `cache`. What other programs were given in an earlier run is cleared away.
+    /// Beside `cache`. What other programs were given in an earlier run is cleared away, and what
+    /// a sign-out had to leave because another program held it.
     pub(crate) fn beside(cache: Option<&Path>) -> Self {
         let dir = cache.map(|cache| cache.with_extension(SEEN));
-        if let Some(dir) = &dir {
+        if let Some((cache, dir)) = cache.zip(dir.as_ref()) {
             // One that is still open elsewhere goes the next time.
-            let _ = fs::remove_dir_all(dir.join(OPENED));
+            let _ = clear(&dir.join(OPENED));
+            for folder in shelves(cache.parent().unwrap_or(cache)) {
+                let whose = folder.with_extension(cache.extension().unwrap_or_default());
+                if folder != *dir && !whose.exists() {
+                    let _ = clear(&folder);
+                }
+            }
         }
         Self { dir }
     }
@@ -176,14 +183,15 @@ impl Shelf {
         let head = format!("{}\n{}\n", seen.tag, seen.mime);
         fs::write(&part.0, [head.as_bytes(), &seen.bytes].concat())?;
         fs::rename(&part.0, place)?;
-        tidy(dir.parent().unwrap_or(dir), SEEN_MAX_BYTES)
+        tidy(dir.parent().unwrap_or(dir), SEEN_MAX_BYTES);
+        Ok(())
     }
 
     /// Lets go of everything of one file.
     pub(crate) fn erase(&self, id: AttachmentId) {
         let Some(dir) = &self.dir else { return };
         // What cannot be erased now, being open, goes with the next start or sign-out.
-        let _ = fs::remove_dir_all(dir.join(OPENED).join(id.to_string()));
+        let _ = clear(&dir.join(OPENED).join(id.to_string()));
         let start = format!("{id}.");
         for file in fs::read_dir(dir).into_iter().flatten().flatten() {
             if file.file_name().to_string_lossy().starts_with(&start) {
@@ -191,6 +199,22 @@ impl Shelf {
             }
         }
     }
+}
+
+/// Erases `folder` and all in it. What another program holds stays, and the rest goes all the same.
+fn clear(folder: &Path) -> io::Result<()> {
+    let mut left = Ok(());
+    for entry in fs::read_dir(folder)? {
+        let gone = entry.and_then(|entry| {
+            if entry.file_type()?.is_dir() {
+                clear(&entry.path())
+            } else {
+                fs::remove_file(entry.path())
+            }
+        });
+        left = left.and(gone);
+    }
+    left.and_then(|()| fs::remove_dir(folder))
 }
 
 /// Every folder of seen files in `dir`: one for each workspace this person opened here.
@@ -204,7 +228,7 @@ fn shelves(dir: &Path) -> impl Iterator<Item = PathBuf> {
 /// Erases what was not looked at for longest until all shelves in `dir` hold less than `most`.
 // ponytail: reads the folders on each new file, some thousand names at most; keep a running sum
 // if that ever shows.
-fn tidy(dir: &Path, most: u64) -> io::Result<()> {
+fn tidy(dir: &Path, most: u64) {
     let mut kept: Vec<(SystemTime, u64, PathBuf)> = shelves(dir)
         .filter_map(|folder| fs::read_dir(folder).ok())
         .flatten()
@@ -216,7 +240,7 @@ fn tidy(dir: &Path, most: u64) -> io::Result<()> {
         .collect();
     let mut sum: u64 = kept.iter().map(|(_, size, _)| size).sum();
     if sum <= most {
-        return Ok(());
+        return;
     }
     kept.sort();
     // A little more than needed, so the next file does not start this again.
@@ -225,17 +249,18 @@ fn tidy(dir: &Path, most: u64) -> io::Result<()> {
         if sum <= enough {
             break;
         }
-        fs::remove_file(path)?;
-        sum -= size;
+        // One that is being read stays; the next one goes in its place.
+        if fs::remove_file(path).is_ok() {
+            sum -= size;
+        }
     }
-    Ok(())
 }
 
 /// Erases every seen file beside `cache`, whichever workspace it was seen in.
 pub(crate) fn forget_seen(cache: &Path) -> io::Result<()> {
     let mut left = Ok(());
     for folder in shelves(cache.parent().unwrap_or(cache)) {
-        left = left.and(fs::remove_dir_all(folder));
+        left = left.and(clear(&folder));
     }
     left
 }
@@ -353,7 +378,7 @@ impl Files {
         start: bool,
     ) -> Result<Seen, FileError> {
         // It is never closed, so this only waits its turn.
-        let _turn = self.fetches.acquire().await;
+        let mut turn = self.fetches.acquire().await.ok();
         let kept = {
             let (books, key) = (self.books.clone(), key.to_owned());
             blocking(move || Ok(books.take(id, &key))).await?
@@ -367,7 +392,8 @@ impl Files {
         if start && let Ok(range) = format!("bytes=0-{}", TEXT_SHOWN_BYTES - 1).parse() {
             headers.insert(RANGE, range);
         }
-        let Answer::Sent(mut response) = self.ask(id, url, headers, kept.is_some()).await? else {
+        let answer = self.ask(id, url, headers, (kept.is_some(), &mut turn));
+        let Answer::Sent(mut response) = answer.await? else {
             return kept.ok_or(FileError::NotHere);
         };
         let text = |name| {
@@ -398,14 +424,16 @@ impl Files {
         .await
     }
 
-    /// Asks until the server has the file ready. `kept` says that an old one could be shown.
-    async fn ask(
-        &self,
+    /// Asks until the server has the file ready. `kept` says that an old one could be shown, and
+    /// `turn` is lent to others while the server prepares this one.
+    async fn ask<'a>(
+        &'a self,
         id: AttachmentId,
         url: Url,
         headers: HeaderMap,
-        kept: bool,
+        (kept, turn): (bool, &mut Option<SemaphorePermit<'a>>),
     ) -> Result<Answer, FileError> {
+        let mut busy = false;
         for _ in 0..TRIES {
             if !self.online() {
                 return Ok(Answer::Kept);
@@ -415,6 +443,7 @@ impl Files {
             let Ok(Ok(response)) = timeout(SILENCE, request.send()).await else {
                 return Ok(Answer::Kept);
             };
+            busy = response.status() == StatusCode::SERVICE_UNAVAILABLE;
             let pause = match response.status() {
                 StatusCode::NOT_MODIFIED => return Ok(Answer::Kept),
                 status if status.is_success() || status == StatusCode::RANGE_NOT_SATISFIABLE => {
@@ -440,7 +469,14 @@ impl Files {
                 _ if kept => return Ok(Answer::Kept),
                 status => return Err(AuthError::Server(status.as_u16()).into()),
             };
+            let had = turn.take().is_some();
             tokio::time::sleep(Duration::from_secs(pause)).await;
+            if had {
+                *turn = self.fetches.acquire().await.ok();
+            }
+        }
+        if busy && kept {
+            return Ok(Answer::Kept);
         }
         Err(FileError::NotReady)
     }
@@ -453,7 +489,8 @@ impl Files {
         let part = Unfinished(folder.join(format!(".loomis-{}.part", Uuid::now_v7())));
         let mut file = tokio::fs::File::create(&part.0).await?;
         let url = self.url(id, "file", None)?;
-        if let Answer::Sent(mut response) = self.ask(id, url, HeaderMap::new(), false).await? {
+        let ask = (false, &mut None);
+        if let Answer::Sent(mut response) = self.ask(id, url, HeaderMap::new(), ask).await? {
             loop {
                 let piece = timeout(SILENCE, response.chunk()).await;
                 match piece.map_err(|_| io::Error::from(io::ErrorKind::TimedOut))? {
@@ -477,7 +514,8 @@ impl Files {
     }
 
     /// The file under its own name in a folder of Loomis, for another program to open. Never one
-    /// that could do anything by itself.
+    /// that could do anything by itself. It can only be read: the folder is cleared, so work saved
+    /// there would be lost, and like this the program asks for another place.
     pub(crate) async fn for_program(
         &self,
         id: AttachmentId,
@@ -487,12 +525,15 @@ impl Files {
         if !opens_outside(&name, &[]) {
             return Err(FileError::Program);
         }
-        let folder = match &self.books.dir {
-            Some(dir) => dir.clone(),
-            None => std::env::temp_dir().join("loomis"),
-        };
-        // One of its own each time: the program may still hold an earlier one.
-        let folder = folder.join(OPENED).join(id.to_string());
+        let kept = self.books.dir.as_ref().ok_or(FileError::NotHere)?;
+        let folder = kept.join(OPENED).join(id.to_string());
+        let earlier = folder.clone();
+        blocking(move || {
+            // The program may still hold an earlier one; the new one has a folder of its own.
+            let _ = clear(&earlier);
+            Ok(())
+        })
+        .await?;
         let folder = folder.join(Uuid::now_v7().simple().to_string());
         tokio::fs::create_dir_all(&folder).await?;
         let place = folder.join(&name);
@@ -504,6 +545,9 @@ impl Files {
             tokio::fs::remove_dir_all(&folder).await?;
             return Err(FileError::Program);
         }
+        let mut rights = tokio::fs::metadata(&place).await?.permissions();
+        rights.set_readonly(true);
+        tokio::fs::set_permissions(&place, rights).await?;
         Ok(place)
     }
 }
