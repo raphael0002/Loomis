@@ -450,6 +450,9 @@ pub(crate) async fn copy(
         return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     };
     let Some(content) = found.content else {
+        if folder.damaged().contains(&id.as_uuid()) {
+            return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        }
         // Still on its way out of the database.
         return Ok(not_yet());
     };
@@ -496,6 +499,9 @@ pub(crate) async fn copy(
         };
         // Whoever had the turn before may have asked for the same.
         if !tokio::fs::try_exists(&place).await.or_500()? {
+            if store::is_refused(&refused).await {
+                return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+            }
             let wish = Wish {
                 kind,
                 quality,
@@ -504,15 +510,14 @@ pub(crate) async fn copy(
             };
             match folder.make(&turn, workspace, &content, wish).await {
                 Ok(_) => {}
-                Err(HelperError::Unreadable) if kind == FileKind::Picture => {
-                    store_failure(&state.pool, workspace, &content)
-                        .await
-                        .or_500()?;
-                    return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
-                }
-                Err(HelperError::Unreadable | HelperError::Broken) => {
+                Err(error @ (HelperError::Unreadable | HelperError::Broken)) => {
                     // Remembered for a day, or everyone who opens it would hold up the others.
                     store::mark(&refused).await.or_500()?;
+                    if kind == FileKind::Picture && matches!(error, HelperError::Unreadable) {
+                        store_failure(&state.pool, workspace, &content)
+                            .await
+                            .or_500()?;
+                    }
                     return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
                 }
                 Err(HelperError::Busy) => return Ok(not_yet()),
@@ -569,12 +574,10 @@ pub(crate) async fn details(
         .unwrap_or_default();
         let is = file_type(&found.name, &head, Some(&found.mime));
         // In a server without a folder this stays so.
-        let state = |has: bool| {
-            if has && state.files.folder.is_some() {
-                FileState::Waiting
-            } else {
-                FileState::Never
-            }
+        let state = |has: bool| match &state.files.folder {
+            Some(folder) if has && folder.damaged().contains(&id.as_uuid()) => FileState::Failed,
+            Some(_) if has => FileState::Waiting,
+            _ => FileState::Never,
         };
         return Ok(Json(FileDetails {
             kind: is.kind,

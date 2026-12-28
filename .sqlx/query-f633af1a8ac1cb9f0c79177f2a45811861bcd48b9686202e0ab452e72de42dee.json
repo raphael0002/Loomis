@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE file_contents SET tries = LEAST(tries + 1, 100)\n               WHERE (workspace_id, sha256) = (\n                   SELECT workspace_id, sha256 FROM file_contents\n                   WHERE picture = 'waiting' OR words = 'waiting'\n                   ORDER BY tries, created_at DESC LIMIT 1\n               )\n               RETURNING sha256, kind, picture = 'waiting' AS \"picture!\",\n                   words = 'waiting' AS \"words!\", tries",
+  "query": "UPDATE file_contents\n               SET unanswered = LEAST(unanswered + 1, 100), tried_at = now()\n               WHERE (workspace_id, sha256) = (\n                   SELECT workspace_id, sha256 FROM file_contents\n                   WHERE picture = 'waiting' OR words = 'waiting'\n                   ORDER BY tried_at NULLS FIRST, created_at DESC LIMIT 1\n               )\n               RETURNING sha256, kind, picture = 'waiting' AS \"picture!\",\n                   words = 'waiting' AS \"words!\", tries, unanswered",
   "describe": {
     "columns": [
       {
@@ -47,6 +47,17 @@
             "name": "tries"
           }
         }
+      },
+      {
+        "ordinal": 5,
+        "name": "unanswered",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "file_contents",
+            "name": "unanswered"
+          }
+        }
       }
     ],
     "parameters": {
@@ -57,8 +68,9 @@
       false,
       null,
       null,
+      false,
       false
     ]
   },
-  "hash": "47bfa5715567c7d116cdfd3c8faf7638f02f01b5815cf35e071c70138efe6d9a"
+  "hash": "f633af1a8ac1cb9f0c79177f2a45811861bcd48b9686202e0ab452e72de42dee"
 }

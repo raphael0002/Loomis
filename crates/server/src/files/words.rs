@@ -74,8 +74,10 @@ pub(super) fn read(kind: FileKind, path: &Path) -> Result<(Vec<Passage>, bool), 
     match kind {
         FileKind::Text => plain(path, &mut kept)?,
         FileKind::Word => {
-            let text = open(path)?.text("word/document.xml", &[])?;
+            let mut letter = open(path)?;
+            let text = letter.text("word/document.xml", &[])?;
             kept.page(&text);
+            kept.cut |= letter.cut;
         }
         FileKind::Excel => {
             let mut book = open(path)?;
@@ -88,6 +90,8 @@ pub(super) fn read(kind: FileKind, path: &Path) -> Result<(Vec<Passage>, bool), 
                 let text = book.text(&sheet, &shared)?;
                 kept.page(&text);
             }
+            // The texts are in the order they were first typed, so any cell may miss its own.
+            kept.cut |= book.cut;
         }
         FileKind::PowerPoint => {
             let mut talk = open(path)?;
@@ -95,6 +99,7 @@ pub(super) fn read(kind: FileKind, path: &Path) -> Result<(Vec<Passage>, bool), 
                 let text = talk.text(&slide, &[])?;
                 kept.page(&text);
             }
+            kept.cut |= talk.cut;
         }
         _ => return Err(Unreadable),
     }
@@ -136,22 +141,29 @@ pub(super) fn decode(bytes: &[u8]) -> String {
     }
 }
 
-struct Office(ZipArchive<BufReader<File>>);
+struct Office {
+    archive: ZipArchive<BufReader<File>>,
+    /// Whether a part was left before its end.
+    cut: bool,
+}
 
 fn open(path: &Path) -> Result<Office, Trouble> {
     let file = File::open(path)?;
     let archive = ZipArchive::new(BufReader::new(file)).map_err(|_| Unreadable)?;
-    Ok(Office(archive))
+    Ok(Office {
+        archive,
+        cut: false,
+    })
 }
 
 impl Office {
     fn has(&self, name: &str) -> bool {
-        self.0.file_names().flatten().any(|file| file == name)
+        self.archive.file_names().flatten().any(|file| file == name)
     }
 
     /// `<start><number>.xml` in the order of the numbers.
     fn numbered(&self, start: &str) -> Vec<String> {
-        let mut found: Vec<(u32, String)> = (self.0.file_names().flatten())
+        let mut found: Vec<(u32, String)> = (self.archive.file_names().flatten())
             .filter_map(|name| {
                 let number = name.strip_prefix(start)?.strip_suffix(".xml")?;
                 Some((number.parse().ok()?, name.into_owned()))
@@ -198,7 +210,7 @@ impl Office {
 
     /// Goes through one part without holding it in memory, for as long as `take` wants more.
     fn walk(&mut self, name: &str, mut take: impl FnMut(Piece<'_>) -> bool) -> Result<(), Trouble> {
-        let part = self.0.by_name(name).map_err(|_| Unreadable)?;
+        let part = self.archive.by_name(name).map_err(|_| Unreadable)?;
         let mut reader = Reader::from_reader(BufReader::new(part.take(UNPACKED_MAX)));
         let (mut buffer, mut words, mut by_number) = (Vec::new(), false, false);
         loop {
@@ -207,7 +219,10 @@ impl Office {
                 .read_event_into(&mut buffer)
                 .map_err(|_| Unreadable)?;
             let more = match event {
-                Event::Eof => return Ok(()),
+                Event::Eof => {
+                    self.cut |= reader.get_ref().get_ref().limit() == 0;
+                    return Ok(());
+                }
                 Event::Start(tag) => {
                     match tag.local_name().as_ref() {
                         // A cell says whether its value is the number of a shared text.
@@ -262,6 +277,7 @@ impl Office {
                 _ => true,
             };
             if !more {
+                self.cut = true;
                 return Ok(());
             }
         }

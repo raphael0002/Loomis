@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE file_contents SET unanswered = 0, tries = tries + $2 WHERE sha256 = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e35bbe40865cfff7657c1de698d5084e5f0c25fd4d28542cc8d26bdfa82726f8"
+}

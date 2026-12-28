@@ -18,7 +18,12 @@ CREATE TABLE file_contents (
     picture text NOT NULL CHECK (picture IN ('waiting', 'ready', 'none', 'failed')),
     -- Its text in `file_texts`: 'cut' holds only the beginning, 'empty' has none to find.
     words text NOT NULL CHECK (words IN ('waiting', 'ready', 'cut', 'empty', 'none', 'failed')),
+    -- How often it stopped the helper.
     tries smallint NOT NULL DEFAULT 0,
+    -- How often in a row the server began with it and never came to an end.
+    unanswered smallint NOT NULL DEFAULT 0,
+    -- Whatever was tried last comes after the others.
+    tried_at timestamptz,
     width integer,
     height integer,
     pages integer,

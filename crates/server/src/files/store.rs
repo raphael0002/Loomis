@@ -7,10 +7,11 @@
 //!
 //! No name on this disk comes from a person.
 use std::{
+    collections::HashSet,
     io,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -90,6 +91,8 @@ pub(super) struct Folder {
     pub(super) helper: Helper,
     /// What was free last, and until when that is believed; `None` where it cannot be known.
     pub(super) room: Mutex<Option<(Instant, Option<Room>)>>,
+    /// Files that are not whole in the database, found since the server started. They stay there.
+    damaged: Mutex<HashSet<Uuid>>,
 }
 
 impl FileStore {
@@ -149,6 +152,7 @@ impl FileStore {
                 root: dir,
                 helper: Helper::new(helper),
                 room: Mutex::new(None),
+                damaged: Mutex::default(),
             })),
         })
     }
@@ -182,6 +186,10 @@ impl FileStore {
 const REFUSED_FOR: Duration = Duration::from_hours(24);
 
 impl Folder {
+    pub(super) fn damaged(&self) -> MutexGuard<'_, HashSet<Uuid>> {
+        self.damaged.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(super) async fn receive(self: &Arc<Self>) -> io::Result<Incoming> {
         let part = self.temporary();
         let mut file = File::create_new(&part.0).await?;

@@ -15,6 +15,8 @@ use crate::db::{self, DbError, Tx};
 
 /// How often a file that stops the helper is tried.
 const TRIES: i16 = 3;
+/// How often in a row the server may stop while it works on a file: once may be an update.
+const UNANSWERED: i16 = 5;
 /// What the results of one file may need on the disk.
 const RESULTS: i64 = 64 * 1024 * 1024;
 /// Longest list of words believed: with every letter escaped, the most text there can be.
@@ -111,17 +113,18 @@ impl Folder {
         let Ok(turn) = self.helper.turn().await else {
             return Ok(false);
         };
-        // Counted before it runs, so a file that stops the whole server is not tried forever.
+        // Noted before it runs, so a file that stops the whole server is not tried forever.
         let mut tx = db::begin_files(pool, workspace).await?;
         let found = sqlx::query!(
-            r#"UPDATE file_contents SET tries = LEAST(tries + 1, 100)
+            r#"UPDATE file_contents
+               SET unanswered = LEAST(unanswered + 1, 100), tried_at = now()
                WHERE (workspace_id, sha256) = (
                    SELECT workspace_id, sha256 FROM file_contents
                    WHERE picture = 'waiting' OR words = 'waiting'
-                   ORDER BY tries, created_at DESC LIMIT 1
+                   ORDER BY tried_at NULLS FIRST, created_at DESC LIMIT 1
                )
                RETURNING sha256, kind, picture = 'waiting' AS "picture!",
-                   words = 'waiting' AS "words!", tries"#
+                   words = 'waiting' AS "words!", tries, unanswered"#
         )
         .fetch_optional(&mut *tx)
         .await?;
@@ -132,7 +135,12 @@ impl Folder {
         };
         let sha = sha(&found.sha256)?;
         let kind = FileKind::parse(&found.kind).ok_or(DbError::Stored("file kind"))?;
-        let last = found.tries >= TRIES;
+        if found.unanswered > UNANSWERED {
+            tracing::error!(%workspace, "a file is given up: the server stopped each time");
+            store_failure(pool, workspace, &sha).await?;
+            return Ok(true);
+        }
+        let last = found.tries + 1 >= TRIES;
         let copies = if kind == FileKind::Picture && found.picture {
             use domain::CopySize::{Screen, Small};
             [Small, Screen]
@@ -157,18 +165,26 @@ impl Folder {
         match made {
             Ok((answer, passages)) => {
                 let stored = store(pool, workspace, &sha, answer, passages).await;
-                if last && stored.is_err() {
-                    store_failure(pool, workspace, &sha).await?;
+                if let Err(error) = &stored {
+                    // A lost connection says nothing about the file; words refused for what they
+                    // are would be refused again.
+                    let refused = error.permanent() || !matches!(error, DbError::Sql(_));
+                    if refused && last {
+                        store_failure(pool, workspace, &sha).await?;
+                    } else {
+                        answered(pool, workspace, &sha, refused).await?;
+                    }
                 }
                 stored?;
             }
-            Err(HelperError::Broken) if !last => {}
+            Err(HelperError::Broken) if !last => answered(pool, workspace, &sha, true).await?,
             Err(HelperError::Broken | HelperError::Unreadable) => {
                 store_failure(pool, workspace, &sha).await?;
             }
             Err(error @ (HelperError::Io(_) | HelperError::Busy)) => {
-                // Not the file's fault, so it is not given up, but the others come first.
+                // Not the file's fault, so it is not held against it, but the others come first.
                 tracing::warn!(%error, %workspace, "a file is not prepared");
+                answered(pool, workspace, &sha, false).await?;
                 return Ok(false);
             }
         }
@@ -272,6 +288,25 @@ async fn store(
         &pages,
         &parts,
         &bodies
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Notes that a run came to an end without a result, and whether that was `broken` by the file.
+async fn answered(
+    pool: &PgPool,
+    workspace: WorkspaceId,
+    sha: &Sha,
+    broken: bool,
+) -> Result<(), DbError> {
+    let mut tx = db::begin_files(pool, workspace).await?;
+    sqlx::query!(
+        "UPDATE file_contents SET unanswered = 0, tries = tries + $2 WHERE sha256 = $1",
+        &sha[..],
+        i16::from(broken)
     )
     .execute(&mut *tx)
     .await?;

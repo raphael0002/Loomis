@@ -3,7 +3,7 @@ use std::fs;
 
 use domain::{PICTURE_PIXELS_MAX, Quality, copy_size, square_of};
 use image::{
-    DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader, Limits,
+    DynamicImage, GenericImageView, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits,
     imageops::FilterType, metadata::Orientation,
 };
 use protocol::FileCopy;
@@ -83,6 +83,15 @@ pub(super) fn copies(job: &Job) -> Result<Answer, Trouble> {
     })
 }
 
+/// Only the system's own errors are the disk's: a picture that ends too early is an error of
+/// reading too.
+pub(super) fn trouble(error: ImageError) -> Trouble {
+    match error {
+        ImageError::IoError(error) if error.raw_os_error().is_some() => Trouble::Disk(error),
+        _ => Unreadable,
+    }
+}
+
 /// Unpacks a picture, unless its first bytes say it is too large for that. The last value says
 /// whether it tells where it was taken.
 fn open(job: &Job) -> Result<(Picture, ImageFormat, bool), Trouble> {
@@ -91,7 +100,7 @@ fn open(job: &Job) -> Result<(Picture, ImageFormat, bool), Trouble> {
     let mut limits = Limits::default();
     limits.max_alloc = Some(UNPACKED_MAX);
     reader.limits(limits);
-    let mut decoder = reader.into_decoder().map_err(|_| Unreadable)?;
+    let mut decoder = reader.into_decoder().map_err(trouble)?;
     let (width, height) = decoder.dimensions();
     if u64::from(width) * u64::from(height) > PICTURE_PIXELS_MAX
         || decoder.total_bytes() > UNPACKED_MAX
@@ -106,7 +115,7 @@ fn open(job: &Job) -> Result<(Picture, ImageFormat, bool), Trouble> {
             && profile.get(16..20) == Some(b"RGB ")
             && !profile.windows(4).any(|part| part == b"sRGB")
     });
-    let image = DynamicImage::from_decoder(decoder).map_err(|_| Unreadable)?;
+    let image = DynamicImage::from_decoder(decoder).map_err(trouble)?;
     let picture = Picture {
         image,
         photo: format == ImageFormat::Jpeg,

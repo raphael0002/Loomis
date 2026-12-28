@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT sha256, EXISTS (\n                   SELECT 1 FROM attachments a\n                   WHERE a.workspace_id = c.workspace_id AND a.content = c.sha256\n               ) AS \"used!\"\n               FROM file_contents c",
+  "query": "SELECT sha256, EXISTS (\n               SELECT 1 FROM attachments a\n               WHERE a.workspace_id = c.workspace_id AND a.content = c.sha256\n           ) AS \"used!\"\n           FROM file_contents c",
   "describe": {
     "columns": [
       {
@@ -29,5 +29,5 @@
       null
     ]
   },
-  "hash": "1faac54fc3b1ad850b718387c00668f8ee788182952369d9198acd5166ecc151"
+  "hash": "7f18812d5d23fccc1eb38b005fc8183aa41fc0946cf9c9c1391115662c2076dc"
 }

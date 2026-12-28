@@ -41,10 +41,10 @@ pub(crate) async fn work(store: FileStore, pool: PgPool) -> Infallible {
     let Some(folder) = store.folder else {
         match std::future::pending::<Infallible>().await {}
     };
-    let mut failed = HashSet::new();
+    let mut skipped = HashSet::new();
     let mut tidied: Option<Instant> = None;
     loop {
-        let more = match pass(&pool, &folder, &mut failed).await {
+        let more = match pass(&pool, &folder, &mut skipped).await {
             Ok(more) => more,
             Err(error) => {
                 tracing::warn!(%error, "files are not prepared");
@@ -58,6 +58,8 @@ pub(crate) async fn work(store: FileStore, pool: PgPool) -> Infallible {
             }
         }
         if !more {
+            // Whatever went wrong with these may have passed by the next look.
+            skipped.clear();
             tokio::time::timeout(POLL, folder.helper.news.notified())
                 .await
                 .ok();
@@ -71,9 +73,10 @@ pub async fn run_due_file_work(pool: &PgPool, store: &FileStore) -> Result<(), S
     let Some(folder) = &store.folder else {
         return Ok(());
     };
-    let mut failed = HashSet::new();
-    while pass(pool, folder, &mut failed).await? {}
-    tidy(pool, folder).await
+    let mut skipped = HashSet::new();
+    while pass(pool, folder, &mut skipped).await? {}
+    tidy(pool, folder).await?;
+    Ok(())
 }
 
 async fn workspaces(pool: &PgPool) -> Result<Vec<WorkspaceId>, DbError> {
@@ -88,8 +91,8 @@ async fn workspaces(pool: &PgPool) -> Result<Vec<WorkspaceId>, DbError> {
 async fn pass(
     pool: &PgPool,
     folder: &Arc<Folder>,
-    failed: &mut HashSet<Uuid>,
-) -> Result<bool, StoreError> {
+    skipped: &mut HashSet<Uuid>,
+) -> Result<bool, DbError> {
     let mut more = false;
     for workspace in workspaces(pool).await? {
         let mut prepared = 0;
@@ -105,21 +108,27 @@ async fn pass(
             }
         }
         more |= prepared == TURN;
-        more |= move_old(pool, folder, workspace, failed).await?;
+        match move_old(pool, folder, workspace, skipped).await {
+            Ok(again) => more |= again,
+            Err(error) => tracing::warn!(%error, %workspace, "old files are not moved"),
+        }
     }
     Ok(more)
 }
 
 /// Moves a few files out of the database: copies one, reads the copy again from the disk, and only
 /// when both are the same says that it is there. The one in the database stays for now, so this
-/// can stop at any point.
+/// can stop at any point. Returns whether there may be more.
 async fn move_old(
     pool: &PgPool,
     folder: &Arc<Folder>,
     workspace: WorkspaceId,
-    failed: &mut HashSet<Uuid>,
-) -> Result<bool, StoreError> {
-    let skip: Vec<Uuid> = failed.iter().copied().collect();
+    skipped: &mut HashSet<Uuid>,
+) -> Result<bool, DbError> {
+    let skip: Vec<Uuid> = (folder.damaged().iter())
+        .chain(skipped.iter())
+        .copied()
+        .collect();
     let mut tx = db::begin_read(pool, workspace).await?;
     let old = sqlx::query!(
         "SELECT id, filename, mime, size FROM attachments \
@@ -130,7 +139,8 @@ async fn move_old(
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    let mut moved = false;
+    // Each of them is moved or skipped, so this ends.
+    let more = !old.is_empty();
     for file in old {
         if !folder.has_room(file.size).await {
             tracing::warn!("the disk is too full to move files out of the database");
@@ -148,20 +158,21 @@ async fn move_old(
         )
         .await
         {
-            Ok(true) => moved = true,
+            Ok(true) => {}
             Ok(false) => {
                 tracing::error!(%id, "a file in the database is damaged and stays there");
-                failed.insert(file.id);
+                folder.damaged().insert(file.id);
             }
             Err(error) => {
                 tracing::warn!(%error, %id, "a file is not moved out of the database");
-                failed.insert(file.id);
+                skipped.insert(file.id);
             }
         }
     }
-    Ok(moved)
+    Ok(more)
 }
 
+/// Returns false for one that is damaged where it is.
 async fn move_one(
     pool: &PgPool,
     folder: &Arc<Folder>,
@@ -202,8 +213,11 @@ async fn move_one(
         return Ok(false);
     };
     let copied = hash_of(&arrived.part.0).await?;
-    if expected.as_deref() != Some(&copied[..]) || copied != arrived.sha || received.size != size {
+    if expected.as_deref() != Some(&arrived.sha[..]) || received.size != size {
         return Ok(false);
+    }
+    if copied != arrived.sha {
+        return Err(std::io::Error::other("the disk does not give back what was written").into());
     }
     let is = file_type(name, &received.head, Some(mime));
     let mut tx = db::begin_files(pool, workspace).await?;
@@ -221,70 +235,88 @@ async fn move_one(
     Ok(true)
 }
 
-/// Erases contents without a file, what is on the disk without being in the database, and what
-/// never finished arriving.
-async fn tidy(pool: &PgPool, folder: &Arc<Folder>) -> Result<(), StoreError> {
+/// Erases what no file refers to, each workspace on its own: trouble in one is told in the log and
+/// leaves the others tidy.
+async fn tidy(pool: &PgPool, folder: &Arc<Folder>) -> Result<(), DbError> {
+    if let Err(error) = tidy_incoming(folder).await {
+        tracing::warn!(%error, "what never finished arriving is not erased");
+    }
     for workspace in workspaces(pool).await? {
-        let mut tx = db::begin_read(pool, workspace).await?;
-        let known = sqlx::query!(
-            r#"SELECT sha256, EXISTS (
-                   SELECT 1 FROM attachments a
-                   WHERE a.workspace_id = c.workspace_id AND a.content = c.sha256
-               ) AS "used!"
-               FROM file_contents c"#
-        )
-        .fetch_all(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        let (mut kept, mut missing) = (HashSet::new(), 0_u32);
-        for content in known {
-            let sha = engine::sha(&content.sha256)?;
-            if !content.used && folder.erase(pool, workspace, &sha).await? {
-                continue;
-            }
-            if !tokio::fs::try_exists(folder.file(workspace, &sha)).await? {
-                missing += 1;
-            }
-            kept.insert(sha);
-        }
-        if missing > 0 {
-            tracing::error!(%workspace, missing, "files are missing from the files folder");
-        }
-        let mut unknown: HashMap<Sha, Duration> = (contents(&folder.of("unknown", workspace))
-            .await?)
-            .into_iter()
-            .collect();
-        for (sha, _) in contents(&folder.of("files", workspace)).await? {
-            if kept.contains(&sha) {
-                continue;
-            }
-            match unknown.remove(&sha) {
-                None => mark(&folder.unknown(workspace, &sha)).await?,
-                Some(since) if since > UNKNOWN_KEPT => {
-                    erase_unknown(pool, folder, workspace, &sha).await?;
-                    remove_file(&folder.unknown(workspace, &sha)).await?;
-                }
-                Some(_) => {}
-            }
-        }
-        // Known again, or gone.
-        for sha in unknown.keys() {
-            remove_file(&folder.unknown(workspace, sha)).await?;
-        }
-        for (sha, _) in contents(&folder.of("copies", workspace)).await? {
-            if !kept.contains(&sha) {
-                // At worst this was of a file that came just now, and is made again.
-                remove_folder(&folder.copies(workspace, &sha)).await;
-            }
+        if let Err(error) = tidy_workspace(pool, folder, workspace).await {
+            tracing::warn!(%error, %workspace, "the files folder is not tidied");
         }
     }
+    Ok(())
+}
+
+/// Erases contents without a file, and what is on the disk without being in the database.
+async fn tidy_workspace(
+    pool: &PgPool,
+    folder: &Arc<Folder>,
+    workspace: WorkspaceId,
+) -> Result<(), StoreError> {
+    let mut tx = db::begin_read(pool, workspace).await?;
+    let known = sqlx::query!(
+        r#"SELECT sha256, EXISTS (
+               SELECT 1 FROM attachments a
+               WHERE a.workspace_id = c.workspace_id AND a.content = c.sha256
+           ) AS "used!"
+           FROM file_contents c"#
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let (mut kept, mut missing) = (HashSet::new(), 0_u32);
+    for content in known {
+        let sha = engine::sha(&content.sha256)?;
+        if !content.used && folder.erase(pool, workspace, &sha).await? {
+            continue;
+        }
+        if !tokio::fs::try_exists(folder.file(workspace, &sha)).await? {
+            missing += 1;
+        }
+        kept.insert(sha);
+    }
+    if missing > 0 {
+        tracing::error!(%workspace, missing, "files are missing from the files folder");
+    }
+    let mut unknown: HashMap<Sha, Duration> = (contents(&folder.of("unknown", workspace)).await?)
+        .into_iter()
+        .collect();
+    for (sha, _) in contents(&folder.of("files", workspace)).await? {
+        if kept.contains(&sha) {
+            continue;
+        }
+        match unknown.remove(&sha) {
+            None => mark(&folder.unknown(workspace, &sha)).await?,
+            Some(since) if since > UNKNOWN_KEPT => {
+                erase_unknown(pool, folder, workspace, &sha).await?;
+                remove_file(&folder.unknown(workspace, &sha)).await?;
+            }
+            Some(_) => {}
+        }
+    }
+    // Known again, or gone.
+    for sha in unknown.keys() {
+        remove_file(&folder.unknown(workspace, sha)).await?;
+    }
+    for (sha, _) in contents(&folder.of("copies", workspace)).await? {
+        if !kept.contains(&sha) {
+            // At worst this was of a file that came just now, and is made again.
+            remove_folder(&folder.copies(workspace, &sha)).await;
+        }
+    }
+    Ok(())
+}
+
+async fn tidy_incoming(folder: &Folder) -> std::io::Result<()> {
     let mut arriving = tokio::fs::read_dir(folder.incoming()).await?;
     while let Some(part) = arriving.next_entry().await? {
         if part.metadata().await.is_ok_and(|part| age(&part) > DAY) {
             if part.file_type().await?.is_dir() {
                 remove_folder(&part.path()).await;
-            } else {
-                remove_file(&part.path()).await?;
+            } else if let Err(error) = remove_file(&part.path()).await {
+                tracing::warn!(%error, "a file that never finished arriving is not erased");
             }
         }
     }

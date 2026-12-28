@@ -77,6 +77,7 @@ pub(super) enum HelperError {
     /// It stopped before it could answer.
     #[error("the helper stopped at the file")]
     Broken,
+    /// It is with other files, or ends together with the server.
     #[error("the helper is busy")]
     Busy,
     #[error("helper: {0}")]
@@ -151,6 +152,10 @@ impl Helper {
         let Ok(Ok((ended, answer))) = tokio::time::timeout(LIMIT, talk).await else {
             return Err(HelperError::Broken);
         };
+        #[cfg(unix)]
+        if told_to_stop(ended) {
+            return Err(HelperError::Busy);
+        }
         match ended.code() {
             Some(0) => serde_json::from_slice(&answer).map_err(|_| HelperError::Broken),
             Some(code) if code == i32::from(UNREADABLE) => Err(HelperError::Unreadable),
@@ -196,3 +201,14 @@ impl Helper {
 pub(super) const UNREADABLE: u8 = 3;
 /// And for a disk that did not let it.
 pub(super) const DISK: u8 = 4;
+
+/// Whether someone ended the helper on purpose: stopping the service ends it with the server. When
+/// memory runs out the signal is another one, and that is about the file.
+#[cfg(unix)]
+pub(super) fn told_to_stop(ended: std::process::ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+
+    const INTERRUPT: i32 = 2;
+    const TERMINATE: i32 = 15;
+    matches!(ended.signal(), Some(INTERRUPT | TERMINATE))
+}
