@@ -3,7 +3,6 @@ use std::collections::HashSet;
 
 use client::AuthError;
 use domain::{ChannelId, Presence, SHORT_ANSWERS, UserId, direct_channel};
-use gpui_kit::component::{WindowExt, input::AnyInputState};
 use gpui_kit::{
     Action, AnyElement, AnyWindowHandle, App, Bounds, Context, Div, Entity, FontWeight, Pixels,
     Render, Role, Size, Stateful, Subscription, WeakEntity, Window, WindowBackgroundAppearance,
@@ -621,8 +620,8 @@ fn doubt(model: &client::Model, user: UserId) -> Option<Question> {
 }
 
 /// Whether Ctrl+Enter sends what someone writes here: then it takes no call, which would open
-/// their microphone.
-fn sends(window: &mut Window, cx: &mut App) -> bool {
+/// their microphone. A message field with nothing in it has nothing to send.
+fn sends(window: &Window, cx: &App) -> bool {
     let forms: [&dyn Action; 4] = [
         &SubmitIssue,
         &SubmitProject,
@@ -635,13 +634,9 @@ fn sends(window: &mut Window, cx: &mut App) -> bool {
     {
         return true;
     }
-    let written = match window.focused_input(cx) {
-        Some(AnyInputState::Input(field)) => field.read(cx).value(),
-        Some(AnyInputState::Textarea(field)) => field.read(cx).value(),
-        Some(AnyInputState::Editor(field)) => field.read(cx).value(),
-        Some(AnyInputState::Otp(_)) | None => return false,
-    };
-    !written.trim().is_empty()
+    let around = window.context_stack();
+    let within = |name| around.iter().any(|context| context.contains(name));
+    within("Input") && !within("EmptyComposer")
 }
 
 fn answer_keys(cx: &mut Context<Workspace>) -> Subscription {
