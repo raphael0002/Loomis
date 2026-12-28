@@ -14,6 +14,8 @@ pub(crate) type Key = (ChannelId, UserId, i64);
 #[derive(Debug, Default)]
 pub(super) struct Ringing {
     told: Rings,
+    /// How often that was new.
+    round: u64,
     /// How far the server's clock is ahead of this device's.
     ahead_ms: i64,
     /// What this person answered, stopped or put away on this device.
@@ -60,10 +62,12 @@ impl Ringing {
             let over = ring.state == RingState::Ringing && until_ms <= now_ms;
             RingGoing {
                 until_ms,
-                state: if over {
-                    RingState::NoAnswer
-                } else {
-                    ring.state.clone()
+                state: match &ring.state {
+                    _ if over => RingState::NoAnswer,
+                    RingState::Quiet { until_ms } => RingState::Quiet {
+                        until_ms: until_ms.map(|until| self.here(until)),
+                    },
+                    state => state.clone(),
                 },
                 ..*ring
             }
@@ -184,6 +188,11 @@ impl Model {
         Some((channel, alone(since, now_ms)))
     }
 
+    /// How often the server told something new: a timer for rings from before is done.
+    pub(crate) const fn ring_round(&self) -> u64 {
+        self.chat.ringing.round
+    }
+
     /// Takes what the server told, unless something newer is here: an answer over HTTP and a
     /// message of the open connection may pass each other.
     pub(crate) fn take_rings(&mut self, told: Rings, now_ms: i64) {
@@ -191,6 +200,7 @@ impl Model {
         if told.now_ms < ringing.told.now_ms {
             return;
         }
+        ringing.round += 1;
         ringing.ahead_ms = told.now_ms - now_ms;
         let coming = told.coming.iter();
         let going = told.going.iter();

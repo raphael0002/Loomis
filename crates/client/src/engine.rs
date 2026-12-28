@@ -1677,10 +1677,10 @@ impl SyncTask {
 /// Shows how the rings stand, and shows it again whenever one ends by itself: that needs no word
 /// from the server.
 fn take_rings(shared: &Arc<Shared>, told: Rings, runtime: &tokio::runtime::Handle) {
-    let ends = {
+    let (ends, round) = {
         let (mut model, now) = (shared.model(), crate::now_ms());
         model.take_rings(told, now);
-        model.ring_ends(now)
+        (model.ring_ends(now), model.ring_round())
     };
     shared.changed();
     if ends.is_none() {
@@ -1690,7 +1690,13 @@ fn take_rings(shared: &Arc<Shared>, told: Rings, runtime: &tokio::runtime::Handl
     runtime.spawn(async move {
         loop {
             let now = crate::now_ms();
-            let Some(end) = shared.read().ring_ends(now) else {
+            let end = {
+                let model = shared.read();
+                // Newer rings have a timer of their own.
+                let current = model.ring_round() == round;
+                model.ring_ends(now).filter(|_| current)
+            };
+            let Some(end) = end else {
                 return;
             };
             let wait = u64::try_from(end - now).unwrap_or(0);

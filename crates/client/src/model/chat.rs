@@ -10,8 +10,9 @@ use std::{
 };
 
 use domain::{
-    AttachmentId, ChannelId, ChannelKind, MessageId, Notify, Online, RECENT_MESSAGES, Room, Shout,
-    TYPING_MS, UserId, Writers, can_read_channel, channel_name, direct_channel, message_emoji,
+    AttachmentId, ChannelId, ChannelKind, MessageId, NotificationId, Notify, Online,
+    READ_BATCH_MAX, RECENT_MESSAGES, Room, Shout, TYPING_MS, UserId, Writers, can_read_channel,
+    channel_name, direct_channel, message_emoji,
 };
 use protocol::{
     ChannelReadRow, ChannelRow, ChatNoticeKind, ChatNoticeRow, Mark, MessageFile, MessageReaction,
@@ -569,9 +570,22 @@ impl Model {
     }
 
     /// Whether a notice counts as read: marked so, or its message in the channel was read. One in
-    /// a thread waits for `Op::ReadNotifications`.
+    /// a thread waits for `Op::ReadNotifications`; so does a missed call, as its line is from when
+    /// the call began, before it was missed.
     pub fn notice_read(&self, notice: &ChatNoticeRow) -> bool {
-        notice.read || (notice.thread.is_none() && notice.number <= self.read_up_to(notice.channel))
+        let waits = notice.thread.is_some() || notice.kind == ChatNoticeKind::MissedCall;
+        notice.read || (!waits && notice.number <= self.read_up_to(notice.channel))
+    }
+
+    /// What is unread about calls missed in a channel, to be marked with `Op::ReadNotifications`
+    /// once the channel is on screen.
+    pub fn missed_calls(&self, channel: ChannelId) -> Vec<NotificationId> {
+        let missed = self.listed_notices().filter(|notice| {
+            notice.kind == ChatNoticeKind::MissedCall
+                && notice.channel == channel
+                && !self.notice_read(notice)
+        });
+        missed.map(|n| n.id).take(READ_BATCH_MAX).collect()
     }
 
     fn listed_notices(&self) -> impl Iterator<Item = &ChatNoticeRow> {
