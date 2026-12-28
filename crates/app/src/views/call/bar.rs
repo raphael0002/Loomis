@@ -39,10 +39,12 @@ pub(super) struct Control {
 }
 
 pub(super) fn microphone(this: &Workspace, call: &Current, id: &'static str) -> Control {
-    let silent = this.calls.silent();
+    let held = this.held().0.is_some();
+    let silent = this.calls.silent() || held;
     let speaks = this.may_speak(call.channel);
     let (label, tip) = match (speaks, silent) {
         (false, _) => ("You can only listen", "You can only listen here"),
+        _ if held => ("Muted by a moderator", "Muted by a moderator"),
         (true, true) => ("Unmute", "Unmute  Ctrl+Shift+U"),
         (true, false) => ("Mute", "Mute  Ctrl+Shift+U"),
     };
@@ -59,9 +61,13 @@ pub(super) fn microphone(this: &Workspace, call: &Current, id: &'static str) -> 
     }
 }
 
-pub(super) const fn sound(this: &Workspace, id: &'static str) -> Control {
-    let off = this.calls.deaf;
-    let (label, tip, icon) = if off {
+pub(super) fn sound(this: &Workspace, id: &'static str) -> Control {
+    let held = this.held().1.is_some();
+    let off = this.calls.deaf || held;
+    let (label, tip, icon) = if held {
+        let label = "Sound turned off by a moderator";
+        (label, label, Icon::HeadphonesOff)
+    } else if off {
         (
             "Turn sound on",
             "Turn sound on  Ctrl+Shift+D",
@@ -415,6 +421,10 @@ impl Workspace {
             this.join_call(channel, cx);
             this.open_channel(channel, window, cx);
         };
+        if self.filled(channel).is_some() {
+            return kit::button("chat-call-join", "The call is full", page, press, cx)
+                .child("Full");
+        }
         kit::primary("chat-call-join", "Join the call", page, press, cx)
             .child(ui::icon(Icon::Voice, 15., page.onpri))
             .child("Join")

@@ -28,6 +28,7 @@ mod people;
 mod picker;
 mod pins;
 mod planning;
+pub(crate) use planning::moment;
 mod project_header;
 mod project_menu;
 mod reports;
@@ -644,7 +645,7 @@ impl Workspace {
         }
         drop(model);
         self.timer_changed(cx);
-        self.follow_calls(cx);
+        self.follow_calls(window, cx);
         if self.drawn != Some(status) {
             cx.notify();
         }

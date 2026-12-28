@@ -1,6 +1,7 @@
 //! The open conversation: its header, its messages as a list that draws only what is in view, and
 //! who is typing (`Inbox.dc.html:143-190`).
 use std::{
+    iter,
     ops::Range,
     time::{Duration, Instant},
 };
@@ -28,7 +29,11 @@ use crate::{
         self,
         tokens::{self, PageColors},
     },
-    views::{people::kit, planning::today},
+    views::{
+        call::limited,
+        people::kit,
+        planning::{moment, today},
+    },
 };
 
 /// This close to the top, older messages are asked for.
@@ -331,7 +336,7 @@ impl Workspace {
     }
 
     /// Joins a public channel, so what is said there counts as unread.
-    pub(super) fn join_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+    pub(in crate::views) fn join_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         let user = self.engine.model().me();
         let op = Op::SetChannelMember {
             channel,
@@ -465,6 +470,19 @@ fn call(
         [one] => format!("{one} is in the call"),
         [one, two] => format!("{one} and {two} are in the call"),
         more => format!("{} people are in the call", more.len()),
+    };
+    let text = {
+        let model = this.engine.model();
+        let call = model.call(channel);
+        let since = call.and_then(|call| call.began_ms);
+        let about = call.map(|call| call.about.clone());
+        let more = [
+            limited(&model, channel),
+            since.map(|since| format!("since {}", moment(since))),
+            about.filter(|about| !about.is_empty()),
+        ];
+        let parts = iter::once(text).chain(more.into_iter().flatten());
+        parts.collect::<Vec<_>>().join(" \u{b7} ")
     };
     let faces = people.iter().take(FACES).map(|(user, who)| {
         let speaks = speaking.contains_key(user);

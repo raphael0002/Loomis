@@ -32,6 +32,8 @@ pub(super) struct Seat {
     pub(super) speaks: u8,
     pub(super) muted: bool,
     pub(super) deaf: bool,
+    /// Who of the moderators did that, by name.
+    pub(super) by: Option<String>,
     /// Muted on this computer only.
     pub(super) silenced: bool,
     pub(super) weak: bool,
@@ -46,9 +48,11 @@ impl Seat {
         if self.me {
             label.push_str(" (you)");
         }
+        let by = (self.by.as_ref()).map_or_else(String::new, |by| format!(" by {by}"));
+        let (deaf, muted) = (format!("sound off{by}"), format!("muted{by}"));
         let signs = [
-            (self.deaf, "sound off"),
-            (self.muted && !self.deaf, "muted"),
+            (self.deaf, deaf.as_str()),
+            (self.muted && !self.deaf, &muted),
             (self.silenced, "muted for you"),
             (self.weak, "bad connection"),
         ];

@@ -6,7 +6,7 @@ use std::{
 };
 
 use client::{AuthError, Connection, SoundDevice, now_ms};
-use domain::{ChannelId, UserId};
+use domain::{ChannelId, UserId, call_places};
 use gpui_kit::{
     AnyWindowHandle, AsyncApp, Context, Div, Stateful, Task, WeakEntity, Window, prelude::*,
 };
@@ -37,6 +37,7 @@ mod tile;
 
 pub(super) use bar::{bar, rail};
 pub(super) use menus::COMPUTERS;
+pub(super) use screen::limited;
 
 /// Lost calls tried again in a row, each after a longer wait.
 const TRIES: u32 = 5;
@@ -72,6 +73,8 @@ enum Why {
     NoSound,
     Elsewhere,
     NoAccess,
+    /// A moderator ended their part in it.
+    TakenOut,
     Full,
     Slept,
 }
@@ -90,6 +93,7 @@ impl Why {
             Self::NoSound => "This computer has no sound device. Plug one in and join again.",
             Self::Elsewhere => "You joined this call from another device.",
             Self::NoAccess => "You no longer have access to this call.",
+            Self::TakenOut => "A moderator took you out of the call.",
             Self::Full => "This call is full. Join when somebody leaves.",
             Self::Slept => "You left the call while the computer slept.",
         }
@@ -107,8 +111,8 @@ impl Why {
 impl From<End> for Why {
     fn from(end: End) -> Self {
         match end {
-            // Whether they may come back is what the next pass says.
-            End::Lost | End::TakenOut => Self::Lost,
+            End::Lost => Self::Lost,
+            End::TakenOut => Self::TakenOut,
             End::Elsewhere => Self::Elsewhere,
             End::Blocked => Self::Blocked,
             End::Unreachable => Self::Unreachable,
@@ -189,8 +193,10 @@ struct Current {
     channel: ChannelId,
     /// `None` until there is a pass, and between two tries.
     call: Option<Call>,
-    /// Whether they could speak in it when `call` began.
+    /// Whether they could speak and hear in it when `call` began, less what a moderator took
+    /// since.
     speaks: bool,
+    hears: bool,
     state: State,
     tries: Tries,
     /// Since when they are in without a break.
@@ -198,6 +204,8 @@ struct Current {
     /// Who was in it at the last look, once this person was.
     people: Option<BTreeSet<UserId>>,
     screen: Screen,
+    /// How the server was last told this person is in it: muted, sound off.
+    told: Option<(bool, bool)>,
     /// Runs its clock.
     _tick: Task<()>,
     /// Follows the call; dropping it ends the following.
@@ -242,6 +250,8 @@ pub(super) struct Calls {
     looking: Option<Task<()>>,
     /// The slider of the open menu.
     level: Option<Level>,
+    /// When this person's time out ends, and what redraws then.
+    quiet: Option<(i64, Task<()>)>,
     /// The window has the whole screen because of a call.
     full: bool,
     /// The small window, which may be closed by now.
@@ -262,6 +272,7 @@ impl Calls {
             found: Devices::default(),
             looking: None,
             level: None,
+            quiet: None,
             full: false,
             out: None,
             sound: Sound {
@@ -323,7 +334,20 @@ impl Workspace {
         self.open_channel(channel, window, cx);
     }
 
+    /// How many people fit into the call of `channel`, when no more do.
+    pub(super) fn filled(&self, channel: ChannelId) -> Option<usize> {
+        let model = self.engine.model();
+        let places = call_places(model.channel(channel)?.call_places);
+        let people = model.in_voice(channel);
+        let others = people.iter().filter(|&&user| user != model.me()).count();
+        (others >= places).then_some(places)
+    }
+
     pub(super) fn join_call(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        if let Some(places) = self.filled(channel) {
+            let why = format!("This call is full: {places} of {places}");
+            return self.show_toast(why, cx);
+        }
         self.engine.set_voice(None);
         self.calls.stop_test();
         self.calls.ended = None;
@@ -334,6 +358,8 @@ impl Workspace {
             channel,
             call: None,
             speaks: false,
+            hears: true,
+            told: None,
             state: State::default(),
             tries: Tries::default(),
             since: None,
@@ -379,6 +405,10 @@ impl Workspace {
         if !self.may_speak(channel) {
             return self.show_toast("You can listen to this call, but not speak in it", cx);
         }
+        if let Some(by) = self.held().0 {
+            let name = self.person_name(by);
+            return self.show_toast(format!("{name} muted you for everyone"), cx);
+        }
         let calls = &mut self.calls;
         if calls.silent() {
             (calls.muted, calls.deaf) = (false, false);
@@ -394,6 +424,10 @@ impl Workspace {
         if self.calls.current.is_none() {
             return self.show_toast("You are not in a call", cx);
         }
+        if let Some(by) = self.held().1 {
+            let name = self.person_name(by);
+            return self.show_toast(format!("{name} turned your sound off"), cx);
+        }
         self.calls.deaf = !self.calls.deaf;
         self.pass_setup(cx);
         self.hear(if self.calls.deaf {
@@ -403,22 +437,104 @@ impl Workspace {
         });
     }
 
-    /// Follows what came in: the right to speak goes with a new pass, and the microphone test does
-    /// not outlive the page that shows it.
-    pub(super) fn follow_calls(&mut self, cx: &mut Context<Self>) {
+    /// Follows what came in: another call for who was moved, what a moderator took or gave back,
+    /// and the right to speak, which goes with a new pass. The microphone test does not outlive
+    /// the page that shows it.
+    pub(super) fn follow_calls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.engine.model().voice_offered() {
             self.calls.stop_test();
         }
-        if let Some(current) = &self.calls.current
-            && current.call.is_some()
-            && current.speaks != self.may_speak(current.channel)
-        {
-            self.enter(Duration::ZERO, cx);
-        }
+        self.follow_time_out(cx);
+        self.follow_moved(window, cx);
+        self.follow_rights(cx);
         self.hear_people();
     }
 
-    fn may_speak(&self, channel: ChannelId) -> bool {
+    fn follow_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let moved = self.engine.model().moved();
+        let Some(moved) = moved.filter(|moved| self.is_calling(moved.from)) else {
+            return;
+        };
+        let by = self.person_name(moved.by);
+        let to = bar::name(self, moved.to);
+        let shown = self.open_voice() == Some(moved.from);
+        self.join_call(moved.to, cx);
+        if shown {
+            self.open_channel(moved.to, window, cx);
+        }
+        self.show_toast(format!("{by} moved you to {to}"), cx);
+    }
+
+    fn follow_rights(&mut self, cx: &mut Context<Self>) {
+        let Some(current) = &self.calls.current else {
+            return;
+        };
+        if current.call.is_none() {
+            return;
+        }
+        let may = self.may_speak(current.channel);
+        let (muted_by, sound_off_by) = self.held();
+        let (speaks, hears) = (may && muted_by.is_none(), sound_off_by.is_none());
+        let before = (current.speaks, current.hears);
+        if before == (speaks, hears) {
+            return;
+        }
+        // The server cut them off already. What it gives back starts only with a new pass.
+        if (before.0 && !may) || (speaks && !before.0) || (hears && !before.1) {
+            return self.enter(Duration::ZERO, cx);
+        }
+        if let Some(current) = &mut self.calls.current {
+            (current.speaks, current.hears) = (speaks, hears);
+        }
+        if let Some(by) = muted_by.filter(|_| before.0) {
+            // Nobody speaks before they turned their microphone on again themselves.
+            self.calls.muted = true;
+            let name = self.person_name(by);
+            self.show_toast(format!("{name} muted you for everyone"), cx);
+            self.hear(Noise::Mute);
+        }
+        if let Some(by) = sound_off_by.filter(|_| before.1) {
+            let name = self.person_name(by);
+            self.show_toast(format!("{name} turned your sound off"), cx);
+            self.hear(Noise::DeafOn);
+        }
+        self.pass_setup(cx);
+    }
+
+    /// A time out ends by the clock, and nothing comes in then.
+    fn follow_time_out(&mut self, cx: &mut Context<Self>) {
+        let until = {
+            let model = self.engine.model();
+            let row = model.time_out(model.me());
+            row.and_then(|row| row.until_ms)
+        };
+        if self.calls.quiet.as_ref().map(|(until, _)| *until) == until {
+            return;
+        }
+        self.calls.quiet = until.map(|until| {
+            let left = u64::try_from(until - now_ms()).unwrap_or(0) + 1;
+            let wait = cx.background_executor().timer(Duration::from_millis(left));
+            let end = cx.spawn(async move |this, cx| {
+                wait.await;
+                // The window may be gone.
+                let _ = this.update(cx, |this, cx| {
+                    this.calls.quiet = None;
+                    this.follow_rights(cx);
+                    cx.notify();
+                });
+            });
+            (until, end)
+        });
+    }
+
+    /// Who muted this person for everyone, and who turned their sound off, in the call they are in.
+    fn held(&self) -> (Option<UserId>, Option<UserId>) {
+        let model = self.engine.model();
+        let here = model.in_call(model.me());
+        here.map_or((None, None), |call| (call.muted_by, call.sound_off_by))
+    }
+
+    pub(super) fn may_speak(&self, channel: ChannelId) -> bool {
         let model = self.engine.model();
         let room = model.room(channel);
         let actor = model.actor(None);
@@ -440,16 +556,29 @@ impl Workspace {
     }
 
     /// Tells the call and the microphone test what was changed.
-    fn pass_setup(&self, cx: &mut Context<Self>) {
+    fn pass_setup(&mut self, cx: &mut Context<Self>) {
         if let Some(current) = &self.calls.current
             && let Some(call) = &current.call
         {
-            call.set(self.call_setup(self.may_speak(current.channel)));
+            call.set(self.call_setup(self.may_speak(current.channel) && self.held().0.is_none()));
         }
+        self.tell_state();
         if let Some(testing) = &self.calls.testing {
             testing.check.set(self.call_setup(true));
         }
         cx.notify();
+    }
+
+    /// Tells the others in the call whether this person speaks and hears.
+    fn tell_state(&mut self) {
+        let now = (self.calls.muted, self.calls.deaf);
+        if let Some(current) = &mut self.calls.current
+            && current.since.is_some()
+            && current.told != Some(now)
+        {
+            current.told = Some(now);
+            self.engine.set_call_state(now.0, now.1);
+        }
     }
 
     /// Goes into the current call, `after` a while.
@@ -483,8 +612,14 @@ impl Workspace {
         if current.state.stage == Stage::In && current.since.is_none() {
             current.since = Some(Instant::now());
             current.tries.began = true;
+            current.told = None;
             self.engine.set_voice(Some(current.channel));
+            self.tell_state();
+            self.belong(cx);
         }
+        let Some(current) = &self.calls.current else {
+            return;
+        };
         // The rail has no room for it.
         if let Some(trouble) = current.trouble().filter(|_| self.prefs.hidden())
             && before != Some(trouble)
@@ -498,9 +633,32 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whoever talks in an open channel is in it from then on, and can write beside the call.
+    fn belong(&mut self, cx: &mut Context<Self>) {
+        let Some(channel) = self.calls.current.as_ref().map(|current| current.channel) else {
+            return;
+        };
+        let outside = {
+            let model = self.engine.model();
+            let place = model.actor(None).zip(model.room(channel));
+            place.is_some_and(|(actor, room)| super::chat::joins(&actor, room, false))
+        };
+        if outside {
+            self.join_channel(channel, cx);
+        }
+    }
+
     fn call_ended(&mut self, why: Why, cx: &mut Context<Self>) {
         let Some(current) = &mut self.calls.current else {
             return;
+        };
+        let why = match why {
+            // The server takes out who it lost sight of, too.
+            Why::TakenOut if !online(&self.engine.watch().borrow()) => Why::Lost,
+            Why::TakenOut if self.engine.model().channel(current.channel).is_none() => {
+                Why::NoAccess
+            }
+            why => why,
         };
         let held = current.since.take().map(|since| since.elapsed());
         let lost = current.state.stage == Stage::In;
@@ -646,12 +804,14 @@ async fn attend(
         return Why::Slept;
     }
     let joined = this.update(cx, |this, _| {
-        let speaks = this.may_speak(channel);
+        let (muted_by, sound_off_by) = this.held();
+        let speaks = this.may_speak(channel) && muted_by.is_none();
         let call = (this.calls.sound.join)(pass, this.call_setup(speaks));
         let updates = call.watch();
         if let Some(current) = &mut this.calls.current {
             current.call = Some(call);
             current.speaks = speaks;
+            current.hears = sound_off_by.is_none();
         }
         updates
     });

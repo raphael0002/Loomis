@@ -56,6 +56,7 @@ enum Known {
     No,
     Member(String),
     Suspended(String),
+    Banned,
     Invited,
 }
 
@@ -125,6 +126,9 @@ impl Workspace {
 
     fn known_address(&self, email: &str) -> Known {
         let model = self.engine.model();
+        if model.banned_email(email).is_some() {
+            return Known::Banned;
+        }
         if let Some(member) = model.members().find(|member| member.email == email) {
             return match member.status {
                 MembershipStatus::Archived => Known::Suspended(member.name.clone()),
@@ -151,6 +155,9 @@ impl Workspace {
             Known::Member(name) => Some(format!("{name} is already here.")),
             Known::Suspended(name) => Some(format!(
                 "{name} is suspended. Let them back in from Suspended."
+            )),
+            Known::Banned => Some(format!(
+                "{email} is banned. Lift the ban from Suspended first."
             )),
             Known::Invited => Some(format!(
                 "{email} already has an invitation. Send it again from Invited."

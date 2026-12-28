@@ -1,10 +1,12 @@
-//! The forms of money: a person's rate, a project's budget and how it bills, and an expense. They
-//! open over Time & budget and over Settings alike, one at a time.
+//! The forms of money: a person's rate, a project's budget and how it bills, and an expense; and
+//! the one that keeps a person out. They open over every page, one at a time.
+mod about;
 mod budget;
 mod expense;
+mod moderate;
 mod rate;
 
-use domain::{Currency, Money, ProjectId};
+use domain::{ChannelId, Currency, Money, ProjectId};
 use gpui_kit::{
     AnyElement, App, Div, Entity, FocusHandle, Focusable as _, FontWeight, MouseDownEvent, Rgba,
     Role, SharedString, Stateful, Subscription, Window,
@@ -15,6 +17,7 @@ use gpui_kit::{
 };
 
 pub(in crate::views) use budget::Start;
+pub(in crate::views) use moderate::Step;
 pub(in crate::views) use rate::rates_of;
 
 use super::{
@@ -54,6 +57,8 @@ enum Name {
     Category,
     Day,
     Note,
+    Reason,
+    About,
 }
 
 impl Name {
@@ -70,6 +75,12 @@ impl Name {
             Self::Category => ("form-category", "Category", "Software, travel, printing"),
             Self::Day => ("form-day", "Day", "2026-12-31"),
             Self::Note => ("form-note", "Note", "Optional"),
+            Self::Reason => ("form-reason", "Reason", "Optional"),
+            Self::About => (
+                "form-about",
+                "What\u{2019}s this call about?",
+                "Sprint review",
+            ),
         }
     }
 }
@@ -94,6 +105,8 @@ enum Kind {
     Rate(rate::Rate),
     Budget(budget::Budget),
     Expense(expense::Expense),
+    Moderate(moderate::Moderate),
+    About(ChannelId),
 }
 
 /// The choices a form lists under a button.
@@ -101,6 +114,7 @@ enum Kind {
 enum Pop {
     Person,
     Scope,
+    Length,
 }
 
 pub(in crate::views) struct Form {
@@ -261,6 +275,11 @@ impl Workspace {
             Kind::Rate(_) => self.save_rate(cx),
             Kind::Budget(_) => self.save_budget(window, cx),
             Kind::Expense(_) => self.save_expense(cx),
+            Kind::Moderate(_) => self.save_moderation(cx),
+            Kind::About(channel) => {
+                let channel = *channel;
+                self.save_about(channel, cx)
+            }
         };
         match saved {
             Ok(true) => {
@@ -327,6 +346,8 @@ pub(in crate::views) fn layer(
         Kind::Rate(_) => this.may_rates(),
         Kind::Budget(budget) => budget.may(this),
         Kind::Expense(expense) => expense.may(this),
+        Kind::Moderate(moderate) => moderate.may(this),
+        Kind::About(channel) => this.may_speak(*channel),
     };
     if !may {
         return None;
@@ -336,6 +357,8 @@ pub(in crate::views) fn layer(
         Kind::Rate(rate) => rate::render(this, (form, rate), &page, window, cx),
         Kind::Budget(budget) => budget::render(this, (form, budget), &page, window, cx),
         Kind::Expense(expense) => expense::render(this, (form, expense), &page, window, cx),
+        Kind::Moderate(it) => moderate::render(this, (form, it), &page, window, cx),
+        Kind::About(_) => about::render(form, &page, window, cx),
     })
 }
 

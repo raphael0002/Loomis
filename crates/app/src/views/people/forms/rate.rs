@@ -114,7 +114,7 @@ impl Workspace {
     fn rate_form(&mut self) -> Option<&mut Rate> {
         match &mut self.form.as_mut()?.kind {
             Kind::Rate(rate) => Some(rate),
-            Kind::Budget(_) | Kind::Expense(_) => None,
+            _ => None,
         }
     }
 

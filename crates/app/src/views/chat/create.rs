@@ -56,6 +56,8 @@ pub(super) struct Dialog {
     editing: Option<ChannelId>,
     name: Entity<InputState>,
     topic: Entity<InputState>,
+    /// Most people in its call; empty for as many as there can be.
+    places: Entity<InputState>,
     filter: Entity<InputState>,
     kind: ChannelKind,
     writers: Writers,
@@ -65,14 +67,33 @@ pub(super) struct Dialog {
     /// Who is in a new channel from the start, or the chosen writers of one being changed.
     people: HashSet<UserId>,
     /// What was written when it was refused, and why.
-    wrong: Option<([SharedString; 2], String)>,
-    _events: [Subscription; 3],
+    wrong: Option<([SharedString; 3], String)>,
+    _events: [Subscription; 4],
 }
 
 impl Dialog {
-    fn written(&self, cx: &gpui_kit::App) -> [SharedString; 2] {
-        [&self.name, &self.topic].map(|field| field.read(cx).value())
+    fn written(&self, cx: &gpui_kit::App) -> [SharedString; 3] {
+        [&self.name, &self.topic, &self.places].map(|field| field.read(cx).value())
     }
+}
+
+/// How many people a call is limited to, as someone typed it.
+fn typed_places(raw: &str) -> Result<Option<u8>, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let most = raw
+        .parse()
+        .ok()
+        .filter(|&most| domain::can_limit_call(most));
+    most.map(Some).ok_or_else(|| {
+        format!(
+            "A call can be limited to between {} and {} people",
+            domain::CALL_PLACES_MIN,
+            domain::VOICE_MAX
+        )
+    })
 }
 
 /// The people of `channel` who can be chosen to write there, by name: whoever made it writes there
@@ -214,7 +235,7 @@ impl Workspace {
     }
 
     /// The name and topic of `channel`.
-    pub(super) fn edit_channel(
+    pub(in crate::views) fn edit_channel(
         &mut self,
         channel: ChannelId,
         window: &mut Window,
@@ -230,6 +251,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (places_now, voice) = {
+            let model = self.engine.model();
+            let row = editing.and_then(|id| model.channel(id));
+            let most = row.and_then(|row| row.call_places);
+            (
+                most.map_or_else(String::new, |most| most.to_string()),
+                row.map_or(voice, |row| row.voice),
+            )
+        };
         let (name_now, topic_now, kind, writers, people) = {
             let model = self.engine.model();
             let row = editing.and_then(|id| model.channel(id));
@@ -261,6 +291,7 @@ impl Workspace {
         };
         let name = field("for example, finance-q1", name_now);
         let topic = field("What it is about", topic_now);
+        let places = field("No limit", places_now);
         let filter = field("Find people", String::new());
         let heard = |this: &mut Self,
                      _: &Entity<InputState>,
@@ -281,6 +312,7 @@ impl Workspace {
         let events = [
             cx.subscribe_in(&name, window, heard),
             cx.subscribe_in(&topic, window, heard),
+            cx.subscribe_in(&places, window, heard),
             cx.subscribe_in(&filter, window, |_, _, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -301,6 +333,7 @@ impl Workspace {
                 editing,
                 name,
                 topic,
+                places,
                 filter,
                 kind,
                 writers,
@@ -352,6 +385,7 @@ impl Workspace {
         members.sort_unstable();
         let raw = dialog.name.read(cx).value();
         let topic = dialog.topic.read(cx).value();
+        let places = dialog.places.read(cx).value();
         let checked = domain::channel_name(&raw)
             .map_err(|error| match error {
                 DomainError::EmptyName => "Give the channel a name".to_owned(),
@@ -375,9 +409,10 @@ impl Workspace {
                         domain::CHANNEL_TOPIC_MAX
                     )
                 })?;
-                Ok((name, topic.to_owned()))
+                let places = if voice { typed_places(&places)? } else { None };
+                Ok((name, topic.to_owned(), places))
             });
-        let (name, topic) = match checked {
+        let (name, topic, places) = match checked {
             Ok(checked) => checked,
             Err(wrong) => {
                 if let Some(dialog) = self.chat.as_mut().and_then(|chat| chat.dialog.as_mut()) {
@@ -397,6 +432,15 @@ impl Workspace {
             }];
             {
                 let model = self.engine.model();
+                if model
+                    .channel(id)
+                    .is_some_and(|row| row.call_places != places)
+                {
+                    ops.push(Op::SetCallPlaces {
+                        channel: id,
+                        most: places,
+                    });
+                }
                 let was = model.channel(id).map(|row| row.writers);
                 let chosen = writers == Writers::Chosen;
                 if chosen {
@@ -531,6 +575,17 @@ pub(super) fn layer(
             "Topic",
             field(&dialog.topic, "Topic, optional", false, &page, window, cx),
         ))
+        .when(dialog.voice, |body| {
+            let places = field(
+                &dialog.places,
+                "Most people in the call",
+                false,
+                &page,
+                window,
+                cx,
+            );
+            body.child(labelled("Most people in the call", places))
+        })
         .when(new, |body| {
             body.children(kinds(dialog.kind, &page, cx))
                 .child(people(this, dialog, &p, window, cx))

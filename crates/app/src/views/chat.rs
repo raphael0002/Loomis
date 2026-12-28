@@ -57,6 +57,7 @@ mod side;
 mod talk;
 mod text;
 
+pub(super) use compose::joins;
 pub(super) use compose::{Place, may_shout, told};
 pub(super) use create::Pick;
 pub(super) use list::frame;
@@ -233,7 +234,7 @@ pub(super) struct Chat {
     editing: HashMap<Spot, compose::Edit>,
     hovered: Option<Spot>,
     menu: Menu<menus::Kind>,
-    menu_at: Bounds<Pixels>,
+    pub(super) menu_at: Bounds<Pixels>,
     /// The message the open menu is about.
     target: Option<Spot>,
     back: Option<FocusHandle>,

@@ -188,7 +188,7 @@ pub(super) fn change(current: &Current, before: Stage, now: Stage) -> Option<Sou
 /// What the end of a call sounds like that this person did not leave.
 pub(super) const fn end(why: Why) -> Sound {
     match why {
-        Why::NoAccess => Sound::Moved,
+        Why::NoAccess | Why::TakenOut => Sound::Moved,
         Why::Elsewhere => Sound::Leave,
         _ => Sound::Lost,
     }

@@ -19,7 +19,7 @@ use gpui_kit::{
     prelude::*,
     relative, transparent_black,
 };
-use protocol::MyWorkspace;
+use protocol::{ClosedWorkspace, MyWorkspace};
 use protocol::{Me, Provider, Tokens};
 use tokio::{
     runtime::Handle,
@@ -36,7 +36,7 @@ use crate::{
     paths::save_server,
     theme,
     ui::{self, tokens},
-    views::{Dismiss, FocusNext, FocusPrevious, ToggleTheme, Workspace, WorkspaceEvent},
+    views::{Dismiss, FocusNext, FocusPrevious, ToggleTheme, Workspace, WorkspaceEvent, moment},
 };
 
 /// Everything the session needs that outlives one sign-in.
@@ -555,8 +555,7 @@ impl Shell {
         let again = mine.find(|space| Some(space.id) == before);
         let Some(workspace) = again.or_else(|| me.workspaces.first()) else {
             self.revoke(tokens.access_token);
-            let reason = "Your account is not in a workspace yet. Ask an admin to invite you.";
-            return self.show_sign_in(Some(reason.into()), window, cx);
+            return self.show_sign_in(Some(no_place(&me.closed)), window, cx);
         };
         let last = LastSession {
             workspace: workspace.id,
@@ -640,6 +639,23 @@ impl Shell {
         .detach();
         self.show_sign_in(reason, window, cx);
     }
+}
+
+/// Why there is no workspace to open, given those this person was shut out of.
+fn no_place(closed: &[ClosedWorkspace]) -> SharedString {
+    let Some(first) = closed.first() else {
+        return "Your account is not in a workspace yet. Ask an admin to invite you.".into();
+    };
+    let how = if first.banned { "banned" } else { "suspended" };
+    let mut why = format!("You are {how} from {}", first.name);
+    if let Some(until) = first.until_ms {
+        why.extend([" until ", &moment(until)]);
+    }
+    why.push('.');
+    if !first.reason.is_empty() {
+        why.extend([" \u{201c}", &first.reason, "\u{201d}"]);
+    }
+    why.into()
 }
 
 fn no_answer(server: &str, answered: bool) -> SharedString {

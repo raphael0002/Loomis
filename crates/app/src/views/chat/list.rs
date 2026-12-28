@@ -25,6 +25,7 @@ use crate::{
         tokens::{self, PageColors},
     },
     views::{
+        call::limited,
         people::kit,
         planning::{chat_clock_at, date_text, day_at, today},
     },
@@ -78,6 +79,11 @@ struct Entry {
     voice: bool,
     /// Who is in its call.
     talking: Vec<(UserId, Who)>,
+    /// "3/10" where the call is limited.
+    limit: Option<String>,
+    full: bool,
+    /// What the call is about.
+    about: String,
 }
 
 impl Entry {
@@ -98,6 +104,12 @@ impl Entry {
             0 => {}
             1 => label.push_str(", 1 person in the call"),
             count => label.extend([", ", &count.to_string(), " people in the call"]),
+        }
+        if self.full {
+            label.push_str(", full");
+        }
+        if !self.about.is_empty() {
+            label.extend([", about ", &self.about]);
         }
         if self.muted {
             label.push_str(", muted");
@@ -164,6 +176,9 @@ pub(super) fn read(model: &client::Model, slots: &HashMap<UserId, usize>) -> Lis
             talking: (model.in_voice(row.id).into_iter())
                 .map(|user| (user, who(model, slots, user)))
                 .collect(),
+            limit: limited(model, row.id),
+            full: row.voice && model.in_voice(row.id).len() >= domain::call_places(row.call_places),
+            about: (model.call(row.id)).map_or_else(String::new, |call| call.about.clone()),
         }
     };
     let mut listed = Listed::default();
@@ -538,11 +553,31 @@ fn row(
                             .child("Muted"),
                     )
                 })
+                .children(places(entry, &page))
                 .when(unread, |row| row.child(badge(entry, &page)))
                 .when(voice, |row| row.child(only_chat(entry, p, cx))),
         )
+        .children(about(entry, &page))
         .children(talking)
         .into_any_element()
+}
+
+/// How full the call is, where that is limited or nobody fits in any more.
+fn places(entry: &Entry, page: &PageColors) -> Option<Div> {
+    let (text, ink) = match &entry.limit {
+        _ if entry.full => ("Full".to_owned(), page.warn_fg),
+        Some(limit) => (limit.clone(), page.mu),
+        None => return None,
+    };
+    let text = div().flex_none().text_size(px(11.5)).child(text);
+    Some(text.font_features(theme::tabular()).text_color(ink))
+}
+
+/// What the call is about, under the name of its channel.
+fn about(entry: &Entry, page: &PageColors) -> Option<Div> {
+    let line = div().pl(px(34.)).pr(px(8.)).pb(px(4.)).truncate();
+    let line = line.text_size(px(12.)).text_color(page.mu);
+    (!entry.about.is_empty()).then(|| line.child(entry.about.clone()))
 }
 
 /// Opens the messages of a voice channel and joins nothing.

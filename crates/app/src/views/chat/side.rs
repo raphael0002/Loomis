@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use domain::{AttachmentId, ChannelId, ChannelKind, IssueId, MessageId, UserId};
 use gpui_kit::{
-    AnyElement, BoxShadow, Div, FontWeight, Rgba, Role, SharedString, Stateful, Window, div,
-    prelude::*, relative, transparent_black,
+    AnyElement, BoxShadow, Div, FontWeight, MouseButton, Rgba, Role, SharedString, Stateful,
+    Window, div, prelude::*, relative, transparent_black,
 };
 use protocol::Op;
 
@@ -25,7 +25,7 @@ use crate::{
     },
     views::{
         confirm::{self, Question},
-        people::kit,
+        people::{forms::Step, kit},
         planning::{date_text, day_at, issue_key, today},
     },
 };
@@ -60,10 +60,17 @@ struct Person {
     who: Who,
     line: String,
     online: domain::Online,
-    /// This person may take them out.
-    removes: bool,
+    /// There is something this person may do about them.
+    menu: bool,
     /// A direct conversation with them can open.
     writes: bool,
+}
+
+/// Someone who may not come back until the ban is lifted.
+struct Banned {
+    user: UserId,
+    who: Who,
+    line: String,
 }
 
 /// A channel's details, read once for each state of the model.
@@ -78,6 +85,7 @@ pub(super) struct Details {
     tasks: Vec<Task>,
     files: Vec<File>,
     people: Vec<Person>,
+    banned: Vec<Banned>,
     manages: bool,
     adds: bool,
     leaves: bool,
@@ -163,6 +171,7 @@ fn read(this: &Workspace, channel: ChannelId) -> Option<Details> {
             date(message.created_ms)
         ),
     });
+    let managers = model.channel_managers(channel);
     let mut people: Vec<Person> = model
         .channel_members(channel)
         .into_iter()
@@ -171,17 +180,21 @@ fn read(this: &Workspace, channel: ChannelId) -> Option<Details> {
             let now = online(&model, user);
             let job = member.map_or("", |m| m.title.as_str());
             let here = if user == me { "You" } else { online_name(now) };
+            let here = if Some(user) == row.creator || managers.contains(&user) {
+                format!("{here} · Moderator")
+            } else {
+                here.to_owned()
+            };
             Person {
                 user,
                 who: who(&model, slots, user),
                 line: if job.is_empty() {
-                    here.to_owned()
+                    here
                 } else {
                     format!("{job} · {here}")
                 },
                 online: now,
-                removes: user != me
-                    && domain::can_remove_from_channel(&actor, room, row.creator, user),
+                menu: user != me && row.kind != ChannelKind::Direct,
                 writes: user != me
                     && (model.channel(domain::direct_channel(me, user)).is_some()
                         || member.is_some_and(|m| domain::can_open_direct(&actor, user, m.status))),
@@ -189,6 +202,19 @@ fn read(this: &Workspace, channel: ChannelId) -> Option<Details> {
         })
         .collect();
     people.sort_by(|a, b| (a.user != me, &a.who.name).cmp(&(b.user != me, &b.who.name)));
+    let banned = model.channel_bans(channel).into_iter().map(|ban| Banned {
+        user: ban.user,
+        who: who(&model, slots, ban.user),
+        line: if ban.reason.is_empty() {
+            format!(
+                "By {} · {}",
+                who(&model, slots, ban.by).first(),
+                date(ban.at_ms)
+            )
+        } else {
+            format!("{} · {}", ban.reason, date(ban.at_ms))
+        },
+    });
     let creator = row.creator.map(|user| who(&model, slots, user));
     let made = match creator {
         Some(creator) => format!("Made by {} · {}", creator.name, date(row.created_ms)),
@@ -204,6 +230,7 @@ fn read(this: &Workspace, channel: ChannelId) -> Option<Details> {
         tasks: tasks(&model, channel),
         files: files.collect(),
         people,
+        banned: banned.collect(),
         manages: domain::can_manage_channel(&actor, room, row.creator),
         adds: domain::can_add_people(&actor, room),
         leaves: room.member && domain::can_remove_from_channel(&actor, room, row.creator, me),
@@ -379,6 +406,7 @@ pub(super) fn details(
         mentioned_tasks(&details, p, cx),
         files(&details, p, cx),
         Some(people(channel, &details, p, cx)),
+        banned(channel, &details, p, cx),
         ending(channel, &details, p, cx),
     ];
     let body = div()
@@ -690,8 +718,11 @@ fn people(channel: ChannelId, details: &Details, p: &Palette, cx: &mut Context<W
             format!("{name}, {}", person.line)
         };
         let face = person.who.face(28., 10., p);
-        let removed = name.clone();
+        let more = format!("What to do about {name}");
         let writes = person.writes;
+        let menu = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+            this.open_talker_menu(user, channel, window, cx);
+        };
         row(format!("chat-person-{user}").into(), label, 44., &page)
             .debug_selector(|| "chat-person".to_owned())
             .when(!writes, Styled::cursor_default)
@@ -702,20 +733,16 @@ fn people(channel: ChannelId, details: &Details, p: &Palette, cx: &mut Context<W
             }))
             .child(with_presence(face, person.online, page.bg, &page))
             .child(two_lines(name, person.line.clone(), &page))
-            .when(person.removes, |row| {
-                row.child(
-                    tool(
-                        SharedString::from(format!("chat-remove-{user}")),
-                        format!("Take {removed} out"),
-                        (Icon::Remove, 14.),
-                        p,
-                        move |this, window, cx| {
-                            this.ask_to_remove(channel, user, window, cx);
-                        },
-                        cx,
-                    )
-                    .size(px(26.)),
+            .when(person.menu, |row| {
+                let id = SharedString::from(format!("chat-more-{user}"));
+                row.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        menu(this, window, cx);
+                    }),
                 )
+                .child(tool(id, more, (Icon::More, 14.), p, menu, cx).size(px(26.)))
             })
     });
     let rows: Vec<_> = rows.collect();
@@ -740,6 +767,47 @@ fn people(channel: ChannelId, details: &Details, p: &Palette, cx: &mut Context<W
             )
         })
         .child(div().children(rows))
+}
+
+/// Who is kept out, and the way to let them back in.
+fn banned(
+    channel: ChannelId,
+    details: &Details,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Option<Div> {
+    if details.banned.is_empty() {
+        return None;
+    }
+    let page = tokens::page(p.mode);
+    let rows = details.banned.iter().map(|ban| {
+        let user = ban.user;
+        let name = ban.who.name.clone();
+        let lift = move |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+            this.lift(Step::BanFromChannel(channel), user, cx);
+        };
+        div()
+            .min_h(px(44.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .text_size(px(13.))
+            .text_color(page.tx)
+            .child(ban.who.face(28., 10., p))
+            .child(two_lines(name.clone(), ban.line.clone(), &page))
+            .child(
+                kit::button(
+                    SharedString::from(format!("chat-lift-{user}")),
+                    format!("Lift the ban of {name}"),
+                    &page,
+                    lift,
+                    cx,
+                )
+                .child("Lift"),
+            )
+    });
+    let rows: Vec<_> = rows.collect();
+    Some(section("Banned", &page).children(rows))
 }
 
 /// Leaving and archiving.
@@ -851,7 +919,7 @@ impl Workspace {
         confirm::ask(question, yes, window, cx);
     }
 
-    fn ask_to_remove(
+    pub(in crate::views) fn ask_to_remove(
         &mut self,
         channel: ChannelId,
         user: UserId,

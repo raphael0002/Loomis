@@ -186,17 +186,31 @@ impl Workspace {
             _ => Some("Connecting"),
         };
         let prefs = self.prefs.calls();
-        let quiet = self.calls.silent() || !self.may_speak(call.channel);
-        let seat = |user: UserId| Seat {
-            user,
-            who: self.who_is(&model, user),
-            me: user == me,
-            speaks: call.state.speaking.get(&user).copied().unwrap_or(0),
-            muted: user == me && quiet,
-            deaf: user == me && self.calls.deaf,
-            silenced: prefs.muted(user),
-            weak: call.state.weak.contains(&user),
-            state: state.filter(|_| user == me),
+        let listens = !self.may_speak(call.channel);
+        let seat = |user: UserId| {
+            let said = model.in_call(user);
+            let said = said.filter(|said| said.channel == call.channel);
+            // What this person just did shows before the server says it.
+            let own = if user == me {
+                (self.calls.muted || listens, self.calls.deaf)
+            } else {
+                said.map_or((false, false), |said| (said.muted, said.sound_off))
+            };
+            let muted_by = said.and_then(|said| said.muted_by);
+            let deaf_by = said.and_then(|said| said.sound_off_by);
+            let by = deaf_by.or(muted_by.filter(|_| !own.1));
+            Seat {
+                user,
+                who: self.who_is(&model, user),
+                me: user == me,
+                speaks: call.state.speaking.get(&user).copied().unwrap_or(0),
+                muted: own.0 || own.1 || muted_by.is_some() || deaf_by.is_some(),
+                deaf: own.1 || deaf_by.is_some(),
+                by: by.map(|by| self.who_is(&model, by).name),
+                silenced: prefs.muted(user),
+                weak: call.state.weak.contains(&user),
+                state: state.filter(|_| user == me),
+            }
         };
         people.into_iter().map(seat).collect()
     }
@@ -336,15 +350,24 @@ fn head(
             .child(running(since.elapsed()))
     });
     let way = current.and_then(|call| call.state.connection);
-    let (unread, invites) = {
+    let (unread, invites, count) = {
         let model = this.engine.model();
         let waits = model.unread_channels().get(&channel).copied();
         let actor = model.actor(None).zip(model.room(channel));
         (
             waits.map_or(0, |waits| waits.messages),
             actor.is_some_and(|(actor, room)| domain::can_add_people(&actor, room)),
+            limited(&model, channel),
         )
     };
+    let count = count.map(|count| {
+        div()
+            .flex_none()
+            .font_features(theme::tabular())
+            .text_size(px(13.))
+            .text_color(page.mu)
+            .child(count)
+    });
     let shown = current.is_some_and(|call| call.screen.chat);
     let label = match (shown, unread) {
         (true, _) => "Hide the messages".to_owned(),
@@ -403,11 +426,78 @@ fn head(
                 .child(name),
         )
         .children(time)
+        .children(count)
         .children(way.map(|way| connection(way, &page)))
-        .child(div().flex_1())
+        .child(about(this, channel, &page, cx))
         .children(invite)
         .child(messages)
         .children(windows(this.full_call(), &page, cx))
+}
+
+/// "3/10" for a call that is limited.
+pub(in crate::views) fn limited(model: &client::Model, channel: ChannelId) -> Option<String> {
+    let most = model.channel(channel)?.call_places?;
+    let count = model.in_voice(channel).len();
+    Some(format!("{count}/{}", domain::call_places(Some(most))))
+}
+
+/// What the call is about, which whoever may speak in it can say.
+fn about(
+    this: &Workspace,
+    channel: ChannelId,
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let said = {
+        let model = this.engine.model();
+        model
+            .call(channel)
+            .map_or_else(String::new, |call| call.about.clone())
+    };
+    let ink = if said.is_empty() { page.mu } else { page.tx2 };
+    let room = div().flex_1().min_w_0().flex();
+    if !this.may_speak(channel) {
+        return room.child(
+            div()
+                .truncate()
+                .text_size(px(13.))
+                .text_color(ink)
+                .child(said),
+        );
+    }
+    let (label, text) = if said.is_empty() {
+        let ask = "What\u{2019}s this call about?".to_owned();
+        (ask.clone(), ask)
+    } else {
+        (format!("About: {said}. Change"), said)
+    };
+    let hov = page.hov;
+    let press = cx.listener(move |this, _, window, cx| this.open_about(channel, window, cx));
+    room.child(
+        div()
+            .id("call-about")
+            .debug_selector(|| "call-about".to_owned())
+            .role(Role::Button)
+            .aria_label(label)
+            .tab_index(0)
+            .min_w_0()
+            .px(px(7.))
+            .py(px(4.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(transparent_black())
+            .cursor_pointer()
+            .hover(move |it| it.bg(hov))
+            .focus_visible(|it| it.border_color(tokens::FOCUS_RING))
+            .on_click(press)
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(13.))
+                    .text_color(ink)
+                    .child(text),
+            ),
+    )
 }
 
 /// The call in a small window, and over the whole screen.

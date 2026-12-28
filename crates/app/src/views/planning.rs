@@ -130,6 +130,16 @@ pub(super) fn clock_at(ms: i64) -> String {
     )
 }
 
+/// "14:20" today, and "14:20 on 4 Jan" on another day.
+pub(crate) fn moment(ms: i64) -> String {
+    let (day, today) = (day_at(ms), today());
+    if day == today {
+        clock_at(ms)
+    } else {
+        format!("{} on {}", clock_at(ms), date_text(day, today))
+    }
+}
+
 /// "4:10 pm": the workspace's wall clock at `ms`, as a conversation says it
 /// (`Inbox.dc.html:184`); empty if it can't be read.
 pub(super) fn chat_clock_at(ms: i64) -> String {

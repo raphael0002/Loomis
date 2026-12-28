@@ -47,7 +47,7 @@ use crate::{
         confirm::{self, Question},
         mention,
         people::kit,
-        planning::{issue_key, size_text},
+        planning::{issue_key, moment, size_text},
     },
 };
 
@@ -195,7 +195,7 @@ pub(in crate::views) fn may_shout(model: &client::Model, channel: ChannelId) -> 
 
 /// Whether `actor`, who only looks at a public channel, joins it before they write in it. Its
 /// threads are open to them.
-pub(super) fn joins(actor: &domain::Actor, room: domain::Room, in_thread: bool) -> bool {
+pub(in crate::views) fn joins(actor: &domain::Actor, room: domain::Room, in_thread: bool) -> bool {
     !in_thread && !room.member && domain::can_add_to_channel(actor, room, actor.kind, actor.status)
 }
 
@@ -974,6 +974,24 @@ impl Workspace {
         Some((domain::can_post(&actor, room), join))
     }
 
+    fn cannot_write(&self, channel: ChannelId) -> SharedString {
+        let model = self.engine.model();
+        let quiet = model.time_out(model.me());
+        if let Some((row, until)) = quiet.and_then(|row| row.until_ms.map(|until| (row, until))) {
+            let why = format!("You can\u{2019}t write until {}.", moment(until));
+            return if row.reason.is_empty() {
+                why.into()
+            } else {
+                format!("{why} \u{201c}{}\u{201d}", row.reason).into()
+            };
+        }
+        if model.room(channel).is_some_and(|room| !room.writes) {
+            "Only chosen people can write here.".into()
+        } else {
+            "You can read this channel but not write in it.".into()
+        }
+    }
+
     /// The composer under `side`, or why this person cannot write there.
     pub(super) fn writing(
         &mut self,
@@ -993,14 +1011,7 @@ impl Workspace {
             return Some(join_bar(place.0, &name, p, cx));
         }
         if !post {
-            let model = self.engine.model();
-            let chosen = model.room(place.0).is_some_and(|room| !room.writes);
-            let why = if chosen {
-                "Only chosen people can write here."
-            } else {
-                "You can read this channel but not write in it."
-            };
-            return Some(bar(why, p));
+            return Some(bar(self.cannot_write(place.0), p));
         }
         self.composer(place, window, cx);
         let said = self.mention_said(window, cx);
@@ -1516,7 +1527,8 @@ pub(super) fn editor(
 }
 
 /// What stands where the composer would.
-fn bar(text: &'static str, p: &Palette) -> AnyElement {
+fn bar(text: impl Into<SharedString>, p: &Palette) -> AnyElement {
+    let text = text.into();
     let page = tokens::page(p.mode);
     div()
         .flex_none()
@@ -1526,7 +1538,7 @@ fn bar(text: &'static str, p: &Palette) -> AnyElement {
             div()
                 .id("chat-cannot-write-text")
                 .role(Role::Label)
-                .aria_label(text)
+                .aria_label(text.clone())
                 .min_h(px(46.))
                 .px(px(14.))
                 .py(px(10.))

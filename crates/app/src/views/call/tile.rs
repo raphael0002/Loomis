@@ -185,14 +185,23 @@ fn signs(seat: &Seat, small: bool, page: &PageColors) -> Vec<Div> {
             .justify_center()
     };
     let sign = |icon: Icon, ink| round().child(ui::icon(icon, size * 0.54, ink));
+    // A moderator did it: the person cannot undo it.
+    let held = |icon| {
+        if seat.by.is_some() {
+            let ink = ui::icon(icon, size * 0.54, page.bad_bg);
+            round().bg(page.bad_fg).child(ink)
+        } else {
+            sign(icon, page.bad_fg)
+        }
+    };
     let mut signs = Vec::new();
     if seat.weak {
         signs.push(round().child(bars(1, page.bad_fg, page.b4)));
     }
     if seat.deaf {
-        signs.push(sign(Icon::HeadphonesOff, page.bad_fg));
+        signs.push(held(Icon::HeadphonesOff));
     } else if seat.muted {
-        signs.push(sign(Icon::MicrophoneOff, page.bad_fg));
+        signs.push(held(Icon::MicrophoneOff));
     }
     if seat.silenced {
         signs.push(sign(Icon::SpeakerOff, page.mu));
