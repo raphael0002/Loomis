@@ -326,8 +326,8 @@ pub(super) fn render(
     let days = plan_card((plan, work.day), (today, width), p, window, cx);
     let split = split_card(plan, p, window, cx);
     let cells = [
-        motion::rise_over("work-plan-in", days, 0, 300).into_any_element(),
-        motion::rise_over("work-split-in", split, 40, 300).into_any_element(),
+        motion::rise_over("work-plan-in", days, 0, motion::RISE).into_any_element(),
+        motion::rise_over("work-split-in", split, 40, motion::RISE).into_any_element(),
     ];
     Some(row([1.45, 1.], width, cells))
 }

@@ -59,7 +59,7 @@ enum class Provider {
 enum class Presence { Offline, Away, InCall, Online, DoNotDisturb }
 
 @Serializable
-data class Person(val id: String, val name: String, val slot: Int, val presence: Presence = Presence.Offline)
+data class Person(val id: String, val name: String, val slot: Int, val presence: Presence = Presence.Offline, val picture: String? = null)
 
 /** What stands beside that sign in words. */
 @Serializable
@@ -88,7 +88,15 @@ data class StatusTexts(val longest: Int, val quick: List<QuickText>)
 data class QuickText(val text: String, val minutes: Int? = null)
 
 @Serializable
-data class WorkspaceChoice(val id: String, val name: String)
+data class WorkspaceChoice(val id: String, val name: String, val mark: Mark = Mark())
+
+/** What stands for a workspace: its [picture], or the shape numbered [look] until that is here. */
+@Serializable
+data class Mark(val picture: String? = null, val look: Int = 0)
+
+/** A shape on a ground of two colours, drawn in a square of 64; the forms are SVG path data. */
+@Serializable
+data class LookShape(val from: Int, val to: Int, val back: String, val front: String)
 
 @Serializable
 data class ProjectRef(val id: String, val key: String, val name: String, val color: String)
@@ -262,6 +270,40 @@ data class TimelineData(
     val canPlan: Boolean,
 )
 
+/** How a milestone or a release stands. A milestone is reached once its tasks are done, a release once it is out. */
+enum class Reach { Late, Upcoming, Undated, Reached }
+
+/** The milestones and releases of a project, in the order they are shown. */
+@Serializable
+data class PlansData(
+    val today: Int,
+    val project: ProjectRef,
+    val milestones: List<Plan>,
+    val releases: List<Plan>,
+    /** Whether this person may make and change them. */
+    val canPlan: Boolean,
+)
+
+@Serializable
+data class Plan(
+    val id: String,
+    val name: String,
+    /** What it is for, in a line; may be empty. */
+    val about: String,
+    val day: Int? = null,
+    /** The day a release went out. */
+    val released: Int? = null,
+    val done: Int,
+    val total: Int,
+    val reach: Reach,
+    /** Open ones first. */
+    val tasks: List<Task>,
+)
+
+/** A milestone or a release a task is in, or can be put in. */
+@Serializable
+data class PlanRef(val id: String, val name: String, val day: Int? = null)
+
 @Serializable
 data class Bar(val task: Task, val start: Int, val end: Int, val percent: Int)
 
@@ -285,10 +327,18 @@ data class TaskData(
     val news: Boolean,
     val olderComments: Boolean,
     val canComment: Boolean,
+    val milestone: PlanRef? = null,
+    val release: PlanRef? = null,
 )
 
 @Serializable
-data class Options(val states: List<State>, val labels: List<Label>, val people: List<Person>)
+data class Options(
+    val states: List<State>,
+    val labels: List<Label>,
+    val people: List<Person>,
+    val milestones: List<PlanRef> = emptyList(),
+    val releases: List<PlanRef> = emptyList(),
+)
 
 @Serializable
 data class Comment(

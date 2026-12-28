@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE git_links l SET head = $2, runs = '{}', checks = NULL\n               FROM (SELECT id, checks FROM git_links WHERE id = $1) old\n               WHERE l.id = old.id AND l.head IS DISTINCT FROM $2\n                 AND (l.github_updated_at > $3::text::timestamptz) IS NOT TRUE\n               RETURNING old.checks IS NOT NULL AS \"checked!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "checked!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "7b22fe1bd3c7b7113e7dd257c72235acc957b4d8d930c6a75f071dde2bab3a16"
+}

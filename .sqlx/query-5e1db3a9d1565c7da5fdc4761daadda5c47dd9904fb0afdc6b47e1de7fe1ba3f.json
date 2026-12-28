@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, state, moved_from, moved_to FROM git_links WHERE issue_id = $1 AND repo_id = $2 AND kind = $3 AND external = $4",
+  "query": "SELECT id, state, moved_from, moved_to, archived_at IS NOT NULL AS \"archived!\"\n                   FROM git_links\n                   WHERE issue_id = $1 AND repo_id = $2 AND kind = $3 AND external = $4",
   "describe": {
     "columns": [
       {
@@ -46,6 +46,12 @@
             "name": "moved_to"
           }
         }
+      },
+      {
+        "ordinal": 4,
+        "name": "archived!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -60,8 +66,9 @@
       false,
       false,
       true,
-      true
+      true,
+      null
     ]
   },
-  "hash": "21ebe11b0da0682206d394f04e16e1c87ab8380201fffffe6d70891b79ed8bb1"
+  "hash": "5e1db3a9d1565c7da5fdc4761daadda5c47dd9904fb0afdc6b47e1de7fe1ba3f"
 }

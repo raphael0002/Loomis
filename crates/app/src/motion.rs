@@ -154,9 +154,18 @@ pub(crate) fn pop_in(
         .with_animation(
             id,
             Animation::new(POPOVER).with_easing(ease_standard),
-            |el, t| el.opacity(t).relative().top(px(4.0 * (1.0 - t))),
+            |el, t| el.opacity(t).relative().top(px(-6.0 * (1.0 - t))),
         )
         .child(child)
+}
+
+/// A dialog's panel, which rises a little while [`overlay_in`] fades its scrim in.
+pub(crate) fn panel_in(
+    child: impl IntoElement + 'static,
+) -> gpui_kit::AnimationElement<gpui_kit::Div> {
+    enter("panel-in", div().max_w_full().child(child), |panel, t| {
+        panel.relative().top(px(14.0 * (1.0 - t)))
+    })
 }
 
 /// A dialog with its scrim arriving: the whole window fades in, so nothing shifts under it.

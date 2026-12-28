@@ -5,6 +5,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -25,11 +27,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -43,19 +47,26 @@ import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.LookaheadScope
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Call
@@ -69,6 +80,7 @@ import com.loomis.mobile.ui.model.Task
 import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
+import com.loomis.mobile.ui.parts.LocalBottomSpace
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Shelf
 import com.loomis.mobile.ui.parts.StatusMark
@@ -80,6 +92,7 @@ import com.loomis.mobile.ui.parts.dueWord
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.floats
 import com.loomis.mobile.ui.parts.label
+import com.loomis.mobile.ui.parts.landing
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.shakes
 import com.loomis.mobile.ui.parts.tap
@@ -136,7 +149,7 @@ internal fun BoardView(project: ProjectRef?, list: LazyListState, fresh: Any, he
     val open by LocalActions.current.loomis.openProjects.collectAsStateWithLifecycle()
     val data = open[project?.id]
     var dragging by remember { mutableStateOf(false) }
-    TabPage("Tasks", LocalSession.current.loaded, list, fresh, scrolls = !dragging) {
+    TabPage("Tasks", LocalSession.current.loaded, list, fresh, scrolls = !dragging, bottom = 0.dp) {
         head()
         item("board") { if (data == null) Skeleton() else key(data.card.project.id) { Board(data, list) { dragging = it } } }
     }
@@ -146,8 +159,9 @@ internal fun BoardView(project: ProjectRef?, list: LazyListState, fresh: Any, he
 private val STEP = 318.dp
 
 /**
- * The columns side by side. Hold a card to lift it and drag it to its place: both ways scroll at
- * the edges. A card held and let go opens its menu; its button moves it one status on.
+ * The columns side by side, each with its own scroll once the head of the page has gone. Hold a card
+ * to lift it and drag it to its place: both ways scroll at the edges. A card held and let go opens
+ * its menu; its button moves it one status on.
  */
 @Composable
 private fun Board(project: ProjectData, page: LazyListState, onDrag: (Boolean) -> Unit) {
@@ -165,6 +179,10 @@ private fun Board(project: ProjectData, page: LazyListState, onDrag: (Boolean) -
     val cards = remember(ids) { HashMap<String, LayoutCoordinates>() }
     // It opens on the first column with something in it.
     val shelf = rememberScrollState(with(density) { STEP.roundToPx() } * project.columns.indexOfFirst { it.tasks.isNotEmpty() }.coerceAtLeast(0))
+    val scrolls = ids.map { key(it) { rememberScrollState() } }
+    val window = LocalWindowInfo.current.containerSize.height
+    val room by remember(page) { derivedStateOf { page.layoutInfo.run { viewportSize.height - beforeContentPadding } } }
+    val tall = if (room > 0) room else window
     var board by remember { mutableStateOf<LayoutCoordinates?>(null) }
     // A status added or removed ends a drag: the card is back in its column at once.
     var lifted by remember(ids) { mutableStateOf<Lifted?>(null) }
@@ -187,7 +205,7 @@ private fun Board(project: ProjectData, page: LazyListState, onDrag: (Boolean) -
     }
 
     /** Where a card or column stands on the board now. */
-    fun spot(of: LayoutCoordinates?): Rect? = of?.takeIf { it.isAttached }?.let { board?.takeIf { it.isAttached }?.localBoundingBoxOf(it, false) }
+    fun spot(of: LayoutCoordinates?, seen: Boolean = false): Rect? = of?.takeIf { it.isAttached }?.let { board?.takeIf { it.isAttached }?.localBoundingBoxOf(it, seen) }
 
     /** Which place the middle of the lifted card is over. */
     fun aim(card: Lifted) {
@@ -203,10 +221,11 @@ private fun Board(project: ProjectData, page: LazyListState, onDrag: (Boolean) -
     }
 
     Box(
-        Modifier.arrives().fillMaxWidth().onGloballyPositioned { board = it }.pointerInput(ids) {
+        Modifier.arrives().fillMaxWidth().height(with(density) { tall.toDp() })
+            .nestedScroll(remember(page) { HeadFirst(page) }).onGloballyPositioned { board = it }.pointerInput(ids) {
             detectDragGesturesAfterLongPress(
                 onDragStart = { at ->
-                    val task = columns.flatMap { it.tasks }.find { spot(cards[it.id])?.contains(at) == true }
+                    val task = columns.flatMap { it.tasks }.find { spot(cards[it.id], seen = true)?.contains(at) == true }
                     val place = spot(cards[task?.id])
                     if (lifted != null || task == null || place == null) return@detectDragGesturesAfterLongPress
                     val column = columns.indexOfFirst { task in it.tasks }
@@ -243,6 +262,8 @@ private fun Board(project: ProjectData, page: LazyListState, onDrag: (Boolean) -
                                 haptics.reject()
                             }
                             lifted = null
+                            // The edges moved the shelf by any distance: it comes to rest on a column.
+                            shelf.animateScrollTo(landing(shelf.value.toFloat(), 0f, with(density) { STEP.toPx() }, shelf.maxValue.toFloat()).toInt())
                         }
                     }
                 },
@@ -251,9 +272,9 @@ private fun Board(project: ProjectData, page: LazyListState, onDrag: (Boolean) -
         },
     ) {
         LookaheadScope {
-            Shelf(STEP, scroll = shelf, padding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 20.dp), gap = 12.dp, enabled = card == null) {
+            Shelf(STEP, Modifier.fillMaxHeight(), shelf, padding = PaddingValues(horizontal = 20.dp), gap = 12.dp, enabled = card == null) {
                 shown.forEachIndexed { i, column ->
-                    BoardColumn(column, Modifier.onGloballyPositioned { places[i] = it }) { task ->
+                    BoardColumn(column, scrolls[i], card == null, tall, Modifier.onGloballyPositioned { places[i] = it }) { task ->
                         key(task.id) {
                             Box(Modifier.animateBounds(this@LookaheadScope, boundsTransform = { _, _ -> if (still) snap() else tween(220, easing = Glide) })) {
                                 TaskCard(
@@ -283,14 +304,17 @@ private fun Board(project: ProjectData, page: LazyListState, onDrag: (Boolean) -
                     if (!card.moved || !card.task.canEdit) continue
                     val wide = board?.size?.width ?: 0
                     val aside = if (card.finger.x < edge) -step else if (card.finger.x > wide - edge) step else 0f
-                    val window = board?.takeIf { it.isAttached }?.localToWindow(card.finger)?.y ?: continue
-                    val bottom = page.layoutInfo.viewportSize.height
-                    val down = if (window < edge * 2) -step else if (window > bottom - edge * 3) step else 0f
+                    val height = board?.takeIf { it.isAttached }?.localToWindow(card.finger)?.y ?: continue
+                    val down = if (height < edge * 2) -step else if (height > window - edge * 3) step else 0f
                     val slid = if (aside != 0f) shelf.scrollBy(aside) else 0f
-                    val dropped = if (down != 0f) page.scrollBy(down) else 0f
+                    val column = scrolls[card.column]
+                    // The head of the page goes first and comes back last, as under a finger that scrolls.
+                    val rolled = if (down < 0f) column.scrollBy(down) else 0f
+                    val dropped = if (down != 0f && rolled == 0f) page.scrollBy(down) else 0f
+                    val rest = if (down > 0f && dropped == 0f) column.scrollBy(down) else rolled
                     // The board moved under a finger that stands still.
                     if (dropped != 0f) card.finger += Offset(0f, dropped)
-                    if (slid != 0f || dropped != 0f) aim(card)
+                    if (slid != 0f || dropped != 0f || rest != 0f) aim(card)
                 }
             }
             val tilt = if (still) 0f else 2f
@@ -308,11 +332,27 @@ private fun Board(project: ProjectData, page: LazyListState, onDrag: (Boolean) -
     }
 }
 
+/** Scrolling down a column first takes the head of the page away, so the columns get the whole screen. */
+private class HeadFirst(private val page: LazyListState) : NestedScrollConnection {
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset =
+        if (available.y < 0f) Offset(0f, -page.dispatchRawDelta(-available.y)) else Offset.Zero
+}
+
+/** A list that reaches the bars at the foot of a screen [tall] high gets room to come out from behind them. */
+private fun Modifier.clears(bars: Dp, tall: Int): Modifier = layout { measurable, limits ->
+    val list = measurable.measure(limits)
+    val room = bars.roundToPx()
+    layout(list.width, if (list.height > tall - room - HEAD.roundToPx()) list.height + room else list.height) { list.place(0, 0) }
+}
+
+/** The name of a column, with the space around it. */
+private val HEAD = 54.dp
+
 /** Cards of a column that show at first; the rest wait behind a button, so a long column stays quick. */
 private const val FIRST = 15
 
 @Composable
-private fun BoardColumn(column: Column, modifier: Modifier, card: @Composable (Task) -> Unit) {
+private fun BoardColumn(column: Column, scroll: ScrollState, scrolls: Boolean, tall: Int, modifier: Modifier, card: @Composable (Task) -> Unit) {
     val colors = LoomisTheme.colors
     var most by rememberSaveable { mutableIntStateOf(FIRST) }
     Column(modifier.width(306.dp).background(colors.soft, Corners.Card).padding(6.dp)) {
@@ -321,7 +361,7 @@ private fun BoardColumn(column: Column, modifier: Modifier, card: @Composable (T
             Text(column.state.name, style = type(15f, Strong), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             Quiet("${column.tasks.size}", size = 15f)
         }
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.weight(1f, fill = false).clip(Corners.Control).verticalScroll(scroll, scrolls).clears(LocalBottomSpace.current, tall), Arrangement.spacedBy(6.dp)) {
             column.tasks.take(most).forEach { card(it) }
             if (column.tasks.size > most) TextAction("Show ${min(FIRST, column.tasks.size - most)} more", { most += FIRST }, Modifier.align(Alignment.CenterHorizontally))
             if (column.tasks.isEmpty()) {

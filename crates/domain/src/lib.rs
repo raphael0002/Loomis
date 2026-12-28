@@ -81,8 +81,9 @@ pub use home::{
 };
 pub use id::{
     AttachmentId, ChannelId, CommentId, CycleId, ExpenseId, GitLinkId, InvitationId, IssueId,
-    LabelId, MessageId, MilestoneId, NotificationId, ProjectId, RateId, RecurringId, RepoId,
-    RoleId, TemplateId, TimeEntryId, UserId, ViewId, WebhookId, WorkflowStateId, WorkspaceId,
+    LabelId, MessageId, MilestoneId, NotificationId, PictureId, ProjectId, RateId, RecurringId,
+    RepoId, RoleId, TemplateId, TimeEntryId, UserId, ViewId, WebhookId, WorkflowStateId,
+    WorkspaceId,
 };
 pub use import::{
     Export, ImportFormat, ImportedIssue, Record, csv_cell, csv_rows, import, import_format,
@@ -177,6 +178,7 @@ pub use view::{
 };
 pub use webhook::{HOOK_URL_MAX, hook_url};
 pub use workspace::{
-    IDLE_DAYS, WORKSPACE_NAME_MAX, WORKSPACES_OWNED_MAX, can_create_workspace, can_keep_only,
-    opens_with, valid_idle_days, workspace_name, workspace_slug,
+    IDLE_DAYS, Look, WORKSPACE_COLOURS, WORKSPACE_LOOKS, WORKSPACE_NAME_MAX, WORKSPACES_OWNED_MAX,
+    can_create_workspace, can_keep_only, opens_with, usual_look, valid_idle_days, workspace_look,
+    workspace_name, workspace_slug,
 };

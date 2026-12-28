@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT name, idle_days, providers FROM workspaces",
+  "query": "SELECT name, idle_days, providers, picture_id, look FROM workspaces",
   "describe": {
     "columns": [
       {
@@ -35,6 +35,28 @@
             "name": "providers"
           }
         }
+      },
+      {
+        "ordinal": 3,
+        "name": "picture_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "picture_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "look",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "look"
+          }
+        }
       }
     ],
     "parameters": {
@@ -43,8 +65,10 @@
     "nullable": [
       false,
       true,
-      false
+      false,
+      true,
+      true
     ]
   },
-  "hash": "5899f0d1c4870ae8e38b31028084d1205768ad0717c801a1ab2210a6b2e145ea"
+  "hash": "8d4bd4acf32425672b21b2622bd700ba7551f96085a039bd8b09a0e1c0f7ef6a"
 }

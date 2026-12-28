@@ -515,7 +515,7 @@ fn line_element(line: &Line, page: &tokens::PageColors, p: &theme::Palette) -> A
                         .max_w(relative(0.78))
                         .flex()
                         .when(said.mine, Div::justify_end)
-                        .child(motion::rise_over(id, message, 0, 300)),
+                        .child(motion::rise_over(id, message, 0, motion::RISE)),
                 )
                 .into_any_element()
         }
@@ -749,19 +749,29 @@ pub(super) fn composer(
                             .child(ui::icon(Icon::Clock, 15., page.mu))
                             .child(div().text_size(px(12.5)).child("Log time")),
                     )
-                    .child(div().flex_1())
-                    .when(!tight, |row| {
-                        row.child(
-                            div()
-                                .pr(px(8.))
-                                .text_size(px(11.5))
-                                .text_color(page.mu)
-                                .child("Enter to send"),
-                        )
-                    })
+                    .child(hint(tight, &page))
                     .child(send_button(blank, send, p, cx)),
             ),
     )
+}
+
+/// What Enter does, over the room up to Send. Where it does not fit it drops to a second line,
+/// which is not drawn.
+fn hint(tight: bool, page: &tokens::PageColors) -> Div {
+    let line = || div().h(px(32.)).flex().items_center();
+    div()
+        .flex_1()
+        .min_w_0()
+        .h(px(32.))
+        .overflow_hidden()
+        .flex()
+        .flex_wrap()
+        .justify_end()
+        .child(line().w(px(1.)))
+        .when(!tight, |room| {
+            let words = line().flex_none().pr(px(8.)).text_size(px(11.5));
+            room.child(words.text_color(page.mu).child("Enter to send"))
+        })
 }
 
 /// Send: faded and off while the message is only spaces (`Inbox.dc.html:135-136`).

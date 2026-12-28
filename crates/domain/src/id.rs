@@ -50,6 +50,7 @@ macro_rules! ids {
 
 ids!(
     WorkspaceId,
+    PictureId,
     UserId,
     ProjectId,
     IssueId,

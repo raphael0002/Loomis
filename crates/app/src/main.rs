@@ -8,6 +8,7 @@ mod chrome;
 mod components;
 mod export;
 mod front;
+mod glide;
 mod icons;
 mod idle;
 mod keys;

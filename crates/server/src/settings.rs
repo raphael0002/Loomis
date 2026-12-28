@@ -7,8 +7,8 @@ use axum::{
     response::IntoResponse,
 };
 use domain::{
-    INVITE_DAYS, Permission, UserId, WorkspaceId, WorkspaceRole, allowed, can_create_workspace,
-    csv_cell, workspace_name, workspace_slug,
+    INVITE_DAYS, Permission, UserId, WORKSPACE_LOOKS, WorkspaceId, WorkspaceRole, allowed,
+    can_create_workspace, csv_cell, workspace_name, workspace_slug,
 };
 use protocol::{
     AuditEntry, AuditPage, AuditQuery, EmailChoices, InviteLink, InviteLinkChange, MyWorkspace,
@@ -288,6 +288,9 @@ pub(crate) async fn create_workspace(
     Json(new): Json<NewWorkspace>,
 ) -> Result<Json<MyWorkspace>, ApiError> {
     let name = workspace_name(&new.name).map_err(|_| ApiError::Invalid("name"))?;
+    if new.look.is_some_and(|look| look >= WORKSPACE_LOOKS) {
+        return Err(ApiError::Invalid("look"));
+    }
     let id = WorkspaceId::from_uuid(Uuid::now_v7());
     let mut tx = db::begin_write(&state.pool, id).await?;
     if !can_create_workspace(&db::roles_everywhere(&mut tx, session.user).await?) {
@@ -301,11 +304,20 @@ pub(crate) async fn create_workspace(
             return Err(DbError::Conflict.into());
         }
     }
+    sqlx::query!(
+        "UPDATE workspaces SET look = $1 WHERE id = $2",
+        new.look.map(i16::from),
+        id.as_uuid()
+    )
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(Json(MyWorkspace {
         id,
         name: name.to_owned(),
         slug,
         role: WorkspaceRole::Owner,
+        picture: None,
+        look: new.look,
     }))
 }

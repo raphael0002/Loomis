@@ -1,5 +1,6 @@
 //! The signed-in window: sidebar, issue list, offline banner and toasts. Views and view state
 //! only; rules come from `domain`, every write goes through the engine.
+mod aside;
 mod backlog;
 mod board;
 mod budget;
@@ -8,6 +9,7 @@ mod chat;
 mod commands;
 mod confirm;
 mod conversation;
+mod crop;
 mod docs;
 mod emoji;
 mod files;
@@ -32,11 +34,13 @@ use picker::{field, month};
 mod pins;
 mod planning;
 pub(crate) use planning::moment;
+mod portraits;
 mod project_header;
 mod project_menu;
 mod project_tabs;
 mod reports;
 mod scroll;
+mod shapes;
 mod sidebar;
 mod sprints;
 mod status;
@@ -48,13 +52,14 @@ mod timeline;
 mod timesheet;
 mod title_bar;
 mod triage;
+mod unsaved;
 mod updates;
 mod view_bar;
 mod workspaces;
 
 use crate::keys::{self, hint};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     time::Duration,
 };
 
@@ -77,7 +82,7 @@ use protocol::{
     InvitationState, IssuePatch, LinkState, MyWorkspace, Op, PlanDates, RejectCode, Set,
 };
 
-use crate::{icons::Icon, motion, spots, theme, tray, ui, ui::tokens};
+use crate::{icons::Icon, motion, spots, theme, tray, ui, ui::pictures, ui::tokens};
 use list::IssueList;
 use new_project::{NewProject, Submitted};
 
@@ -268,6 +273,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
             workspaces::SubmitWorkspace,
             Some("NewWorkspace"),
         ),
+        keys::bind("ctrl-enter", crop::SaveCrop, Some("Crop")),
+        keys::bind("ctrl-enter", shapes::SaveShape, Some("Shapes")),
         KeyBinding::new("tab", FocusNext, Some("NewWorkspace > Input")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("NewWorkspace > Input")),
         // The description would otherwise indent on Tab and trap the keyboard in the dialog.
@@ -360,6 +367,8 @@ pub(crate) struct Workspace {
     /// The menus of the pages that keep none of their own: the board, the list and Documents.
     page_menu: sprints::menu::Menus,
     panel: Option<panel::Panel>,
+    /// Comments half written, by their task.
+    comments: HashMap<IssueId, thread::Written>,
     picker: Option<panel::OpenPicker>,
     /// The `@` being completed in a comment or message.
     mention: Option<mention::Mention>,
@@ -388,8 +397,8 @@ pub(crate) struct Workspace {
     roles: people::Roles,
     /// The Inbox, shown instead of the issues while open.
     inbox: Option<inbox::Inbox>,
-    /// The folded parts of the Inbox's task details; they stay folded when it closes.
-    details_folded: HashSet<conversation::details::Part>,
+    /// The folded parts of the details in the Inbox; they stay folded when it closes.
+    details_folded: HashSet<aside::Fold>,
     /// The chat on the Inbox: kept while the Inbox is closed, with every draft.
     chat: Option<chat::Chat>,
     chat_counts: chat::Counted,
@@ -593,6 +602,7 @@ impl Workspace {
                 .map(|()| cx.focus_handle().tab_stop(true)),
             page_menu: sprints::menu::Menus::default(),
             panel: None,
+            comments: HashMap::new(),
             picker: None,
             mention: None,
             palette: None,
@@ -811,6 +821,7 @@ impl Workspace {
         self.put_back(&refused, window, cx);
         self.follow_wanted(window, cx);
         self.follow_name(window, cx);
+        self.fetch_pictures(cx);
         self.run_hook_jobs(cx);
         self.announce_arrivals(window, cx);
         self.leave_archived(window, cx);
@@ -823,6 +834,8 @@ impl Workspace {
         }
         if connection == Connection::Online && self.connection != Connection::Online {
             self.retry_missing_art();
+            pictures::want_again();
+            self.fetch_pictures(cx);
             self.load_workspaces(window, cx);
         }
         self.connection = connection;
@@ -1186,6 +1199,7 @@ impl Workspace {
                 .into_iter()
                 .flat_map(|kind| model.planned(project, kind));
             let offer = new_issue::Offer {
+                dates: self.may_set_dates(project),
                 start: statuses.iter().position(|s| s.id == start).unwrap_or(0),
                 statuses,
                 people,
@@ -1243,14 +1257,25 @@ impl Workspace {
             },
             cx,
         ) {
-            let patch = IssuePatch {
-                due: made.due.map(Set::To),
-                milestone: made.milestone.map(Set::To),
-                release: made.release.map(Set::To),
-                ..IssuePatch::default()
-            };
-            if patch != IssuePatch::default() {
-                self.mutate(Op::UpdateIssue { id, patch }, cx);
+            // Each on its own: one that is refused, like a milestone just removed, leaves the rest.
+            let patches = [
+                IssuePatch {
+                    due: made.due.map(Set::To),
+                    ..IssuePatch::default()
+                },
+                IssuePatch {
+                    milestone: made.milestone.map(Set::To),
+                    ..IssuePatch::default()
+                },
+                IssuePatch {
+                    release: made.release.map(Set::To),
+                    ..IssuePatch::default()
+                },
+            ];
+            for patch in patches {
+                if patch != IssuePatch::default() {
+                    self.mutate(Op::UpdateIssue { id, patch }, cx);
+                }
             }
             let status = self
                 .engine
@@ -1640,7 +1665,8 @@ impl Workspace {
             self.focus.focus(window, cx);
             return;
         }
-        if self.close_form(window, cx)
+        if self.keep_unsaved(window, cx)
+            || self.close_form(window, cx)
             || self.close_people_popup(window, cx)
             || self.close_work_popup(window, cx)
             || self.close_chat_popup(window, cx)
@@ -1650,10 +1676,10 @@ impl Workspace {
         {
             return;
         }
-        if self.dialog.take().is_some()
-            || self.issue_dialog.take().is_some()
-            || self.bar.close_naming()
-        {
+        if self.close_new(window, cx) {
+            return;
+        }
+        if self.bar.close_naming() {
             self.focus.focus(window, cx);
             return;
         }
@@ -1789,6 +1815,9 @@ fn refused_by_rule(model: &client::Model, op: &Op) -> Option<&'static str> {
         // GitHub: the GitHub screen offers these to project managers only.
         | Op::ConnectRepo { .. }
         | Op::ArchiveRepo { .. }
+        // The Development part of an issue offers these to whoever may edit it.
+        | Op::LinkGit { .. }
+        | Op::ArchiveGitLink { .. }
         // Cycles: the cycle picker and Sprints offer these to project managers only.
         | Op::CreateCycle { .. }
         | Op::ArchiveCycle { .. }
@@ -1964,6 +1993,8 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
         | Op::ConnectRepo { .. }
+        | Op::LinkGit { .. }
+        | Op::ArchiveGitLink { .. }
         | Op::CreateCycle { .. }
         | Op::CreateChannel { .. }
         | Op::UpdateChannel { .. }
@@ -2014,7 +2045,9 @@ fn view_open(model: &client::Model, id: domain::ViewId) -> bool {
 fn milestone_there(model: &client::Model, op: &Op) -> bool {
     match op {
         Op::SetMilestoneTarget { id, .. } => model.milestone(*id).is_some_and(|m| !m.archived),
-        Op::UpdateMilestone { id, .. } => model.milestone(*id).is_some(),
+        Op::UpdateMilestone { id, patch } => {
+            (model.milestone(*id)).is_some_and(|m| !m.archived || patch.archived == Some(false))
+        }
         _ => false,
     }
 }
@@ -2227,6 +2260,7 @@ impl Render for Workspace {
             .text_color(p.text)
             .text_size(px(13.))
             .font_family(theme::FONT)
+            .child(crate::glide::wheel())
             .children(title_bar)
             .children(whole.flatten())
             .children((!full).then(|| self.beside(sidebar, window, cx)))

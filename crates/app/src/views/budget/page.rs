@@ -314,7 +314,7 @@ pub(in crate::views) fn render(
             width,
             [
                 chart.into_any_element(),
-                motion::rise_over("budget-people-in", people, 50, 300).into_any_element(),
+                motion::rise_over("budget-people-in", people, 50, motion::RISE).into_any_element(),
             ],
         ),
         None => div().child(chart),
@@ -330,11 +330,11 @@ pub(in crate::views) fn render(
         );
         (
             billing,
-            motion::rise_over("budget-cards-in", cards, 80, 300),
+            motion::rise_over("budget-cards-in", cards, 80, motion::RISE),
         )
     });
     let (billing, cards) = money.unzip();
-    let figures = motion::rise_over("budget-figures-in", figures, 0, 300);
+    let figures = motion::rise_over("budget-figures-in", figures, 0, motion::RISE);
     let page = div()
         .pt(px(22.))
         .px(px(28.))
@@ -345,7 +345,7 @@ pub(in crate::views) fn render(
         .child(header)
         .child(figures)
         .children(start)
-        .child(motion::rise_over("budget-weeks-in", first, 0, 300))
+        .child(motion::rise_over("budget-weeks-in", first, 0, motion::RISE))
         .children(billing)
         .children(cards);
     Some(

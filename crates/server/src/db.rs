@@ -5,18 +5,19 @@ use std::time::Duration;
 use domain::{
     Actor, AttachmentId, CommentId, CycleId, Day, Filter, GitLinkId, Grouping, Health,
     InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkRule, LinkedMoves,
-    MembershipStatus, MilestoneId, MilestoneKind, NotificationId, Order, Permission, PlanItem,
-    Priority, ProjectId, ProjectRole, Reaction, RecurringId, RepoId, Rights, RoleId, RoleKind,
-    SortKey, StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId,
-    WorkspaceId, WorkspaceRole,
+    MembershipStatus, MilestoneId, MilestoneKind, NotificationId, Order, Permission, PictureId,
+    PlanItem, Priority, ProjectId, ProjectRole, Reaction, RecurringId, RepoId, Rights, RoleId,
+    RoleKind, SortKey, StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility,
+    WorkflowStateId, WorkspaceId, WorkspaceRole,
 };
 use protocol::{
-    ActivityField, AttachmentRow, CalendarRow, CommentRow, CycleRow, DayOff, GitKind, GitLinkRow,
-    GitState, InvitationRow, InvitationState, IssueRow, LinkState, MemberRow, MilestoneRow,
-    NotificationKind, NotificationRow, ProjectRow, Provider, RecurringRow, RepoRow, RoleRow, Row,
-    TemplateRow, TimeEntryRow, TimeSource, ViewRow, WebhookKind, WorkspaceRow, encode_row,
+    ActivityField, AttachmentRow, CalendarRow, CommentRow, CycleRow, DayOff, GitChecks, GitKind,
+    GitLinkRow, GitState, InvitationRow, InvitationState, IssueRow, LinkState, MemberRow,
+    MilestoneRow, NotificationKind, NotificationRow, ProjectRow, Provider, RecurringRow, RepoRow,
+    RoleRow, Row, TemplateRow, TimeEntryRow, TimeSource, ViewRow, WebhookKind, WorkspaceRow,
+    encode_row,
 };
-use sqlx::{PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
+use sqlx::{PgExecutor, PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
 use uuid::Uuid;
 
 const POOL_SIZE: u32 = 20;
@@ -274,8 +275,9 @@ pub(crate) async fn begin_job(pool: &PgPool, workspace: WorkspaceId) -> Result<T
     Ok(pool.begin_with(sqlx::AssertSqlSafe(begin)).await?)
 }
 
-/// A transaction in `workspace` for what is in files: like [`begin_job`], but each query sees what
-/// was committed before it, so two that enter the same content wait for each other.
+/// A transaction in `workspace` like [`begin_job`], but each query sees what was committed before
+/// it: two that enter the content of the same file, or one that adds to a queue its job is about to
+/// leave, wait for each other.
 pub(crate) async fn begin_files(pool: &PgPool, workspace: WorkspaceId) -> Result<Tx, DbError> {
     let begin = format!(
         "BEGIN; SELECT set_config('lock_timeout', '10s', true), \
@@ -383,7 +385,7 @@ pub(crate) async fn member_rows(
 ) -> Result<Vec<MemberRow>, DbError> {
     let found = sqlx::query!(
         r#"SELECT m.user_id, u.name, u.email, m.role, m.status, m.can_view_financials, m.lead_id,
-               m.title, m.starts_minute, m.ends_minute, m.week_minutes,
+               m.title, m.starts_minute, m.ends_minute, m.week_minutes, u.picture_id,
                r.id AS role_id, r.kind, r.levels::text AS "levels!",
                NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS "invited!"
            FROM memberships m JOIN users u ON u.id = m.user_id
@@ -413,6 +415,7 @@ pub(crate) async fn member_rows(
                 starts: member.starts_minute.map(minutes).transpose()?,
                 ends: member.ends_minute.map(minutes).transpose()?,
                 week_minutes: minutes(member.week_minutes)?,
+                picture: member.picture_id.map(PictureId::from_uuid),
             })
         })
         .collect()
@@ -477,9 +480,14 @@ pub(crate) async fn acting(
     Ok(member.filter(|_| opens))
 }
 
+/// The number of a workspace's look, as stored.
+pub(crate) fn look(stored: i16) -> Result<u8, DbError> {
+    u8::try_from(stored).map_err(|_| DbError::Stored("look"))
+}
+
 /// The workspace as it streams; row-level security leaves only the transaction's.
 pub(crate) async fn workspace_row(tx: &mut Tx) -> Result<WorkspaceRow, DbError> {
-    let found = sqlx::query!("SELECT name, idle_days, providers FROM workspaces")
+    let found = sqlx::query!("SELECT name, idle_days, providers, picture_id, look FROM workspaces")
         .fetch_one(&mut **tx)
         .await?;
     Ok(WorkspaceRow {
@@ -492,6 +500,8 @@ pub(crate) async fn workspace_row(tx: &mut Tx) -> Result<WorkspaceRow, DbError> 
         providers: (found.providers.iter())
             .map(|stored| provider(stored))
             .collect::<Result<_, _>>()?,
+        picture: found.picture_id.map(PictureId::from_uuid),
+        look: found.look.map(look).transpose()?,
     })
 }
 
@@ -911,6 +921,8 @@ pub(crate) struct GitLinkRecord {
     pub(crate) url: String,
     pub(crate) state: String,
     pub(crate) updated_ms: i64,
+    pub(crate) archived: bool,
+    pub(crate) checks: Option<String>,
 }
 
 impl TryFrom<GitLinkRecord> for GitLinkRow {
@@ -934,8 +946,34 @@ impl TryFrom<GitLinkRecord> for GitLinkRow {
             url: record.url,
             state: git_state(&record.state)?,
             updated_ms: record.updated_ms,
+            archived: record.archived,
+            checks: record.checks.as_deref().map(git_checks).transpose()?,
         })
     }
+}
+
+fn git_checks(checks: &str) -> Result<GitChecks, DbError> {
+    match checks {
+        "running" => Ok(GitChecks::Running),
+        "passed" => Ok(GitChecks::Passed),
+        "failed" => Ok(GitChecks::Failed),
+        _ => Err(DbError::Stored("git link checks")),
+    }
+}
+
+/// One link as it is sent.
+pub(crate) async fn git_link(db: impl PgExecutor<'_>, id: Uuid) -> Result<GitLinkRow, DbError> {
+    let record = sqlx::query_as!(
+        GitLinkRecord,
+        r#"SELECT id, issue_id, project_id, repo_id, kind, external, title, url, state,
+               (extract(epoch FROM updated_at) * 1000)::bigint AS "updated_ms!",
+               archived_at IS NOT NULL AS "archived!", checks
+           FROM git_links WHERE id = $1"#,
+        id
+    )
+    .fetch_one(db)
+    .await?;
+    GitLinkRow::try_from(record)
 }
 
 pub(crate) fn git_state(state: &str) -> Result<GitState, DbError> {

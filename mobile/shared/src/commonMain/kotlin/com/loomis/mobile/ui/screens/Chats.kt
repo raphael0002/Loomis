@@ -75,6 +75,7 @@ import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.WideButton
+import com.loomis.mobile.ui.parts.Written
 import com.loomis.mobile.ui.parts.among
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.first
@@ -444,35 +445,39 @@ internal fun ChannelSheet(onClosed: () -> Unit) {
     var members by remember { mutableStateOf(emptySet<String>()) }
     val sending = rememberOnce()
     val focus = remember { FocusRequester() }
-    Sheet("New channel", onClosed) { close ->
-        fun create() {
-            if (name.isBlank()) return actions.refuse("Give the channel a name first")
-            sending.send(Call.CreateChannel(name, private, members.toList(), voice)) { reply ->
-                haptics.confirm()
-                close()
-                reply.read(String.serializer())?.let { go.chat(it) }
-            }
-        }
-        LaunchedEffect(Unit) { focus.requestFocus() }
-        Form({ MainButton("Create channel", ::create, enabled = !sending.busy) }) {
-            Plain(name, { name = channelText(it) }, "What is it about?", type(22f, Medium, -0.02f), Modifier.focusRequester(focus), onDone = ::create)
-            Group("Who is in it") {
-                val people = data?.people.orEmpty().map { it.person }
-                people.forEach { person ->
-                    val on = person.id in members
-                    ChipButton(person.among(people), on, { members = if (on) members - person.id else members + person.id })
+    var made by remember { mutableStateOf(false) }
+    Written({ !made && name.isNotBlank() }, onClosed) { closed ->
+        Sheet("New channel", closed) { close ->
+            fun create() {
+                if (name.isBlank()) return actions.refuse("Give the channel a name first")
+                sending.send(Call.CreateChannel(name, private, members.toList(), voice)) { reply ->
+                    haptics.confirm()
+                    made = true
+                    close()
+                    reply.read(String.serializer())?.let { go.chat(it) }
                 }
             }
-            Column(Modifier.layoutOut(12.dp)) {
-                if (data?.voice == true) {
-                    SheetRow("Voice channel", "For calls, with a chat beside them", turned = voice) {
-                        haptics.toggle(!voice)
-                        voice = !voice
+            LaunchedEffect(Unit) { focus.requestFocus() }
+            Form({ MainButton("Create channel", ::create, enabled = !sending.busy) }) {
+                Plain(name, { name = channelText(it) }, "What is it about?", type(22f, Medium, -0.02f), Modifier.focusRequester(focus), onDone = ::create)
+                Group("Who is in it") {
+                    val people = data?.people.orEmpty().map { it.person }
+                    people.forEach { person ->
+                        val on = person.id in members
+                        ChipButton(person.among(people), on, { members = if (on) members - person.id else members + person.id })
                     }
                 }
-                SheetRow("Private", "Only the people in it can find and read it", turned = private) {
-                    haptics.toggle(!private)
-                    private = !private
+                Column(Modifier.layoutOut(12.dp)) {
+                    if (data?.voice == true) {
+                        SheetRow("Voice channel", "For calls, with a chat beside them", turned = voice) {
+                            haptics.toggle(!voice)
+                            voice = !voice
+                        }
+                    }
+                    SheetRow("Private", "Only the people in it can find and read it", turned = private) {
+                        haptics.toggle(!private)
+                        private = !private
+                    }
                 }
             }
         }

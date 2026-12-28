@@ -2,9 +2,9 @@
 use domain::{
     Approval, AttachmentId, Calendar, CommentId, CycleId, Day, ExpenseId, Filter, GitLinkId,
     Grouping, Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkRule,
-    LinkedMoves, MembershipStatus, MilestoneId, MilestoneKind, NotificationId, Order, PlanItem,
-    Priority, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights, RoleId,
-    RoleKind, SortKey, StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility,
+    LinkedMoves, MembershipStatus, MilestoneId, MilestoneKind, NotificationId, Order, PictureId,
+    PlanItem, Priority, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights,
+    RoleId, RoleKind, SortKey, StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility,
     WebhookId, WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
@@ -248,6 +248,9 @@ pub struct MemberRow {
     /// The hours they agreed to work a week, in minutes.
     #[serde(default = "usual_week")]
     pub week_minutes: u16,
+    /// Their picture; without one they are shown by their initials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<PictureId>,
 }
 
 /// The agreed week of someone nobody set another for: 40 hours.
@@ -618,6 +621,23 @@ pub struct GitLinkRow {
     pub state: GitState,
     /// Server time of the last event, milliseconds since 1970.
     pub updated_ms: i64,
+    /// Taken away from the issue by a person.
+    #[serde(default)]
+    pub archived: bool,
+    /// How the checks on a pull request's newest commit stand; `None` until one is heard of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<GitChecks>,
+}
+
+/// How the checks on a pull request stand, all taken together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GitChecks {
+    Running,
+    Passed,
+    Failed,
+    /// A state from a newer server.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What a git link points at.
@@ -742,6 +762,11 @@ pub struct WorkspaceRow {
     pub idle_days: Option<u16>,
     /// The sign-in methods that open it; never empty.
     pub providers: Vec<Provider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<PictureId>,
+    /// The number of its look, which is shown when it has no picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<u8>,
 }
 
 /// An IANA name such as `Asia/Karachi`.

@@ -36,7 +36,10 @@ use crate::{
     calls, db,
     files::{self, FileStore, Signer},
     limit::{self, Limiter},
+    mail::escape,
     notices,
+    pages::{self, page},
+    pictures,
     push::{self, Firebase},
     status,
     sync::{Connection, Hub},
@@ -44,10 +47,6 @@ use crate::{
     voice::{self, LiveKit},
 };
 
-/// A page's button; with the class `press` it follows the light or dark theme.
-const BUTTON: &str = "display:inline-block;font:inherit;font-weight:600;background:#0A0A0B;\
-     color:#FFFFFF;border:0;padding:10px 18px;border-radius:8px;text-decoration:none;\
-     cursor:pointer";
 /// The largest form a page sends: one address.
 const JOIN_MAX_BYTES: usize = 4 * 1024;
 
@@ -252,6 +251,19 @@ fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
             get(crate::people::person),
         )
         .route("/workspaces", post(crate::settings::create_workspace))
+        .route(
+            "/me/picture",
+            put(pictures::set_mine).delete(pictures::remove_mine),
+        )
+        .route("/pictures/{id}", get(pictures::picture))
+        .route(
+            "/workspaces/{workspace}/picture",
+            put(pictures::set_workspace),
+        )
+        .route(
+            "/workspaces/{workspace}/look/{look}",
+            put(pictures::set_look),
+        )
         .route("/sessions", get(crate::settings::sessions))
         .route("/sessions/{id}", delete(crate::settings::end_session))
         .route(
@@ -503,24 +515,20 @@ async fn me(State(state): State<AppState>, session: Authenticated) -> Result<Jso
 
 /// Opens an invite link: says how to join, or asks someone who is in another workspace already.
 /// Opening it changes nothing, as mail scanners do it too.
-async fn invite_link(State(state): State<AppState>, Path(token): Path<String>) -> Response {
-    match opened_invite(&state, &token).await {
-        Ok(Some((workspace, email, joins))) => {
-            let (workspace, email) = (crate::mail::escape(&workspace), crate::mail::escape(&email));
-            let body = if joins {
-                format!(
-                    r#"<form method="post">
-  <p style="margin:0 0 16px">You will join {workspace} as <strong>{email}</strong>.</p>
-  <button class="press" style="{BUTTON}">Join {workspace}</button>
-</form>"#
-                )
-            } else {
-                format!(
-                    "Open Loomis and sign in with <strong>{email}</strong> to join {workspace}."
-                )
-            };
-            page(StatusCode::OK, "Your invite is ready", &body)
-        }
+async fn invite_link(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let found = async {
+        let Some(linked) = crate::invite::opened_invite(&state.pool, &token).await? else {
+            return Ok(None);
+        };
+        let joins = crate::invite::joins_here(&state.pool, &linked.email).await?;
+        Ok(Some((linked, joins.is_some())))
+    };
+    match found.await {
+        Ok(Some((linked, joins))) => pages::invite(&linked, joins, &headers),
         Ok(None) => unusable_invite(),
         Err(error) => failed(&error),
     }
@@ -537,17 +545,22 @@ fn unusable_invite() -> Response {
 /// Joins the workspace of an invite link, for someone who is in another one already.
 async fn accept_invite(State(state): State<AppState>, Path(token): Path<String>) -> Response {
     match joined(&state, &token).await {
-        Ok(Some(workspace)) => page(
-            StatusCode::OK,
-            &format!("You are in {workspace}"),
-            "Open Loomis and choose it in the menu at the top left. If Loomis is open, start it again first.",
+        Ok(Some((workspace, name))) => pages::done(
+            &format!("You are in {name}"),
+            &format!(
+                r#"<p>Loomis goes straight to it.</p><a class="press" href="loomis://open/{workspace}/inbox">Open {}</a>"#,
+                escape(&name)
+            ),
         ),
         Ok(None) => unusable_invite(),
         Err(error) => failed(&error),
     }
 }
 
-async fn joined(state: &AppState, token: &str) -> Result<Option<String>, db::DbError> {
+async fn joined(
+    state: &AppState,
+    token: &str,
+) -> Result<Option<(WorkspaceId, String)>, db::DbError> {
     let Some(linked) = crate::invite::by_link(&state.pool, token).await? else {
         return Ok(None);
     };
@@ -555,7 +568,7 @@ async fn joined(state: &AppState, token: &str) -> Result<Option<String>, db::DbE
         return Ok(None);
     };
     crate::invite::accept_link(&state.pool, &state.hub, user, &linked).await?;
-    Ok(Some(linked.name))
+    Ok(Some((linked.workspace, linked.name)))
 }
 
 fn failed(error: &db::DbError) -> Response {
@@ -590,12 +603,8 @@ async fn join_page(State(state): State<AppState>, Path(code): Path<String>) -> R
         StatusCode::OK,
         &format!("Join {workspace}"),
         &format!(
-            r#"<form method="post">
-  <label for="email">Your address at {}</label>
-  <input id="email" name="email" type="email" required maxlength="254" autocomplete="email" style="display:block;box-sizing:border-box;width:100%;margin:8px 0 16px;padding:10px 12px;font:inherit;border:1px solid #A1A1AA;border-radius:8px">
-  <button class="press" style="{BUTTON}">Mail me an invitation</button>
-</form>"#,
-            crate::mail::escape(&domain)
+            r#"<p>An invitation comes to your work address.</p><form method="post" style="margin-top:20px"><label for="email">Your address at {}</label><input class="field" id="email" name="email" type="email" required maxlength="254" autocomplete="email" autofocus><button class="press">Mail me an invitation</button></form>"#,
+            escape(&domain)
         ),
     )
 }
@@ -623,57 +632,14 @@ async fn ask_to_join(
             tracing::warn!(%error, "asking to join failed");
         }
     });
-    page(
-        StatusCode::OK,
+    pages::done(
         "Check your mail",
         &format!(
             "If you gave an address at {} that is not in {} yet, an invitation is on its way to it.",
-            crate::mail::escape(&domain),
-            crate::mail::escape(&workspace)
+            escape(&domain),
+            escape(&workspace)
         ),
     )
-}
-
-/// The workspace and email of a live invite token and whether its person joins on its page, marking
-/// it opened; `None` for an unknown or expired one.
-async fn opened_invite(
-    state: &AppState,
-    token: &str,
-) -> Result<Option<(String, String, bool)>, db::DbError> {
-    if let Some(found) = crate::invite::by_link(&state.pool, token).await? {
-        let joins = crate::invite::joins_here(&state.pool, &found.email).await?;
-        return Ok(Some((found.name, found.email, joins.is_some())));
-    }
-    // Links from before invitations were their own table.
-    let hash = auth::hash_token(token);
-    let found = sqlx::query!(
-        r#"SELECT workspace_id, user_id, expires_at <= now() AS "expired!"
-           FROM invite_tokens WHERE token_hash = $1"#,
-        &hash
-    )
-    .fetch_optional(&state.pool)
-    .await?;
-    let Some(found) = found else {
-        return Ok(None);
-    };
-    if found.expired {
-        return Ok(None);
-    }
-    let mut tx = db::begin_read(&state.pool, WorkspaceId::from_uuid(found.workspace_id)).await?;
-    let workspace = sqlx::query_scalar!("SELECT name FROM workspaces")
-        .fetch_one(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    let email = sqlx::query_scalar!("SELECT email FROM users WHERE id = $1", found.user_id)
-        .fetch_one(&state.pool)
-        .await?;
-    sqlx::query!(
-        "UPDATE invite_tokens SET opened_at = COALESCE(opened_at, now()) WHERE token_hash = $1",
-        &hash
-    )
-    .execute(&state.pool)
-    .await?;
-    Ok(Some((workspace, email, false)))
 }
 
 /// Where an email's button leads: opens `what`, a task's number, `inbox`, `chat`,
@@ -694,9 +660,7 @@ async fn open_page(Path((workspace, what)): Path<(WorkspaceId, String)>) -> Resp
         }
     };
     let body = format!(
-        r#"<p style="margin:0 0 20px">It opens in the Loomis app on this device.</p>
-<a class="press" href="loomis://open/{workspace}/{what}" style="{BUTTON}">Open in Loomis</a>
-<p style="margin:20px 0 0;font-size:13px">Nothing happens? Open Loomis yourself: it is in your Inbox.</p>"#
+        r#"<p>It opens in the Loomis app on this device.</p><a class="press" href="loomis://open/{workspace}/{what}">Open in Loomis</a><p class="last">Nothing happens? Open Loomis yourself: it is in your Inbox.</p>"#
     );
     page(StatusCode::OK, &named, &body)
 }
@@ -742,15 +706,13 @@ async fn email_page(
         .map(|(id, label, on)| {
             let on = if *on { " checked" } else { "" };
             format!(
-                r#"<label style="display:block;padding:8px 0"><input type="checkbox" name="{id}"{on} style="margin:0 10px 0 0">{label}</label>"#
+                r#"<label class="choice">{label}<input type="checkbox" name="{id}"{on}></label>"#
             )
         })
         .collect();
     let body = format!(
-        r#"<p style="margin:0 0 12px">From {name}, when you have not read something in the app within {minutes} minutes.</p>
-<form method="post"><input type="hidden" name="chosen" value="1">{boxes}
-<button class="press" style="{BUTTON};margin-top:12px">Save</button></form>"#,
-        name = crate::mail::escape(&name),
+        r#"<p>From {name}, when you have not read something in the app within {minutes} minutes.</p><form method="post" style="margin-top:16px"><input type="hidden" name="chosen" value="1">{boxes}<button class="press">Save</button></form>"#,
+        name = escape(&name),
         boxes = boxes.concat(),
         minutes = domain::MAIL_AFTER_MINUTES,
     );
@@ -782,8 +744,7 @@ async fn email_chosen(
         Ok(true)
     };
     match saved.await {
-        Ok(true) => page(
-            StatusCode::OK,
+        Ok(true) => pages::done(
             "Saved",
             "You can change it again from this page, or in Loomis under Settings.",
         ),
@@ -798,36 +759,6 @@ fn unusable_email() -> Response {
         "This link is not valid",
         "Choose what you get by email in Loomis, under Settings.",
     )
-}
-
-/// A small page in the app's colours, light or dark; `body` is already escaped HTML.
-fn page(status: StatusCode, title: &str, body: &str) -> Response {
-    let html = format!(
-        r#"<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><style>{sheet}</style></head>
-<body class="page" style="margin:0;padding:16px;background:#F4F4F5;{font}">
-  <main class="sheet" style="max-width:440px;box-sizing:border-box;margin:12vh auto 0;background:#FFFFFF;border:1px solid #E4E4E7;border-radius:14px;padding:32px">
-    <div class="ink" style="font-size:15px;font-weight:600;color:#0A0A0B">Loomis</div>
-    <h1 class="ink" style="font-size:22px;line-height:30px;font-weight:600;margin:20px 0 8px;color:#0A0A0B">{title}</h1>
-    <div class="soft" style="font-size:15px;line-height:23px;color:#52525B">{body}</div>
-  </main>
-</body></html>"#,
-        title = crate::mail::escape(title),
-        sheet = crate::mail::SHEET,
-        font = crate::mail::FONT,
-    );
-    let headers = [
-        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-        (
-            header::CONTENT_SECURITY_POLICY,
-            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; \
-             frame-ancestors 'none'",
-        ),
-        // The address holds the link's secret.
-        (header::REFERRER_POLICY, "no-referrer"),
-        (header::CACHE_CONTROL, "no-store"),
-    ];
-    (status, headers, html).into_response()
 }
 
 #[derive(Deserialize)]

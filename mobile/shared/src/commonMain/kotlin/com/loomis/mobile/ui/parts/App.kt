@@ -11,6 +11,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Loomis
@@ -66,11 +68,26 @@ interface Phone {
     fun photo(then: (Picked) -> Unit)
     fun file(then: (Picked) -> Unit)
 
+    /** One of the phone's own pictures. */
+    fun picture(then: (Picked) -> Unit)
+
+    /** Opens the picture at [path] the right way up, its longer side at most [most]; null for anything else. */
+    suspend fun read(path: String, most: Int): ImageBitmap?
+
+    /** Writes [part] of [picture] as a small file of its own; null when there is no room for it. */
+    suspend fun cut(picture: ImageBitmap, part: IntRect): String?
+
     /** The page behind the phone's own bars is dark, whatever the look. */
     fun lightBars(on: Boolean)
 
     /** Asks for the microphone. Who [insist]s is shown where to allow it once the phone does not ask any more. */
     fun microphone(insist: Boolean = false, then: (Boolean) -> Unit)
+
+    /** Asks for the camera, and shows where to allow it once the phone does not ask any more. */
+    fun camera(then: (Boolean) -> Unit)
+
+    /** The phone's own question whether its screen may be shared. A yes is good for one time. */
+    fun screen(then: (Boolean) -> Unit)
 
     /** Null where this app has no way to get them. */
     val alerts: Alerts?

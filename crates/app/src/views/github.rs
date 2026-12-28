@@ -146,6 +146,7 @@ impl Workspace {
                 connect: cx.focus_handle().tab_stop(true),
                 _search: searched,
             });
+            self.renew_hooks();
         }
         if let Some(screen) = &self.github
             && !screen.focus.contains_focused(window, cx)

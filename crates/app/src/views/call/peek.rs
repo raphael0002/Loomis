@@ -15,7 +15,7 @@ use crate::{
     motion,
     scale::px,
     theme::{Palette, initials},
-    ui::tokens,
+    ui::{pictures, tokens},
 };
 
 const SHOWN: Duration = Duration::from_secs(5);
@@ -144,7 +144,13 @@ fn card(
                 .justify_center()
                 .text_size(px(10.))
                 .text_color(ink)
-                .child(initials(&who.name)),
+                .relative()
+                .child(initials(&who.name))
+                .children(pictures::picture(
+                    who.slot.and_then(|f| f.picture),
+                    26.,
+                    13.,
+                )),
         )
         .child(
             div()

@@ -15,12 +15,13 @@ use client::{
     forget, keep_fresh, keep_put_off, put_off,
 };
 use domain::{
-    AttachmentId, CHAT_FILE_MAX_BYTES, ChannelId, ChosenStatus, MessageId, QUICK_STATUS,
-    STATUS_TEXT_MAX, TYPING_MS, UPDATE_LOOK_EVERY, UserId, WorkspaceId, is_program,
+    AttachmentId, CHAT_FILE_MAX_BYTES, ChannelId, ChosenStatus, MessageId, PictureId, QUICK_STATUS,
+    STATUS_TEXT_MAX, Show, TYPING_MS, UPDATE_LOOK_EVERY, UserId, WORKSPACE_LOOKS, WorkspaceId,
+    can_run_workspace, is_program, workspace_look,
 };
 use protocol::{
     AttachTo, CallAction, EmailChoices, Here, JoinVoice, Me, MessageScope, ModerateCall, Op,
-    Provider, RejectCode, Tokens, WhyNotRung,
+    Provider, RejectCode, ShowInCall, Tokens, WhyNotRung,
 };
 use serde_json::Value;
 use tokio::{
@@ -33,8 +34,9 @@ use uuid::Uuid;
 use crate::{
     mentions::first_name,
     message::{
-        Call, Called, Door, Draft, Emoji, EmojiBook, Event, Link, Looked, Newer, NotRung,
-        OwnStatus, Person, QuickText, Reply, Screen, Session, StatusTexts, WorkspaceChoice,
+        Call, Called, Door, Draft, Emoji, EmojiBook, Event, Link, LookShape, Looked, Mark, Newer,
+        NotRung, OwnStatus, Person, QuickText, Reply, Screen, Session, StatusTexts,
+        WorkspaceChoice,
     },
     parcels::{Parcel, Parcels, State},
     rich::Texts,
@@ -166,6 +168,24 @@ fn done(value: impl serde::Serialize) -> Answer {
     Ok(Done { value, undo: false })
 }
 
+/// Why the server gives no place for a screen or a camera.
+const fn not_shown(show: Show, error: &AuthError) -> &'static str {
+    match (error, show) {
+        (AuthError::Server(409), Show::Screen) => {
+            "Two people share their screen already. One of them has to stop first."
+        }
+        (AuthError::Server(409), Show::Camera) => {
+            "Nine cameras are on already. One of them has to go off first."
+        }
+        (AuthError::Server(403), Show::Screen) => {
+            "You can\u{2019}t share your screen in this call."
+        }
+        (AuthError::Server(403), Show::Camera) => "You can\u{2019}t turn on a camera in this call.",
+        (AuthError::Server(_), _) => "The call did not take it. Try again in a moment.",
+        _ => "You\u{2019}re offline. Try again when you are connected.",
+    }
+}
+
 enum Mail {
     Call(i64, Call),
     Answer(i64, Answer),
@@ -180,7 +200,12 @@ enum Mail {
     /// The numbers say which sign-in or session it is about: one given up is ignored.
     SignedIn(u64, i64, Result<Box<SignedIn>, String>),
     Token(u64, String),
-    Workspaces(u64, Vec<WorkspaceChoice>),
+    /// None when the server was not reached. A call that waits for one of them is answered then.
+    Workspaces(
+        u64,
+        Option<Vec<WorkspaceChoice>>,
+        Option<(i64, WorkspaceId)>,
+    ),
     /// The server was told where to reach the app, and whether that got through.
     Told(u64, Reach, String, bool),
     Ended(u64),
@@ -403,13 +428,23 @@ impl Desk {
                     }
                     account.access = token;
                     // With each one: a token replaced at once is refused the list.
-                    self.load_workspaces();
+                    self.load_workspaces(None);
                     self.tell_reach();
                 }
             }
-            Mail::Workspaces(round, workspaces) => {
-                if let Some(account) = self.account.as_mut().filter(|_| round == self.round) {
+            Mail::Workspaces(round, workspaces, wanted) => {
+                let reached = workspaces.is_some();
+                let account = self.account.as_mut().filter(|_| round == self.round);
+                if let (Some(account), Some(workspaces)) = (account, workspaces) {
                     account.workspaces = workspaces;
+                }
+                if let Some((id, to)) = wanted {
+                    let answer = if reached {
+                        self.switch(to)
+                    } else {
+                        Err("Loomis could not look for that workspace. Check your connection and try again.".into())
+                    };
+                    self.answer(id, answer);
                 }
             }
             Mail::Told(round, reach, access, got) => {
@@ -498,6 +533,7 @@ impl Desk {
         let here = WorkspaceChoice {
             id: last.workspace,
             name: last.workspace_name.clone(),
+            mark: Mark::of(last.workspace, None, None),
         };
         self.enter(site, last.user, String::new(), vec![here], (refresh, 0));
         if let Err(error) = self.open(last) {
@@ -643,7 +679,8 @@ impl Desk {
         Ok(())
     }
 
-    fn load_workspaces(&self) {
+    /// Reads again which workspaces this person is in, and opens the one that is `wanted`.
+    fn load_workspaces(&self, wanted: Option<(i64, WorkspaceId)>) {
         let Some(account) = &self.account else {
             return;
         };
@@ -651,9 +688,8 @@ impl Desk {
         let (mail, round) = (self.mail.clone(), self.round);
         self.runtime.spawn(async move {
             // Offline, the switcher shows what it knew.
-            if let Ok(me) = site.auth.me(&access).await {
-                let _ = mail.send(Mail::Workspaces(round, choices(&me)));
-            }
+            let workspaces = site.auth.me(&access).await.ok().map(|me| choices(&me));
+            let _ = mail.send(Mail::Workspaces(round, workspaces, wanted));
         });
     }
 
@@ -926,6 +962,7 @@ impl Desk {
                 }
                 Some(Ok(DONE))
             }
+            Call::Looks => Some(done(looks())),
             Call::SetStatus { status } => Some(self.set_status(status)),
             Call::Push { token } => {
                 self.reach = Some(token.map_or(Reach::Nowhere, Reach::At));
@@ -961,6 +998,11 @@ impl Desk {
             Call::RetryFile { id } => Some(self.retry_file(id)),
             Call::CancelFile { id } => Some(self.cancel_file(id)),
             Call::FileLink { id: file } => self.file_link(id, file).err().map(Err),
+            // Joined on the page of an invitation, this phone has not heard of it yet.
+            Call::SwitchWorkspace { id: to } if self.unknown(to) => {
+                self.load_workspaces(Some((id, to)));
+                None
+            }
             Call::Email { choices } => self.email(id, choices).err().map(Err),
             call @ (Call::Ring { .. }
             | Call::CallPeople { .. }
@@ -968,13 +1010,63 @@ impl Desk {
             | Call::AnswerRing { .. }
             | Call::DeclineElsewhere { .. }) => self.ring(id, call).err().map(Err),
             Call::JoinCall { channel } => self.join_call(id, channel).err().map(Err),
+            Call::Show { channel, show, on } => self.show(id, channel, show, on).err().map(Err),
             Call::ModerateCall {
                 channel,
                 user,
                 action,
             } => self.moderate(id, channel, user, action).err().map(Err),
+            Call::Picture { id: picture } => self.find_picture(id, picture).err().map(Err),
+            call @ (Call::SetPicture { .. } | Call::RemovePicture | Call::SetLook { .. }) => {
+                self.dress(id, call).err().map(Err)
+            }
             other => Some(self.act(other)),
         }
+    }
+
+    fn find_picture(&self, id: i64, picture: PictureId) -> Result<(), String> {
+        let engine = &self.live.as_ref().ok_or(SIGN_IN)?.engine;
+        self.await_answer(id, engine.picture_file(picture), |place| match place {
+            Ok(place) => done(place),
+            Err(_) => Err(NO_ANSWER.into()),
+        });
+        Ok(())
+    }
+
+    /// Changes this person's picture, or what stands for the workspace. The change comes back to
+    /// every screen through sync.
+    fn dress(&self, id: i64, call: Call) -> Result<(), String> {
+        let engine = &self.live.as_ref().ok_or(SIGN_IN)?.engine;
+        let asked = engine.ask(async move |auth, token, workspace| match call {
+            Call::SetPicture {
+                workspace: ours,
+                path,
+            } => {
+                let bytes = tokio::fs::read(path).await?;
+                if ours {
+                    auth.set_workspace_picture(&token, workspace, bytes).await
+                } else {
+                    auth.set_my_picture(&token, bytes).await
+                }
+            }
+            Call::SetLook { look } => auth.set_workspace_look(&token, workspace, look).await,
+            _ => auth.remove_my_picture(&token).await,
+        });
+        self.await_answer(id, asked, |got| {
+            let error = match got {
+                Ok(()) => return Ok(DONE),
+                Err(AuthError::Server(403)) => "Only owners and admins change this.",
+                Err(AuthError::Server(404 | 405)) => {
+                    "Your Loomis server is too old for pictures. Ask for an update."
+                }
+                Err(AuthError::Server(400 | 413 | 415 | 422) | AuthError::Io(_)) => {
+                    "This picture cannot be used. Try another one."
+                }
+                Err(_) => "You\u{2019}re offline. Nothing was changed.",
+            };
+            Err(error.into())
+        });
+        Ok(())
     }
 
     fn providers(&self, id: i64, server: &str) -> Result<(), String> {
@@ -1073,6 +1165,24 @@ impl Desk {
                 Err(AuthError::Server(_)) => Door::Off,
                 Err(_) => Door::Offline,
             })
+        });
+        Ok(())
+    }
+
+    fn show(&self, id: i64, channel: ChannelId, show: Show, on: bool) -> Result<(), String> {
+        let engine = &self.live.as_ref().ok_or(SIGN_IN)?.engine;
+        let asked = engine.ask(async move |auth, token, workspace| {
+            let ask = ShowInCall {
+                workspace,
+                channel,
+                show,
+                on,
+            };
+            auth.show_in_call(&token, ask).await
+        });
+        self.await_answer(id, asked, move |got| match got {
+            Ok(()) => Ok(DONE),
+            Err(error) => Err(not_shown(show, &error).into()),
         });
         Ok(())
     }
@@ -1356,6 +1466,19 @@ impl Desk {
         Ok(())
     }
 
+    /// Answers with the new milestone, if the plan is one.
+    fn make_plan(&mut self, ops: Vec<Op>) -> Answer {
+        let made = ops.iter().find_map(|op| match op {
+            Op::CreateMilestone { id, .. } => Some(*id),
+            _ => None,
+        });
+        let Done { undo, .. } = self.edit(ops)?;
+        Ok(Done {
+            undo,
+            ..done(made)?
+        })
+    }
+
     /// The calls that need an open workspace.
     fn act(&mut self, call: Call) -> Answer {
         let live = self.live.as_ref().ok_or(SIGN_IN)?;
@@ -1438,6 +1561,10 @@ impl Desk {
                 self.mutate(vec![op])?;
                 done(id)
             }
+            call @ Call::MakePlan { .. } => {
+                let ops = ops(&live.engine, call)?;
+                self.make_plan(ops)
+            }
             call @ (Call::LoadOlderMessages { .. }
             | Call::Typing { .. }
             | Call::FindMessage { .. }
@@ -1467,6 +1594,12 @@ impl Desk {
             live.engine.used_emoji(emoji);
         }
         self.edit(ops)
+    }
+
+    /// Someone is signed in, and it is none of the workspaces they were in when last asked.
+    fn unknown(&self, to: WorkspaceId) -> bool {
+        let account = self.account.as_ref();
+        account.is_some_and(|account| account.workspaces.iter().all(|space| space.id != to))
     }
 
     fn switch(&mut self, to: WorkspaceId) -> Answer {
@@ -1550,6 +1683,18 @@ const fn whereabouts(away: bool) -> Here {
     if away { Here::IN_POCKET } else { Here::ACTIVE }
 }
 
+fn looks() -> Vec<LookShape> {
+    (0..WORKSPACE_LOOKS)
+        .filter_map(workspace_look)
+        .map(|look| LookShape {
+            from: look.ground.0,
+            to: look.ground.1,
+            back: look.back,
+            front: look.front,
+        })
+        .collect()
+}
+
 fn session(live: &Live, account: &Account, view: &View) -> Session {
     let inbox = view.inbox();
     // A mention counts with its chat.
@@ -1557,7 +1702,9 @@ fn session(live: &Live, account: &Account, view: &View) -> Session {
     let elsewhere = new.filter(|item| item.message.is_none()).count();
     let status = *live.engine.watch().borrow();
     let model = view.model;
-    let name = model.workspace().map(|row| row.name.clone());
+    let row = model.workspace();
+    let name = row.map(|row| row.name.clone());
+    let picture = row.and_then(|row| row.picture);
     let quick = QUICK_STATUS.map(|(text, minutes)| QuickText {
         text: text.to_owned(),
         minutes,
@@ -1566,12 +1713,21 @@ fn session(live: &Live, account: &Account, view: &View) -> Session {
         server: account.site.server.clone(),
         workspace: live.engine.workspace(),
         workspace_name: name.unwrap_or_else(|| live.last.workspace_name.clone()),
-        me: view.person(model.me()).unwrap_or(Person {
+        mark: Mark::of(
+            live.engine.workspace(),
+            picture,
+            row.and_then(|row| row.look),
+        ),
+        dresses: model
+            .actor(None)
+            .is_some_and(|actor| can_run_workspace(&actor)),
+        me: Box::new(view.person(model.me()).unwrap_or(Person {
             id: live.last.user,
             name: live.last.user_name.clone(),
             slot: 0,
+            picture: None,
             presence: model.presence(model.me()),
-        }),
+        })),
         status: model.chosen_status().into(),
         status_texts: Box::new(StatusTexts {
             longest: STATUS_TEXT_MAX,
@@ -1733,6 +1889,7 @@ fn choices(me: &Me) -> Vec<WorkspaceChoice> {
         .map(|space| WorkspaceChoice {
             id: space.id,
             name: space.name.clone(),
+            mark: Mark::of(space.id, space.picture, space.look),
         })
         .collect()
 }

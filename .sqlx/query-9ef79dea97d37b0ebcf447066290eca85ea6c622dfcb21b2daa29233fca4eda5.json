@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT m.user_id, u.name, u.email, m.role, m.status, m.can_view_financials, m.lead_id,\n               m.title, m.starts_minute, m.ends_minute, m.week_minutes,\n               r.id AS role_id, r.kind, r.levels::text AS \"levels!\",\n               NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS \"invited!\"\n           FROM memberships m JOIN users u ON u.id = m.user_id\n           JOIN roles r ON r.workspace_id = m.workspace_id\n               AND (r.id = m.role_id OR (m.role_id IS NULL AND r.kind = m.role))\n           WHERE $1::uuid IS NULL OR m.user_id = $1 ORDER BY m.created_at",
+  "query": "SELECT m.user_id, u.name, u.email, m.role, m.status, m.can_view_financials, m.lead_id,\n               m.title, m.starts_minute, m.ends_minute, m.week_minutes, u.picture_id,\n               r.id AS role_id, r.kind, r.levels::text AS \"levels!\",\n               NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS \"invited!\"\n           FROM memberships m JOIN users u ON u.id = m.user_id\n           JOIN roles r ON r.workspace_id = m.workspace_id\n               AND (r.id = m.role_id OR (m.role_id IS NULL AND r.kind = m.role))\n           WHERE $1::uuid IS NULL OR m.user_id = $1 ORDER BY m.created_at",
   "describe": {
     "columns": [
       {
@@ -126,6 +126,17 @@
       },
       {
         "ordinal": 11,
+        "name": "picture_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "picture_id"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
         "name": "role_id",
         "type_info": "Uuid",
         "origin": {
@@ -136,7 +147,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "kind",
         "type_info": "Text",
         "origin": {
@@ -147,13 +158,13 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "levels!",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "invited!",
         "type_info": "Bool",
         "origin": "Expression"
@@ -176,11 +187,12 @@
       true,
       true,
       false,
+      true,
       false,
       false,
       null,
       null
     ]
   },
-  "hash": "4357231bdccb04687b9c234240f77ade9b03fadc7874f5858b425adc368af5b5"
+  "hash": "9ef79dea97d37b0ebcf447066290eca85ea6c622dfcb21b2daa29233fca4eda5"
 }

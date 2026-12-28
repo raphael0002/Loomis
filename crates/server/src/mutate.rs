@@ -356,7 +356,10 @@ impl Write {
             Op::SetProjectDates { .. } | Op::UpdateProject { .. } | Op::ArchiveProject { .. } => {
                 self.project_op(op).await
             }
-            Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => self.github_op(op).await,
+            Op::ConnectRepo { .. }
+            | Op::ArchiveRepo { .. }
+            | Op::LinkGit { .. }
+            | Op::ArchiveGitLink { .. } => self.github_op(op).await,
             Op::CreateCycle { .. }
             | Op::ArchiveCycle { .. }
             | Op::UpdateCycle { .. }

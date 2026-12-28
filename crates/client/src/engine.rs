@@ -16,8 +16,8 @@ use std::{
 };
 
 use domain::{
-    AttachmentId, ChannelId, ChosenStatus, CommentId, IssueId, MessageId, RepoId, UserId,
-    WorkspaceId, attachment_mime, attachment_name,
+    AttachmentId, ChannelId, ChosenStatus, CommentId, IssueId, MessageId, PictureId, RepoId,
+    UserId, WorkspaceId, attachment_mime, attachment_name,
 };
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
@@ -720,6 +720,26 @@ impl Engine {
     pub fn file(&self, id: AttachmentId, part: FilePart) -> Job<Result<Seen, FileError>> {
         self.files
             .job(async move |files| files.part(id, part).await)
+    }
+
+    /// The picture of someone or of a workspace, from this device when it is here.
+    pub fn picture(&self, id: PictureId) -> Asked<Vec<u8>> {
+        let (done, result) = oneshot::channel();
+        let files = self.files.clone();
+        self.files.runtime.spawn(async move {
+            let _ = done.send(files.picture(id).await);
+        });
+        result
+    }
+
+    /// Where that picture lies on this device, once it is here.
+    pub fn picture_file(&self, id: PictureId) -> Asked<PathBuf> {
+        let (done, result) = oneshot::channel();
+        let files = self.files.clone();
+        self.files.runtime.spawn(async move {
+            let _ = done.send(files.picture_file(id).await);
+        });
+        result
     }
 
     pub fn file_details(&self, id: AttachmentId) -> Job<Result<FileDetails, FileError>> {
