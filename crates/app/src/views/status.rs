@@ -792,7 +792,7 @@ fn choices(
             Chosen::AppearOffline,
             Presence::Offline,
             "Appear offline",
-            Some("Nobody sees you here, or what you change".to_owned()),
+            Some("Nobody sees you here, unless you join a call".to_owned()),
         )
         .on_click(set(Chosen::AppearOffline))
         .into_any_element(),

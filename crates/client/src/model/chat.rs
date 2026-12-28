@@ -640,10 +640,13 @@ impl Model {
     }
 
     pub(crate) fn see_voice(&mut self, user: UserId, channel: Option<ChannelId>) {
-        match channel {
+        let was = match channel {
             Some(channel) => self.chat.voices.insert(user, channel),
             None => self.chat.voices.remove(&user),
         };
+        if let Some(left) = was.filter(|was| Some(*was) != channel) {
+            self.chat.ringing.left(left, user);
+        }
         self.chat.calls.placed(self.me, user, channel);
         self.see_alone(crate::now_ms());
     }

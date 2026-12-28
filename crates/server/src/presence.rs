@@ -39,12 +39,12 @@ impl Seen {
     }
 }
 
-/// Which voice channel a person is in, if any. Others hear of none while they appear offline.
+/// Which voice channel a person is in, if any. Others hear of it also while they appear offline:
+/// nobody listens unseen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Talk {
     pub(crate) user: UserId,
     pub(crate) channel: Option<ChannelId>,
-    pub(crate) hidden: bool,
 }
 
 /// What a workspace's sockets are told as it happens; each passes on what its member may know.
@@ -376,8 +376,7 @@ impl Board {
             |(user, person): (&UserId, &Person)| person.chosen.hidden(now_ms).then_some(*user);
         let hidden: HashSet<UserId> = state.people.iter().filter_map(hides).collect();
         for &user in state.hidden.symmetric_difference(&hidden) {
-            let hidden = hidden.contains(&user);
-            self.say(Move::Looks(if hidden {
+            self.say(Move::Looks(if hidden.contains(&user) {
                 Seen {
                     user,
                     viewing: None,
@@ -385,16 +384,6 @@ impl Board {
             } else {
                 state.looks_at(user)
             }));
-            let channel = state.calls.talkers.get(&user).map(|talker| talker.channel);
-            self.say(Move::Talks(Talk {
-                user,
-                channel,
-                hidden,
-            }));
-            if let Some(channel) = channel {
-                self.say(Move::How(user));
-                self.say(Move::Call(channel));
-            }
         }
         state.hidden = hidden;
     }
@@ -508,7 +497,6 @@ impl Board {
             self.say(Move::Talks(Talk {
                 user,
                 channel: Some(channel),
-                hidden: state.hidden.contains(&user),
             }));
         }
         self.say(Move::How(user));
@@ -526,7 +514,6 @@ impl Board {
         self.say(Move::Talks(Talk {
             user,
             channel: None,
-            hidden: state.hidden.contains(&user),
         }));
         self.say(Move::Call(channel));
     }
@@ -620,7 +607,6 @@ impl Board {
                 let talk = Talk {
                     user,
                     channel: Some(talker.channel),
-                    hidden: state.hidden.contains(&user),
                 };
                 (user, talk)
             })
@@ -667,21 +653,13 @@ impl Board {
         })
     }
 
-    /// The calls that go on now, or `only` one channel's, as `reader` may know of them: not of one
-    /// where everyone else appears offline.
-    pub(crate) fn calls(&self, only: Option<ChannelId>, reader: Option<UserId>) -> Vec<CallNow> {
+    /// The calls that go on now, or `only` one channel's.
+    pub(crate) fn calls(&self, only: Option<ChannelId>) -> Vec<CallNow> {
         let state = self.state();
-        let known = |channel| {
-            let mut talkers = state.calls.talkers.iter();
-            talkers.any(|(user, talker)| {
-                let hidden = reader.is_some_and(|me| me != *user) && state.hidden.contains(user);
-                talker.channel == channel && !hidden
-            })
-        };
         let going = state.calls.going.iter();
         going
             .filter(|&(&channel, call)| {
-                call.lost.is_none() && only.is_none_or(|only| only == channel) && known(channel)
+                call.lost.is_none() && only.is_none_or(|only| only == channel)
             })
             .map(|(&channel, call)| CallNow {
                 channel,

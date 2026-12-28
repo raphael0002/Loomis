@@ -395,7 +395,7 @@ impl Hub {
 
     /// When the call that goes on in a channel began.
     pub(crate) fn began(&self, workspace: WorkspaceId, channel: ChannelId) -> Option<i64> {
-        let calls = self.channel(workspace).presence.calls(Some(channel), None);
+        let calls = self.channel(workspace).presence.calls(Some(channel));
         calls.first()?.began_ms
     }
 
@@ -1043,14 +1043,9 @@ impl Connection {
     async fn relay_voice(
         &mut self,
         socket: &mut WebSocket,
-        Talk {
-            user,
-            channel,
-            hidden,
-        }: Talk,
+        Talk { user, channel }: Talk,
     ) -> Result<(), SyncError> {
-        let told = !hidden || user == self.user;
-        let channel = channel.filter(|&channel| told && self.view.sees_channel(channel));
+        let channel = channel.filter(|&channel| self.view.sees_channel(channel));
         if self.cursor.is_none() || self.voices.get(&user).copied() == channel {
             return Ok(());
         }
@@ -1085,7 +1080,7 @@ impl Connection {
         channel: ChannelId,
     ) -> Result<(), SyncError> {
         let now = (self.hub.channel(self.workspace).presence)
-            .calls(Some(channel), Some(self.user))
+            .calls(Some(channel))
             .pop()
             .filter(|_| self.view.sees_channel(channel));
         if self.cursor.is_none() || self.calls.get(&channel) == now.as_ref() {
@@ -1258,12 +1253,11 @@ impl Connection {
             let talk = talking.get(&user).copied().unwrap_or(Talk {
                 user,
                 channel: None,
-                hidden: false,
             });
             self.relay_voice(socket, talk).await?;
             self.relay_how(socket, user).await?;
         }
-        let going = channel.presence.calls(None, Some(self.user));
+        let going = channel.presence.calls(None);
         let going = going.into_iter().map(|call| call.channel);
         let known: HashSet<_> = self.calls.keys().copied().chain(going).collect();
         for channel in known {

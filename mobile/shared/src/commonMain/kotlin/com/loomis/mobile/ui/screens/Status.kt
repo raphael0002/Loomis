@@ -104,7 +104,7 @@ internal fun StatusSheet(onClosed: () -> Unit) {
                     }
                 }
             }
-            Row(Choice.AppearOffline, Presence.Offline, "Appear offline", "Nobody sees you here, or what you change")
+            Row(Choice.AppearOffline, Presence.Offline, "Appear offline", "Nobody sees you here, unless you join a call")
             Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 10.dp), Arrangement.spacedBy(16.dp)) { Words(own, here, ::set) }
             SheetRow("Show when I was last here", "For everyone in your workspaces", turned = !own.hidesLastSeen) { set(own.copy(hidesLastSeen = !own.hidesLastSeen)) }
         }

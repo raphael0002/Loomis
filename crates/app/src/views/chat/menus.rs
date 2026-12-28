@@ -11,7 +11,7 @@ use gpui_kit::{
     AnyElement, ClipboardItem, Entity, FocusHandle, Pixels, Point, Stateful, Subscription,
     TimedTransformation, Transformation, Window, div, prelude::*, size,
 };
-use protocol::Op;
+use protocol::{MessageEvent, Op};
 use uuid::Uuid;
 
 use super::{
@@ -309,7 +309,8 @@ impl Workspace {
                 return Some(acts);
             }
             let deletes = domain::can_delete_message(&actor, room, message.author);
-            if message.event.is_some() {
+            if let Some(event) = message.event {
+                let deletes = deletes && event != MessageEvent::Call;
                 acts.extend(deletes.then_some(Act::Delete));
                 return Some(acts);
             }

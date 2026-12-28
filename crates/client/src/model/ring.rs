@@ -4,7 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use domain::{
-    Alone, ChannelId, ChannelKind, RingsFrom, UserId, alone, can_ring, direct_channel, has_calls,
+    Alone, ChannelId, ChannelKind, JOIN_MS, RingsFrom, UserId, alone, can_ring, direct_channel,
+    has_calls,
 };
 use protocol::{NotRung, RingComing, RingGoing, RingState, Rings, WhyNotRung};
 
@@ -36,6 +37,16 @@ impl Ringing {
         self.alone = None;
     }
 
+    /// `user` came into the call of `channel` and left it: the ring they accepted is over.
+    pub(super) fn left(&mut self, channel: ChannelId, user: UserId) {
+        let going = self.told.going.iter();
+        let over = going.filter(|ring| {
+            ring.state == RingState::Accepted && (ring.channel, ring.user) == (channel, user)
+        });
+        let over = over.map(|ring| (ring.channel, ring.user, ring.until_ms));
+        self.closed.extend(over);
+    }
+
     fn here(&self, server_ms: i64) -> i64 {
         server_ms - self.ahead_ms
     }
@@ -58,6 +69,10 @@ impl Ringing {
         let shown = self.told.going.iter().filter(|ring| {
             let key = (ring.channel, ring.user, ring.until_ms);
             !self.closed.contains(&key)
+        });
+        // Whoever accepted and still is not there does not come any more.
+        let shown = shown.filter(move |ring| {
+            ring.state != RingState::Accepted || self.here(ring.until_ms) + JOIN_MS > now_ms
         });
         shown.map(move |ring| {
             let until_ms = self.here(ring.until_ms);

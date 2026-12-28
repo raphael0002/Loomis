@@ -2,11 +2,12 @@
 use std::collections::HashSet;
 
 use client::AuthError;
-use domain::{ChannelId, SHORT_ANSWERS, UserId, direct_channel};
+use domain::{ChannelId, Presence, SHORT_ANSWERS, UserId, direct_channel};
+use gpui_kit::component::{WindowExt, input::AnyInputState};
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, Bounds, Context, Div, Entity, FontWeight, Pixels, Render, Role,
-    Size, Stateful, Subscription, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowKind, WindowOptions, div, point, prelude::*, transparent_black,
+    Action, AnyElement, AnyWindowHandle, App, Bounds, Context, Div, Entity, FontWeight, Pixels,
+    Render, Role, Size, Stateful, Subscription, WeakEntity, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowKind, WindowOptions, div, point, prelude::*, transparent_black,
 };
 use protocol::{NotRung, RingComing, RingState, WhyNotRung};
 use tokio::sync::oneshot;
@@ -16,10 +17,16 @@ use super::{
     super::{
         Workspace,
         chat::Who,
+        confirm::{self, Question},
+        import::SubmitImport,
         inbox::notify,
+        new_issue::SubmitIssue,
+        new_project::SubmitProject,
         people::kit::{self, Press},
         planning::moment,
         sidebar::tip,
+        status,
+        workspaces::SubmitWorkspace,
     },
     Why, bar,
     beside::{Beside, tell},
@@ -339,7 +346,8 @@ impl Workspace {
         model.voice_offered() && model.may_ring(direct_channel(model.me(), user), user)
     }
 
-    /// Calls one person: their conversation opens, and this person is in its call.
+    /// Calls one person: their conversation opens, and this person is in its call. Asks first when
+    /// they are away or not to be disturbed.
     pub(in crate::views) fn call_person(
         &mut self,
         user: UserId,
@@ -349,9 +357,16 @@ impl Workspace {
         if !online(&self.engine.watch().borrow()) {
             return self.show_toast("You\u{2019}re offline. Nobody was called.", cx);
         }
-        let channel = direct_channel(self.engine.model().me(), user);
-        self.message_person(user, window, cx);
-        self.ring(channel, vec![user], true, cx);
+        let call = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            let channel = direct_channel(this.engine.model().me(), user);
+            this.message_person(user, window, cx);
+            this.ring(channel, vec![user], true, cx);
+        };
+        let doubt = doubt(&self.engine.model(), user);
+        match doubt {
+            Some(question) => confirm::ask(question, call, window, cx),
+            None => call(self, window, cx),
+        }
     }
 
     /// Rings `users` into the call of `channel`; `enter` for one this person starts with it.
@@ -578,11 +593,57 @@ impl Workspace {
     }
 }
 
+/// What to ask before `user` is called, if their status speaks against it. Not when they are in the
+/// conversation's call already.
+fn doubt(model: &client::Model, user: UserId) -> Option<Question> {
+    let shown = model.status(user);
+    let effect = match shown.presence {
+        Presence::Away => "Their devices ring all the same.",
+        Presence::DoNotDisturb => "Nothing rings. They find a missed call.",
+        Presence::Online | Presence::InCall | Presence::Offline => return None,
+    };
+    let channel = direct_channel(model.me(), user);
+    if !model.in_voice(channel).is_empty() {
+        return None;
+    }
+    let name = &model.member(user)?.name;
+    Some(Question {
+        title: format!("Call {name} now?"),
+        text: format!("{}. {effect}", status::words(&shown)),
+        verb: "Call",
+        icon: Icon::Phone,
+    })
+}
+
+/// Whether Ctrl+Enter sends what someone writes here: then it takes no call, which would open
+/// their microphone.
+fn sends(window: &mut Window, cx: &mut App) -> bool {
+    let forms: [&dyn Action; 4] = [
+        &SubmitIssue,
+        &SubmitProject,
+        &SubmitImport,
+        &SubmitWorkspace,
+    ];
+    if forms
+        .iter()
+        .any(|form| window.is_action_available(*form, cx))
+    {
+        return true;
+    }
+    let written = match window.focused_input(cx) {
+        Some(AnyInputState::Input(field)) => field.read(cx).value(),
+        Some(AnyInputState::Textarea(field)) => field.read(cx).value(),
+        Some(AnyInputState::Editor(field)) => field.read(cx).value(),
+        Some(AnyInputState::Otp(_)) | None => return false,
+    };
+    !written.trim().is_empty()
+}
+
 fn answer_keys(cx: &mut Context<Workspace>) -> Subscription {
     let this = cx.weak_entity();
-    cx.intercept_keystrokes(move |event, _, cx| {
+    cx.intercept_keystrokes(move |event, window, cx| {
         let pressed = &event.keystroke;
-        if pressed.key == "enter" && pressed.modifiers.secondary(cx) {
+        if pressed.key == "enter" && pressed.modifiers.secondary(cx) && !sends(window, cx) {
             cx.stop_propagation();
             // Loomis may be closing.
             let _ = this.update(cx, Workspace::take_first_call);
