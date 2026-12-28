@@ -28,9 +28,9 @@ use std::{fs::File, sync::Arc};
 use crate::scale::px;
 use client::Auth;
 use gpui_kit::{
-    AppContext as _, Context, Global, IntoElement, ParentElement as _, Render, Role, SharedString,
-    Styled as _, TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, application,
-    div, open_window, prelude::*, size,
+    App, AppContext as _, Context, Global, IntoElement, ParentElement as _, Render, Role,
+    SharedString, Styled as _, TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    application, div, open_window, prelude::*, size,
 };
 
 use crate::shell::{Profile, Shell};
@@ -249,10 +249,23 @@ fn open<V: Render>(
         ..WindowOptions::default()
     };
     open_window(options, cx, |window, cx| {
+        when_closed(window, cx, |cx| cx.quit());
         theme::follow(window, cx);
         build(window, cx)
     })
     .detach_and_log_err(cx);
+}
+
+/// Does `then` once `window` is closed. A call's card and its small window are windows too, and
+/// Loomis goes on without them.
+fn when_closed(window: &Window, cx: &App, then: impl Fn(&mut App) + 'static) {
+    let id = window.window_handle().window_id();
+    cx.on_window_closed(move |cx, closed| {
+        if closed == id {
+            then(cx);
+        }
+    })
+    .detach();
 }
 
 #[expect(
@@ -315,7 +328,6 @@ fn main() {
                 cx.new(|_| Failure(message.into()))
             }),
         }
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
     });
     drop(lock);
 }

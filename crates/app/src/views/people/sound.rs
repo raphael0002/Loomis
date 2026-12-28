@@ -118,12 +118,23 @@ fn devices(
     let loud = kit::setting(name, line, false, page);
     let levels = this.people.as_ref().map(|people| &people.levels);
     let loud = loud.children(levels.map(|it| it.calls.draw("call-loudness", name, "%", page, cx)));
+    let (name, line) = (
+        "Small window while Loomis is minimised",
+        "Shows who speaks in your call, with mute and leave, over other programs",
+    );
+    let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| {
+        this.change_calls(|calls| calls.small_window = !calls.small_window, cx);
+    };
+    let on = this.prefs.calls().small_window;
+    let small = kit::setting(name, line, false, page);
+    let small = small.child(kit::switch("small-window", name, on, page, press, cx));
     let card = kit::card(page)
         .child(microphone)
         .child(test(this, page, cx))
         .child(speaker)
         .child(loud)
-        .child(rings(this, page, window, cx));
+        .child(rings(this, page, window, cx))
+        .child(small);
     kit::part("Calls", card)
 }
 

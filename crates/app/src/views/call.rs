@@ -9,14 +9,13 @@ use std::{
 
 use client::{AuthError, Connection, SoundDevice, now_ms};
 use domain::{ChannelId, UserId, call_places};
-use gpui_kit::{
-    AnyWindowHandle, AsyncApp, Context, Div, Stateful, Task, WeakEntity, Window, prelude::*,
-};
+use gpui_kit::{AsyncApp, Context, Div, Stateful, Task, WeakEntity, Window, prelude::*};
 use protocol::{JoinVoice, VoicePass};
 use tokio::sync::{oneshot, watch};
 use voice::{Call, Check, Devices, End, Heard, Microphone, Setup, Stage, State, Talking};
 
 use hear::Talk;
+use popout::Small;
 use ring::Rings;
 use seat::Screen;
 
@@ -260,8 +259,7 @@ pub(super) struct Calls {
     quiet: Option<(i64, Task<()>)>,
     /// The window has the whole screen because of a call.
     full: bool,
-    /// The small window, which may be closed by now.
-    out: Option<AnyWindowHandle>,
+    small: Small,
     rings: Rings,
     sound: Sound,
 }
@@ -282,7 +280,7 @@ impl Calls {
             level: None,
             quiet: None,
             full: false,
-            out: None,
+            small: Small::default(),
             rings: Rings::default(),
             sound: Sound {
                 join: Box::new(Call::join),
@@ -472,6 +470,7 @@ impl Workspace {
         self.follow_rights(cx);
         self.hear_people();
         self.follow_rings(window, cx);
+        self.follow_small(window, cx);
     }
 
     fn follow_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -497,10 +496,16 @@ impl Workspace {
             return;
         }
         let may = self.may_speak(current.channel);
+        let me = self.engine.model().me();
+        let listed = self.engine.model().in_call(me).is_some();
         let (muted_by, sound_off_by) = self.held();
         let (speaks, hears) = (may && muted_by.is_none(), sound_off_by.is_none());
         let before = (current.speaks, current.hears);
         if before == (speaks, hears) {
+            return;
+        }
+        // Whoever is taken out of a call is no longer held in it, but was not let speak again.
+        if !listed && may {
             return;
         }
         // The server cut them off already. What it gives back starts only with a new pass.

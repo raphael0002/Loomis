@@ -28,6 +28,11 @@ pub struct CallPrefs {
     pub sounds: u8,
     /// Sounds turned off one by one, by their names.
     pub silent: BTreeSet<String>,
+    /// A call goes on in a small window while Loomis is minimised.
+    pub small_window: bool,
+    /// Where that window and the cards of who calls were moved to on the screen.
+    pub small_at: Option<(i32, i32)>,
+    pub cards_at: Option<(i32, i32)>,
     people: BTreeMap<UserId, Person>,
 }
 
@@ -56,6 +61,9 @@ impl Default for CallPrefs {
             release_ms: 200,
             sounds: 60,
             silent: BTreeSet::new(),
+            small_window: true,
+            small_at: None,
+            cards_at: None,
             people: BTreeMap::new(),
         }
     }

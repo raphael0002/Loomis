@@ -476,6 +476,11 @@ impl Workspace {
         // Messages count as read only in front.
         cx.observe_window_activation(window, |_, _, cx| cx.notify())
             .detach();
+        // A call goes on in its small window while this one is minimised.
+        cx.observe_window_visibility(window, |this, seen, window, cx| {
+            this.minimised(!seen.is_visible(), window, cx);
+        })
+        .detach();
         if let Some(here) = crate::idle::watch() {
             Self::follow_here(here, cx);
         }
@@ -2126,11 +2131,13 @@ impl Workspace {
         if self.toasts.is_empty() {
             return None;
         }
+        // Over My tasks' bulk bar (`MyTasks.dc.html:288`) and a call's buttons, not on them.
+        let over_a_bar = self.choosing_tasks()
+            || (self.open_conversation()).is_some_and(|channel| self.shows_call(channel));
         Some(
             div()
                 .absolute()
-                // Over My tasks' bulk bar, not on it (`MyTasks.dc.html:288`).
-                .bottom(px(if self.choosing_tasks() { 84. } else { 24. }))
+                .bottom(px(if over_a_bar { 84. } else { 24. }))
                 .left_0()
                 .right_0()
                 .flex()
