@@ -4,12 +4,12 @@ use std::collections::HashMap;
 
 use domain::{
     Action, AttachmentId, Day, IssueId, LabelId, MilestoneId, PlanItem, ProjectId, SortKey, Target,
-    UserId, can, can_purge, creates_cycle, estimate, issue_labels, label_color, label_name,
-    milestone_name,
+    UserId, can, can_change_file, can_purge, creates_cycle, estimate, file_name, issue_labels,
+    label_color, label_name, milestone_name,
 };
 use protocol::{
-    AttachmentRow, DependencyRow, IssuePatch, IssueRow, LabelRow, MilestoneRow, PurgedRow,
-    RejectCode, Row, Set,
+    AttachmentRow, DependencyRow, FilePurgedRow, IssuePatch, IssueRow, LabelRow, MilestoneRow,
+    PurgedRow, RejectCode, Row, Set,
 };
 use uuid::Uuid;
 
@@ -61,6 +61,8 @@ impl Write {
             }
             Op::SetMilestoneTarget { id, target } => self.set_milestone_target(id, target).await,
             Op::ArchiveAttachment { id, archived } => self.archive_attachment(id, archived).await,
+            Op::RenameAttachment { id, name } => self.rename_attachment(id, &name).await,
+            Op::EraseAttachment { id } => self.erase_attachment(id).await,
             Op::PurgeIssue { id } => self.purge_issue(id).await,
             Op::AddDependency { blocker, blocked } => {
                 self.set_dependency(blocker, blocked, true).await
@@ -499,15 +501,16 @@ impl Write {
         Ok(())
     }
 
-    /// The uploader, or anyone who may edit the issue, removes (archives) an attachment.
-    pub(super) async fn archive_attachment(
+    /// A file of a task or project, if this person may change it: its project, and whether it is
+    /// removed.
+    async fn changeable_file(
         &mut self,
         id: AttachmentId,
-        archived: bool,
-    ) -> Result<(), MutationError> {
+    ) -> Result<(ProjectId, bool), MutationError> {
         let found = sqlx::query!(
-            r#"SELECT issue_id, project_id AS "project_id!", uploader_id FROM attachments
-               WHERE id = $1 AND project_id IS NOT NULL FOR UPDATE"#,
+            r#"SELECT issue_id, project_id AS "project_id!", uploader_id,
+                      archived_at IS NOT NULL AS "archived!"
+               FROM attachments WHERE id = $1 AND project_id IS NOT NULL FOR UPDATE"#,
             id.as_uuid()
         )
         .fetch_optional(&mut *self.tx)
@@ -522,13 +525,20 @@ impl Write {
             visibility,
             assignee,
         };
-        // A project document has no issue to comment on: only editors take it down.
-        let own = found.issue_id.is_some()
-            && found.uploader_id == actor.user.as_uuid()
-            && can(&actor, Action::Comment, &target);
-        if !own && !can(&actor, Action::EditIssue, &target) {
+        let uploader = UserId::from_uuid(found.uploader_id);
+        if !can_change_file(&actor, found.issue_id.is_some(), uploader, &target) {
             return Err(reject(RejectCode::Forbidden));
         }
+        Ok((project, found.archived))
+    }
+
+    /// Moves a file to the trash, or brings it back.
+    pub(super) async fn archive_attachment(
+        &mut self,
+        id: AttachmentId,
+        archived: bool,
+    ) -> Result<(), MutationError> {
+        let (project, _) = self.changeable_file(id).await?;
         let record = sqlx::query_as!(
             AttachmentRecord,
             r#"UPDATE attachments
@@ -549,6 +559,54 @@ impl Write {
         .await?;
         let row = Row::Attachment(AttachmentRow::try_from(record)?);
         self.log(project, row, id.as_uuid(), "update").await
+    }
+
+    async fn rename_attachment(
+        &mut self,
+        id: AttachmentId,
+        name: &str,
+    ) -> Result<(), MutationError> {
+        let name = file_name(name).map_err(|_| reject(RejectCode::Invalid))?;
+        let (project, archived) = self.changeable_file(id).await?;
+        if archived {
+            return Err(reject(RejectCode::Conflict));
+        }
+        let record = sqlx::query_as!(
+            AttachmentRecord,
+            r#"UPDATE attachments SET filename = $2 WHERE id = $1
+               RETURNING id, issue_id, project_id AS "project_id!", filename, size, mime, uploader_id,
+                   (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
+                   archived_at IS NOT NULL AS "archived!""#,
+            id.as_uuid(),
+            name
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        let row = Row::Attachment(AttachmentRow::try_from(record)?);
+        self.log(project, row, id.as_uuid(), "update").await
+    }
+
+    /// Erases a file from the trash. Its contents go with the next tidying, unless another file
+    /// has the same.
+    async fn erase_attachment(&mut self, id: AttachmentId) -> Result<(), MutationError> {
+        if !can_purge(&self.actor) {
+            return Err(reject(RejectCode::Forbidden));
+        }
+        let (project, archived) = self.changeable_file(id).await?;
+        if !archived {
+            return Err(reject(RejectCode::Invalid));
+        }
+        sqlx::query!(
+            "DELETE FROM attachment_blobs WHERE attachment_id = $1",
+            id.as_uuid()
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        sqlx::query!("DELETE FROM attachments WHERE id = $1", id.as_uuid())
+            .execute(&mut *self.tx)
+            .await?;
+        let row = Row::FilePurged(FilePurgedRow { id, project });
+        self.log(project, row, id.as_uuid(), "insert").await
     }
 
     /// The issue's project and assignee.

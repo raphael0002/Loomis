@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-use domain::{FILE_TEXT_MAX_BYTES, FileKind};
+use domain::{FILE_TEXT_MAX_BYTES, FileKind, file_text};
 use quick_xml::{Reader, events::Event};
 use zip::ZipArchive;
 
@@ -115,30 +115,9 @@ fn plain(path: &Path, kept: &mut Kept) -> Result<(), Trouble> {
     file.take(most)
         .read_to_end(&mut bytes)
         .map_err(|_| Unreadable)?;
-    kept.page(&decode(&bytes));
+    kept.page(&file_text(&bytes));
     kept.cut |= longer;
     Ok(())
-}
-
-/// UTF-8, UTF-16 with its mark, or else the older encoding of western Windows.
-pub(super) fn decode(bytes: &[u8]) -> String {
-    let wide = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
-        let units: Vec<u16> = rest.as_chunks().0.iter().map(|&pair| unit(pair)).collect();
-        String::from_utf16_lossy(&units)
-    };
-    if let Some(rest) = bytes.strip_prefix(b"\xff\xfe") {
-        return wide(rest, u16::from_le_bytes);
-    }
-    if let Some(rest) = bytes.strip_prefix(b"\xfe\xff") {
-        return wide(rest, u16::from_be_bytes);
-    }
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_owned(),
-        // Only a letter cut off at the end.
-        Err(error) if error.error_len().is_none() => String::from_utf8_lossy(bytes).into_owned(),
-        Err(_) => bytes.iter().map(|&b| char::from(b)).collect(),
-    }
 }
 
 struct Office {
