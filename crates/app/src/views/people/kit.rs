@@ -497,6 +497,33 @@ impl Dialog {
         window: &Window,
         cx: &mut Context<Workspace>,
     ) -> AnyElement {
+        let shown = self.over_page(ends, body, page, window, cx);
+        deferred(anchored().position(point(px(0.), px(0.))).child(shown))
+            .with_priority(2)
+            .into_any_element()
+    }
+
+    /// Under the menus, the pickers and the preview that open from it.
+    pub(in crate::views) fn show_under(
+        self,
+        ends: &Ends,
+        body: impl IntoElement,
+        page: &PageColors,
+        window: &Window,
+        cx: &mut Context<Workspace>,
+    ) -> AnyElement {
+        let shown = self.over_page(ends, body, page, window, cx);
+        shown.absolute().top_0().left_0().into_any_element()
+    }
+
+    fn over_page(
+        self,
+        ends: &Ends,
+        body: impl IntoElement,
+        page: &PageColors,
+        window: &Window,
+        cx: &mut Context<Workspace>,
+    ) -> Div {
         let view = window.viewport_size();
         let forward = (ends.all.clone(), ends.first.clone());
         let back = (ends.all.clone(), ends.last.clone());
@@ -543,14 +570,11 @@ impl Dialog {
             .child(motion::enter("panel-in", panel, |panel, t| {
                 panel.relative().top(px(14.0 * (1.0 - t)))
             }));
-        let shown = div()
+        div()
             .w(view.width)
             .h(view.height)
             .occlude()
-            .child(motion::overlay_in(self.id, scrim));
-        deferred(anchored().position(point(px(0.), px(0.))).child(shown))
-            .with_priority(2)
-            .into_any_element()
+            .child(motion::overlay_in(self.id, scrim))
     }
 }
 

@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 use protocol::IssueRow;
 
-use super::{super::Conversation, Details, Part, Person, Workspace, part, pressable};
+use super::{super::Conversation, Details, PLANNING, Person, Workspace, part, pressable};
 use crate::{
     components::priority,
     icons::Icon,
@@ -265,14 +265,23 @@ pub(super) fn more(
             icon,
             empty: (add, ""),
             value: value.map(|text| {
-                // A sprint's name and days take two lines on a narrow panel.
-                let shown = div().line_clamp(2).text_ellipsis().child(text.clone());
+                // A sprint's days stay whole; its name gives way.
+                let sprint = text
+                    .rsplit_once(" · ")
+                    .filter(|_| property == Property::Cycle);
+                let shown = match sprint {
+                    Some((name, days)) => div()
+                        .flex()
+                        .child(words(name))
+                        .child(div().flex_none().child(format!(" · {days}"))),
+                    None => div().line_clamp(2).text_ellipsis().child(text.clone()),
+                };
                 let shown = shown.into_any_element();
                 (text, shown)
             }),
         })
         .collect();
-    part(this, Part::More, (None, None), p, cx, |this, cx| {
+    part(this, PLANNING, (None, None), p, cx, |this, cx| {
         let rows = rows.into_iter();
         let rows: Vec<_> = rows.map(|shown| row(this, details, shown, p, cx)).collect();
         div().flex().flex_col().children(rows).into_any_element()

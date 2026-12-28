@@ -2,8 +2,7 @@
 //! to it, and its status.
 use domain::StatusCategory;
 use gpui_kit::{
-    ClipboardItem, Context, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, div,
-    prelude::*,
+    ClipboardItem, Context, Div, FocusHandle, FontWeight, Role, Stateful, div, prelude::*,
 };
 
 use super::{Details, Workspace, pressable};
@@ -13,7 +12,11 @@ use crate::{
     scale::px,
     theme,
     ui::{self, tokens},
-    views::{panel::Property, sidebar::tip},
+    views::{
+        aside::{self, icon_button},
+        panel::Property,
+        sidebar::tip,
+    },
 };
 
 pub(super) fn head(
@@ -33,25 +36,8 @@ pub(super) fn head(
         .on_click(cx.listener(move |this, _, window, cx| {
             this.open_notification(notification, window, cx);
         }))
-        .child(
-            div()
-                .text_size(px(15.))
-                .line_height(px(21.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(page.tx)
-                .line_clamp(3)
-                .text_ellipsis()
-                .child(details.title.clone()),
-        );
-    div()
-        .flex_none()
-        .px(px(16.))
-        .py(px(12.))
-        .border_b_1()
-        .border_color(page.b1)
-        .flex()
-        .flex_col()
-        .gap(px(6.))
+        .child(aside::title(details.title.clone(), &page));
+    aside::head(&page)
         .child(place(this, details, p, cx))
         .child(title)
         .child(status(this, details, p, cx).mt(px(2.)))
@@ -103,18 +89,6 @@ fn place(
                     this.put_details_away(window, cx);
                 })),
         )
-}
-
-fn icon_button(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    glyph: Icon,
-    focus: &FocusHandle,
-    p: &theme::Palette,
-) -> ui::Button {
-    ui::icon_button_sized(id, label, glyph, 15., p)
-        .debug_selector(move || id.to_owned())
-        .track_focus(focus)
 }
 
 /// The status in its colours, which opens its picker, and Mark done or Reopen beside it.

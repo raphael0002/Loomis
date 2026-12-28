@@ -7,12 +7,13 @@ use std::{
     time::Duration,
 };
 
-use domain::{AttachmentId, WorkspaceId};
+use domain::{AttachmentId, ChannelId, WorkspaceId};
 use gpui_kit::Global;
 
 pub(crate) const FRONT: &str = "loomis://open";
 const OPEN: &str = "loomis://open/";
 const FILE: &str = "file-";
+const CHANNEL: &str = "channel-";
 /// How often the open window looks whether a link came.
 pub(crate) const EVERY: Duration = Duration::from_millis(400);
 /// How long a link is worth following.
@@ -43,6 +44,8 @@ pub(crate) enum To {
     Approvals,
     /// A file of a task or a project.
     File(AttachmentId),
+    /// A channel, for whoever can read it.
+    Channel(ChannelId),
     /// A task by its key: `WEB-12`.
     Task(String),
 }
@@ -66,6 +69,11 @@ pub(crate) fn file(workspace: WorkspaceId, id: AttachmentId) -> String {
     format!("{OPEN}{workspace}/{FILE}{id}")
 }
 
+/// The link to a channel, for whoever can read it.
+pub(crate) fn channel(workspace: WorkspaceId, id: ChannelId) -> String {
+    format!("{OPEN}{workspace}/{CHANNEL}{id}")
+}
+
 /// The link to a task by its key, for whoever may see it.
 pub(crate) fn task(workspace: WorkspaceId, key: &str) -> String {
     format!("{OPEN}{workspace}/{key}")
@@ -79,6 +87,9 @@ fn parse(url: &str) -> Option<Link> {
         "timesheet" => To::Timesheet,
         "approvals" => To::Approvals,
         file if file.starts_with(FILE) => To::File(file.strip_prefix(FILE)?.parse().ok()?),
+        channel if channel.starts_with(CHANNEL) => {
+            To::Channel(channel.strip_prefix(CHANNEL)?.parse().ok()?)
+        }
         task => {
             let (key, number) = task.split_once('-')?;
             let fits = !key.is_empty()

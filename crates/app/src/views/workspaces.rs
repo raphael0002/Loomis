@@ -206,6 +206,16 @@ impl Workspace {
                     self.show_toast("That file was deleted, or is not yours to see.", cx);
                 }
             }
+            To::Channel(id) => {
+                let here = self.engine.model().channel(id).is_some();
+                if here {
+                    self.open_channel(id, window, cx);
+                } else if over {
+                    self.show_toast("That channel was archived, or is not yours to read.", cx);
+                } else {
+                    return;
+                }
+            }
             To::Task(key) => {
                 let found = {
                     let model = self.engine.model();

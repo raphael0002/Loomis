@@ -2,8 +2,8 @@
 //! the people in the thread. One with nothing in it and nothing to add is left out.
 use domain::{IssueId, logged_text, seconds_clock_text};
 use gpui_kit::{
-    AnyElement, Context, Div, Entity, Focusable, FontWeight, ImageSource, Resource, Role,
-    SharedString, Toggled, Window,
+    AnyElement, Context, Div, Entity, Focusable, ImageSource, Resource, Role, SharedString,
+    Toggled, Window,
     component::{
         input::{Input, InputEvent, InputState},
         text::TextView,
@@ -13,18 +13,27 @@ use gpui_kit::{
 };
 use protocol::{AttachTo, IssuePatch, Op, Set};
 
-use super::{Details, Part, Speaker, Sub, Workspace, meter, part, pressable, quiet_button};
+use super::{
+    DESCRIPTION, Details, FILES, LINKS, PEOPLE, SUBTASKS, Speaker, Sub, TIME, Workspace, meter,
+    part, pressable, quiet_button,
+};
 use crate::{
     icons::Icon,
     scale::px,
     shell, theme,
     ui::{self, tokens},
-    views::{files, github, planning::today, thread::ago, time::Run},
+    views::{
+        aside::{faced, is_whole, show_more},
+        files, github,
+        planning::today,
+        thread::ago,
+        time::Run,
+    },
 };
 
 /// The description's lines, and the files, shown before "Show more" and "Show all".
 const LINES: usize = 6;
-const FILES: usize = 4;
+const FIRST: usize = 4;
 /// About how many letters fit on a line of the panel.
 const LETTERS: usize = 38;
 const LINE: f32 = 20.;
@@ -66,80 +75,39 @@ fn description(
         return None;
     }
     let text = details.description.clone();
-    let whole = is_whole(this, Part::Description);
+    let whole = is_whole(this, DESCRIPTION);
     let long = runs_on(&text);
     let id = SharedString::from(format!("inbox-description-{}", details.issue));
-    Some(part(
-        this,
-        Part::Description,
-        (None, None),
-        p,
-        cx,
-        |this, cx| {
-            let page = tokens::page(p.mode);
-            // Never fetch what a description points at: a `\\host\x.png` path would make Windows
-            // connect to that host and offer the user's credentials.
-            let none = |_: &_| ImageSource::Resource(Resource::Embedded(SharedString::default()));
-            let text = TextView::markdown(id, text)
-                .image_source(none)
-                .selectable(true)
-                .on_link_click(|url, _, _, cx| {
-                    if shell::browsable(url) {
-                        cx.open_url(url);
-                    }
-                });
-            let text = div()
-                .px(px(8.))
-                .text_size(px(13.))
-                .pb(px(4.))
-                .line_height(px(LINE))
-                .text_color(page.tx2)
-                .when(long && !whole, |text| {
-                    text.max_h(px(LINE * 6.)).overflow_hidden()
-                })
-                .child(text);
-            div()
-                .flex()
-                .flex_col()
-                .child(text)
-                .children(long.then(|| show_more(this, Part::Description, whole, None, p, cx)))
-                .into_any_element()
-        },
-    ))
-}
-
-fn is_whole(this: &Workspace, which: Part) -> bool {
-    (this.inbox.as_ref()).is_some_and(|inbox| inbox.aside.whole.contains(&which))
-}
-
-/// Shows `which` at full length, and back. `count` is how many there are in all.
-fn show_more(
-    this: &mut Workspace,
-    which: Part,
-    whole: bool,
-    count: Option<usize>,
-    p: &theme::Palette,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    let text = match (whole, count) {
-        (true, _) => "Show less".to_owned(),
-        (false, Some(count)) => format!("Show all {count}"),
-        (false, None) => "Show more".to_owned(),
-    };
-    let id = match which {
-        Part::Files => "inbox-more-files",
-        _ => "inbox-more-text",
-    };
-    let button = quiet_button(this, id, text, None, p, cx);
-    let button = button.on_click(cx.listener(move |this, _, _, cx| {
-        if let Some(inbox) = &mut this.inbox
-            && !inbox.aside.whole.remove(&which)
-        {
-            inbox.aside.whole.insert(which);
-        }
-        cx.notify();
-    }));
-    div().flex().child(button).into_any_element()
+    Some(part(this, DESCRIPTION, (None, None), p, cx, |this, cx| {
+        let page = tokens::page(p.mode);
+        // Never fetch what a description points at: a `\\host\x.png` path would make Windows
+        // connect to that host and offer the user's credentials.
+        let none = |_: &_| ImageSource::Resource(Resource::Embedded(SharedString::default()));
+        let text = TextView::markdown(id, text)
+            .image_source(none)
+            .selectable(true)
+            .on_link_click(|url, _, _, cx| {
+                if shell::browsable(url) {
+                    cx.open_url(url);
+                }
+            });
+        let text = div()
+            .px(px(8.))
+            .text_size(px(13.))
+            .pb(px(4.))
+            .line_height(px(LINE))
+            .text_color(page.tx2)
+            .when(long && !whole, |text| {
+                text.max_h(px(LINE * 6.)).overflow_hidden()
+            })
+            .child(text);
+        div()
+            .flex()
+            .flex_col()
+            .child(text)
+            .children(long.then(|| show_more(this, DESCRIPTION, None, p, cx)))
+            .into_any_element()
+    }))
 }
 
 fn subtasks(
@@ -173,7 +141,7 @@ fn subtasks(
             .children(add)
             .into_any_element()
     };
-    Some(part(this, Part::Subtasks, (figure, None), p, cx, list))
+    Some(part(this, SUBTASKS, (figure, None), p, cx, list))
 }
 
 /// Its box ticks it done or reopens it, its title opens it.
@@ -305,7 +273,7 @@ fn attached(
     }
     let page = tokens::page(p.mode);
     let count = details.files.len();
-    let whole = is_whole(this, Part::Files);
+    let whole = is_whole(this, FILES);
     let add = details.may.attach.then(|| {
         let focus = this.sidebar.keyed(&"inbox-file-add".into(), cx);
         ui::icon_button_sized("inbox-file-add", "Add a file", Icon::PlusSmall, 14., p)
@@ -316,11 +284,11 @@ fn attached(
             .into_any_element()
     });
     let list = |this: &mut Workspace, cx: &mut Context<Workspace>| {
-        let shown = if whole { count } else { FILES };
+        let shown = if whole { count } else { FIRST };
         let rows: Vec<_> = (details.files.iter().take(shown))
             .map(|item| files::row(this, item, &page, cx))
             .collect();
-        let more = (count > FILES).then(|| show_more(this, Part::Files, whole, Some(count), p, cx));
+        let more = (count > FIRST).then(|| show_more(this, FILES, Some(count), p, cx));
         div()
             .flex()
             .flex_col()
@@ -330,7 +298,7 @@ fn attached(
             .into_any_element()
     };
     let figure = (count > 0).then(|| count.to_string());
-    Some(part(this, Part::Files, (figure, add), p, cx, list))
+    Some(part(this, FILES, (figure, add), p, cx, list))
 }
 
 /// All the time on the task and this person's part of it, their timer and a quick entry. An
@@ -376,7 +344,7 @@ fn time(
             .into_any_element()
     };
     let figure = Some(logged_text(all));
-    Some(part(this, Part::Time, (figure, None), p, cx, list))
+    Some(part(this, TIME, (figure, None), p, cx, list))
 }
 
 fn time_buttons(
@@ -456,7 +424,7 @@ fn links(
         let rows: Vec<_> = rows.collect();
         div().flex().flex_col().children(rows).into_any_element()
     };
-    Some(part(this, Part::Links, (figure, None), p, cx, list))
+    Some(part(this, LINKS, (figure, None), p, cx, list))
 }
 
 fn people(
@@ -484,7 +452,7 @@ fn people(
             .children(rows)
             .into_any_element()
     };
-    Some(part(this, Part::People, (Some(count), None), p, cx, list))
+    Some(part(this, PEOPLE, (Some(count), None), p, cx, list))
 }
 
 /// Face and live status, name, role, and when they last wrote. A press opens the conversation
@@ -512,28 +480,8 @@ fn person(
     let under = [speaker.role, speaker.status];
     let under: Vec<_> = under.into_iter().filter(|part| !part.is_empty()).collect();
     let shape = |row: gpui_kit::Stateful<Div>| {
-        row.px(px(7.))
-            .py(px(5.))
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .text_size(px(12.))
-            .text_color(page.mu)
-            .child(ui::avatar_on(&name, speaker.who.slot, 28., page.soft, p))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(page.tx)
-                            .child(name.clone()),
-                    )
-                    .child(div().truncate().child(under.join(" · "))),
-            )
+        let face = ui::avatar_on(&name, speaker.who.slot, 28., page.soft, p);
+        faced(row, face, (name.clone(), under.join(" · ")), &page)
             .children(said.map(|said| div().flex_none().child(said)))
     };
     if !speaker.writes {

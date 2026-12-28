@@ -1,32 +1,21 @@
 //! The chosen task's details beside the conversation: what it is and its status, its properties,
 //! which open the same pickers as the task's sheet, and parts that fold: its description,
 //! sub-tasks, files, time, GitHub links and the people in the thread.
-use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
-    rc::Rc,
-};
+use std::collections::HashMap;
 
 use domain::{Action, IssueId, NotificationId, StatusCategory, UserId};
 use gpui_kit::{
-    AnimationExt, AnyElement, BoxShadow, Context, Div, Entity, FocusHandle, FontWeight,
-    MouseDownEvent, Pixels, Rgba, Role, ScrollHandle, SharedString, SpringAnimation, Stateful,
-    canvas,
-    component::{
-        input::InputState,
-        scroll::{Scrollbar, ScrollbarMode},
-    },
-    div, fill, linear_color_stop, linear_gradient, point,
-    prelude::*,
-    transparent_black,
+    AnimationExt, BoxShadow, Context, Div, Entity, MouseDownEvent, Rgba, Role, SpringAnimation,
+    Stateful, component::input::InputState, div, prelude::*,
 };
 
-use super::Person;
+use super::{
+    super::aside::{Fold, Kept, Panel, part, pressable, quiet_button},
+    Person,
+};
 use crate::{
-    icons::Icon,
     motion,
     scale::px,
-    spots,
     theme::{self, StatusLook},
     ui::{self, tokens},
     views::{Workspace, files, github, planning::issue_key, scroll, status, team, time::Run},
@@ -40,65 +29,36 @@ mod properties;
 const SHARE: f32 = 0.29;
 const NARROW: f32 = 280.;
 const WIDE: f32 = 340.;
-/// The soft edge over what is still below.
-const EDGE: f32 = 28.;
-
-/// A part of the panel that folds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(in crate::views) enum Part {
-    More,
-    Description,
-    Subtasks,
-    Files,
-    Time,
-    Links,
-    People,
-}
-
-impl Part {
-    const fn name(self) -> &'static str {
-        match self {
-            Self::More => "Planning",
-            Self::Description => "Description",
-            Self::Subtasks => "Sub-tasks",
-            Self::Files => "Files",
-            Self::Time => "Time logged",
-            Self::Links => "GitHub",
-            Self::People => "In this thread",
-        }
-    }
-}
+/// The parts that fold.
+const PLANNING: Fold = (Panel::Task, "Planning");
+const DESCRIPTION: Fold = (Panel::Task, "Description");
+const SUBTASKS: Fold = (Panel::Task, "Sub-tasks");
+const FILES: Fold = (Panel::Task, "Files");
+const TIME: Fold = (Panel::Task, "Time logged");
+const LINKS: Fold = (Panel::Task, "GitHub");
+const PEOPLE: Fold = (Panel::Task, "In this thread");
 
 /// What the panel keeps between draws. All but its scroll and focus are the shown task's.
 pub(in crate::views) struct State {
-    scroll: ScrollHandle,
-    body: FocusHandle,
+    pub(in crate::views) kept: Kept,
     issue: Option<IssueId>,
-    /// The parts shown at full length.
-    whole: HashSet<Part>,
     /// The new sub-task's title, while one is being added.
     subtask: Option<Entity<InputState>>,
-    /// The control last brought into view.
-    followed: Rc<RefCell<Option<FocusHandle>>>,
 }
 
 impl State {
     pub(in crate::views) fn new(cx: &mut Context<Workspace>) -> Self {
         Self {
-            scroll: ScrollHandle::new(),
-            body: cx.focus_handle(),
+            kept: Kept::new(cx),
             issue: None,
-            whole: HashSet::new(),
             subtask: None,
-            followed: Rc::default(),
         }
     }
 
     /// Another task starts at its top, with nothing opened up.
     fn show(&mut self, issue: IssueId) {
         if self.issue.replace(issue) != Some(issue) {
-            self.scroll.set_offset(point(Pixels::ZERO, Pixels::ZERO));
-            self.whole.clear();
+            self.kept.start_over();
             self.subtask = None;
         }
     }
@@ -348,12 +308,9 @@ fn panel(
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
     let issue = details.issue;
-    let kept = this.inbox.as_mut().map(|inbox| {
+    if let Some(inbox) = &mut this.inbox {
         inbox.aside.show(issue);
-        let state = &inbox.aside;
-        let followed = Rc::clone(&state.followed);
-        (state.scroll.clone(), state.body.clone(), followed)
-    });
+    }
     let head = head::head(this, &details, p, cx);
     let everyday = properties::everyday(this, &details, p, cx);
     let more = properties::more(this, &details, p, cx);
@@ -372,201 +329,12 @@ fn panel(
         .flex_col()
         .child(head);
     let panel = files::takes_files(panel, issue, &page, cx);
-    let Some((scroll, body, followed)) = kept else {
+    let Some(kept) = this.inbox.as_ref().map(|inbox| &inbox.aside.kept) else {
         return panel;
     };
-    let list = div()
-        .id("inbox-aside-body")
-        .size_full()
-        .track_focus(&body)
-        .overflow_y_scroll()
-        .track_scroll(&scroll)
-        .pb(px(12.))
-        .flex()
-        .flex_col()
-        .child(everyday)
-        .child(more)
-        .children(parts);
-    let body = div()
-        .flex_1()
-        .min_h_0()
-        .relative()
-        .child(list)
-        .child(edge(scroll.clone(), body, followed, page.soft))
-        // It draws nothing while all of it fits.
-        .child(Scrollbar::vertical(&scroll).mode(ScrollbarMode::Always));
-    scroll::keys(panel.child(body), &scroll, cx)
-}
-
-/// What lies over the end of the scrolled part: a soft edge while more is below. It is laid out
-/// after the rows, so it also brings the control the keyboard went to into view.
-fn edge(
-    scroll: ScrollHandle,
-    body: FocusHandle,
-    followed: Rc<RefCell<Option<FocusHandle>>>,
-    colour: Rgba,
-) -> impl IntoElement {
-    let below = scroll.clone();
-    canvas(
-        move |_, window, cx| {
-            let focused = window.focused(cx);
-            if *followed.borrow() == focused {
-                return;
-            }
-            let inside = body.contains_focused(window, cx) && window.last_input_was_keyboard();
-            let at = focused.as_ref().filter(|_| inside).and_then(spots::held);
-            *followed.borrow_mut() = focused;
-            let Some(at) = at else {
-                return;
-            };
-            let view = scroll.bounds();
-            let up = (view.top() + px(8.) - at.top()).max(Pixels::ZERO);
-            let down = (at.bottom() + px(EDGE) - view.bottom()).max(Pixels::ZERO);
-            if up > Pixels::ZERO || down > Pixels::ZERO {
-                let (now, most) = (scroll.offset(), scroll.max_offset().y);
-                let y = (now.y + up - down).clamp(-most, Pixels::ZERO);
-                scroll.set_offset(point(now.x, y));
-                window.request_animation_frame();
-            }
-        },
-        move |bounds, (), window, _| {
-            if below.offset().y > px(1.) - below.max_offset().y {
-                let fade = linear_gradient(
-                    180.,
-                    linear_color_stop(colour.opacity(0.), 0.),
-                    linear_color_stop(colour, 1.),
-                );
-                window.paint_quad(fill(bounds, fade));
-            }
-        },
-    )
-    .absolute()
-    .bottom_0()
-    .left_0()
-    .right_0()
-    .h(px(EDGE))
-}
-
-/// Something to press: `hov` under the pointer, fainter while pressed, ringed for the keyboard.
-/// A popup it opens stands under it.
-fn pressable(
-    id: impl Into<SharedString>,
-    role: Role,
-    label: impl Into<SharedString>,
-    focus: &FocusHandle,
-    hov: Rgba,
-) -> Stateful<Div> {
-    let id = id.into();
-    let selector = id.to_string();
-    div()
-        .id(id)
-        .debug_selector(move || selector)
-        .role(role)
-        .aria_label(label)
-        .track_focus(focus)
-        .relative()
-        .rounded(px(8.))
-        .border_1()
-        .border_color(transparent_black())
-        .cursor_pointer()
-        .hover(move |row| row.bg(hov))
-        .active(|row| row.opacity(tokens::PRESSED))
-        .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
-        .child(spots::spot(Some(focus)))
-}
-
-/// One part under a hairline: its name, which folds it, a figure at its end, a button of its own
-/// (`extra`), and what is in it.
-fn part(
-    this: &mut Workspace,
-    which: Part,
-    (figure, extra): (Option<String>, Option<AnyElement>),
-    p: &theme::Palette,
-    cx: &mut Context<Workspace>,
-    body: impl FnOnce(&mut Workspace, &mut Context<Workspace>) -> AnyElement,
-) -> AnyElement {
-    let page = tokens::page(p.mode);
-    let name = which.name();
-    let open = !this.details_folded.contains(&which);
-    let id = SharedString::from(format!("inbox-part-{name}"));
-    let focus = this.sidebar.keyed(&id, cx);
-    let label = match &figure {
-        Some(figure) => format!("{name}, {figure}"),
-        None => name.to_owned(),
-    };
-    let figure = figure.map(|figure| {
-        div()
-            .flex_none()
-            .font_features(theme::tabular())
-            .text_size(px(12.))
-            .text_color(page.mu)
-            .child(figure)
-    });
-    let words = div()
-        .min_w_0()
-        .truncate()
-        .text_size(px(12.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(page.tx)
-        .child(name);
-    let turn = SharedString::from(format!("inbox-part-turn-{name}"));
-    let title = pressable(id, Role::Button, label, &focus, page.seg)
-        .aria_expanded(open)
-        .flex_1()
-        .min_w_0()
-        .h(px(28.))
-        .px(px(7.))
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if !this.details_folded.remove(&which) {
-                this.details_folded.insert(which);
-            }
-            cx.notify();
-        }))
-        .child(words)
-        .child(motion::fold(turn, open, 12., page.mu))
-        .child(div().flex_1())
-        .children(figure);
-    let head = div().flex().items_center().gap(px(2.)).child(title);
-    let body = open.then(|| body(this, cx));
-    div()
-        .flex_none()
-        .mx(px(8.))
-        .py(px(8.))
-        .border_t_1()
-        .border_color(page.b1)
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .child(head.children(extra))
-        .children(body)
-        .into_any_element()
-}
-
-/// A quiet button among the rows: "Show more", "Add sub-task".
-fn quiet_button(
-    this: &mut Workspace,
-    id: &'static str,
-    label: impl Into<SharedString>,
-    glyph: Option<Icon>,
-    p: &theme::Palette,
-    cx: &mut Context<Workspace>,
-) -> Stateful<Div> {
-    let page = tokens::page(p.mode);
-    let label = label.into();
-    let focus = this.sidebar.keyed(&id.into(), cx);
-    pressable(id, Role::Button, label.clone(), &focus, page.seg)
-        .h(px(28.))
-        .px(px(7.))
-        .flex()
-        .items_center()
-        .gap(px(9.))
-        .text_size(px(12.5))
-        .text_color(page.mu)
-        .children(glyph.map(|glyph| ui::icon(glyph, 13., page.mu)))
-        .child(label)
+    let rows = [everyday.into_any_element(), more].into_iter().chain(parts);
+    let body = kept.scrolled("inbox-aside-body", rows, page.soft);
+    scroll::keys(panel.child(body), kept.scroll(), cx)
 }
 
 /// A thin bar. Its id keeps its parts' springs apart from the other bars'.

@@ -1,5 +1,6 @@
 //! The signed-in window: sidebar, issue list, offline banner and toasts. Views and view state
 //! only; rules come from `domain`, every write goes through the engine.
+mod aside;
 mod backlog;
 mod board;
 mod budget;
@@ -391,8 +392,8 @@ pub(crate) struct Workspace {
     roles: people::Roles,
     /// The Inbox, shown instead of the issues while open.
     inbox: Option<inbox::Inbox>,
-    /// The folded parts of the Inbox's task details; they stay folded when it closes.
-    details_folded: HashSet<conversation::details::Part>,
+    /// The folded parts of the details in the Inbox; they stay folded when it closes.
+    details_folded: HashSet<aside::Fold>,
     /// The chat on the Inbox: kept while the Inbox is closed, with every draft.
     chat: Option<chat::Chat>,
     chat_counts: chat::Counted,
