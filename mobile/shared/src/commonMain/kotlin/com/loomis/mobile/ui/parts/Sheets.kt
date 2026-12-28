@@ -189,7 +189,7 @@ internal fun SheetRow(
     ) {
         mark?.invoke()
         Column(Modifier.weight(if (end != null) 1.2f else 1f)) {
-            Text(text, color = color, style = type(16f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(text, color = color, style = type(16f, Medium), maxLines = if (turned != null) 2 else 1, overflow = TextOverflow.Ellipsis)
             if (!detail.isNullOrEmpty()) Text(detail, color = colors.quiet, style = type(13f))
         }
         if (end != null) Text(end, Modifier.weight(1f), colors.quiet, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis, style = type(14f, figures = true))

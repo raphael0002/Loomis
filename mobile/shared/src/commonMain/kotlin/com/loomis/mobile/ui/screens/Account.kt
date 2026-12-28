@@ -136,6 +136,11 @@ internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
                     go.open(Over.RingsFrom)
                     close()
                 }
+                val atOnce = prefs.turnsCameraOn(session.me.id)
+                SheetRow("Turn my camera on without asking", "Otherwise you see yourself first", turned = atOnce) {
+                    haptics.toggle(!atOnce)
+                    prefs.turnCameraOn(session.me.id, !atOnce)
+                }
             }
             SheetRow("Email", "What you get when you have not read it here") {
                 go.open(Over.Email)

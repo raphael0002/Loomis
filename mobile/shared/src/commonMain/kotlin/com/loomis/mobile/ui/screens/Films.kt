@@ -56,8 +56,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -67,17 +70,20 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.OwnCall
 import com.loomis.mobile.ui.model.Seat
 import com.loomis.mobile.ui.model.Show
+import com.loomis.mobile.ui.model.VoiceData
 import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalPhone
+import com.loomis.mobile.ui.parts.LocalPrefs
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Reel
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SmallButton
 import com.loomis.mobile.ui.parts.TextAction
+import com.loomis.mobile.ui.parts.Tick
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.floats
 import com.loomis.mobile.ui.parts.press
@@ -94,7 +100,7 @@ import kotlinx.coroutines.launch
 /** What words and buttons on a picture stand on, so that they can be read on any. */
 internal val OnFilm = Color(0xB3000000)
 
-/** Turns the own camera off, or shows first what it sees. */
+/** Turns the own camera off, or shows first what it sees unless the person wished to skip that. */
 @Composable
 internal fun cameraTurn(call: OwnCall): () -> Unit {
     val go = LocalGo.current
@@ -102,12 +108,20 @@ internal fun cameraTurn(call: OwnCall): () -> Unit {
     val actions = LocalActions.current
     val phone = LocalPhone.current
     val haptics = LocalHaptics.current
+    val prefs = LocalPrefs.current
+    val me = LocalSession.current.me.id
+    fun on() {
+        calling.look()?.let { return actions.refuse(it) }
+        if (!prefs.turnsCameraOn(me)) return go.open(Over.Camera)
+        haptics.toggle(true)
+        calling.start(Show.Camera, actions::refuse)
+    }
     return {
         if (Show.Camera in call.shows) {
             calling.hide(Show.Camera)
             haptics.toggle(false)
         } else {
-            phone.camera { yes -> if (yes) calling.look()?.let(actions::refuse) ?: go.open(Over.Camera) }
+            phone.camera { yes -> if (yes) on() }
         }
     }
 }
@@ -118,7 +132,9 @@ internal fun CameraSheet(onClosed: () -> Unit) {
     val calling = LocalCalling.current
     val actions = LocalActions.current
     val haptics = LocalHaptics.current
+    val prefs = LocalPrefs.current
     val me = LocalSession.current.me.id
+    var always by rememberSaveable { mutableStateOf(false) }
     val films by calling.films.collectAsStateWithLifecycle()
     val own by calling.own.collectAsStateWithLifecycle()
     DisposableEffect(calling) {
@@ -131,6 +147,7 @@ internal fun CameraSheet(onClosed: () -> Unit) {
         Form({
             MainButton("Turn on the camera", {
                 haptics.confirm()
+                if (always) prefs.turnCameraOn(me, atOnce = true)
                 calling.start(Show.Camera, actions::refuse)
                 close()
             })
@@ -143,6 +160,17 @@ internal fun CameraSheet(onClosed: () -> Unit) {
                 }
             }
             Quiet("Only you see this until you turn it on.", size = 14.5f)
+            Row(
+                Modifier.fillMaxWidth().press({
+                    always = !always
+                    haptics.toggle(always)
+                }, Corners.Control, role = Role.Checkbox).semantics { toggleableState = ToggleableState(always) }.heightIn(min = 48.dp),
+                Arrangement.spacedBy(12.dp),
+                Alignment.CenterVertically,
+            ) {
+                Tick(always)
+                Text("Always turn on my camera without asking", Modifier.weight(1f), style = type(15f, Medium))
+            }
         }
     }
 }
@@ -319,7 +347,11 @@ internal fun lead(reels: Set<Reel>, me: String, talking: Map<String, Int>, befor
         ?: cameras.firstOrNull()
 }
 
-/** The call over the other pages, as long as there is something to see. It can be put on either side. */
+/** Whose shared screen this person can still take in: not their own, and none they watch. */
+internal fun offered(seats: List<Seat>, watches: Set<String>): Seat? =
+    seats.find { !it.me && it.shows.screen && it.person.id !in watches }
+
+/** The call over the other pages, as long as there is something to see or to watch. It can be put on either side. */
 @Composable
 internal fun SmallCall(call: OwnCall, modifier: Modifier = Modifier) {
     val calling = LocalCalling.current
@@ -327,7 +359,12 @@ internal fun SmallCall(call: OwnCall, modifier: Modifier = Modifier) {
     val talking by calling.talking.collectAsStateWithLifecycle()
     val me = LocalSession.current.me.id
     var before by remember { mutableStateOf<Reel?>(null) }
-    val reel = lead(films.keys, me, talking, before) ?: return
+    val voices by LocalActions.current.loomis.openVoices.collectAsStateWithLifecycle()
+    val voice = voices[call.channel] ?: return
+    // A screen that is watched has its place before its first picture is there.
+    val reel = lead(films.keys + call.watches.map { Reel(it, Show.Screen) }, me, talking, before)
+    val offer = offered(voice.seats, call.watches).takeIf { reel?.show != Show.Screen }
+    if (reel == null && offer == null) return
     LaunchedEffect(reel) { before = reel }
     val still = LocalReducedMotion.current
     val scope = rememberCoroutineScope()
@@ -340,7 +377,9 @@ internal fun SmallCall(call: OwnCall, modifier: Modifier = Modifier) {
         fun rest() = Offset(if (right) room.x else 0f, room.y * down)
         SmallCard(
             call,
+            voice,
             reel,
+            offer,
             Modifier.offset { (rest() + finger.value).round() }.onSizeChanged { card = it }.pointerInput(room) {
                 detectDragGestures(
                     onDragEnd = {
@@ -362,24 +401,24 @@ internal fun SmallCall(call: OwnCall, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun SmallCard(call: OwnCall, reel: Reel, modifier: Modifier) {
-    val go = LocalGo.current
+private fun SmallCard(call: OwnCall, voice: VoiceData, reel: Reel?, offer: Seat?, modifier: Modifier) {
     val calling = LocalCalling.current
     val haptics = LocalHaptics.current
     val colors = LoomisTheme.colors
-    val films by calling.films.collectAsStateWithLifecycle()
-    val voices by LocalActions.current.loomis.openVoices.collectAsStateWithLifecycle()
-    val voice = voices[call.channel]
-    val name = voice?.seats?.find { it.person.id == reel.user }?.person?.first.orEmpty()
-    val screen = reel.show == Show.Screen
     Column(modifier.width(168.dp).floats(Corners.Card).clip(Corners.Card).background(colors.card).border(1.dp, colors.line, Corners.Card)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(if (screen) 16f / 9 else 4f / 3).background(Color.Black).press(go::call, label = "Open the call")) {
-            key(reel) { films[reel]?.Picture(whole = screen, Modifier.fillMaxSize()) }
-            FilmName(if (screen) "$name’s screen" else name, Modifier.align(Alignment.BottomStart).padding(6.dp))
+        if (reel != null) SmallFilm(reel, voice.seats.find { it.person.id == reel.user }?.person?.first.orEmpty())
+        if (offer != null) {
+            Column(Modifier.fillMaxWidth().padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 4.dp), Arrangement.spacedBy(10.dp)) {
+                Text("${offer.person.first} shares a screen", style = type(14f, Medium), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                SmallButton("Watch", {
+                    haptics.confirm()
+                    calling.watch(offer.person.id, true)
+                }, Modifier.fillMaxWidth())
+            }
         }
         Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), Arrangement.SpaceEvenly) {
             IconAction(if (call.muted) Icons.MicOff else Icons.Mic, if (call.muted) "Turn the microphone on" else "Mute", micTurn(call), size = 21.dp, tint = if (call.muted) colors.bad.text else colors.text)
-            if (voice?.mayShow == true) {
+            if (voice.mayShow) {
                 val on = Show.Camera in call.shows
                 IconAction(if (on) Icons.Camera else Icons.CameraOff, if (on) "Turn the camera off" else "Turn the camera on", cameraTurn(call), size = 21.dp)
             }
@@ -390,6 +429,26 @@ private fun SmallCard(call: OwnCall, reel: Reel, modifier: Modifier) {
                 }, CircleShape).semantics { contentDescription = "Leave the call" }.size(48.dp),
                 Alignment.Center,
             ) { HangUp(Modifier.size(21.dp), colors.bad.text) }
+        }
+    }
+}
+
+@Composable
+private fun SmallFilm(reel: Reel, name: String) {
+    val go = LocalGo.current
+    val calling = LocalCalling.current
+    val haptics = LocalHaptics.current
+    val films by calling.films.collectAsStateWithLifecycle()
+    val screen = reel.show == Show.Screen
+    Box(Modifier.fillMaxWidth().aspectRatio(if (screen) 16f / 9 else 4f / 3).background(Color.Black).press(go::call, label = "Open the call")) {
+        if (screen) OnItsWay()
+        key(reel) { films[reel]?.Picture(whole = screen, Modifier.fillMaxSize()) }
+        FilmName(if (screen) "$name’s screen" else name, Modifier.align(Alignment.BottomStart).padding(6.dp))
+        if (screen) {
+            FilmAction(Icons.Close, "Stop watching", Modifier.align(Alignment.TopEnd)) {
+                haptics.toggle(false)
+                calling.watch(reel.user, false)
+            }
         }
     }
 }
