@@ -30,7 +30,7 @@ struct Sign {
     workspace: WeakEntity<Workspace>,
     /// `None` is a side of the frame.
     text: Option<SharedString>,
-    _follows: [Subscription; 2],
+    _follows: [Subscription; 3],
 }
 
 impl Beside for Sign {
@@ -58,10 +58,20 @@ impl Sign {
         let gone = cx.observe_release_in(workspace, window, |_, _, window, _| {
             window.remove_window();
         });
+        // The keyboard can close every window: nobody shares anything without the line with Stop.
+        let (back, says) = (workspace.downgrade(), text.is_some());
+        let closed = cx.on_release(move |_, cx| {
+            // Loomis itself may be closing.
+            let _ = back.update(cx, |this, cx| {
+                if says && this.calls.share == Some(share) {
+                    this.stop_sharing(cx);
+                }
+            });
+        });
         Self {
             workspace: workspace.downgrade(),
             text,
-            _follows: [changed, gone],
+            _follows: [changed, gone, closed],
         }
     }
 }

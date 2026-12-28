@@ -49,6 +49,15 @@ pub(super) fn fitting(others: &HashMap<UserId, Shows>, has: Shows, given: Shows)
     })
 }
 
+/// What someone still shows: they may `send` it by `LiveKit`, and were let. Whoever came back with a
+/// new pass sends nothing, whatever the list says; a call that was not looked at since the start has
+/// no list, and `LiveKit` knows what went on before.
+pub(super) fn still(shown: Option<&HashMap<UserId, Shows>>, user: UserId, send: Shows) -> Shows {
+    shown.map_or(send, |shown| {
+        fitting(&HashMap::new(), send, given(shown, user))
+    })
+}
+
 impl LiveKit {
     async fn show(
         &self,
@@ -74,10 +83,7 @@ impl LiveKit {
         if ask.on && !ask.show.has_room(others.count()) {
             return Err(ApiError::Full);
         }
-        // A call that was not looked at since the start: `LiveKit` knows what went on before.
-        let has = shown
-            .get(&place)
-            .map_or_else(|| me.permission.shows(), |shown| given(shown, user));
+        let has = still(shown.get(&place), user, me.permission.shows());
         let rights = access.rights(has.with(ask.show, ask.on));
         self.permit(&room, &identity, rights)
             .await
@@ -86,6 +92,8 @@ impl LiveKit {
             shown.insert(user, rights.shows);
         }
         hub.show(place, user, rights.shows);
+        // `LiveKit` renews the pass with every right it gives: one from before may come back.
+        self.watch(ask.workspace);
         Ok(())
     }
 
@@ -97,11 +105,13 @@ impl LiveKit {
         user: UserId,
         access: Access,
     ) -> Result<(), LiveKitError> {
+        let (room, identity) = (room_name(place), user.to_string());
         let calls = self.shown.lock().await;
-        let shows = calls.get(&place).map(|shown| given(shown, user));
-        let rights = access.rights(shows.unwrap_or_default());
-        self.permit(&room_name(place), &user.to_string(), rights)
-            .await
+        let people = self.people(&room).await?;
+        let me = people.iter().find(|person| person.identity == identity);
+        let send = me.map_or_else(Shows::default, |me| me.permission.shows());
+        let rights = access.rights(still(calls.get(&place), user, send));
+        self.permit(&room, &identity, rights).await
     }
 
     /// Keeps only the calls that go on.

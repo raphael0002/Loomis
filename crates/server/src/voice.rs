@@ -139,6 +139,29 @@ struct Person {
     identity: String,
     #[serde(default)]
     permission: Permission,
+    #[serde(default)]
+    tracks: Vec<Track>,
+}
+
+#[derive(Deserialize)]
+struct Track {
+    #[serde(default)]
+    source: String,
+}
+
+impl Person {
+    /// What they may send, but for what they send too often: a place is for one screen or camera.
+    /// Two can be there for a moment when another one is chosen.
+    fn shows(&self) -> Shows {
+        let sent = |show| {
+            let tracks = self.tracks.iter();
+            tracks.filter(|track| track.source == source(show)).count()
+        };
+        let may = self.permission.shows();
+        Show::ALL.into_iter().fold(may, |all, show| {
+            all.with(show, may.has(show) && sent(show) <= 2)
+        })
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -461,7 +484,7 @@ impl LiveKit {
                 continue;
             };
             hub.limit(place, user, access.limits);
-            let has = person.permission.shows();
+            let has = person.shows();
             let given = (before.as_ref()).map_or(has, |before| show::given(before, user));
             let rights = access.rights(show::fitting(&now, has, given));
             now.insert(user, rights.shows);

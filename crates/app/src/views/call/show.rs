@@ -1,20 +1,37 @@
 //! Showing the own screen or camera in the call: asking the server for the place, and ending it,
 //! which counts at once and whatever the server says.
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
+
 use client::AuthError;
 use domain::{ChannelId, Show, Shows, UserId, can_share_screen};
-use gpui_kit::{Context, Task, Window};
+use gpui_kit::{Context, Window};
 use protocol::{Here, ShowInCall};
+use tokio::sync::oneshot;
 use voice::{Camera, Kind, NotShown, Share, Showing, Stage};
 
 use super::super::Workspace;
+
+/// So long the news of the server may still be about what was shown before.
+const SETTLES: Duration = Duration::from_secs(3);
+
+type Answer = oneshot::Receiver<Result<(), AuthError>>;
 
 /// What this person shows, or is about to.
 #[derive(Default)]
 pub(super) struct Shown {
     /// What the others were last told to see, by the server.
     known: Shows,
-    /// Waits for the server.
-    asks: Option<Task<()>>,
+    /// When the server last gave a place.
+    since: Option<Instant>,
+    /// What waits for the server, each with its number: an answer that nobody waits for any more
+    /// starts nothing.
+    asks: BTreeMap<Show, u32>,
+    count: u32,
+    /// The places that were given back last. The next is asked for once the server heard of it.
+    back: BTreeMap<Show, Answer>,
 }
 
 /// Why the server gave no place.
@@ -103,7 +120,7 @@ impl Workspace {
 
     /// The button for the screen: ends the sharing, or asks what to share.
     pub(super) fn press_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.calls.share.is_some() {
+        if self.is_wanted(Show::Screen) {
             self.stop_sharing(cx);
         } else if self.may_press(Show::Screen, cx) {
             self.pick_screen(window, cx);
@@ -134,6 +151,11 @@ impl Workspace {
         false
     }
 
+    /// Whether this person shows it, or waits for the server to let them.
+    fn is_wanted(&self, show: Show) -> bool {
+        self.own_shows().has(show) || self.calls.shown.asks.contains_key(&show)
+    }
+
     /// Asks the server for a place, and then does `start`.
     fn ask_to_show(
         &mut self,
@@ -144,34 +166,48 @@ impl Workspace {
         let Some(channel) = self.calls.current.as_ref().map(|call| call.channel) else {
             return;
         };
-        let answer = self.tell_shown(channel, show, true);
-        self.calls.shown.asks = Some(cx.spawn(async move |this, cx| {
-            let answer = answer.await;
+        let shown = &mut self.calls.shown;
+        shown.count += 1;
+        let number = shown.count;
+        shown.asks.insert(show, number);
+        let back = shown.back.remove(&show);
+        cx.spawn(async move |this, cx| {
+            if let Some(back) = back {
+                // Only the order counts.
+                let _ = back.await;
+            }
             // The window may be gone, and the call with it.
-            let _ = this.update(cx, |this, cx| match answer {
-                Ok(Ok(())) => {
-                    // What was over before does not end this.
-                    this.follow_shown(cx);
-                    start(this, cx);
+            let Ok(answer) = this.update(cx, |this, _| this.tell_shown(channel, show, true)) else {
+                return;
+            };
+            let answer = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.calls.shown.asks.get(&show) != Some(&number) {
+                    // Nobody waits for it any more, but the place may be theirs.
+                    if !this.is_wanted(show) {
+                        this.give_back(show);
+                    }
+                    return;
                 }
-                Ok(Err(error)) => {
+                this.calls.shown.asks.remove(&show);
+                let refusal = match answer {
+                    Ok(Ok(())) => {
+                        this.calls.shown.since = Some(Instant::now());
+                        return start(this, cx);
+                    }
+                    Ok(Err(error)) => refused(show, &error),
+                    Err(_) => "Loomis is offline.",
+                };
+                if show == Show::Camera {
                     this.camera_arrived(false, cx);
-                    this.show_toast(refused(show, &error), cx);
                 }
-                Err(_) => {
-                    this.camera_arrived(false, cx);
-                    this.show_toast("Loomis is offline.", cx);
-                }
+                this.show_toast(refusal, cx);
             });
-        }));
+        })
+        .detach();
     }
 
-    fn tell_shown(
-        &self,
-        channel: ChannelId,
-        show: Show,
-        on: bool,
-    ) -> tokio::sync::oneshot::Receiver<Result<(), AuthError>> {
+    fn tell_shown(&self, channel: ChannelId, show: Show, on: bool) -> Answer {
         self.engine.ask(async move |auth, token, workspace| {
             let ask = ShowInCall {
                 workspace,
@@ -201,33 +237,34 @@ impl Workspace {
         self.ask_to_show(Show::Camera, start, cx);
     }
 
+    /// Ends it, also when it was only about to begin.
     pub(super) fn stop_sharing(&mut self, cx: &mut Context<Self>) {
-        if self.calls.share.take().is_none() {
-            return;
+        self.calls.shown.asks.remove(&Show::Screen);
+        if self.calls.share.take().is_some() {
+            self.pass_setup(cx);
+            self.give_back(Show::Screen);
         }
-        self.pass_setup(cx);
-        self.give_back(Show::Screen);
     }
 
     pub(super) fn stop_camera(&mut self, cx: &mut Context<Self>) {
-        if self.calls.camera.take().is_none() {
-            return;
+        self.calls.shown.asks.remove(&Show::Camera);
+        if self.calls.camera.take().is_some() {
+            self.pass_setup(cx);
+            self.follow_films(cx);
+            self.give_back(Show::Camera);
         }
-        self.pass_setup(cx);
-        self.follow_films(cx);
-        self.give_back(Show::Camera);
     }
 
-    fn give_back(&self, show: Show) {
+    fn give_back(&mut self, show: Show) {
+        // The server sees for itself who left.
         if let Some(call) = &self.calls.current {
-            // It goes on without anyone who waits; the server sees for itself who left.
-            drop(self.tell_shown(call.channel, show, false));
+            let heard = self.tell_shown(call.channel, show, false);
+            self.calls.shown.back.insert(show, heard);
         }
     }
 
     /// Ends all of it, also what was only about to begin.
     pub(super) fn stop_showing(&mut self, cx: &mut Context<Self>) {
-        self.calls.shown.asks = None;
         self.close_showing(cx);
         self.stop_sharing(cx);
         self.stop_camera(cx);
@@ -275,7 +312,17 @@ impl Workspace {
             };
             call.shows
         };
-        let before = std::mem::replace(&mut self.calls.shown.known, now);
+        let shown = &mut self.calls.shown;
+        let before = shown.known;
+        shown.known = now;
+        if shown.since.is_some_and(|since| since.elapsed() < SETTLES) {
+            // Judged once it settled.
+            for show in Show::ALL {
+                let known = before.has(show) || now.has(show);
+                shown.known = shown.known.with(show, known);
+            }
+            return;
+        }
         let lost = |show| before.has(show) && !now.has(show);
         if lost(Show::Screen) && self.calls.share.is_some() {
             self.stop_sharing(cx);

@@ -27,6 +27,13 @@ impl Theater {
             cx.notify();
         });
     }
+
+    pub(super) fn close(self, cx: &mut App) {
+        // It may be closing.
+        let _ = self
+            .window
+            .update(cx, |_, window, _| window.remove_window());
+    }
 }
 
 struct View {

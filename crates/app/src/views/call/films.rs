@@ -243,6 +243,10 @@ impl Workspace {
         let hidden = &mut self.calls.films.hidden;
         if !hidden.remove(&film) {
             hidden.insert(film);
+            let open = self.calls.theater.take_if(|open| open.film == film);
+            if let Some(open) = open {
+                open.close(cx);
+            }
         }
         self.follow_films(cx);
         cx.notify();

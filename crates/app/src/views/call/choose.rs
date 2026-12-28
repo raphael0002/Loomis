@@ -108,7 +108,12 @@ impl Workspace {
     ) -> bool {
         let back = (self.calls.choosing.as_ref()).and_then(|open| open.back.clone());
         let open = self.calls.choosing.is_some();
+        // The camera is on its way into the call, and this person thought better of it.
+        let goes = matches!(self.choice(), Some(What::Camera(trying)) if trying.goes);
         self.close_showing(cx);
+        if goes {
+            self.stop_camera(cx);
+        }
         if let Some(back) = back {
             back.focus(window, cx);
         }

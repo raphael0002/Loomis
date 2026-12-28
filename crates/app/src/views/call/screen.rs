@@ -155,6 +155,7 @@ impl Workspace {
         }
         // A page that is not drawn any more needs no pictures.
         self.follow_films(cx);
+        self.follow_shown(cx);
         let Some(current) = &mut self.calls.current else {
             return;
         };
