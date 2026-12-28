@@ -128,10 +128,12 @@ pub enum Call {
         #[serde(default)]
         note: String,
     },
+    /// With a `day` it moves there.
     EditEntry {
         id: TimeEntryId,
         minutes: u32,
         note: String,
+        day: Option<Day>,
     },
     DeleteEntry {
         id: TimeEntryId,
@@ -156,7 +158,7 @@ pub enum Call {
         id: MilestoneId,
         day: Day,
     },
-    /// A new milestone of a project, or a release.
+    /// A new milestone of a project, or a release. Replies with its id.
     MakePlan {
         project: ProjectId,
         release: bool,

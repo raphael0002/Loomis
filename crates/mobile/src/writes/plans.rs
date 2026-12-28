@@ -5,6 +5,8 @@ use protocol::{IssuePatch, MilestonePatch, MilestoneRow, Op, Set};
 use uuid::Uuid;
 
 use super::{GONE, NOT_ALLOWED, UNEXPECTED, sentence};
+
+const ABOUT_LONG: &str = "Keep the description to 280 characters.";
 use crate::{message::Call, screens::View};
 
 /// The one `id` names, when this person may change it.
@@ -49,7 +51,7 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
                 name: milestone_name(&name).map_err(sentence)?.to_owned(),
                 target: day,
                 sort_key: SortKey::between(last, None).map_err(sentence)?,
-                description: milestone_about(&about).map_err(sentence)?,
+                description: milestone_about(&about).map_err(|_| ABOUT_LONG)?,
                 kind,
             }]
         }
@@ -61,7 +63,7 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
         } => {
             let row = permit(model, view, id)?;
             let name = milestone_name(&name).map_err(sentence)?;
-            let about = milestone_about(&about).map_err(sentence)?;
+            let about = milestone_about(&about).map_err(|_| ABOUT_LONG)?;
             let patch = MilestonePatch {
                 name: (name != row.name).then(|| name.to_owned()),
                 description: (about != row.description).then_some(about),
@@ -76,14 +78,20 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
         }
         Call::RemovePlan { id } => {
             permit(model, view, id)?;
-            let patch = MilestonePatch {
-                archived: Some(true),
-                ..MilestonePatch::default()
-            };
-            vec![Op::UpdateMilestone { id, patch }]
+            vec![archive(id)]
         }
         Call::Ship { id, rest } => {
             let row = permit(model, view, id)?;
+            let ships = |row: &MilestoneRow| {
+                row.kind == MilestoneKind::Release && row.released.is_none() && !row.archived
+            };
+            let takes = |rest| {
+                let to = model.milestone(rest);
+                to.is_some_and(|to| to.project == row.project && ships(to))
+            };
+            if !ships(row) || !rest.is_none_or(takes) {
+                return Err(GONE.into());
+            }
             let mut ops = vec![released(id, Some(view.today))];
             if rest != Some(id) {
                 let left = model.unfinished_of(row).into_iter();
@@ -103,6 +111,17 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
         }
         _ => return Err(UNEXPECTED.into()),
     })
+}
+
+/// Takes one out of the project's plans.
+pub(super) fn archive(id: MilestoneId) -> Op {
+    Op::UpdateMilestone {
+        id,
+        patch: MilestonePatch {
+            archived: Some(true),
+            ..MilestonePatch::default()
+        },
+    }
 }
 
 fn released(id: MilestoneId, day: Option<Day>) -> Op {

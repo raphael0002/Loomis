@@ -72,6 +72,8 @@ pub(super) struct Offer {
     pub(super) people: Vec<Person>,
     /// Milestones, then releases.
     pub(super) plans: Vec<Plan>,
+    /// Whether this person may say when it is due.
+    pub(super) dates: bool,
 }
 
 pub(super) struct NewIssue {
@@ -86,6 +88,7 @@ pub(super) struct NewIssue {
     release: Option<MilestoneId>,
     /// The due date as text, and the field with its calendar around it.
     due: Entity<InputState>,
+    dates: bool,
     day: Entity<DayField>,
     /// Whether the title holds only spaces: Create task fades.
     blank: bool,
@@ -116,6 +119,7 @@ impl NewIssue {
             start,
             people,
             plans,
+            dates,
         } = offer;
         let input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -172,6 +176,7 @@ impl NewIssue {
             release: None,
             due,
             day,
+            dates,
             blank: title.trim().is_empty(),
             close: stop(cx),
             chips,
@@ -222,7 +227,9 @@ impl NewIssue {
         let first = self.statuses.len() + self.people.len();
         stops.extend(self.chips[..first].iter().cloned());
         let due = stops.len();
-        stops.push(self.due.focus_handle(cx));
+        if self.dates {
+            stops.push(self.due.focus_handle(cx));
+        }
         stops.extend(self.chips[first..].iter().cloned());
         stops.extend([self.cancel.clone(), self.create.clone()]);
         let away = if self.day.read(cx).is_open() { due } else { 1 };
@@ -484,11 +491,13 @@ impl Render for NewIssue {
             .when(!self.people.is_empty(), |body| {
                 body.child(part("Assignee", &page).child(self.people_chips(&p, cx)))
             })
-            .child(
-                part("Due date", &page)
-                    .child(div().max_w(px(220.)).child(self.day.clone()))
-                    .children(late.map(|late| ui::field_error("issue-late", late, &p))),
-            )
+            .when(self.dates, |body| {
+                body.child(
+                    part("Due date", &page)
+                        .child(div().max_w(px(220.)).child(self.day.clone()))
+                        .children(late.map(|late| ui::field_error("issue-late", late, &p))),
+                )
+            })
             .children(self.plan_chips(MilestoneKind::Goal, &p, cx))
             .children(self.plan_chips(MilestoneKind::Release, &p, cx));
         div()

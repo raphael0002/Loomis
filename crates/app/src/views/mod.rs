@@ -1171,6 +1171,7 @@ impl Workspace {
                 .into_iter()
                 .flat_map(|kind| model.planned(project, kind));
             let offer = new_issue::Offer {
+                dates: self.may_set_dates(project),
                 start: statuses.iter().position(|s| s.id == start).unwrap_or(0),
                 statuses,
                 people,
@@ -1228,14 +1229,25 @@ impl Workspace {
             },
             cx,
         ) {
-            let patch = IssuePatch {
-                due: made.due.map(Set::To),
-                milestone: made.milestone.map(Set::To),
-                release: made.release.map(Set::To),
-                ..IssuePatch::default()
-            };
-            if patch != IssuePatch::default() {
-                self.mutate(Op::UpdateIssue { id, patch }, cx);
+            // Each on its own: one that is refused, like a milestone just removed, leaves the rest.
+            let patches = [
+                IssuePatch {
+                    due: made.due.map(Set::To),
+                    ..IssuePatch::default()
+                },
+                IssuePatch {
+                    milestone: made.milestone.map(Set::To),
+                    ..IssuePatch::default()
+                },
+                IssuePatch {
+                    release: made.release.map(Set::To),
+                    ..IssuePatch::default()
+                },
+            ];
+            for patch in patches {
+                if patch != IssuePatch::default() {
+                    self.mutate(Op::UpdateIssue { id, patch }, cx);
+                }
             }
             let status = self
                 .engine
@@ -1992,7 +2004,9 @@ fn view_open(model: &client::Model, id: domain::ViewId) -> bool {
 fn milestone_there(model: &client::Model, op: &Op) -> bool {
     match op {
         Op::SetMilestoneTarget { id, .. } => model.milestone(*id).is_some_and(|m| !m.archived),
-        Op::UpdateMilestone { id, .. } => model.milestone(*id).is_some(),
+        Op::UpdateMilestone { id, patch } => {
+            (model.milestone(*id)).is_some_and(|m| !m.archived || patch.archived == Some(false))
+        }
         _ => false,
     }
 }

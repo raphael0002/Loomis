@@ -1438,6 +1438,18 @@ impl Desk {
                 self.mutate(vec![op])?;
                 done(id)
             }
+            call @ Call::MakePlan { .. } => {
+                let ops = ops(&live.engine, call)?;
+                let made = ops.iter().find_map(|op| match op {
+                    Op::CreateMilestone { id, .. } => Some(*id),
+                    _ => None,
+                });
+                let Done { undo, .. } = self.edit(ops)?;
+                Ok(Done {
+                    undo,
+                    ..done(made)?
+                })
+            }
             call @ (Call::LoadOlderMessages { .. }
             | Call::Typing { .. }
             | Call::FindMessage { .. }

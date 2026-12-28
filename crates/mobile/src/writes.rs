@@ -279,6 +279,7 @@ pub(crate) fn back(model: &Model, op: &Op) -> Option<Op> {
             None
         }
         Op::LogTime { id, .. } => Some(time::archive(*id)),
+        Op::CreateMilestone { id, .. } => Some(plans::archive(*id)),
         Op::SubmitWeek { week_start, .. } => Some(Op::WithdrawWeek {
             week_start: *week_start,
         }),

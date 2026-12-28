@@ -64,8 +64,17 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
             let note = short_note(&note, NOTE_MAX)?;
             logged(model, view, task, day, length(minutes)?, note)?
         }
-        Call::EditEntry { id, minutes, note } => {
-            open_entry(model, id)?;
+        Call::EditEntry {
+            id,
+            minutes,
+            note,
+            day,
+        } => {
+            let entry = open_entry(model, id)?;
+            let day = day.filter(|day| *day != entry.day);
+            if let Some(day) = day {
+                may_log(model, view, day)?;
+            }
             let op = Op::UpdateTimeEntry {
                 id,
                 billable: None,
@@ -73,7 +82,7 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
                 archived: None,
                 note: Some(short_note(&note, NOTE_MAX)?),
                 started_ms: None,
-                day: None,
+                day,
             };
             if !model.day_holds(&op) {
                 return Err(DAY_FULL.into());
@@ -133,6 +142,17 @@ fn open_entry(model: &Model, id: TimeEntryId) -> Result<&TimeEntryRow, &'static 
     Ok(entry)
 }
 
+/// Whether time can stand on `day`.
+fn may_log(model: &Model, view: &View, day: Day) -> Result<(), &'static str> {
+    if !loggable(day, view.today) {
+        return Err("Time can be logged from 1 year back to 1 week ahead.");
+    }
+    if model.week_locked(day) {
+        return Err(WEEK_SENT);
+    }
+    Ok(())
+}
+
 fn logged(
     model: &Model,
     view: &View,
@@ -142,12 +162,7 @@ fn logged(
     note: String,
 ) -> Result<Op, String> {
     permit(model, view, issue, Action::EditIssue)?;
-    if !loggable(day, view.today) {
-        return Err("Time can be logged from 1 year back to 1 week ahead.".into());
-    }
-    if model.week_locked(day) {
-        return Err(WEEK_SENT.into());
-    }
+    may_log(model, view, day)?;
     let op = Op::LogTime {
         id: TimeEntryId::from_uuid(Uuid::now_v7()),
         issue,
