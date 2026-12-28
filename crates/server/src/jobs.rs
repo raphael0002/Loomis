@@ -11,6 +11,7 @@ use std::{
 
 use domain::WorkspaceId;
 use sqlx::PgPool;
+use tokio::time::MissedTickBehavior;
 use uuid::Uuid;
 
 use crate::{
@@ -21,8 +22,10 @@ use crate::{
 
 mod replay;
 
-/// How often the worker looks for due jobs.
-const POLL: Duration = Duration::from_secs(30);
+/// How often each worker looks for due jobs: an email of now leaves at once.
+const POLL: Duration = Duration::from_secs(1);
+/// How long after a start the workers begin.
+const FIRST: Duration = Duration::from_secs(30);
 /// How long a mutation receipt is kept for deduplicating resends.
 const RECEIPT_DAYS: i32 = 90;
 /// How long a GitHub delivery id is kept: a repo admin can redeliver from GitHub's list of recent
@@ -33,15 +36,27 @@ const MAIL_DAYS: i32 = 30;
 /// How long after a start apps may take to come back online.
 const SETTLED: Duration = Duration::from_secs(120);
 
-/// Runs due jobs for as long as the server runs.
+/// Runs due jobs for as long as the server runs: three workers, so that a slow webhook or a long
+/// nightly run never holds up an email.
 pub(crate) async fn work(pool: PgPool, hub: Arc<Hub>) -> Infallible {
     let started = Instant::now();
-    let mut ticks = tokio::time::interval(POLL);
+    let mailer = crate::mail::Mailer::from_env();
+    let worker = || worker(&pool, &hub, &mailer, started);
+    tokio::join!(worker(), worker(), worker()).0
+}
+
+async fn worker(
+    pool: &PgPool,
+    hub: &Hub,
+    mailer: &crate::mail::Mailer,
+    started: Instant,
+) -> Infallible {
+    let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + FIRST, POLL);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticks.tick().await;
-        let mailer = crate::mail::Mailer::from_env();
-        let live = Some((&*hub, started.elapsed() > SETTLED));
-        if let Err(error) = run(&pool, mailer, HookReach::Public, live).await {
+        let live = Some((hub, started.elapsed() > SETTLED));
+        if let Err(error) = run(pool, mailer, HookReach::Public, live).await {
             tracing::warn!(%error, "job queue unavailable");
         }
     }
@@ -60,14 +75,14 @@ pub async fn run_due_jobs_with(
     mailer: crate::mail::Mailer,
     reach: HookReach,
 ) -> Result<u32, DbError> {
-    run(pool, mailer, reach, None).await
+    run(pool, &mailer, reach, None).await
 }
 
 /// `live` knows who is at a device now, and whether apps had the time to say so since the start;
 /// without it nobody is.
 async fn run(
     pool: &PgPool,
-    mailer: crate::mail::Mailer,
+    mailer: &crate::mail::Mailer,
     reach: HookReach,
     live: Option<(&Hub, bool)>,
 ) -> Result<u32, DbError> {
@@ -87,7 +102,7 @@ async fn run(
                 crate::webhooks::deliver(pool, workspace, reach).await
             }
             "mail" => {
-                crate::mail::deliver(pool, WorkspaceId::from_uuid(job.workspace_id), &mailer).await
+                crate::mail::deliver(pool, WorkspaceId::from_uuid(job.workspace_id), mailer).await
             }
             "notices" => {
                 let workspace = WorkspaceId::from_uuid(job.workspace_id);
@@ -143,6 +158,19 @@ async fn claim(pool: &PgPool) -> Result<Option<Claimed>, DbError> {
     )
     .fetch_optional(pool)
     .await?)
+}
+
+/// Holds the job of `kind` in `tx`: whoever adds to its queue waits until it knows when to come
+/// back, so nothing just added is overlooked. `tx` must see what is committed while it waits.
+pub(crate) async fn hold(tx: &mut Tx, workspace: WorkspaceId, kind: &str) -> Result<(), DbError> {
+    sqlx::query!(
+        "SELECT 1 AS held FROM jobs WHERE workspace_id = $1 AND kind = $2 FOR UPDATE",
+        workspace.as_uuid(),
+        kind
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// A recurring job comes back at the next 00:05 in the workspace's zone. It takes the writer

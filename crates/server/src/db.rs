@@ -274,8 +274,9 @@ pub(crate) async fn begin_job(pool: &PgPool, workspace: WorkspaceId) -> Result<T
     Ok(pool.begin_with(sqlx::AssertSqlSafe(begin)).await?)
 }
 
-/// A transaction in `workspace` for what is in files: like [`begin_job`], but each query sees what
-/// was committed before it, so two that enter the same content wait for each other.
+/// A transaction in `workspace` like [`begin_job`], but each query sees what was committed before
+/// it: two that enter the content of the same file, or one that adds to a queue its job is about to
+/// leave, wait for each other.
 pub(crate) async fn begin_files(pool: &PgPool, workspace: WorkspaceId) -> Result<Tx, DbError> {
     let begin = format!(
         "BEGIN; SELECT set_config('lock_timeout', '10s', true), \
